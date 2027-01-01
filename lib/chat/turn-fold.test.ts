@@ -1,4 +1,9 @@
-import { foldStreamingTurnParts, foldTurnParts, formatWorkedDuration } from "./turn-fold"
+import {
+  foldStreamingTurnParts,
+  foldTurnParts,
+  formatWorkedDuration,
+  toolCallFailed,
+} from "./turn-fold"
 
 const text = (value: string) => ({ type: "text", text: value })
 const tool = (state = "output-available") => ({ type: "tool-Read", state })
@@ -33,6 +38,35 @@ describe("foldTurnParts", () => {
       text("Here it is."),
     ])
     expect([...fold!.folded].sort()).toEqual([0, 3])
+  })
+
+  it("keeps a call whose card is the result out of the fold and its count", () => {
+    const video = { type: "tool-video_generate", state: "output-available" }
+    const isResult = (part: { type?: string }) => part.type === video.type
+    const parts = [tool(), video, text("Here is the clip.")]
+
+    const fold = foldTurnParts(parts, isResult)
+    expect([...fold!.folded]).toEqual([0])
+    expect(fold).toMatchObject({ toolCount: 1, failedCount: 0 })
+    // The live fold agrees, so nothing moves when the turn ends.
+    expect([...foldStreamingTurnParts(parts, isResult)!.folded]).toEqual([0])
+    // A turn that did nothing else has no process to fold.
+    expect(foldTurnParts([video, text("Here is the clip.")], isResult)).toBeNull()
+  })
+
+  it("counts a task update the host refused as a failed call", () => {
+    const refused = {
+      type: "tool-TaskUpdate",
+      state: "output-available",
+      input: { taskId: "1" },
+      output: "Task not found",
+    }
+    expect(toolCallFailed(refused)).toBe(true)
+    expect(toolCallFailed({ ...refused, output: "Updated task #1 status" })).toBe(false)
+    expect(foldTurnParts([tool(), refused, text("Done.")])).toMatchObject({
+      toolCount: 2,
+      failedCount: 1,
+    })
   })
 
   it("treats an empty text part as transparent when finding the conclusion", () => {

@@ -78,3 +78,24 @@ A turn a paired device reads from the Host draws the same row from the turn's ac
 ### Placed actions
 
 `resolveMessageActionCommands` gives every command a placement, `bar` or `menu`, and returns them in one order, the bar's first. The desktop hover bar, its "…" menu, the always-visible bar and the phone's long-press sheet all draw from that one list, and `useMessageCommands` holds the work the commands share. Plugin items join the message's own "…" and the sheet, after a separator. A surface passes `allowed` for the commands it can carry out. A paired device reading the Host's transcript allows copy, share, share card, bookmark, read aloud and select text. It adds edit, resend and regenerate only when the Host runs them as branches (ADR-0257 §6).
+
+## Amendment — 2027-01-01: results are not process, branches nest, read-only rows do not write
+
+### A result stands on its own
+
+A tool call is either a step or a result. A result's card is a deliverable or asks the reader something: a generated video, a shared file, a plan to approve, a proposal. `isResultToolPart` (`components/chat/message-parts/mcp-tool-card.tsx`) decides it in one place, and `foldTurnParts` and `groupAgentParts` both ask it, so a call cannot be counted by the fold and drawn by a group, or the reverse.
+
+- A result never enters the turn fold or a tool group, opens by default, and is drawn even when tools are hidden.
+- A plugin's tool card joins with `opensRow`. It cannot claim a built-in tool's name, and a call that failed or was denied is a step again.
+- A task update the Host refused counts as failed, in the group's summary, the fold's title and the task row, which names the tasks it refused.
+- Hiding sources does not hide that memory search was degraded.
+
+### The visible thread
+
+`visibleThread` (`lib/chat/branch-visibility.ts`) decides which versions make up the thread, for the local list, the Host's projection and the history preview alike. An edited question owns every turn after it, so each new turn records the nearest fork above it (`continuationOwnerOf`), and an edit inside an edit stays with its own version.
+
+Removing messages starts from the thread on screen. `planThreadTruncation` and `planMessageRemoval` (`lib/chat/thread-removal.ts`) list the ids, the confirmation counts that list and the delete runs on that list, in one transaction with the conversation's preview text. On a paired device the Host deletes first, and only what it confirmed is deleted here. A message that arrived after the dialog opened, a version that is not shown and a row written in the same millisecond are not in it. Retry and edit resolve their question from the same thread.
+
+### Commands a surface cannot carry out
+
+A read-only transcript passes `READ_ONLY_MESSAGE_COMMANDS`. `withheldMessageCommands` (`lib/chat/message-action-commands.ts`) takes further commands away from one row by what this device has of it: a row whose text has only partly arrived cannot be copied, quoted, edited or resent, and a row read from the Host's page and not stored here cannot be bookmarked, branched or deleted from.

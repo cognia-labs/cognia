@@ -8,6 +8,10 @@
  * TUI's `groupContextRuns` philosophy) — see {@link isContextFoldPart} — so
  * edits, writes and commands stand as their own prominent rows.
  *
+ * A call whose card is the turn's result never folds into a group either, and a
+ * run ends where the turn's own fold does: a group is wholly inside it or
+ * wholly outside, so the fold's count is what opening it shows.
+ *
  * Sub-agent parts are transparent to grouping — they render once as a dispatch
  * tree at the message level, so they neither join nor break a tool run.
  *
@@ -105,9 +109,17 @@ export function isToolOnlyFlow<P extends { type?: string }>(parts: P[]): boolean
   return sawTool
 }
 
+export interface GroupAgentPartsOptions<P> {
+  /** A call that stands on its own row: its card is the result, not a step. */
+  isResult?: (part: P) => boolean
+  /** The parts that render inside the turn's fold (`TurnFold.folded`). */
+  folded?: ReadonlySet<number>
+}
+
 export function groupAgentParts<P extends { type?: string }>(
   parts: P[],
-  mode: AgentFlowMode = "standard"
+  mode: AgentFlowMode = "standard",
+  { isResult, folded }: GroupAgentPartsOptions<P> = {}
 ): AgentFlowSegment<P>[] {
   // Simplified mode adopts the TUI's selective folding: only context-gathering
   // reads (read/search/glob/list/web) fold; every other tool breaks the run and
@@ -116,8 +128,11 @@ export function groupAgentParts<P extends { type?: string }>(
   // Both predicates take the whole part, not its type: `dynamic-tool` carries
   // its name on `toolName`, so a type-only check would silently refuse to fold
   // every imported / CLI-handoff read burst in simplified mode.
-  const isGroupable: (part: P) => boolean =
+  const foldsByMode: (part: P) => boolean =
     mode === "simplified" ? isContextFoldPart : isGroupableToolPart
+  const isGroupable = (part: P) => foldsByMode(part) && !isResult?.(part)
+  const crossesFold = (run: PartEntry<P>[], index: number) =>
+    folded !== undefined && run.length > 0 && folded.has(run[0]!.index) !== folded.has(index)
 
   const segments: AgentFlowSegment<P>[] = []
   let run: PartEntry<P>[] = []
@@ -140,11 +155,13 @@ export function groupAgentParts<P extends { type?: string }>(
     if (isTransparentPart(part)) return
     if (isTaskToolPart(part as P & { toolName?: string })) {
       flush()
+      if (crossesFold(taskRun, index)) flushTasks()
       taskRun.push({ part, index })
       return
     }
     flushTasks()
     if (isGroupable(part)) {
+      if (crossesFold(run, index)) flush()
       run.push({ part, index })
       return
     }

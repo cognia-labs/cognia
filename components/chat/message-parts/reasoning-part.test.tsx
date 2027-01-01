@@ -3,22 +3,43 @@
  */
 
 import * as ReactForMocks from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import { Reasoning } from "@/components/ai-elements/reasoning"
-import { ReasoningToolRow } from "./reasoning-part"
+import { disclosureKey } from "@/lib/chat/disclosure-memory"
+import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
+import { ReasoningPart, ReasoningToolRow, type ReasoningPartProps } from "./reasoning-part"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
     params ? `${key}:${JSON.stringify(params)}` : key,
 }))
 
-// Keep the body cheap: the row tests assert the activity-row chrome, not
-// Streamdown internals (the renderer's streamdownProps are asserted in
-// `message-renderer.test.tsx`).
+// Keep the body cheap: these tests assert the activity-row chrome and what the
+// body is configured with, not Streamdown internals.
+const mockStreamdown = jest.fn()
 jest.mock("streamdown", () => ({
-  Streamdown: ({ children }: { children?: React.ReactNode }) =>
-    ReactForMocks.createElement("div", { "data-testid": "reasoning-streamdown" }, children),
+  parseMarkdownIntoBlocks: (markdown: string) => [markdown],
+  Streamdown: (props: { children?: React.ReactNode }) => {
+    mockStreamdown(props)
+    return ReactForMocks.createElement(
+      "div",
+      { "data-testid": "reasoning-streamdown" },
+      props.children
+    )
+  },
+}))
+jest.mock("@/components/chat/markdown/streaming-fence-renderers", () => ({
+  withStreamingFenceRenderers: (plugins: object) => plugins,
+}))
+jest.mock("@/components/chat/markdown/rendering-policy", () => ({
+  chatMarkdownUrlTransform: (url: string) => url,
+  chatStreamdownRehypePlugins: ["shared-rehype"],
+}))
+const mockComponents = jest.fn((..._args: unknown[]) => ({}))
+jest.mock("@/components/chat/streaming-text-part", () => ({
+  StreamingBlock: "streaming-block",
+  createStreamingComponents: (...args: unknown[]) => mockComponents(...args),
 }))
 jest.mock("@/components/ai-elements/shimmer", () => ({
   Shimmer: ({ children, className }: { children: React.ReactNode; className?: string }) =>
@@ -120,5 +141,88 @@ describe("ReasoningToolRow", () => {
     expect(screen.getByTestId("reasoning-row")).toHaveTextContent(
       /reasoning\.completedSeconds|reasoning\.completed/
     )
+  })
+})
+
+describe("ReasoningPart", () => {
+  const display = resolveMessageDisplayOptions({ preset: "balanced" })
+  const part = (props: Partial<ReasoningPartProps> = {}) => (
+    <ReasoningPart
+      text="weighing the options"
+      isStreaming={false}
+      markdown={display.markdown}
+      {...props}
+    />
+  )
+  const toggle = () => screen.getByTestId("reasoning-row-toggle")
+  const body = () => mockStreamdown.mock.calls.at(-1)?.[0]
+
+  beforeEach(() => {
+    mockStreamdown.mockClear()
+    mockComponents.mockClear()
+  })
+
+  it("stays closed once the reader closes it, while the thought keeps streaming", () => {
+    const { rerender } = render(part({ isStreaming: true }))
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+
+    act(() => toggle().focus())
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+
+    rerender(part({ isStreaming: true, text: "weighing the options, still" }))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(toggle()).toHaveFocus()
+    rerender(part({ text: "weighing the options, still. Done." }))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("keeps the reader's choice when the row is mounted again", () => {
+    const memoryKey = disclosureKey("m-reason", "reasoning", "m-reason-0")
+    const { unmount } = render(part({ isStreaming: true, memoryKey }))
+    fireEvent.click(toggle())
+    unmount()
+    render(part({ isStreaming: true, memoryKey }))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    // Another block still does what its default says.
+    render(
+      part({ isStreaming: true, memoryKey: disclosureKey("m-reason", "reasoning", "m-reason-4") })
+    )
+    expect(screen.getAllByTestId("reasoning-row-toggle")[1]).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    )
+  })
+
+  it("reads the same Markdown settings as the answer", () => {
+    const markdown = {
+      ...display.markdown,
+      mathFontScale: 1.2 as const,
+      mathAlign: "left" as const,
+    }
+    render(part({ isStreaming: true, markdown, projectRoot: "/repo", richControls: "always" }))
+    expect(body()).toMatchObject({
+      codeBlockMaxHeight: "var(--rich-code-max-h)",
+      controls: { table: false },
+      "data-rich-controls": "always",
+      isAnimating: true,
+      lineNumbers: markdown.codeLineNumbers,
+      mode: "streaming",
+    })
+    expect(body().className).toContain("chat-math-lg")
+    expect(body().className).toContain("chat-math-left")
+    expect(body().rehypePlugins).toContain("shared-rehype")
+    // Links in a thought never reach a plugin's URL handler.
+    expect(mockComponents).toHaveBeenCalledWith("/repo", true, undefined, false)
+  })
+
+  it("draws no code tools when rich controls are hidden", () => {
+    render(part({ defaultOpen: true, richControls: "hidden" }))
+    expect(body()).toMatchObject({
+      controls: false,
+      "data-rich-controls": "hidden",
+      isAnimating: false,
+      mode: "static",
+    })
   })
 })

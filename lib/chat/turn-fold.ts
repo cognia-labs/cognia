@@ -10,14 +10,17 @@
  * What stays visible:
  * - the conclusion: the last run of prose in the message;
  * - every part that is a deliverable or asks something of the reader
- *   (artifacts, files, sources, approvals gates, questions, dispatch banners).
- *   Hiding those behind a disclosure would hide the result itself.
+ *   (artifacts, files, sources, approvals gates, questions, dispatch banners),
+ *   and every tool call whose card is one (`isResult`: a generated video, a
+ *   proposal to answer). Hiding those behind a disclosure would hide the
+ *   result itself.
  *
  * A turn with nothing to fold (no reasoning, no tool call) or with a tool call
  * still waiting on input or approval is not folded at all.
  */
 
 import { isToolPartType, isTransparentPart } from "./agent-flow-grouping"
+import { taskCallRefused } from "./session-tasks"
 
 /** Part types that are process, wherever they sit in the message. */
 const PROCESS_PART_TYPES: ReadonlySet<string> = new Set([
@@ -39,7 +42,7 @@ export interface TurnFold {
   folded: ReadonlySet<number>
   /** Tool calls inside the fold. */
   toolCount: number
-  /** Tool calls inside the fold that ended in an error. */
+  /** Tool calls inside the fold that ended in an error or changed nothing. */
   failedCount: number
   /** Reasoning blocks inside the fold. */
   reasoningCount: number
@@ -47,10 +50,24 @@ export interface TurnFold {
 
 type FoldablePart = { type?: string; state?: string; text?: string }
 
-function isProcessPart(part: FoldablePart): boolean {
+/** Whether a tool call is the turn's result rather than a step towards it. */
+type IsResult<P> = (part: P) => boolean
+
+const NO_RESULTS = () => false
+
+function isProcessPart<P extends FoldablePart>(part: P, isResult: IsResult<P>): boolean {
   const type = part?.type
   if (!type) return false
-  return isToolPartType(type) || PROCESS_PART_TYPES.has(type)
+  return isToolPartType(type) ? !isResult(part) : PROCESS_PART_TYPES.has(type)
+}
+
+/**
+ * Whether a tool call did not do what it was called for: it ended in an error,
+ * or it is a task update the host refused, which some hosts answer in prose
+ * with no error flag.
+ */
+export function toolCallFailed(part: { type?: string; state?: string; output?: unknown }): boolean {
+  return part.state === "output-error" || taskCallRefused(part)
 }
 
 function isProseText(part: FoldablePart): boolean {
@@ -61,11 +78,14 @@ function isProseText(part: FoldablePart): boolean {
  * Split a finished turn into the folded process and what stays visible, or
  * `null` when the turn should render unfolded.
  */
-export function foldTurnParts<P extends FoldablePart>(parts: readonly P[]): TurnFold | null {
+export function foldTurnParts<P extends FoldablePart>(
+  parts: readonly P[],
+  isResult: IsResult<P> = NO_RESULTS
+): TurnFold | null {
   for (const part of parts) {
     if (isToolPartType(part?.type) && part.state && PENDING_TOOL_STATES.has(part.state)) return null
   }
-  return foldParts(parts, () => true)
+  return foldParts(parts, () => true, isResult)
 }
 
 /**
@@ -81,9 +101,14 @@ export function foldTurnParts<P extends FoldablePart>(parts: readonly P[]): Turn
  * nothing moves when the turn ends. `null` while nothing has settled yet.
  */
 export function foldStreamingTurnParts<P extends FoldablePart>(
-  parts: readonly P[]
+  parts: readonly P[],
+  isResult: IsResult<P> = NO_RESULTS
 ): TurnFold | null {
-  return foldParts(parts, (part, index) => isSettledProcessPart(part, index < parts.length - 1))
+  return foldParts(
+    parts,
+    (part, index) => isSettledProcessPart(part, index < parts.length - 1),
+    isResult
+  )
 }
 
 /**
@@ -104,18 +129,19 @@ function isSettledProcessPart(part: FoldablePart, followed: boolean): boolean {
 
 function foldParts<P extends FoldablePart>(
   parts: readonly P[],
-  settled: (part: P, index: number) => boolean
+  settled: (part: P, index: number) => boolean,
+  isResult: IsResult<P>
 ): TurnFold | null {
   let toolCount = 0
   let failedCount = 0
   let reasoningCount = 0
   const folded = new Set<number>()
   parts.forEach((part, index) => {
-    if (!isProcessPart(part) || !settled(part, index)) return
+    if (!isProcessPart(part, isResult) || !settled(part, index)) return
     folded.add(index)
     if (isToolPartType(part.type)) {
       toolCount += 1
-      if (part.state === "output-error") failedCount += 1
+      if (toolCallFailed(part)) failedCount += 1
     } else if (part.type === "reasoning") {
       reasoningCount += 1
     }

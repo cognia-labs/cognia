@@ -104,6 +104,42 @@ export function taskCallRefused(part: { state?: unknown; output?: unknown }): bo
   return kind !== null && callOutcome(kind, part.state, part.output) === "refused"
 }
 
+/** What a refused task call was about and the host's reason, as far as it gave one. */
+export interface TaskCallRefusal {
+  /** The task's id, for an update. */
+  taskId?: string
+  /** The task's subject, where the call named one. */
+  subject?: string
+  reason?: string
+}
+
+/** Why a task tool call changed nothing, or null when it did or may still. */
+export function taskCallRefusal(part: {
+  state?: unknown
+  input?: unknown
+  output?: unknown
+  errorText?: unknown
+  approval?: { reason?: unknown }
+}): TaskCallRefusal | null {
+  if (!taskCallRefused(part)) return null
+  const input = (part.input ?? {}) as Record<string, unknown>
+  const id = typeof input.taskId === "number" ? String(input.taskId) : input.taskId
+  const text = outputText(part.output)
+  const json = parseJsonObject(text ?? part.output)
+  const reason = [
+    part.errorText,
+    part.approval?.reason,
+    json ? (json.error ?? json.message ?? json.reason) : text,
+  ].find((value): value is string => typeof value === "string" && value.trim().length > 0)
+  return {
+    ...(typeof id === "string" && id ? { taskId: id } : {}),
+    ...(typeof input.subject === "string" && input.subject.trim()
+      ? { subject: input.subject.trim() }
+      : {}),
+    ...(reason ? { reason: reason.trim() } : {}),
+  }
+}
+
 const eventCache = new WeakMap<UIMessage, TaskToolEvent[]>()
 
 function extractEvents(message: UIMessage): TaskToolEvent[] {

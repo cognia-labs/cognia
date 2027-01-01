@@ -70,6 +70,28 @@ describe("SourcesPart", () => {
     expect(screen.getByTestId("sources-part-section-twin-rag")).toBeTruthy()
   })
 
+  it("tells a degraded memory search from one that found nothing", () => {
+    const { rerender } = render(
+      <SourcesPart part={{ type: "sources", sources: [], memoryDegraded: true }} />
+    )
+    expect(screen.getByRole("status")).toBe(screen.getByTestId("sources-part-memory-degraded"))
+
+    rerender(
+      <SourcesPart
+        part={{
+          type: "sources",
+          sources: [{ id: "t1", title: "doc.md", origin: "twin-rag" }],
+          twinDegraded: true,
+          memoryDegraded: true,
+        }}
+      />
+    )
+    expect(screen.getAllByRole("status")).toHaveLength(2)
+
+    rerender(<SourcesPart part={{ type: "sources", sources: [] }} />)
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
   it("renders no degraded notice on a healthy turn", () => {
     const part: SourcesPartType = {
       type: "sources",

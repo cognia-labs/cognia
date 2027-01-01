@@ -131,6 +131,51 @@ describe("TaskUpdateRow", () => {
     expect(screen.getByTestId("task-update-row")).toHaveTextContent('created:{"total":1}')
   })
 
+  it("says a run was partly refused, and which task and why once open", () => {
+    const create = {
+      type: "tool-TaskCreate",
+      toolCallId: "c1",
+      state: "output-available",
+      input: { subject: "Ship" },
+      output: "Task #1 created successfully: Ship",
+    }
+    const refused = {
+      type: "tool-TaskUpdate",
+      toolCallId: "c2",
+      state: "output-available",
+      input: { taskId: "1", status: "completed" },
+      output: "Interrupted: the task was not changed.",
+    }
+    seed(create, refused)
+    render(<TaskUpdateRow sessionId={SID} parts={[create, refused]} />)
+    const row = screen.getByTestId("task-update-row")
+    expect(row).toHaveTextContent('created:{"total":1}')
+    expect(row).toHaveTextContent('partlyRefused:{"count":1}')
+    expect(row).toHaveAttribute("data-status", "warning")
+
+    fireEvent.click(screen.getByTestId("task-update-row-toggle"))
+    expect(screen.getByTestId("task-update-refusals")).toHaveTextContent(
+      'refusedTaskReason:{"task":"Ship","reason":"Interrupted: the task was not changed."}'
+    )
+  })
+
+  it("opens to the reason when the only call was refused", () => {
+    const refused = {
+      type: "tool-TaskUpdate",
+      toolCallId: "c9",
+      state: "output-available",
+      input: { taskId: "9", status: "completed" },
+      output: "Task not found",
+    }
+    seed(refused)
+    render(<TaskUpdateRow sessionId={SID} parts={[refused]} />)
+    expect(screen.getByTestId("task-update-row")).toHaveTextContent("notApplied")
+    fireEvent.click(screen.getByTestId("task-update-row-toggle"))
+    expect(screen.getByTestId("task-update-refusals")).toHaveTextContent(
+      'refusedTaskReason:{"task":"#9","reason":"Task not found"}'
+    )
+  })
+
   it("is a static line for a call that changed nothing it can show", () => {
     render(<TaskUpdateRow parts={[{ type: "tool-TaskList", toolCallId: "l1" }]} />)
     expect(screen.getByTestId("task-update-row")).toHaveTextContent("viewed")

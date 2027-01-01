@@ -11,7 +11,7 @@
 import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { CreatedDocumentAction } from "./message-parts/created-document-action"
 import { ChatDocumentSessionContext } from "./markdown/chat-link-options"
-import { useTranscriptSessionId } from "./transcript-session-context"
+import { useMessageSessionId } from "./transcript-session-context"
 import { imageSliceInfoOfPart } from "@/lib/chat/attachments/image-slices"
 import { REMOTE_DOC_PART_KEY } from "@/lib/chat/attachments/remote-document"
 import {
@@ -20,7 +20,6 @@ import {
   MessageActions,
   MessageContent,
 } from "@/components/ai-elements/message"
-import { Reasoning } from "@/components/ai-elements/reasoning"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { MessageMetaLine, MessageShell } from "@/components/chat/message-shell"
 import {
@@ -35,13 +34,11 @@ import {
   MessageRenderProvider,
   useMessageRenderContext,
 } from "@/components/chat/message-render-context"
-import { ReasoningToolRow } from "@/components/chat/message-parts/reasoning-part"
-import { resolveChatStreamdownConfig } from "@/components/chat/markdown/chat-streamdown-config"
+import { ReasoningPart } from "@/components/chat/message-parts/reasoning-part"
 import {
   FINALIZED_MARKDOWN_LAZY_THRESHOLD,
   FinalizedLongTextPart,
   StreamingTextPart,
-  createStreamingComponents,
 } from "@/components/chat/streaming-text-part"
 import { A2UIPart } from "@/components/chat/message-parts/a2ui-part"
 import { AsyncQuestionsCard } from "@/components/chat/message-parts/async-questions-card"
@@ -89,8 +86,7 @@ import { DiagnosticsCard } from "@/components/chat/message-parts/diagnostics-car
 import { SlashCommandResultChip } from "@/components/chat/message-parts/slash-command-result-chip"
 import { VideoJobView } from "@/components/chat/video-generation/video-job-view"
 import { ShellJobView } from "@/components/chat/shell-job/shell-job-view"
-import { toolNameOf } from "@/components/chat/message-parts/mcp-tool-card"
-import { VIDEO_GENERATE_TOOL_NAME } from "@/lib/media/agent-tools"
+import { isResultToolPart, toolNameOf } from "@/components/chat/message-parts/mcp-tool-card"
 import {
   DIAGNOSTICS_PART_TYPE,
   isSystemMessageBlock,
@@ -120,6 +116,7 @@ import {
   SILENT_CONTROL_PART_TYPES,
 } from "@/lib/chat/agent-flow-grouping"
 import { transcriptActivityOf } from "@/lib/chat/transcript/turn-activity"
+import { taskCallRefused } from "@/lib/chat/session-tasks"
 import { foldStreamingTurnParts, foldTurnParts, type TurnFold } from "@/lib/chat/turn-fold"
 import { userBubbleClass } from "@/lib/chat/message-bubble"
 import { readReplyTo } from "@/lib/chat/reply-to"
@@ -227,12 +224,14 @@ import {
   messageTypedText,
   shareMessageContent,
 } from "@/lib/chat/message-share"
+import { isPartialTranscriptMessage } from "@/lib/chat/transcript/partial-message"
 import {
   barFoldHideClass,
   barFoldNeeds,
   foldedBarCommandIds,
   messageActionCommandsAt,
   resolveMessageActionCommands,
+  withheldMessageCommands,
   type MessageActionCommand,
   type MessageActionCommandId,
 } from "@/lib/chat/message-action-commands"
@@ -252,13 +251,8 @@ import { SessionPeerOriginBadge } from "@/components/chat/session-peer-origin-ba
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { dispatchComposerAppend } from "@/lib/chat/composer-append"
 import { useTranscriptSelectionHost } from "@/hooks/chat/use-transcript-selection"
+import { useMessagePartRenderer, useToolResultRenderer } from "@/hooks/plugins/use-plugin-renderers"
 import {
-  getMessagePartRenderer,
-  subscribeMessagePartRenderers,
-  getMessagePartRenderersRevision,
-} from "@/lib/plugin/api/message-part-renderers"
-import {
-  getToolResultRenderer,
   subscribeToolResultRenderers,
   getToolResultRenderersRevision,
 } from "@/lib/plugin/api/tool-result-renderers"
@@ -327,20 +321,11 @@ interface Props {
   messageDisplay?: ResolvedMessageDisplayOptions
 }
 
-function usePluginPartRegistryRevision(): number {
-  return useSyncExternalStore(
-    subscribeMessagePartRenderers,
-    getMessagePartRenderersRevision,
-    getMessagePartRenderersRevision
-  )
-}
-
 /**
- * Re-render the message when a plugin registers / unregisters a TOOL-RESULT
- * renderer. Separate from the part registry above because the tool branch is
- * chosen by `isStructuredMcpToolPart` during render — without this, enabling a
- * plugin mid-session would leave already-rendered tool calls on the generic
- * card forever.
+ * Which calls are results (`isResultToolPart`) shapes the whole row: what folds,
+ * what groups and what hides. So the row follows the tool-card registry; the
+ * cards themselves, and a plugin's own part types, follow their own key where
+ * they are drawn (`use-plugin-renderers`).
  */
 function usePluginToolRendererRevision(): number {
   return useSyncExternalStore(
@@ -374,7 +359,7 @@ function MessageRendererInner({
   const tActivity = useTranslations("inbox.activity.kind")
   // The commands this surface can carry out, when it supports only some,
   // and how a Host turn's folded reply opens the turn.
-  const { allowedCommands, expandTurn, storeless } = useMessageRenderContext()
+  const { allowedCommands, canMutate, expandTurn, storeless } = useMessageRenderContext()
   const tTurnFold = useTranslations("chat.turnFold")
   const isWithdrawn =
     (suppliedMessage as { metadata?: Record<string, unknown> }).metadata?.deletedAt !== undefined
@@ -391,10 +376,7 @@ function MessageRendererInner({
   const onEditResend =
     turnAdmissionMetaOf(message.metadata)?.state === "outcome_unknown" ? undefined : editResend
   useAgentFileAutoFollow({ parts: message.parts, isStreaming, projectRoot })
-  // Re-render when a plugin registers / unregisters a message-part renderer.
-  usePluginPartRegistryRevision()
-  // ...and likewise for tool-result cards.
-  usePluginToolRendererRevision()
+  const toolCardRevision = usePluginToolRendererRevision()
   const t = useTranslations("chat.message")
   // "Send (⌘/Ctrl+Enter)" names keys a phone does not have.
   const showKeyboardHints = useShowKeyboardHints()
@@ -425,33 +407,17 @@ function MessageRendererInner({
   // Non-null only inside a transcript that mounts selection mode; a read-only
   // transcript renders this same row and offers no "Select".
   const selectionHost = useTranscriptSelectionHost()
-  const branchSessionId =
-    (typeof (message as { metadata?: { sessionId?: unknown } }).metadata?.sessionId === "string"
-      ? ((message as { metadata?: { sessionId?: string } }).metadata!.sessionId as string)
-      : undefined) ?? activeSessionId
-  const transcriptSessionId = useTranscriptSessionId()
-  const documentSessionId =
-    (typeof (message as { sessionId?: unknown }).sessionId === "string"
-      ? (message as unknown as { sessionId: string }).sessionId
-      : undefined) ??
-    (typeof (message.metadata as { sessionId?: unknown } | undefined)?.sessionId === "string"
-      ? (message.metadata as { sessionId: string }).sessionId
-      : undefined) ??
-    // A live message has no session id yet; the transcript list knows whose it
-    // is (a side chat or an unfocused split pane is not the active session).
-    transcriptSessionId ??
-    activeSessionId
+  const rowSessionId = useMessageSessionId(message)
   // Reply, rerun, save and hand-back: the same work the phone's sheet does.
   const commands = useMessageCommands({
     message,
-    sessionId: branchSessionId ?? undefined,
-    documentSessionId,
+    sessionId: rowSessionId ?? undefined,
   })
   const { asideTargetSessionId, handBackTargetId, templateRun } = commands
   const sdkUserMessageId = (message.metadata as { sdkUserMessageId?: string } | undefined)
     ?.sdkUserMessageId
   const checkpointEnabled =
-    message.role === "user" && branchSessionId === activeSessionId && Boolean(sdkUserMessageId)
+    message.role === "user" && rowSessionId === activeSessionId && Boolean(sdkUserMessageId)
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
 
   const isBookmarked = useChatStore(
@@ -469,24 +435,24 @@ function MessageRendererInner({
   // member is writing right now, read off the member's live status rather
   // than the row's streaming flag, so two members replying at once each get
   // their own. A sealed reply has run metadata; a live one does not yet.
-  const memberStatus = useMemberStatus(branchSessionId ?? null, senderId ?? "")
+  const memberStatus = useMemberStatus(rowSessionId, senderId ?? "")
   const memberBusy =
     Boolean(senderId) &&
     message.role === "assistant" &&
     memberStatus === "thinking" &&
     !runMetadataOf(message)
   const stopSpeaker = useMemo(() => {
-    if (!memberBusy || !branchSessionId || !senderId) return undefined
+    if (!memberBusy || !rowSessionId || !senderId) return undefined
     return () => {
       // Lazy: the stop router reaches the process-wide runner, whose module
       // graph has no place in a renderer that only shows text.
       void import("@/lib/chat/room/stop-member").then(({ stopRoomMember }) =>
-        stopRoomMember(branchSessionId, senderId).catch((error: unknown) => {
+        stopRoomMember(rowSessionId, senderId).catch((error: unknown) => {
           loggers.chat.warn("stop member failed", { error: String(error) })
         })
       )
     }
-  }, [memberBusy, branchSessionId, senderId])
+  }, [memberBusy, rowSessionId, senderId])
   // Resolve the message author through `lib/chat/speaker.ts` (shared with the
   // prompt side) so shared-session `AuthorRef`, `senderId`, and IM group
   // `metadata.platformMessage.sender` all map consistently instead of falling
@@ -584,11 +550,17 @@ function MessageRendererInner({
           ? ({ type: "step-start" } as UIMessage["parts"][number])
           : part
       }),
-    [display, inboundA2UI, isInboundIM, message.parts, message.role, promptPreamble, replyTo]
-  )
-  const segments = useMemo(
-    () => groupAgentParts(presentationParts, agentFlowMode),
-    [presentationParts, agentFlowMode]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isResultToolPart` reads the registry
+    [
+      display,
+      inboundA2UI,
+      isInboundIM,
+      message.parts,
+      message.role,
+      promptPreamble,
+      replyTo,
+      toolCardRevision,
+    ]
   )
   // A turn folds its process under one "Worked for …" row and keeps the
   // conclusion on screen (`lib/chat/turn-fold.ts`). While the row is still
@@ -596,16 +568,31 @@ function MessageRendererInner({
   // settles and the running one stays open, so the turn already has its
   // finished shape and nothing moves when it ends.
   const turnLive = isStreaming || memberBusy
+  const turnFold = useMemo(
+    () =>
+      message.role === "assistant" && display.foldCompletedTurns
+        ? turnLive
+          ? foldStreamingTurnParts(presentationParts, isResultToolPart)
+          : foldTurnParts(presentationParts, isResultToolPart)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isResultToolPart` reads the registry
+    [message.role, turnLive, display.foldCompletedTurns, presentationParts, toolCardRevision]
+  )
+  const segments = useMemo(
+    () =>
+      groupAgentParts(presentationParts, agentFlowMode, {
+        isResult: isResultToolPart,
+        folded: turnFold?.folded,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isResultToolPart` reads the registry
+    [presentationParts, agentFlowMode, turnFold, toolCardRevision]
+  )
   // What a turn leaves behind once it ends: the workflows it fired
   // (`lib/chat/trigger-audit-ring`) and the memories it learned and recalled.
   // They sit in the footer line with the actions and the run summary, which
   // keeps a row reserved while the turn is live, instead of each opening a
   // line of its own under the body when the turn ends. Memory chips mount only
   // once the turn is done, so their liveQuery never runs per token.
-  const triggerSessionId =
-    typeof (message as { metadata?: { sessionId?: unknown } }).metadata?.sessionId === "string"
-      ? ((message as { metadata?: { sessionId?: string } }).metadata!.sessionId as string)
-      : null
   const inlineExpandedSources = display.sources === "expanded"
   // Derive from `presentationParts` so `display.sources === "hidden"` and
   // inbound-IM visibility filters apply uniformly to the toolbar trigger too.
@@ -624,9 +611,7 @@ function MessageRendererInner({
       className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden"
       data-testid="message-post-turn-chips"
     >
-      {triggerSessionId ? (
-        <TriggerBadge sessionId={triggerSessionId} messageId={message.id} />
-      ) : null}
+      {rowSessionId ? <TriggerBadge sessionId={rowSessionId} messageId={message.id} /> : null}
       {message.role === "assistant" && !isStreaming ? (
         <>
           <MemoryLearnedChip messageId={message.id} />
@@ -639,14 +624,28 @@ function MessageRendererInner({
       ) : null}
     </div>
   )
-  const turnFold = useMemo(
-    () =>
-      message.role === "assistant" && display.foldCompletedTurns
-        ? turnLive
-          ? foldStreamingTurnParts(presentationParts)
-          : foldTurnParts(presentationParts)
-        : null,
-    [message.role, turnLive, display.foldCompletedTurns, presentationParts]
+
+  const slotContext = useMemo(
+    () => ({ messageId: message.id, sessionId: rowSessionId ?? null, role: message.role }),
+    [message.id, message.role, rowSessionId]
+  )
+  // A plugin's own controls, beside the host's in every action mode. The slot is
+  // a query container, so its contents cannot size it: it takes what is left of
+  // the line, or a line of its own. Like the host's controls it is left out of a
+  // tool-only turn and of a message being edited; where a long press opens the
+  // host's (`actionSheetHost`), it stays under the message.
+  const pluginFooter = (
+    <div className="contents" data-message-actions="">
+      <PluginExtensionSlot
+        point="chat.message.footer"
+        className={cn(
+          "flex min-w-40 flex-1 items-center gap-1 empty:hidden",
+          display.actions === "hover" && HOVER_REVEAL_CLASS,
+          message.role === "user" && "justify-end"
+        )}
+        context={slotContext}
+      />
+    </div>
   )
 
   // A Host turn folded to its reply carries the turn's activity summary
@@ -716,31 +715,37 @@ function MessageRendererInner({
   // steer or rewrites history under a live stream — so it keys off the branch
   // session's status, not this row's live-tail flag.
   const sessionBusy = useChatStore((s) => {
-    const status = branchSessionId ? s.sessions[branchSessionId]?.status : undefined
+    const status = rowSessionId ? s.sessions[rowSessionId]?.status : undefined
     return status === "streaming" || status === "awaiting_approval"
+  })
+  const withheldCommands = withheldMessageCommands({
+    stored: canMutate?.(message.id, "row") ?? true,
+    partial: isPartialTranscriptMessage(message),
   })
   const messageActionCommands = useMemo(
     () =>
       resolveMessageActionCommands({
         role: message.role,
         hasContent: messageShareContent.hasContent,
-        hasSession: Boolean(branchSessionId),
+        hasSession: Boolean(rowSessionId),
         canEdit: Boolean(onEditResend),
         canRegenerate: Boolean(isLastAssistant && onRegenerate),
         canReadAloud: ttsEnabled,
         canBringBack: Boolean(handBackTargetId),
-        canRerunTemplate: Boolean(templateRun && branchSessionId),
-        canSaveAsMemory: Boolean(branchSessionId),
-        canSaveAsIssue: Boolean(branchSessionId),
+        canRerunTemplate: Boolean(templateRun && rowSessionId),
+        canSaveAsMemory: Boolean(rowSessionId),
+        canSaveAsIssue: Boolean(rowSessionId),
         canSelect: Boolean(selectionHost),
         canSendToMain: Boolean(asideTargetSessionId),
         allowed: allowedCommands,
+        withheld: withheldCommands,
         streaming: isStreaming || sessionBusy,
       }),
     [
       allowedCommands,
+      withheldCommands,
       asideTargetSessionId,
-      branchSessionId,
+      rowSessionId,
       selectionHost,
       handBackTargetId,
       isLastAssistant,
@@ -788,10 +793,7 @@ function MessageRendererInner({
   )
   const pluginItems = useMessagePluginItems({
     messageId: message.id,
-    sessionId:
-      typeof (message as { metadata?: { sessionId?: unknown } }).metadata?.sessionId === "string"
-        ? ((message as { metadata?: { sessionId?: string } }).metadata!.sessionId as string)
-        : undefined,
+    sessionId: rowSessionId ?? undefined,
   })
 
   // A turn that is nothing but tool calls has no prose to copy, quote, read
@@ -873,14 +875,12 @@ function MessageRendererInner({
   // share link — see `lib/chat/message-permalink.ts`.
   const [linkCopied, setLinkCopied] = useState(false)
   const handleCopyLink = useCallback(async () => {
-    if (!branchSessionId) return
-    const ok = await copy(
-      buildMessagePermalink({ sessionId: branchSessionId, messageId: message.id })
-    )
+    if (!rowSessionId) return
+    const ok = await copy(buildMessagePermalink({ sessionId: rowSessionId, messageId: message.id }))
     if (!ok) return
     setLinkCopied(true)
     window.setTimeout(() => setLinkCopied(false), COPY_FEEDBACK_MS)
-  }, [branchSessionId, message.id, copy])
+  }, [rowSessionId, message.id, copy])
 
   const handleShare = useCallback(async () => {
     // `shareMessageContent` owns the platform split (the Capacitor WebView has
@@ -901,22 +901,22 @@ function MessageRendererInner({
   }, [messageShareContent, t])
 
   const handleQuote = useCallback(() => {
-    if (!branchSessionId) return
+    if (!rowSessionId) return
     const content = messageTypedText(message).trim()
     if (!content) return
     const text = `${content
       .split("\n")
       .map((line) => `> ${line}`)
       .join("\n")}\n\n`
-    if (!dispatchComposerAppend({ text, sessionId: branchSessionId })) {
-      useComposerIntentStore.getState().stage(branchSessionId, {
+    if (!dispatchComposerAppend({ text, sessionId: rowSessionId })) {
+      useComposerIntentStore.getState().stage(rowSessionId, {
         candidateId: crypto.randomUUID(),
         prompt: text,
         mode: "append",
       })
       toast.info(t("quoteDraft"))
     }
-  }, [branchSessionId, message, t])
+  }, [rowSessionId, message, t])
 
   const usage = (message as { metadata?: { usage?: UsageInfo } }).metadata?.usage
 
@@ -1222,7 +1222,7 @@ function MessageRendererInner({
         if (!onRegenerate) return null
         return (
           <RegenerateMenuItems
-            sessionId={branchSessionId ?? undefined}
+            sessionId={rowSessionId ?? undefined}
             repliedBy={repliedBy}
             disabled={disabled}
             onRegenerate={onRegenerate}
@@ -1335,7 +1335,7 @@ function MessageRendererInner({
           intensity={display.motion === "expressive" ? "expressive" : "restrained"}
         >
           <TaskUpdateRow
-            sessionId={branchSessionId}
+            sessionId={rowSessionId}
             parts={segment.entries.map((entry) => entry.part)}
           />
         </MotionReveal>
@@ -1389,17 +1389,18 @@ function MessageRendererInner({
                 segment.entries[0]?.index ??
                 si
             )}
-            renderChild={(part, key, opts) =>
-              renderToolPart(
-                part,
-                key,
-                agentFlowMode,
-                opts,
-                message.id,
-                documentSessionId ?? undefined,
-                display.tools
-              )
-            }
+            renderChild={(part, key, opts) => (
+              <ToolCallRow
+                key={key}
+                part={part}
+                rowKey={key}
+                mode={agentFlowMode}
+                disclosure={opts}
+                messageId={message.id}
+                sessionId={rowSessionId ?? undefined}
+                visibility={display.tools}
+              />
+            )}
           />
         </MotionReveal>
       )
@@ -1416,7 +1417,7 @@ function MessageRendererInner({
           key={`${message.id}-video-${video.info.groupId}`}
           attachment={video}
           idPrefix={message.id}
-          sessionId={branchSessionId ?? undefined}
+          sessionId={rowSessionId ?? undefined}
         />
       )
     }
@@ -1428,7 +1429,7 @@ function MessageRendererInner({
       return (
         <div key={`${message.id}-image-gallery`}>
           <MessageImageGallery items={messageImageGallery.items} />
-          {branchSessionId
+          {rowSessionId
             ? [
                 ...new Set(
                   [...messageImageGallery.partIndexes].flatMap((partIndex) => {
@@ -1440,8 +1441,8 @@ function MessageRendererInner({
                 ),
               ].map((assetId) => (
                 <AttachmentSourceActions
-                  key={`${branchSessionId}:${assetId}`}
-                  sessionId={branchSessionId}
+                  key={`${rowSessionId}:${assetId}`}
+                  sessionId={rowSessionId}
                   assetId={assetId}
                 />
               ))
@@ -1474,7 +1475,7 @@ function MessageRendererInner({
         mentions={message.role === "user" ? mentions : null}
         characterById={characterById}
         messageId={message.id}
-        sessionId={documentSessionId ?? undefined}
+        sessionId={rowSessionId ?? undefined}
         mode={agentFlowMode}
         display={display}
         t={t}
@@ -1528,7 +1529,11 @@ function MessageRendererInner({
           isStreaming={isStreaming}
           onStopSpeaker={stopSpeaker}
         >
-          <PluginExtensionSlot point="chat.message.before" className="mb-1 empty:hidden" />
+          <PluginExtensionSlot
+            point="chat.message.before"
+            className="mb-1 empty:hidden"
+            context={slotContext}
+          />
 
           {editing ? (
             <div
@@ -1571,9 +1576,9 @@ function MessageRendererInner({
             // message as another version.
             <MessageImageCollectionProvider
               target={
-                branchSessionId
+                rowSessionId
                   ? {
-                      sessionId: branchSessionId,
+                      sessionId: rowSessionId,
                       messageId: message.id,
                       parts: message.parts,
                       isStreaming,
@@ -1592,7 +1597,7 @@ function MessageRendererInner({
                   "group-[.is-assistant]:w-full"
                 )}
               >
-                {replyTo ? <ReplyToQuote replyTo={replyTo} sessionId={branchSessionId} /> : null}
+                {replyTo ? <ReplyToQuote replyTo={replyTo} sessionId={rowSessionId} /> : null}
                 {promptPreamble ? (
                   <PromptPreambleCard
                     preamble={promptPreamble.preamble}
@@ -1618,7 +1623,7 @@ function MessageRendererInner({
                       key={message.id}
                       previewText={messageText}
                       message={message as { metadata?: Record<string, unknown> }}
-                      sessionId={documentSessionId}
+                      sessionId={rowSessionId}
                     >
                       {segments.map((segment, si) => renderSegment(segment, si))}
                       <SubagentTree parts={message.parts} mode={agentFlowMode} />
@@ -1673,27 +1678,29 @@ function MessageRendererInner({
 
           {/* The files this turn changed, from its own record. Self-hides for a
             turn that changed nothing or that the host did not track. */}
-          {message.role === "assistant" && !isStreaming && !memberBusy && branchSessionId ? (
-            <TurnChangesCard sessionId={branchSessionId} messageId={message.id} />
+          {message.role === "assistant" && !isStreaming && !memberBusy && rowSessionId ? (
+            <TurnChangesCard sessionId={rowSessionId} messageId={message.id} />
           ) : null}
 
           {/* Delivery state of a mid-run follow-up. Self-hides for every message
             that is not a pending steer. */}
-          <SteerStatusBadge message={message} sessionId={branchSessionId} />
+          <SteerStatusBadge message={message} sessionId={rowSessionId} />
           {/* Whether this turn ran at all: queued behind a held working tree,
             or failed before producing anything. Self-hides otherwise. */}
-          <TurnAdmissionBadge message={message} sessionId={branchSessionId} />
+          <TurnAdmissionBadge message={message} sessionId={rowSessionId} />
           <SessionPeerOriginBadge metadata={message.metadata} />
 
-          <PluginExtensionSlot point="chat.message.after" className="mt-1 empty:hidden" />
+          <PluginExtensionSlot
+            point="chat.message.after"
+            className="mt-1 empty:hidden"
+            context={slotContext}
+          />
 
           {/* ADR-0026 §5 §A — revived hover-action slot. Distinct from the */}
           {/* footer below: this slot is visible above the message body on hover, */}
           {/* the footer holds host copy/regenerate controls. */}
-          {/* User-side rows sit inside the shell body (a block), so `ml-auto`
-              only right-aligns them when the row is `w-fit` — a block-level
-              flex row with auto width ignores auto margins and pins to the
-              left under the right-aligned bubble. */}
+          {/* The slot is a query container, so its contents cannot size it: a
+              user's row keeps the full width and aligns inside it. */}
           {/* Unlike the host action bar above, this slot is hover-revealed
               unconditionally — so it needs the focus/touch reveals even more:
               without them a plugin that contributes a message action has NO
@@ -1706,8 +1713,9 @@ function MessageRendererInner({
               className={cn(
                 "mt-1 flex items-center gap-1 empty:hidden",
                 HOVER_REVEAL_CLASS,
-                message.role === "user" ? "ml-auto w-fit" : ""
+                message.role === "user" && "justify-end"
               )}
+              context={slotContext}
             />
           </div>
 
@@ -1778,12 +1786,8 @@ function MessageRendererInner({
                   {/* IM cross-links: forward this text to an IM conversation, or
                   lift an inbound IM message into a fresh main chat. Self-hide
                   when they do not apply. */}
-                  <MessageReactionAdd message={message} sessionId={branchSessionId} />
-                  <MessageImActions
-                    message={message}
-                    text={messageText}
-                    sessionId={branchSessionId}
-                  />
+                  <MessageReactionAdd message={message} sessionId={rowSessionId} />
+                  <MessageImActions message={message} text={messageText} sessionId={rowSessionId} />
 
                   {/* Overflow LAST. Everything above is a single-purpose button;
                   this one is the drawer the rest of the actions live in, and a
@@ -1836,11 +1840,12 @@ function MessageRendererInner({
                   ) : null}
 
                   <BranchNavigator message={message} className="mx-1" />
-                  {branchSessionId && (
-                    <BranchPointMarker sessionId={branchSessionId} messageId={message.id} />
+                  {rowSessionId && (
+                    <BranchPointMarker sessionId={rowSessionId} messageId={message.id} />
                   )}
                 </MessageActions>
               ) : null}
+              {pluginFooter}
               {hasToolbarSources ? (
                 <>
                   {inlineActionBar ? (
@@ -1854,7 +1859,7 @@ function MessageRendererInner({
                       aria-hidden="true"
                     />
                   ) : null}
-                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={documentSessionId} />
+                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={rowSessionId} />
                 </>
               ) : null}
               {hasReactions ? (
@@ -1872,7 +1877,7 @@ function MessageRendererInner({
                       aria-hidden="true"
                     />
                   ) : null}
-                  <MessageReactionPills message={message} sessionId={branchSessionId} />
+                  <MessageReactionPills message={message} sessionId={rowSessionId} />
                 </>
               ) : null}
               {/* Footer meta: the run summary line on the row's right end.
@@ -1928,18 +1933,15 @@ function MessageRendererInner({
                   <Fragment key={command.id}>{renderInlineCommand(command)}</Fragment>
                 ))}
 
-                {message.role === "user" &&
-                  sdkUserMessageId &&
-                  branchSessionId &&
-                  onRewindFiles && (
-                    <CheckpointAction
-                      checkpointId={sdkUserMessageId}
-                      enabled={checkpointEnabled}
-                      rewindFiles={(checkpointId, dryRun) =>
-                        onRewindFiles(branchSessionId, checkpointId, dryRun)
-                      }
-                    />
-                  )}
+                {message.role === "user" && sdkUserMessageId && rowSessionId && onRewindFiles && (
+                  <CheckpointAction
+                    checkpointId={sdkUserMessageId}
+                    enabled={checkpointEnabled}
+                    rewindFiles={(checkpointId, dryRun) =>
+                      onRewindFiles(rowSessionId, checkpointId, dryRun)
+                    }
+                  />
+                )}
 
                 {/* Both roles: assistant siblings come from regenerating, user
                 siblings from editing (which keeps the original rather than
@@ -1950,16 +1952,12 @@ function MessageRendererInner({
                 {/* Self-hides unless a cross-session branch was cut here. Shows the
                 fork where the decision was made, rather than only in the
                 header — scrolling a long thread reveals where it diverged. */}
-                {branchSessionId && (
-                  <BranchPointMarker sessionId={branchSessionId} messageId={message.id} />
+                {rowSessionId && (
+                  <BranchPointMarker sessionId={rowSessionId} messageId={message.id} />
                 )}
 
-                <MessageReactionAdd message={message} sessionId={branchSessionId} />
-                <MessageImActions
-                  message={message}
-                  text={messageText}
-                  sessionId={branchSessionId}
-                />
+                <MessageReactionAdd message={message} sessionId={rowSessionId} />
+                <MessageImActions message={message} text={messageText} sessionId={rowSessionId} />
 
                 {/* With every host command inline, the "…" holds only what
                 plugins contributed. */}
@@ -1982,12 +1980,8 @@ function MessageRendererInner({
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ) : null}
-
-                <PluginExtensionSlot
-                  point="chat.message.footer"
-                  className="flex items-center gap-1 empty:hidden"
-                />
               </MessageActions>
+              {pluginFooter}
               {hasToolbarSources ? (
                 <>
                   <span
@@ -1996,7 +1990,7 @@ function MessageRendererInner({
                     className="h-3.5 w-px shrink-0 bg-border/80"
                     aria-hidden="true"
                   />
-                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={documentSessionId} />
+                  <SourcesToolbarTrigger parts={sourcesParts} sessionId={rowSessionId} />
                 </>
               ) : null}
               {hasReactions ? (
@@ -2006,7 +2000,7 @@ function MessageRendererInner({
                     className="h-3.5 w-px shrink-0 bg-border/80"
                     aria-hidden="true"
                   />
-                  <MessageReactionPills message={message} sessionId={branchSessionId} />
+                  <MessageReactionPills message={message} sessionId={rowSessionId} />
                 </>
               ) : null}
               {postTurnChips}
@@ -2035,9 +2029,9 @@ function MessageRendererInner({
           )}
         </MessageShell>
 
-        {branchSessionId && (
+        {rowSessionId && (
           <BranchDialog
-            sessionId={branchSessionId}
+            sessionId={rowSessionId}
             messageId={message.id}
             open={branchOpen}
             onOpenChange={setBranchOpen}
@@ -2049,7 +2043,7 @@ function MessageRendererInner({
             open={retryOpen}
             onOpenChange={setRetryOpen}
             anchorRef={moreTriggerRef}
-            sessionId={branchSessionId ?? undefined}
+            sessionId={rowSessionId ?? undefined}
             repliedBy={repliedBy}
             onRegenerate={onRegenerate}
           />
@@ -2060,9 +2054,9 @@ function MessageRendererInner({
             overhead to disturb the message list's scroll bookkeeping (it broke
             the jump-pill's scroll-fencing tests). Same pattern as
             QuoteCardDialog below. */}
-        {truncateOpen && branchSessionId && (
+        {truncateOpen && rowSessionId && (
           <TruncateFromDialog
-            sessionId={branchSessionId}
+            sessionId={rowSessionId}
             messageId={message.id}
             open
             onOpenChange={setTruncateOpen}
@@ -2070,9 +2064,9 @@ function MessageRendererInner({
         )}
 
         {/* Mounted only while open, like the delete dialog above. */}
-        {restoreOpen && branchSessionId && (
+        {restoreOpen && rowSessionId && (
           <RestorePointDialog
-            sessionId={branchSessionId}
+            sessionId={rowSessionId}
             messageId={message.id}
             open
             onOpenChange={setRestoreOpen}
@@ -2085,7 +2079,7 @@ function MessageRendererInner({
                   checkpoint: {
                     eligible: checkpointEnabled,
                     rewindFiles: (_checkpointId: string, dryRun: boolean) =>
-                      onRewindFiles(branchSessionId, sdkUserMessageId, dryRun),
+                      onRewindFiles(rowSessionId, sdkUserMessageId, dryRun),
                   },
                 }
               : {})}
@@ -2096,7 +2090,7 @@ function MessageRendererInner({
           <QuoteCardDialog
             open={cardOpen}
             onOpenChange={setCardOpen}
-            sessionId={(branchSessionId ?? documentSessionId) || undefined}
+            sessionId={rowSessionId ?? undefined}
             messageId={message.id}
             role={message.role}
             authorName={speakerName}
@@ -2196,6 +2190,7 @@ function shouldHideMessagePart(
   const typed = part as {
     type?: string
     state?: string
+    output?: unknown
     twinDegraded?: boolean
     memoryDegraded?: boolean
   }
@@ -2204,9 +2199,10 @@ function shouldHideMessagePart(
     return display.sources === "hidden" && !typed.twinDegraded && !typed.memoryDegraded
   }
   if (isToolPartType(typed.type) && display.tools === "hidden") {
-    // Only successful, settled tools may disappear. Running, failed and
-    // approval-sensitive states remain reachable regardless of preference.
-    return typed.state === "output-available"
+    // Only successful, settled steps may disappear. Running, failed, refused
+    // and approval-sensitive calls remain reachable regardless of preference,
+    // and so does a call whose card is what the turn produced.
+    return typed.state === "output-available" && !taskCallRefused(typed) && !isResultToolPart(part)
   }
   return false
 }
@@ -2284,82 +2280,113 @@ function toolDisclosureKey(
 }
 
 /**
- * Build a single tool-call element for standard/detailed modes (or a compact
- * row for simplified), plus the per-call plugin action slot. Shared by the
- * inline single-tool path and the activity group's `renderChild`, ensuring
- * grouped and standalone tools render identically — including the plugin
- * action slot inside simplified groups.
- *
- * The body itself lives in `ToolDetailBody` and is identical across modes; only
- * the chrome differs by mode. Grouped children receive controlled disclosure
- * state; standalone children retain their per-state default-open heuristic.
+ * One tool call of the transcript plus its per-call plugin actions: the same row
+ * whether the call stands alone or a group draws it. The body lives in
+ * `ToolDetailBody` and is identical across modes; only what opens by default
+ * differs.
  */
-function renderToolPart(
-  tp: ToolUIPart,
-  key: string,
-  mode: AgentFlowMode,
-  opts: ToolActivityChildOptions,
-  messageId: string | undefined,
-  sessionId: string | undefined,
+function ToolCallRow({
+  part,
+  rowKey,
+  mode,
+  disclosure,
+  messageId,
+  sessionId,
+  visibility,
+}: {
+  part: ToolUIPart
+  /** Names the row in the disclosure memory when the call has no id of its own. */
+  rowKey: string
+  mode: AgentFlowMode
+  /** A group drives the disclosure of its children. */
+  disclosure?: ToolActivityChildOptions
+  messageId: string | undefined
+  sessionId: string | undefined
   visibility: ResolvedMessageDisplayOptions["tools"]
-): React.ReactNode {
-  const slot = (
+}) {
+  const toolName = toolNameOf(part)
+  const pluginCard = useToolResultRenderer(toolName)
+  // A result opens in every mode: it is what the reader asked for, or what they
+  // are asked. A failed call and a still-running one open too (the trace, the
+  // live output); a settled step stays collapsed. Simplified mode keeps every
+  // step collapsed, and the reader's tool preference beats all of it.
+  const defaultOpen =
+    visibility === "expanded"
+      ? true
+      : visibility === "collapsed"
+        ? false
+        : isResultToolPart(part, pluginCard) ||
+          mode === "detailed" ||
+          (mode !== "simplified" &&
+            (part.state === "output-error" || part.state === "input-available"))
+
+  // Every mode draws the same row for the same call (`ToolCallView`): Bash the
+  // `$` prompt row, file tools the verb row, everything else the structured
+  // row.
+  return (
     <>
-      <CreatedDocumentAction part={tp} sessionId={sessionId} />
+      <ToolCallView
+        part={part}
+        sessionId={sessionId}
+        defaultOpen={defaultOpen}
+        expanded={disclosure?.expanded}
+        onToggle={disclosure?.onToggle}
+        // A standalone row remembers the reader's toggle by call identity; a
+        // grouped one is controlled by its group, which remembers it under the
+        // same key.
+        memoryKey={toolDisclosureKey(messageId, part, rowKey)}
+      />
+      <CreatedDocumentAction part={part} sessionId={sessionId} />
       <PluginExtensionSlot
         point="chat.tool-call.actions"
         className="mt-1 flex items-center gap-1 empty:hidden"
         context={{
-          toolName: tp.type,
-          toolState: tp.state,
-          toolInput: tp.input,
+          toolName: toolName ?? part.type,
+          toolCallId: part.toolCallId,
+          toolState: part.state,
+          toolInput: part.input,
           messageId,
           sessionId,
         }}
       />
     </>
   )
-  const preferenceOpen =
-    visibility === "expanded" ? true : visibility === "collapsed" ? false : undefined
-  // A standalone row remembers the reader's toggle by call identity; a grouped
-  // one is controlled by its group, which remembers it under the same key.
-  const memoryKey = toolDisclosureKey(messageId, tp, key)
+}
 
-  // A failed call and a still-running one open by default (the user needs the
-  // trace / the live output); a settled success stays collapsed — except a
-  // generated video, whose row IS the result the user asked for (its job card,
-  // then the video), and a card registered as the call's purpose (a proposal a
-  // person answers). Simplified mode keeps every row collapsed unless the
-  // reader's tool preference says otherwise.
-  const toolName = toolNameOf(tp)
-  const defaultOpen =
-    preferenceOpen ??
-    (mode !== "simplified" &&
-      (mode === "detailed" ||
-        tp.state === "output-error" ||
-        tp.state === "input-available" ||
-        toolName === VIDEO_GENERATE_TOOL_NAME ||
-        (toolName !== null && getToolResultRenderer(toolName)?.opensRow === true)))
-
-  // Every mode draws the same row for the same call (`ToolCallView`): Bash the
-  // `$` prompt row, file tools the verb row, everything else the structured
-  // row. The modes differ only in what opens by default.
-  const toolEl = (
-    <ToolCallView
-      part={tp}
-      sessionId={sessionId}
-      defaultOpen={defaultOpen}
-      expanded={opts.expanded}
-      onToggle={opts.onToggle}
-      memoryKey={memoryKey}
-    />
-  )
-
+/** A part whose type belongs to a plugin while one claims it, else the unknown-part card. */
+function PluginPart({
+  part,
+  messageId,
+  sessionId,
+  isStreaming,
+}: {
+  part: UIMessage["parts"][number]
+  messageId: string | undefined
+  sessionId: string | undefined
+  isStreaming: boolean
+}) {
+  const entry = useMessagePartRenderer(part.type)
+  // gap1 — unknown non-tool part: surface a debuggable fallback card instead
+  // of silently dropping it (mirrors the always-visible unknown-`tool-` card).
+  if (!entry) return <UnknownPartCard part={part} />
+  const PluginRenderer = entry.component
   return (
-    <React.Fragment key={key}>
-      {toolEl}
-      {slot}
-    </React.Fragment>
+    <>
+      <PluginSurface
+        pluginId={entry.pluginId}
+        surfaceId={`message-renderer:${entry.type}`}
+        formFactor="block"
+      >
+        <PluginRenderer part={part} messageId={messageId} isStreaming={isStreaming} />
+      </PluginSurface>
+      {/* UI companion to the `provider.message-renderer` runtime point: */}
+      {/* plugins can mount per-part actions beneath any rendered part. */}
+      <PluginExtensionSlot
+        point="chat.message-part.actions"
+        className="mt-1 flex items-center gap-1 empty:hidden"
+        context={{ partType: entry.type, messageId, sessionId, isStreaming }}
+      />
+    </>
   )
 }
 
@@ -2395,10 +2422,20 @@ function renderPart(
     }
     // By default sources live in the message action toolbar (`O8`); always keep
     // a twin-degraded warning inline regardless of whether other sources exist.
-    if (sourcesPart.twinDegraded) {
-      return <SourcesPart key={key} part={{ type: "sources", sources: [], twinDegraded: true }} />
-    }
-    return null
+    // A degraded memory search warns on the toolbar's trigger, and here when
+    // the reader keeps sources out of sight, trigger included.
+    const memoryDegraded = display.sources === "hidden" && sourcesPart.memoryDegraded === true
+    return sourcesPart.twinDegraded || memoryDegraded ? (
+      <SourcesPart
+        key={key}
+        part={{
+          type: "sources",
+          sources: [],
+          ...(sourcesPart.twinDegraded ? { twinDegraded: true } : {}),
+          ...(memoryDegraded ? { memoryDegraded: true } : {}),
+        }}
+      />
+    ) : null
   }
 
   if (type === "grounding") {
@@ -2492,6 +2529,7 @@ function renderPart(
           untrusted
           mentions={mentions ?? undefined}
           messageId={messageId}
+          anchorScope={key}
           markdown={display.markdown}
           className="size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
         />
@@ -2504,6 +2542,7 @@ function renderPart(
           key={key}
           text={text}
           messageId={messageId}
+          anchorScope={key}
           isStreaming={isStreaming}
           projectRoot={projectRoot}
           richControls={display.richControls}
@@ -2518,6 +2557,7 @@ function renderPart(
           key={key}
           text={text}
           messageId={messageId}
+          anchorScope={key}
           projectRoot={projectRoot}
           markdown={display.markdown}
           mentions={mentions ?? undefined}
@@ -2530,6 +2570,7 @@ function renderPart(
         key={key}
         content={text}
         messageId={messageId}
+        anchorScope={key}
         isStreaming={isStreaming}
         projectRoot={projectRoot}
         markdown={display.markdown}
@@ -2540,51 +2581,29 @@ function renderPart(
   }
 
   if (type === "reasoning") {
-    const text = (part as { text?: string }).text ?? ""
-    const reasoningMarkdown = resolveChatStreamdownConfig(display.markdown)
-    const stillStreaming = isStreaming && (part as { state?: string }).state !== "done"
-    // Detailed mode keeps the reasoning expanded; simplified keeps it collapsed;
-    // standard defers to the component's stream-aware auto open/close.
-    const reasoningDefaultOpen =
-      display.reasoning === "expanded"
-        ? true
-        : display.reasoning === "collapsed"
-          ? false
-          : mode === "detailed"
-            ? true
-            : mode === "simplified"
-              ? false
-              : undefined
     return (
-      <Reasoning
+      <ReasoningPart
         key={key}
-        isStreaming={stillStreaming}
-        defaultOpen={reasoningDefaultOpen}
-        // Keep a finished thinking block in place instead of auto-collapsing it
-        // the instant the answer streams in — the reasoning is part of the
-        // transcript and should stay readable.
-        closeOnFinish={false}
-        // The row joins the activity stream — no section spacing.
-        className="mb-0"
-      >
-        <ReasoningToolRow
-          text={reasoningMarkdown.config.preprocess(text)}
-          streamdownProps={{
-            // The answer body's configuration — fence renderers, sanitize
-            // and URL policy, line numbers, and the class-borne knobs.
-            className: reasoningMarkdown.config.className,
-            // Reasoning uses the same typography, but stays outside plugin URL matching.
-            components: createStreamingComponents(projectRoot, stillStreaming, undefined, false),
-            controls: { table: false },
-            isAnimating: stillStreaming,
-            lineNumbers: reasoningMarkdown.lineNumbers,
-            mode: stillStreaming ? "streaming" : "static",
-            plugins: reasoningMarkdown.plugins,
-            rehypePlugins: reasoningMarkdown.rehypePlugins,
-            urlTransform: reasoningMarkdown.urlTransform,
-          }}
-        />
-      </Reasoning>
+        text={(part as { text?: string }).text ?? ""}
+        isStreaming={isStreaming && (part as { state?: string }).state !== "done"}
+        // Detailed mode keeps the reasoning expanded; simplified keeps it collapsed;
+        // standard defers to the component's stream-aware auto open.
+        defaultOpen={
+          display.reasoning === "expanded"
+            ? true
+            : display.reasoning === "collapsed"
+              ? false
+              : mode === "detailed"
+                ? true
+                : mode === "simplified"
+                  ? false
+                  : undefined
+        }
+        memoryKey={rememberedDisclosureKey(messageId, "reasoning", key)}
+        projectRoot={projectRoot}
+        markdown={display.markdown}
+        richControls={display.richControls}
+      />
     )
   }
 
@@ -2622,13 +2641,12 @@ function renderPart(
     return (
       <div
         key={key}
-        role="status"
-        aria-live="polite"
         className="border-muted-foreground/30 text-muted-foreground border-l-2 pl-3 text-sm"
       >
         <MarkdownRenderer
           content={text}
           messageId={messageId}
+          anchorScope={key}
           isStreaming={isStreaming}
           projectRoot={projectRoot}
           markdown={display.markdown}
@@ -2703,50 +2721,38 @@ function renderPart(
     )
   }
 
-  // Plugin-contributed part types — checked before the generic tool fallback
-  // so a plugin can override custom types it owns, but AFTER the host's own
-  // hard-coded parts so plugins cannot shadow `artifact` / `a2ui` / etc.
-  const pluginEntry =
-    typeof type === "string" && !isToolPartType(type) ? getMessagePartRenderer(type) : undefined
-  if (pluginEntry) {
-    const PluginRenderer = pluginEntry.component
-    return (
-      <React.Fragment key={key}>
-        <PluginSurface
-          pluginId={pluginEntry.pluginId}
-          surfaceId={`message-renderer:${pluginEntry.type}`}
-          formFactor="block"
-        >
-          <PluginRenderer part={part} messageId={messageId} isStreaming={isStreaming} />
-        </PluginSurface>
-        {/* UI companion to the `provider.message-renderer` runtime point: */}
-        {/* plugins can mount per-part actions beneath any rendered part. */}
-        <PluginExtensionSlot
-          point="chat.message-part.actions"
-          className="mt-1 flex items-center gap-1 empty:hidden"
-          context={{ partType: pluginEntry.type, messageId, sessionId, isStreaming }}
-        />
-      </React.Fragment>
-    )
-  }
-
   // `dynamic-tool` is the AI SDK shape for a tool the client never declared
   // statically — imported transcripts and CLI handoff carry it, and every
   // other consumer (grouping, summaries, exports, ToolHeader/ToolBody) already
   // treats it as a tool call. Route it through the same renderer instead of
   // dropping it into the unknown-part card.
   if (isToolPartType(type)) {
-    const tp = part as ToolUIPart
-    // Delegate to the shared tool renderer (mode-aware: simplified row vs.
-    // standard/detailed card), which also appends the per-call plugin slot.
-    return renderToolPart(tp, key, mode, {}, messageId, sessionId, display.tools)
+    return (
+      <ToolCallRow
+        key={key}
+        part={part as ToolUIPart}
+        rowKey={key}
+        mode={mode}
+        messageId={messageId}
+        sessionId={sessionId}
+        visibility={display.tools}
+      />
+    )
   }
 
   // AI SDK structural/control parts carry no visible content — render nothing
   // (don't fall through to the unknown-part card and spam a box per step).
   if (typeof type === "string" && SILENT_CONTROL_PART_TYPES.has(type)) return null
 
-  // gap1 — unknown non-tool part: surface a debuggable fallback card instead
-  // of silently dropping it (mirrors the always-visible unknown-`tool-` card).
-  return <UnknownPartCard key={key} part={part} />
+  // Everything else is a plugin's own type. Last, so a plugin cannot shadow
+  // `artifact`, `a2ui` or any other part the host draws itself.
+  return (
+    <PluginPart
+      key={key}
+      part={part}
+      messageId={messageId}
+      sessionId={sessionId}
+      isStreaming={isStreaming}
+    />
+  )
 }

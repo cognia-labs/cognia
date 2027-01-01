@@ -4,7 +4,12 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { ToolUIPart } from "ai"
-import { MCPToolCard, isStructuredMcpToolPart, normalizeToolName } from "./mcp-tool-card"
+import {
+  MCPToolCard,
+  isResultToolPart,
+  isStructuredMcpToolPart,
+  normalizeToolName,
+} from "./mcp-tool-card"
 import {
   clearAllToolResultRenderers,
   registerToolResultRenderer,
@@ -43,6 +48,53 @@ const part = (type: string, output?: unknown, input?: unknown): ToolUIPart =>
     input,
     output,
   }) as unknown as ToolUIPart
+
+describe("isResultToolPart", () => {
+  afterEach(() => clearAllToolResultRenderers())
+  const call = (type: string, state = "output-available") => ({ type, state })
+
+  it("names the cards that are a deliverable or a question, under both spellings", () => {
+    for (const name of [
+      "video_generate",
+      "filespace_share",
+      "filespace_enable_webdav",
+      "propose_acceptance",
+      "propose_threads",
+      "spawn_task",
+      "wf_propose_batch",
+      "wf_apply_template",
+    ]) {
+      expect(isResultToolPart(call(`tool-${name}`))).toBe(true)
+      expect(isResultToolPart(call(`tool-mcp__cognia-plugin-tools__${name}`))).toBe(true)
+    }
+    expect(isResultToolPart(call("tool-ExitPlanMode"))).toBe(true)
+    expect(isResultToolPart(call("tool-mcp__cognia-tools__exit_plan_mode"))).toBe(true)
+    expect(isResultToolPart({ ...call("dynamic-tool"), toolName: "video_generate" } as never)).toBe(
+      true
+    )
+  })
+
+  it("leaves steps, prose and calls that failed as they are", () => {
+    for (const type of ["tool-Read", "tool-WebSearch", "tool-runtime_query", "tool-zoom", "text"]) {
+      expect(isResultToolPart(call(type))).toBe(false)
+    }
+    expect(isResultToolPart(call("tool-video_generate", "output-error"))).toBe(false)
+    expect(isResultToolPart(call("tool-video_generate", "output-denied"))).toBe(false)
+  })
+
+  it("includes a plugin card registered with opensRow, unless the host draws that tool", () => {
+    const Card = () => null
+    expect(isResultToolPart(call("tool-brief"))).toBe(false)
+    registerToolResultRenderer("p1", "brief", Card, { opensRow: true })
+    registerToolResultRenderer("p1", "lookup", Card)
+    registerToolResultRenderer("p1", "Read", Card, { opensRow: true })
+    registerToolResultRenderer("p1", "WebFetch", Card, { opensRow: true })
+    expect(isResultToolPart(call("tool-brief"))).toBe(true)
+    expect(isResultToolPart(call("tool-lookup"))).toBe(false)
+    expect(isResultToolPart(call("tool-Read"))).toBe(false)
+    expect(isResultToolPart(call("tool-WebFetch"))).toBe(false)
+  })
+})
 
 describe("isStructuredMcpToolPart", () => {
   it("routes acceptance proposals under both provider names", () => {

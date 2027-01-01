@@ -110,6 +110,36 @@ describe("groupAgentParts", () => {
     if (segs[1].kind === "tasks") expect(segs[1].entries.map((e) => e.index)).toEqual([2, 4, 5])
   })
 
+  it("stands a result call on its own row and groups the calls around it", () => {
+    const parts: P[] = [
+      { type: "tool-Read" },
+      { type: "tool-Grep" },
+      { type: "tool-video_generate" },
+      { type: "tool-Read" },
+      { type: "tool-Bash" },
+    ]
+    const segs = groupAgentParts(parts, "standard", {
+      isResult: (part) => part.type === "tool-video_generate",
+    })
+    expect(segs.map((s) => s.kind)).toEqual(["group", "single", "group"])
+    if (segs[1].kind === "single") expect(segs[1].entry.index).toBe(2)
+  })
+
+  it("ends a run where the turn's fold ends, for tools and for task updates", () => {
+    const tools: P[] = [{ type: "tool-Read" }, { type: "tool-Grep" }, { type: "tool-Bash" }]
+    // The last call is still running, so the fold holds only the first two.
+    const live = groupAgentParts(tools, "standard", { folded: new Set([0, 1]) })
+    expect(live.map((s) => s.kind)).toEqual(["group", "single"])
+    // Once it settles the three are one group again.
+    const settled = groupAgentParts(tools, "standard", { folded: new Set([0, 1, 2]) })
+    expect(settled.map((s) => s.kind)).toEqual(["group"])
+
+    const tasks: P[] = [{ type: "tool-TaskCreate" }, { type: "tool-TaskUpdate" }]
+    expect(groupAgentParts(tasks, "standard", { folded: new Set([0]) }).map((s) => s.kind)).toEqual(
+      ["tasks", "tasks"]
+    )
+  })
+
   it("splits task runs on prose", () => {
     const parts: P[] = [
       { type: "tool-TodoWrite" },

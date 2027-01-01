@@ -4,8 +4,10 @@
  * One transcript row for a run of task bookkeeping calls (`TodoWrite`, or
  * consecutive `TaskCreate` / `TaskUpdate` / `TaskList`): what the run changed —
  * "Done: Run the tests · Started: Deploy · 4/6" — expanding to the list as it
- * stood after it. The whole current list lives in the dock's Tasks panel; the
- * row of the latest change links there.
+ * stood after it. Calls of the run that were refused are counted beside what
+ * did change, and named with the host's reason once open. The whole current
+ * list lives in the dock's Tasks panel; the row of the latest change links
+ * there.
  *
  * Before/after come from the session's task timeline (`useSessionTaskTimeline`)
  * keyed by tool call id. A message rendered outside its session's store (a
@@ -24,6 +26,7 @@ import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { SESSION_TASKS_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-key"
 import {
   diffTaskSnapshots,
+  taskCallRefusal,
   taskCallRefused,
   taskToolKind,
   type SessionTaskTimeline,
@@ -99,7 +102,14 @@ export function TaskUpdateRow({ sessionId, parts, className }: TaskUpdateRowProp
   const streaming = typedParts.some(
     (part) => part.state === "input-streaming" || part.state === "input-available"
   )
-  const refused = !change && typedParts.some(taskCallRefused)
+  const refusals = useMemo(
+    () =>
+      typedParts.flatMap((part, index) => {
+        const refusal = taskCallRefusal(part)
+        return refusal ? [{ key: part.toolCallId ?? String(index), ...refusal }] : []
+      }),
+    [typedParts]
+  )
   const lastToolCallId = timeline.current?.lastToolCallId
   const latest =
     Boolean(sessionId && lastToolCallId) &&
@@ -129,26 +139,28 @@ export function TaskUpdateRow({ sessionId, parts, className }: TaskUpdateRowProp
       if (diff.removed.length > 0) summary.push(t("removed", { count: diff.removed.length }))
       if (summary.length === 0) summary.push(t("unchanged"))
     }
+    if (refusals.length > 0) summary.push(t("partlyRefused", { count: refusals.length }))
   } else {
-    summary.push(t(refused ? "notApplied" : "viewed"))
+    summary.push(t(refusals.length > 0 ? "notApplied" : "viewed"))
   }
 
   const dot: ToolDotStatus = streaming
     ? "running"
-    : refused
+    : refusals.length > 0
       ? "warning"
       : total > 0 && done === total
         ? "complete"
         : "pending"
   const text = summary.join(" · ")
   const items = change?.after ?? []
+  const expandable = items.length > 0 || refusals.length > 0
 
   return (
     <ToolRowShell
       className={cn("mb-1 w-full", className)}
       status={dot}
       open={open}
-      onToggle={items.length > 0 ? () => setOpen((v) => !v) : undefined}
+      onToggle={expandable ? () => setOpen((v) => !v) : undefined}
       ariaLabel={`${t("label")}: ${text}`}
       title={text}
       testId="task-update-row"
@@ -163,9 +175,28 @@ export function TaskUpdateRow({ sessionId, parts, className }: TaskUpdateRowProp
         ) : undefined
       }
     >
-      {items.length > 0 ? (
+      {expandable ? (
         <div className="mb-1 space-y-1.5 border-l pl-3 pt-1">
-          <TaskListView items={items} />
+          {refusals.length > 0 ? (
+            <ul className="space-y-0.5 text-xs text-warning-ink" data-testid="task-update-refusals">
+              {refusals.map(({ key, taskId, subject, reason }) => {
+                const task = subject ?? items.find((item) => item.id === taskId)?.title
+                const name = task ?? (taskId ? `#${taskId}` : null)
+                return (
+                  <li key={key} className="break-words">
+                    {name
+                      ? reason
+                        ? t("refusedTaskReason", { task: name, reason })
+                        : t("refusedTask", { task: name })
+                      : reason
+                        ? t("refusedCallReason", { reason })
+                        : t("refusedCall")}
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
+          {items.length > 0 ? <TaskListView items={items} /> : null}
           {latest && sessionId ? (
             <Button
               type="button"

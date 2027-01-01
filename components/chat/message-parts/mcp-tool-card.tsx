@@ -17,15 +17,15 @@
  * The host table is consulted FIRST, so a plugin can never shadow a built-in.
  */
 
-import { useSyncExternalStore } from "react"
 import type { DynamicToolUIPart, ToolUIPart } from "ai"
 import { ToolBody, type ToolPart } from "@/components/ai-elements/tool"
 import { hasMcpContent } from "@/lib/chat/parts-extensions"
+import { useToolResultRenderer } from "@/hooks/plugins/use-plugin-renderers"
 import {
   getToolResultRenderer,
-  getToolResultRenderersRevision,
-  subscribeToolResultRenderers,
+  type ToolResultRendererEntry,
 } from "@/lib/plugin/api/tool-result-renderers"
+import { VIDEO_GENERATE_TOOL_NAME } from "@/lib/media/agent-tools"
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { isFileToolPart } from "@/components/chat/message-parts/file-tool-part"
 import { McpContentBlocksCard } from "./mcp-renderers/mcp-content-blocks-card"
@@ -139,6 +139,25 @@ const REGISTRY: Record<string, CardComponent> = {
 }
 
 /**
+ * Built-in tools whose card is what the call was for: something made for the
+ * reader (a video, a share link, a plan) or something they are asked to answer
+ * (an acceptance, a task to start, suggested threads, a workflow change). The
+ * other cards draw a step's output better, and stay steps.
+ */
+const RESULT_TOOLS: ReadonlySet<string> = new Set([
+  VIDEO_GENERATE_TOOL_NAME,
+  FILESPACE_TOOL_NAMES.share,
+  FILESPACE_TOOL_NAMES.enableWebdav,
+  "exit_plan_mode",
+  "ExitPlanMode",
+  "propose_acceptance",
+  "spawn_task",
+  PROJECT_COORDINATOR_TOOL_NAMES.proposeThreads,
+  "wf_propose_batch",
+  "wf_apply_template",
+])
+
+/**
  * Cards that read `part.mcpContent` themselves. Every other card renders off
  * the flattened `output` string, so a result carrying real content blocks must
  * bypass it (see `McpCardWithFallback`) — otherwise the card silently drops the
@@ -197,16 +216,33 @@ export function isStructuredMcpToolPart(part: ToolPart): boolean {
 }
 
 /**
+ * True when this call's card is the turn's result and not a step towards it:
+ * the host's own list above, or a card registered with `opensRow`. Such
+ * a call stays on screen, open, on a row of its own. One that failed has no
+ * card to show and is a step like any other.
+ *
+ * `pluginCard` is for a caller that already follows the registry.
+ */
+export function isResultToolPart(
+  part: { type?: string; state?: string },
+  pluginCard?: ToolResultRendererEntry
+): boolean {
+  const toolName = toolNameOf(part as ToolPart)
+  if (toolName === null || part.state === "output-error" || part.state === "output-denied") {
+    return false
+  }
+  if (RESULT_TOOLS.has(toolName)) return true
+  if (toolName in REGISTRY || isFileToolPart(part as ToolPart)) return false
+  return (pluginCard ?? getToolResultRenderer(toolName))?.opensRow === true
+}
+
+/**
  * Returns the structured card for known tools when the payload parses; falls
  * back to the generic ToolBody otherwise so the user always sees *something*.
  */
 export function MCPToolCard({ part, sessionId }: { part: ToolPart; sessionId?: string }) {
-  // Subscribed, not read once: a plugin enabled AFTER this message rendered
-  // must repaint its tool cards. Reading the registry during render without
-  // subscribing is the classic "registered but never appears" bug.
-  usePluginToolResultRenderers()
-
   const toolName = toolNameOf(part)
+  const registered = useToolResultRenderer(toolName)
   if (toolName === null) return <McpToolBodyOrContent part={part} sessionId={sessionId} />
 
   const Card = REGISTRY[toolName]
@@ -226,7 +262,7 @@ export function MCPToolCard({ part, sessionId }: { part: ToolPart; sessionId?: s
   // File tools aren't in this registry any more (FileToolPart owns them
   // upstream), so the same no-shadowing rule is applied by name: a plugin may
   // not claim a file tool that lands here.
-  const pluginEntry = isFileToolPart(part) ? undefined : getToolResultRenderer(toolName)
+  const pluginEntry = isFileToolPart(part) ? undefined : registered
   if (pluginEntry) {
     const PluginCard = pluginEntry.component
     // Plugin cards are treated as rich-content-aware: registering for a tool IS
@@ -254,15 +290,6 @@ export function MCPToolCard({ part, sessionId }: { part: ToolPart; sessionId?: s
   }
 
   return <McpToolBodyOrContent part={part} sessionId={sessionId} />
-}
-
-/** Re-render this card whenever the plugin tool-result registry mutates. */
-function usePluginToolResultRenderers(): number {
-  return useSyncExternalStore(
-    subscribeToolResultRenderers,
-    getToolResultRenderersRevision,
-    getToolResultRenderersRevision
-  )
 }
 
 function McpCardWithFallback({

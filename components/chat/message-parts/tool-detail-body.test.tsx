@@ -3,9 +3,12 @@
  */
 
 import * as ReactForMocks from "react"
-import { render } from "@testing-library/react"
+import { act, render, screen as page } from "@testing-library/react"
+
+import { registerToolResultRenderer } from "@/lib/plugin/api/tool-result-renderers"
 
 import { ToolDetailBody, isBashToolPart } from "./tool-detail-body"
+
 jest.mock("@/components/agent/external-agent/goose-session-controls", () => ({
   GooseChildSessionLink: ({
     child,
@@ -226,6 +229,30 @@ describe("ToolDetailBody", () => {
     )
     expect(getByTestId("mcp-card")).toBeTruthy()
     expect(queryByTestId("tool-body")).toBeNull()
+  })
+
+  it("changes route when a plugin's card arrives or leaves while the body is open", () => {
+    render(
+      <ToolDetailBody
+        part={
+          {
+            type: "tool-live_lookup",
+            toolCallId: "c-live",
+            state: "output-available",
+            input: {},
+            output: "raw",
+          } as never
+        }
+      />
+    )
+    expect(page.queryByTestId("mcp-card")).toBeNull()
+    let unregister = () => {}
+    act(() => {
+      unregister = registerToolResultRenderer("p", "live_lookup", () => null)
+    })
+    expect(page.getByTestId("mcp-card")).toBeInTheDocument()
+    act(() => unregister())
+    expect(page.queryByTestId("mcp-card")).toBeNull()
   })
 
   // `EditCard` / `WriteCard` gate their "review in workbench" action on the

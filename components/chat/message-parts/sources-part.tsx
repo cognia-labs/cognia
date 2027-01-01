@@ -154,29 +154,37 @@ function partition(sources: SourcesPartItem[]): {
 
 export function SourcesPart({ part, className, defaultOpen }: SourcesPartProps) {
   const t = useTranslations("chat.sourcesPart")
+  const tMemory = useTranslations("chat.memoryChips")
   // Both the retrieval-only check (a `.every` pass) and the partition (an O(n)
   // bucketing that allocates four arrays) only depend on the sources array;
   // memoize them so unrelated parent re-renders don't repeat the work.
   const isRetrievalOnly = useMemo(() => isOnlyRetrieval(part.sources ?? []), [part.sources])
   const buckets = useMemo(() => partition(part.sources ?? []), [part.sources])
   const hasSources = Boolean(part.sources && part.sources.length > 0)
-  // A degraded twin turn must still render — the warning is the point — even
-  // when retrieval came back empty.
-  if (!hasSources && !part.twinDegraded) return null
+  // A degraded turn must still render — the warning is the point — even when
+  // retrieval came back empty.
+  const notices = [
+    part.twinDegraded ? { id: "sources-part-degraded", text: t("degradedNotice") } : null,
+    part.memoryDegraded
+      ? { id: "sources-part-memory-degraded", text: tMemory("degradedNotice") }
+      : null,
+  ].filter((notice) => notice !== null)
+  if (!hasSources && notices.length === 0) return null
 
-  const degradedNotice = part.twinDegraded ? (
+  const degradedNotice = notices.map((notice) => (
     <div
-      data-testid="sources-part-degraded"
+      key={notice.id}
+      data-testid={notice.id}
       role="status"
       className="not-prose my-2 flex items-start gap-1.5 text-xs text-warning-ink"
     >
       <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-      <span>{t("degradedNotice")}</span>
+      <span>{notice.text}</span>
     </div>
-  ) : null
+  ))
 
   // Degraded with no retrieved sources → the notice is all there is to show.
-  if (!hasSources) return degradedNotice
+  if (!hasSources) return <>{degradedNotice}</>
 
   // Default-open when the only sources are twin-* so the user discovers the
   // retrieval feedback without an extra click. Explicit prop wins.

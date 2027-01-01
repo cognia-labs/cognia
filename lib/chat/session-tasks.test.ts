@@ -5,6 +5,7 @@ import {
   diffTaskSnapshots,
   parseCreatedTaskId,
   parseTaskListOutput,
+  taskCallRefusal,
   taskCallRefused,
   taskToolKind,
 } from "./session-tasks"
@@ -237,6 +238,30 @@ describe("deriveSessionTasks", () => {
     const { current } = deriveSessionTasks([assistant(created("1", "Ship"), refused)])
     expect(current?.items[0]?.status).toBe("pending")
     expect(taskCallRefused(refused)).toBe(true)
+  })
+
+  it("says which task a refused call was about and why", () => {
+    expect(
+      taskCallRefusal(
+        tool("TaskUpdate", { taskId: 7, status: "completed" }, { output: "Task not found" })
+      )
+    ).toEqual({ taskId: "7", reason: "Task not found" })
+    expect(
+      taskCallRefusal(
+        tool(
+          "TaskUpdate",
+          { taskId: "1" },
+          { output: JSON.stringify({ success: false, error: "Blocked by #2" }) }
+        )
+      )
+    ).toEqual({ taskId: "1", reason: "Blocked by #2" })
+    expect(
+      taskCallRefusal({
+        ...tool("TaskCreate", { subject: "Ship" }, { state: "output-error" }),
+        errorText: "Quota reached",
+      })
+    ).toEqual({ subject: "Ship", reason: "Quota reached" })
+    expect(taskCallRefusal(created("1", "Ship"))).toBeNull()
   })
 
   it("keeps owners and prerequisites from lists, updates and their results", () => {

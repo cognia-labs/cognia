@@ -3,7 +3,7 @@
 
 import * as ReactForMocks from "react"
 
-const mockReasoningRow = jest.fn()
+const mockReasoningPart = jest.fn()
 
 jest.mock("sonner", () => {
   const toast = Object.assign(jest.fn(), {
@@ -85,17 +85,12 @@ jest.mock("./streaming-text-part", () => ({
     ),
 }))
 
-jest.mock("@/components/ai-elements/reasoning", () => ({
-  Reasoning: ({ children }: { children: ReactForMocks.ReactNode }) =>
-    ReactForMocks.createElement("div", { "data-test": "reasoning" }, children),
-}))
-
-// The row chrome itself (status dot, THINK verb, chevron, copy) is asserted in
-// `reasoning-part.test.tsx`; here we only need the props the renderer hands it.
+// The row and its body are asserted in `reasoning-part.test.tsx`; here we only
+// need the props the renderer hands it.
 jest.mock("@/components/chat/message-parts/reasoning-part", () => ({
-  ReasoningToolRow: (props: { text?: string; streamdownProps?: unknown }) => {
-    mockReasoningRow(props)
-    return ReactForMocks.createElement("div", { "data-test": "reasoning-row" }, props.text)
+  ReasoningPart: (props: { text?: string }) => {
+    mockReasoningPart(props)
+    return ReactForMocks.createElement("div", { "data-test": "reasoning" }, props.text)
   },
 }))
 
@@ -264,13 +259,22 @@ jest.mock("@/components/chat/message-parts/artifact-part", () => ({
 }))
 
 jest.mock("@/components/chat/message-parts/sources-part", () => ({
-  SourcesPart: () => ReactForMocks.createElement("div", { "data-test": "sources-part" }),
-  SourcesToolbarTrigger: ({ parts }: { parts: Array<{ sources?: unknown[] }> }) =>
+  SourcesPart: ({ part }: { part: { sources: unknown[]; memoryDegraded?: boolean } }) =>
+    ReactForMocks.createElement("div", {
+      "data-test": "sources-part",
+      "data-testid": part.memoryDegraded ? "memory-degraded" : "memory-fine",
+    }),
+  SourcesToolbarTrigger: ({
+    parts,
+  }: {
+    parts: Array<{ sources?: unknown[]; memoryDegraded?: boolean }>
+  }) =>
     ReactForMocks.createElement(
       "button",
       {
         type: "button",
         "data-testid": "message-sources-toolbar-trigger",
+        "data-degraded": parts.some((part) => part.memoryDegraded) || undefined,
       },
       `${parts.reduce((acc, part) => acc + (part.sources?.length ?? 0), 0)} sources`
     ),
@@ -461,6 +465,7 @@ jest.mock("@cognia/logging", () => {
 // here we only assert MessageRenderer's dispatch wiring).
 let mockFlowMode = "standard"
 let mockToolsVisibility = "auto"
+let mockSources = "collapsed"
 let mockActions: "hover" | "core" | "all" = "all"
 let mockFoldTurns = false
 jest.mock("@/components/chat/turn-changes-card", () => ({
@@ -507,7 +512,7 @@ jest.mock("@/hooks/chat/use-message-display", () => ({
     agentFlowMode: mockFlowMode,
     reasoning: "auto",
     tools: mockToolsVisibility,
-    sources: "collapsed",
+    sources: mockSources,
     foldCompletedTurns: mockFoldTurns,
     richControls: "hover",
     motion: "off",
@@ -568,6 +573,7 @@ import { act, render, screen, fireEvent, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import type { UIMessage } from "ai"
 import { TranscriptSessionProvider } from "./transcript-session-context"
+import { MessageRenderProvider } from "./message-render-context"
 import { HOVER_REVEAL_CLASS, MessageRenderer, messageAgentCatalogId } from "./message-renderer"
 import { TranscriptSelectionHostContext } from "@/hooks/chat/use-transcript-selection"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -740,9 +746,6 @@ describe("message actions from their placements (D10)", () => {
   const { registerContextMenuItem, __resetContextMenuRegistryForTesting } = jest.requireActual(
     "@/lib/plugin/context-menu/registry"
   ) as typeof import("@/lib/plugin/context-menu/registry")
-  const { MessageRenderProvider } = jest.requireActual(
-    "./message-render-context"
-  ) as typeof import("./message-render-context")
   const inSession = (message: UIMessage) =>
     ({ ...message, metadata: { sessionId: "s-actions" } }) as UIMessage
   const openMenu = () => {
@@ -837,7 +840,7 @@ describe("message actions from their placements (D10)", () => {
 
 beforeEach(() => {
   useChatStore.getState().clear()
-  mockReasoningRow.mockClear()
+  mockReasoningPart.mockClear()
 })
 
 // ── text rendering ────────────────────────────────────────────────────────────
@@ -979,75 +982,50 @@ describe("usage breakdown", () => {
 // ── reasoning parts ───────────────────────────────────────────────────────────
 
 describe("reasoning parts", () => {
-  it("renders a reasoning block as an activity row", () => {
-    const msg: UIMessage = {
-      id: "r1",
+  const thought = (id: string, state?: string): UIMessage =>
+    ({
+      id,
       role: "assistant",
-      parts: [{ type: "reasoning", text: "thinking…" }],
-    }
-    render(<MessageRenderer message={msg} />)
-    expect(document.querySelector("[data-test='reasoning']")).toBeTruthy()
-    expect(document.querySelector("[data-test='reasoning-row']")).toBeTruthy()
-    expect(mockReasoningRow.mock.calls.at(-1)?.[0].text).toBe("thinking…")
+      parts: [{ type: "reasoning", text: "thinking…", ...(state ? { state } : {}) }],
+    }) as UIMessage
+  const given = () => mockReasoningPart.mock.calls.at(-1)?.[0]
+
+  it("hands a thought its text and the settings its body shares with the answer", () => {
+    render(<MessageRenderer message={thought("r1", "streaming")} isStreaming projectRoot="/repo" />)
+    expect(given()).toMatchObject({
+      text: "thinking…",
+      isStreaming: true,
+      projectRoot: "/repo",
+      markdown: mockMarkdown,
+      richControls: "hover",
+    })
+    // The balanced preset leaves opening to the block itself.
+    expect(given().defaultOpen).toBeUndefined()
   })
 
-  it("reuses the shared Streamdown configuration for the row body", () => {
-    const msg: UIMessage = {
-      id: "r2",
-      role: "assistant",
-      parts: [{ type: "reasoning", text: "thinking…", state: "streaming" }],
-    }
-    render(<MessageRenderer message={msg} isStreaming projectRoot="/repo" />)
-
-    expect(mockReasoningRow.mock.calls.at(-1)?.[0].streamdownProps).toMatchObject({
-      className: "typeset typeset-chat",
-      controls: { table: false },
-      isAnimating: true,
-      mode: "streaming",
-      rehypePlugins: ["shared-rehype"],
-    })
-    const link = mockReasoningRow.mock.calls.at(-1)?.[0].streamdownProps.components.a({
-      href: "https://example.com/reasoning",
-      children: "Reasoning link",
-    })
-    expect(link.props.allowPlugins).toBe(false)
+  it("settles a thought that is done while its turn still streams", () => {
+    render(<MessageRenderer message={thought("r2", "done")} isStreaming />)
+    expect(given().isStreaming).toBe(false)
   })
 
-  it("gives reasoning bodies the same math classes as the answer body", () => {
-    // ADR-0127 — the reasoning body is a second Streamdown surface reading the
-    // same resolved knobs. It already carried code wrap / line numbers /
-    // plugins; the math pair was missing, so scaled or left-aligned math held
-    // in the answer and reverted inside the thinking block.
-    mockMarkdown.mathFontScale = 1.2
-    mockMarkdown.mathAlign = "left"
-    try {
-      const msg: UIMessage = {
-        id: "r-math",
-        role: "assistant",
-        parts: [{ type: "reasoning", text: "$$x^2$$", state: "done" }],
-      }
-      render(<MessageRenderer message={msg} />)
-      const className = mockReasoningRow.mock.calls.at(-1)?.[0].streamdownProps.className as string
-      expect(className).toContain("chat-math-lg")
-      expect(className).toContain("chat-math-left")
-    } finally {
-      mockMarkdown.mathFontScale = 1
-      mockMarkdown.mathAlign = "center"
-    }
+  it("remembers the reader's toggle per block", () => {
+    const message = thought("r3", "done")
+    message.parts.push({ type: "reasoning", text: "more", state: "done" })
+    render(<MessageRenderer message={message} />)
+    const keys = mockReasoningPart.mock.calls.map(([props]) => props.memoryKey)
+    expect(new Set(keys).size).toBe(2)
+    expect(keys.every((key) => key.includes("r3"))).toBe(true)
   })
 
-  it("switches completed reasoning to static Streamdown mode", () => {
-    const msg: UIMessage = {
-      id: "r3",
-      role: "assistant",
-      parts: [{ type: "reasoning", text: "done", state: "done" }],
-    }
-    render(<MessageRenderer message={msg} />)
-
-    expect(mockReasoningRow.mock.calls.at(-1)?.[0].streamdownProps).toMatchObject({
-      isAnimating: false,
-      mode: "static",
-    })
+  it("opens or closes a thought as the display mode asks", () => {
+    mockFlowMode = "detailed"
+    const { unmount } = render(<MessageRenderer message={thought("r4", "done")} />)
+    expect(given().defaultOpen).toBe(true)
+    unmount()
+    mockFlowMode = "simplified"
+    render(<MessageRenderer message={thought("r4", "done")} />)
+    expect(given().defaultOpen).toBe(false)
+    mockFlowMode = "standard"
   })
 })
 
@@ -1066,11 +1044,9 @@ describe("commentary parts", () => {
 
     render(<MessageRenderer message={msg} isStreaming />)
 
-    expect(
-      screen
-        .getAllByRole("status")
-        .find((node) => node.textContent?.includes("Checking the affected files"))
-    ).toBeDefined()
+    const commentary = screen.getByText("Checking the affected files")
+    // It grows a token at a time; the transcript's announcer says what is news.
+    expect(commentary.closest('[aria-live], [role="status"]')).toBeNull()
     expect(document.querySelector("[data-test='reasoning']")).toBeNull()
   })
 })
@@ -1133,6 +1109,39 @@ describe("memory transparency chips", () => {
     expect(screen.getByTestId("message-sources-toolbar-trigger")).toBeInTheDocument()
     expect(screen.queryByTestId("memory-recalled-chip")).not.toBeInTheDocument()
   })
+
+  it.each(["hidden", "collapsed", "expanded"])(
+    "tells a degraded memory search from an empty one with sources %s",
+    (visibility) => {
+      mockSources = visibility
+      const turn = (id: string, degraded: boolean) =>
+        ({
+          id,
+          role: "assistant",
+          parts: [
+            { type: "text", text: "answer" },
+            { type: "sources", sources: [], ...(degraded ? { memoryDegraded: true } : {}) },
+          ],
+        }) as unknown as UIMessage
+      // The toolbar's trigger warns where it is drawn; hidden sources leave no
+      // trigger, so there the notice stands in the message.
+      const warns = () =>
+        visibility === "collapsed"
+          ? screen.queryByTestId("message-sources-toolbar-trigger")?.dataset.degraded === "true"
+          : screen.queryByTestId("memory-degraded") !== null
+      try {
+        const { rerender } = render(<MessageRenderer message={turn("degraded", true)} />)
+        expect(warns()).toBe(true)
+        if (visibility !== "collapsed") {
+          expect(screen.queryByTestId("message-sources-toolbar-trigger")).toBeNull()
+        }
+        rerender(<MessageRenderer message={turn("empty", false)} />)
+        expect(warns()).toBe(false)
+      } finally {
+        mockSources = "collapsed"
+      }
+    }
+  )
 
   it("puts the chips in the footer line, which keeps its row while the turn is live (D14)", () => {
     const msg = {
@@ -1872,6 +1881,36 @@ describe("plugin message-part renderer", () => {
     errSpy.mockRestore()
   })
 
+  it("follows the registry on a message that is already on screen", () => {
+    const msg = {
+      id: "p-live",
+      role: "assistant",
+      parts: [{ type: "weather", city: "Beijing" }],
+    } as unknown as UIMessage
+    render(<MessageRenderer message={msg} />)
+    const card = () => document.querySelector("[data-test='weather-card']")
+    const draw =
+      (label: string) =>
+      ({ part }: { part: { type: string; city?: string } }) =>
+        ReactForMocks.createElement("div", { "data-test": "weather-card" }, `${label} ${part.city}`)
+    expect(card()).toBeNull()
+
+    let offA = () => {}
+    let offB = () => {}
+    act(() => {
+      offA = registerMessagePartRenderer("plugin-a", "weather", draw("A"))
+    })
+    expect(card()).toHaveTextContent("A Beijing")
+    act(() => {
+      offB = registerMessagePartRenderer("plugin-b", "weather", draw("B"))
+    })
+    expect(card()).toHaveTextContent("B Beijing")
+    act(() => offB())
+    expect(card()).toHaveTextContent("A Beijing")
+    act(() => offA())
+    expect(card()).toBeNull()
+  })
+
   it("does NOT delegate `tool-` types or host-owned parts to plugins", () => {
     const HostStub = ({ part }: { part: { type: string } }) =>
       ReactForMocks.createElement("div", { "data-test": "host-stub" }, part.type)
@@ -1896,6 +1935,105 @@ describe("plugin message-part renderer", () => {
     // this file as the generic `tool` wrapper). The plugin renderer must
     // NOT be selected.
     expect(document.querySelector("[data-test='host-stub']")).toBeNull()
+  })
+})
+
+describe("plugin slots around a message", () => {
+  const { createExtensionAPI, clearPluginExtensions } =
+    require("@/lib/plugin/api/extension-api") as typeof import("@/lib/plugin/api/extension-api")
+  type SlotProps = { context?: Record<string, unknown> }
+  const received = (point: string) => seen.filter((entry) => entry.point === point)
+  let seen: Array<{ point: string; context: Record<string, unknown> | undefined }> = []
+  const register = (point: string) =>
+    createExtensionAPI("slots").registerExtension(
+      point as never,
+      (({ context }: SlotProps) => {
+        seen.push({ point, context })
+        return ReactForMocks.createElement("button", { type: "button" }, point)
+      }) as never
+    )
+
+  beforeEach(() => {
+    seen = []
+  })
+  afterEach(() => {
+    act(() => clearPluginExtensions("slots"))
+    mockActions = "all"
+  })
+
+  it.each(["hover", "core", "all"] as const)(
+    "mounts the footer slot with actions=%s and says which message it is for",
+    (actions) => {
+      mockActions = actions
+      register("chat.message.footer")
+      render(
+        <MessageRenderer
+          message={{ ...assistantMsg("m-footer"), metadata: { sessionId: "s1" } } as UIMessage}
+        />
+      )
+      const button = screen.getByRole("button", { name: "chat.message.footer" })
+      expect(screen.getByTestId("message-action-line")).toContainElement(button)
+      expect(received("chat.message.footer").at(-1)?.context).toEqual({
+        messageId: "m-footer",
+        sessionId: "s1",
+        role: "assistant",
+      })
+    }
+  )
+
+  it("leaves the footer out of a tool-only turn, as it does the host's own actions", () => {
+    register("chat.message.footer")
+    render(
+      <MessageRenderer
+        message={
+          {
+            id: "m-tools",
+            role: "assistant",
+            parts: [{ type: "tool-Read", toolCallId: "c", state: "output-available", input: {} }],
+          } as unknown as UIMessage
+        }
+      />
+    )
+    expect(screen.queryByRole("button", { name: "chat.message.footer" })).toBeNull()
+  })
+
+  it("tells a tool action which tool, which call and which conversation", () => {
+    register("chat.tool-call.actions")
+    const dynamic = (toolName: string, toolCallId: string) => ({
+      type: "dynamic-tool",
+      toolName,
+      toolCallId,
+      state: "output-available",
+      input: {},
+      output: "ok",
+    })
+    render(
+      // A split pane's live row: it carries no session of its own.
+      <TranscriptSessionProvider sessionId="pane-2">
+        <MessageRenderer
+          message={
+            {
+              id: "m-dyn",
+              role: "assistant",
+              parts: [
+                dynamic("mcp__github__search", "c1"),
+                { type: "text", text: "then" },
+                dynamic("lookup", "c2"),
+              ],
+            } as unknown as UIMessage
+          }
+        />
+      </TranscriptSessionProvider>
+    )
+    const calls = new Map(
+      received("chat.tool-call.actions").map(({ context }) => [context?.toolCallId, context])
+    )
+    expect(calls.get("c1")).toMatchObject({
+      toolName: "mcp__github__search",
+      messageId: "m-dyn",
+      sessionId: "pane-2",
+    })
+    expect(calls.get("c2")).toMatchObject({ toolName: "lookup", sessionId: "pane-2" })
   })
 })
 
@@ -3363,6 +3501,50 @@ describe("a video_generate tool call", () => {
   })
 })
 
+describe("tools hidden by preference", () => {
+  afterEach(() => {
+    mockToolsVisibility = "auto"
+  })
+
+  it("still shows a result, a refusal and a failure, and hides the settled steps", () => {
+    mockToolsVisibility = "hidden"
+    const call = (type: string, toolCallId: string, extra: object) => ({
+      type,
+      toolCallId,
+      state: "output-available",
+      input: {},
+      ...extra,
+    })
+    render(
+      <MessageRenderer
+        message={
+          {
+            id: "a-hidden",
+            role: "assistant",
+            parts: [
+              call("tool-settled_step", "c1", { output: "fine" }),
+              call("tool-video_generate", "c2", { output: { ok: true, jobId: "vjob_1" } }),
+              { type: "text", text: "…" },
+              call("tool-broken_step", "c3", { state: "output-error", errorText: "no" }),
+              call("tool-TaskUpdate", "c4", { input: { taskId: "1" }, output: "Task not found" }),
+              { type: "text", text: "…" },
+              call("tool-TaskUpdate", "c5", {
+                input: { taskId: "1" },
+                output: "Updated task #1 status",
+              }),
+            ],
+          } as never
+        }
+      />
+    )
+    expect(
+      screen.getAllByTestId("structured-tool-part").map((row) => row.getAttribute("data-kind"))
+    ).toEqual(["video_generate", "broken_step"])
+    expect(screen.getAllByTestId("task-update-row")).toHaveLength(1)
+    expect(screen.getByTestId("task-update-row")).toHaveAttribute("data-status", "warning")
+  })
+})
+
 describe("a tool call whose registered card is its purpose", () => {
   const settledCall = (type: string) =>
     ({
@@ -3809,6 +3991,43 @@ describe("aside return actions", () => {
       mode: "append",
     })
   })
+})
+
+it("quotes a live reply of an unfocused pane into that pane's draft", async () => {
+  const { useComposerIntentStore } = await import("@/stores/chat/composer-intent-store")
+  useComposerIntentStore.setState({ pendingBySession: {} })
+  useChatStore.setState({ activeSessionId: "focused" })
+  render(
+    <TranscriptSessionProvider sessionId="pane">
+      <MessageRenderer message={assistantMsg("live", "quote this")} />
+    </TranscriptSessionProvider>
+  )
+  fireEvent.click(screen.getByRole("button", { name: "quoteLabel" }))
+  const { pendingBySession } = useComposerIntentStore.getState()
+  expect(pendingBySession["pane"]).toMatchObject({ prompt: "> quote this\n\n" })
+  expect(pendingBySession["focused"]).toBeUndefined()
+})
+
+it("offers no delete, branch or star on a row this device only reads", () => {
+  useChatStore.setState({ activeSessionId: "s1" })
+  const row = assistantMsg("paged", "from the Host")
+  const view = render(
+    <MessageRenderProvider value={{ canMutate: () => false }}>
+      <MessageRenderer message={row} />
+    </MessageRenderProvider>
+  )
+  expect(screen.getByRole("button", { name: "quoteLabel" })).toBeInTheDocument()
+  for (const name of ["truncateFromLabel", "branchLabel"])
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument()
+  view.unmount()
+
+  render(
+    <MessageRenderer
+      message={{ ...row, metadata: { transcriptPartial: true } } as unknown as UIMessage}
+    />
+  )
+  expect(screen.queryByRole("button", { name: "quoteLabel" })).not.toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "copyLabel" })).not.toBeInTheDocument()
 })
 
 it("provides a background message's own session to Markdown links", () => {

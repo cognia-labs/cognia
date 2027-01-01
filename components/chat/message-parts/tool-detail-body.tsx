@@ -41,6 +41,7 @@ import {
   isStructuredMcpToolPart,
   toolNameOf,
 } from "@/components/chat/message-parts/mcp-tool-card"
+import { useToolResultRenderer } from "@/hooks/plugins/use-plugin-renderers"
 import { TerminalToolBody } from "@/components/chat/message-parts/terminal-tool-part"
 import { FileToolBody, isFileToolPart } from "@/components/chat/message-parts/file-tool-part"
 import { resolveToolPartName } from "@/lib/chat/tool-summary"
@@ -85,6 +86,9 @@ export function ToolDetailBody({ part, sessionId }: ToolDetailBodyProps) {
 
 function RoutedToolDetailBody({ part, sessionId }: ToolDetailBodyProps) {
   const t = useTranslations("chat.message")
+  // Followed here because this is where the card is chosen: a plugin enabled
+  // after the row was drawn changes the route, not just the card.
+  useToolResultRenderer(toolNameOf(part))
   const native = (part as unknown as { toolMetadata?: ExternalAgentToolMetadata }).toolMetadata
     ?.nativeSubagent
   if (native?.runtime === "goose" && native.readOnly === true)
