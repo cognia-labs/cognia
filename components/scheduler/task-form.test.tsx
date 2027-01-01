@@ -591,10 +591,18 @@ describe("TaskForm", () => {
   })
 
   it.each([
-    ["a workflow is not run twice unless somebody says so", "workflow", undefined, 0, true],
-    ["a workflow keeps the retries it was given", "workflow", 2, 2, true],
-    ["other tasks keep the shared default", "chat", undefined, 3, false],
-  ])("retries: %s", async (_name, type, chosen, expected, hinted) => {
+    ["a workflow is not run twice unless somebody says so", "workflow", undefined, 0],
+    ["a workflow keeps the retries it was given", "workflow", 2, 2],
+    ["a script is not run twice unless somebody says so", "script", undefined, 0],
+    ["a script keeps the retries it was given", "script", 2, 2],
+    ["other tasks keep the shared default", "chat", undefined, 3],
+  ])("retries: %s", async (_name, type, chosen, expected) => {
+    const hint = type === "chat" ? undefined : `payload.${type}.retryHint`
+    const payload = {
+      workflow: { workflowId: "wf1" },
+      script: { language: "bash", code: "true" },
+      chat: { message: "hi" },
+    }[type]
     const onSubmit = jest.fn(
       async (_input: import("@/types/scheduler").CreateScheduledTaskInput) => undefined
     )
@@ -607,7 +615,7 @@ describe("TaskForm", () => {
             name: "Nightly",
             type,
             trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
-            payload: type === "workflow" ? { workflowId: "wf1" } : { message: "hi" },
+            payload,
             ...(chosen === undefined ? {} : { config: { maxRetries: chosen } }),
           } as never
         }
@@ -615,8 +623,7 @@ describe("TaskForm", () => {
     )
     const field = screen.getByLabelText("maxRetries")
     expect(field).toHaveValue(expected)
-    expect(screen.queryByText("payload.workflow.retryHint") !== null).toBe(hinted)
-    if (hinted) expect(field).toHaveAccessibleDescription("payload.workflow.retryHint")
+    expect(field).toHaveAccessibleDescription(hint ?? "")
 
     fireEvent.click(screen.getByTestId("scheduler-task-submit"))
     await screen.findByTestId("scheduler-task-form")

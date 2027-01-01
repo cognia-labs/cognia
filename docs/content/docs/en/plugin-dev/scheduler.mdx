@@ -137,6 +137,15 @@ Times are in seconds at this boundary.
 `retry.maxAttempts` counts retries after the first attempt.
 `maxAttempts: 2` runs a failing task up to three times.
 
+A handler can end the retries with the result of a failure:
+
+| Field | Value | Effect |
+| --- | --- | --- |
+| `retryable` | `false` | The run is not retried. Use it for an error that stays, such as a refused credential. |
+| `terminalReason` | `"delivery-uncertain"` | The work may have been done. The run is not retried, and its history asks the user to check first. |
+
+Without them, and for an error the handler throws, `retry` decides.
+
 The scheduler has two retry curves, so `backoffMultiplier` accepts two values.
 With `2`, the delay is `delaySeconds * 2^attempt` plus up to 25% jitter, capped by `maxRetryDelaySeconds`.
 With `1`, every retry waits `delaySeconds`, because the cap is set to the base delay.

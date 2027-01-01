@@ -190,7 +190,7 @@ export function toTaskTrigger(input: z.infer<typeof triggerSchema>): TaskTrigger
 export const payloadSchema = z
   .record(z.string(), z.unknown())
   .describe(
-    "Type-specific configuration. chat: { prompt, characterId?, sessionTitle?, model?, maxTurns? }. agent: { prompt, characterId (required) }. skill: { prompt, skillId (required), characterId? }. goal: { objective, characterId? }. plan: { planId }. agent-team: { teamId }. workflow: { workflowId }. external-agent: { prompt, agentId }. im-push: { adapterId, conversationKey, text }. background-command: { command, cwd, maxRuntimeMs? } (maxRuntimeMs kills the spawned process once it has run that long; omit for no limit). backup: { backupType?, destination? }."
+    "Type-specific configuration. chat: { prompt, characterId?, sessionTitle?, model?, maxTurns? }. agent: { prompt, characterId (required) }. skill: { prompt, skillId (required), characterId? }. goal: { objective, characterId? }. plan: { planId }. agent-team: { teamId }. workflow: { workflowId }. external-agent: { prompt, agentId }. im-push: { adapterId, conversationKey, text }. background-command: { command, cwd, maxRuntimeMs? } (maxRuntimeMs: the host stops the spawned process within seconds of this age; a process keeps the limit it started with, even if the task is deleted; omit for no limit). backup: { backupType?, destination? }."
   )
 
 const filterIds = z.array(z.string().min(1)).max(50).optional()

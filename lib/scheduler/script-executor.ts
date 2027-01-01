@@ -43,9 +43,21 @@ export interface ScriptRunRequest {
 }
 
 /** Runs one shell command to completion and returns the captured result. */
-export type ScriptRunner = (
-  request: ScriptRunRequest
-) => Promise<NativeEnvironmentResult & { exit_unknown?: boolean; supervisionError?: string }>
+export type ScriptRunner = (request: ScriptRunRequest) => Promise<
+  NativeEnvironmentResult & {
+    exit_unknown?: boolean
+    supervisionError?: string
+    /** The job that was told to stop and may still run: nothing confirmed its end. */
+    unconfirmedJobId?: string
+  }
+>
+
+/** What a run answers beyond the shared contract. */
+export type ScriptRunResult = TaskRunResult & {
+  supervision_failed?: true
+  /** See `unconfirmedJobId` of {@link ScriptRunner}. Kept to look the job up later. */
+  job_id?: string
+}
 
 export interface ExecuteScriptOptions {
   signal?: AbortSignal
@@ -87,6 +99,8 @@ export const shellExecScriptRunner: ScriptRunner = async ({
 const JOB_POLL_INTERVAL_MS = 500
 const JOB_READ_CHUNK_BYTES = 64 * 1024
 const JOB_STOP_REPLY_MS = 4_000
+/** How long a script that was told to stop may take to be confirmed as ended. */
+const JOB_STOP_CONFIRM_MS = 30_000
 const JOB_FINAL_READ_MS = 2_000
 
 /**
@@ -116,6 +130,9 @@ export const jobsSupervisorScriptRunner: ScriptRunner = async ({
     command,
     cwd,
     label: "scheduled script",
+    // For a script this runner can no longer reach. Later than its own stop, so
+    // that one decides whether the run timed out.
+    maxRuntimeMs: timeoutSecs * 1000 + JOB_STOP_CONFIRM_MS,
   })
   let offset = 0
   let output = ""
@@ -181,7 +198,8 @@ export const jobsSupervisorScriptRunner: ScriptRunner = async ({
     truncated ||= record.droppedOutputBytes > 0
   }
   if (status === "running") {
-    while (status === "running") {
+    const giveUpAt = Date.now() + JOB_STOP_CONFIRM_MS
+    while (status === "running" && Date.now() < giveUpAt) {
       const stopped = await withTimeout(
         jobs.killBackgroundJob(job.id),
         JOB_STOP_REPLY_MS,
@@ -195,6 +213,20 @@ export const jobsSupervisorScriptRunner: ScriptRunner = async ({
       const current = await inspect()
       if (current) observe(current)
       if (status === "running") await sleep(JOB_POLL_INTERVAL_MS)
+    }
+    if (status === "running") {
+      return {
+        stdout: output,
+        stderr: "",
+        exit_code: null,
+        exit_unknown: true,
+        supervisionError,
+        unconfirmedJobId: job.id,
+        cancelled: false,
+        timed_out: false,
+        stdout_truncated: true,
+        stderr_truncated: false,
+      }
     }
   } else {
     const record = await inspect()
@@ -303,16 +335,21 @@ function buildScriptCommand(action: InlineScriptPayload): string {
 export async function executeScript(
   action: ExecuteScriptAction,
   options: ExecuteScriptOptions = {}
-): Promise<TaskRunResult & { supervision_failed?: true }> {
+): Promise<ScriptRunResult> {
   const parsed = normalizeInlineScriptPayload(action)
   if (!parsed.ok) return { success: false, error: parsed.error }
   return executeInlineScript(parsed.payload, options)
 }
 
+function unconfirmedStop(jobId: string, cause?: string): string {
+  const text = `The script was told to stop, but nothing confirmed that it did: job ${jobId} may still run`
+  return cause ? `${text} (${cause})` : text
+}
+
 export async function executeInlineScript(
   script: InlineScriptPayload,
   options: ExecuteScriptOptions
-): Promise<TaskRunResult & { supervision_failed?: true }> {
+): Promise<ScriptRunResult> {
   if (!isTauri() && !hasCapability("shell")) {
     return {
       success: false,
@@ -343,8 +380,10 @@ export async function executeInlineScript(
     })
 
     const duration = Date.now() - start
-    const cancelled = options.signal?.aborted === true || result.cancelled === true
     const supervisionFailed = result.supervisionError !== undefined
+    const jobId = result.unconfirmedJobId
+    const cancelled =
+      jobId === undefined && (options.signal?.aborted === true || result.cancelled === true)
     const unknown =
       !cancelled && !result.timed_out && (result.exit_unknown === true || result.exit_code == null)
     const success =
@@ -355,6 +394,7 @@ export async function executeInlineScript(
       cancelled,
       ...(supervisionFailed && { supervision_failed: true as const }),
       exit_unknown: unknown,
+      ...(jobId !== undefined && { job_id: jobId }),
       timed_out: result.timed_out,
       stdout_truncated: result.stdout_truncated,
       stderr_truncated: result.stderr_truncated,
@@ -362,6 +402,7 @@ export async function executeInlineScript(
       stdout: result.stdout || undefined,
       stderr: result.stderr || undefined,
       error:
+        (jobId && unconfirmedStop(jobId, result.supervisionError)) ??
         result.supervisionError ??
         (cancelled
           ? "Script execution was cancelled"

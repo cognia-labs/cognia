@@ -885,6 +885,9 @@
     },
     "prompt": "提示词",
     "promptPlaceholder": "希望 Agent 做什么？",
+    "script": {
+      "retryHint": "重试会把整个脚本再运行一遍，已经发送或写入的内容也会重复。不在这里填写次数，脚本失败后就不会重试。"
+    },
     "sessionId": "已有对话 ID",
     "sessionIdPlaceholder": "留空则自动创建新对话",
     "sessionTitle": "对话标题（仅新建时生效）",
@@ -939,7 +942,7 @@
       "labelPlaceholder": "每晚测试",
       "maxRuntime": "最长运行时间（分钟）",
       "maxRuntimePlaceholder": "不限制",
-      "maxRuntimeHelp": "超过这个时长仍在运行的进程会被结束。留空表示一直运行到自然结束或应用关闭。"
+      "maxRuntimeHelp": "超过这个时长仍在运行的进程会被结束。之后调高上限或删除任务，不影响已经启动的进程。留空表示一直运行到自然结束或应用关闭。"
     },
     "permissionModeCapHelp": "本次运行的权限上限：只能降低 Agent 的权限模式，不能提高。",
     "permissionProfile": {
@@ -1326,7 +1329,7 @@
     "retryUnavailable": "执行失败，无法保存本次重试。",
     "runtimeExceeded": "超过运行时限，已停止。",
     "unsupportedOnHost": "当前主机不支持此任务类型。",
-    "deliveryUncertain": "智能体可能已收到此任务，请确认后再重试。",
+    "deliveryUncertain": "这次运行可能已经执行，请确认后再重新运行。",
     "resultNotSaved": "工作已完成，但保存失败。再次运行前请先检查结果。",
     "turnIncomplete": "智能体已停止，任务尚未完成。",
     "wakeupPausedLoop": "为避免重复唤醒，已暂停。",

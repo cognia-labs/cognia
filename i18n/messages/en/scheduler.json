@@ -885,6 +885,9 @@
     },
     "prompt": "Prompt",
     "promptPlaceholder": "What should the agent do?",
+    "script": {
+      "retryHint": "A retry runs the whole script again, including anything it already sent or wrote. A script that fails is not retried unless you set a number here."
+    },
     "sessionId": "Existing conversation id",
     "sessionIdPlaceholder": "leave empty to create a new one",
     "sessionTitle": "Conversation title (new conversations only)",
@@ -939,7 +942,7 @@
       "labelPlaceholder": "Nightly test run",
       "maxRuntime": "Maximum runtime (minutes)",
       "maxRuntimePlaceholder": "No limit",
-      "maxRuntimeHelp": "Kill the process if it is still running after this long. Leave blank to let it run until it finishes or the app closes."
+      "maxRuntimeHelp": "Kill the process if it is still running after this long. Raising the limit or deleting the task later does not change it for a process that has already started. Leave blank to let it run until it finishes or the app closes."
     },
     "permissionModeCapHelp": "A cap for this run: it can lower the agent's permission mode, never raise it.",
     "permissionProfile": {
@@ -1326,7 +1329,7 @@
     "retryUnavailable": "Failed. Could not save this retry.",
     "runtimeExceeded": "Stopped after exceeding the time limit.",
     "unsupportedOnHost": "This host cannot run this task type.",
-    "deliveryUncertain": "The agent may have received this task. Check before retrying.",
+    "deliveryUncertain": "This run may have done its work. Check before you run it again.",
     "resultNotSaved": "The work is done, but saving it failed. Check the result before running again.",
     "turnIncomplete": "The agent stopped before finishing the task.",
     "wakeupPausedLoop": "Paused to prevent a repeating wake-up.",

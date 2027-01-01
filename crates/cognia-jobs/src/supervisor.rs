@@ -37,7 +37,7 @@ use crate::limits::{
 };
 use crate::output::JobOutput;
 use crate::pipes::JobPipes;
-use crate::store::{JobEnd, JobStore};
+use crate::store::{JobEnd, JobStore, StartTerms};
 use crate::types::{
     now_ms, JobDelivery, JobError, JobExit, JobExpiring, JobOrigin, JobOutputSlice, JobOwner,
     JobRecord, JobStatus, JobStopCause, Result, SettledAt, SpawnJobRequest, StopReceipt,
@@ -529,6 +529,11 @@ pub struct JobSupervisor {
     /// Jobs that were admitted and have no row yet, with their owner. Each has
     /// a [`Place`].
     starting: Arc<Mutex<HashMap<String, JobOwner>>>,
+    /// Held by a start with a key until the key is stored: the same request can
+    /// come again while the first one is still at work.
+    keyed_start: tokio::sync::Mutex<()>,
+    /// A job with a limit of its own has started.
+    limit_set: Notify,
     // Owner-level proof, with no retained signalable identity after retirement.
     session_proofs: Mutex<HashMap<String, bool>>,
     admission: tokio::sync::RwLock<()>,
@@ -607,6 +612,8 @@ impl JobSupervisor {
             origins: Arc::new(Mutex::new(HashMap::new())),
             pending_records: Mutex::new(HashMap::new()),
             starting: Arc::new(Mutex::new(HashMap::new())),
+            keyed_start: tokio::sync::Mutex::new(()),
+            limit_set: Notify::new(),
             session_proofs: Mutex::new(HashMap::new()),
             admission: tokio::sync::RwLock::new(()),
             closed_sessions: Mutex::new(HashSet::new()),
@@ -942,7 +949,9 @@ impl JobSupervisor {
         })
     }
 
-    /// Start a background job. Returns as soon as the child is spawned.
+    /// Start a background job. Returns as soon as the child is spawned. A
+    /// request with the [`start_key`](SpawnJobRequest::start_key) of an earlier
+    /// one returns that one's job as it is now.
     pub async fn spawn(&self, req: SpawnJobRequest) -> Result<JobRecord> {
         self.spawn_with_origin(req, None).await
     }
@@ -1033,6 +1042,16 @@ impl JobSupervisor {
             })
         {
             return Err(JobError::Store("job origin admission is closed".into()));
+        }
+        let _keyed_start = match &req.start_key {
+            Some(_) => Some(self.keyed_start.lock().await),
+            None => None,
+        };
+        if let Some(key) = &req.start_key {
+            if let Some(known) = self.store.job_started_as(&req.owner, key)? {
+                log::info!("jobs: {} was started by this request before", known.id);
+                return Ok(known);
+            }
         }
         let id = uuid::Uuid::new_v4().to_string();
         // Kept until this function returns: the job has its row then, or none.
@@ -1229,6 +1248,10 @@ impl JobSupervisor {
             origin.as_ref(),
             delivery.as_ref(),
             process.as_ref(),
+            StartTerms {
+                key: req.start_key.as_deref(),
+                max_runtime_ms: req.max_runtime_ms,
+            },
         ) {
             #[cfg(unix)]
             group.lock().signal(libc::SIGKILL);
@@ -1267,6 +1290,9 @@ impl JobSupervisor {
         }
         self.pending_records.lock().remove(&id);
         new_log.keep();
+        if req.max_runtime_ms.is_some() {
+            self.limit_set.notify_one();
+        }
 
         // Waiter: owns the `Child`, so kill and wait never contend on a lock.
         let store = Arc::clone(&self.store);
@@ -2273,9 +2299,23 @@ impl JobSupervisor {
         self.live.lock().contains_key(job_id) || self.group_is_live(job_id)
     }
 
+    /// Wait until a job comes due, a job with a limit starts, or `longest` is
+    /// over. What is due already does not count: its stop was tried just now.
+    pub(crate) async fn until_next_deadline(&self, longest: Duration) {
+        let now = now_ms();
+        let due = self.store.next_due(now).unwrap_or_else(|error| {
+            log::warn!("jobs: the next deadline could not be read: {error}");
+            None
+        });
+        let pause = due.map_or(longest, |due| {
+            Duration::from_millis(due.saturating_sub(now).unsigned_abs()).min(longest)
+        });
+        let _ = tokio::time::timeout(pause, self.limit_set.notified()).await;
+    }
+
     /// Stop the jobs whose time is up, and tell of those whose time is nearly
-    /// up. Asked for once a minute, so a job that came due while the host was
-    /// off is stopped soon after it is back.
+    /// up. Asked for when the next one is due and at least once a minute, so a
+    /// job that came due while the host was off is stopped soon after it is back.
     pub(crate) async fn enforce_deadlines(&self, now_ms: i64) {
         let due = self.store.jobs_due(now_ms, false).unwrap_or_else(|error| {
             log::warn!("jobs: deadlines could not be read: {error}");
@@ -2324,6 +2364,11 @@ impl JobSupervisor {
     /// When each running job that has a deadline is stopped.
     pub(crate) fn deadlines(&self) -> Result<HashMap<String, i64>> {
         self.store.deadlines()
+    }
+
+    /// The jobs that were stopped because their time was up.
+    pub(crate) fn expired_jobs(&self) -> Result<HashSet<String>> {
+        self.store.expired_jobs()
     }
 
     /// Whether the host is on its way out.
@@ -2772,7 +2817,13 @@ mod tests {
             owner,
             windows_verbatim_arguments: false,
             label: None,
+            start_key: None,
+            max_runtime_ms: None,
         }
+    }
+
+    fn scheduled(id: &str) -> JobOwner {
+        JobOwner::ScheduledTask { task_id: id.into() }
     }
 
     #[cfg(unix)]
@@ -3460,6 +3511,148 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn asking_again_for_the_same_start_never_starts_a_second_process() {
+        let dir = TempDir::new().unwrap();
+        let ran = dir.path().join("ran");
+        let open = || {
+            let store = JobStore::new(dir.path().join("jobs.sqlite")).unwrap();
+            JobSupervisor::new(Arc::new(store), dir.path().join("logs"))
+        };
+        let request = |owner: JobOwner, key: &str| SpawnJobRequest {
+            start_key: Some(key.into()),
+            ..sh(&format!("echo x >> '{}'", ran.display()), owner)
+        };
+        let sup = open();
+        // The second request comes while the first one is still at work.
+        let (first, again) = tokio::join!(
+            sup.spawn(request(scheduled("nightly"), "slot-1")),
+            sup.spawn(request(scheduled("nightly"), "slot-1")),
+        );
+        let first = first.unwrap();
+        assert_eq!(first.id, again.unwrap().id);
+        await_live_dropped(&sup, &first.id).await;
+        let ended = sup
+            .spawn(request(scheduled("nightly"), "slot-1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (ended.id, ended.status),
+            (first.id.clone(), JobStatus::Exited)
+        );
+
+        // Another occurrence and another task are starts of their own.
+        for (owner, key) in [("nightly", "slot-2"), ("weekly", "slot-1")] {
+            let other = sup.spawn(request(scheduled(owner), key)).await.unwrap();
+            assert_ne!(other.id, first.id);
+            await_live_dropped(&sup, &other.id).await;
+        }
+        sup.shutdown().await.unwrap();
+        drop(sup);
+
+        let restarted = open();
+        restarted.reconcile_on_boot().unwrap();
+        let known = restarted
+            .spawn(request(scheduled("nightly"), "slot-1"))
+            .await
+            .unwrap();
+        assert_eq!(known.id, first.id);
+        assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 3);
+
+        // The key goes with the job when the history drops it.
+        restarted.store.delete(&first.id).unwrap();
+        let fresh = restarted
+            .spawn(request(scheduled("nightly"), "slot-1"))
+            .await
+            .unwrap();
+        assert_ne!(fresh.id, first.id);
+        await_live_dropped(&restarted, &fresh.id).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_that_failed_may_be_asked_for_again() {
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let request = |program: &str| SpawnJobRequest {
+            program: program.into(),
+            start_key: Some("slot".into()),
+            ..sh("true", scheduled("nightly"))
+        };
+        assert!(sup.spawn(request("/does/not/exist")).await.is_err());
+        let job = sup.spawn(request("/bin/sh")).await.unwrap();
+        assert_eq!(await_settled(&sup, &job.id).await.exit_code, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_limit_of_a_scheduled_job_is_kept_and_nobody_is_asked_about_it() {
+        const MINUTE: i64 = 60 * 1000;
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let told = Arc::new(Mutex::new(0));
+        let sink = Arc::clone(&told);
+        sup.on_expiring(Arc::new(move |_| *sink.lock() += 1));
+        let limited = sup
+            .spawn(SpawnJobRequest {
+                max_runtime_ms: Some(30 * MINUTE as u64),
+                ..sh("sleep 60", scheduled("nightly"))
+            })
+            .await
+            .unwrap();
+        let unlimited = sup
+            .spawn(sh("sleep 60", scheduled("weekly")))
+            .await
+            .unwrap();
+        let due = limited.started_at_ms + 30 * MINUTE;
+
+        sup.enforce_deadlines(due - 1).await;
+        assert!(is_alive(limited.pid.unwrap()));
+        assert_eq!(*told.lock(), 0);
+        assert!(sup.deadlines().unwrap().is_empty());
+        assert!(sup.extend_deadline(&limited.id).is_err());
+
+        sup.enforce_deadlines(due).await;
+        assert!(!is_alive(limited.pid.unwrap()));
+        assert_eq!(
+            await_settled(&sup, &limited.id).await.status,
+            JobStatus::Killed
+        );
+        assert!(is_alive(unlimited.pid.unwrap()));
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_limit_outlives_the_host_that_started_the_job() {
+        let dir = TempDir::new().unwrap();
+        let pid = orphan("sleep 60");
+        let store = Arc::new(JobStore::new_in_memory().unwrap());
+        let job = JobRecord {
+            owner: scheduled("nightly"),
+            ..running_row("left", pid)
+        };
+        let process = JobProcess {
+            started_at: ProcessIdentity::of(pid).unwrap().started_at,
+            host: gone_host(),
+        };
+        let terms = StartTerms {
+            max_runtime_ms: Some(1_000),
+            ..Default::default()
+        };
+        store
+            .insert_attributed(&job, None, None, Some(&process), terms)
+            .unwrap();
+        let sup = JobSupervisor::new(store, dir.path().join("logs"));
+        sup.reconcile_on_boot().unwrap();
+        sup.enforce_deadlines(job.started_at_ms + 999).await;
+        assert!(is_alive(pid));
+        sup.enforce_deadlines(job.started_at_ms + 1_000).await;
+        assert!(!is_alive(pid));
+        assert_eq!(await_settled(&sup, "left").await.status, JobStatus::Killed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn old_jobs_leave_the_history_together_with_their_log() {
         let dir = TempDir::new().unwrap();
         let sup = supervisor(&dir);
@@ -3853,6 +4046,7 @@ mod tests {
                 None,
                 Some(&delivery),
                 process.as_ref(),
+                StartTerms::default(),
             )
             .unwrap();
         store

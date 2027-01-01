@@ -2405,15 +2405,21 @@ export function TaskForm({
                 min={0}
                 max={10}
                 aria-describedby={
-                  f.taskType === "workflow" ? "task-workflow-retry-hint" : undefined
+                  f.taskType === "workflow" || f.taskType === "script"
+                    ? "task-retry-hint"
+                    : undefined
                 }
                 value={f.maxRetries ?? defaultMaxRetries(f.taskType)}
                 onChange={(e) => updateForm({ maxRetries: parseInt(e.target.value) || 0 })}
                 className="h-9 text-sm transition-all focus:ring-2 focus:ring-primary/20"
               />
-              {f.taskType === "workflow" ? (
-                <p id="task-workflow-retry-hint" className="text-xs text-muted-foreground">
-                  {t("payload.workflow.retryHint")}
+              {f.taskType === "workflow" || f.taskType === "script" ? (
+                <p id="task-retry-hint" className="text-xs text-muted-foreground">
+                  {t(
+                    f.taskType === "workflow"
+                      ? "payload.workflow.retryHint"
+                      : "payload.script.retryHint"
+                  )}
                 </p>
               ) : null}
             </div>

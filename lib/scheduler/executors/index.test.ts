@@ -4920,6 +4920,37 @@ describe("executeScriptTask", () => {
       if (cancelled) expect(result.error).toMatch(/cancelled/)
     }
   )
+  it.each([false, true])(
+    "records an unknown outcome when nothing confirms the stop (cancelled %s)",
+    async (cancelled) => {
+      const controller = new AbortController()
+      executeScriptMock.mockImplementationOnce(async () => {
+        if (cancelled) controller.abort("user-cancelled")
+        return {
+          success: false,
+          cancelled: false,
+          exit_unknown: true,
+          job_id: "job-9",
+          error: "job job-9 may still run",
+        }
+      })
+      const run = executeScriptTask(
+        makeTask({ payload: { language: "bash", code: "fixture", working_dir: "/tmp" } }),
+        makeExecution(),
+        controller.signal
+      )
+      await expect(run).resolves.toEqual({
+        success: false,
+        retryable: false,
+        terminalReason: "delivery-uncertain",
+        error: "job job-9 may still run",
+        output: { cancelled: false, exit_unknown: true, job_id: "job-9" },
+      })
+      const [state, stop] = settleTaskWorkspaceMock.mock.calls[0]
+      expect(state).toBe("failed")
+      await expect(stop).rejects.toThrow("job-9")
+    }
+  )
   it("keeps the native flags and stops retries when the outcome cannot be established", async () => {
     executeScriptMock.mockResolvedValueOnce({
       success: false,

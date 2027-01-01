@@ -15,8 +15,8 @@ use std::time::Duration;
 use crate::limits::SESSION_CLOSE_GRACE;
 use crate::persistent::{PersistentProcesses, RootHold, StillRunning};
 use crate::{
-    JobDelivery, JobOwner, JobStore, JobSupervisor, MonitorCondition, MonitorDelivery,
-    MonitorRegistry, SpawnJobRequest,
+    JobDelivery, JobOwner, JobStopCause, JobStore, JobSupervisor, MonitorCondition,
+    MonitorDelivery, MonitorRegistry, SpawnJobRequest,
 };
 use serde_json::{json, Value};
 
@@ -349,23 +349,32 @@ async fn dispatch_with_supervisor(
             .map_err(|e| e.to_string())?;
             // Keep JobRecord's Rust/source shape compatible. Liveness is an
             // optional wire field, separate from the leader's terminal status.
-            let (running, deadlines) = if lifecycle {
-                (vec![None; rows.len()], Default::default())
+            let (running, deadlines, expired) = if lifecycle {
+                (
+                    vec![None; rows.len()],
+                    Default::default(),
+                    Default::default(),
+                )
             } else {
                 let deadlines = sup.deadlines().map_err(|e| e.to_string())?;
-                (sup.process_groups_running(&rows), deadlines)
+                let expired = sup.expired_jobs().map_err(|e| e.to_string())?;
+                (sup.process_groups_running(&rows), deadlines, expired)
             };
             let jobs = rows
                 .into_iter()
                 .zip(running)
                 .map(|(row, running)| {
                     let expires_at_ms = deadlines.get(&row.id);
+                    let expired = expired.contains(&row.id);
                     let mut value = serde_json::to_value(row).map_err(|error| error.to_string())?;
                     if let Some(running) = running {
                         value["processGroupRunning"] = json!(running);
                     }
                     if let Some(expires_at_ms) = expires_at_ms {
                         value["expiresAtMs"] = json!(expires_at_ms);
+                    }
+                    if expired {
+                        value["stoppedBy"] = json!(JobStopCause::Expired);
                     }
                     Ok::<_, String>(value)
                 })
@@ -466,8 +475,9 @@ async fn dispatch_with_supervisor(
             {
                 return Err("a monitor's delivery must name the session it reports into".into());
             }
+            let start_key = optional_field::<String>(params, "startKey")?;
             let rec = reg
-                .register_delivered(condition, owner, expires_at_ms, label, delivery)
+                .register_keyed(condition, owner, expires_at_ms, label, delivery, start_key)
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(rec).map_err(|e| e.to_string())
         }
@@ -730,6 +740,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(list["jobs"][0]["processGroupRunning"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_carries_its_key_and_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = JobSupervisor::new(
+            Arc::new(JobStore::new_in_memory().unwrap()),
+            dir.path().join("logs"),
+        );
+        let request = json!({
+            "command": "sleep 60", "program": "/bin/sleep", "args": ["60"],
+            "cwd": dir.path(), "env": {},
+            "owner": { "kind": "scheduledTask", "taskId": "nightly" },
+            "startKey": "slot", "maxRuntimeMs": 50,
+        });
+        let job = dispatch_with_supervisor(&sup, "jobs.spawn", &request)
+            .await
+            .unwrap();
+        let again = dispatch_with_supervisor(&sup, "jobs.spawn", &request)
+            .await
+            .unwrap();
+        assert_eq!(again["id"], job["id"]);
+        let listed = || async {
+            let list = dispatch_with_supervisor(&sup, "jobs.list", &json!({}))
+                .await
+                .unwrap();
+            list["jobs"].as_array().unwrap().clone()
+        };
+        let running = listed().await;
+        assert_eq!(running.len(), 1);
+        assert!(running[0].get("stoppedBy").is_none());
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        sup.enforce_deadlines(crate::types::now_ms()).await;
+        let ended = listed().await;
+        assert_eq!(ended[0]["status"], "killed");
+        assert_eq!(ended[0]["stoppedBy"], "expired");
+
+        let person = json!({
+            "command": "sleep 60", "program": "/bin/sleep", "args": ["60"],
+            "cwd": dir.path(), "env": {},
+            "owner": { "kind": "scheduledTask", "taskId": "nightly" },
+            "startKey": "next slot", "maxRuntimeMs": 60_000,
+        });
+        let next = dispatch_with_supervisor(&sup, "jobs.spawn", &person)
+            .await
+            .unwrap();
+        dispatch_with_supervisor(&sup, "jobs.kill", &json!({ "jobId": next["id"] }))
+            .await
+            .unwrap();
+        let by_person = listed().await;
+        let by_person = by_person
+            .iter()
+            .find(|row| row["id"] == next["id"])
+            .unwrap();
+        assert_eq!(by_person["status"], "killed");
+        assert!(by_person.get("stoppedBy").is_none());
     }
 
     #[cfg(unix)]

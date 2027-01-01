@@ -36,8 +36,18 @@ pub async fn background_job_spawn_scheduled(
     command: String,
     cwd: PathBuf,
     label: Option<String>,
+    start_key: Option<String>,
+    max_runtime_ms: Option<u64>,
 ) -> Result<Value, String> {
-    commands::background_job_spawn_scheduled(task_id, command, cwd, label).await
+    commands::background_job_spawn_scheduled(
+        task_id,
+        command,
+        cwd,
+        label,
+        start_key,
+        max_runtime_ms,
+    )
+    .await
 }
 
 /// Start a shell command for an External Bridge MCP client (`shell_run`).
@@ -117,8 +127,16 @@ pub async fn background_monitor_register_scheduled(
     condition: MonitorCondition,
     expires_at_ms: Option<i64>,
     label: Option<String>,
+    start_key: Option<String>,
 ) -> Result<Value, String> {
-    commands::background_monitor_register_scheduled(task_id, condition, expires_at_ms, label).await
+    commands::background_monitor_register_scheduled(
+        task_id,
+        condition,
+        expires_at_ms,
+        label,
+        start_key,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -131,6 +149,8 @@ mod tests {
             "task-1".into(),
             "  ".into(),
             std::path::PathBuf::from("."),
+            None,
+            None,
             None,
         )
         .await;

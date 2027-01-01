@@ -355,6 +355,43 @@ describe("executePluginTask — activated handler dispatch", () => {
     expect(ctx.event).toBeUndefined()
   })
 
+  it.each([
+    ["says nothing", {}, {}],
+    ["refuses another attempt", { retryable: false }, { retryable: false }],
+    [
+      "cannot tell whether the work was done",
+      { terminalReason: "delivery-uncertain" },
+      { terminalReason: "delivery-uncertain" },
+    ],
+    ["allows what is the default anyway", { retryable: true }, {}],
+    ["uses a reason that is the host's to give", { terminalReason: "user-cancelled" }, {}],
+  ])("reports a failure of a handler that %s", async (_name, said, expected) => {
+    const failure = { success: false, error: "refused", ...said } as never
+    reg.registerPluginTaskHandler("p:fails", async () => failure)
+    await expect(
+      executePluginTask(
+        makeTask({ pluginId: "p", handler: "fails" }),
+        makeExecution(),
+        new AbortController().signal
+      )
+    ).resolves.toEqual({ success: false, output: undefined, error: "refused", ...expected })
+  })
+
+  it("reads neither from a handler that succeeded", async () => {
+    reg.registerPluginTaskHandler("p:fine", async () => ({
+      success: true,
+      retryable: false,
+      terminalReason: "delivery-uncertain",
+    }))
+    await expect(
+      executePluginTask(
+        makeTask({ pluginId: "p", handler: "fine" }),
+        makeExecution(),
+        new AbortController().signal
+      )
+    ).resolves.toEqual({ success: true, output: undefined, error: undefined })
+  })
+
   it("captures handler exceptions as a clean failure result", async () => {
     reg.registerPluginTaskHandler("p:err", async () => {
       throw new Error("boom")

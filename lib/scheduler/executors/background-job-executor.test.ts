@@ -27,7 +27,7 @@ const spawn = jest.mocked(spawnScheduledBackgroundJob)
 const register = jest.mocked(registerScheduledBackgroundMonitor)
 const task = (type: ScheduledTask["type"], payload: ScheduledTask["payload"]) =>
   ({ id: "task-1", name: "Nightly", type, payload, createdAt: new Date(1) }) as ScheduledTask
-const execution = {} as TaskExecution
+const execution = { id: "run-1" } as TaskExecution
 
 beforeEach(() => {
   jest.mocked(detectPlatform).mockReturnValue("tauri")
@@ -90,7 +90,11 @@ it("starts a scheduled-task-owned background command", async () => {
 
   await expect(
     executeBackgroundCommandTask(
-      task("background-command", { command: "pnpm build", cwd: "/workspace" }),
+      task("background-command", {
+        command: "pnpm build",
+        cwd: "/workspace",
+        maxRuntimeMs: 60_000.5,
+      }),
       execution,
       new AbortController().signal
     )
@@ -102,7 +106,47 @@ it("starts a scheduled-task-owned background command", async () => {
     command: "pnpm build",
     cwd: "/workspace",
     label: "Nightly",
+    startKey: "run-1",
+    maxRuntimeMs: 60_001,
   })
+})
+
+it("names the occurrence, so a retry asks for the same process and the next run for another", async () => {
+  const command = task("background-command", { command: "pnpm build", cwd: "/workspace" })
+  const monitor = task("monitor", { condition: { kind: "jobExit", jobId: "job-1" } })
+  const signal = new AbortController().signal
+  // The Host keeps one process per key; the first answer never arrives.
+  const started = new Map<string, string>()
+  let lost = true
+  const start = async ({ startKey }: { startKey?: string }) => {
+    const id = started.get(startKey!) ?? `started-${started.size + 1}`
+    started.set(startKey!, id)
+    if (lost) throw new Error("connection closed before the answer")
+    return { id, status: "running" }
+  }
+  spawn.mockImplementation(start as unknown as typeof spawnScheduledBackgroundJob)
+  register.mockImplementation(start as unknown as typeof registerScheduledBackgroundMonitor)
+
+  const first = { id: "run-1", originExecutionId: "run-1", retryAttempt: 0 } as TaskExecution
+  const retry = { id: "run-2", originExecutionId: "run-1", retryAttempt: 1 } as TaskExecution
+  const next = { id: "run-3", originExecutionId: "run-3", retryAttempt: 0 } as TaskExecution
+  for (const [execute, job, field] of [
+    [executeBackgroundCommandTask, command, "jobId"],
+    [executeMonitorTask, monitor, "monitorId"],
+  ] as const) {
+    started.clear()
+    lost = true
+    await expect(execute(job, first, signal)).resolves.toMatchObject({ success: false })
+    lost = false
+    await expect(execute(job, retry, signal)).resolves.toMatchObject({
+      success: true,
+      output: { [field]: "started-1" },
+    })
+    await expect(execute(job, next, signal)).resolves.toMatchObject({
+      output: { [field]: "started-2" },
+    })
+    expect(started.size).toBe(2)
+  }
 })
 
 it("registers a durable monitor and validates inputs before invoking", async () => {

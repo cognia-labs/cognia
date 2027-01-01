@@ -598,11 +598,15 @@ const schemas = {
   }),
   background_monitor_list: z.object({ owner: jobOwner.optional() }),
   background_monitor_cancel: z.object({ monitorId: z.string().min(1) }),
+  // `startKey` names the occurrence: asked for again, it returns the job or the
+  // monitor that the first request started.
   background_job_spawn_scheduled: z.object({
     taskId: z.string().min(1),
     command: z.string().min(1),
     cwd: z.string().min(1),
     label: z.string().optional(),
+    startKey: z.string().min(1).optional(),
+    maxRuntimeMs: z.number().int().positive().optional(),
   }),
   // A chat composer's `!` line. `program` + `args` are the argv the caller
   // built from its configured shell; `command` is the line as typed, shown in
@@ -620,6 +624,7 @@ const schemas = {
     condition: monitorCondition,
     expiresAtMs: z.number().int().optional(),
     label: z.string().optional(),
+    startKey: z.string().min(1).optional(),
   }),
 
   browser_capability: z.object({ workspaceId: z.string().min(1), userEnabled: z.boolean() }),

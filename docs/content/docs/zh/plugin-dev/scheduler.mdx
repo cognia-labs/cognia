@@ -137,6 +137,15 @@ handler 运行在 JavaScript 运行时中。
 `retry.maxAttempts` 统计的是首次尝试之后的重试次数。
 `maxAttempts: 2` 会让一个失败的任务最多运行三次。
 
+处理函数可以在失败结果中终止重试：
+
+| 字段 | 值 | 效果 |
+| --- | --- | --- |
+| `retryable` | `false` | 这次运行不再重试。用于不会自行消失的错误，例如凭据被拒绝。 |
+| `terminalReason` | `"delivery-uncertain"` | 工作可能已经完成。这次运行不再重试，历史记录会提示用户先确认。 |
+
+两者都不填，或处理函数抛出错误时，由 `retry` 决定。
+
 调度器只有两种重试曲线，因此 `backoffMultiplier` 只接受两个值。
 取 `2` 时，延迟为 `delaySeconds * 2^attempt` 加上至多 25% 的抖动，并以 `maxRetryDelaySeconds` 为上限。
 取 `1` 时，每次重试都等待 `delaySeconds`，因为上限被设为基础延迟。

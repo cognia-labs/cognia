@@ -2669,6 +2669,47 @@ describe("SchedulerDatabase", () => {
       const importantTasks = await schedulerDb.getFilteredTasks({ tags: ["important"] })
       expect(importantTasks.length).toBe(2)
     })
+
+    it("reads only the rows that the status and type indexes leave", async () => {
+      const create = (id: string, overrides: Partial<ScheduledTask>) =>
+        schedulerDb.createTask(createMockTask({ id, name: id, ...overrides }))
+      await create("chat-active", { type: "chat", status: "active", description: "Morning digest" })
+      await create("chat-paused", { type: "chat", status: "paused", projectId: "elsewhere" })
+      await create("goal-active", { type: "goal", status: "active", projectId: "here" })
+      await create("goal-paused", { type: "goal", status: "paused", projectId: "here" })
+      const { scheduledTasks } = getDb()
+      const read: string[] = []
+      const note = (row: { id: string }) => {
+        read.push(row.id)
+        return row
+      }
+      scheduledTasks.hook("reading", note)
+      const filtered = async (filter: Parameters<typeof schedulerDb.getFilteredTasks>[0]) => {
+        read.length = 0
+        const ids = (await schedulerDb.getFilteredTasks(filter)).map((task) => task.id).sort()
+        return { ids, read: [...new Set(read)].sort() }
+      }
+      try {
+        const only = (...ids: string[]) => ({ ids, read: ids })
+        expect(await filtered({ statuses: ["paused"], types: ["chat"] })).toEqual(
+          only("chat-paused")
+        )
+        expect(await filtered({ types: ["chat"] })).toEqual(only("chat-active", "chat-paused"))
+        expect(await filtered({ statuses: ["active"] })).toEqual(only("chat-active", "goal-active"))
+        expect(await filtered({ search: "DIGEST", types: ["chat"] })).toEqual({
+          ids: ["chat-active"],
+          read: ["chat-active", "chat-paused"],
+        })
+        // A task without a workspace belongs to every one of them.
+        expect((await filtered({ projectId: "here" })).ids).toEqual([
+          "chat-active",
+          "goal-active",
+          "goal-paused",
+        ])
+      } finally {
+        scheduledTasks.hook("reading").unsubscribe(note)
+      }
+    })
   })
 
   describe("Execution Operations", () => {

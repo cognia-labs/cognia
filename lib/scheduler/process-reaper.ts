@@ -1,15 +1,15 @@
 /**
- * Kill a scheduled command that has run past its limit.
+ * The runtime limit of a scheduled command.
  *
  * A `background-command` task spawns a real OS process and its execution
- * settles immediately, because the execution's job is to start the work. From
- * that moment nothing was watching. `executeWithTimeout` bounds the
- * EXECUTION, which had already finished, and the jobs supervisor enforces a
- * count (`MAX_JOBS_GLOBAL`) but never a duration. The only thing that ever
- * ended a runaway was quitting the app, which kills every job on shutdown.
+ * settles immediately, because the execution's job is to start the work.
+ * `executeWithTimeout` bounds that execution, never the process.
  *
- * So a nightly build that wedged on a prompt held a core until the user
- * noticed, and "the user noticed" was the entire mechanism.
+ * The Host holds the limit: it gets `maxRuntimeMs` with the start and stops the
+ * process itself, whether or not this scheduler runs, the task was edited or
+ * deleted since. The sweep here runs once a minute. It writes those stops into
+ * the run history, and it stops what runs past the limit its task has today: a
+ * process started before the limit was set or lowered.
  *
  * `maxRuntimeMs` is opt-in per task. There is deliberately no default: the
  * whole point of `background-command` is work that outlives its run, and a
@@ -44,14 +44,17 @@ export interface OverrunJob {
   jobId: string
   taskId: string
   taskName: string
-  /** How long it had been running when the sweep saw it. */
+  /** How long it ran, until now while it still does. */
   ranForMs: number
-  /** The limit it passed. */
-  limitMs: number
+  /**
+   * The limit it passed and is to be stopped for. Absent when the Host has
+   * stopped it: that limit was fixed at the start, the task may have another.
+   */
+  limitMs?: number
 }
 
 /**
- * The limit for a task, or `undefined` when it has none.
+ * The limit for a task in whole milliseconds, or `undefined` when it has none.
  *
  * Only `background-command` carries one. A `monitor` task is a registration
  * rather than a process, it holds no CPU, and it already has its own
@@ -65,7 +68,7 @@ export function taskRuntimeLimitMs(
   const payload = task.payload as Partial<BackgroundCommandTaskPayload> | undefined
   const limit = payload?.maxRuntimeMs
   if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return undefined
-  return limit
+  return Math.min(Math.ceil(limit), Number.MAX_SAFE_INTEGER)
 }
 
 export interface SelectOverrunInput {
@@ -76,10 +79,13 @@ export interface SelectOverrunInput {
     "id" | "createdAt" | "processRevision" | "name" | "type" | "payload"
   >[]
   nowMs: number
+  /** Jobs the Host stopped before this are old news. */
+  stoppedSinceMs: number
 }
 
 /**
- * Which running jobs have passed their owning task's limit.
+ * Which jobs have passed their owning task's limit: the running ones, and the
+ * ones the Host has stopped for it.
  *
  * A job whose task is gone is left alone. Deleting a task does not kill what
  * it started (that is a separate decision, and one the user makes explicitly
@@ -87,19 +93,30 @@ export interface SelectOverrunInput {
  * killing processes under a rule nobody set.
  */
 export function selectOverrunJobs(input: SelectOverrunInput): OverrunJob[] {
-  const { jobs, tasks, databaseName, nowMs } = input
-  if (!jobs.some((job) => job.status === "running" && job.owner.kind === "scheduledTask")) return []
+  const { tasks, databaseName, nowMs, stoppedSinceMs } = input
+  const jobs = input.jobs.filter(
+    (job) =>
+      job.owner.kind === "scheduledTask" &&
+      (job.status === "running" ||
+        (job.stoppedBy === "expired" && (job.endedAtMs ?? 0) >= stoppedSinceMs))
+  )
+  if (jobs.length === 0) return []
   const tasksByOwner = new Map(
     tasks.map((task) => [scheduledProcessOwner(task, databaseName), task])
   )
   const overrun: OverrunJob[] = []
 
   for (const job of jobs) {
-    if (job.status !== "running") continue
     if (job.owner.kind !== "scheduledTask") continue
 
     const task = tasksByOwner.get(job.owner.taskId)
     if (!task) continue
+
+    const found = { jobId: job.id, taskId: task.id, taskName: task.name }
+    if (job.status !== "running") {
+      overrun.push({ ...found, ranForMs: (job.endedAtMs ?? nowMs) - job.startedAtMs })
+      continue
+    }
 
     const limitMs = taskRuntimeLimitMs(task)
     if (limitMs === undefined) continue
@@ -109,7 +126,7 @@ export function selectOverrunJobs(input: SelectOverrunInput): OverrunJob[] {
     // it is reached and race a process that was about to exit cleanly.
     if (ranForMs <= limitMs) continue
 
-    overrun.push({ jobId: job.id, taskId: task.id, taskName: task.name, ranForMs, limitMs })
+    overrun.push({ ...found, ranForMs, limitMs })
   }
 
   return overrun
@@ -118,6 +135,9 @@ export function selectOverrunJobs(input: SelectOverrunInput): OverrunJob[] {
 /** Human-readable summary for the run record the sweep leaves behind. */
 export function describeOverrun(job: OverrunJob): string {
   const ranForSeconds = Math.round(job.ranForMs / 1000)
+  if (job.limitMs === undefined) {
+    return `Killed after ${ranForSeconds}s, at the runtime limit it was started with`
+  }
   const limitSeconds = Math.round(job.limitMs / 1000)
   return `Killed after ${ranForSeconds}s, past this task's ${limitSeconds}s limit`
 }

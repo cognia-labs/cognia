@@ -11,13 +11,22 @@ import {
 } from "@/lib/jobs/background-jobs"
 import { activeDatabaseName } from "@/lib/db/schema"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
-import { scheduledProcessOwner } from "../process-reaper"
+import { scheduledProcessOwner, taskRuntimeLimitMs } from "../process-reaper"
 
 type ExecutionResult = TaskExecutorResult
 
+/**
+ * Names one occurrence of a task, the same for each of its retries. The Host
+ * starts nothing twice for one key, so a retry after a lost answer gets the
+ * process that already runs.
+ */
+function occurrenceKey(execution: TaskExecution): string {
+  return execution.originExecutionId ?? execution.id
+}
+
 export async function executeBackgroundCommandTask(
   task: ScheduledTask,
-  _execution: TaskExecution,
+  execution: TaskExecution,
   signal: AbortSignal
 ): Promise<ExecutionResult> {
   // Host gate: the jobs supervisor spawns a real process. `shell` is the
@@ -43,6 +52,8 @@ export async function executeBackgroundCommandTask(
       command: payload.command,
       cwd: payload.cwd,
       label: payload.label ?? task.name,
+      startKey: occurrenceKey(execution),
+      maxRuntimeMs: taskRuntimeLimitMs(task),
     })
     return {
       success: true,
@@ -61,7 +72,7 @@ function expiryMillis(value: MonitorTaskPayload["expiresAt"]): number | undefine
 
 export async function executeMonitorTask(
   task: ScheduledTask,
-  _execution: TaskExecution,
+  execution: TaskExecution,
   signal: AbortSignal
 ): Promise<ExecutionResult> {
   // Host gate: a monitor registers against the same process supervisor.
@@ -85,6 +96,7 @@ export async function executeMonitorTask(
       condition: payload.condition,
       expiresAtMs: expiryMillis(payload.expiresAt),
       label: payload.label ?? task.name,
+      startKey: occurrenceKey(execution),
     })
     return {
       success: true,

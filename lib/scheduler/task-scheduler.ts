@@ -2883,9 +2883,9 @@ class TaskSchedulerImpl {
       this.checkMissedTasks().catch((err) => {
         log.error("Error checking missed tasks:", err)
       })
-      // Same minute cadence as the missed-task check. A runaway process is
-      // measured in minutes and hours, so a tighter sweep would only cost a
-      // supervisor round trip to be told nothing changed.
+      // Same minute cadence as the missed-task check. The Host keeps the limit
+      // to the second, so a tighter sweep would only bring its history row
+      // forward.
       this.reapOverrunProcesses().catch((err) => {
         log.error("Error reaping overrun processes:", err)
       })
@@ -2894,12 +2894,9 @@ class TaskSchedulerImpl {
   }
 
   /**
-   * Kill spawned processes that have outlived their task's `maxRuntimeMs`.
-   *
-   * Nothing else could. `executeWithTimeout` bounds the EXECUTION, which for a
-   * `background-command` settled the moment the process was spawned, and the
-   * jobs supervisor caps how MANY jobs may run but never how long. Before this
-   * the only thing that ended a runaway was quitting the app.
+   * Write down which processes the Host stopped at their limit, and stop those
+   * that it does not know a limit of: they were started before their task got
+   * one, or got a lower one.
    *
    * The whole sweep is skipped unless some task actually sets a limit, so a
    * schedule that never opted in pays one indexed read and no supervisor call.
@@ -2950,11 +2947,14 @@ class TaskSchedulerImpl {
     // per task. Distinguished from an empty list only to skip the work.
     if (jobs === null) return
 
+    const nowMs = Date.now()
     const overrun = selectOverrunJobs({
       jobs,
       tasks: limited,
       databaseName: home.accountScope,
-      nowMs: Date.now(),
+      nowMs,
+      // Far less than the history keeps, or a row it dropped would come back.
+      stoppedSinceMs: nowMs - 24 * 60 * 60 * 1000,
     })
 
     if (!overrun.length) return
@@ -2969,25 +2969,29 @@ class TaskSchedulerImpl {
       if (
         !task ||
         !selected ||
-        !sameTaskDefinition(task, selected) ||
+        task.createdAt.getTime() !== selected.createdAt.getTime() ||
         task.processRevision !== selected.processRevision ||
-        !this.isTimingAuthorityFor(task) ||
-        taskRuntimeLimitMs(task) !== job.limitMs
+        !this.isTimingAuthorityFor(task)
       )
         continue
-      try {
-        const receipt = await killTaskJob(job.jobId)
-        if (receipt.status !== "killed" || receipt.stopInitiated !== true) {
-          if (receipt.status !== "exited" && receipt.stopInitiated !== false)
-            log.warn(`No confirmed stop for ${job.jobId}: ${receipt.status}`)
+      if (job.limitMs !== undefined) {
+        if (!sameTaskDefinition(task, selected) || taskRuntimeLimitMs(task) !== job.limitMs) {
           continue
         }
-      } catch (err) {
-        log.error(`Could not kill overrun job ${job.jobId}:`, err)
-        continue
+        try {
+          const receipt = await killTaskJob(job.jobId)
+          if (receipt.status !== "killed" || receipt.stopInitiated !== true) {
+            if (receipt.status !== "exited" && receipt.stopInitiated !== false)
+              log.warn(`No confirmed stop for ${job.jobId}: ${receipt.status}`)
+            continue
+          }
+        } catch (err) {
+          log.error(`Could not kill overrun job ${job.jobId}:`, err)
+          continue
+        }
+        if (!home.isActive()) return
+        log.warn(`Killed ${job.jobId} for task ${job.taskName}: ${describeOverrun(job)}`)
       }
-      if (!home.isActive()) return
-      log.warn(`Killed ${job.jobId} for task ${job.taskName}: ${describeOverrun(job)}`)
       // Recorded against the task, because the execution that spawned this
       // process settled long ago and the run history is where a user looks to
       // find out what happened overnight. The supervisor's own row ages out.

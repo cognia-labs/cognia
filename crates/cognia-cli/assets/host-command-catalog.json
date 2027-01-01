@@ -3703,6 +3703,13 @@
             "type": "integer",
             "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
           },
+          "stoppedBy": {
+            "type": "string",
+            "enum": [
+              "expired"
+            ],
+            "description": "Present on a job that the Host stopped because its time was up."
+          },
           "startedAtMs": {
             "type": "integer"
           },
@@ -3920,6 +3927,13 @@
                 "expiresAtMs": {
                   "type": "integer",
                   "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
+                },
+                "stoppedBy": {
+                  "type": "string",
+                  "enum": [
+                    "expired"
+                  ],
+                  "description": "Present on a job that the Host stopped because its time was up."
                 },
                 "startedAtMs": {
                   "type": "integer"
@@ -4405,6 +4419,15 @@
           },
           "label": {
             "type": "string"
+          },
+          "startKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxRuntimeMs": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -4524,6 +4547,13 @@
           "expiresAtMs": {
             "type": "integer",
             "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
+          },
+          "stoppedBy": {
+            "type": "string",
+            "enum": [
+              "expired"
+            ],
+            "description": "Present on a job that the Host stopped because its time was up."
           },
           "startedAtMs": {
             "type": "integer"
@@ -4712,6 +4742,13 @@
           "expiresAtMs": {
             "type": "integer",
             "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
+          },
+          "stoppedBy": {
+            "type": "string",
+            "enum": [
+              "expired"
+            ],
+            "description": "Present on a job that the Host stopped because its time was up."
           },
           "startedAtMs": {
             "type": "integer"
@@ -5304,6 +5341,10 @@
           },
           "label": {
             "type": "string"
+          },
+          "startKey": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -138894,6 +138935,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "fc08ff94cedb6368be5053f3e16e82a16698ef66e59c91d0826ff36a6120c3cc",
-  "executionHash": "31a2dfd6db6bff689576fcd243f29cfc6c06353f7d9cba964cfe7c1632f5e5f7"
+  "catalogHash": "07a3083806e5489ebe13fb310b3d2218a90d2cbf249e04c48be61dcfdb30e02e",
+  "executionHash": "87b13bd236390139905e0ebc7e4a3ef4e1a822f2896f13a0f9554f20bd2c783f"
 }

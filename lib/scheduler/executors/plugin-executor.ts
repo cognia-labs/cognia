@@ -265,6 +265,12 @@ export async function executePluginTask(
       success: result.success,
       output: result.output,
       error: result.error,
+      // A plugin is not type-checked against the contract it was built for.
+      ...(!result.success && result.retryable === false && { retryable: false }),
+      ...(!result.success &&
+        result.terminalReason === "delivery-uncertain" && {
+          terminalReason: "delivery-uncertain" as const,
+        }),
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

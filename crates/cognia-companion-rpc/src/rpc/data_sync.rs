@@ -757,9 +757,18 @@ pub(super) async fn dispatch(
             let command: String = required(&args, "command")?;
             let cwd: std::path::PathBuf = required(&args, "cwd")?;
             let label: Option<String> = optional(&args, "label")?;
-            cognia_jobs::commands::background_job_spawn_scheduled(task_id, command, cwd, label)
-                .await
-                .map_err(RpcError::internal)
+            let start_key: Option<String> = optional(&args, "startKey")?;
+            let max_runtime_ms: Option<u64> = optional(&args, "maxRuntimeMs")?;
+            cognia_jobs::commands::background_job_spawn_scheduled(
+                task_id,
+                command,
+                cwd,
+                label,
+                start_key,
+                max_runtime_ms,
+            )
+            .await
+            .map_err(RpcError::internal)
         }
         // A chat composer's `!` line on a paired client. The argv arrives
         // already built from the caller's configured shell; the session id
@@ -807,11 +816,13 @@ pub(super) async fn dispatch(
             let condition: cognia_jobs::MonitorCondition = required(&args, "condition")?;
             let expires_at_ms: Option<i64> = optional(&args, "expiresAtMs")?;
             let label: Option<String> = optional(&args, "label")?;
+            let start_key: Option<String> = optional(&args, "startKey")?;
             cognia_jobs::commands::background_monitor_register_scheduled(
                 task_id,
                 condition,
                 expires_at_ms,
                 label,
+                start_key,
             )
             .await
                 .map_err(RpcError::internal)

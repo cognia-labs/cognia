@@ -8,11 +8,11 @@ import {
 } from "@/types/scheduler"
 
 /**
- * A retry of a workflow task is a new run that does every step again, the
- * writes to other systems included. That has to be asked for.
+ * A retry of a workflow or a script does every step again, the writes to other
+ * systems included. That has to be asked for.
  */
 export function defaultMaxRetries(type: ScheduledTaskType): number {
-  return type === "workflow" ? 0 : DEFAULT_EXECUTION_CONFIG.maxRetries
+  return type === "workflow" || type === "script" ? 0 : DEFAULT_EXECUTION_CONFIG.maxRetries
 }
 
 export function taskRetryDelay(config: TaskExecutionConfig, attempt: number, rng?: () => number) {

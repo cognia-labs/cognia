@@ -565,6 +565,61 @@ describe("executeScript", () => {
       expect(jest.getTimerCount()).toBe(0)
     })
 
+    it.each(["abort", "timeout", "read-error"] as const)(
+      "gives up on a supervisor that never answers after %s, and keeps the job id",
+      async (reason) => {
+        const controller = new AbortController()
+        readBackgroundJobOutputMock.mockResolvedValueOnce(chunk)
+        if (reason === "read-error")
+          readBackgroundJobOutputMock.mockRejectedValue(new Error("supervisor gone"))
+        else readBackgroundJobOutputMock.mockReturnValue(new Promise(() => {}))
+        killBackgroundJobMock.mockRejectedValue(new Error("supervisor gone"))
+        listBackgroundJobsMock.mockRejectedValue(new Error("supervisor gone"))
+        let answer: Awaited<ReturnType<typeof run>> | undefined
+        void run(controller.signal).then((result) => {
+          answer = result
+        })
+        await jest.advanceTimersByTimeAsync(0)
+        if (reason === "abort") controller.abort()
+        await jest.advanceTimersByTimeAsync(20_000)
+        expect(answer).toBeUndefined()
+        await jest.advanceTimersByTimeAsync(20_000)
+        expect(answer).toMatchObject({
+          success: false,
+          exit_unknown: true,
+          job_id: running.id,
+          cancelled: false,
+          timed_out: false,
+          exit_code: undefined,
+          stdout: "first",
+          stdout_truncated: true,
+          error: expect.stringContaining(running.id),
+        })
+        const calls = () =>
+          [killBackgroundJobMock, listBackgroundJobsMock, readBackgroundJobOutputMock].map(
+            (mock) => mock.mock.calls.length
+          )
+        const made = calls()
+        await jest.advanceTimersByTimeAsync(600_000)
+        expect(calls()).toEqual(made)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(spawnScheduledBackgroundJobMock).toHaveBeenCalledTimes(1)
+      }
+    )
+
+    it("gives the supervisor a limit of its own, later than the runner's", async () => {
+      readBackgroundJobOutputMock.mockResolvedValue({
+        ...chunk,
+        status: "exited",
+        hasMore: false,
+        exitCode: 0,
+      })
+      await expect(run()).resolves.toMatchObject({ success: true })
+      expect(spawnScheduledBackgroundJobMock).toHaveBeenCalledWith(
+        expect.objectContaining({ maxRuntimeMs: 31_000 })
+      )
+    })
+
     const timeoutCases = [
       { mode: "stopped", receipt: stopped, terminal: killed, timedOut: true },
       { mode: "already-exited", receipt: exited, terminal: exited, timedOut: false },

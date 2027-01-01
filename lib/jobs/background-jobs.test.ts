@@ -159,11 +159,14 @@ it("starts scheduler-owned jobs and monitors on the active host", async () => {
     command: "pnpm build",
     cwd: "/workspace",
     label: "Nightly build",
+    startKey: "run-1",
+    maxRuntimeMs: 60_000,
   })
   await registerScheduledBackgroundMonitor({
     taskId: "task-2",
     condition: { kind: "jobExit", jobId: "job-1" },
     expiresAtMs: 123,
+    startKey: "run-2",
   })
 
   expect(invoke).toHaveBeenNthCalledWith(1, "background_job_spawn_scheduled", {
@@ -171,11 +174,14 @@ it("starts scheduler-owned jobs and monitors on the active host", async () => {
     command: "pnpm build",
     cwd: "/workspace",
     label: "Nightly build",
+    startKey: "run-1",
+    maxRuntimeMs: 60_000,
   })
   expect(invoke).toHaveBeenNthCalledWith(2, "background_monitor_register_scheduled", {
     taskId: "task-2",
     condition: { kind: "jobExit", jobId: "job-1" },
     expiresAtMs: 123,
+    startKey: "run-2",
   })
 })
 

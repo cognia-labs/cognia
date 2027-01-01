@@ -144,6 +144,15 @@ pub struct SpawnJobRequest {
     /// Optional human label shown in the Job Center ahead of the raw command.
     #[serde(default)]
     pub label: Option<String>,
+    /// Names this start among those of its owner. Another request with the same
+    /// key gets the job that the first one started, also after a restart of the
+    /// host or the end of the job: whoever asks again may only have lost the
+    /// answer.
+    #[serde(default)]
+    pub start_key: Option<String>,
+    /// How long the job may run before it is stopped.
+    #[serde(default)]
+    pub max_runtime_ms: Option<u64>,
 }
 
 #[derive(Serialize)]

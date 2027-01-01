@@ -4,18 +4,12 @@
  * they all take a task id and there was previously no way to obtain one.
  */
 
-const scheduler = {
-  getAllTasks: jest.fn(),
-  getTask: jest.fn(),
-  getTaskExecutions: jest.fn(),
-  createTask: jest.fn(),
-  updateTask: jest.fn(),
-  deleteTask: jest.fn(),
-  pauseTask: jest.fn(),
-  resumeTask: jest.fn(),
-  runTaskNow: jest.fn(),
-}
-jest.mock("@/lib/scheduler/task-scheduler", () => ({ getTaskScheduler: () => scheduler }))
+const getFilteredTasks = jest.fn()
+jest.mock("@/lib/scheduler/scheduler-db", () => ({
+  schedulerDb: {
+    pinned: () => ({ getFilteredTasks: (...args: unknown[]) => getFilteredTasks(...args) }),
+  },
+}))
 
 const authorizeTaskWrite = jest.fn()
 const loadSchedulerPolicy = jest.fn(async () => ({ agentToolsEnabled: true }))
@@ -66,15 +60,13 @@ function task(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   jest.clearAllMocks()
   authorizeTaskWrite.mockResolvedValue({ allowed: true })
-  scheduler.getTask.mockResolvedValue(task())
-  scheduler.getAllTasks.mockResolvedValue([])
-  scheduler.getTaskExecutions.mockResolvedValue([])
+  getFilteredTasks.mockResolvedValue([])
 })
 
 describe("schedule.list", () => {
   it("withholds a result cancelled while tasks were loading", async () => {
     const controller = new AbortController()
-    scheduler.getAllTasks.mockImplementationOnce(async () => {
+    getFilteredTasks.mockImplementationOnce(async () => {
       controller.abort(new Error("cancelled"))
       return [task()]
     })
@@ -85,7 +77,7 @@ describe("schedule.list", () => {
 
   it("T066 ranks visible runs before paused or exhausted cursors before applying the limit", async () => {
     const nextRunAt = new Date("2030-04-20T08:00:00Z")
-    scheduler.getAllTasks.mockResolvedValue([
+    getFilteredTasks.mockResolvedValue([
       task({ id: "paused", status: "paused", nextRunAt }),
       task({ id: "spent", config: { maxRuns: 3 }, nextRunAt }),
       task({ id: "ended", endAt: nextRunAt, nextRunAt }),
@@ -100,7 +92,7 @@ describe("schedule.list", () => {
   it("T066 keeps a distant one-off ahead of stale and excluded cursors", async () => {
     const runAt = new Date(Date.now() + 800 * 86_400_000)
     const blocked = new Date(Date.now() + 86_400_000)
-    scheduler.getAllTasks.mockResolvedValue([
+    getFilteredTasks.mockResolvedValue([
       task({ id: "old", nextRunAt: new Date(1) }),
       task({
         id: "excluded",
@@ -122,7 +114,7 @@ describe("schedule.list", () => {
   it("orders by soonest next run, putting unscheduled ones last", async () => {
     const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-01T00:00:00Z"))
     try {
-      scheduler.getAllTasks.mockResolvedValue([
+      getFilteredTasks.mockResolvedValue([
         task({ id: "later", nextRunAt: new Date("2026-09-05T00:00:00Z") }),
         task({ id: "never" }),
         task({ id: "sooner", nextRunAt: new Date("2026-09-02T00:00:00Z") }),
@@ -134,27 +126,63 @@ describe("schedule.list", () => {
     }
   })
 
-  it("filters by status, type and search together", async () => {
-    scheduler.getAllTasks.mockResolvedValue([
-      task({ id: "a", status: "paused", type: "chat", name: "Digest" }),
-      task({ id: "b", status: "active", type: "chat", name: "Digest" }),
-      task({ id: "c", status: "paused", type: "goal", name: "Digest" }),
-      task({ id: "d", status: "paused", type: "chat", name: "Something else" }),
+  it("leaves the filters to the indexed read instead of reading every task", async () => {
+    getFilteredTasks.mockResolvedValue([task({ id: "a" })])
+    await expect(
+      run("schedule.list", { status: "paused", type: "chat", search: " dig ", limit: 25 })
+    ).resolves.toMatchObject({ total: 1, tasks: [{ id: "a" }] })
+    await run("schedule.list", { limit: 25 })
+    expect(getFilteredTasks.mock.calls).toEqual([
+      [{ statuses: ["paused"], types: ["chat"], search: "dig" }],
+      [{ search: undefined }],
     ])
-    const result = (await run("schedule.list", {
-      status: "paused",
-      type: "chat",
-      search: "dig",
-      limit: 25,
-    })) as { tasks: Array<{ id: string }>; total: number }
-    expect(result.tasks.map((t) => t.id)).toEqual(["a"])
-    expect(result.total).toBe(1)
+  })
+
+  it("pages through 101 tasks of one name without a gap or a repeat", async () => {
+    const start = Date.parse("2026-09-01T00:00:00Z")
+    const clock = jest.spyOn(Date, "now").mockReturnValue(start)
+    // Three tasks share each time, and every fourth one has no next run.
+    const tasks = Array.from({ length: 101 }, (_, i) =>
+      task({
+        id: `task:${i}`,
+        ...(i % 4 && { nextRunAt: new Date(start + 60_000 * (1 + Math.floor(i / 3))) }),
+      })
+    )
+    // The order of the rows is not the database's promise.
+    getFilteredTasks.mockImplementation(async () => [...tasks.reverse()])
+    type Page = { total: number; tasks: Array<{ id: string }>; nextCursor?: string }
+    const list = (args: object) => run("schedule.list", args) as Promise<Page>
+    try {
+      const whole = [
+        ...(await list({ limit: 100 })).tasks,
+        ...(await list({ limit: 100, cursor: (await list({ limit: 100 })).nextCursor })).tasks,
+      ].map((row) => row.id)
+      expect(new Set(whole).size).toBe(101)
+
+      const seen: string[] = []
+      let cursor: string | undefined
+      do {
+        const page = await list({ limit: 7, cursor })
+        expect(page.total).toBe(101)
+        seen.push(...page.tasks.map((row) => row.id))
+        cursor = page.nextCursor
+        // Slots pass while the pages are read.
+        clock.mockReturnValue(Date.now() + 90_000)
+      } while (cursor)
+      expect(seen).toEqual(whole)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("gives no cursor with the last page, and refuses one it never gave", async () => {
+    getFilteredTasks.mockResolvedValue([task({ id: "a" }), task({ id: "b" })])
+    expect(await run("schedule.list", { limit: 2 })).not.toHaveProperty("nextCursor")
+    await expect(run("schedule.list", { limit: 2, cursor: "2" })).rejects.toThrow(/Unknown cursor/)
   })
 
   it("reports the true total alongside the truncated page", async () => {
-    scheduler.getAllTasks.mockResolvedValue(
-      Array.from({ length: 5 }, (_, i) => task({ id: `t${i}` }))
-    )
+    getFilteredTasks.mockResolvedValue(Array.from({ length: 5 }, (_, i) => task({ id: `t${i}` })))
     const result = (await run("schedule.list", { limit: 2 })) as {
       total: number
       returned: number
@@ -177,6 +205,6 @@ describe("schedule.list · agent access", () => {
         .find((entry) => entry.id === "schedule.list")!
         .execute({ limit: 20 } as never, { sessionId: "sess-1" } as BuiltInSkillContext)
     ).rejects.toThrow(/not allowed to manage your schedule/)
-    expect(scheduler.getAllTasks).not.toHaveBeenCalled()
+    expect(getFilteredTasks).not.toHaveBeenCalled()
   })
 })

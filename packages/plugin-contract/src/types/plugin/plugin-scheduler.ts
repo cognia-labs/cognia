@@ -96,11 +96,25 @@ export type PluginTaskOverlapPolicy =
  * What a handler returns, and what the host reports back for a settled run
  * (`PluginTaskExecution.result`, `PluginScheduledTask.lastResult`). `metrics`
  * survives the round trip: the executor records it on the execution's log.
+ * `retryable` and `terminalReason` are for the handler to say. The host reports
+ * why a run ended in `PluginTaskExecution.terminalReason`.
  */
 export interface PluginTaskResult {
   success: boolean
   output?: Record<string, unknown>
   error?: string
+  /**
+   * For a failure. `false` when another attempt would fail the same way or do
+   * the work twice: the run is not retried, whatever `retry` allows. Left out,
+   * `retry` decides.
+   */
+  retryable?: boolean
+  /**
+   * For a failure. `delivery-uncertain` when the work may have been done and the
+   * handler cannot tell. The run is not retried, and its history asks the user
+   * to check first.
+   */
+  terminalReason?: "delivery-uncertain"
   metrics?: {
     duration?: number
     itemsProcessed?: number

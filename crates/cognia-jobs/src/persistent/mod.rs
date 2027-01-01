@@ -792,6 +792,8 @@ impl PersistentProcesses {
             },
             windows_verbatim_arguments: false,
             label: Some(record.label.clone()),
+            start_key: None,
+            max_runtime_ms: None,
         };
         self.jobs
             .spawn_direct(

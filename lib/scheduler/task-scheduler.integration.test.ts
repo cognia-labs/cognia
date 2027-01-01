@@ -46,9 +46,11 @@ const mockPolicy = { maxConcurrentExecutions: 5, maxTasksPerSource: 50 }
 let mockPolicyRead: Promise<void> | undefined
 const mockListJobs = jest.fn()
 const mockKillJob = jest.fn()
+const mockSpawnJob = jest.fn()
 jest.mock("@/lib/jobs/background-jobs", () => ({
   listBackgroundJobs: (...args: unknown[]) => mockListJobs(...args),
   killBackgroundJob: (...args: unknown[]) => mockKillJob(...args),
+  spawnScheduledBackgroundJob: (...args: unknown[]) => mockSpawnJob(...args),
 }))
 jest.mock("./write-authority", () => ({
   loadSchedulerPolicy: async () => {
@@ -5163,6 +5165,102 @@ it("announces the failure of an ordinary task after its last attempt only", asyn
   expect(jest.mocked(notifyTaskEvent).mock.calls[0][1]).toMatchObject({ retryAttempt: 1 })
 })
 
+it.each([
+  ["left out", {}, 2, "executor-failure"],
+  ["a permanent error", { retryable: false }, 1, "executor-failure"],
+  ["an unknown outcome", { terminalReason: "delivery-uncertain" }, 1, "delivery-uncertain"],
+] as const)(
+  "a plugin handler decides whether its failure is tried again (%s)",
+  async (_name, said, attempts, reason) => {
+    const { clearPluginTaskHandlers, registerPluginTaskHandler } =
+      await import("@/lib/plugin/scheduler/scheduler-plugin-executor")
+    const { executePluginTask } = await import("./executors/plugin-executor")
+    const task = liveDraft({ type: "plugin", payload: { pluginId: "p", handler: "h" } })
+    task.config = { ...task.config, maxRetries: 1, retryDelay: 20, maxRetryDelay: 20 }
+    await schedulerDb.createTask(task)
+    registerTaskExecutor("plugin", executePluginTask)
+    const handler = jest.fn(async () => ({ success: false, error: "no", ...said }))
+    registerPluginTaskHandler("p:h", handler)
+    try {
+      await scheduler.runTaskNow(task.id)
+      await until(async () => {
+        const runs = await schedulerDb.getTaskExecutions(task.id)
+        return runs.length === attempts && runs.every((run) => run.status === "failed")
+      }, "every attempt settled")
+      await settle(60)
+      expect(handler).toHaveBeenCalledTimes(attempts)
+      const runs = await schedulerDb.getTaskExecutions(task.id)
+      expect(runs.map((run) => run.terminalReason)).toContain(reason)
+    } finally {
+      clearPluginTaskHandlers()
+      unregisterTaskExecutor("plugin")
+    }
+  }
+)
+
+it.each([
+  ["nobody chose a number", undefined, 1],
+  ["the author chose one", { maxRetries: 1, retryDelay: 20, maxRetryDelay: 20 }, 2],
+] as const)("a script that fails runs again only if %s", async (_name, config, attempts) => {
+  const globals = globalThis as Record<string, unknown>
+  globals.__COGNIA_HEADLESS__ = true
+  const execute = jest.fn(async () => ({ success: false, error: "Script exited with code 1" }))
+  registerTaskExecutor("script", execute)
+  try {
+    const task = await scheduler.createTask({
+      name: "Import",
+      type: "script",
+      trigger: { type: "interval", intervalMs: 3_600_000 },
+      payload: { language: "bash", code: "exit 1" },
+      ...(config && { config }),
+    })
+    await scheduler.runTaskNow(task.id)
+    await until(() => execute.mock.calls.length === attempts, "every attempt ran")
+    await settle(60)
+    expect(execute).toHaveBeenCalledTimes(attempts)
+    const runs = await schedulerDb.getTaskExecutions(task.id)
+    expect(runs.filter((run) => run.terminalReason === "retry-scheduled")).toHaveLength(
+      attempts - 1
+    )
+  } finally {
+    delete globals.__COGNIA_HEADLESS__
+    unregisterTaskExecutor("script")
+  }
+})
+
+it("a retry after a lost answer finds the process that the first attempt started", async () => {
+  const { executeBackgroundCommandTask } = await import("./executors/background-job-executor")
+  const globals = globalThis as Record<string, unknown>
+  globals.__COGNIA_HEADLESS__ = true
+  const started = new Map<string, string>()
+  mockSpawnJob.mockImplementation(async ({ startKey }: { startKey: string }) => {
+    const known = started.get(startKey)
+    if (known) return { id: known, status: "running" }
+    started.set(startKey, `job-${started.size + 1}`)
+    throw new Error("connection closed before the answer")
+  })
+  registerTaskExecutor("background-command", executeBackgroundCommandTask)
+  try {
+    const task = liveDraft({
+      type: "background-command",
+      payload: { command: "pnpm build", cwd: "/workspace" },
+    })
+    task.config = { ...task.config, maxRetries: 1, retryDelay: 20, maxRetryDelay: 20 }
+    await schedulerDb.createTask(task)
+    const outputs = async () =>
+      (await schedulerDb.getTaskExecutions(task.id)).flatMap((run) => run.output?.jobId ?? [])
+    await scheduler.runTaskNow(task.id)
+    await until(async () => (await outputs()).length === 1, "the retry was answered")
+    expect(started.size).toBe(1)
+    await scheduler.runTaskNow(task.id)
+    await until(async () => (await outputs()).length === 2, "the next run was answered")
+    expect((await outputs()).sort()).toEqual(["job-1", "job-2"])
+  } finally {
+    delete globals.__COGNIA_HEADLESS__
+    unregisterTaskExecutor("background-command")
+  }
+})
+
 describe("scheduler command boundaries", () => {
   it.each(["stop before replace", "stop during insert", "switch during insert"])(
     "T001 rolls back task, history and loop changes on %s",
@@ -8299,6 +8397,40 @@ it.each([
   }
 )
 
+it("records a process that the Host stopped at its limit, once", async () => {
+  const task = liveDraft({ type: "background-command", payload: { maxRuntimeMs: 60_000 } })
+  await schedulerDb.createTask(task)
+  const endedAtMs = Date.now() - 5_000
+  const job = {
+    id: "stopped-by-host",
+    owner: { kind: "scheduledTask", taskId: scheduledProcessOwner(task, schedulerDb.accountScope) },
+    status: "killed",
+    stoppedBy: "expired",
+    startedAtMs: endedAtMs - 60_000,
+    endedAtMs,
+  }
+  const sweep = () =>
+    (scheduler as unknown as { reapOverrunProcesses(): Promise<void> }).reapOverrunProcesses()
+  const list = mockListJobs.getMockImplementation()
+  const kills = mockKillJob.mock.calls.length
+  try {
+    mockListJobs.mockResolvedValue([job])
+    await sweep()
+    await sweep()
+    const history = await schedulerDb.getTaskExecutions(task.id)
+    expect(history).toEqual([
+      expect.objectContaining({
+        id: "runtime-exceeded:stopped-by-host",
+        status: "cancelled",
+        terminalReason: "runtime-exceeded",
+      }),
+    ])
+    expect(mockKillJob.mock.calls).toHaveLength(kills)
+  } finally {
+    mockListJobs.mockImplementation(list!)
+  }
+})
+
 describe("reserved starts and durable retries", () => {
   const retryTask = async (overrides: Partial<ScheduledTask> = {}) => {
     const task = liveDraft({ payload: { target: "stored" }, ...overrides })
@@ -9065,6 +9197,7 @@ it.each(["cancelled", "deleted", "completed", "unknown"] as const)(
       stdout_truncated: true,
       stderr_truncated: false,
       duration_ms: 315,
+      ...(mode === "unknown" && { job_id: "job-9" }),
     }
     const output = { ...metadata, stdout: "local script log", stderr: "local diagnostics" }
     registerTaskExecutor("script", async () => {

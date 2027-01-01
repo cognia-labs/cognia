@@ -227,6 +227,8 @@ Results are written to `schedulerHistory` (capped at 200 newest per task).
 
 A failed run is retried while `retryAttempt < config.maxRetries`, with exponential backoff. The exception is a failure the executor marks as one a retry would only replay (`isRetryableTerminalReason` in `types/scheduler/index.ts`), such as `needs-approval`, or answers with `retryable: false`. The `error` notification is sent once, after the last attempt.
 
+A new `script` or `workflow` task starts with `maxRetries: 0` (`defaultMaxRetries` in `lib/scheduler/retry-policy.ts`), because a retry does every step again. Every other type starts with 3. The stored number is the only record of the choice, so a script task saved with 3 keeps its 3.
+
 `chat`, `agent`, `skill` and `goal` runs are unattended. A tool that asks for permission is denied at once by `lib/claude/unattended-permission-responder.ts`, and a run in an untrusted workspace gets Restricted Mode's tools only. Either way the run settles `failed` with `terminalReason: "needs-approval"`, and its `output` carries `status: "needs_approval"`, the denials (`needsApproval`) and any `workspaceTrust` restriction. The scheduler then:
 
 - schedules **no** retry, since the same turn would stop at the same point and bill the tokens again,
@@ -235,6 +237,15 @@ A failed run is retried while `retryAttempt < config.maxRetries`, with exponenti
 - still counts the run as one failure toward `pauseAfterConsecutiveFailures`, so a schedule that always needs approval is paused rather than billed indefinitely.
 
 The workbench shows these runs as **Needs approval** in amber, lists the refused tools and untrusted roots in the run sheet, and raises a `needs-approval` attention signal. Bot `agent-turn` runs follow the same rule: `lib/bot/runtime/run.ts` settles a `needs_approval` result `failed` and dismisses the delivery instead of backing it off.
+
+### Scheduled processes
+
+`background-command` and `monitor` hand their work to the jobs supervisor (`crates/cognia-jobs`) and settle at once. The process belongs to the supervisor from then on.
+
+- **One start per occurrence.** The executor sends a start key, the id of the occurrence's first execution, which its retries share. The supervisor keeps the key with the job in `jobs.sqlite`. A retry after a lost answer gets the job that already runs, also after the host restarted.
+- **Runtime limit.** `maxRuntimeMs` goes to the supervisor with the start. It stops the process when the limit is reached, whether the scheduler runs or not. A process keeps the limit it started with, so raising the limit or deleting the task does not reach it. The minute sweep (`lib/scheduler/process-reaper.ts`) records these stops as `runtime-exceeded` and stops what runs past a limit that was set or lowered later.
+
+On a headless host a `script` runs through the same supervisor, and its run waits for it. A script that was told to stop has 30 seconds to be confirmed as ended. After that the run settles with `exit_unknown`, the `job_id` in its output and no retry.
 
 ### Workflow tasks end when their run ends
 

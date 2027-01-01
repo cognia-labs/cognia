@@ -152,7 +152,7 @@ describe("RunRow", () => {
 
   it.each([
     ["retry-unavailable", "Failed. Could not save this retry."],
-    ["delivery-uncertain", "The agent may have received this task. Check before retrying."],
+    ["delivery-uncertain", "This run may have done its work. Check before you run it again."],
   ])("keeps the %s disposition visible alongside the executor error", (terminalReason, message) => {
     render(
       <RunRow

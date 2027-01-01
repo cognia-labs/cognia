@@ -9,7 +9,7 @@
 //! Pragmas and row-mapping idioms mirror
 //! `cognia-scheduling/src/scheduler/metadata_store.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -116,12 +116,25 @@ CREATE TABLE IF NOT EXISTS monitor_deliveries (
 CREATE INDEX IF NOT EXISTS idx_monitor_deliveries_session ON monitor_deliveries(session_id);
 
 -- When a job that no conversation holds is stopped, and whether its user was
--- told in advance. A job without a row has no end of its own.
+-- told in advance. Also when a scheduled job reaches the limit its author set.
+-- A job without a row has no end of its own.
 CREATE TABLE IF NOT EXISTS job_deadlines (
     job_id TEXT PRIMARY KEY,
     due_at_ms INTEGER NOT NULL,
     reminded_at_ms INTEGER
 );
+
+-- The key a start was asked for with. Whoever lost the answer asks with the
+-- same key again and gets what the first request started, not a second one.
+CREATE TABLE IF NOT EXISTS start_keys (
+    kind TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    start_key TEXT NOT NULL,
+    started_id TEXT NOT NULL,
+    PRIMARY KEY (kind, owner_kind, owner_id, start_key)
+);
+CREATE INDEX IF NOT EXISTS idx_start_keys_started ON start_keys(started_id);
 
 -- Monitor outcomes that a blocking call was answered with, until the agent
 -- process says that it got the answer. Nobody else may deliver them meanwhile.
@@ -141,6 +154,10 @@ const OWED_JOB: &str = "job_deliveries.notify = 'on_exit' \
 const OWED_MONITOR: &str = "monitor_deliveries.state = 'pending' \
      AND monitor_deliveries.claimed_by IS NULL \
      AND monitors.status NOT IN ('waiting', 'cancelled')";
+
+/// A deadline a person is told about and may put off. The limit of a scheduled
+/// job is its author's decision: it is kept, not asked about.
+const EXTENDABLE: &str = "jobs.owner_kind != 'scheduledTask'";
 
 /// Rows deleted in one transaction. Others wait for the store meanwhile.
 const DELETE_BATCH: usize = 500;
@@ -163,6 +180,82 @@ pub(crate) struct JobEnd {
     pub(crate) stopped_by: Option<JobStopCause>,
     pub(crate) total_output_bytes: u64,
     pub(crate) dropped_output_bytes: u64,
+}
+
+/// What a start was asked for beyond the job itself.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StartTerms<'a> {
+    /// See [`crate::types::SpawnJobRequest::start_key`].
+    pub(crate) key: Option<&'a str>,
+    /// See [`crate::types::SpawnJobRequest::max_runtime_ms`].
+    pub(crate) max_runtime_ms: Option<u64>,
+}
+
+/// What became of a monitor that was to be inserted.
+pub(crate) enum MonitorInsert {
+    Inserted,
+    /// As many monitors as may wait do so already.
+    Full,
+    /// An earlier request with the same key registered this one.
+    Known(Box<MonitorRecord>),
+}
+
+/// What a start key names. Jobs and monitors of one owner have their own keys.
+#[derive(Clone, Copy)]
+enum Started {
+    Job,
+    Monitor,
+}
+
+impl Started {
+    fn as_str(self) -> &'static str {
+        match self {
+            Started::Job => "job",
+            Started::Monitor => "monitor",
+        }
+    }
+}
+
+/// What `owner` started with `key`, if anything.
+fn started_as(
+    conn: &Connection,
+    kind: Started,
+    owner: &JobOwner,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT started_id FROM start_keys \
+         WHERE kind = ?1 AND owner_kind = ?2 AND owner_id = ?3 AND start_key = ?4",
+        params![
+            kind.as_str(),
+            owner.kind_str(),
+            owner.owner_id().unwrap_or_default(),
+            key
+        ],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn remember_start(
+    conn: &Connection,
+    kind: Started,
+    owner: &JobOwner,
+    key: &str,
+    started_id: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO start_keys (kind, owner_kind, owner_id, start_key, started_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            kind.as_str(),
+            owner.kind_str(),
+            owner.owner_id().unwrap_or_default(),
+            key,
+            started_id
+        ],
+    )
+    .map(|_| ())
 }
 
 pub struct JobStore {
@@ -230,6 +323,7 @@ impl JobStore {
             &[
                 "DELETE FROM monitor_deliveries WHERE monitor_id = ?1",
                 "DELETE FROM monitor_answers WHERE monitor_id = ?1",
+                "DELETE FROM start_keys WHERE started_id = ?1",
                 "DELETE FROM monitors WHERE id = ?1",
             ],
         )?;
@@ -272,6 +366,7 @@ impl JobStore {
                 "DELETE FROM job_deliveries WHERE job_id = ?1",
                 "DELETE FROM job_processes WHERE job_id = ?1",
                 "DELETE FROM job_deadlines WHERE job_id = ?1",
+                "DELETE FROM start_keys WHERE started_id = ?1",
                 "DELETE FROM jobs WHERE id = ?1",
             ],
         )
@@ -317,14 +412,14 @@ impl JobStore {
         Ok(sessions)
     }
 
-    /// When each running job that has a deadline is stopped.
+    /// When each running job that has an extendable deadline is stopped.
     pub(crate) fn deadlines(&self) -> Result<HashMap<String, i64>> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT job_id, due_at_ms FROM job_deadlines \
-                 JOIN jobs ON jobs.id = job_id AND jobs.status = 'running'",
-            )
+                 JOIN jobs ON jobs.id = job_id AND jobs.status = 'running' AND {EXTENDABLE}",
+            ))
             .map_err(map_sql_err)?;
         let deadlines = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -332,6 +427,24 @@ impl JobStore {
             .collect::<rusqlite::Result<_>>()
             .map_err(map_sql_err)?;
         Ok(deadlines)
+    }
+
+    /// The jobs that were stopped because their time was up.
+    pub(crate) fn expired_jobs(&self) -> Result<HashSet<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT jobs.id FROM job_deadlines \
+                 JOIN jobs ON jobs.id = job_deadlines.job_id AND jobs.status = 'killed' \
+                 WHERE jobs.ended_at_ms >= job_deadlines.due_at_ms",
+            )
+            .map_err(map_sql_err)?;
+        let expired = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(expired)
     }
 
     /// Limit the time of every running session job, except of those that have a
@@ -391,18 +504,32 @@ impl JobStore {
         tx.commit().map_err(map_sql_err)
     }
 
-    /// Running jobs that are due at `at_ms`. With `unreminded` only those
-    /// nobody was told about yet.
+    /// The next time after `after_ms` at which a running job is due.
+    pub(crate) fn next_due(&self, after_ms: i64) -> Result<Option<i64>> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT MIN(due_at_ms) FROM job_deadlines \
+                 JOIN jobs ON jobs.id = job_id AND jobs.status = 'running' \
+                 WHERE due_at_ms > ?1",
+                [after_ms],
+                |row| row.get(0),
+            )
+            .map_err(map_sql_err)
+    }
+
+    /// Running jobs that are due at `at_ms`. With `unreminded` only those whose
+    /// user is to be told and was not yet.
     pub(crate) fn jobs_due(&self, at_ms: i64, unreminded: bool) -> Result<Vec<(JobRecord, i64)>> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT jobs.*, job_deadlines.due_at_ms FROM job_deadlines \
                  JOIN jobs ON jobs.id = job_deadlines.job_id AND jobs.status = 'running' \
                  WHERE job_deadlines.due_at_ms <= ?1 \
-                   AND (NOT ?2 OR job_deadlines.reminded_at_ms IS NULL) \
+                   AND (NOT ?2 OR (job_deadlines.reminded_at_ms IS NULL AND {EXTENDABLE})) \
                  ORDER BY job_deadlines.due_at_ms",
-            )
+            ))
             .map_err(map_sql_err)?;
         let due = stmt
             .query_map(params![at_ms, unreminded], |row| {
@@ -430,7 +557,8 @@ impl JobStore {
     }
 
     /// Let a running job go on for `by_ms` more, and remind of the new end
-    /// again. Returns when that is, or `None` for a job without a deadline.
+    /// again. Returns when that is, or `None` for a job without an extendable
+    /// deadline.
     pub(crate) fn extend_deadline(
         &self,
         job_id: &str,
@@ -440,11 +568,14 @@ impl JobStore {
         self.conn
             .lock()
             .query_row(
-                "UPDATE job_deadlines \
-                    SET due_at_ms = MAX(due_at_ms, ?3) + ?2, reminded_at_ms = NULL \
-                  WHERE job_id = ?1 \
-                    AND EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = 'running') \
-                  RETURNING due_at_ms",
+                &format!(
+                    "UPDATE job_deadlines \
+                        SET due_at_ms = MAX(due_at_ms, ?3) + ?2, reminded_at_ms = NULL \
+                      WHERE job_id = ?1 \
+                        AND EXISTS (SELECT 1 FROM jobs \
+                          WHERE id = ?1 AND status = 'running' AND {EXTENDABLE}) \
+                      RETURNING due_at_ms"
+                ),
                 params![job_id, by_ms, now_ms],
                 |row| row.get(0),
             )
@@ -479,7 +610,18 @@ impl JobStore {
         rec: &JobRecord,
         origin: Option<&JobOrigin>,
     ) -> Result<()> {
-        self.insert_attributed(rec, origin, None, None)
+        self.insert_attributed(rec, origin, None, None, StartTerms::default())
+    }
+
+    /// The job that `owner` started with `key`, if there is one.
+    pub(crate) fn job_started_as(&self, owner: &JobOwner, key: &str) -> Result<Option<JobRecord>> {
+        let conn = self.conn.lock();
+        let Some(id) = started_as(&conn, Started::Job, owner, key).map_err(map_sql_err)? else {
+            return Ok(None);
+        };
+        conn.query_row("SELECT * FROM jobs WHERE id = ?1", [id], row_to_job)
+            .optional()
+            .map_err(map_sql_err)
     }
 
     /// Insert a job with its attribution and its delivery contract in one
@@ -492,6 +634,7 @@ impl JobStore {
         origin: Option<&JobOrigin>,
         delivery: Option<&JobDelivery>,
         process: Option<&JobProcess>,
+        terms: StartTerms,
     ) -> Result<()> {
         #[cfg(test)]
         if self
@@ -555,14 +698,18 @@ impl JobStore {
             )
             .map_err(map_sql_err)?;
         }
+        if let Some(key) = terms.key {
+            remember_start(&tx, Started::Job, &rec.owner, key, &rec.id).map_err(map_sql_err)?;
+        }
         // No conversation closes a detached job, so its time is limited.
-        if rec.owner == JobOwner::App {
+        let detached = (rec.owner == JobOwner::App).then_some(DETACHED_JOB_TTL.as_millis() as i64);
+        let limit = terms
+            .max_runtime_ms
+            .map(|limit| i64::try_from(limit).unwrap_or(i64::MAX));
+        if let Some(runtime) = detached.into_iter().chain(limit).min() {
             tx.execute(
                 "INSERT INTO job_deadlines (job_id, due_at_ms) VALUES (?1, ?2)",
-                params![
-                    rec.id,
-                    rec.started_at_ms + DETACHED_JOB_TTL.as_millis() as i64
-                ],
+                params![rec.id, rec.started_at_ms.saturating_add(runtime)],
             )
             .map_err(map_sql_err)?;
         }
@@ -916,17 +1063,19 @@ impl JobStore {
 
 impl JobStore {
     pub fn insert_monitor(&self, rec: &MonitorRecord) -> Result<()> {
-        self.insert_monitor_within(rec, usize::MAX).map(|_| ())
+        self.insert_monitor_within(rec, usize::MAX, None)
+            .map(|_| ())
     }
 
-    /// Insert a monitor unless `max_waiting` of them wait already. Counted in
-    /// the transaction that inserts it, or two at once could take the last
-    /// place. Returns whether it was inserted.
+    /// Insert a monitor unless `max_waiting` of them wait already, or its owner
+    /// registered one with `start_key` before. Both are looked at in the
+    /// transaction that inserts it, or two at once could take the last place.
     pub(crate) fn insert_monitor_within(
         &self,
         rec: &MonitorRecord,
         max_waiting: usize,
-    ) -> Result<bool> {
+        start_key: Option<&str>,
+    ) -> Result<MonitorInsert> {
         let condition_json =
             serde_json::to_string(&rec.condition).map_err(|e| JobError::Store(e.to_string()))?;
         let mut conn = self.conn.lock();
@@ -934,6 +1083,19 @@ impl JobStore {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(map_sql_err)?;
+        if let Some(key) = start_key {
+            let known = started_as(&tx, Started::Monitor, &rec.owner, key).map_err(map_sql_err)?;
+            if let Some(known) = known {
+                let known = tx
+                    .query_row(
+                        &format!("{MONITOR_SELECT} WHERE monitors.id = ?1"),
+                        [known],
+                        row_to_monitor,
+                    )
+                    .map_err(map_sql_err)?;
+                return Ok(MonitorInsert::Known(Box::new(known)));
+            }
+        }
         let waiting: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM monitors WHERE status = 'waiting'",
@@ -942,7 +1104,7 @@ impl JobStore {
             )
             .map_err(map_sql_err)?;
         if waiting as usize >= max_waiting {
-            return Ok(false);
+            return Ok(MonitorInsert::Full);
         }
         tx.execute(
             r#"
@@ -972,8 +1134,11 @@ impl JobStore {
             )
             .map_err(map_sql_err)?;
         }
+        if let Some(key) = start_key {
+            remember_start(&tx, Started::Monitor, &rec.owner, key, &rec.id).map_err(map_sql_err)?;
+        }
         tx.commit().map_err(map_sql_err)?;
-        Ok(true)
+        Ok(MonitorInsert::Inserted)
     }
 
     /// Mark that a blocking `Monitor` call is answered with this monitor's
@@ -1548,7 +1713,13 @@ mod tests {
         };
         let known = rec("known", session("s1"), JobStatus::Running, 1);
         store
-            .insert_attributed(&known, None, None, Some(&process(host(7))))
+            .insert_attributed(
+                &known,
+                None,
+                None,
+                Some(&process(host(7))),
+                StartTerms::default(),
+            )
             .unwrap();
         store
             .insert(&rec("unknown", session("s1"), JobStatus::Running, 2))
@@ -1739,7 +1910,13 @@ mod tests {
         for (id, notify) in [("owed", JobNotify::OnExit), ("silent", JobNotify::None)] {
             let record = ended(id, session("s1"), 100);
             store
-                .insert_attributed(&record, None, Some(&delivery(notify)), None)
+                .insert_attributed(
+                    &record,
+                    None,
+                    Some(&delivery(notify)),
+                    None,
+                    StartTerms::default(),
+                )
                 .unwrap();
         }
         for (id, at) in [("old-child", 100), ("child", 500)] {
@@ -1864,7 +2041,7 @@ mod tests {
                 claimed_by: None,
             };
             store
-                .insert_attributed(&record, None, Some(&delivery), None)
+                .insert_attributed(&record, None, Some(&delivery), None, StartTerms::default())
                 .unwrap();
         }
         store

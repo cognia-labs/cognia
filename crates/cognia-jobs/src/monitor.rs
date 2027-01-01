@@ -32,7 +32,7 @@ use crate::limits::{
     clamp_poll_interval, next_poll_interval, next_save_retry, HISTORY_AGE, HISTORY_ROWS,
     MAX_MONITORS_GLOBAL, MIN_POLL_INTERVAL, MONITOR_ANSWER_TIMEOUT, SAVE_RETRY_MIN,
 };
-use crate::store::JobStore;
+use crate::store::{JobStore, MonitorInsert};
 use crate::supervisor::{JobSupervisor, SETTLEMENTS_PER_PAGE};
 use crate::types::{
     now_ms, JobError, JobOwner, MonitorCondition, MonitorDelivery, MonitorDeliveryState,
@@ -250,6 +250,20 @@ impl MonitorRegistry {
         label: Option<String>,
         delivery: Option<MonitorDelivery>,
     ) -> Result<MonitorRecord> {
+        self.register_keyed(condition, owner, expires_at_ms, label, delivery, None)
+    }
+
+    /// Register a monitor, or return the one that `owner` registered with
+    /// `start_key` before. See [`crate::SpawnJobRequest::start_key`].
+    pub(crate) fn register_keyed(
+        self: &Arc<Self>,
+        condition: MonitorCondition,
+        owner: JobOwner,
+        expires_at_ms: Option<i64>,
+        label: Option<String>,
+        delivery: Option<MonitorDelivery>,
+        start_key: Option<String>,
+    ) -> Result<MonitorRecord> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(JobError::Store("the host is shutting down".into()));
         }
@@ -269,14 +283,19 @@ impl MonitorRegistry {
                 ..delivery
             }),
         };
-        if !self
-            .store
-            .insert_monitor_within(&record, MAX_MONITORS_GLOBAL)?
-        {
-            return Err(JobError::LimitReached(format!(
-                "at most {MAX_MONITORS_GLOBAL} monitors may wait at once; \
-                 cancel one before starting another"
-            )));
+        match self.store.insert_monitor_within(
+            &record,
+            MAX_MONITORS_GLOBAL,
+            start_key.as_deref(),
+        )? {
+            MonitorInsert::Inserted => {}
+            MonitorInsert::Known(known) => return Ok(*known),
+            MonitorInsert::Full => {
+                return Err(JobError::LimitReached(format!(
+                    "at most {MAX_MONITORS_GLOBAL} monitors may wait at once; \
+                     cancel one before starting another"
+                )))
+            }
         }
         self.start_evaluator(record.clone());
         Ok(record)
@@ -867,6 +886,8 @@ mod tests {
             owner,
             windows_verbatim_arguments: false,
             label: None,
+            start_key: None,
+            max_runtime_ms: None,
         }
     }
 
@@ -1975,6 +1996,32 @@ mod tests {
             .filter(|taken| *taken)
             .count();
         assert_eq!(taken, MAX_MONITORS_GLOBAL);
+    }
+
+    #[tokio::test]
+    async fn asking_again_for_the_same_monitor_registers_no_second_one() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let ask = |owner: &str, key: &str| {
+            let owner = JobOwner::ScheduledTask {
+                task_id: owner.into(),
+            };
+            reg.register_keyed(upstream("c"), owner, None, None, None, Some(key.into()))
+                .unwrap()
+        };
+        let first = ask("nightly", "slot-1");
+        assert_eq!(ask("nightly", "slot-1").id, first.id);
+        assert_ne!(ask("nightly", "slot-2").id, first.id);
+        assert_ne!(ask("weekly", "slot-1").id, first.id);
+        reg.signal_upstream("test", "c");
+        let known = ask("nightly", "slot-1");
+        assert_eq!((known.id, known.status), (first.id, MonitorStatus::Fired));
+        assert_eq!(reg.list(None).unwrap().len(), 3);
+
+        // The keys go with the monitors when the history drops them.
+        let later = now_ms() + HISTORY_AGE.as_millis() as i64 + 60_000;
+        assert_eq!(reg.prune_history(later).unwrap(), 3);
+        assert_eq!(ask("nightly", "slot-1").status, MonitorStatus::Waiting);
     }
 
     #[tokio::test]

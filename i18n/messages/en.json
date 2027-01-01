@@ -52426,7 +52426,7 @@
         "label": "Label",
         "labelPlaceholder": "Nightly test run",
         "maxRuntime": "Maximum runtime (minutes)",
-        "maxRuntimeHelp": "Kill the process if it is still running after this long. Leave blank to let it run until it finishes or the app closes.",
+        "maxRuntimeHelp": "Kill the process if it is still running after this long. Raising the limit or deleting the task later does not change it for a process that has already started. Leave blank to let it run until it finishes or the app closes.",
         "maxRuntimePlaceholder": "No limit"
       },
       "builtinToolsHeading": "Sidecar built-in tools (per-task overrides)",
@@ -52511,6 +52511,9 @@
       },
       "prompt": "Prompt",
       "promptPlaceholder": "What should the agent do?",
+      "script": {
+        "retryHint": "A retry runs the whole script again, including anything it already sent or wrote. A script that fails is not retried unless you set a number here."
+      },
       "sessionId": "Existing conversation id",
       "sessionIdPlaceholder": "leave empty to create a new one",
       "sessionTitle": "Conversation title (new conversations only)",
@@ -53071,7 +53074,7 @@
       "conditionTimeout": "Skipped: could not tell whether the run conditions hold, reading them took too long",
       "conditionUnknown": "Skipped: could not tell whether the run conditions hold",
       "contactLost": "Skipped: out of contact with the device it was moved from",
-      "deliveryUncertain": "The agent may have received this task. Check before retrying.",
+      "deliveryUncertain": "This run may have done its work. Check before you run it again.",
       "deprecatedType": "Skipped: deprecated task type",
       "ended": "Stopped: schedule end time reached",
       "executionError": "Execution error",

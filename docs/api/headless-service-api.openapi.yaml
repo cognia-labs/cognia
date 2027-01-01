@@ -3919,6 +3919,11 @@ paths:
                   expiresAtMs:
                     type: integer
                     description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
+                  stoppedBy:
+                    type: string
+                    enum:
+                      - expired
+                    description: Present on a job that the Host stopped because its time was up.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -4104,6 +4109,11 @@ paths:
                         expiresAtMs:
                           type: integer
                           description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
+                        stoppedBy:
+                          type: string
+                          enum:
+                            - expired
+                          description: Present on a job that the Host stopped because its time was up.
                         startedAtMs:
                           type: integer
                         endedAtMs:
@@ -4550,6 +4560,13 @@ paths:
                   minLength: 1
                 label:
                   type: string
+                startKey:
+                  type: string
+                  minLength: 1
+                maxRuntimeMs:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
               required:
                 - taskId
                 - command
@@ -4636,6 +4653,11 @@ paths:
                   expiresAtMs:
                     type: integer
                     description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
+                  stoppedBy:
+                    type: string
+                    enum:
+                      - expired
+                    description: Present on a job that the Host stopped because its time was up.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -4805,6 +4827,11 @@ paths:
                   expiresAtMs:
                     type: integer
                     description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
+                  stoppedBy:
+                    type: string
+                    enum:
+                      - expired
+                    description: Present on a job that the Host stopped because its time was up.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -5318,6 +5345,9 @@ paths:
                   maximum: 9007199254740991
                 label:
                   type: string
+                startKey:
+                  type: string
+                  minLength: 1
               required:
                 - taskId
                 - condition

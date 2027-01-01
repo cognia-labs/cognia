@@ -63,8 +63,13 @@ export interface BackgroundJobRecord {
    * the job itself has ended. Absent when the Host cannot tell.
    */
   processGroupRunning?: boolean
-  /** When the Host stops the running job. Absent for one without a time limit. */
+  /**
+   * When the Host stops the running job unless it is extended. The limit of a
+   * scheduled command is not reported: nobody can extend it.
+   */
   expiresAtMs?: number
+  /** Present on a job that the Host stopped because its time was up. */
+  stoppedBy?: "expired"
 }
 
 /** The job has ended, and what it started still runs. */
@@ -216,11 +221,19 @@ export async function extendBackgroundJob(jobId: string): Promise<number> {
   return expiresAtMs
 }
 
+/**
+ * Start the command of a scheduled task. Asked for again with the same
+ * `startKey`, the Host returns the job that the first request started, so a
+ * caller that lost the answer never starts a second process.
+ */
 export function spawnScheduledBackgroundJob(input: {
   taskId: string
   command: string
   cwd: string
   label?: string
+  startKey?: string
+  /** The Host stops the process this long after its start. Whole milliseconds. */
+  maxRuntimeMs?: number
 }): Promise<BackgroundJobRecord> {
   return transport.call<BackgroundJobRecord>("background_job_spawn_scheduled", input)
 }
@@ -307,11 +320,13 @@ export function cancelBackgroundMonitor(
   )
 }
 
+/** `startKey` works as in {@link spawnScheduledBackgroundJob}. */
 export function registerScheduledBackgroundMonitor(input: {
   taskId: string
   condition: BackgroundMonitorCondition
   expiresAtMs?: number
   label?: string
+  startKey?: string
 }): Promise<BackgroundMonitorRecord> {
   return transport.call<BackgroundMonitorRecord>("background_monitor_register_scheduled", input)
 }

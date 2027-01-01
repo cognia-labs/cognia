@@ -64,74 +64,54 @@ fn shell_invocation(command: &str) -> (String, Vec<String>) {
     }
 }
 
-async fn spawn_shell_job(
+/// The request that runs `command` in the platform shell.
+fn shell_request(
     command: String,
     cwd: PathBuf,
     owner: JobOwner,
     label: Option<String>,
-) -> Result<Value, String> {
+) -> Result<SpawnJobRequest, String> {
     if command.trim().is_empty() {
         return Err("background command must not be empty".to_string());
     }
     let (program, args) = shell_invocation(&command);
-    spawn_job(command, program, args, cwd, owner, label).await
-}
-
-/// Hand a fully formed argv to the supervisor. `command` is the display line
-/// the Job Center shows; `program` + `args` are what actually runs.
-async fn spawn_job(
-    command: String,
-    program: String,
-    args: Vec<String>,
-    cwd: PathBuf,
-    owner: JobOwner,
-    label: Option<String>,
-) -> Result<Value, String> {
-    spawn_job_with_env(
+    Ok(SpawnJobRequest {
         command,
         program,
         args,
         cwd,
-        Default::default(),
+        env: Default::default(),
         owner,
+        windows_verbatim_arguments: false,
         label,
-    )
-    .await
+        start_key: None,
+        max_runtime_ms: None,
+    })
 }
 
-async fn spawn_job_with_env(
-    command: String,
-    program: String,
-    args: Vec<String>,
-    cwd: PathBuf,
-    env: BTreeMap<String, String>,
-    owner: JobOwner,
-    label: Option<String>,
-) -> Result<Value, String> {
-    dispatch_host_rpc(
-        "jobs.spawn",
-        &serde_json::to_value(SpawnJobRequest {
-            command,
-            program,
-            args,
-            cwd,
-            env,
-            owner,
-            windows_verbatim_arguments: false,
-            label,
-        })
-        .map_err(|e| e.to_string())?,
-    )
-    .await
+async fn spawn_job(request: SpawnJobRequest) -> Result<Value, String> {
+    let params = serde_json::to_value(request).map_err(|e| e.to_string())?;
+    dispatch_host_rpc("jobs.spawn", &params).await
 }
 
+/// Start the command of a scheduled task. `start_key` names the occurrence, so
+/// a retry of it gets the job that already runs. `max_runtime_ms` is the limit
+/// its author set.
 pub async fn background_job_spawn_scheduled(
     task_id: String,
     command: String,
     cwd: PathBuf,
     label: Option<String>,
+    start_key: Option<String>,
+    max_runtime_ms: Option<u64>,
 ) -> Result<Value, String> {
-    spawn_shell_job(command, cwd, JobOwner::ScheduledTask { task_id }, label).await
+    let owner = JobOwner::ScheduledTask { task_id };
+    spawn_job(SpawnJobRequest {
+        start_key,
+        max_runtime_ms,
+        ..shell_request(command, cwd, owner, label)?
+    })
+    .await
 }
 
 /// Owner-session prefix of every job an External Bridge MCP client starts.
@@ -166,7 +146,7 @@ pub async fn background_job_spawn_bridge(
     label: Option<String>,
 ) -> Result<Value, String> {
     let owner = bridge_job_owner(&client_id)?;
-    spawn_shell_job(command, cwd, owner, label).await
+    spawn_job(shell_request(command, cwd, owner, label)?).await
 }
 
 /// Owner-session prefix of every job a chat composer's `!` line starts.
@@ -218,7 +198,19 @@ pub async fn background_job_spawn_session(
     if program.trim().is_empty() {
         return Err("background job program must not be empty".to_string());
     }
-    spawn_job_with_env(command, program, args, cwd, inherited_env(), owner, label).await
+    spawn_job(SpawnJobRequest {
+        command,
+        program,
+        args,
+        cwd,
+        env: inherited_env(),
+        owner,
+        windows_verbatim_arguments: false,
+        label,
+        start_key: None,
+        max_runtime_ms: None,
+    })
+    .await
 }
 
 /// The host process environment, as `terminal_exec` hands it to its child.
@@ -304,6 +296,7 @@ pub async fn background_monitor_register_scheduled(
     condition: MonitorCondition,
     expires_at_ms: Option<i64>,
     label: Option<String>,
+    start_key: Option<String>,
 ) -> Result<Value, String> {
     dispatch_host_rpc(
         "monitors.register",
@@ -312,6 +305,7 @@ pub async fn background_monitor_register_scheduled(
             "owner": JobOwner::ScheduledTask { task_id },
             "expiresAtMs": expires_at_ms,
             "label": label,
+            "startKey": start_key,
         }),
     )
     .await
@@ -325,6 +319,8 @@ mod tests {
             "task-1".into(),
             "  ".into(),
             std::path::PathBuf::from("."),
+            None,
+            None,
             None,
         )
         .await;

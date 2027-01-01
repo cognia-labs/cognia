@@ -43,6 +43,7 @@ const select = (jobs: unknown[], tasks: ReaperTask[] = [task()]) =>
     tasks,
     databaseName,
     nowMs: NOW,
+    stoppedSinceMs: NOW - 500_000,
   })
 
 describe("taskRuntimeLimitMs", () => {
@@ -58,6 +59,15 @@ describe("taskRuntimeLimitMs", () => {
   // would be two answers to when a watch ends.
   it("has no limit for a monitor, which expires by its own field", () => {
     expect(taskRuntimeLimitMs(task({ type: "monitor" }))).toBeUndefined()
+  })
+
+  // The Host takes whole milliseconds only.
+  it("rounds a fraction up", () => {
+    const limited = (maxRuntimeMs: number) =>
+      taskRuntimeLimitMs(task({ payload: { command: "x", cwd: "/", maxRuntimeMs } }))
+    expect(limited(0.2)).toBe(1)
+    expect(limited(1500.5)).toBe(1501)
+    expect(limited(1e300)).toBe(Number.MAX_SAFE_INTEGER)
   })
 
   it.each([0, -1, Number.NaN, "60000", null])("ignores %p as a limit", (value) => {
@@ -119,6 +129,23 @@ describe("selectOverrunJobs", () => {
     expect(select([job({ status: "exited" })])).toEqual([])
   })
 
+  it("reports what the Host stopped, whatever limit the task has by now", () => {
+    const stopped = { status: "killed", stoppedBy: "expired", endedAtMs: NOW - 30_000 }
+    const expected = { jobId: "job-1", taskId: "task-1", taskName: "Nightly build" }
+    for (const maxRuntimeMs of [60_000, 999_999, undefined]) {
+      const payload = { command: "x", cwd: "/", maxRuntimeMs }
+      expect(select([job(stopped)], [task({ payload })])).toEqual([
+        { ...expected, ranForMs: 90_000 },
+      ])
+    }
+    expect(select([job({ ...stopped, endedAtMs: NOW - 500_001 })])).toEqual([])
+    expect(select([job(stopped)], [])).toEqual([])
+  })
+
+  it("leaves a job that somebody stopped, however long it ran", () => {
+    expect(select([job({ status: "killed", endedAtMs: NOW })])).toEqual([])
+  })
+
   it("leaves a job whose task set no limit", () => {
     expect(select([job()], [task({ payload: { command: "x", cwd: "/" } })])).toEqual([])
   })
@@ -165,5 +192,15 @@ describe("describeOverrun", () => {
     })
     expect(message).toContain("120s")
     expect(message).toContain("60s")
+  })
+
+  it("names no limit for a job the Host stopped", () => {
+    const message = describeOverrun({
+      jobId: "job-1",
+      taskId: "task-1",
+      taskName: "Nightly build",
+      ranForMs: 60_000,
+    })
+    expect(message).toBe("Killed after 60s, at the runtime limit it was started with")
   })
 })

@@ -201,9 +201,9 @@ export type TaskExecutionTerminalReason =
   // the `schedule.cancel_run` skill. Distinct from `overlap-cancelled`, which
   // the scheduler does to itself when a newer start displaces a running one.
   | "user-cancelled"
-  // A process this task spawned outlived its `maxRuntimeMs` and was killed by
-  // the reaper. Recorded against the task rather than against the execution
-  // that started it, which settled long before.
+  // A process this task spawned outlived its `maxRuntimeMs` and was killed.
+  // Recorded against the task rather than against the execution that started
+  // it, which settled long before.
   | "runtime-exceeded"
   | "retry-chain-active"
   | "missed-run-skipped"
@@ -519,10 +519,11 @@ export interface BackgroundCommandTaskPayload extends Record<string, unknown> {
    *
    * Opt-in, with no default. The point of `background-command` is work that
    * outlives its execution, so a scheduler that killed a long job at some
-   * invented hour would be worse than the runaway it prevents. Enforced by
-   * `lib/scheduler/process-reaper.ts` on the scheduler's periodic sweep, not
-   * by the execution timeout, which bounds a run that has already finished by
-   * the time the command is still going.
+   * invented hour would be worse than the runaway it prevents. The Host gets
+   * the limit with the start and stops the process itself, within seconds of
+   * it, also after the task was deleted or its limit raised. The execution
+   * timeout does not apply: it bounds a run that has already finished by the
+   * time the command is still going.
    */
   maxRuntimeMs?: number
 }

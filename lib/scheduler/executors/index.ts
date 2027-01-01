@@ -2116,10 +2116,18 @@ async function runScheduledScript(
     await workspaceLease?.settle(signal.aborted ? "cancelled" : "failed").catch(() => undefined)
     throw error
   }
-  const cancelled = signal.aborted || result.cancelled
+  const unconfirmed = result.job_id !== undefined
+  const cancelled = !unconfirmed && (signal.aborted || result.cancelled)
   const { success, error, ...output } = result
   try {
-    await workspaceLease?.settle(cancelled ? "cancelled" : success ? "ready" : "failed")
+    if (unconfirmed) {
+      // The process may still write to the worktree.
+      const stop = Promise.reject(new Error(error))
+      stop.catch(() => undefined)
+      await workspaceLease?.settle("failed", stop)
+    } else {
+      await workspaceLease?.settle(cancelled ? "cancelled" : success ? "ready" : "failed")
+    }
   } catch (settleError) {
     return {
       success: false,
@@ -2138,8 +2146,9 @@ async function runScheduledScript(
   return {
     success: !cancelled && success,
     output,
-    error: signal.aborted ? "Script execution was cancelled" : error,
+    error: signal.aborted && !unconfirmed ? "Script execution was cancelled" : error,
     ...(result.timed_out && { terminalReason: "execution-timeout" as const }),
+    ...(unconfirmed && { terminalReason: "delivery-uncertain" as const }),
     ...(cancelled || result.exit_unknown || result.timed_out || result.supervision_failed
       ? { retryable: false }
       : {}),

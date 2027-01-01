@@ -155,6 +155,8 @@ export const TASK_TEMPLATES: TaskTemplate[] = [
       type: "script",
       trigger: { type: "interval", intervalMs: 60 * 60 * 1000 },
       payload: healthCheckPayload(""),
+      // Only reads, so a check that failed once may look again before it alerts.
+      config: { maxRetries: 3 },
       tags: ["monitoring"],
       notification: {
         onStart: false,

@@ -206,6 +206,8 @@ interface TaskExecutorResult {
 
 失败的运行会在 `retryAttempt < config.maxRetries` 时按指数退避重试。例外是执行器标记为“重试只会重演”的失败（见 `types/scheduler/index.ts` 中的 `isRetryableTerminalReason`，例如 `needs-approval`），或执行器返回 `retryable: false`。`error` 通知只在最后一次尝试之后发送一次。
 
+新建的 `script` 和 `workflow` 任务以 `maxRetries: 0` 开始（见 `lib/scheduler/retry-policy.ts` 中的 `defaultMaxRetries`），因为重试会把每个步骤再做一遍。其他类型默认为 3。保存的数字是这个选择的唯一记录，因此已经以 3 保存的脚本任务仍会保留 3。
+
 `chat`、`agent`、`skill` 和 `goal` 运行无人值守。需要权限的工具会被 `lib/claude/unattended-permission-responder.ts` 立即拒绝；未受信任工作区中的运行只拿到受限模式（Restricted Mode）的工具。两种情况下，运行都以 `failed` 结束，`terminalReason` 为 `"needs-approval"`，`output` 中带有 `status: "needs_approval"`、被拒绝的工具（`needsApproval`）以及可能的 `workspaceTrust` 限制。调度器随后：
 
 - **不**安排重试，因为同一轮会停在同一处，并再次消耗 token；
@@ -214,6 +216,15 @@ interface TaskExecutorResult {
 - 仍把这次运行计为一次失败，计入 `pauseAfterConsecutiveFailures`，因此一个每次都需要批准的计划会被暂停，而不是无限计费。
 
 工作台以琥珀色的 **需要批准** 显示这类运行，在运行详情里列出被拒绝的工具和未受信任的根目录，并产生 `needs-approval` 关注信号。Bot 的 `agent-turn` 运行遵循同样的规则：`lib/bot/runtime/run.ts` 把 `needs_approval` 结果记为 `failed`，并撤销投递，而不是退避重试。
+
+### 定时启动的进程
+
+`background-command` 和 `monitor` 把工作交给作业监管器（`crates/cognia-jobs`）后立即结束。此后进程归监管器管理。
+
+- **每次触发只启动一次。** 执行器会发送一个启动键，即这次触发的首个执行 ID，它的重试共用同一个键。监管器把键和作业一起保存在 `jobs.sqlite` 中。应答丢失后的重试会拿到已经在运行的作业，主机重启后也一样。
+- **运行时长上限。** `maxRuntimeMs` 随启动请求交给监管器。到达上限时由监管器结束进程，与调度器是否在运行无关。进程沿用启动时的上限，因此调高上限或删除任务都不会影响它。每分钟一次的巡检（`lib/scheduler/process-reaper.ts`）把这类结束记为 `runtime-exceeded`，并结束超出后来才设置或调低的上限的进程。
+
+在无头主机上，`script` 通过同一个监管器运行，任务会等它结束。脚本收到停止指令后有 30 秒来确认结束。超过这个时间，运行会以 `exit_unknown` 结束，`output` 中带有 `job_id`，并且不会重试。
 
 ### 工作流任务随它的运行结束
 
@@ -262,7 +273,7 @@ registerTaskExecutor("custom-daily-report", async (task) => {
 })
 ```
 
-注册是幂等的 —— 重复注册同名标签会覆盖前一个 handler。插件 / workflow 系统都用这个钩子接入：[可视化工作流](./visual-workflows)的 `workflow.task` 类节点最终通过它落地。
+注册是幂等的 —— 重复注册同名标签会覆盖前一个 handler。插件的定时任务和[可视化工作流](./visual-workflows)的定时运行都经这个钩子接入。
 
 ## 通知
 

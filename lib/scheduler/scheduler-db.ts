@@ -548,10 +548,11 @@ const MAX_RECENT_RUN_RECEIPTS = 16
 const MAX_RECEIPT_ERROR_CHARS = 512
 
 function scriptExitStatus(output: NonNullable<TaskExecution["output"]>): TaskExecution["output"] {
-  const status: Record<string, number | boolean> = {}
+  const status: Record<string, number | boolean | string> = {}
   for (const key of ["exit_code", "duration_ms"]) {
     if (typeof output[key] === "number") status[key] = output[key]
   }
+  if (typeof output.job_id === "string") status.job_id = output.job_id
   for (const key of [
     "exit_unknown",
     "cancelled",
@@ -1898,44 +1899,34 @@ class SchedulerDatabase {
    * Get tasks with filters
    */
   async getFilteredTasks(filter: TaskFilter): Promise<ScheduledTask[]> {
-    let collection = this.tasks.toCollection()
-
-    // Apply filters
-    if (filter.statuses && filter.statuses.length > 0) {
-      collection = this.tasks.where("status").anyOf(filter.statuses)
-    }
-
-    const dbTasks = await collection.toArray()
-    let tasks = dbTasks.map(safeDeserializeTask).filter((t): t is ScheduledTask => t !== null)
-
-    // Filter by workspace. A task with no workspace passes every filter: it
-    // is unattributed, not foreign, and hiding it would make a schedule that
-    // predates the column invisible in every workspace at once.
-    if (filter.projectId) {
-      tasks = tasks.filter((t) => !t.projectId || t.projectId === filter.projectId)
-    }
-
-    // Filter by types
-    if (filter.types && filter.types.length > 0) {
-      tasks = tasks.filter((t) => filter.types!.includes(t.type))
-    }
-
-    // Filter by tags
-    if (filter.tags && filter.tags.length > 0) {
-      tasks = tasks.filter((t) => t.tags && filter.tags!.some((tag) => t.tags!.includes(tag)))
-    }
-
-    // Filter by search
-    if (filter.search) {
-      const searchLower = filter.search.toLowerCase()
-      tasks = tasks.filter(
-        (t) =>
-          t.name.toLowerCase().includes(searchLower) ||
-          t.description?.toLowerCase().includes(searchLower)
-      )
-    }
-
-    return tasks
+    const { statuses = [], types = [], tags = [], projectId } = filter
+    const search = filter.search?.toLowerCase()
+    // Status and type are the indexed columns. The rest is compared on the rows
+    // they leave, in one read instead of a cursor, and only what matches is parsed.
+    const rows =
+      statuses.length > 0 && types.length > 0
+        ? this.tasks
+            .where("[status+type]")
+            .anyOf(statuses.flatMap((status) => types.map((type) => [status, type])))
+        : statuses.length > 0
+          ? this.tasks.where("status").anyOf(statuses)
+          : types.length > 0
+            ? this.tasks.where("type").anyOf(types)
+            : this.tasks.toCollection()
+    const matching = (await rows.toArray()).filter(
+      (row) =>
+        // A task with no workspace passes every filter: it is unattributed,
+        // not foreign, and hiding it would make a schedule that predates the
+        // column invisible in every workspace at once.
+        (!projectId || !row.projectId || row.projectId === projectId) &&
+        (!search ||
+          row.name.toLowerCase().includes(search) ||
+          (row.description?.toLowerCase().includes(search) ?? false))
+    )
+    return matching
+      .map(safeDeserializeTask)
+      .filter((task): task is ScheduledTask => task !== null)
+      .filter((task) => tags.length === 0 || tags.some((tag) => task.tags?.includes(tag)))
   }
 
   /**

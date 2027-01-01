@@ -2746,6 +2746,11 @@
           "type": "integer",
           "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
         },
+        "stoppedBy": {
+          "type": "string",
+          "enum": ["expired"],
+          "description": "Present on a job that the Host stopped because its time was up."
+        },
         "startedAtMs": {
           "type": "integer"
         },
