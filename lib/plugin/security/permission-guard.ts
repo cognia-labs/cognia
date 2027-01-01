@@ -138,6 +138,7 @@ export const PERMISSION_GROUPS: Record<string, PluginPermission[]> = {
   decisions: ["decisions:run", "decisions:provide"],
   sync: ["sync:run"],
   docsProviders: ["docs:provide"],
+  sourceControl: ["scm:provide"],
   team: ["team:read", "team:write"],
   connectors: ["connectors:read", "connectors:send", "connectors:manage"],
   share: ["share:read", "share:create"],
@@ -176,6 +177,7 @@ export const PERMISSION_GROUPS: Record<string, PluginPermission[]> = {
 export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   "sync:run": "Run external synchronization through Host-owned cursors",
   "docs:provide": "Offer cloud document search and reading through Host connections",
+  "scm:provide": "Show repositories of another source control system in Source Control",
   "backup:destination": "Offer an encrypted backup destination through Host connections",
   "filesystem:read": "Read files from the file system",
   "filesystem:write": "Write files to the file system",

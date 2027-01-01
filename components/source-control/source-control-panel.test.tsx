@@ -37,6 +37,20 @@ jest.mock("@/hooks/git/use-git-repo", () => ({
 jest.mock("@/hooks/git/use-git-actions", () => ({
   useGitActions: () => actionCfg,
 }))
+let mockPluginRows: unknown[] = []
+const mockRefreshPlugins = jest.fn(async () => {})
+jest.mock("@/hooks/scm/use-plugin-repositories", () => ({
+  usePluginRepositories: () => ({
+    rows: mockPluginRows,
+    failures: [],
+    refresh: mockRefreshPlugins,
+  }),
+}))
+jest.mock("./plugin-repositories/plugin-diff-pane", () => ({
+  PluginDiffPane: ({ selection }: { selection: { path: string } }) => (
+    <div data-testid="plugin-diff-stub">{selection.path}</div>
+  ),
+}))
 // The reading of the other repositories has a test of its own.
 let mockRows: RepositoryRow[] = []
 const mockSelectRepository = jest.fn()
@@ -467,8 +481,26 @@ const status: GitStatus = {
   isMerging: true,
 }
 
+const pluginRow = {
+  key: "k",
+  provider: {
+    id: "acme:depot",
+    pluginId: "acme",
+    label: "Acme VCS",
+    actions: [],
+    readDiff: jest.fn(),
+  },
+  repository: { id: "r1", label: "Engine" },
+  snapshot: {
+    groups: [{ id: "open", label: "Opened", changes: [{ path: "x.c", status: "modified" }] }],
+  },
+  error: null,
+}
+
 beforeEach(() => {
   mockRows = []
+  mockPluginRows = []
+  mockRefreshPlugins.mockClear()
   mockSelectRepository.mockReset()
   repoCfg.available = true
   repoCfg.rootDir = "/repo"
@@ -794,6 +826,63 @@ describe("SourceControlPanel", () => {
       actionCfg.can.mockImplementation((command: string) => command !== "git_commit")
       render(<SourceControlPanel />)
       expect(screen.queryByTestId("commit-several")).not.toBeInTheDocument()
+    })
+  })
+
+  describe("with a plugin's repository", () => {
+    beforeEach(() => {
+      mockPluginRows = [pluginRow]
+      mockRows = [
+        {
+          root: "/repo",
+          label: "repo",
+          kind: "originals",
+          status,
+          error: null,
+          active: true,
+        },
+      ]
+    })
+
+    it("lists it after the Git one, counts its changes, and shows its files read only", () => {
+      render(<SourceControlPanel />)
+      expect(screen.getByTestId("changes-view-stub")).toBeInTheDocument()
+      expect(screen.getByTestId("sc-view-changes")).toHaveTextContent("3")
+      fireEvent.click(screen.getByTestId("repository-row-k"))
+      fireEvent.click(screen.getByTestId("change-item-x.c"))
+      expect(screen.getByTestId("plugin-diff-stub")).toHaveTextContent("x.c")
+      // Picking a file of the Git repository leads back to it.
+      fireEvent.click(screen.getByTestId("changes-select"))
+      expect(screen.getByTestId("diff-pane-stub")).toBeInTheDocument()
+      expect(screen.queryByTestId("plugin-diff-stub")).not.toBeInTheDocument()
+    })
+
+    it("looks at it again with the rest of the page", () => {
+      render(<SourceControlPanel />)
+      fireEvent.click(screen.getByTestId("refresh-stub"))
+      expect(mockRefreshPlugins).toHaveBeenCalled()
+    })
+
+    it.each([
+      ["no Git at all", "sc-desktop-only", () => void (repoCfg.available = false)],
+      ["no folder", "sc-open-folder", () => void (repoCfg.rootDir = null as never)],
+      [
+        "a folder that is no Git repository",
+        "sc-not-a-repo",
+        () =>
+          useGitStore.getState().setRepoState({
+            isRepo: false,
+            rootDir: "/repo",
+            detachedHead: false,
+            operationInProgress: null,
+          }),
+      ],
+    ])("is there with %s", (_name, empty, set) => {
+      act(() => set())
+      render(<SourceControlPanel />)
+      expect(screen.getByTestId(empty)).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("change-item-x.c"))
+      expect(screen.getByTestId("plugin-diff-stub")).toHaveTextContent("x.c")
     })
   })
 

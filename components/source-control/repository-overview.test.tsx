@@ -74,6 +74,22 @@ describe("RepositoryOverviewList", () => {
     expect(select).toHaveBeenCalledWith("/b")
   })
 
+  it("lists the repositories of plugins after its own", () => {
+    render(
+      <RepositoryOverviewList
+        overview={{ rows: [row("/a", { active: true })], select: jest.fn(), refresh: jest.fn() }}
+        more={<p>of a plugin</p>}
+      >
+        <p>the open repository</p>
+      </RepositoryOverviewList>
+    )
+    expect(
+      screen
+        .getByText("the open repository")
+        .compareDocumentPosition(screen.getByText("of a plugin"))
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
   it("names the two kinds only where a conversation has task copies", () => {
     open([row("/copy", { kind: "taskCopies", active: true }), row("/a"), row("/b")])
     expect(screen.getByText("Task copies")).toBeInTheDocument()

@@ -608,6 +608,23 @@ describe("createPluginContext", () => {
     ).toMatch(/issue:write|agent:dispatch/)
   })
 
+  it("mounts source control providers behind their permission", () => {
+    const provider = {
+      id: "depot",
+      label: "Acme VCS",
+      listRepositories: async () => [],
+      readRepository: async () => ({ groups: [] }),
+    }
+    const denied = createFullPluginContext(createMockPlugin(), mockManager)
+    expect(() => denied.sourceControl.registerProvider(provider)).toThrow(/scm:provide/)
+    const manifest = { ...mockManifest, permissions: ["scm:provide" as const] }
+    getPermissionGuard().registerPlugin(manifest.id, manifest.permissions)
+    const allowed = createFullPluginContext(createMockPlugin({ manifest }), mockManager)
+    const registration = allowed.sourceControl.registerProvider(provider)
+    expect(registration.providerId).toBe(`${manifest.id}:depot`)
+    registration.unregister()
+  })
+
   it("mounts backup destination registration with manifest ownership and permissions", () => {
     const contribution = {
       id: "archive",

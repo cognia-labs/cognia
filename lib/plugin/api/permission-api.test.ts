@@ -834,6 +834,7 @@ describe("Permission API", () => {
       "commands:read",
       "commands:write",
       "docs:provide",
+      "scm:provide",
       "sync:run",
       "backup:destination",
     ] as const satisfies readonly PluginAPIPermission[]

@@ -9,6 +9,7 @@
  * there is no hover (a finger) they have a place of their own.
  */
 
+import type { KeyboardEvent, ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { FolderGitIcon, MinusIcon, PlusIcon, Undo2Icon } from "lucide-react"
 import {
@@ -33,7 +34,8 @@ import { splitPath, statusDecoration } from "./status-decoration"
 export interface ChangeItemProps {
   change: GitFileChange
   selected: boolean
-  onSelect: () => void
+  /** Left out for a row that has nothing to show. */
+  onSelect?: () => void
   onStage?: () => void
   onUnstage?: () => void
   onDiscard?: () => void
@@ -45,6 +47,10 @@ export interface ChangeItemProps {
   onAddToGitignore?: () => void
   /** Put the file into a named list, into a new one, or out of all of them. */
   listChoice?: ListChoice
+  /** A few words after the folder. */
+  detail?: string
+  /** Drawn after the row's own actions. */
+  menu?: ReactNode
   density?: "compact" | "touch"
 }
 
@@ -72,6 +78,8 @@ export function ChangeItem({
   onRestore,
   onAddToGitignore,
   listChoice,
+  detail,
+  menu,
   density = "compact",
 }: ChangeItemProps) {
   const t = useTranslations("sourceControl")
@@ -86,20 +94,25 @@ export function ChangeItem({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
-          role="button"
-          tabIndex={0}
-          onClick={onSelect}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault()
-              onSelect()
-            }
-          }}
+          {...(onSelect
+            ? {
+                role: "button",
+                tabIndex: 0,
+                onClick: onSelect,
+                onKeyDown: (e: KeyboardEvent) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault()
+                    onSelect()
+                  }
+                },
+              }
+            : {})}
           data-testid={`change-item-${change.path}`}
           className={cn(
-            "group relative flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] transition-colors",
+            "group relative flex h-7 items-center gap-2 rounded-md px-2 text-[13px] transition-colors",
             touch && "h-auto min-h-11 py-1",
             "hover:bg-accent",
+            onSelect && "cursor-pointer",
             selected &&
               "bg-accent before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
           )}
@@ -131,6 +144,11 @@ export function ChangeItem({
             {dir && (
               <span className="min-w-0 shrink-[100] truncate text-[11px] text-muted-foreground">
                 {dir}
+              </span>
+            )}
+            {detail && (
+              <span className="min-w-0 shrink-[10] truncate text-[11px] text-muted-foreground">
+                {detail}
               </span>
             )}
             {change.submodule && (
@@ -208,6 +226,7 @@ export function ChangeItem({
                 <Undo2Icon className="size-3.5" />
               </Button>
             )}
+            {menu}
           </span>
 
           <span
@@ -223,7 +242,9 @@ export function ChangeItem({
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-52">
-        <ContextMenuItem onSelect={onSelect}>{t("actions.openChanges")}</ContextMenuItem>
+        {onSelect && (
+          <ContextMenuItem onSelect={onSelect}>{t("actions.openChanges")}</ContextMenuItem>
+        )}
         {onStage && <ContextMenuItem onSelect={onStage}>{t("actions.stage")}</ContextMenuItem>}
         {onUnstage && (
           <ContextMenuItem onSelect={onUnstage}>{t("actions.unstage")}</ContextMenuItem>

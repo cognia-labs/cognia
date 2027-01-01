@@ -45,7 +45,7 @@
  * below 640px on its own measured width.
  */
 
-import { useCallback, useId, useState } from "react"
+import { useCallback, useId, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { LayoutGroup, motion } from "motion/react"
 import {
@@ -77,6 +77,12 @@ import { DiffPane } from "@/components/source-control/diff-pane"
 import { IdentityPanel } from "@/components/source-control/identity-panel"
 import { LfsPanel } from "@/components/source-control/lfs-panel"
 import { MultiCommitDialog } from "@/components/source-control/multi-commit-dialog"
+import { PluginDiffPane } from "@/components/source-control/plugin-repositories/plugin-diff-pane"
+import { hasPluginRepositories } from "@/components/source-control/plugin-repositories/plugin-repositories-view"
+import {
+  PluginRepositoryList,
+  type PluginFileSelection,
+} from "@/components/source-control/plugin-repositories/plugin-repository-list"
 import { PullRequestView } from "@/components/source-control/pull-request/pull-request-view"
 import { RecoveryPanel } from "@/components/source-control/recovery-panel"
 import { RepositoryOverviewList } from "@/components/source-control/repository-overview"
@@ -117,6 +123,7 @@ import { useGitActions } from "@/hooks/git/use-git-actions"
 import { useGitRepo } from "@/hooks/git/use-git-repo"
 import { useRepositoryOptions } from "@/hooks/git/use-repository-options"
 import { useRepositoryOverview } from "@/hooks/git/use-repository-overview"
+import { usePluginRepositories } from "@/hooks/scm/use-plugin-repositories"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitStore } from "@/stores/git/git-store"
@@ -214,7 +221,13 @@ export function SourceControlMobileBody({
   }, [])
   // A failed refresh is already on screen (the stale strip, or the error
   // state); the rejection itself has nowhere further to go.
-  const refreshSafely = useCallback(() => refresh().catch(() => undefined), [refresh])
+  const pluginRepositories = usePluginRepositories()
+  const withPlugins = hasPluginRepositories(pluginRepositories)
+  const [pluginFile, setPluginFile] = useState<PluginFileSelection | null>(null)
+  const { refresh: refreshPlugins } = pluginRepositories
+  const refreshSafely = useCallback(async () => {
+    await Promise.all([refresh().catch(() => undefined), refreshPlugins()])
+  }, [refresh, refreshPlugins])
 
   const repositories = {
     remoteWorkspaces: remote ? remoteWorkspaces : undefined,
@@ -226,8 +239,45 @@ export function SourceControlMobileBody({
   const [commitSeveralOpen, setCommitSeveralOpen] = useState(false)
   const rootSwitcher = <RootSwitcher density="touch" {...repositories} />
 
+  const pluginRow = pluginRepositories.rows.find((row) => row.key === pluginFile?.key)
+  const pluginList = (startOpen = false) => (
+    <PluginRepositoryList
+      repositories={pluginRepositories}
+      selection={pluginFile}
+      onSelect={setPluginFile}
+      density="touch"
+      startOpen={startOpen}
+    />
+  )
+  const pluginDiff = (
+    <ResponsiveDetailSheet
+      open={pluginRow !== undefined}
+      onOpenChange={(open) => {
+        if (!open) setPluginFile(null)
+      }}
+      title={pluginFile?.path ?? t("title")}
+    >
+      <div className="h-[68dvh] min-h-0">
+        {pluginRow && pluginFile ? (
+          <PluginDiffPane row={pluginRow} selection={pluginFile} density="touch" />
+        ) : null}
+      </div>
+    </ResponsiveDetailSheet>
+  )
+  // Without a Git repository those of plugins are all there is to show.
+  const beside = (empty: ReactNode) =>
+    withPlugins ? (
+      <div className="h-full min-h-0 overflow-y-auto" data-testid="sc-mobile-plugins-only">
+        {pluginList(true)}
+        {empty}
+        {pluginDiff}
+      </div>
+    ) : (
+      empty
+    )
+
   if (!available) {
-    return (
+    return beside(
       <Empty className="h-full border-0" data-testid="sc-mobile-unavailable">
         <EmptyHeader>
           <EmptyMedia variant="icon">
@@ -241,7 +291,7 @@ export function SourceControlMobileBody({
   }
 
   if (!rootDir) {
-    return (
+    return beside(
       <Empty className="h-full border-0" data-testid="sc-mobile-no-folder">
         <EmptyHeader>
           <EmptyMedia variant="icon">
@@ -268,7 +318,7 @@ export function SourceControlMobileBody({
   }
 
   if (repoState && !repoState.isRepo) {
-    return (
+    return beside(
       <Empty className="h-full border-0" data-testid="sc-mobile-not-a-repo">
         <EmptyHeader>
           <EmptyMedia variant="icon">
@@ -627,11 +677,12 @@ export function SourceControlMobileBody({
               </Button>
             </EmptyContent>
           </Empty>
-        ) : status && overview.rows.length > 1 ? (
+        ) : status && (overview.rows.length > 1 || withPlugins) ? (
           <RepositoryOverviewList
             overview={overview}
             density="touch"
             onCommitSeveral={can("git_commit") ? () => setCommitSeveralOpen(true) : undefined}
+            more={withPlugins ? pluginList() : null}
           >
             <div className="flex h-full min-h-0 flex-col">{changes}</div>
           </RepositoryOverviewList>
@@ -640,6 +691,7 @@ export function SourceControlMobileBody({
         )}
       </motion.div>
 
+      {pluginDiff}
       <MultiCommitDialog
         open={commitSeveralOpen}
         onOpenChange={setCommitSeveralOpen}

@@ -137,7 +137,7 @@ export function useRepositoryOverview(
         })
       }
     }
-    if (out.length > 0 && activeRoot && !out.some((row) => row.active)) {
+    if (activeRoot && !out.some((row) => row.active)) {
       const target = parseGitTarget(activeRoot)
       out.unshift({
         root: activeRoot,

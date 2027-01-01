@@ -54,6 +54,7 @@ import { offeredWorkspace, useGitRepo } from "@/hooks/git/use-git-repo"
 import { useGitActions } from "@/hooks/git/use-git-actions"
 import { useRepositoryOptions } from "@/hooks/git/use-repository-options"
 import { useRepositoryOverview } from "@/hooks/git/use-repository-overview"
+import { usePluginRepositories } from "@/hooks/scm/use-plugin-repositories"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useGitStore } from "@/stores/git/git-store"
 import { BranchHeader } from "./branch-header"
@@ -86,6 +87,16 @@ import {
 import { SubmodulePanel } from "./submodule-panel"
 import { SyncToolbar } from "./sync-toolbar"
 import { TagPanel } from "./tag-panel"
+import { PluginDiffPane } from "./plugin-repositories/plugin-diff-pane"
+import {
+  hasPluginRepositories,
+  PluginRepositoriesView,
+} from "./plugin-repositories/plugin-repositories-view"
+import {
+  pluginChangeCount,
+  PluginRepositoryList,
+  type PluginFileSelection,
+} from "./plugin-repositories/plugin-repository-list"
 import { PullRequestView } from "./pull-request/pull-request-view"
 import { RecoveryPanel } from "./recovery-panel"
 import { TimelineView } from "./timeline-view"
@@ -222,7 +233,13 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   // flashes one. Called before the early returns below, like every hook.
   const skeletonVisible = useDeferredLoading(!status && loadingStatus, { key: rootDir })
   const fade = useReducedMotionTransition(mobileTransition("fast"))
-  const refreshSafely = () => void refresh().catch(() => undefined)
+  const pluginRepositories = usePluginRepositories()
+  const withPlugins = hasPluginRepositories(pluginRepositories)
+  const [pluginFile, setPluginFile] = useState<PluginFileSelection | null>(null)
+  const refreshSafely = () => {
+    void refresh().catch(() => undefined)
+    void pluginRepositories.refresh()
+  }
   const selectedRemoteTarget = rootDir ? parseGitTarget(rootDir) : null
   const cloneDialog = (
     <CloneRepositoryDialog
@@ -244,62 +261,68 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   const overview = useRepositoryOverview(useRepositoryOptions(repositories), {
     enabled: available && view === "changes",
   })
-  const several = overview.rows.length > 1
+  const several = overview.rows.length > 1 || withPlugins
   const [commitSeveralOpen, setCommitSeveralOpen] = useState(false)
   const rootSwitcher = <RootSwitcher {...repositories} />
 
   if (!available) {
     return (
-      <Empty className="h-full border-0" data-testid="sc-desktop-only">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <GitBranchIcon />
-          </EmptyMedia>
-          <EmptyTitle>{t("desktopOnly.title")}</EmptyTitle>
-          <EmptyDescription>{t("desktopOnly.description")}</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <PluginRepositoriesView repositories={pluginRepositories}>
+        <Empty className="h-full border-0" data-testid="sc-desktop-only">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <GitBranchIcon />
+            </EmptyMedia>
+            <EmptyTitle>{t("desktopOnly.title")}</EmptyTitle>
+            <EmptyDescription>{t("desktopOnly.description")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </PluginRepositoriesView>
     )
   }
 
   if (!rootDir) {
     if (remote) {
       return (
-        <Empty className="h-full border-0" data-testid="sc-no-remote-workspace">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <FolderOpenIcon />
-            </EmptyMedia>
-            <EmptyTitle>{t("remote.noWorkspace")}</EmptyTitle>
-            <EmptyDescription>{t("remote.noWorkspaceDescription")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <PluginRepositoriesView repositories={pluginRepositories}>
+          <Empty className="h-full border-0" data-testid="sc-no-remote-workspace">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <FolderOpenIcon />
+              </EmptyMedia>
+              <EmptyTitle>{t("remote.noWorkspace")}</EmptyTitle>
+              <EmptyDescription>{t("remote.noWorkspaceDescription")}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </PluginRepositoriesView>
       )
     }
     return (
       <>
-        <Empty className="h-full border-0" data-testid="sc-open-folder">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <FolderOpenIcon />
-            </EmptyMedia>
-            <EmptyTitle>{t("emptyState.noFolder")}</EmptyTitle>
-          </EmptyHeader>
-          <EmptyContent className="flex-row gap-2">
-            <Button onClick={() => void openFolder()} data-testid="open-folder-button">
-              {t("emptyState.openFolder")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => setCloneOpen(true)}
-              disabled={!can("git_clone")}
-              data-testid="clone-repo-button"
-            >
-              <DownloadIcon className="size-3.5" />
-              {t("clone.open")}
-            </Button>
-          </EmptyContent>
-        </Empty>
+        <PluginRepositoriesView repositories={pluginRepositories}>
+          <Empty className="h-full border-0" data-testid="sc-open-folder">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <FolderOpenIcon />
+              </EmptyMedia>
+              <EmptyTitle>{t("emptyState.noFolder")}</EmptyTitle>
+            </EmptyHeader>
+            <EmptyContent className="flex-row gap-2">
+              <Button onClick={() => void openFolder()} data-testid="open-folder-button">
+                {t("emptyState.openFolder")}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => setCloneOpen(true)}
+                disabled={!can("git_clone")}
+                data-testid="clone-repo-button"
+              >
+                <DownloadIcon className="size-3.5" />
+                {t("clone.open")}
+              </Button>
+            </EmptyContent>
+          </Empty>
+        </PluginRepositoriesView>
         {cloneDialog}
       </>
     )
@@ -308,59 +331,69 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   if (repoState && !repoState.isRepo) {
     return (
       <>
-        <Empty className="h-full border-0" data-testid="sc-not-a-repo">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <GitBranchIcon />
-            </EmptyMedia>
-            <EmptyDescription>{t("emptyState.notARepo")}</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent className="flex-row gap-2">
-            <Button
-              // Through the action runner: a failed init toasts instead of
-              // vanishing, and a successful one refreshes the panel onto the
-              // repository it just created.
-              onClick={() => void actions.init()}
-              disabled={initializing || !can("git_init")}
-              data-testid="init-repo-button"
-            >
-              <SparklesIcon className="size-3.5" />
-              {t("emptyState.initRepo")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => setCloneOpen(true)}
-              disabled={!can("git_clone")}
-              data-testid="clone-repo-button"
-            >
-              <DownloadIcon className="size-3.5" />
-              {t("clone.open")}
-            </Button>
-            {!remote && (
+        <PluginRepositoriesView repositories={pluginRepositories}>
+          <Empty className="h-full border-0" data-testid="sc-not-a-repo">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <GitBranchIcon />
+              </EmptyMedia>
+              <EmptyDescription>{t("emptyState.notARepo")}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent className="flex-row gap-2">
+              <Button
+                // Through the action runner: a failed init toasts instead of
+                // vanishing, and a successful one refreshes the panel onto the
+                // repository it just created.
+                onClick={() => void actions.init()}
+                disabled={initializing || !can("git_init")}
+                data-testid="init-repo-button"
+              >
+                <SparklesIcon className="size-3.5" />
+                {t("emptyState.initRepo")}
+              </Button>
               <Button
                 variant="outline"
-                onClick={() => void openFolder()}
-                data-testid="open-folder-button"
+                onClick={() => setCloneOpen(true)}
+                disabled={!can("git_clone")}
+                data-testid="clone-repo-button"
               >
-                {t("emptyState.openFolder")}
+                <DownloadIcon className="size-3.5" />
+                {t("clone.open")}
               </Button>
-            )}
-            {rootSwitcher}
-          </EmptyContent>
-        </Empty>
+              {!remote && (
+                <Button
+                  variant="outline"
+                  onClick={() => void openFolder()}
+                  data-testid="open-folder-button"
+                >
+                  {t("emptyState.openFolder")}
+                </Button>
+              )}
+              {rootSwitcher}
+            </EmptyContent>
+          </Empty>
+        </PluginRepositoriesView>
         {cloneDialog}
       </>
     )
   }
 
   const conflict = selectedPath ? conflicts.find((c) => c.path === selectedPath) : undefined
+  // What is picked in the Git repository goes first: picking a plugin's file
+  // clears it.
+  const pluginRow =
+    selectedCommit || selectedPath
+      ? undefined
+      : pluginRepositories.rows.find((row) => row.key === pluginFile?.key)
   const rightPaneKind = selectedCommit
     ? "commit"
     : conflict
       ? "conflict"
       : selectedPath
         ? "diff"
-        : "empty"
+        : pluginRow
+          ? "plugin"
+          : "empty"
 
   const openTimelineFor = (path: string | null) => {
     setTimelineFile(path)
@@ -368,7 +401,8 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   }
 
   const changed = several
-    ? overview.rows.reduce((sum, row) => sum + changeCount(row.status), 0)
+    ? overview.rows.reduce((sum, row) => sum + changeCount(row.status), 0) +
+      pluginRepositories.rows.reduce((sum, row) => sum + pluginChangeCount(row), 0)
     : changeCount(status)
   const listShown = view === "changes" && status !== null
   const notices = (
@@ -622,6 +656,18 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                     onCommitSeveral={
                       can("git_commit") ? () => setCommitSeveralOpen(true) : undefined
                     }
+                    more={
+                      withPlugins ? (
+                        <PluginRepositoryList
+                          repositories={pluginRepositories}
+                          selection={pluginRow ? pluginFile : null}
+                          onSelect={(file) => {
+                            selectFile(null, false)
+                            setPluginFile(file)
+                          }}
+                        />
+                      ) : null
+                    }
                   >
                     {changes}
                   </RepositoryOverviewList>
@@ -699,6 +745,8 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                       staged={selectedStaged}
                       actions={actions}
                     />
+                  ) : pluginRow && pluginFile ? (
+                    <PluginDiffPane row={pluginRow} selection={pluginFile} />
                   ) : (
                     <DiffPaneEmpty />
                   )}

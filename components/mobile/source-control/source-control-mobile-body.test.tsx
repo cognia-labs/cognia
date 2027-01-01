@@ -33,6 +33,20 @@ const actions = {
   can: (_command: string) => true,
 }
 jest.mock("@/hooks/git/use-git-actions", () => ({ useGitActions: () => actions }))
+let mockPluginRows: unknown[] = []
+const mockRefreshPlugins = jest.fn(async () => {})
+jest.mock("@/hooks/scm/use-plugin-repositories", () => ({
+  usePluginRepositories: () => ({
+    rows: mockPluginRows,
+    failures: [],
+    refresh: mockRefreshPlugins,
+  }),
+}))
+jest.mock("@/components/source-control/plugin-repositories/plugin-diff-pane", () => ({
+  PluginDiffPane: ({ selection }: { selection: { path: string } }) => (
+    <div data-testid="plugin-diff-stub">{selection.path}</div>
+  ),
+}))
 let mockRows: { root: string; label: string; active: boolean; status: unknown }[] = []
 const mockSelectRepository = jest.fn()
 jest.mock("@/hooks/git/use-repository-overview", () => ({
@@ -222,9 +236,26 @@ function status(overrides: Record<string, unknown> = {}) {
   return { branch: "dev", ahead: 2, behind: 3, staged: ["a.ts"], changes: [], merge: [], ...overrides }
 }
 
+const pluginRow = {
+  key: "k",
+  provider: {
+    id: "acme:depot",
+    pluginId: "acme",
+    label: "Acme VCS",
+    actions: [],
+    readDiff: jest.fn(),
+  },
+  repository: { id: "r1", label: "Engine" },
+  snapshot: {
+    groups: [{ id: "open", label: "Opened", changes: [{ path: "x.c", status: "modified" }] }],
+  },
+  error: null,
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockRows = []
+  mockPluginRows = []
   repo.available = true
   repo.rootDir = "/repo"
   repo.remote = false
@@ -640,5 +671,32 @@ describe("permissions and busy states", () => {
     expect(mockSelectRepository).toHaveBeenCalledWith("/other")
     fireEvent.click(screen.getByTestId("commit-several"))
     expect(screen.getByTestId("multi-commit-stub")).toHaveTextContent("touch")
+  })
+})
+
+describe("with a plugin's repository", () => {
+  beforeEach(() => void (mockPluginRows = [pluginRow]))
+
+  it("lists it after the Git one and opens its files in a drawer", () => {
+    mockRows = [{ root: "/repo", label: "repo", active: true, status: status() }]
+    render(<SourceControlMobileBody />)
+    expect(screen.getByTestId("commit-box")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("repository-row-k"))
+    fireEvent.click(screen.getByTestId("change-item-x.c"))
+    expect(screen.getByTestId("plugin-diff-stub")).toHaveTextContent("x.c")
+  })
+
+  it("is there without a Git repository", () => {
+    storeState.repoState = { isRepo: false }
+    render(<SourceControlMobileBody />)
+    expect(screen.getByTestId("sc-mobile-not-a-repo")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("change-item-x.c"))
+    expect(screen.getByTestId("plugin-diff-stub")).toBeInTheDocument()
+  })
+
+  it("is looked at again with the rest of the page", async () => {
+    render(<SourceControlMobileBody />)
+    await act(async () => void fireEvent.click(screen.getByTestId("sc-mobile-refresh")))
+    expect(mockRefreshPlugins).toHaveBeenCalled()
   })
 })

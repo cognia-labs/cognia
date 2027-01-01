@@ -3065,6 +3065,8 @@ export interface PluginHostContextAPI {
   deliveryDecisions: import("../../lib/plugin/api/delivery-decisions-api").PluginDeliveryDecisionsAPI
   /** Capture, review and deliver a root's workspace as changesets (ADR-0264 §6). */
   changesets: import("../../lib/plugin/api/changesets-api").PluginChangesetsAPI
+  /** Show repositories of another source control system in Source Control. */
+  sourceControl: import("../../lib/plugin/api/source-control-api").PluginSourceControlAPI
   memory: import("../../lib/plugin/api/memory-api").PluginMemoryAPI
   /**
    * External-agent configurations (ADR-0216): read projections, readiness,
@@ -6241,6 +6243,7 @@ export interface PluginExtensionAPI {
 export type PluginAPIPermission =
   | "sync:run"
   | "docs:provide"
+  | "scm:provide"
   | "backup:destination"
   | "shell:execute"
   | "network:fetch"

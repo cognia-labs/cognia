@@ -37,6 +37,15 @@ it("describes and gates the docs provider contribution permission", () => {
   expect(guard.check("docs-plugin", "docs:provide")).toBe(false)
 })
 
+it("describes and gates showing repositories of another system", () => {
+  expect(PERMISSION_GROUPS.sourceControl).toEqual(["scm:provide"])
+  expect(PERMISSION_DESCRIPTIONS["scm:provide"]).toContain("Source Control")
+  const guard = createPermissionGuard()
+  expect(guard.check("vcs-plugin", "scm:provide")).toBe(false)
+  guard.registerPlugin("vcs-plugin", ["scm:provide"])
+  expect(guard.check("vcs-plugin", "scm:provide")).toBe(true)
+})
+
 afterAll(() => {
   clearPluginRuntimeAccount()
 })

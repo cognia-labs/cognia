@@ -40,6 +40,7 @@ const CANONICAL_PERMISSION_SET = new Set<string>(CANONICAL_PLUGIN_PERMISSIONS)
 const permissionMapping: Record<string, PluginAPIPermission[]> = {
   "sync:run": ["sync:run"],
   "docs:provide": ["docs:provide"],
+  "scm:provide": ["scm:provide"],
   "backup:destination": ["backup:destination"],
   "network:fetch": ["network:fetch"],
   "filesystem:read": ["filesystem:read"],

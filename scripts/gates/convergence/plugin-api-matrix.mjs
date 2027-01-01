@@ -45,6 +45,7 @@ export const LAYER_RULES = {
     "executionRoots",
     "deliveryDecisions",
     "changesets",
+    "sourceControl",
     "i18n",
     "import",
     "integrations",

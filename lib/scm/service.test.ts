@@ -29,25 +29,18 @@ jest.mock("@/lib/task-workspace/user-action", () => ({
 }))
 
 import type { ScmHost } from "./host"
-import {
-  GIT_BACKEND,
-  createGitSourceControlService,
-  getSourceControlService,
-  listSourceControlBackends,
-  registerSourceControlBackend,
-  type SourceControlService,
-} from "./service"
+import { getSourceControlService } from "./service"
 
 beforeEach(() => {
   mockCalls.length = 0
 })
 
-describe("createGitSourceControlService", () => {
+describe("getSourceControlService", () => {
   const host = {
     captureChangeset: jest.fn(async () => ({ changesetId: "cs" })),
     rollbackIntegration: jest.fn(async () => ({ integrationId: "int" })),
   } as unknown as ScmHost
-  const service = createGitSourceControlService(host)
+  const service = getSourceControlService(host)
 
   it("resets only the supplied verification checkout and clears untracked output in order", async () => {
     await service.resetVerificationCheckout!("/owned-checkout", "pinned")
@@ -109,24 +102,5 @@ describe("createGitSourceControlService", () => {
     expect(host.captureChangeset).toHaveBeenCalledWith({ workspaceId: "ws", title: "t" })
     expect(host.rollbackIntegration).toHaveBeenCalledWith("int")
     expect(service.changesets).toBe(host)
-    expect(service.kind).toBe(GIT_BACKEND)
-  })
-})
-
-describe("backend registry", () => {
-  it("serves git by default and refuses unknown kinds", () => {
-    expect(getSourceControlService().kind).toBe("git")
-    expect(listSourceControlBackends()).toContain("git")
-    expect(() => getSourceControlService("svn")).toThrow('no source-control backend "svn"')
-  })
-
-  it("registers another backend without shadowing one, and unregisters it", () => {
-    const fake = { kind: "jj" } as SourceControlService
-    const unregister = registerSourceControlBackend("jj", () => fake)
-    expect(getSourceControlService("jj")).toBe(fake)
-    expect(() => registerSourceControlBackend("jj", () => fake)).toThrow("already registered")
-    expect(() => registerSourceControlBackend("git", () => fake)).toThrow("already registered")
-    unregister()
-    expect(listSourceControlBackends()).not.toContain("jj")
   })
 })

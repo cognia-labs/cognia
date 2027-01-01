@@ -44093,6 +44093,7 @@
         "python:execute": "执行 Python 代码",
         "remote-desktop:provide": "注册用于显示其他机器屏幕的远程桌面查看器。密码和连接由本机保管。",
         "sandbox:web-execute": "在浏览器沙箱中执行代码",
+        "scm:provide": "在源代码管理中显示其他版本管理系统的仓库",
         "secrets:read": "从系统钥匙串读取密钥",
         "secrets:write": "将密钥存储到系统钥匙串",
         "selection:read": "读取你在其他桌面应用中选中的文本",
@@ -72718,6 +72719,15 @@
       "commitSeveral": "提交 {count} 个仓库…",
       "conflicts": "{count} 个文件有更改，其中 {conflicts} 个有冲突",
       "unread": "刚才读取失败：{message}"
+    },
+    "pluginRepositories": {
+      "actionsFor": "{name} 的操作",
+      "clean": "没有更改",
+      "confirm": "将对 {name} 执行，可能无法撤销。",
+      "failed": "{action} 失败：{error}",
+      "from": "由插件 {plugin} 提供",
+      "more": "还有 {count} 个文件",
+      "runBy": "此操作由插件 {plugin} 使用自己的权限执行。"
     },
     "pullRequest": {
       "checks": {

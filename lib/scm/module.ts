@@ -17,16 +17,19 @@ export default defineHostModule({
   // type the review agent takes.
   dependsOn: ["git", "github", "integrations", "twin"],
   // What other modules may import: the Host door and its records, the review
-  // and integration runtime, the publish and merge, the checked-out branch's pull request, the source-control
+  // and integration runtime, the publish and merge, the checked-out branch's
+  // pull request, the repositories plugins bring along, the source-control
   // service the harness verifies through, the review policy and check helpers
   // it reads, the hooks the Source Control panel uses, and the remote host and
   // source-control backend a repository on an SSH host runs through.
   api: [
     "hooks/scm/use-agent-changesets.ts",
     "hooks/scm/use-branch-pull-request.ts",
+    "hooks/scm/use-plugin-repositories.ts",
     "lib/scm/branch-pull-request.ts",
     "lib/scm/host.ts",
     "lib/scm/integration/orchestrator.ts",
+    "lib/scm/provider-watch.ts",
     "lib/scm/pull-request.ts",
     "lib/scm/remote/remote-git-host.ts",
     "lib/scm/remote/remote-source-control.ts",
@@ -42,6 +45,10 @@ export default defineHostModule({
     // changeset and published PR head, without making the kernel import scm.
     { port: "changeset-acceptance", load: () => import("./ports/changeset-acceptance") },
   ],
-  // A plugin's `ctx.changesets`: the changesets of its own execution roots.
-  pluginApi: { namespaces: ["changesets"], load: () => import("./plugin-api/plugin-api") },
+  // A plugin's `ctx.changesets`, the changesets of its own execution roots,
+  // and `ctx.sourceControl`, repositories of a system of its own.
+  pluginApi: {
+    namespaces: ["changesets", "sourceControl"],
+    load: () => import("./plugin-api/plugin-api"),
+  },
 })

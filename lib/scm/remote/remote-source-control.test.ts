@@ -5,7 +5,6 @@ import { join } from "node:path"
 
 import type { RemoteGitChannel, RemoteGitScmHost } from "./remote-git-host"
 import {
-  REMOTE_GIT_BACKEND,
   createRemoteSourceControlService,
   parseChangedFiles,
   parseStatusV2,
@@ -133,7 +132,6 @@ describe("createRemoteSourceControlService against real Git", () => {
   it("answers status, branches, diffs and blobs in the Host's shapes", async () => {
     const host = {} as RemoteGitScmHost
     const service = createRemoteSourceControlService(channel(root), host)
-    expect(service.kind).toBe(REMOTE_GIT_BACKEND)
     expect(service.changesets).toBe(host)
 
     await service.createBranch(root, "agent/run/integrated", "HEAD")

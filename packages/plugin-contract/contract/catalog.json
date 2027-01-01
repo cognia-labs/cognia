@@ -65,6 +65,7 @@
     "decisions:run",
     "decisions:provide",
     "docs:provide",
+    "scm:provide",
     "sync:run",
     "backup:destination",
     "export:session",
@@ -8335,6 +8336,39 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sourceControl",
+      "authorPath": "ctx.sourceControl",
+      "type": "PluginSourceControlAPI",
+      "stability": "stable",
+      "introducedIn": "0.1.0",
+      "runtimes": ["frontend", "hybrid"],
+      "platforms": ["desktop", "web", "mobile"],
+      "transport": "direct",
+      "factory": "context.sourceControl",
+      "enforcement": "active",
+      "dataClassification": "sensitive",
+      "timeoutMs": null,
+      "retry": "never",
+      "errorPolicy": "preserve",
+      "lifecycle": "plugin",
+      "methods": [
+        {
+          "id": "sourceControl.registerProvider",
+          "name": "registerProvider",
+          "requiredPermissions": ["scm:provide"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "takesCallback": true,
+          "resourceEffect": {
+            "kind": "returned-handle",
+            "disposeMethod": "unregister"
           }
         }
       ]

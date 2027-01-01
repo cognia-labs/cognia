@@ -51,6 +51,27 @@ describe("ChangeItem", () => {
     expect(screen.getByTestId("submodule-label-vendor/lib")).toHaveTextContent(label)
   })
 
+  it("has words and controls of its host's own, and a row that opens nothing", () => {
+    const onSelect = jest.fn()
+    const { rerender } = render(
+      <ChangeItem
+        change={change}
+        selected={false}
+        onSelect={onSelect}
+        detail="locked by ada"
+        menu={<button data-testid="own-menu" />}
+      />
+    )
+    expect(screen.getByText("locked by ada")).toBeInTheDocument()
+    expect(screen.getByTestId("own-menu")).toBeInTheDocument()
+    rerender(<ChangeItem change={change} selected={false} />)
+    const row = screen.getByTestId(`change-item-${change.path}`)
+    expect(row).not.toHaveAttribute("role")
+    expect(row).not.toHaveAttribute("tabindex")
+    fireEvent.click(row)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it("selects on click", () => {
     const onSelect = jest.fn()
     render(<ChangeItem change={change} selected={false} onSelect={onSelect} />)

@@ -1123,5 +1123,14 @@
       "ssh": "SSH",
       "x509": "X.509"
     }
+  },
+  "pluginRepositories": {
+    "from": "Shown by the plugin {plugin}",
+    "clean": "No changes",
+    "actionsFor": "Actions for {name}",
+    "confirm": "This is done to {name} and may not be possible to undo.",
+    "runBy": "The plugin {plugin} does this, with its own permissions.",
+    "failed": "{action} failed: {error}",
+    "more": "{count, plural, one {# more file} other {# more files}}"
   }
 }

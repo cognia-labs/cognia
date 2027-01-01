@@ -52,6 +52,7 @@ export const CANONICAL_PLUGIN_PERMISSION_IDS = [
   "decisions:run",
   "decisions:provide",
   "docs:provide",
+  "scm:provide",
   "sync:run",
   "backup:destination",
   "export:session",
@@ -1622,6 +1623,10 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
   "ctx.changesets.verifyPullRequest": {
     kind: "none",
+  },
+  "ctx.sourceControl.registerProvider": {
+    kind: "returned-handle",
+    disposeMethod: "unregister",
   },
   "ctx.i18n.formatDate": {
     kind: "none",

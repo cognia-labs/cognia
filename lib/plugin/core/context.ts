@@ -915,6 +915,11 @@ export function createFullPluginContext(
     executionRoots: createExecutionRootsAPI(pluginId),
     deliveryDecisions: createDeliveryDecisionsAPI(pluginId),
     changesets: buildModulePluginNamespace("changesets", pluginId, modulePluginApiHostOf(manager)),
+    sourceControl: buildModulePluginNamespace(
+      "sourceControl",
+      pluginId,
+      modulePluginApiHostOf(manager)
+    ),
     memory: createMemoryAPI(pluginId),
     externalAgents: createExternalAgentsAPI(pluginId),
     team: createTeamAPI(pluginId),

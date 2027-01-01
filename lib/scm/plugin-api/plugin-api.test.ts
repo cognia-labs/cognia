@@ -1,8 +1,14 @@
 import type { ModulePluginApiHost } from "@/types/plugin/module-plugin-api"
 
-const mockCreate = jest.fn((pluginId: string) => ({ pluginId }))
+const mockChangesets = jest.fn((pluginId: string) => ({ changesets: pluginId }))
+const mockSourceControl = jest.fn((pluginId: string) => ({ sourceControl: pluginId }))
+const mockClear = jest.fn()
 jest.mock("./changesets-api", () => ({
-  createChangesetsAPI: (pluginId: string) => mockCreate(pluginId),
+  createChangesetsAPI: (pluginId: string) => mockChangesets(pluginId),
+}))
+jest.mock("./source-control-api", () => ({
+  createSourceControlAPI: (pluginId: string) => mockSourceControl(pluginId),
+  clearScmProvidersForPlugin: (pluginId: string) => mockClear(pluginId),
 }))
 
 import { pluginApi } from "./plugin-api"
@@ -14,14 +20,15 @@ const host: ModulePluginApiHost = {
 }
 
 describe("scm plugin API", () => {
-  it("builds each plugin its own ctx.changesets", () => {
-    expect(pluginApi.namespaces?.changesets?.("acme", host)).toEqual({ pluginId: "acme" })
-    expect(pluginApi.namespaces?.changesets?.("other", host)).toEqual({ pluginId: "other" })
-    expect(mockCreate.mock.calls).toEqual([["acme"], ["other"]])
+  it("builds each plugin its own ctx.changesets and ctx.sourceControl", () => {
+    expect(pluginApi.namespaces?.changesets?.("acme", host)).toEqual({ changesets: "acme" })
+    expect(pluginApi.namespaces?.sourceControl?.("acme", host)).toEqual({ sourceControl: "acme" })
+    expect(pluginApi.namespaces?.changesets?.("other", host)).toEqual({ changesets: "other" })
+    expect(pluginApi.bridges).toBeUndefined()
   })
 
-  it("registers nothing a plugin's unload would have to drop", () => {
-    expect(pluginApi.bridges).toBeUndefined()
-    expect(pluginApi.unload).toBeUndefined()
+  it("takes a plugin's providers away when it unloads", async () => {
+    await pluginApi.unload?.("acme", host)
+    expect(mockClear).toHaveBeenCalledWith("acme")
   })
 })

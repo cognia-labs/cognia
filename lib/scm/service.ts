@@ -5,8 +5,8 @@
  * Agent Team integration, a workflow node, a plugin host API — ask this for
  * snapshot, diff, history, blame, commit, merge and rollback instead of
  * reaching for `lib/git/commands` and the task-workspace client separately.
- * Git is the only backend; the registry exists so another one can be added
- * without a second facade, not because there is one.
+ * It is Git's: a system a plugin brings along is shown read only and has a
+ * registry of its own (`provider-registry.ts`).
  *
  * Local and remote are not two backends. A `repo` here is whatever
  * `lib/git/commands` accepts — a local path or an opaque `git-workspace:`
@@ -54,7 +54,6 @@ export interface HistoryQuery {
 }
 
 export interface SourceControlService {
-  readonly kind: string
   status(repo: string): Promise<GitStatus>
   branches(repo: string): Promise<GitBranch[]>
   /** Create `name` at `from` without checking it out. */
@@ -109,18 +108,9 @@ export interface SourceControlService {
   readonly changesets: ScmHost
 }
 
-export type SourceControlBackendFactory = () => SourceControlService
-
-const backends = new Map<string, SourceControlBackendFactory>()
-
-export const GIT_BACKEND = "git"
-
-/** The Git backend over the transport-routed `lib/git/commands` wrappers. */
-export function createGitSourceControlService(
-  host: ScmHost = createScmHost()
-): SourceControlService {
+/** The service over the transport-routed `lib/git/commands` wrappers. */
+export function getSourceControlService(host: ScmHost = createScmHost()): SourceControlService {
   return {
-    kind: GIT_BACKEND,
     status: (repo) => gitStatus(repo),
     branches: (repo) => gitBranches(repo),
     createBranch: (repo, name, from) => gitCreateBranch(repo, name, false, from),
@@ -147,29 +137,4 @@ export function createGitSourceControlService(
     rollback: (integrationId) => host.rollbackIntegration(integrationId),
     changesets: host,
   }
-}
-
-backends.set(GIT_BACKEND, () => createGitSourceControlService())
-
-/** Register another backend. Returns the unregister function. Refuses to shadow one. */
-export function registerSourceControlBackend(
-  kind: string,
-  factory: SourceControlBackendFactory
-): () => void {
-  if (backends.has(kind)) throw new Error(`source-control backend "${kind}" is already registered`)
-  backends.set(kind, factory)
-  return () => {
-    if (backends.get(kind) === factory) backends.delete(kind)
-  }
-}
-
-export function listSourceControlBackends(): string[] {
-  return [...backends.keys()]
-}
-
-/** The service for `kind` (Git by default). */
-export function getSourceControlService(kind: string = GIT_BACKEND): SourceControlService {
-  const factory = backends.get(kind)
-  if (!factory) throw new Error(`no source-control backend "${kind}"`)
-  return factory()
 }

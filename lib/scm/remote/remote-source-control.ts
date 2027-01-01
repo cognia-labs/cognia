@@ -24,11 +24,8 @@ import type { SourceControlService } from "../service"
 import type { RemoteGitChannel, RemoteGitScmHost } from "./remote-git-host"
 import { parseCatFileBatch } from "./remote-git-host"
 
-export const REMOTE_GIT_BACKEND = "ssh-git"
-
 export type RemoteSourceControlService = Pick<
   SourceControlService,
-  | "kind"
   | "status"
   | "branches"
   | "createBranch"
@@ -196,7 +193,6 @@ export function createRemoteSourceControlService(
       .exitCode === 0
 
   return {
-    kind: REMOTE_GIT_BACKEND,
     changesets: host,
     async status(repo) {
       const result = await git(

@@ -1,9 +1,9 @@
 ---
-title: "Domain contributions: docs, issues, backup, sync"
-description: Register document providers, schema-versioned Issue Sync providers, encrypted backup destinations, and Host-owned synchronization drivers.
+title: "Domain contributions: docs, issues, backup, sync, source control"
+description: Register document providers, schema-versioned Issue Sync providers, encrypted backup destinations, Host-owned synchronization drivers, and source control providers.
 ---
 
-# Domain contributions: docs, issues, backup, sync
+# Domain contributions: docs, issues, backup, sync, source control
 
 Business plugins contribute domain callbacks while the Host owns the surrounding
 workflow. Obtain a connection and consumer grant as described in
@@ -16,6 +16,7 @@ domain provider does not grant remote access.
 | Issues | `issue-sync-provider` | `issueSyncProviders` | `issue:write` | `plugins/example-issue-sync` |
 | Backup | `backup-destination` | `backupDestinations` | `backup:destination` | `plugins/example-backup-destination` |
 | Synchronization | `sync` | `capabilities` includes `sync`; no separate driver declaration | `sync:run` | `plugins/example-sync` |
+| Source control | none | none | `scm:provide` | [below](#source-control-providers) |
 
 The authenticated domain examples also declare `auth:consume`,
 `integrations:read`, `integrations:execute`, and
@@ -350,6 +351,41 @@ and the [Runtime support table](./author-sdk#runtime-support) for background
 execution. `plugins/example-sync` demonstrates a fictional two-page source and
 tombstones; it does not connect to the Example Tracker auth provider.
 
+## Source control providers
+
+Show repositories of a source control system Cognia has no support of its own
+for next to the Git ones in Source Control. There is no manifest field: declare
+the permission `scm:provide` and call `ctx.sourceControl.registerProvider`.
+
+```ts
+const registration = ctx.sourceControl.registerProvider({
+  id: "depot",
+  label: "Acme VCS",
+  actions: [{ id: "revert", label: "Revert", on: "file", destructive: true }],
+  listRepositories: async () => [{ id: "engine", label: "Engine" }],
+  readRepository: async (repositoryId, { signal }) => ({
+    headline: "//main",
+    groups: [{ id: "open", label: "Checked out", changes: await opened(repositoryId, signal) }],
+  }),
+  readDiff: async ({ path }) => ({ before: await base(path), after: await working(path) }),
+  runAction: (actionId, { path }) => run(actionId, path),
+  onDidChange: (listener) => watch((repositoryId) => listener({ repositoryId })),
+})
+```
+
+- To the Host the repositories are **read only**: no commit, push or discard of
+  Cognia's applies to them. What can be done is what `actions` names, and the
+  plugin does it with its own permissions. The Host asks before an action with
+  `confirm` or `destructive`, and shows what `runAction` throws.
+- `onDidChange` with a `repositoryId` reads that repository again and no other.
+  Without the callback the Host looks every ten seconds while the page is
+  visible.
+- Answers are checked: ids are unique, a repository has at most 200 groups and a
+  group at most 20,000 files, and one side of a file has at most 8 MiB of text.
+  A read that takes longer than 30 seconds is given up; honour `signal`.
+- A provider ends with `unregister()`, with the plugin, or when `scm:provide` is
+  taken away. Its rows leave the page at once.
+
 ## Implementation notes and source map
 
 These pages follow the code where older ADRs differ. ADR-0134 describes separate
@@ -370,5 +406,6 @@ ADR-0246 lifecycle limits.
 | Backup registration and callbacks | `packages/plugin-contract/src/types/plugin/plugin-backup-destinations.ts`; `packages/plugin-sdk/src/define/define-backup-destination.ts`; `lib/plugin/api/backup-api.ts`; `lib/data/destinations/registry.ts` |
 | Backup Host ownership | `lib/data/destinations/index.ts`; `lib/data/destinations/sync-now.ts`; `lib/data/destinations/restore.ts` |
 | Host-owned synchronization | `packages/plugin-sdk/src/define/define-sync-driver.ts`; `lib/plugin/api/sync-api.ts`; `author-sdk.mdx` |
+| Source control providers | `packages/plugin-contract/src/lib/plugin/api/source-control-api.ts`; `lib/scm/plugin-api/source-control-api.ts`; `lib/scm/provider-watch.ts`; `components/source-control/plugin-repositories/`; `lib/scm/plugin-api/source-control-api.integration.test.tsx` |
 | Examples | `plugins/example-docs-provider/`; `plugins/example-issue-sync/`; `plugins/example-backup-destination/`; `plugins/example-sync/` (`plugin.json` and `src/index.ts`) |
 | Implementation notes | `docs/content/docs/en/adr/0134-remote-document-providers.md`; `docs/content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md`; `lib/db/auth-connections.ts`; `lib/plugin/auth/connection-manager.ts` |

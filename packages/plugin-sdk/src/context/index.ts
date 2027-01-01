@@ -294,6 +294,7 @@ export type {
 export type * from "@cognia/plugin-contract/lib/plugin/api/execution-roots-api"
 export type * from "@cognia/plugin-contract/lib/plugin/api/delivery-decisions-api"
 export type * from "@cognia/plugin-contract/lib/plugin/api/changesets-api"
+export type * from "@cognia/plugin-contract/lib/plugin/api/source-control-api"
 export type {
   PluginSubscriptionAPI,
   PluginUsageSnapshot,

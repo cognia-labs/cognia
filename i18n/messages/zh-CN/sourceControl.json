@@ -1123,5 +1123,14 @@
       "ssh": "SSH",
       "x509": "X.509"
     }
+  },
+  "pluginRepositories": {
+    "from": "由插件 {plugin} 提供",
+    "clean": "没有更改",
+    "actionsFor": "{name} 的操作",
+    "confirm": "将对 {name} 执行，可能无法撤销。",
+    "runBy": "此操作由插件 {plugin} 使用自己的权限执行。",
+    "failed": "{action} 失败：{error}",
+    "more": "还有 {count} 个文件"
   }
 }

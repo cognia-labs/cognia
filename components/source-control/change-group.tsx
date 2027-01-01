@@ -23,8 +23,8 @@ export interface GroupAction {
 }
 
 interface ChangeGroupProps {
-  /** What it is, or the id of a list that has a `label` of its own. */
-  group: GitStatusGroup | `list:${string}`
+  /** What it is, or the id of one that has a `label` of its own. */
+  group: GitStatusGroup | `list:${string}` | `plugin:${string}`
   label?: string
   count: number
   expanded: boolean

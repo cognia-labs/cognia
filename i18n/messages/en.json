@@ -44093,6 +44093,7 @@
         "python:execute": "Execute Python code",
         "remote-desktop:provide": "Register a remote desktop viewer that renders other machines' screens (the Host keeps passwords and connections)",
         "sandbox:web-execute": "Execute code inside the browser sandbox",
+        "scm:provide": "Show repositories of another source control system in Source Control",
         "secrets:read": "Read secrets from the OS keyring",
         "secrets:write": "Store secrets in the OS keyring",
         "selection:read": "Read text you selected in another desktop application",
@@ -72718,6 +72719,15 @@
       "commitSeveral": "Commit {count} repositories…",
       "conflicts": "{count, plural, one {# changed file} other {# changed files}}, {conflicts} in conflict",
       "unread": "Could not be read just now: {message}"
+    },
+    "pluginRepositories": {
+      "actionsFor": "Actions for {name}",
+      "clean": "No changes",
+      "confirm": "This is done to {name} and may not be possible to undo.",
+      "failed": "{action} failed: {error}",
+      "from": "Shown by the plugin {plugin}",
+      "more": "{count, plural, one {# more file} other {# more files}}",
+      "runBy": "The plugin {plugin} does this, with its own permissions."
     },
     "pullRequest": {
       "checks": {

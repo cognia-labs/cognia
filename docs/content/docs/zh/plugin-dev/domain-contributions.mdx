@@ -1,20 +1,22 @@
 ---
-title: 领域贡献：文档、Issue、备份与同步
-description: 注册文档提供者、带配置版本的 Issue Sync 提供者、加密备份目标，以及由 Host 管理的同步驱动。
+title: 领域贡献：文档、Issue、备份、同步与源代码管理
+description: 注册文档提供者、带配置版本的 Issue Sync 提供者、加密备份目标，由 Host 管理的同步驱动，以及源代码管理提供者。
 ---
 
-# 领域贡献：文档、Issue、备份与同步
+# 领域贡献：文档、Issue、备份、同步与源代码管理
 
 业务插件贡献领域回调，周边工作流由 Host 管理。
 按[外部服务连接](./external-service-connections)所述获取连接和消费者授权；
 注册领域提供者本身不会授予远程访问权。
 
-| 领域 | Capability | Manifest 字段 | 注册权限 | 示例 |
+| 领域 | Capability | Manifest 字段 | 注册权限 | 源代码管理提供者 | `packages/plugin-contract/src/lib/plugin/api/source-control-api.ts`；`lib/scm/plugin-api/source-control-api.ts`；`lib/scm/provider-watch.ts`；`components/source-control/plugin-repositories/`；`lib/scm/plugin-api/source-control-api.integration.test.tsx` |
+| 示例 |
 | --- | --- | --- | --- | --- |
 | 文档 | `docs-provider` | `docsProviders` | `docs:provide` | `plugins/example-docs-provider` |
 | Issue | `issue-sync-provider` | `issueSyncProviders` | `issue:write` | `plugins/example-issue-sync` |
 | 备份 | `backup-destination` | `backupDestinations` | `backup:destination` | `plugins/example-backup-destination` |
 | 同步 | `sync` | `capabilities` 包含 `sync`；没有独立驱动声明 | `sync:run` | `plugins/example-sync` |
+| 源代码管理 | 无 | 无 | `scm:provide` | [见下文](#源代码管理提供者) |
 
 需要认证的领域示例还声明 `auth:consume`、`integrations:read`、
 `integrations:execute`，以及
@@ -327,6 +329,37 @@ Host 管理打包、加密、调度、进度和备份历史，包括取消、跳
 后台执行参见[运行时支持表](./author-sdk#运行环境支持)。
 `plugins/example-sync` 演示虚构的两页来源和 tombstone，
 并未连接 Example Tracker 认证提供者。
+
+## 源代码管理提供者
+
+在源代码管理中，把 Cognia 本身不支持的版本管理系统的仓库显示在 Git 仓库旁边。
+没有 manifest 字段：声明权限 `scm:provide`，调用
+`ctx.sourceControl.registerProvider` 即可。
+
+```ts
+const registration = ctx.sourceControl.registerProvider({
+  id: "depot",
+  label: "Acme VCS",
+  actions: [{ id: "revert", label: "Revert", on: "file", destructive: true }],
+  listRepositories: async () => [{ id: "engine", label: "Engine" }],
+  readRepository: async (repositoryId, { signal }) => ({
+    headline: "//main",
+    groups: [{ id: "open", label: "Checked out", changes: await opened(repositoryId, signal) }],
+  }),
+  readDiff: async ({ path }) => ({ before: await base(path), after: await working(path) }),
+  runAction: (actionId, { path }) => run(actionId, path),
+  onDidChange: (listener) => watch((repositoryId) => listener({ repositoryId })),
+})
+```
+
+- 这些仓库对 Host 是**只读**的：Cognia 的提交、推送和丢弃都不适用。
+  能做的操作由 `actions` 列出，由插件使用自己的权限执行。
+  带 `confirm` 或 `destructive` 的操作会先由 Host 询问，`runAction` 抛出的错误会显示给用户。
+- `onDidChange` 带 `repositoryId` 时只重新读取该仓库。
+  没有这个回调时，页面可见期间 Host 每十秒查看一次。
+- 返回值会被检查：id 必须唯一，一个仓库最多 200 个分组，一个分组最多 20,000 个文件，
+  文件的每一侧最多 8 MiB 文本。单次读取超过 30 秒会被放弃，请响应 `signal`。
+- 调用 `unregister()`、插件停止或 `scm:provide` 被收回时，提供者结束，其条目立即从页面移除。
 
 ## 实现说明与源码对照
 

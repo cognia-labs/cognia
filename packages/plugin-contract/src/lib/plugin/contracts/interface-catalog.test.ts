@@ -60,6 +60,11 @@ describe("plugin interface catalog", () => {
       requiredPermissions: ["git:read", "integrations:execute", "agent:control"],
       idempotent: true,
     })
+    expect(getPluginApiMethodContract("sourceControl.registerProvider")).toMatchObject({
+      requiredPermissions: ["scm:provide"],
+      resourceEffect: { kind: "returned-handle", disposeMethod: "unregister" },
+      namespace: { runtimes: ["frontend", "hybrid"], platforms: ["desktop", "web", "mobile"] },
+    })
     expect(getPluginApiMethodContract("backup.registerDestination")).toMatchObject({
       requiredPermissions: ["backup:destination"],
       consentTier: "policy",
