@@ -9,7 +9,7 @@
 // the recipient. Memory stays O(chunk × concurrency) either way.
 //
 // Download (viewer): chunks are fetched in order with a small prefetch window,
-// decrypted, hashed and collected into a `Blob`. Chunk requests present the
+// decrypted, hashed and streamed. Chunk requests present the
 // read ticket from the envelope read, so a file download never spends a view.
 //
 // `fetchImpl` is injected, on both sides: the app passes `proxyFetch` (the
@@ -223,6 +223,7 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
       () =>
         input.fetchImpl(blobUrl(input.baseUrl, input.code, entry.blobId, String(index)), {
           method: "PUT",
+          redirect: "error",
           headers: {
             "X-Owner-Token": input.ownerToken,
             "Content-Type": "application/octet-stream",
@@ -280,6 +281,7 @@ export async function uploadShareBlob(input: UploadShareBlobInput): Promise<void
       () =>
         input.fetchImpl(blobUrl(input.baseUrl, input.code, entry.blobId, "commit"), {
           method: "POST",
+          redirect: "error",
           headers: { "X-Owner-Token": input.ownerToken, "Content-Type": "application/json" },
           body: JSON.stringify({
             chunkCount: entry.chunkCount,
@@ -312,18 +314,19 @@ export interface DownloadShareBlobInput extends RetryOptions {
   onProgress?: ShareBlobProgress
 }
 
-/** Download, decrypt and verify one file. */
-export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<Blob> {
+/** Publish only after iteration completes: the last step verifies the whole-file digest. */
+export async function* readShareFileChunks(
+  input: DownloadShareBlobInput
+): AsyncGenerator<Uint8Array, void> {
   throwIfAborted(input.signal)
   const { entry, fetchImpl } = input
-  const type = entry.mime || "application/octet-stream"
   if (entry.chunkCount !== shareBlobChunkCount(entry.size)) {
     throw new ShareFileIntegrityError(entry.path)
   }
   const hasher = sha256.create()
   if (entry.chunkCount === 0) {
     if (bytesToHex(hasher.digest()) !== entry.sha256) throw new ShareFileIntegrityError(entry.path)
-    return new Blob([], { type })
+    return
   }
   const key = await deriveShareBlobKey(input.material, entry.blobId)
   throwIfAborted(input.signal)
@@ -341,6 +344,7 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
       () =>
         fetchImpl(blobUrl(input.baseUrl, input.code, entry.blobId, String(index)), {
           method: "GET",
+          redirect: "error",
           headers: { "X-Read-Ticket": input.readTicket },
           cache: "no-store",
           signal,
@@ -366,7 +370,6 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
     pending.set(index, request)
   }
 
-  const parts: BlobPart[] = []
   let done = 0
   try {
     for (let index = 0; index < entry.chunkCount; index++) {
@@ -390,19 +393,45 @@ export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<
       } catch {
         throw new ShareFileIntegrityError(entry.path)
       }
+      throwIfAborted(signal)
       hasher.update(plaintext)
-      parts.push(toBody(plaintext))
+      yield plaintext
+      throwIfAborted(signal)
       done += plaintext.length
       input.onProgress?.(done, entry.size)
     }
     throwIfAborted(signal)
   } catch (error) {
-    controller.abort()
     if (input.signal?.aborted) throw abortError()
     throw error
   } finally {
+    controller.abort()
     input.signal?.removeEventListener("abort", onOuterAbort)
   }
   if (bytesToHex(hasher.digest()) !== entry.sha256) throw new ShareFileIntegrityError(entry.path)
-  return new Blob(parts, { type })
+}
+
+export async function downloadShareBlob(input: DownloadShareBlobInput): Promise<Blob> {
+  const chunks = readShareFileChunks(input)
+  // Chromium replaces a failed stream's error with TypeError while reading the body.
+  let readError: unknown
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await chunks.next()
+        if (next.done) controller.close()
+        else controller.enqueue(next.value)
+      } catch (error) {
+        readError = error
+        controller.error(error)
+      }
+    },
+    async cancel() {
+      await chunks.return(undefined)
+    },
+  })
+  const blob = await new Response(stream).blob().catch((error) => {
+    throw readError ?? error
+  })
+  return blob.slice(0, blob.size, input.entry.mime || "application/octet-stream")
 }

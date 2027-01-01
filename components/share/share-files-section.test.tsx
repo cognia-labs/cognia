@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -6,6 +7,7 @@ jest.mock("@/lib/share/blobs", () => ({
   downloadShareBlob: jest.fn(),
 }))
 jest.mock("@/lib/files/download", () => ({ downloadBlob: jest.fn() }))
+jest.mock("@/lib/share/save-file", () => ({ saveShareFile: jest.fn() }))
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
 
 import { downloadBlob } from "@/lib/files/download"
@@ -16,6 +18,7 @@ import {
   downloadShareBlob,
 } from "@/lib/share/blobs"
 import type { ShareFilesAccess } from "@/lib/share/load"
+import { saveShareFile } from "@/lib/share/save-file"
 import type { ShareFileEntry } from "@/lib/share/types"
 
 import {
@@ -59,7 +62,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   download.mockReset()
-  save.mockReset()
+  save.mockReset().mockResolvedValue({ kind: "downloaded" })
+  jest.mocked(saveShareFile).mockReset()
 })
 
 describe("shareFileVisual", () => {
@@ -98,7 +102,7 @@ function textBlob(value: string): Blob {
 }
 
 describe("ShareFilesSection as a page (file-bundle)", () => {
-  it("heads the page with the share's title, size, encryption and download window", () => {
+  it("heads the page with the share's title, size, encryption and download window", async () => {
     download.mockReturnValue(new Promise(() => {}))
     render(
       <ShareFilesSection
@@ -116,6 +120,7 @@ describe("ShareFilesSection as a page (file-bundle)", () => {
     expect(screen.getByText("End-to-end encrypted")).toBeInTheDocument()
     expect(screen.getByText(/Downloadable until/)).toBeInTheDocument()
     expect(screen.getByRole("list", { name: "Files in this share" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Cancel download of a.txt" })).toBeEnabled()
   })
 
   it("opens on its first file and loads a small preview straight away", async () => {
@@ -172,6 +177,34 @@ describe("ShareFilesSection as a page (file-bundle)", () => {
       "src",
       "blob:preview"
     )
+  })
+
+  it("releases every preview URL and keeps the displayed URL live under Strict Mode", async () => {
+    const live = new Set<string>()
+    let id = 0
+    const create = jest.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      const url = "blob:" + ++id
+      live.add(url)
+      return url
+    })
+    const revoke = jest.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+      live.delete(url)
+    })
+    download.mockResolvedValue(new Blob(["image"], { type: "image/png" }))
+    try {
+      const { unmount } = render(
+        <StrictMode>
+          <ShareFilesSection variant="page" files={[entry("a.png", "image/png")]} access={ACCESS} />
+        </StrictMode>
+      )
+      const img = await screen.findByRole("img", { name: "a.png" })
+      expect(Array.from(live)).toEqual([img.getAttribute("src")])
+      unmount()
+      expect(live.size).toBe(0)
+    } finally {
+      create.mockImplementation(() => "blob:preview")
+      revoke.mockImplementation(() => undefined)
+    }
   })
 })
 
@@ -241,5 +274,85 @@ describe("ShareFilesSection as attachments", () => {
     await user.click(screen.getByRole("button", { name: "Show b.bin" }))
     expect(await screen.findAllByText(/failed its integrity check/)).toHaveLength(2)
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it("cancels an active preview without automatically re-requesting it", async () => {
+    const user = userEvent.setup()
+    download.mockImplementation(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason))
+        )
+    )
+    render(
+      <ShareFilesSection variant="page" files={[entry("a.txt", "text/plain")]} access={ACCESS} />
+    )
+    await user.click(await screen.findByRole("button", { name: "Cancel download of a.txt" }))
+    expect(download.mock.calls[0]![0].signal.aborted).toBe(true)
+    expect(await screen.findByRole("button", { name: /^Show preview/ })).toBeEnabled()
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it("aborts a pending download on navigation, ignoring a late response", async () => {
+    const user = userEvent.setup()
+    let settle!: (value: Blob) => void
+    download.mockReturnValue(
+      new Promise<Blob>((resolve) => {
+        settle = resolve
+      })
+    )
+    const { unmount } = render(
+      <ShareFilesSection files={[entry("a.zip", "application/zip")]} access={ACCESS} />
+    )
+    await user.click(screen.getByRole("button", { name: "Download a.zip" }))
+    unmount()
+    settle(new Blob(["a"]))
+    await Promise.resolve()
+    expect(save).not.toHaveBeenCalled()
+    expect(download.mock.calls[0]![0].signal.aborted).toBe(true)
+  })
+
+  it("releases downloaded archives and limits the bytes retained by previews", async () => {
+    const user = userEvent.setup()
+    const files = [
+      entry("a.zip", "application/zip"),
+      entry("b.png", "image/png", SHARE_MEDIA_PREVIEW_MAX_BYTES),
+      entry("c.png", "image/png", SHARE_MEDIA_PREVIEW_MAX_BYTES),
+    ]
+    download.mockImplementation(async ({ entry }: { entry: ShareFileEntry }) =>
+      Object.defineProperty(new Blob(["data"]), "size", { value: entry.size })
+    )
+    render(<ShareFilesSection files={files} access={ACCESS} />)
+    for (let i = 0; i < 2; i++) {
+      await user.click(screen.getByRole("button", { name: "Download a.zip" }))
+    }
+    for (const name of ["b.png", "c.png", "b.png"]) {
+      await user.click(screen.getByRole("button", { name: "Show " + name }))
+      await user.click(screen.getByRole("button", { name: /^Show preview/ }))
+      expect(await screen.findByRole("img", { name })).toBeInTheDocument()
+    }
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(download).toHaveBeenCalledTimes(5)
+  })
+
+  it("streams large downloads and limits the number active on this page", async () => {
+    const user = userEvent.setup()
+    jest.mocked(saveShareFile).mockImplementation(() => new Promise(() => {}))
+    const large = entry("a.zip", "application/zip", 512 * 1024 * 1024)
+    const { unmount } = render(
+      <ShareFilesSection files={[large, entry("b.zip", "application/zip")]} access={ACCESS} />
+    )
+    await user.click(screen.getByRole("button", { name: "Download a.zip" }))
+    expect(saveShareFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: large,
+        readTicket: ACCESS.readTicket,
+        fetchImpl: proxyFetch,
+      })
+    )
+    expect(screen.getByRole("button", { name: "Download b.zip" })).toBeDisabled()
+    expect(download).not.toHaveBeenCalled()
+    unmount()
+    expect(jest.mocked(saveShareFile).mock.calls[0]![0].signal?.aborted).toBe(true)
   })
 })

@@ -14,6 +14,11 @@
  */
 
 import { FilesBackendError, type FilesSavedDownload } from "@/lib/files-library/ops"
+import {
+  getWindowSaveFilePicker,
+  saveWithFilePicker,
+  type ShowSaveFilePickerFn,
+} from "@/lib/files/download"
 import { isTauri } from "@/lib/platform/detect"
 
 import type { TeamFilesClient } from "./client"
@@ -40,34 +45,17 @@ export interface CommittedNativeDownload {
   sha256: string
 }
 
-export interface WebFileSystemWritable {
-  write(data: Uint8Array): Promise<void>
-  truncate?(size: number): Promise<void>
-  seek?(position: number): Promise<void>
-  close(): Promise<void>
-  abort?(reason?: unknown): Promise<void>
-}
-
-export interface WebSaveFileHandle {
-  name?: string
-  createWritable(): Promise<WebFileSystemWritable>
-}
-
-export type ShowSaveFilePickerFn = (options?: {
-  suggestedName?: string
-}) => Promise<WebSaveFileHandle>
+export type {
+  WebFileSystemWritable,
+  WebSaveFileHandle,
+  ShowSaveFilePickerFn,
+} from "@/lib/files/download"
 
 export interface NativeDownloadDeps {
   isTauri?: () => boolean
   invoke?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>
   showSaveFilePicker?: ShowSaveFilePickerFn | null
   webBlobThresholdBytes?: number
-}
-
-function getWindowSaveFilePicker(): ShowSaveFilePickerFn | null {
-  if (typeof window === "undefined") return null
-  const fn = (window as unknown as { showSaveFilePicker?: ShowSaveFilePickerFn }).showSaveFilePicker
-  return typeof fn === "function" ? fn.bind(window) : null
 }
 
 /** True when this runtime can stream files directly to disk without a 2 GiB Blob cap. */
@@ -143,13 +131,6 @@ export interface StreamDownloadTeamFileInput {
   signal?: AbortSignal
   onProgress?: (progress: { loadedBytes: number; totalBytes: number }) => void
   deps?: NativeDownloadDeps
-}
-
-function isUserAbort(error: unknown): boolean {
-  return (
-    (error instanceof DOMException && error.name === "AbortError") ||
-    (error instanceof Error && error.name === "AbortError")
-  )
 }
 
 function mapNativeCommitError(error: unknown, expectedSha: string): unknown {
@@ -232,29 +213,20 @@ export async function streamDownloadTeamFile(
     deps.showSaveFilePicker !== undefined ? deps.showSaveFilePicker : getWindowSaveFilePicker()
   const webThreshold = deps.webBlobThresholdBytes ?? TEAM_FILES_WEB_BLOB_THRESHOLD_BYTES
   if (picker && (input.saveAs || input.version.byteLength > webThreshold)) {
-    let handle: WebSaveFileHandle
-    try {
-      handle = await picker({ suggestedName: input.filename })
-    } catch (error) {
-      if (isUserAbort(error)) return { kind: "cancelled" }
-      throw error
-    }
-    const writable = await handle.createWritable()
-    let closed = false
-    const sink: TeamFileByteSink = {
-      held: async () => 0,
-      async *readHeld() {
-        // Fresh writable stream holds 0 bytes.
-      },
-      append: async (chunk) => {
-        await writable.write(chunk)
-      },
-      reset: async () => {
-        if (writable.truncate) await writable.truncate(0)
-        if (writable.seek) await writable.seek(0)
-      },
-    }
-    try {
+    const filename = await saveWithFilePicker(picker, input.filename, async (writable) => {
+      const sink: TeamFileByteSink = {
+        held: async () => 0,
+        async *readHeld() {
+          // Fresh writable stream holds 0 bytes.
+        },
+        append: async (chunk) => {
+          await writable.write(chunk)
+        },
+        reset: async () => {
+          if (writable.truncate) await writable.truncate(0)
+          if (writable.seek) await writable.seek(0)
+        },
+      }
       await downloadTeamFile({
         client: input.client,
         workspaceId: input.workspaceId,
@@ -264,15 +236,8 @@ export async function streamDownloadTeamFile(
         ...(input.signal ? { signal: input.signal } : {}),
         onProgress: (done, total) => input.onProgress?.({ loadedBytes: done, totalBytes: total }),
       })
-      await writable.close()
-      closed = true
-      return { kind: "saved", filename: handle.name || input.filename }
-    } catch (error) {
-      if (!closed) {
-        await (writable.abort ? writable.abort(error) : writable.close()).catch(() => undefined)
-      }
-      throw error
-    }
+    })
+    return filename ? { kind: "saved", filename } : { kind: "cancelled" }
   }
 
   // 3. Fallback Blob sink (enforces browser page ceiling before issuing network requests).

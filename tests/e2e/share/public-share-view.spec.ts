@@ -180,13 +180,13 @@ test.describe("opening a link in the app copy", () => {
   // `/share/view` is a public document with no application runtime, so it
   // offers no import. Where the app serves the origin it links to
   // `/share/import`, the app's copy of the same link, where an account can.
-  // The account keeps the default share endpoint (another origin), which is
-  // what tells the app copy it is not the public host.
   test("@critical carries the link, key and all, to the copy that can import it", async ({
     page,
   }, testInfo) => {
     await page.goto("/")
     await resetCogniaDb(page)
+    const accountEndpoint = "https://account-api.invalid"
+    await setCogniaSettings(page, { shareUrl: accountEndpoint })
     const key = generateShareKey()
     const encodedKey = encodeShareKey(key)
     const template: SharePayload = {
@@ -223,6 +223,7 @@ test.describe("opening a link in the app copy", () => {
     const location = new URL(page.url())
     expect(location.pathname).toMatch(/^\/share\/import(?:\/|\.html)?$/)
     expect(location.searchParams.get("c")).toBe(SHARE_CODE)
+    expect(location.searchParams.get("source")).toBe("public")
     expect(location.hash).toBe(`#k=${encodedKey}`)
     const navigation = await page.evaluate(
       ({ origin, now }) => ({
@@ -239,6 +240,31 @@ test.describe("opening a link in the app copy", () => {
     expect(navigation.sameDocument).toBe(true)
     // One read per copy; neither re-reads on a re-render.
     expect(requestedUrls).toHaveLength(2)
+    expect(requestedUrls[1]).toBe(requestedUrls[0])
+    expect(new URL(requestedUrls[0]!).origin).not.toBe(accountEndpoint)
+
+    await page.goto(`/share/import?c=${SHARE_CODE}#k=${encodedKey}`, {
+      waitUntil: "domcontentloaded",
+    })
+    await expect(page.getByTestId("share-add-to-library")).toBeVisible({ timeout: 30_000 })
+    expect(new URL(requestedUrls[2]!).origin).toBe(accountEndpoint)
+
+    await page.route(`**/v1/share/${SHARE_CODE}/metadata`, (route) =>
+      route.fulfill({
+        headers: { "access-control-allow-origin": "*" },
+        json: { passphrase: false, burnAfterRead: false, maxViews: 1 },
+      })
+    )
+    await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
+      waitUntil: "domcontentloaded",
+    })
+    await page.getByRole("link", { name: "Open in Cognia" }).click()
+    await expect(page.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "app")
+    expect(requestedUrls).toHaveLength(3)
+    await page.getByRole("button", { name: "Open share", exact: true }).click()
+    await expect(page.getByTestId("share-add-to-library")).toBeVisible({ timeout: 30_000 })
+    expect(requestedUrls).toHaveLength(4)
+    expect(requestedUrls[3]).toBe(requestedUrls[0])
     for (const url of requestedUrls) expect(url).not.toContain(encodedKey)
   })
 })
@@ -251,6 +277,84 @@ test.describe("anonymous visitor (no local account)", () => {
   // document (`app/(public)`) that never mounts the account runtime, so this
   // holds on the dev server too, where the runtime would otherwise provision a
   // disposable account in every fresh profile.
+
+  test("replaces stale content when correcting a fragment and navigating history", async ({
+    page,
+  }) => {
+    const { envelope, encodedKey } = await encryptedFixture()
+    const requestedUrls = await serveEnvelopeReads(page, envelope)
+    await page.goto(`/share/view?c=${SHARE_CODE}`, { waitUntil: "domcontentloaded" })
+    const invalid = page.getByText("This is not a valid share link.")
+    await expect(invalid).toBeVisible()
+    expect(requestedUrls).toHaveLength(0)
+    await page.evaluate((key) => {
+      window.location.hash = "k=" + key
+    }, encodedKey)
+    await expect(page.getByText(SHARE_TEXT)).toBeVisible()
+    expect(requestedUrls).toHaveLength(1)
+    await page.goBack()
+    await expect(invalid).toBeVisible()
+    await expect(page.getByText(SHARE_TEXT)).toHaveCount(0)
+    await page.goForward()
+    await expect(page.getByText(SHARE_TEXT)).toBeVisible()
+    expect(requestedUrls).toHaveLength(2)
+    await page.evaluate(() => window.history.pushState(null, "", "?c=next"))
+    await expect(invalid).toBeVisible()
+    await expect(page.getByText(SHARE_TEXT)).toHaveCount(0)
+  })
+
+  test("recovers one counted unlock after a lost response and retries a wrong passphrase locally", async ({
+    page,
+  }) => {
+    const passphrase = "guest phrase"
+    const { envelope, encodedKey } = await encryptedFixture(passphrase)
+    const legacyReads = await serveEnvelopeReads(page, envelope)
+    const claims: string[] = []
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "POST,GET,OPTIONS",
+      "access-control-allow-headers": "Idempotency-Key",
+      "access-control-expose-headers": "X-Share-Claim,X-Share-Time",
+    }
+    await page.route(`**/v1/share/${SHARE_CODE}/metadata`, (route) =>
+      route.fulfill({
+        headers: { ...headers, "X-Share-Claim": "1", "X-Share-Time": String(Date.now()) },
+        json: { passphrase: true, burnAfterRead: false, maxViews: 1 },
+      })
+    )
+    await page.route(`**/v1/share/${SHARE_CODE}/claim`, async (route) => {
+      const request = route.request()
+      if (request.method() === "OPTIONS") return route.fulfill({ headers, status: 204 })
+      expect(request.method()).toBe("POST")
+      expect(request.postData()).toBeFalsy()
+      expect(request.url()).not.toContain(encodedKey)
+      const key = await request.headerValue("idempotency-key")
+      expect(key).toMatch(/^[0-9a-f]{64}$/)
+      claims.push(key!)
+      if (claims.length === 1) return route.abort("failed")
+      await route.fulfill({ headers, json: { envelope } })
+    })
+    await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
+      waitUntil: "domcontentloaded",
+    })
+    const input = page.getByLabel("Passphrase", { exact: true })
+    const openInApp = page.getByRole("link", { name: "Open in Cognia" })
+    const unlock = page.getByRole("button", { name: "Unlock" })
+    await expect(page.getByText(/Unlocking uses the link’s single view/)).toBeVisible()
+    await expect(openInApp).toBeVisible()
+    expect(claims).toHaveLength(0)
+    await input.fill("wrong")
+    await unlock.click()
+    await expect(page.getByText(/passphrase didn.t work/i)).toBeVisible()
+    await expect(openInApp).toHaveCount(0)
+    await input.fill(passphrase)
+    await unlock.click()
+    await expect(page.getByText(SHARE_TEXT)).toBeVisible()
+    await expect(openInApp).toHaveCount(0)
+    expect(legacyReads).toHaveLength(0)
+    expect(claims).toHaveLength(2)
+    expect(new Set(claims).size).toBe(1)
+  })
 
   test("@smoke @critical reads the link in a fresh browser without creating an account", async ({
     page,
@@ -355,18 +459,26 @@ if (process.env.PLAYWRIGHT_PERF_CACHE === "1") {
 async function measurePublicShareVisits({ page }: { page: Page }) {
   const { envelope, encodedKey } = await encryptedFixture()
   await page.addInitScript(
-    ({ path, envelope }) => {
+    ({ path, envelope, marker }) => {
+      new MutationObserver((_, observer) => {
+        if (!document.body?.textContent?.includes(marker)) return
+        performance.mark("share-text")
+        observer.disconnect()
+      }).observe(document, { childList: true, subtree: true })
       const fetch = window.fetch.bind(window)
       window.fetch = (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input, location.href)
-        if (url.pathname === path) return Promise.resolve(Response.json({ envelope }))
+        if (url.pathname === path) {
+          performance.mark("share-read")
+          return Promise.resolve(Response.json({ envelope }))
+        }
         if (url.pathname === path + "/metadata") {
           return Promise.resolve(Response.json({ passphrase: false, burnAfterRead: false }))
         }
         return fetch(input, init)
       }
     },
-    { path: `/v1/share/${SHARE_CODE}`, envelope }
+    { path: `/v1/share/${SHARE_CODE}`, envelope, marker: SHARE_TEXT }
   )
   const samples = []
   for (let visit = 0; visit < 4; visit++) {
@@ -393,8 +505,12 @@ async function measurePublicShareVisits({ page }: { page: Page }) {
         const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory
         return {
           scenario: "encrypted-share-v1",
+          title: document.title,
           build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
           visibleMs,
+          readToTextMs: performance.measure("share-read-to-text", "share-read", "share-text")
+            .duration,
+          readCount: performance.getEntriesByName("share-read").length,
           resourceCount: resources.length,
           heapBytes: memory?.usedJSHeapSize ?? null,
           worstTaskMs: PerformanceObserver.supportedEntryTypes.includes("longtask")
@@ -415,6 +531,11 @@ async function measurePublicShareVisits({ page }: { page: Page }) {
   })
   expect(samples[0].build).toBeTruthy()
   expect(samples[0].jsTransfer).toBeGreaterThan(0)
+  for (const sample of samples) {
+    expect(sample.title).toBe("E2E Public Share · cognia")
+    expect(sample.readCount).toBe(1)
+    expect(sample.readToTextMs).toBeGreaterThanOrEqual(0)
+  }
   for (const sample of samples.slice(1)) {
     expect(sample.build).toBe(samples[0].build)
     expect(sample.jsCount).toBeGreaterThan(0)

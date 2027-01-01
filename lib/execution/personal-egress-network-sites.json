@@ -2917,6 +2917,19 @@
       "basis": ["lib/collab/client.ts#withAccessToken>response"]
     },
     {
+      "key": "lib/collab/client.ts::requestShare::network::52d5bb44a420:1",
+      "file": "lib/collab/client.ts",
+      "owner": "requestShare",
+      "kind": "network",
+      "primitive": "this.fetchImpl",
+      "line": 3302,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "lib/share/organization.ts; lib/collab/client.ts#requestShare",
+      "reason": "The organization panel lists or revokes links from an explicit user action. The collaboration client binds the grant to the current account, organization, origin and route.",
+      "basis": ["lib/share/organization.ts", "lib/collab/client.ts#requestShare"]
+    },
+    {
       "key": "lib/collab/client.ts::request>attempt::network::05f9c07e6a12:1",
       "file": "lib/collab/client.ts",
       "owner": "request>attempt",
@@ -6730,148 +6743,178 @@
       "basis": ["lib/server-ops/client.ts#request>response"]
     },
     {
-      "key": "lib/share/blobs.ts::uploadShareBlob>put>res::network::5dddd0a3cb37:1",
+      "key": "lib/share/blobs.ts::uploadShareBlob>put>res::network::c471e5b0d057:1",
       "file": "lib/share/blobs.ts",
       "owner": "uploadShareBlob>put>res",
       "kind": "network",
       "primitive": "input.fetchImpl",
-      "line": 257,
+      "line": 224,
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink",
       "reason": "Plugin ctx.share create/revoke/stats enter the opted-in capability egress gate; filespace_share and filespace_revoke_share are declared outbound/write and run through runContributedTool. Blob PUT, commit and withdrawal are private createShareLink descendants using its producer-bound fetch closure. Other create/revoke callers are explicit UI or authenticated workflow-result REST actions.",
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink",
       "basis": [
         "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink"
-      ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink"
+      ]
     },
     {
-      "key": "lib/share/blobs.ts::uploadShareBlob>res::network::5ec7519ae4ab:1",
+      "key": "lib/share/blobs.ts::uploadShareBlob>res::network::ff2c69f62c26:1",
       "file": "lib/share/blobs.ts",
       "owner": "uploadShareBlob>res",
       "kind": "network",
       "primitive": "input.fetchImpl",
-      "line": 313,
+      "line": 282,
       "lexicalGate": null,
       "classification": "tool-gated",
       "authority": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink",
       "reason": "Plugin ctx.share create/revoke/stats enter the opted-in capability egress gate; filespace_share and filespace_revoke_share are declared outbound/write and run through runContributedTool. Blob PUT, commit and withdrawal are private createShareLink descendants using its producer-bound fetch closure. Other create/revoke callers are explicit UI or authenticated workflow-result REST actions.",
+      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink",
       "basis": [
         "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink"
-      ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/ai/agent/execution/contributions/tool-contributions.ts#runContributedTool; lib/share/client.ts#createShareLink"
+      ]
     },
     {
-      "key": "lib/share/blobs.ts::downloadShareBlob>fetchChunk>res::network::c9e3b4c9c0ca:1",
+      "key": "lib/share/blobs.ts::readShareFileChunks>fetchChunk>res::network::6ea41d6b2151:1",
       "file": "lib/share/blobs.ts",
-      "owner": "downloadShareBlob>fetchChunk>res",
+      "owner": "readShareFileChunks>fetchChunk>res",
       "kind": "network",
       "primitive": "fetchImpl",
-      "line": 368,
+      "line": 345,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "lib/share/blobs.ts#downloadShareBlob>fetchChunk>res",
-      "reason": "Public share-view loader downloads existing encrypted share objects/metadata using a read ticket; direct callers are share-view UI, not run tools.",
-      "basis": ["lib/share/blobs.ts#downloadShareBlob>fetchChunk>res"]
+      "authority": "lib/share/blobs.ts#readShareFileChunks>fetchChunk>res",
+      "reason": "ShareFilesSection reads encrypted file chunks with the envelope's read ticket for recipient previews and downloads. Decryption runs locally.",
+      "basis": ["lib/share/blobs.ts#readShareFileChunks>fetchChunk>res"]
     },
     {
-      "key": "lib/share/client.ts::withdrawShare>res::network::7d7a1932bcf0:1",
+      "key": "lib/share/capabilities.ts::discoverShareService>response::network::275cd5598502:1",
+      "file": "lib/share/capabilities.ts",
+      "owner": "discoverShareService>response",
+      "kind": "network",
+      "primitive": "request",
+      "line": 53,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "lib/share/client.ts#createShareLink; lib/share/renew.ts#extendShareLink; components/share/share-settings-card.tsx; lib/share/renew.ts#loadShareRenewalOptions",
+      "reason": "Only fixed service metadata and reader page GETs. Creation uses its producer-bound request, renewal wraps discovery in the personal egress gate. Other requests originate in Settings or My shared links.",
+      "entry": "lib/share/client.ts#createShareLink; lib/share/renew.ts#extendShareLink; components/share/share-settings-card.tsx; lib/share/renew.ts#loadShareRenewalOptions",
+      "basis": [
+        "lib/share/client.ts#createShareLink",
+        "lib/share/renew.ts#extendShareLink",
+        "components/share/share-settings-card.tsx",
+        "lib/share/renew.ts#loadShareRenewalOptions"
+      ]
+    },
+    {
+      "key": "lib/share/capabilities.ts::verifyShareDeployment>page::network::b476deccbf1f:1",
+      "file": "lib/share/capabilities.ts",
+      "owner": "verifyShareDeployment>page",
+      "kind": "network",
+      "primitive": "request",
+      "line": 80,
+      "lexicalGate": null,
+      "classification": "tool-gated",
+      "authority": "lib/share/client.ts#createShareLink; lib/share/renew.ts#extendShareLink; components/share/share-settings-card.tsx; lib/share/renew.ts#loadShareRenewalOptions",
+      "reason": "Only fixed service metadata and reader page GETs. Creation uses its producer-bound request, renewal wraps discovery in the personal egress gate. Other requests originate in Settings or My shared links.",
+      "entry": "lib/share/client.ts#createShareLink; lib/share/renew.ts#extendShareLink; components/share/share-settings-card.tsx; lib/share/renew.ts#loadShareRenewalOptions",
+      "basis": [
+        "lib/share/client.ts#createShareLink",
+        "lib/share/renew.ts#extendShareLink",
+        "components/share/share-settings-card.tsx",
+        "lib/share/renew.ts#loadShareRenewalOptions"
+      ]
+    },
+    {
+      "key": "lib/share/client.ts::createShareLink>request::network::84f67efa58ad:1",
       "file": "lib/share/client.ts",
-      "owner": "withdrawShare>res",
+      "owner": "createShareLink>request",
       "kind": "network",
       "primitive": "proxyFetch",
-      "line": 250,
+      "line": 348,
       "lexicalGate": "runPersonalEgressOperation",
       "classification": "gated-here",
-      "authority": "lib/share/client.ts#withdrawShare>res",
-      "reason": "Actual dispatch is lexically enclosed by runPersonalEgressOperation with the captured Host producer; removing the wrapper fails the primitive guard.",
-      "basis": ["lib/share/client.ts#withdrawShare>res"]
+      "authority": "lib/share/client.ts#createShareLink>request",
+      "reason": "Dispatch runs inside runPersonalEgressOperation with the producer captured at the Host boundary.",
+      "basis": ["lib/share/client.ts#createShareLink>request"]
     },
     {
-      "key": "lib/share/client.ts::createShareLink>fetchForProducer::network::84f67efa58ad:1",
+      "key": "lib/share/client.ts::revokeShareLink>send::network::5c4f6982f4c9:1",
       "file": "lib/share/client.ts",
-      "owner": "createShareLink>fetchForProducer",
+      "owner": "revokeShareLink>send",
       "kind": "network",
       "primitive": "proxyFetch",
-      "line": 268,
+      "line": 582,
       "lexicalGate": "runPersonalEgressOperation",
       "classification": "gated-here",
-      "authority": "lib/share/client.ts#createShareLink>fetchForProducer",
-      "reason": "Actual dispatch is lexically enclosed by runPersonalEgressOperation with the captured Host producer; removing the wrapper fails the primitive guard.",
-      "basis": ["lib/share/client.ts#createShareLink>fetchForProducer"]
+      "authority": "lib/share/client.ts#revokeShareLink>send",
+      "reason": "Dispatch runs inside runPersonalEgressOperation with the producer captured at the Host boundary.",
+      "basis": ["lib/share/client.ts#revokeShareLink>send"]
     },
     {
-      "key": "lib/share/client.ts::revokeShareLink>res::network::c8a446a06446:1",
-      "file": "lib/share/client.ts",
-      "owner": "revokeShareLink>res",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 381,
-      "lexicalGate": "runPersonalEgressOperation",
-      "classification": "gated-here",
-      "authority": "lib/share/client.ts#revokeShareLink>res",
-      "reason": "Actual dispatch is lexically enclosed by runPersonalEgressOperation with the captured Host producer; removing the wrapper fails the primitive guard.",
-      "basis": ["lib/share/client.ts#revokeShareLink>res"]
-    },
-    {
-      "key": "lib/share/client.ts::getShareStats>res::network::2eefd8f064a8:1",
+      "key": "lib/share/client.ts::getShareStats>res::network::23f9d645d4fb:1",
       "file": "lib/share/client.ts",
       "owner": "getShareStats>res",
       "kind": "network",
       "primitive": "proxyFetch",
-      "line": 402,
+      "line": 615,
       "lexicalGate": "runPersonalEgressOperation",
-      "classification": "tool-gated",
-      "authority": "lib/plugin/api/share-api.ts#createShareAPI",
-      "reason": "getShareStats callers are the explicit My Shares UI and ctx.share.getStats; the latter is opted into the live plugin capability gate before code/query dispatch.",
-      "basis": [
-        "lib/share/client.ts#getShareStats",
-        "lib/plugin/api/share-api.ts#createShareAPI",
-        "components/share/my-shares-panel.tsx"
-      ],
-      "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/share-api.ts#createShareAPI"
+      "classification": "gated-here",
+      "authority": "lib/share/client.ts#getShareStats>res",
+      "reason": "Dispatch runs inside runPersonalEgressOperation with the producer captured at the Host boundary.",
+      "basis": ["lib/share/client.ts#getShareStats>res"]
     },
     {
-      "key": "lib/share/load.ts::fetchEnvelopeRead>res::network::187d8fc338be:1",
+      "key": "lib/share/load.ts::fetchEnvelopeRead>response::network::d247ee211409:1",
       "file": "lib/share/load.ts",
-      "owner": "fetchEnvelopeRead>res",
+      "owner": "fetchEnvelopeRead>response",
       "kind": "network",
       "primitive": "fetchImpl",
-      "line": 88,
+      "line": 119,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "lib/share/load.ts#fetchEnvelopeRead>res",
-      "reason": "Public share-view loader downloads existing encrypted share objects/metadata using a read ticket; direct callers are share-view UI, not run tools.",
-      "basis": ["lib/share/load.ts#fetchEnvelopeRead>res"]
+      "authority": "lib/share/load.ts#fetchEnvelopeRead>response",
+      "reason": "The share viewer reads an encrypted envelope by public code once from a service without claim support. Counted and protected reads wait for the recipient.",
+      "basis": ["lib/share/load.ts#fetchEnvelopeRead>response"]
     },
     {
-      "key": "lib/share/load.ts::fetchShareMetadata>res::network::d9d5d3d9650d:1",
+      "key": "lib/share/load.ts::fetchEnvelopeRead>response>result::network::fdc8bc4aa936:1",
+      "file": "lib/share/load.ts",
+      "owner": "fetchEnvelopeRead>response>result",
+      "kind": "network",
+      "primitive": "fetchImpl",
+      "line": 135,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "lib/share/load.ts#fetchEnvelopeRead>response>result",
+      "reason": "The share viewer claims an encrypted envelope by public code and a per-read identifier. Counted and protected claims wait for the recipient. The fragment and passphrase stay local.",
+      "basis": ["lib/share/load.ts#fetchEnvelopeRead>response>result"]
+    },
+    {
+      "key": "lib/share/load.ts::fetchShareMetadata>res::network::be37b4362e61:1",
       "file": "lib/share/load.ts",
       "owner": "fetchShareMetadata>res",
       "kind": "network",
       "primitive": "fetchImpl",
-      "line": 153,
+      "line": 196,
       "lexicalGate": null,
       "classification": "host-system",
       "authority": "lib/share/load.ts#fetchShareMetadata>res",
-      "reason": "Public share-view loader downloads existing encrypted share objects/metadata using a read ticket; direct callers are share-view UI, not run tools.",
+      "reason": "The share viewer requests lifecycle and claim support metadata by public code before deciding whether to prompt the recipient.",
       "basis": ["lib/share/load.ts#fetchShareMetadata>res"]
     },
     {
-      "key": "lib/share/renew.ts::extendShareLink>res::network::24660ccf064b:1",
+      "key": "lib/share/renew.ts::extendShareLink>res::network::a5b7791958bc:1",
       "file": "lib/share/renew.ts",
       "owner": "extendShareLink>res",
       "kind": "network",
       "primitive": "proxyFetch",
-      "line": 35,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/share/renew.ts#extendShareLink>res; components/share/my-shares-panel.tsx#renew action",
-      "reason": "extendShareLink is imported only by components/share/my-shares-panel.tsx; the user explicitly clicks renew on an existing local mirror row. No plugin or model/run-tool renewal API/caller was found.",
-      "basis": [
-        "lib/share/renew.ts#extendShareLink>res",
-        "components/share/my-shares-panel.tsx#renew action"
-      ]
+      "line": 123,
+      "lexicalGate": "runPersonalEgressOperation",
+      "classification": "gated-here",
+      "authority": "lib/share/renew.ts#extendShareLink>res",
+      "reason": "Dispatch runs inside runPersonalEgressOperation with the producer captured at the Host boundary.",
+      "basis": ["lib/share/renew.ts#extendShareLink>res"]
     },
     {
       "key": "lib/shell/exec.ts::executeShell>raw::network::0dcae3e01280:1",

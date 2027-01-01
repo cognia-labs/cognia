@@ -77,8 +77,13 @@ describe("the import route", () => {
     }
   })
 
-  it("carries the link's query and fragment unchanged", () => {
-    expect(shareImportHref("?c=abc", "#k=key")).toBe(`${SHARE_IMPORT_ROUTE}?c=abc#k=key`)
+  it("carries the code and fragment with a build-time endpoint marker", () => {
+    expect(shareImportHref("?c=abc", "#k=key")).toBe(
+      `${SHARE_IMPORT_ROUTE}?c=abc&source=public#k=key`
+    )
+    expect(shareImportHref("?source=elsewhere&c=abc&host=https://other.example", "#k=key")).toBe(
+      `${SHARE_IMPORT_ROUTE}?c=abc&source=public#k=key`
+    )
     expect(shareImportHref("", "")).toBe(SHARE_IMPORT_ROUTE)
   })
 })

@@ -19,16 +19,15 @@ jest.mock("@/i18n/messages", () => ({
   loadMessages: jest.fn(),
   preloadMessages: jest.fn(),
 }))
-jest.mock("next/navigation", () => ({ usePathname: () => "/share/view" }))
+jest.mock("next/navigation", () => ({
+  usePathname: () => "/share/view",
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}))
 
 jest.mock("@/lib/share/load", () => ({
   loadShare: jest.fn(),
   decryptEnvelope: jest.fn(),
   openShare: jest.fn(),
-  hasValidShareLocation: (search: string, hash: string) =>
-    jest
-      .requireActual<typeof import("@/lib/share/load")>("@/lib/share/load")
-      .hasValidShareLocation(search, hash),
 }))
 
 jest.mock("@/components/share/payload-view", () => ({
@@ -82,6 +81,28 @@ beforeEach(() => {
 })
 
 describe("ShareView", () => {
+  it("defaults to the public endpoint and permissions when the server page supplies no source", async () => {
+    window.history.replaceState(null, "", "/share/view?c=code#k=key")
+    mockLoadShare.mockResolvedValue({
+      status: "ready",
+      payload: { ...PAYLOAD, kind: "chat-template", title: "Public template" },
+    })
+    const previous = document.title
+    const { unmount } = render(<ShareView />)
+    expect(await screen.findByTestId("payload")).toHaveAttribute("data-can-import", "false")
+    expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "public")
+    expect(mockLoadShare).toHaveBeenCalledWith(
+      "https://share.default",
+      "?c=code",
+      "#k=key",
+      expect.any(Function),
+      expect.any(AbortSignal)
+    )
+    expect(document.title).toBe("Public template · cognia")
+    unmount()
+    expect(document.title).toBe(previous)
+  })
+
   it.each(["chat-text", "chat-json", "chat-md"] as const)(
     "gives a public %s a reading surface after decryption",
     async (kind) => {
@@ -91,10 +112,13 @@ describe("ShareView", () => {
       })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       const reader = await screen.findByRole("region", { name: "Signal log" })
-      expect(reader).toContainElement(await screen.findByTestId("payload"))
+      const body =
+        kind === "chat-md" ? await screen.findByTestId("payload") : await screen.findByText("# x")
+      expect(reader).toContainElement(body)
       expect(reader).toHaveTextContent("End-to-end encrypted")
       expect(screen.getByRole("heading", { name: "Signal log" })).toBeVisible()
-      expect(screen.getByTestId("payload")).not.toHaveAttribute("data-title")
+      expect(body).not.toHaveAttribute("data-title")
+      expect(screen.getAllByRole("heading", { name: "Signal log" })).toHaveLength(1)
       expect(mockLoadShare).toHaveBeenCalledTimes(1)
     }
   )
@@ -128,7 +152,13 @@ describe("ShareView", () => {
     const source = appSource()
     render(<ShareView source={source} />)
     await waitFor(() => expect(screen.getByTestId("payload")).toHaveTextContent("chat-md"))
-    expect(mockLoadShare).toHaveBeenCalledWith("https://x", expect.any(String), expect.any(String))
+    expect(mockLoadShare).toHaveBeenCalledWith(
+      "https://x",
+      expect.any(String),
+      expect.any(String),
+      expect.any(Function),
+      expect.any(AbortSignal)
+    )
     expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "app")
   })
 
@@ -263,7 +293,9 @@ describe("ShareView", () => {
       expect(mockLoadShare).toHaveBeenCalledWith(
         "https://share.default",
         expect.any(String),
-        expect.any(String)
+        expect.any(String),
+        expect.any(Function),
+        expect.any(AbortSignal)
       )
       expect(screen.getByTestId("payload")).toHaveAttribute("data-can-import", "false")
       expect(screen.getByTestId("share-view-root")).toHaveAttribute(
@@ -296,7 +328,7 @@ describe("ShareView", () => {
       mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       const open = await screen.findByRole("link", { name: "Open in Cognia" })
-      expect(open).toHaveAttribute("href", "/share/import?c=code-1#k=key-1")
+      expect(open).toHaveAttribute("href", "/share/import?c=code-1&source=public#k=key-1")
       expect(screen.getByRole("link", { name: /make your own/i })).toHaveAttribute("href", "/")
       // The public page itself still offers nothing to import.
       await waitFor(() =>
@@ -334,11 +366,15 @@ describe("ShareView", () => {
       expect(preloadMessages).not.toHaveBeenCalled()
     })
 
-    it("renders plain text from the public catalog", async () => {
+    it("keeps the disclosure path for plain text with digital twin provenance", async () => {
       window.history.replaceState(null, "", `/share/view?c=code-1#k=${VALID_SHARE_KEY}`)
       mockLoadShare.mockResolvedValue({
         status: "ready",
-        payload: { ...PAYLOAD, kind: "chat-text" },
+        payload: {
+          ...PAYLOAD,
+          kind: "chat-text",
+          provenance: [{ source: "digital-twin", sourceId: "twin", disclosure: "ai-generated" }],
+        },
       })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
       expect(await screen.findByTestId("payload")).toHaveTextContent("chat-text")
@@ -453,6 +489,171 @@ describe("non-consuming gates", () => {
       await screen.findByTestId("payload")
       expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-state", "ready")
       expect(screen.queryByRole("button", { name: "Open share" })).toBeNull()
+    }
+  )
+})
+
+describe("reader navigation and claim boundaries", () => {
+  const route = "/share/view?c=first"
+  const key = "#k=" + "A".repeat(43)
+  const secondKey = "#k=" + "B".repeat(43)
+  const request = { baseUrl: "https://share.default", code: "first", key: "A".repeat(43) }
+
+  it("reopens after a corrected fragment and clears the previous content on history traversal", async () => {
+    window.history.replaceState(null, "", route)
+    mockLoadShare
+      .mockResolvedValueOnce({ status: "error", reason: "not-a-link" })
+      .mockResolvedValueOnce({ status: "ready", payload: { ...PAYLOAD, title: "Fixed link" } })
+      .mockResolvedValueOnce({ status: "error", reason: "not-a-link" })
+    render(
+      <React.StrictMode>
+        <ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />
+      </React.StrictMode>
+    )
+    await screen.findByRole("heading", { name: "Can’t open this share" })
+    window.history.pushState(null, "", route + key)
+    fireEvent(window, new HashChangeEvent("hashchange"))
+    expect(await screen.findByRole("heading", { name: "Fixed link" })).toBeVisible()
+    expect(await screen.findByRole("link", { name: "Open in Cognia" })).toHaveAttribute(
+      "href",
+      "/share/import?c=first&source=public" + key
+    )
+    window.history.replaceState(null, "", route)
+    fireEvent(window, new PopStateEvent("popstate"))
+    await screen.findByRole("heading", { name: "Can’t open this share" })
+    expect(screen.queryByText("Fixed link")).not.toBeInTheDocument()
+    expect(document.title).not.toContain("Fixed link")
+    expect(mockLoadShare).toHaveBeenCalledTimes(3)
+  })
+
+  it("keeps the newest link when the previous request completes later", async () => {
+    let release!: (state: Awaited<ReturnType<typeof loadShare>>) => void
+    window.history.replaceState(null, "", route + key)
+    mockLoadShare
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          release = resolve
+        })
+      )
+      .mockResolvedValueOnce({ status: "ready", payload: { ...PAYLOAD, title: "Second" } })
+    render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+    await waitFor(() => expect(mockLoadShare).toHaveBeenCalledTimes(1))
+    window.history.pushState(null, "", "/share/view?c=second" + secondKey)
+    fireEvent(window, new PopStateEvent("popstate"))
+    await screen.findByRole("heading", { name: "Second" })
+    await React.act(async () =>
+      release({ status: "ready", payload: { ...PAYLOAD, title: "First" } })
+    )
+    expect(screen.getByRole("heading", { name: "Second" })).toBeVisible()
+    expect(screen.queryByText("First")).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open in Cognia" })).toHaveAttribute(
+      "href",
+      "/share/import?c=second&source=public" + secondKey
+    )
+  })
+
+  it("follows consecutive app links on the same mounted route without a stale passphrase response", async () => {
+    const source = appSource()
+    window.history.replaceState(null, "", "/share/import?c=first&source=app-link" + key)
+    let finish!: (state: Awaited<ReturnType<typeof openShare>>) => void
+    mockLoadShare
+      .mockResolvedValueOnce({ status: "passphrase-pending", request, burnAfterRead: false })
+      .mockResolvedValueOnce({ status: "unavailable" })
+    mockOpen.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const tree = render(<ShareView source={source} />)
+    fireEvent.change(await screen.findByLabelText("Passphrase"), { target: { value: "secret" } })
+    fireEvent.click(screen.getByRole("button", { name: "Unlock" }))
+    window.history.pushState(null, "", "/share/import?c=second&source=app-link" + secondKey)
+    tree.rerender(<ShareView source={source} />)
+    await screen.findByRole("heading", { name: "This link is no longer available" })
+    await React.act(async () => finish({ status: "ready", payload: PAYLOAD }))
+    expect(screen.getByRole("heading", { name: "This link is no longer available" })).toBeVisible()
+    expect(mockLoadShare.mock.calls[1]?.slice(0, 3)).toEqual([
+      "https://x",
+      "?c=second&source=app-link",
+      secondKey,
+    ])
+  })
+
+  it.each([
+    [true, 1, /uses the link’s single view/i],
+    [false, 1, /uses the link’s single view/i],
+    [false, 2, /uses one of this link’s 2 views/i],
+  ] as const)(
+    "warns before protected burn=%s maxViews=%s, and hides handoff on submission",
+    async (burnAfterRead, maxViews, warning) => {
+      window.history.replaceState(null, "", route + key)
+      mockLoadShare.mockResolvedValueOnce({
+        status: "passphrase-pending",
+        request,
+        burnAfterRead,
+        maxViews,
+      })
+      mockOpen.mockResolvedValueOnce({
+        status: "passphrase",
+        envelope: { v: 1 } as never,
+        key: request.key,
+        wrong: true,
+      })
+      mockDecrypt.mockResolvedValueOnce({ status: "ready", payload: PAYLOAD })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      expect(await screen.findByText(warning)).toBeVisible()
+      expect(screen.getByRole("link", { name: "Open in Cognia" })).toBeVisible()
+      expect(mockOpen).not.toHaveBeenCalled()
+      fireEvent.change(screen.getByLabelText("Passphrase"), { target: { value: "wrong" } })
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }))
+      await screen.findByText(/didn’t work/)
+      expect(screen.queryByRole("link", { name: "Open in Cognia" })).not.toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText("Passphrase"), { target: { value: "secret" } })
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }))
+      await screen.findByRole("heading", { name: "Shared conversation" })
+      expect(screen.queryByRole("link", { name: "Open in Cognia" })).not.toBeInTheDocument()
+      expect(mockOpen).toHaveBeenCalledTimes(1)
+      expect(mockDecrypt).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("offers app import before confirming a counted link and drops the offer after reading", async () => {
+    window.history.replaceState(null, "", route + key)
+    mockLoadShare.mockResolvedValueOnce({ status: "confirm", request })
+    mockOpen.mockResolvedValueOnce({ status: "ready", payload: PAYLOAD })
+    render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+    expect(await screen.findByRole("link", { name: "Open in Cognia" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Open share" }))
+    await screen.findByRole("heading", { name: "Shared conversation" })
+    expect(screen.queryByRole("link", { name: "Open in Cognia" })).not.toBeInTheDocument()
+  })
+
+  it("recovers with the same receipt without repeating metadata", async () => {
+    mockLoadShare.mockResolvedValueOnce({
+      status: "error",
+      reason: "network",
+      retry: request,
+      retryUntil: Date.now() + 60_000,
+    })
+    mockOpen.mockResolvedValueOnce({ status: "ready", payload: PAYLOAD })
+    render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Recover this view" }))
+    await screen.findByRole("heading", { name: "Shared conversation" })
+    expect(mockOpen).toHaveBeenCalledWith(request)
+    expect(mockLoadShare).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["chat-text", "chat-json"] as const)(
+    "renders %s without waiting for the rich renderer on a simple share",
+    async (kind) => {
+      mockLoadShare.mockResolvedValueOnce({
+        status: "ready",
+        payload: { ...PAYLOAD, kind, data: "A light payload" },
+      })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      expect(await screen.findByText("A light payload")).toBeVisible()
+      expect(screen.queryByTestId("payload")).toBeNull()
+      expect(loadMessages).not.toHaveBeenCalled()
     }
   )
 })

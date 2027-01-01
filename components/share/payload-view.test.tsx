@@ -100,6 +100,13 @@ describe("PayloadView", () => {
     )
   })
 
+  it("keeps the title and literal JSON when using the lightweight text renderer", () => {
+    const data = JSON.stringify({ message: "<b>plain</b>" })
+    render(<PayloadView payload={payload({ kind: "chat-json", title: "Log", data })} />)
+    expect(screen.getByRole("heading", { name: "Log" })).toBeInTheDocument()
+    expect(screen.getByText(data).tagName).toBe("PRE")
+  })
+
   it("renders untitled text without a heading", () => {
     render(<PayloadView payload={payload({ kind: "chat-text", data: "plain body" })} />)
     expect(screen.getByText("plain body")).toBeInTheDocument()

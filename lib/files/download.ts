@@ -23,6 +23,54 @@ import { loggers } from "@cognia/logging"
 import { shareContent } from "@/lib/capacitor/share"
 import { isCapacitor } from "@/lib/platform/detect"
 
+export interface WebFileSystemWritable {
+  write(data: Uint8Array): Promise<void>
+  truncate?(size: number): Promise<void>
+  seek?(position: number): Promise<void>
+  close(): Promise<void>
+  abort?(reason?: unknown): Promise<void>
+}
+
+export interface WebSaveFileHandle {
+  name?: string
+  createWritable(): Promise<WebFileSystemWritable>
+}
+
+export type ShowSaveFilePickerFn = (options?: {
+  suggestedName?: string
+}) => Promise<WebSaveFileHandle>
+
+export function getWindowSaveFilePicker(): ShowSaveFilePickerFn | null {
+  if (typeof window === "undefined") return null
+  const fn = (window as unknown as { showSaveFilePicker?: ShowSaveFilePickerFn }).showSaveFilePicker
+  return typeof fn === "function" ? fn.bind(window) : null
+}
+
+export async function saveWithFilePicker(
+  picker: ShowSaveFilePickerFn,
+  filename: string,
+  write: (file: WebFileSystemWritable) => Promise<void>
+): Promise<string | null> {
+  let handle: WebSaveFileHandle
+  try {
+    handle = await picker({ suggestedName: filename })
+  } catch (error) {
+    if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") {
+      return null
+    }
+    throw error
+  }
+  const writable = await handle.createWritable()
+  try {
+    await write(writable)
+    await writable.close()
+    return handle.name || filename
+  } catch (error) {
+    await writable.abort?.(error).catch(() => undefined)
+    throw error
+  }
+}
+
 /**
  * - `downloaded` — the browser download was triggered (web / Tauri).
  * - `shared`     — mobile: the file went out through the native share sheet.

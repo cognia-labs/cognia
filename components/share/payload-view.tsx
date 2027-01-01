@@ -37,6 +37,7 @@ import {
 import type { TemplateTrust } from "@/lib/templates/contracts"
 import { listParamTokens } from "@/lib/chat/template/param-segments"
 import { Surface } from "@/components/surface/surface"
+import { ShareText } from "./share-text"
 
 const A2UIShareView = lazy(() => import("./a2ui-share-view"))
 const MarkdownText = lazy(() => import("./markdown-share-view"))
@@ -137,7 +138,7 @@ function PayloadBody({
       return <MarkdownText text={payload.data} title={payload.title} className={className} />
     case "chat-json":
     case "chat-text":
-      return <PreText text={payload.data} title={payload.title} className={className} />
+      return <ShareText text={payload.data} title={payload.title} className={className} />
     case "workflow-result":
       return <WorkflowResultView payload={payload} className={className} />
     case "workflow-png":
@@ -748,17 +749,6 @@ function HtmlFrame({
       sandbox={allowScripts ? "allow-scripts" : ""}
       srcDoc={html}
     />
-  )
-}
-
-function PreText({ text, title, className }: { text: string; title?: string; className?: string }) {
-  return (
-    <div className={cn("mx-auto w-full max-w-3xl", className)}>
-      {title ? <h1 className="mb-4 text-xl font-semibold text-foreground">{title}</h1> : null}
-      <pre className="overflow-auto whitespace-pre-wrap rounded-lg border border-transparent bg-muted/70 p-4 text-sm text-foreground">
-        {text}
-      </pre>
-    </div>
   )
 }
 

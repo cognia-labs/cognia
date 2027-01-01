@@ -1,7 +1,5 @@
 import {
-  hasValidShareLocation,
   parseShareLocation,
-  fetchEnvelope,
   decryptEnvelope,
   loadShare,
   openShare,
@@ -9,7 +7,7 @@ import {
 } from "./load"
 import { encryptSharePayload } from "./crypto"
 import { generateShareKey, encodeShareKey } from "./keys"
-import type { SharePayload, ShareEnvelopeV1 } from "./types"
+import type { SharePayload } from "./types"
 
 const PAYLOAD: SharePayload = {
   kind: "chat-md",
@@ -44,35 +42,46 @@ describe("parseShareLocation", () => {
   })
 })
 
-describe("hasValidShareLocation", () => {
-  const VALID_KEY = "A".repeat(43)
-
-  it("accepts a share code paired with a valid 32-byte base64url key", () => {
-    expect(hasValidShareLocation("?c=AbC123", `#k=${VALID_KEY}`)).toBe(true)
-  })
-
-  it("rejects missing params or syntactically invalid keys", () => {
-    expect(hasValidShareLocation("", "")).toBe(false)
-    expect(hasValidShareLocation("?c=AbC123", "#k=not-a-valid-key")).toBe(false)
-  })
-})
-
-describe("fetchEnvelope", () => {
-  it("returns the envelope on 200", async () => {
-    const envelope = { v: 1 } as unknown as ShareEnvelopeV1
-    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ envelope }))
-    await expect(fetchEnvelope("https://x", "code", fetchImpl)).resolves.toEqual(envelope)
+describe("legacy share reads", () => {
+  it("accepts a code with a 32-byte key and consumes its envelope exactly once", async () => {
+    const key = generateShareKey()
+    const envelope = await encryptSharePayload(PAYLOAD, key)
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ passphrase: false, burnAfterRead: false }))
+      .mockResolvedValueOnce(jsonResponse({ envelope }))
+    await expect(
+      loadShare("https://x", "?c=code", "#k=" + encodeShareKey(key), fetchImpl)
+    ).resolves.toEqual({ status: "ready", payload: PAYLOAD })
     expect(fetchImpl).toHaveBeenCalledWith("https://x/v1/share/code", { cache: "no-store" })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
-  it("returns null on 404", async () => {
-    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({ error: "not found" }, 404))
-    await expect(fetchEnvelope("https://x", "code", fetchImpl)).resolves.toBeNull()
+  it.each([
+    ["", "", "not-a-link"],
+    ["?c=AbC123", "#k=not-a-valid-key", "invalid-key"],
+  ])("rejects %s %s before a network call", async (search, hash, reason) => {
+    const fetchImpl = jest.fn()
+    await expect(loadShare("https://x", search, hash, fetchImpl)).resolves.toEqual({
+      status: "error",
+      reason,
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it("throws on a 5xx", async () => {
-    const fetchImpl = jest.fn().mockResolvedValue(jsonResponse({}, 500))
-    await expect(fetchEnvelope("https://x", "code", fetchImpl)).rejects.toThrow("HTTP 500")
+  it.each([
+    [404, { status: "unavailable" }],
+    [500, { status: "error", reason: "network" }],
+  ] as const)("does not retry on %d", async (status, expected) => {
+    const fetchImpl = jest.fn().mockResolvedValueOnce(jsonResponse({}, status))
+    await expect(
+      openShare(
+        { baseUrl: "https://x", code: "code", key: encodeShareKey(generateShareKey()) },
+        undefined,
+        fetchImpl
+      )
+    ).resolves.toEqual(expected)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -297,5 +306,211 @@ describe("file access (ADR-0222)", () => {
     expect(state).toMatchObject({ status: "ready", files: { code: "c" } })
     if (state.status !== "ready") throw new Error("expected ready")
     expect(state.files).not.toHaveProperty("readTicket")
+  })
+})
+
+describe("explicit share claims (S13)", () => {
+  function advertised(now: number, options: { passphrase?: boolean; maxViews?: number } = {}) {
+    const response = jsonResponse({ passphrase: false, burnAfterRead: false, ...options })
+    response.headers.set("X-Share-Claim", "1")
+    response.headers.set("X-Share-Time", String(now))
+    return response
+  }
+
+  it.each(["lost headers", "lost body", "transient response"])(
+    "replays the same claim after %s and keeps the key out of the request",
+    async (failure) => {
+      const key = generateShareKey()
+      const encoded = encodeShareKey(key)
+      const envelope = await encryptSharePayload(PAYLOAD, key)
+      const fetchImpl = jest.fn().mockResolvedValueOnce(advertised(Date.now()))
+      if (failure === "lost headers") fetchImpl.mockRejectedValueOnce(new TypeError("offline"))
+      else if (failure === "lost body") fetchImpl.mockResolvedValueOnce(new Response("{"))
+      else fetchImpl.mockResolvedValueOnce(jsonResponse({}, 503))
+      fetchImpl.mockResolvedValueOnce(jsonResponse({ envelope }))
+      const state = await loadShare("https://x", "?c=one", "#k=" + encoded, fetchImpl)
+      expect(state).toEqual({ status: "ready", payload: PAYLOAD })
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+      const [url, init] = fetchImpl.mock.calls[1]
+      expect(url).toBe("https://x/v1/share/one/claim")
+      expect(init.method).toBe("POST")
+      expect(init.redirect).toBe("error")
+      expect(init.cache).toBe("no-store")
+      const id = new Headers(init.headers).get("Idempotency-Key")
+      expect(id).toMatch(/^[0-9a-f]{64}$/)
+      expect(new Headers(fetchImpl.mock.calls[2][1].headers).get("Idempotency-Key")).toEqual(id)
+      expect(fetchImpl.mock.calls[2][0]).toBe(url)
+      expect(JSON.stringify(fetchImpl.mock.calls)).not.toContain(encoded)
+    }
+  )
+
+  it("uses server time at confirmation even when a reader waited before opening", async () => {
+    const key = generateShareKey()
+    const envelope = await encryptSharePayload(PAYLOAD, key)
+    const serverNow = 1_700_000_000_000
+    const localNow = serverNow + 300_000
+    const clock = jest.spyOn(Date, "now").mockReturnValue(localNow)
+    try {
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce(advertised(serverNow, { maxViews: 1 }))
+        .mockResolvedValueOnce(jsonResponse({ envelope }))
+      const state = await loadShare("https://x", "?c=one", "#k=" + encodeShareKey(key), fetchImpl)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      if (state.status !== "confirm") throw new Error("expected confirmation")
+      clock.mockReturnValue(localNow + 120_000)
+      expect(await openShare(state.request, undefined, fetchImpl)).toEqual({
+        status: "ready",
+        payload: PAYLOAD,
+      })
+      const keyHeader = new Headers(fetchImpl.mock.calls[1][1].headers).get("Idempotency-Key")!
+      expect(Number.parseInt(keyHeader.slice(0, 16), 16)).toBe(serverNow + 120_000)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("does not retry a failed legacy GET", async () => {
+    const key = encodeShareKey(generateShareKey())
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ passphrase: false, burnAfterRead: false }))
+      .mockRejectedValueOnce(new TypeError("response lost"))
+    expect(await loadShare("https://x", "?c=old", "#k=" + key, fetchImpl)).toEqual({
+      status: "error",
+      reason: "network",
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl.mock.calls[1][0]).toBe("https://x/v1/share/old")
+  })
+
+  it("does not downgrade an advertised claim to GET on a 405", async () => {
+    const key = encodeShareKey(generateShareKey())
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(advertised(Date.now()))
+      .mockResolvedValueOnce(jsonResponse({}, 405))
+    expect(await loadShare("https://x", "?c=one", "#k=" + key, fetchImpl)).toEqual({
+      status: "error",
+      reason: "network",
+    })
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      "https://x/v1/share/one/metadata",
+      "https://x/v1/share/one/claim",
+    ])
+  })
+
+  it("leaves a view unspent when the server clock is missing", async () => {
+    const response = advertised(Date.now())
+    response.headers.delete("X-Share-Time")
+    const fetchImpl = jest.fn().mockResolvedValueOnce(response)
+    const state = await loadShare(
+      "https://x",
+      "?c=one",
+      "#k=" + encodeShareKey(generateShareKey()),
+      fetchImpl
+    )
+    expect(state).toEqual({ status: "error", reason: "network" })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not claim if the reader navigated away during metadata lookup", async () => {
+    const controller = new AbortController()
+    const fetchImpl = jest.fn().mockImplementation(async () => {
+      controller.abort()
+      return advertised(Date.now())
+    })
+    const state = await loadShare(
+      "https://x",
+      "?c=one",
+      "#k=" + encodeShareKey(generateShareKey()),
+      fetchImpl,
+      controller.signal
+    )
+    expect(state).toEqual({ status: "unavailable" })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl.mock.calls[0][1].signal).toBe(controller.signal)
+  })
+
+  it("carries the actual protection limit without claiming on page load", async () => {
+    const key = encodeShareKey(generateShareKey())
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(advertised(Date.now(), { passphrase: true, maxViews: 2 }))
+    expect(await loadShare("https://x", "?c=one", "#k=" + key, fetchImpl)).toMatchObject({
+      status: "passphrase-pending",
+      burnAfterRead: false,
+      maxViews: 2,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("share claim recovery", () => {
+  it("preserves a retryable receipt after a server outage and does not renew it after 60s", async () => {
+    const key = generateShareKey()
+    const request = {
+      baseUrl: "https://x",
+      code: "one",
+      key: encodeShareKey(key),
+      claimClockOffsetMs: 0,
+    }
+    const timeout = jsonResponse({}, 503)
+    timeout.headers.set("Retry-After", "70")
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(timeout)
+      .mockResolvedValueOnce(jsonResponse({ envelope: await encryptSharePayload(PAYLOAD, key) }))
+    const state = await openShare(request, undefined, fetchImpl)
+    if (state.status !== "error" || !state.retry || !state.retryUntil)
+      throw new Error("expected resumable claim")
+    expect(await openShare(state.retry, undefined, fetchImpl)).toMatchObject({ status: "ready" })
+    expect(new Headers(fetchImpl.mock.calls[1][1].headers).get("Idempotency-Key")).toBe(
+      new Headers(fetchImpl.mock.calls[0][1].headers).get("Idempotency-Key")
+    )
+    const clock = jest.spyOn(Date, "now").mockReturnValue(state.retryUntil)
+    try {
+      expect(await openShare(state.retry, undefined, fetchImpl)).toEqual({ status: "unavailable" })
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it("uses independent receipts for different readers of the same share", async () => {
+    const request = {
+      baseUrl: "https://x",
+      code: "one",
+      key: encodeShareKey(generateShareKey()),
+      claimClockOffsetMs: 0,
+    }
+    const fetchImpl = jest.fn().mockImplementation(async () => jsonResponse({}, 404))
+    await Promise.all([
+      openShare(request, undefined, fetchImpl),
+      openShare({ ...request }, undefined, fetchImpl),
+    ])
+    const keys = fetchImpl.mock.calls.map(([, init]) =>
+      new Headers(init.headers).get("Idempotency-Key")
+    )
+    expect(new Set(keys).size).toBe(2)
+  })
+
+  it("uses one receipt for repeated submissions by the same reader", async () => {
+    const request = {
+      baseUrl: "https://x",
+      code: "one",
+      key: encodeShareKey(generateShareKey()),
+      claimClockOffsetMs: 0,
+    }
+    const fetchImpl = jest.fn().mockImplementation(async () => jsonResponse({}, 404))
+    await Promise.all([
+      openShare(request, undefined, fetchImpl),
+      openShare(request, undefined, fetchImpl),
+    ])
+    const ids = fetchImpl.mock.calls.map(([, init]) =>
+      new Headers(init.headers).get("Idempotency-Key")
+    )
+    expect(ids[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(new Set(ids).size).toBe(1)
   })
 })

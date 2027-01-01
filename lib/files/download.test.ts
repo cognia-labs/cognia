@@ -12,7 +12,37 @@ jest.mock("@/lib/capacitor/share", () => ({
   shareContent: (...args: unknown[]) => shareContentMock(...args),
 }))
 
-import { downloadBlob, downloadFile, downloadFromUrl, copyBlobToClipboard } from "./download"
+import {
+  downloadBlob,
+  downloadFile,
+  downloadFromUrl,
+  copyBlobToClipboard,
+  saveWithFilePicker,
+} from "./download"
+
+describe("saveWithFilePicker", () => {
+  it("aborts the pending write when final verification fails", async () => {
+    const writable = { write: jest.fn(), close: jest.fn(), abort: jest.fn(async () => {}) }
+    const picker = jest.fn(async () => ({ createWritable: async () => writable }))
+    const error = new Error("integrity")
+    await expect(
+      saveWithFilePicker(picker, "file.txt", async (file) => {
+        await file.write(Uint8Array.of(42))
+        throw error
+      })
+    ).rejects.toBe(error)
+    expect(writable.write).toHaveBeenCalledTimes(1)
+    expect(writable.close).not.toHaveBeenCalled()
+    expect(writable.abort).toHaveBeenCalledWith(error)
+  })
+
+  it("does not start reading on picker cancellation", async () => {
+    const picker = jest.fn().mockRejectedValue(new DOMException("cancel", "AbortError"))
+    const write = jest.fn()
+    await expect(saveWithFilePicker(picker, "file.txt", write)).resolves.toBeNull()
+    expect(write).not.toHaveBeenCalled()
+  })
+})
 
 describe("download helpers", () => {
   let createObjectURL: jest.Mock

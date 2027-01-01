@@ -30,8 +30,8 @@
  * The app's copy of the viewer, where an open account can import what a link
  * carries (ADR-0037; plan docs/plans/2026-12-03-frontend-route-entry-split.md,
  * Q1). `/share/view` is a public document that never loads the application
- * runtime, so where the app serves the same origin it links here instead, with
- * the link's query and fragment unchanged. Minted links keep pointing at the
+ * runtime, so where the app serves the same origin it links here with a
+ * build-time endpoint marker. Minted links keep pointing at the
  * public viewer (`${base}/share/view?c=…#k=…`).
  */
 export const SHARE_IMPORT_ROUTE = "/share/import"
@@ -56,7 +56,14 @@ export function isShareImportRoute(pathname: string | null | undefined): boolean
 
 /** The import route for the link this page was opened with (`?c=…#k=…`). */
 export function shareImportHref(search: string, hash: string): string {
-  return `${SHARE_IMPORT_ROUTE}${search}${hash}`
+  const code = new URLSearchParams(search).get("c")
+  if (!code || !hash) return SHARE_IMPORT_ROUTE
+  const params = new URLSearchParams({ c: code, source: "public" })
+  return `${SHARE_IMPORT_ROUTE}?${params}${hash}`
+}
+
+export function isPublicShareHandoff(search: string): boolean {
+  return new URLSearchParams(search).get("source") === "public"
 }
 
 /** Everything the decision needs, so it can be made without touching globals. */
@@ -100,16 +107,16 @@ export function shareViewerRunsInApp(host: ShareViewerHost): boolean {
  * Dexie settings and the keyring) is not pulled into `payload-view.tsx`, which
  * also renders inside the owner's preview dialog.
  */
-export async function resolveShareViewerRunsInApp(): Promise<boolean> {
-  const [{ resolveShareEndpoint }, { detectPlatform }] = await Promise.all([
-    import("./config"),
-    import("@/lib/platform/detect"),
-  ])
+export async function resolveShareViewerRunsInApp(shareBaseUrl?: string): Promise<boolean> {
+  const { detectPlatform } = await import("@/lib/platform/detect")
   const platform = detectPlatform()
-  const { baseUrl } = await resolveShareEndpoint()
+  if (shareBaseUrl === undefined) {
+    const { resolveShareEndpoint } = await import("./config")
+    shareBaseUrl = (await resolveShareEndpoint()).baseUrl
+  }
   return shareViewerRunsInApp({
     origin: typeof window === "undefined" ? "" : window.location.origin,
-    shareBaseUrl: baseUrl,
+    shareBaseUrl,
     nativeShell: platform === "tauri" || platform === "mobile",
   })
 }

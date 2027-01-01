@@ -11,8 +11,8 @@
  * Downloads decrypt in the reader's browser: every chunk is fetched with the
  * read ticket from the envelope read, decrypted with a key derived from the
  * URL fragment (and the passphrase), and checked against the manifest's
- * SHA-256 before the file is handed over. A file is decrypted once and the
- * bytes reused by both the preview and later downloads. Previews use those
+ * SHA-256 before the file is handed over. Cached previews can be downloaded
+ * without another request. Previews use those
  * bytes: images and PDFs through a `blob:` URL whose type is pinned to what
  * the preview expects (so a file labelled PDF can never be rendered as a
  * document of the viewer's origin), SVG not at all, and text as plain text,
@@ -40,6 +40,7 @@ import {
   Loader2Icon,
   LockIcon,
   PaperclipIcon,
+  XIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -55,6 +56,7 @@ import {
   downloadShareBlob,
 } from "@/lib/share/blobs"
 import type { ShareFilesAccess } from "@/lib/share/load"
+import { saveShareFile } from "@/lib/share/save-file"
 import type { ShareFileEntry } from "@/lib/share/types"
 import { cn } from "@/lib/utils"
 
@@ -184,54 +186,101 @@ function errorKey(error: unknown): FileErrorKey {
 
 type FileState =
   | { status: "idle" }
+  | { status: "manual" }
   | { status: "loading"; done: number }
   | { status: "error"; error: FileErrorKey }
   | { status: "ready"; blob: Blob }
 
 const IDLE: FileState = { status: "idle" }
 
-/** Each file decrypted at most once, shared by its row and the preview pane. */
 function useShareFileBlobs(access: ShareFilesAccess | undefined) {
   const [states, setStates] = useState<Record<string, FileState>>({})
-  const pending = useRef(new Map<string, Promise<Blob>>())
-  const ready = useRef(new Map<string, Blob>())
+  const pending = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      pending.current?.abort()
+      pending.current = null
+    },
+    [access]
+  )
+
+  const setFile = useCallback((id: string, state: FileState) => {
+    setStates((all) => {
+      const next = { ...all, [id]: state }
+      if (state.status === "ready") {
+        let bytes = state.blob.size
+        for (const [other, previous] of Object.entries(all).reverse()) {
+          if (other === id || previous.status !== "ready") continue
+          if (bytes + previous.blob.size > SHARE_MEDIA_PREVIEW_MAX_BYTES) {
+            next[other] = { status: "manual" }
+          } else {
+            bytes += previous.blob.size
+          }
+        }
+      }
+      return next
+    })
+  }, [])
 
   const fetchFile = useCallback(
-    (file: ShareFileEntry): Promise<Blob> => {
-      const done = ready.current.get(file.blobId)
-      if (done) return Promise.resolve(done)
-      const inflight = pending.current.get(file.blobId)
-      if (inflight) return inflight
-      if (!access?.readTicket) return Promise.reject(new ShareTicketExpiredError())
-      const set = (state: FileState) => setStates((all) => ({ ...all, [file.blobId]: state }))
+    async (file: ShareFileEntry, download = false) => {
+      if (!access?.readTicket || pending.current) return
+      const id = file.blobId
+      const cached = states[id]
+      const controller = new AbortController()
+      const { signal } = controller
+      pending.current = controller
+      const set = (state: FileState) => {
+        if (!signal.aborted) setFile(id, state)
+      }
       set({ status: "loading", done: 0 })
-      const request = downloadShareBlob({
+      const input = {
         baseUrl: access.baseUrl,
         code: access.code,
         readTicket: access.readTicket,
         material: access.material,
         entry: file,
+        signal,
         fetchImpl: proxyFetch,
-        onProgress: (bytes) => set({ status: "loading", done: bytes }),
-      })
-      pending.current.set(file.blobId, request)
-      request.then(
-        (blob) => {
-          pending.current.delete(file.blobId)
-          ready.current.set(file.blobId, blob)
-          set({ status: "ready", blob })
-        },
-        (error: unknown) => {
-          pending.current.delete(file.blobId)
-          set({ status: "error", error: errorKey(error) })
+        onProgress: (done: number) => set({ status: "loading", done }),
+      }
+      try {
+        if (download && cached?.status !== "ready" && file.size > SHARE_AUTO_PREVIEW_MAX_BYTES) {
+          const outcome = await saveShareFile(input)
+          set(outcome.kind === "error" ? { status: "error", error: "failed" } : IDLE)
+          return
         }
-      )
-      return request
+        const blob = cached?.status === "ready" ? cached.blob : await downloadShareBlob(input)
+        if (signal.aborted) return
+        if (download) {
+          const outcome = await downloadBlob(blob, file.name)
+          if (outcome.kind === "error") {
+            set({ status: "error", error: "failed" })
+            return
+          }
+        }
+        set(sharePreviewKind(file) ? { status: "ready", blob } : IDLE)
+      } catch (error) {
+        set({ status: "error", error: errorKey(error) })
+      } finally {
+        if (pending.current === controller) pending.current = null
+      }
     },
-    [access]
+    [access, states, setFile]
   )
 
-  return { stateOf: (file: ShareFileEntry) => states[file.blobId] ?? IDLE, fetchFile }
+  const cancel = (file: ShareFileEntry) => {
+    pending.current?.abort()
+    pending.current = null
+    setFile(file.blobId, { status: "manual" })
+  }
+
+  return {
+    stateOf: (file: ShareFileEntry) => states[file.blobId] ?? IDLE,
+    busy: Object.values(states).some((state) => state.status === "loading"),
+    fetchFile,
+    cancel,
+  }
 }
 
 export function ShareFilesSection({
@@ -258,24 +307,11 @@ export function ShareFilesSection({
     () => (ticketDeadline ? new Date(ticketDeadline).toLocaleString() : null),
     [ticketDeadline]
   )
-  const { stateOf, fetchFile } = useShareFileBlobs(interactive)
+  const { stateOf, fetchFile, busy, cancel } = useShareFileBlobs(interactive)
   // A file-bundle opens on its first file; attachments wait to be picked.
   const [picked, setPicked] = useState<string | null>(null)
   const selectedId = picked ?? (variant === "page" ? (files[0]?.blobId ?? null) : null)
   const selected = files.find((file) => file.blobId === selectedId) ?? null
-
-  const loadPreview = useCallback(
-    (file: ShareFileEntry) => void fetchFile(file).catch(() => undefined),
-    [fetchFile]
-  )
-
-  const download = async (file: ShareFileEntry) => {
-    try {
-      await downloadBlob(await fetchFile(file), file.name)
-    } catch {
-      // The row and the pane already say why.
-    }
-  }
 
   const page = variant === "page"
   const heading = page ? title || t("title") : t("attachmentsTitle")
@@ -353,7 +389,9 @@ export function ShareFilesSection({
               state={stateOf(file)}
               selected={interactive ? file.blobId === selectedId : false}
               onSelect={interactive ? () => setPicked(file.blobId) : undefined}
-              onDownload={interactive ? () => void download(file) : undefined}
+              onDownload={interactive ? () => void fetchFile(file, true) : undefined}
+              onCancel={() => cancel(file)}
+              busy={busy}
             />
           ))}
         </ul>
@@ -362,8 +400,9 @@ export function ShareFilesSection({
           <PreviewPane
             file={selected}
             state={selected ? stateOf(selected) : IDLE}
-            onLoad={loadPreview}
-            onDownload={(file) => void download(file)}
+            onLoad={fetchFile}
+            onDownload={(file) => void fetchFile(file, true)}
+            busy={busy}
             tall={page}
           />
         ) : null}
@@ -378,12 +417,16 @@ function ShareFileRow({
   selected,
   onSelect,
   onDownload,
+  onCancel,
+  busy,
 }: {
   file: ShareFileEntry
   state: FileState
   selected: boolean
   onSelect?: () => void
   onDownload?: () => void
+  onCancel: () => void
+  busy: boolean
 }) {
   const t = useTranslations("share.view.files")
   const percent =
@@ -426,12 +469,16 @@ function ShareFileRow({
             variant="ghost"
             size="icon"
             className="size-8 shrink-0 text-muted-foreground"
-            onClick={onDownload}
-            disabled={state.status === "loading"}
-            aria-label={t("download", { name: file.name })}
-            title={t("download", { name: file.name })}
+            onClick={state.status === "loading" ? onCancel : onDownload}
+            disabled={busy && state.status !== "loading"}
+            aria-label={t(state.status === "loading" ? "cancel" : "download", { name: file.name })}
+            title={t(state.status === "loading" ? "cancel" : "download", { name: file.name })}
           >
-            <DownloadIcon aria-hidden className="size-4" />
+            {state.status === "loading" ? (
+              <XIcon aria-hidden className="size-4" />
+            ) : (
+              <DownloadIcon aria-hidden className="size-4" />
+            )}
           </Button>
         ) : null}
       </div>
@@ -455,17 +502,20 @@ function PreviewPane({
   state,
   onLoad,
   onDownload,
+  busy,
   tall,
 }: {
   file: ShareFileEntry | null
   state: FileState
   onLoad: (file: ShareFileEntry) => void
   onDownload: (file: ShareFileEntry) => void
+  busy: boolean
   tall: boolean
 }) {
   const t = useTranslations("share.view.files")
   const kind = file ? sharePreviewKind(file) : null
   const autoLoad =
+    !busy &&
     file !== null &&
     kind !== null &&
     state.status === "idle" &&
@@ -512,12 +562,7 @@ function PreviewPane({
             {file.path} · {formatBytes(file.size)}
           </p>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => onDownload(file)}
-          disabled={state.status === "loading"}
-        >
+        <Button type="button" size="sm" onClick={() => onDownload(file)} disabled={busy}>
           <DownloadIcon aria-hidden className="size-4" />
           {t("downloadButton")}
         </Button>
@@ -545,7 +590,13 @@ function PreviewPane({
           </Centered>
         ) : (
           <Centered>
-            <Button type="button" variant="outline" size="sm" onClick={() => onLoad(file)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onLoad(file)}
+              disabled={busy}
+            >
               <EyeIcon aria-hidden className="size-4" />
               {t("showPreview", { size: formatBytes(file.size) })}
             </Button>
@@ -566,18 +617,18 @@ function Centered({ children }: { children: React.ReactNode }) {
 
 function FilePreview({ kind, blob, name }: { kind: PreviewKind; blob: Blob; name: string }) {
   const t = useTranslations("share.view.files")
-  const url = useMemo(() => {
-    if (kind === "text") return null
-    const type = kind === "pdf" ? "application/pdf" : blob.type
-    return URL.createObjectURL(new Blob([blob], { type }))
-  }, [kind, blob])
+  const attachMedia = useCallback(
+    (node: HTMLImageElement | HTMLObjectElement | null) => {
+      if (!node) return
+      const type = kind === "pdf" ? "application/pdf" : blob.type
+      const url = URL.createObjectURL(new Blob([blob], { type }))
+      if (node instanceof HTMLImageElement) node.src = url
+      else node.data = url
+      return () => URL.revokeObjectURL(url)
+    },
+    [kind, blob]
+  )
   const [text, setText] = useState<{ blob: Blob; value: string } | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [url])
 
   useEffect(() => {
     if (kind !== "text") return
@@ -590,22 +641,22 @@ function FilePreview({ kind, blob, name }: { kind: PreviewKind; blob: Blob; name
     }
   }, [kind, blob])
 
-  if (kind === "image" && url) {
+  if (kind === "image") {
     return (
       <div className="flex flex-1 items-center justify-center bg-[repeating-conic-gradient(var(--color-muted)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] p-4">
         {/* eslint-disable-next-line @next/next/no-img-element -- a decrypted blob: URL, not a static asset */}
         <img
-          src={url}
+          ref={attachMedia}
           alt={name}
           className="max-h-[70vh] max-w-full rounded-md object-contain shadow-(--elevation-1)"
         />
       </div>
     )
   }
-  if (kind === "pdf" && url) {
+  if (kind === "pdf") {
     return (
       <object
-        data={url}
+        ref={attachMedia}
         type="application/pdf"
         aria-label={t("previewTitle", { name })}
         className="h-[75vh] w-full flex-1"

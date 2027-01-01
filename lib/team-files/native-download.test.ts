@@ -195,6 +195,26 @@ describe("native-download (F03)", () => {
     expect(server.requests).toHaveLength(0)
   })
 
+  it("does not publish an incomplete file if a writable lacks abort support", async () => {
+    const { server, client } = setup()
+    const entry = server.seed(WS, "a.bin", Uint8Array.of(1, 2, 3))
+    const failed = new Error("disk full")
+    const writable = { write: jest.fn().mockRejectedValue(failed), close: jest.fn(async () => {}) }
+    const picker = jest.fn(async () => ({ createWritable: async () => writable }))
+    await expect(
+      streamDownloadTeamFile({
+        client,
+        workspaceId: WS,
+        entryId: entry.id,
+        version: entry.currentVersion,
+        filename: "a.bin",
+        saveAs: true,
+        deps: { isTauri: () => false, showSaveFilePicker: picker },
+      })
+    ).rejects.toBe(failed)
+    expect(writable.close).not.toHaveBeenCalled()
+  })
+
   it("round-trips base64 encoding cleanly", () => {
     const data = new Uint8Array([0, 1, 127, 128, 255])
     expect(Buffer.from(bytesToBase64(data), "base64")).toEqual(Buffer.from(data))

@@ -47,3 +47,20 @@ it("reads a share the Android app opened through App Links from the build's shar
     window.history.replaceState(null, "", "/")
   }
 })
+
+it("keeps public handoffs on the build-time endpoint and never accepts a supplied endpoint", async () => {
+  jest
+    .mocked(resolveShareEndpoint)
+    .mockResolvedValue({ baseUrl: "https://account.example", uploadSecret: "" })
+  mockShareView.mockClear()
+  render(<ShareImportPage />)
+  const { source } = mockShareView.mock.calls[0][0]
+  try {
+    window.history.replaceState(null, "", "/share/import?c=abc&source=public#k=key")
+    await expect(source.readBaseUrl()).resolves.toBe("https://share.cognia.cn")
+    window.history.replaceState(null, "", "/share/import?c=abc&source=https://other.example#k=key")
+    await expect(source.readBaseUrl()).resolves.toBe("https://account.example")
+  } finally {
+    window.history.replaceState(null, "", "/")
+  }
+})

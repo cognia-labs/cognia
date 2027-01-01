@@ -12,9 +12,8 @@
  *     endpoint; nothing is offered for import. Where the app serves the same
  *     origin (a self-hosted deployment, a native shell), the header links to
  *     the app's copy so an account can import what the link carries.
- *   - `/share/import`, the app's copy inside the runtime, which reads the
- *     endpoint from the open account's settings and offers import where the
- *     reader has a library.
+ *   - `/share/import`, the app's copy inside the runtime. A handoff keeps
+ *     the public endpoint. A direct import uses the account's settings.
  *
  * The decryption key arrives in the URL `#fragment` and never leaves the
  * browser: `loadShare` reads it after hydration. For a local, no-network
@@ -32,9 +31,10 @@
  */
 
 import { NOOP_SUBSCRIBE as NEVER_CHANGES } from "@/hooks/ui/use-is-client"
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react"
 import Image from "next/image"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { Link2Off, LockKeyhole, MailOpen, Orbit, ShieldCheck } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
@@ -53,6 +53,7 @@ import type { SharePayload } from "@/lib/share/types"
 import { shareImportHref, shareViewerRunsInApp } from "@/lib/share/viewer-context"
 import { detectPlatform } from "@/lib/platform/detect"
 import { WEBSITE_URL } from "@/lib/constants/external-urls"
+import { ShareText } from "./share-text"
 import styles from "./share-view.module.css"
 
 /** The payload dispatcher loads rich renderers by kind. */
@@ -65,9 +66,9 @@ const PayloadView = lazy(() =>
 export interface ShareViewSource {
   readonly mode: "public" | "app"
   /** The share service base URL envelopes are read from. */
-  readBaseUrl: () => Promise<string>
+  readBaseUrl: (search?: string) => Promise<string>
   /** Whether the importable kinds may offer to write into a library here. */
-  resolveCanImport: () => Promise<boolean>
+  resolveCanImport: (search?: string) => Promise<boolean>
 }
 
 /** `/share/view`: the build-time endpoint, and never an import. */
@@ -84,7 +85,42 @@ const ERROR_KEY: Record<ShareLoadErrorReason, string> = {
   integrity: "error.integrity",
 }
 
-export function ShareView({ source }: { source: ShareViewSource }) {
+export function ShareView({ source = PUBLIC_SHARE_VIEW_SOURCE }: { source?: ShareViewSource }) {
+  return (
+    <Suspense fallback={<ShareReader source={source} route={null} />}>
+      <CurrentShare source={source} />
+    </Suspense>
+  )
+}
+
+function subscribeToLocation(update: () => void) {
+  window.addEventListener("hashchange", update)
+  window.addEventListener("popstate", update)
+  return () => {
+    window.removeEventListener("hashchange", update)
+    window.removeEventListener("popstate", update)
+  }
+}
+
+function activeRoute() {
+  const { search, hash } = window.location
+  const params = new URLSearchParams(search)
+  const query = new URLSearchParams()
+  const code = params.get("c")
+  const source = params.get("source")
+  if (code) query.set("c", code)
+  if (source) query.set("source", source)
+  const key = new URLSearchParams(hash.slice(1)).get("k")
+  return (query.size ? "?" + query : "") + (key ? "#k=" + encodeURIComponent(key) : "")
+}
+
+function CurrentShare({ source }: { source: ShareViewSource }) {
+  useSearchParams()
+  const route = useSyncExternalStore(subscribeToLocation, activeRoute, () => null)
+  return <ShareReader key={route} route={route} source={source} />
+}
+
+function ShareReader({ source, route }: { source: ShareViewSource; route: string | null }) {
   const t = useTranslations("share.view")
   const appServesOrigin = useAppServesThisOrigin()
   // The public page on the public share deployment: there `/` redirects back
@@ -92,42 +128,43 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   // before hydration (`appServesOrigin === null`) so the static HTML of
   // `/share/view` never emits `<Link prefetch={false} href="/">` on the public share host.
   const publicHost = source.mode === "public" && appServesOrigin !== true
-  const importHref = useImportHref(source.mode === "public" && appServesOrigin === true)
+  const [search, key] = (route ?? "").split("#")
+  const hash = key ? "#" + key : ""
   const [state, setState] = useState<ShareLoadState>({ status: "loading" })
+  const [spentLimitedView, setSpentLimitedView] = useState(false)
+  const importHref =
+    source.mode === "public" &&
+    appServesOrigin &&
+    search &&
+    hash &&
+    !spentLimitedView &&
+    (state.status === "ready" ||
+      state.status === "passphrase-pending" ||
+      state.status === "confirm")
+      ? shareImportHref(search, hash)
+      : null
   /**
    * Starts false so a reader is never briefly offered a library they do not
    * have; only the app copy ever resolves it to true.
    */
   const [canImport, setCanImport] = useState(false)
 
-  // Strict Mode replays effects. Keep one load per source so an automatic read
-  // cannot spend two views on the same mount.
-  const initialLoad = useRef<{
-    source: ShareViewSource
-    promise: Promise<ShareLoadState>
-  } | null>(null)
   useEffect(() => {
-    let active = true
-    if (!initialLoad.current || initialLoad.current.source !== source) {
-      initialLoad.current = {
-        source,
-        promise: (async () => {
-          try {
-            const baseUrl = await source.readBaseUrl()
-            return await loadShare(baseUrl, window.location.search, window.location.hash)
-          } catch {
-            return { status: "error", reason: "network" } as const
-          }
-        })(),
+    if (route === null) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void (async () => {
+      try {
+        const baseUrl = await source.readBaseUrl(search)
+        if (signal.aborted) return
+        const next = await loadShare(baseUrl, search, hash, fetch, signal)
+        if (!signal.aborted) setState(next)
+      } catch {
+        if (!signal.aborted) setState({ status: "error", reason: "network" })
       }
-    }
-    void initialLoad.current.promise.then((next) => {
-      if (active) setState(next)
-    })
-    return () => {
-      active = false
-    }
-  }, [source])
+    })()
+    return () => controller.abort()
+  }, [hash, route, search, source])
 
   // The catalog gate owns the locale request. Start the renderer alongside
   // it only after a successful read, including passphrase and burn-after-read.
@@ -138,9 +175,10 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   }, [state, source.mode])
 
   useEffect(() => {
+    if (route === null) return
     let active = true
     void source
-      .resolveCanImport()
+      .resolveCanImport(search)
       .then((inApp) => {
         if (active) setCanImport(inApp)
       })
@@ -150,11 +188,23 @@ export function ShareView({ source }: { source: ShareViewSource }) {
     return () => {
       active = false
     }
-  }, [source])
+  }, [route, search, source])
 
   useEffect(() => {
     if (state.status === "ready" && state.payload.title) {
-      document.title = `${state.payload.title} · cognia`
+      let active = true
+      let previous: string | undefined
+      const next = `${state.payload.title} · cognia`
+      // Next can commit the layout title later in this same hydration task.
+      queueMicrotask(() => {
+        if (!active) return
+        previous = document.title
+        document.title = next
+      })
+      return () => {
+        active = false
+        if (previous !== undefined && document.title === next) document.title = previous
+      }
     }
   }, [state])
 
@@ -170,7 +220,15 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   const body = (
     <Body
       state={state}
-      onState={setState}
+      onState={(next) => {
+        if (
+          state.status === "confirm" ||
+          (state.status === "passphrase-pending" &&
+            (state.burnAfterRead || state.maxViews !== undefined))
+        )
+          setSpentLimitedView(true)
+        setState(next)
+      }}
       canImport={canImport}
       fullCatalog={source.mode === "public"}
     />
@@ -273,16 +331,6 @@ function useAppServesThisOrigin(): boolean | null {
   })
 }
 
-/** The app copy of this very link, or null where there is no app to open it in. */
-function useImportHref(offer: boolean): string | null {
-  const href = useSyncExternalStore(
-    NEVER_CHANGES,
-    () => shareImportHref(window.location.search, window.location.hash),
-    () => null
-  )
-  return offer ? href : null
-}
-
 /**
  * Where the brand mark and "make your own" lead.
  *
@@ -360,6 +408,16 @@ function Body({
         <Centered>
           <h1 className="text-xl font-semibold">{t("errorTitle")}</h1>
           <p className="text-sm text-muted-foreground">{t(ERROR_KEY[state.reason])}</p>
+          {state.retry && state.retryUntil ? (
+            <RecoverClaim
+              until={state.retryUntil}
+              onRetry={async () => {
+                if (!state.retry) return
+                onState({ status: "loading" })
+                onState(await openShare(state.retry))
+              }}
+            />
+          ) : null}
         </Centered>
       )
     case "confirm":
@@ -382,6 +440,7 @@ function Body({
       return (
         <PassphraseGate
           burnAfterRead={state.burnAfterRead}
+          maxViews={state.maxViews}
           onSubmit={async (pass) => {
             onState({ status: "loading" })
             onState(await openShare(state.request, pass))
@@ -402,7 +461,14 @@ function Body({
       const { kind, title } = state.payload
       const reading =
         fullCatalog && (kind === "chat-text" || kind === "chat-md" || kind === "chat-json")
-      const payload = (
+      const plain =
+        fullCatalog &&
+        (kind === "chat-text" || kind === "chat-json") &&
+        !state.payload.files?.length &&
+        !state.payload.provenance?.length
+      const payload = plain ? (
+        <ShareText text={state.payload.data} className={styles.paper} />
+      ) : (
         <Suspense fallback={loading}>
           <PayloadView
             // Text renderers normally print the title above the content. The public
@@ -472,13 +538,30 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex max-w-md flex-col items-center gap-2 text-center">{children}</div>
 }
 
+function RecoverClaim({ until, onRetry }: { until: number; onRetry: () => void }) {
+  const t = useTranslations("share.view")
+  const [expired, setExpired] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setExpired(true), Math.max(0, until - Date.now()))
+    return () => clearTimeout(timer)
+  }, [until])
+  if (expired) return null
+  return (
+    <Button type="button" onClick={onRetry}>
+      {t("retryClaim")}
+    </Button>
+  )
+}
+
 function PassphraseGate({
   wrong,
   burnAfterRead,
+  maxViews,
   onSubmit,
 }: {
   wrong?: boolean
   burnAfterRead?: boolean
+  maxViews?: number
   onSubmit: (passphrase: string) => void
 }) {
   const t = useTranslations("share.view")
@@ -487,8 +570,12 @@ function PassphraseGate({
     <div className="flex max-w-md flex-col items-center gap-3 text-center">
       <h1 className="text-xl font-semibold">{t("passphraseTitle")}</h1>
       <p className="text-sm text-muted-foreground">{t("passphraseBody")}</p>
-      {burnAfterRead ? (
+      {burnAfterRead || maxViews === 1 ? (
         <p className="text-sm text-muted-foreground">{t("passphraseBurnWarning")}</p>
+      ) : maxViews !== undefined ? (
+        <p className="text-sm text-muted-foreground">
+          {t("passphraseLimitedWarning", { count: maxViews })}
+        </p>
       ) : null}
       <form
         className="flex w-full flex-col gap-2"

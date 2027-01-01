@@ -11,6 +11,7 @@ import {
   downloadShareBlob,
   hashShareBlobSource,
   prepareShareFileEntry,
+  readShareFileChunks,
   uploadShareBlob,
   type ShareBlobSource,
 } from "./blobs"
@@ -114,8 +115,8 @@ async function share(data: Uint8Array, server: FakeServer, path = "/workspace/a.
   return entry
 }
 
-function download(entry: ShareFileEntry, server: FakeServer, overrides = {}) {
-  return downloadShareBlob({
+function downloadInput(entry: ShareFileEntry, server: FakeServer, overrides = {}) {
+  return {
     baseUrl: BASE,
     code: CODE,
     readTicket: TICKET,
@@ -124,7 +125,11 @@ function download(entry: ShareFileEntry, server: FakeServer, overrides = {}) {
     fetchImpl: server.fetch,
     retryDelayMs: 0,
     ...overrides,
-  })
+  }
+}
+
+function download(entry: ShareFileEntry, server: FakeServer, overrides = {}) {
+  return downloadShareBlob(downloadInput(entry, server, overrides))
 }
 
 async function blobBytes(blob: Blob): Promise<Buffer> {
@@ -187,6 +192,27 @@ describe("upload → download round trip", () => {
     expect(blob.type).toBe("application/x-test")
     expect(sameBytes(await blobBytes(blob), data)).toBe(true)
     expect(progress.at(-1)).toBe(data.length)
+  })
+
+  it("streams fallback bytes without reassembling the file from script-owned parts", async () => {
+    const server = new FakeServer()
+    const data = bytes(SHARE_BLOB_CHUNK_BYTES + 4)
+    const entry = await share(data, server)
+    const original = globalThis.Blob
+    const parts: number[] = []
+    globalThis.Blob = new Proxy(original, {
+      construct(target, args) {
+        parts.push(args[0]?.length ?? 0)
+        return Reflect.construct(target, args)
+      },
+    })
+    try {
+      const saved = await download(entry, server)
+      expect(sameBytes(await blobBytes(saved), data)).toBe(true)
+      expect(parts.some((count) => count > 1)).toBe(false)
+    } finally {
+      globalThis.Blob = original
+    }
   })
 
   it("keeps at most three uploads in flight", async () => {
@@ -294,6 +320,56 @@ describe("upload refusals", () => {
 })
 
 describe("download refusals", () => {
+  it("preserves a failed digest when a browser replaces the stream error", async () => {
+    const server = new FakeServer()
+    const entry = await share(bytes(28), server)
+    const original = Response.prototype.blob
+    const body = jest.spyOn(Response.prototype, "blob").mockImplementation(async function (
+      this: Response
+    ) {
+      try {
+        return await original.call(this)
+      } catch {
+        throw new TypeError("Failed to fetch")
+      }
+    })
+    try {
+      await expect(download({ ...entry, sha256: "0".repeat(64) }, server)).rejects.toBeInstanceOf(
+        ShareFileIntegrityError
+      )
+    } finally {
+      body.mockRestore()
+    }
+  })
+
+  it("streams under backpressure, then checks the manifest before reporting completion", async () => {
+    const server = new FakeServer()
+    const original = bytes(SHARE_BLOB_CHUNK_BYTES * 3 + 7)
+    const entry = await share(original, server)
+    const chunks = readShareFileChunks(downloadInput({ ...entry, sha256: "0".repeat(64) }, server))
+    const first = await chunks.next()
+    if (first.done) throw new Error("Expected first chunk")
+    expect(sameBytes(first.value, original.subarray(0, SHARE_BLOB_CHUNK_BYTES))).toBe(true)
+    expect(server.requests.filter((url) => url.startsWith("GET"))).toHaveLength(3)
+    await chunks.next()
+    await chunks.next()
+    await chunks.next()
+    await expect(chunks.next()).rejects.toBeInstanceOf(ShareFileIntegrityError)
+  })
+
+  it("aborts prefetched chunks when a disk writer exits early", async () => {
+    const server = new FakeServer()
+    const entry = await share(bytes(SHARE_BLOB_CHUNK_BYTES + 10), server)
+    const fetchImpl = jest.fn(server.fetch)
+    const chunks = readShareFileChunks(downloadInput(entry, server, { fetchImpl }))
+    await chunks.next()
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    const signal = fetchImpl.mock.calls[1]![1]!.signal
+    expect(signal?.aborted).toBe(false)
+    await chunks.return(undefined)
+    expect(signal?.aborted).toBe(true)
+  })
+
   it("reports an expired ticket", async () => {
     const server = new FakeServer()
     const entry = await share(bytes(10), server)
@@ -394,4 +470,16 @@ describe("download refusals", () => {
     })
     expect(server.requests).toEqual([])
   })
+})
+
+it("disables redirects for chunk writes, commits and downloads carrying credentials", async () => {
+  const server = new FakeServer()
+  const fetch = jest.spyOn(server, "fetch")
+  const entry = await share(bytes(3), server)
+  await download(entry, server)
+  expect(fetch.mock.calls.map(([, options]) => [options?.method, options?.redirect])).toEqual([
+    ["PUT", "error"],
+    ["POST", "error"],
+    ["GET", "error"],
+  ])
 })
