@@ -68,6 +68,20 @@ pub fn classify_failure(stderr: &str) -> GitError {
     {
         return GitError::IdentityRequired(detail);
     }
+    // Before the transport classes: a key that is not there is "no such file",
+    // and an agent that refuses it is "permission denied".
+    if s.contains("gpg failed to sign")
+        || s.contains("user.signingkey needs to be set")
+        || s.contains("gpg.ssh.defaultkeycommand")
+        || s.contains("couldn't load public key")
+        || s.contains("couldn't get agent socket")
+        || (s.contains("failed to write commit object")
+            && ["load key", "public key", "sign", "agent"]
+                .iter()
+                .any(|hint| s.contains(hint)))
+    {
+        return GitError::SigningFailed(detail);
+    }
     // The transport classes (auth, not found, lock, network, disk) share one
     // pattern list with the mirror's runner, so a clone that failed through the
     // cache and one that failed directly are classified alike. Auth is decided

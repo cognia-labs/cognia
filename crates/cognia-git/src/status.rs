@@ -11,6 +11,7 @@ use super::read::{
     resolve_push_remote, upstream_oid, upstream_shorthand,
 };
 use super::recovery::file_stamp;
+use super::submodule;
 use super::types::{GitFileChange, GitFileStatus, GitOperation, GitStatus, GitStatusGroup};
 
 /// Above this many changed files the rows carry no stamp.
@@ -37,7 +38,7 @@ pub fn working_tree_paths(repo: &Repository) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-fn status_for(repo: &Repository) -> Result<GitStatus> {
+pub(crate) fn status_for(repo: &Repository) -> Result<GitStatus> {
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -67,6 +68,7 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
                 staged: false,
                 group: GitStatusGroup::Merge,
                 stamp: None,
+                submodule: None,
             });
             continue;
         }
@@ -97,6 +99,10 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
                 .as_ref()
                 .filter(|_| stamped)
                 .map(|d| format!("{}:{}", d.old_file().id(), d.new_file().id()));
+            let submodule = delta
+                .as_ref()
+                .filter(|delta| submodule::is_gitlink(delta))
+                .and_then(|_| submodule::change_of(repo, &path, true));
             staged.push(GitFileChange {
                 path: norm(&path),
                 orig_path,
@@ -104,6 +110,7 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
                 staged: true,
                 group: GitStatusGroup::Staged,
                 stamp,
+                submodule,
             });
         }
 
@@ -129,10 +136,15 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
             } else {
                 None
             };
+            let submodule = delta
+                .as_ref()
+                .filter(|delta| submodule::is_gitlink(delta))
+                .and_then(|_| submodule::change_of(repo, &path, false));
             let stamp = delta
                 .as_ref()
                 .zip(workdir)
-                .filter(|_| stamped)
+                // What is inside a submodule changes without its folder doing so.
+                .filter(|_| stamped && submodule.is_none())
                 .and_then(|(d, root)| {
                     let file = file_stamp(&root.join(&path)).ok()?;
                     Some(format!(
@@ -148,6 +160,7 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
                 staged: false,
                 group: GitStatusGroup::Changes,
                 stamp,
+                submodule,
             });
         }
     }

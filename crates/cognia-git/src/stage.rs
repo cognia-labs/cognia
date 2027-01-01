@@ -299,6 +299,14 @@ pub async fn unstage_hunk(repo_path: &str, patch: &str) -> Result<()> {
     exec::run_with_stdin(&root(repo_path)?, args, patch).await
 }
 
+/// Put a single hunk of some other version (a stash, a commit) into the
+/// working tree. The index keeps what it has.
+pub async fn restore_hunk(repo_path: &str, patch: &str) -> Result<()> {
+    let mut args = vec!["apply"];
+    args.extend(APPLY_FLAGS);
+    exec::run_with_stdin(&root(repo_path)?, args, patch).await
+}
+
 /// Discard a single hunk: reverse-apply against the working tree.
 pub async fn discard_hunk(repo_path: &str, patch: &str) -> Result<()> {
     let mut args = vec!["apply", "--reverse"];
@@ -672,5 +680,38 @@ mod tests {
         let outcome = discard_all(&rp, true).await.unwrap();
         assert_eq!(outcome.discarded, ["new.txt"]);
         assert!(!p.join("new.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn one_hunk_of_another_version_joins_the_edits_already_there() {
+        let tmp = init_repo();
+        let p = tmp.path();
+        let rp = p.to_string_lossy().into_owned();
+        let lines = |first: &str, last: &str, more: &str| {
+            format!("{first}\n{}{last}\n{more}", "same\n".repeat(20))
+        };
+        std::fs::write(p.join("f.txt"), lines("one", "two", "")).unwrap();
+        git(p, &["add", "-A"]);
+        git(p, &["commit", "-q", "-m", "base"]);
+        std::fs::write(p.join("f.txt"), lines("ONE", "TWO", "")).unwrap();
+        git(p, &["commit", "-q", "-am", "other"]);
+        git(p, &["branch", "other"]);
+        let other = crate::read::ref_target(&rp, "refs/heads/other")
+            .unwrap()
+            .unwrap();
+        let diff = crate::diff::commit_file_diff(&rp, &other, "f.txt", None).unwrap();
+        assert_eq!(diff.hunks.len(), 2);
+        git(p, &["reset", "-q", "--hard", "HEAD~1"]);
+        std::fs::write(p.join("f.txt"), lines("one", "two", "mine\n")).unwrap();
+
+        restore_hunk(&rp, &diff.hunks[0].patch).await.unwrap();
+        let text = std::fs::read_to_string(p.join("f.txt")).unwrap();
+        assert_eq!(text, lines("ONE", "two", "mine\n"));
+        // Only the working tree: the index is what the next commit takes.
+        assert!(crate::status::status(&rp).unwrap().staged.is_empty());
+
+        let error = restore_hunk(&rp, &diff.hunks[0].patch).await.unwrap_err();
+        assert!(matches!(error, GitError::PatchFailed(_)), "{error:?}");
+        assert_eq!(std::fs::read_to_string(p.join("f.txt")).unwrap(), text);
     }
 }

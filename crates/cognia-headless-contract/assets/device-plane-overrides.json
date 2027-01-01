@@ -5821,6 +5821,13 @@
             },
             "additionalProperties": false
           },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
           "workspaceId": {
             "type": "string",
             "minLength": 1
@@ -5847,6 +5854,30 @@
         "properties": {
           "sha": {
             "type": "string"
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_commit_signature": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sha",
+          "workspaceId"
+        ],
+        "properties": {
+          "sha": {
+            "type": "string",
+            "pattern": "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"
           },
           "workspaceId": {
             "type": "string",
@@ -6469,6 +6500,25 @@
         "additionalProperties": false
       }
     },
+    "git_identity_report": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "git_ignore_add": {
       "inputSchemaSource": "contract",
       "inputSchema": {
@@ -6590,6 +6640,85 @@
       }
     },
     "git_is_repo": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_lfs_install": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "adminLease"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_lfs_pull": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "adminLease"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_lfs_status": {
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",
@@ -6858,6 +6987,48 @@
               }
             },
             "additionalProperties": false
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_push_check": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "adminLease"
+        ],
+        "properties": {
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "operationId": {
             "type": [
@@ -7441,6 +7612,9 @@
           "worktree": {
             "type": "boolean"
           },
+          "hunkPatch": {
+            "type": "string"
+          },
           "workspaceId": {
             "type": "string",
             "minLength": 1
@@ -7553,6 +7727,36 @@
           "global": {
             "type": "boolean",
             "const": false
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_signing_test": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "adminLease"
+        ],
+        "properties": {
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "workspaceId": {
             "type": "string",
@@ -8057,6 +8261,74 @@
       }
     },
     "git_status": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workspaceId"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_submodule_update": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "paths",
+          "to",
+          "workspaceId",
+          "adminLease"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "to": {
+            "type": "string",
+            "enum": [
+              "recorded",
+              "latest"
+            ]
+          },
+          "syncUrl": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "git_submodules": {
       "inputSchemaSource": "contract",
       "inputSchema": {
         "type": "object",

@@ -35,6 +35,12 @@ import {
 import {
   EMPTY_REPO_STATE,
   EMPTY_STATUS,
+  GitCommitSignature,
+  GitIdentityReport,
+  GitLfsStatus,
+  GitPushCheck,
+  GitSubmodule,
+  GitSubmoduleUpdateTo,
   type AheadBehind,
   type ConflictSide,
   type GitBlameLine,
@@ -55,8 +61,8 @@ import {
   type GitPushTarget,
   type GitRecoveryEntry,
   type GitRecoveryRestoreOutcome,
-  type GitReflogEntry,
   type GitRef,
+  type GitReflogEntry,
   type GitRemote,
   type GitRepoSnapshot,
   type GitRepoState,
@@ -609,7 +615,9 @@ export async function gitCommit(
   message: string,
   amend: boolean,
   signoff: boolean,
-  expected?: GitHeadExpectation
+  expected?: GitHeadExpectation,
+  /** Commit these files as they are on disk, and leave the index to the rest. */
+  paths?: string[]
 ): Promise<string> {
   requireGitBridge("Committing")
   return transport.call<string>("git_commit", {
@@ -618,6 +626,7 @@ export async function gitCommit(
     amend,
     signoff,
     ...(expected ? { expected } : {}),
+    ...(paths ? { paths } : {}),
   })
 }
 
@@ -930,12 +939,14 @@ export interface GitRestoreTarget {
   staged?: boolean
   worktree?: boolean
   source?: string
+  /** One hunk of another version, put into the working tree on its own. */
+  hunkPatch?: string
 }
 
 export async function gitRestore(
   repoPath: string,
   paths: string[],
-  { staged = false, worktree = !staged, source }: GitRestoreTarget = {}
+  { staged = false, worktree = !staged, source, hunkPatch }: GitRestoreTarget = {}
 ): Promise<void> {
   requireGitBridge("Restoring files")
   await transport.call("git_restore", {
@@ -944,6 +955,101 @@ export async function gitRestore(
     staged,
     worktree,
     source: source ?? null,
+    ...(hunkPatch ? { hunkPatch } : {}),
+  })
+}
+
+// Submodules, Git LFS and who a commit is from.
+
+export async function gitSubmodules(repoPath: string): Promise<GitSubmodule[]> {
+  if (!hasGitBridge()) return []
+  return transport.call<GitSubmodule[]>("git_submodules", { repoPath })
+}
+
+export async function gitSubmoduleUpdate(
+  repoPath: string,
+  paths: string[],
+  to: GitSubmoduleUpdateTo,
+  options: { syncUrl?: boolean; operationId?: string } = {}
+): Promise<void> {
+  requireGitBridge("Updating a submodule")
+  await transport.call("git_submodule_update", {
+    repoPath,
+    paths,
+    to,
+    syncUrl: options.syncUrl ?? false,
+    operationId: options.operationId ?? null,
+  })
+}
+
+const NO_LFS: GitLfsStatus = {
+  client: null,
+  filtersConfigured: false,
+  total: 0,
+  absent: 0,
+  absentBytes: 0,
+  files: [],
+}
+
+export async function gitLfsStatus(repoPath: string): Promise<GitLfsStatus> {
+  if (!hasGitBridge()) return NO_LFS
+  return transport.call<GitLfsStatus>("git_lfs_status", { repoPath })
+}
+
+export async function gitLfsInstall(repoPath: string): Promise<void> {
+  requireGitBridge("Setting up Git LFS")
+  await transport.call("git_lfs_install", { repoPath })
+}
+
+/** Download the content of these files, or of every one without `paths`. */
+export async function gitLfsPull(
+  repoPath: string,
+  options: { paths?: string[]; operationId?: string } = {}
+): Promise<void> {
+  requireGitBridge("Downloading Git LFS files")
+  await transport.call("git_lfs_pull", {
+    repoPath,
+    ...(options.paths ? { paths: options.paths } : {}),
+    operationId: options.operationId ?? null,
+  })
+}
+
+export async function gitIdentityReport(repoPath: string): Promise<GitIdentityReport | null> {
+  if (!hasGitBridge()) return null
+  return transport.call<GitIdentityReport>("git_identity_report", { repoPath })
+}
+
+/** Signs a commit that is on no branch. May wait for a passphrase on the Host. */
+export async function gitSigningTest(
+  repoPath: string,
+  operationId?: string
+): Promise<GitCommitSignature> {
+  requireGitBridge("Testing the signature")
+  return transport.call<GitCommitSignature>("git_signing_test", {
+    repoPath,
+    operationId: operationId ?? null,
+  })
+}
+
+export async function gitCommitSignature(
+  repoPath: string,
+  sha: string
+): Promise<GitCommitSignature | null> {
+  if (!hasGitBridge()) return null
+  return transport.call<GitCommitSignature>("git_commit_signature", { repoPath, sha })
+}
+
+/** Ask the remote whether it would take a push, without sending one. */
+export async function gitPushCheck(
+  repoPath: string,
+  options: { remote?: string; branch?: string; operationId?: string } = {}
+): Promise<GitPushCheck> {
+  requireGitBridge("Checking the remote")
+  return transport.call<GitPushCheck>("git_push_check", {
+    repoPath,
+    remote: options.remote ?? null,
+    branch: options.branch ?? null,
+    operationId: options.operationId ?? null,
   })
 }
 

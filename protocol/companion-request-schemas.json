@@ -11264,6 +11264,13 @@
           },
           "additionalProperties": false
         },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11287,6 +11294,27 @@
       "properties": {
         "sha": {
           "type": "string"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_commit_signature": {
+      "type": "object",
+      "required": [
+        "sha",
+        "workspaceId"
+      ],
+      "properties": {
+        "sha": {
+          "type": "string",
+          "pattern": "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"
         },
         "workspaceId": {
           "type": "string",
@@ -11826,6 +11854,22 @@
       },
       "additionalProperties": false
     },
+    "git_identity_report": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_ignore_add": {
       "type": "object",
       "required": [
@@ -11931,6 +11975,74 @@
       "additionalProperties": false
     },
     "git_is_repo": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_install": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_pull": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_status": {
       "type": "object",
       "required": [
         "workspaceId"
@@ -12158,6 +12270,39 @@
             }
           },
           "additionalProperties": false
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_push_check": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "remote": {
+          "type": "string",
+          "nullable": true
+        },
+        "branch": {
+          "type": "string",
+          "nullable": true
         },
         "operationId": {
           "type": "string",
@@ -12663,6 +12808,9 @@
         "worktree": {
           "type": "boolean"
         },
+        "hunkPatch": {
+          "type": "string"
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -12763,6 +12911,31 @@
         "global": {
           "type": "boolean",
           "const": false
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_signing_test": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -13204,6 +13377,66 @@
       "additionalProperties": false
     },
     "git_status": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_submodule_update": {
+      "type": "object",
+      "required": [
+        "paths",
+        "to",
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "recorded",
+            "latest"
+          ]
+        },
+        "syncUrl": {
+          "type": "boolean"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_submodules": {
       "type": "object",
       "required": [
         "workspaceId"
@@ -26153,6 +26386,13 @@
             }
           },
           "additionalProperties": false
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
         }
       },
       "additionalProperties": false
@@ -26169,6 +26409,23 @@
         },
         "sha": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_commit_signature": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "sha"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "sha": {
+          "type": "string",
+          "pattern": "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"
         }
       },
       "additionalProperties": false
@@ -26597,6 +26854,18 @@
       },
       "additionalProperties": false
     },
+    "git_identity_report": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_ignore_add": {
       "type": "object",
       "required": [
@@ -26675,6 +26944,52 @@
       "additionalProperties": false
     },
     "git_is_repo": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_install": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_pull": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_lfs_status": {
       "type": "object",
       "required": [
         "repoPath"
@@ -26861,6 +27176,30 @@
             }
           },
           "additionalProperties": false
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_push_check": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string",
+          "nullable": true
+        },
+        "branch": {
+          "type": "string",
+          "nullable": true
         },
         "operationId": {
           "type": "string",
@@ -27234,6 +27573,9 @@
         },
         "worktree": {
           "type": "boolean"
+        },
+        "hunkPatch": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -27297,6 +27639,22 @@
         },
         "global": {
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_signing_test": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -27609,6 +27967,53 @@
       "additionalProperties": false
     },
     "git_status": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_submodule_update": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "paths",
+        "to"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "recorded",
+            "latest"
+          ]
+        },
+        "syncUrl": {
+          "type": "boolean"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_submodules": {
       "type": "object",
       "required": [
         "repoPath"

@@ -41692,6 +41692,13 @@
               }
             },
             "additionalProperties": false
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
           }
         },
         "additionalProperties": false
@@ -41780,10 +41787,113 @@
             "stamp": {
               "type": "string",
               "description": "Changes whenever this row's diff could; absent when that is not known."
+            },
+            "submodule": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+              "required": [
+                "commitChanged",
+                "modified",
+                "untracked"
+              ],
+              "properties": {
+                "commitChanged": {
+                  "type": "boolean"
+                },
+                "modified": {
+                  "type": "boolean"
+                },
+                "untracked": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
         }
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_commit_signature",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_commit_signature (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "sha"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "sha": {
+            "type": "string",
+            "pattern": "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::signing::CommitSignature",
+        "required": [
+          "state",
+          "format",
+          "signer",
+          "key"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "good",
+              "untrusted",
+              "expired",
+              "revoked",
+              "bad",
+              "unverifiable"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "openpgp",
+              "ssh",
+              "x509",
+              null
+            ]
+          },
+          "signer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -42629,6 +42739,27 @@
             "stamp": {
               "type": "string",
               "description": "Changes whenever this row's diff could; absent when that is not known."
+            },
+            "submodule": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+              "required": [
+                "commitChanged",
+                "modified",
+                "untracked"
+              ],
+              "properties": {
+                "commitChanged": {
+                  "type": "boolean"
+                },
+                "modified": {
+                  "type": "boolean"
+                },
+                "untracked": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -43239,6 +43370,271 @@
       "outputTyped": true
     },
     {
+      "name": "git_identity_report",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_identity_report (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::signing::IdentityReport",
+        "required": [
+          "authorName",
+          "authorEmail",
+          "committerName",
+          "committerEmail",
+          "signing",
+          "remotes"
+        ],
+        "properties": {
+          "authorName": {
+            "anyOf": [
+              {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+                "required": [
+                  "value",
+                  "scope"
+                ],
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "authorEmail": {
+            "anyOf": [
+              {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+                "required": [
+                  "value",
+                  "scope"
+                ],
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "committerName": {
+            "anyOf": [
+              {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+                "required": [
+                  "value",
+                  "scope"
+                ],
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "committerEmail": {
+            "anyOf": [
+              {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+                "required": [
+                  "value",
+                  "scope"
+                ],
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signing": {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::signing::SigningConfig",
+            "required": [
+              "enabled",
+              "enabledBy",
+              "format",
+              "key",
+              "keyFileMissing",
+              "allowedSigners"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "enabledBy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "openpgp",
+                  "ssh",
+                  "x509"
+                ]
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+                    "required": [
+                      "value",
+                      "scope"
+                    ],
+                    "properties": {
+                      "value": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "scope": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "keyFileMissing": {
+                "type": "boolean"
+              },
+              "allowedSigners": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::signing::RemoteIdentity",
+              "required": [
+                "name",
+                "url",
+                "protocol",
+                "host",
+                "user",
+                "hasEmbeddedSecret",
+                "credentialHelpers"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "protocol": {
+                  "type": "string"
+                },
+                "host": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "user": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "hasEmbeddedSecret": {
+                  "type": "boolean"
+                },
+                "credentialHelpers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "git_ignore_add",
       "category": "development",
       "resource": "git",
@@ -43407,6 +43803,175 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "boolean"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_lfs_install",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_lfs_install (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_lfs_pull",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_lfs_pull (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_lfs_status",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_lfs_status (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::lfs::LfsStatus",
+        "required": [
+          "client",
+          "filtersConfigured",
+          "total",
+          "absent",
+          "absentBytes",
+          "files"
+        ],
+        "properties": {
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filtersConfigured": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "absent": {
+            "type": "integer"
+          },
+          "absentBytes": {
+            "type": "integer"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::lfs::LfsFile",
+              "required": [
+                "path",
+                "size",
+                "state"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "present",
+                    "notCheckedOut",
+                    "missing",
+                    "deleted",
+                    "notAPointer"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -43864,6 +44429,113 @@
             "additionalProperties": false
           },
           "upToDate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_push_check",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_push_check (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::signing::GitPushCheck",
+        "required": [
+          "target",
+          "upToDate",
+          "behindRemote"
+        ],
+        "properties": {
+          "target": {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::remote::GitPushTarget",
+            "required": [
+              "remote",
+              "url",
+              "remoteId",
+              "branch",
+              "sourceOid",
+              "targetRef",
+              "remoteOid"
+            ],
+            "properties": {
+              "remote": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "remoteId": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sourceOid": {
+                "type": "string"
+              },
+              "targetRef": {
+                "type": "string"
+              },
+              "remoteOid": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "upToDate": {
+            "type": "boolean"
+          },
+          "behindRemote": {
             "type": "boolean"
           }
         },
@@ -44892,6 +45564,9 @@
           },
           "worktree": {
             "type": "boolean"
+          },
+          "hunkPatch": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -45038,6 +45713,89 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_signing_test",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_signing_test (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::signing::CommitSignature",
+        "required": [
+          "state",
+          "format",
+          "signer",
+          "key"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "good",
+              "untrusted",
+              "expired",
+              "revoked",
+              "bad",
+              "unverifiable"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "openpgp",
+              "ssh",
+              "x509",
+              null
+            ]
+          },
+          "signer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -45202,6 +45960,27 @@
                         "stamp": {
                           "type": "string",
                           "description": "Changes whenever this row's diff could; absent when that is not known."
+                        },
+                        "submodule": {
+                          "type": "object",
+                          "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                          "required": [
+                            "commitChanged",
+                            "modified",
+                            "untracked"
+                          ],
+                          "properties": {
+                            "commitChanged": {
+                              "type": "boolean"
+                            },
+                            "modified": {
+                              "type": "boolean"
+                            },
+                            "untracked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
                         }
                       },
                       "additionalProperties": false
@@ -45255,6 +46034,27 @@
                         "stamp": {
                           "type": "string",
                           "description": "Changes whenever this row's diff could; absent when that is not known."
+                        },
+                        "submodule": {
+                          "type": "object",
+                          "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                          "required": [
+                            "commitChanged",
+                            "modified",
+                            "untracked"
+                          ],
+                          "properties": {
+                            "commitChanged": {
+                              "type": "boolean"
+                            },
+                            "modified": {
+                              "type": "boolean"
+                            },
+                            "untracked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
                         }
                       },
                       "additionalProperties": false
@@ -45308,6 +46108,27 @@
                         "stamp": {
                           "type": "string",
                           "description": "Changes whenever this row's diff could; absent when that is not known."
+                        },
+                        "submodule": {
+                          "type": "object",
+                          "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                          "required": [
+                            "commitChanged",
+                            "modified",
+                            "untracked"
+                          ],
+                          "properties": {
+                            "commitChanged": {
+                              "type": "boolean"
+                            },
+                            "modified": {
+                              "type": "boolean"
+                            },
+                            "untracked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
                         }
                       },
                       "additionalProperties": false
@@ -46565,6 +47386,27 @@
                 "stamp": {
                   "type": "string",
                   "description": "Changes whenever this row's diff could; absent when that is not known."
+                },
+                "submodule": {
+                  "type": "object",
+                  "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                  "required": [
+                    "commitChanged",
+                    "modified",
+                    "untracked"
+                  ],
+                  "properties": {
+                    "commitChanged": {
+                      "type": "boolean"
+                    },
+                    "modified": {
+                      "type": "boolean"
+                    },
+                    "untracked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -46618,6 +47460,27 @@
                 "stamp": {
                   "type": "string",
                   "description": "Changes whenever this row's diff could; absent when that is not known."
+                },
+                "submodule": {
+                  "type": "object",
+                  "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                  "required": [
+                    "commitChanged",
+                    "modified",
+                    "untracked"
+                  ],
+                  "properties": {
+                    "commitChanged": {
+                      "type": "boolean"
+                    },
+                    "modified": {
+                      "type": "boolean"
+                    },
+                    "untracked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -46671,6 +47534,27 @@
                 "stamp": {
                   "type": "string",
                   "description": "Changes whenever this row's diff could; absent when that is not known."
+                },
+                "submodule": {
+                  "type": "object",
+                  "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+                  "required": [
+                    "commitChanged",
+                    "modified",
+                    "untracked"
+                  ],
+                  "properties": {
+                    "commitChanged": {
+                      "type": "boolean"
+                    },
+                    "modified": {
+                      "type": "boolean"
+                    },
+                    "untracked": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": false
@@ -46696,6 +47580,207 @@
           }
         },
         "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_submodule_update",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_submodule_update (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "paths",
+          "to"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "to": {
+            "type": "string",
+            "enum": [
+              "recorded",
+              "latest"
+            ]
+          },
+          "syncUrl": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_submodules",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_submodules (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "x-cognia-wire-source": "cognia-git::submodule::GitSubmodule",
+          "required": [
+            "name",
+            "path",
+            "url",
+            "urlChanged",
+            "initialized",
+            "recordedOid",
+            "stagedOid",
+            "checkedOutOid",
+            "branch",
+            "changedFiles",
+            "pointer"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "urlChanged": {
+              "type": "boolean"
+            },
+            "initialized": {
+              "type": "boolean"
+            },
+            "recordedOid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "stagedOid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "checkedOutOid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "changedFiles": {
+              "type": "integer"
+            },
+            "pointer": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "x-cognia-wire-source": "cognia-git::submodule::SubmodulePointerChange",
+                  "required": [
+                    "ahead",
+                    "behind",
+                    "commits",
+                    "unknown"
+                  ],
+                  "properties": {
+                    "ahead": {
+                      "type": "integer"
+                    },
+                    "behind": {
+                      "type": "integer"
+                    },
+                    "commits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "x-cognia-wire-source": "cognia-git::submodule::SubmoduleCommit",
+                        "required": [
+                          "oid",
+                          "summary"
+                        ],
+                        "properties": {
+                          "oid": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "unknown": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "outputTyped": true
     },
@@ -137726,6 +138811,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "4bb6049e6ad90ca24b4c8092636ef8589f303cdc8ff316d3ece2919060a60252",
-  "executionHash": "e1e4233bea2577da0143ac88ceb59be98bbcfa5d8f53f059aa4ca75647749357"
+  "catalogHash": "c9cc0e043c38780985fae6acd83631e978add57a8a892df7ec42dd1aa5e4e68d",
+  "executionHash": "1dd4882b77f6dc0e9339d75af74f159fe4b2a9cfdeaf6f12d467876d98394ba4"
 }

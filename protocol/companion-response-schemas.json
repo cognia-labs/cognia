@@ -5126,6 +5126,9 @@
         "stamp": {
           "type": "string",
           "description": "Changes whenever this row's diff could; absent when that is not known."
+        },
+        "submodule": {
+          "$ref": "#/$defs/GitSubmoduleChange"
         }
       },
       "additionalProperties": false
@@ -5818,6 +5821,364 @@
     "GitStatusGroup": {
       "type": "string",
       "enum": ["staged", "changes", "merge"]
+    },
+    "GitSubmoduleChange": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::submodule::SubmoduleChange",
+      "required": ["commitChanged", "modified", "untracked"],
+      "properties": {
+        "commitChanged": {
+          "type": "boolean"
+        },
+        "modified": {
+          "type": "boolean"
+        },
+        "untracked": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitSubmoduleCommit": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::submodule::SubmoduleCommit",
+      "required": ["oid", "summary"],
+      "properties": {
+        "oid": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitSubmodulePointerChange": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::submodule::SubmodulePointerChange",
+      "required": ["ahead", "behind", "commits", "unknown"],
+      "properties": {
+        "ahead": {
+          "type": "integer"
+        },
+        "behind": {
+          "type": "integer"
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitSubmoduleCommit"
+          }
+        },
+        "unknown": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitSubmodule": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::submodule::GitSubmodule",
+      "required": [
+        "name",
+        "path",
+        "url",
+        "urlChanged",
+        "initialized",
+        "recordedOid",
+        "stagedOid",
+        "checkedOutOid",
+        "branch",
+        "changedFiles",
+        "pointer"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "url": {
+          "type": ["string", "null"]
+        },
+        "urlChanged": {
+          "type": "boolean"
+        },
+        "initialized": {
+          "type": "boolean"
+        },
+        "recordedOid": {
+          "type": ["string", "null"]
+        },
+        "stagedOid": {
+          "type": ["string", "null"]
+        },
+        "checkedOutOid": {
+          "type": ["string", "null"]
+        },
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "changedFiles": {
+          "type": "integer"
+        },
+        "pointer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitSubmodulePointerChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitSubmoduleList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GitSubmodule"
+      }
+    },
+    "GitLfsFile": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::lfs::LfsFile",
+      "required": ["path", "size", "state"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": ["integer", "null"]
+        },
+        "state": {
+          "type": "string",
+          "enum": ["present", "notCheckedOut", "missing", "deleted", "notAPointer"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitLfsStatus": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::lfs::LfsStatus",
+      "required": ["client", "filtersConfigured", "total", "absent", "absentBytes", "files"],
+      "properties": {
+        "client": {
+          "type": ["string", "null"]
+        },
+        "filtersConfigured": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "absent": {
+          "type": "integer"
+        },
+        "absentBytes": {
+          "type": "integer"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitLfsFile"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitConfigValue": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::ConfigValue",
+      "required": ["value", "scope"],
+      "properties": {
+        "value": {
+          "type": ["string", "null"]
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitSigningConfig": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::SigningConfig",
+      "required": ["enabled", "enabledBy", "format", "key", "keyFileMissing", "allowedSigners"],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "enabledBy": {
+          "type": ["string", "null"]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["openpgp", "ssh", "x509"]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitConfigValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keyFileMissing": {
+          "type": "boolean"
+        },
+        "allowedSigners": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitRemoteIdentity": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::RemoteIdentity",
+      "required": [
+        "name",
+        "url",
+        "protocol",
+        "host",
+        "user",
+        "hasEmbeddedSecret",
+        "credentialHelpers"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "host": {
+          "type": ["string", "null"]
+        },
+        "user": {
+          "type": ["string", "null"]
+        },
+        "hasEmbeddedSecret": {
+          "type": "boolean"
+        },
+        "credentialHelpers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitIdentityReport": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::IdentityReport",
+      "required": [
+        "authorName",
+        "authorEmail",
+        "committerName",
+        "committerEmail",
+        "signing",
+        "remotes"
+      ],
+      "properties": {
+        "authorName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitConfigValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "authorEmail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitConfigValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committerName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitConfigValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committerEmail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitConfigValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signing": {
+          "$ref": "#/$defs/GitSigningConfig"
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitRemoteIdentity"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitCommitSignature": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::CommitSignature",
+      "required": ["state", "format", "signer", "key"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": ["none", "good", "untrusted", "expired", "revoked", "bad", "unverifiable"]
+        },
+        "format": {
+          "type": ["string", "null"],
+          "enum": ["openpgp", "ssh", "x509", null]
+        },
+        "signer": {
+          "type": ["string", "null"]
+        },
+        "key": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitPushCheck": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::signing::GitPushCheck",
+      "required": ["target", "upToDate", "behindRemote"],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/GitPushTarget"
+        },
+        "upToDate": {
+          "type": "boolean"
+        },
+        "behindRemote": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "GitTag": {
       "type": "object",
@@ -22095,6 +22456,33 @@
     },
     "git_identity": {
       "$ref": "#/$defs/GitIdentity"
+    },
+    "git_identity_report": {
+      "$ref": "#/$defs/GitIdentityReport"
+    },
+    "git_signing_test": {
+      "$ref": "#/$defs/GitCommitSignature"
+    },
+    "git_commit_signature": {
+      "$ref": "#/$defs/GitCommitSignature"
+    },
+    "git_push_check": {
+      "$ref": "#/$defs/GitPushCheck"
+    },
+    "git_submodules": {
+      "$ref": "#/$defs/GitSubmoduleList"
+    },
+    "git_submodule_update": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "git_lfs_status": {
+      "$ref": "#/$defs/GitLfsStatus"
+    },
+    "git_lfs_install": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "git_lfs_pull": {
+      "$ref": "#/$defs/NullResult"
     },
     "git_ignore_add": {
       "$ref": "#/$defs/NullResult"

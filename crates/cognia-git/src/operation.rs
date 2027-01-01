@@ -113,6 +113,15 @@ impl Tracked {
     /// Ends in [`GitError::Cancelled`] only after every process of the command
     /// is gone, so nothing is still writing when the caller looks.
     pub(crate) async fn run(&self, cwd: &Path, args: &[String]) -> Result<String> {
+        self.run_with_env(cwd, args, &[]).await
+    }
+
+    pub(crate) async fn run_with_env(
+        &self,
+        cwd: &Path,
+        args: &[String],
+        env: &[(&str, &str)],
+    ) -> Result<String> {
         {
             let mut status = self.operation.status.lock();
             if status.stopping {
@@ -124,17 +133,47 @@ impl Tracked {
             };
         }
         let mut perf = cognia_instrument::guard("git.exec");
-        let result = self.run_process(cwd, args).await;
+        let result = self.run_process(cwd, args, env).await;
         if result.is_err() {
             perf.fail();
         }
         result
     }
 
-    async fn run_process(&self, cwd: &Path, args: &[String]) -> Result<String> {
+    /// [`Self::run`] for a command that waits for something outside git (a
+    /// passphrase, a server) and must not do so for ever.
+    pub(crate) async fn run_within(
+        &self,
+        cwd: &Path,
+        args: &[String],
+        budget: Duration,
+    ) -> Result<String> {
+        let run = self.run(cwd, args);
+        tokio::pin!(run);
+        tokio::select! {
+            result = &mut run => result,
+            () = tokio::time::sleep(budget) => {
+                self.operation.stop.notify_one();
+                match run.await {
+                    Err(GitError::Cancelled) => Err(GitError::TimedOut(
+                        format!("no answer within {} seconds", budget.as_secs()).into(),
+                    )),
+                    finished => finished,
+                }
+            }
+        }
+    }
+
+    async fn run_process(
+        &self,
+        cwd: &Path,
+        args: &[String],
+        env: &[(&str, &str)],
+    ) -> Result<String> {
         let mut command = exec::base_command(cwd);
         command
             .args(args)
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

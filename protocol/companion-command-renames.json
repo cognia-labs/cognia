@@ -1781,6 +1781,33 @@
     "git_identity": {
       "to": "git.identity.get"
     },
+    "git_identity_report": {
+      "to": "git.identity_report.get"
+    },
+    "git_signing_test": {
+      "to": "git.signing.probe"
+    },
+    "git_commit_signature": {
+      "to": "git.commit_signature.get"
+    },
+    "git_push_check": {
+      "to": "git.push_target.probe"
+    },
+    "git_submodules": {
+      "to": "git.submodule.list"
+    },
+    "git_submodule_update": {
+      "to": "git.submodule.update"
+    },
+    "git_lfs_status": {
+      "to": "git.lfs.get"
+    },
+    "git_lfs_install": {
+      "to": "git.lfs.install"
+    },
+    "git_lfs_pull": {
+      "to": "git.lfs.pull"
+    },
     "git_ignore_add": {
       "to": "git.ignore.add"
     },

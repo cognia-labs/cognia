@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::submodule::SubmoduleChange;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitIdentity {
@@ -50,6 +52,9 @@ pub struct GitFileChange {
     /// as "changed".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
+    /// Set for a submodule, whose row stands for a commit and not for a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submodule: Option<SubmoduleChange>,
 }
 
 /// The branch and commit a person was looking at when they confirmed

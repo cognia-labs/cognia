@@ -45822,6 +45822,11 @@ paths:
                         - string
                         - "null"
                   additionalProperties: false
+                paths:
+                  type: array
+                  items:
+                    type: string
+                  minItems: 1
               additionalProperties: false
       responses:
         "200":
@@ -45928,7 +45933,119 @@ paths:
                     stamp:
                       type: string
                       description: Changes whenever this row's diff could; absent when that is not known.
+                    submodule:
+                      type: object
+                      x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                      required:
+                        - commitChanged
+                        - modified
+                        - untracked
+                      properties:
+                        commitChanged:
+                          type: boolean
+                        modified:
+                          type: boolean
+                        untracked:
+                          type: boolean
+                      additionalProperties: false
                   additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_commit_signature:
+    post:
+      operationId: internalRpcGitCommitSignature
+      tags:
+        - headless-rpc
+      summary: git_commit_signature (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+                - sha
+              properties:
+                repoPath:
+                  type: string
+                sha:
+                  type: string
+                  pattern: ^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: cognia-git::signing::CommitSignature
+                required:
+                  - state
+                  - format
+                  - signer
+                  - key
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - good
+                      - untrusted
+                      - expired
+                      - revoked
+                      - bad
+                      - unverifiable
+                  format:
+                    type:
+                      - string
+                      - "null"
+                    enum:
+                      - openpgp
+                      - ssh
+                      - x509
+                      - null
+                  signer:
+                    type:
+                      - string
+                      - "null"
+                  key:
+                    type:
+                      - string
+                      - "null"
+                additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -46913,6 +47030,21 @@ paths:
                     stamp:
                       type: string
                       description: Changes whenever this row's diff could; absent when that is not known.
+                    submodule:
+                      type: object
+                      x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                      required:
+                        - commitChanged
+                        - modified
+                        - untracked
+                      properties:
+                        commitChanged:
+                          type: boolean
+                        modified:
+                          type: boolean
+                        untracked:
+                          type: boolean
+                      additionalProperties: false
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -47667,6 +47799,217 @@ paths:
         "503":
           $ref: "#/components/responses/RpcProblem503"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/git_identity_report:
+    post:
+      operationId: internalRpcGitIdentityReport
+      tags:
+        - headless-rpc
+      summary: git_identity_report (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: cognia-git::signing::IdentityReport
+                required:
+                  - authorName
+                  - authorEmail
+                  - committerName
+                  - committerEmail
+                  - signing
+                  - remotes
+                properties:
+                  authorName:
+                    anyOf:
+                      - type: object
+                        x-cognia-wire-source: cognia-git::signing::ConfigValue
+                        required:
+                          - value
+                          - scope
+                        properties:
+                          value:
+                            type:
+                              - string
+                              - "null"
+                          scope:
+                            type: string
+                        additionalProperties: false
+                      - type: "null"
+                  authorEmail:
+                    anyOf:
+                      - type: object
+                        x-cognia-wire-source: cognia-git::signing::ConfigValue
+                        required:
+                          - value
+                          - scope
+                        properties:
+                          value:
+                            type:
+                              - string
+                              - "null"
+                          scope:
+                            type: string
+                        additionalProperties: false
+                      - type: "null"
+                  committerName:
+                    anyOf:
+                      - type: object
+                        x-cognia-wire-source: cognia-git::signing::ConfigValue
+                        required:
+                          - value
+                          - scope
+                        properties:
+                          value:
+                            type:
+                              - string
+                              - "null"
+                          scope:
+                            type: string
+                        additionalProperties: false
+                      - type: "null"
+                  committerEmail:
+                    anyOf:
+                      - type: object
+                        x-cognia-wire-source: cognia-git::signing::ConfigValue
+                        required:
+                          - value
+                          - scope
+                        properties:
+                          value:
+                            type:
+                              - string
+                              - "null"
+                          scope:
+                            type: string
+                        additionalProperties: false
+                      - type: "null"
+                  signing:
+                    type: object
+                    x-cognia-wire-source: cognia-git::signing::SigningConfig
+                    required:
+                      - enabled
+                      - enabledBy
+                      - format
+                      - key
+                      - keyFileMissing
+                      - allowedSigners
+                    properties:
+                      enabled:
+                        type: boolean
+                      enabledBy:
+                        type:
+                          - string
+                          - "null"
+                      format:
+                        type: string
+                        enum:
+                          - openpgp
+                          - ssh
+                          - x509
+                      key:
+                        anyOf:
+                          - type: object
+                            x-cognia-wire-source: cognia-git::signing::ConfigValue
+                            required:
+                              - value
+                              - scope
+                            properties:
+                              value:
+                                type:
+                                  - string
+                                  - "null"
+                              scope:
+                                type: string
+                            additionalProperties: false
+                          - type: "null"
+                      keyFileMissing:
+                        type: boolean
+                      allowedSigners:
+                        type: boolean
+                    additionalProperties: false
+                  remotes:
+                    type: array
+                    items:
+                      type: object
+                      x-cognia-wire-source: cognia-git::signing::RemoteIdentity
+                      required:
+                        - name
+                        - url
+                        - protocol
+                        - host
+                        - user
+                        - hasEmbeddedSecret
+                        - credentialHelpers
+                      properties:
+                        name:
+                          type: string
+                        url:
+                          type: string
+                        protocol:
+                          type: string
+                        host:
+                          type:
+                            - string
+                            - "null"
+                        user:
+                          type:
+                            - string
+                            - "null"
+                        hasEmbeddedSecret:
+                          type: boolean
+                        credentialHelpers:
+                          type: array
+                          items:
+                            type: string
+                      additionalProperties: false
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/git_ignore_add:
     post:
       operationId: internalRpcGitIgnoreAdd
@@ -47908,6 +48251,239 @@ paths:
             application/json:
               schema:
                 type: boolean
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_lfs_install:
+    post:
+      operationId: internalRpcGitLfsInstall
+      tags:
+        - headless-rpc
+      summary: git_lfs_install (git.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_lfs_pull:
+    post:
+      operationId: internalRpcGitLfsPull
+      tags:
+        - headless-rpc
+      summary: git_lfs_pull (git.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+                paths:
+                  type: array
+                  items:
+                    type: string
+                operationId:
+                  type:
+                    - string
+                    - "null"
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_lfs_status:
+    post:
+      operationId: internalRpcGitLfsStatus
+      tags:
+        - headless-rpc
+      summary: git_lfs_status (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: cognia-git::lfs::LfsStatus
+                required:
+                  - client
+                  - filtersConfigured
+                  - total
+                  - absent
+                  - absentBytes
+                  - files
+                properties:
+                  client:
+                    type:
+                      - string
+                      - "null"
+                  filtersConfigured:
+                    type: boolean
+                  total:
+                    type: integer
+                  absent:
+                    type: integer
+                  absentBytes:
+                    type: integer
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      x-cognia-wire-source: cognia-git::lfs::LfsFile
+                      required:
+                        - path
+                        - size
+                        - state
+                      properties:
+                        path:
+                          type: string
+                        size:
+                          type:
+                            - integer
+                            - "null"
+                        state:
+                          type: string
+                          enum:
+                            - present
+                            - notCheckedOut
+                            - missing
+                            - deleted
+                            - notAPointer
+                      additionalProperties: false
+                additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -48494,6 +49070,120 @@ paths:
                           - "null"
                     additionalProperties: false
                   upToDate:
+                    type: boolean
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_push_check:
+    post:
+      operationId: internalRpcGitPushCheck
+      tags:
+        - headless-rpc
+      summary: git_push_check (git.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+                remote:
+                  type:
+                    - string
+                    - "null"
+                branch:
+                  type:
+                    - string
+                    - "null"
+                operationId:
+                  type:
+                    - string
+                    - "null"
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: cognia-git::signing::GitPushCheck
+                required:
+                  - target
+                  - upToDate
+                  - behindRemote
+                properties:
+                  target:
+                    type: object
+                    x-cognia-wire-source: cognia-git::remote::GitPushTarget
+                    required:
+                      - remote
+                      - url
+                      - remoteId
+                      - branch
+                      - sourceOid
+                      - targetRef
+                      - remoteOid
+                    properties:
+                      remote:
+                        type: string
+                      url:
+                        type: string
+                      remoteId:
+                        type: string
+                      branch:
+                        type:
+                          - string
+                          - "null"
+                      sourceOid:
+                        type: string
+                      targetRef:
+                        type: string
+                      remoteOid:
+                        type:
+                          - string
+                          - "null"
+                    additionalProperties: false
+                  upToDate:
+                    type: boolean
+                  behindRemote:
                     type: boolean
                 additionalProperties: false
         "202":
@@ -49895,6 +50585,8 @@ paths:
                   type: string
                 worktree:
                   type: boolean
+                hunkPatch:
+                  type: string
               additionalProperties: false
       responses:
         "200":
@@ -50185,6 +50877,105 @@ paths:
         "503":
           $ref: "#/components/responses/RpcProblem503"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/git_signing_test:
+    post:
+      operationId: internalRpcGitSigningTest
+      tags:
+        - headless-rpc
+      summary: git_signing_test (git.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+                operationId:
+                  type:
+                    - string
+                    - "null"
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: cognia-git::signing::CommitSignature
+                required:
+                  - state
+                  - format
+                  - signer
+                  - key
+                properties:
+                  state:
+                    type: string
+                    enum:
+                      - none
+                      - good
+                      - untrusted
+                      - expired
+                      - revoked
+                      - bad
+                      - unverifiable
+                  format:
+                    type:
+                      - string
+                      - "null"
+                    enum:
+                      - openpgp
+                      - ssh
+                      - x509
+                      - null
+                  signer:
+                    type:
+                      - string
+                      - "null"
+                  key:
+                    type:
+                      - string
+                      - "null"
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/git_snapshot:
     post:
       operationId: internalRpcGitSnapshot
@@ -50317,6 +51108,21 @@ paths:
                                 stamp:
                                   type: string
                                   description: Changes whenever this row's diff could; absent when that is not known.
+                                submodule:
+                                  type: object
+                                  x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                                  required:
+                                    - commitChanged
+                                    - modified
+                                    - untracked
+                                  properties:
+                                    commitChanged:
+                                      type: boolean
+                                    modified:
+                                      type: boolean
+                                    untracked:
+                                      type: boolean
+                                  additionalProperties: false
                               additionalProperties: false
                           changes:
                             type: array
@@ -50357,6 +51163,21 @@ paths:
                                 stamp:
                                   type: string
                                   description: Changes whenever this row's diff could; absent when that is not known.
+                                submodule:
+                                  type: object
+                                  x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                                  required:
+                                    - commitChanged
+                                    - modified
+                                    - untracked
+                                  properties:
+                                    commitChanged:
+                                      type: boolean
+                                    modified:
+                                      type: boolean
+                                    untracked:
+                                      type: boolean
+                                  additionalProperties: false
                               additionalProperties: false
                           merge:
                             type: array
@@ -50397,6 +51218,21 @@ paths:
                                 stamp:
                                   type: string
                                   description: Changes whenever this row's diff could; absent when that is not known.
+                                submodule:
+                                  type: object
+                                  x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                                  required:
+                                    - commitChanged
+                                    - modified
+                                    - untracked
+                                  properties:
+                                    commitChanged:
+                                      type: boolean
+                                    modified:
+                                      type: boolean
+                                    untracked:
+                                      type: boolean
+                                  additionalProperties: false
                               additionalProperties: false
                           isRebasing:
                             type: boolean
@@ -51924,6 +52760,21 @@ paths:
                         stamp:
                           type: string
                           description: Changes whenever this row's diff could; absent when that is not known.
+                        submodule:
+                          type: object
+                          x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                          required:
+                            - commitChanged
+                            - modified
+                            - untracked
+                          properties:
+                            commitChanged:
+                              type: boolean
+                            modified:
+                              type: boolean
+                            untracked:
+                              type: boolean
+                          additionalProperties: false
                       additionalProperties: false
                   changes:
                     type: array
@@ -51964,6 +52815,21 @@ paths:
                         stamp:
                           type: string
                           description: Changes whenever this row's diff could; absent when that is not known.
+                        submodule:
+                          type: object
+                          x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                          required:
+                            - commitChanged
+                            - modified
+                            - untracked
+                          properties:
+                            commitChanged:
+                              type: boolean
+                            modified:
+                              type: boolean
+                            untracked:
+                              type: boolean
+                          additionalProperties: false
                       additionalProperties: false
                   merge:
                     type: array
@@ -52004,6 +52870,21 @@ paths:
                         stamp:
                           type: string
                           description: Changes whenever this row's diff could; absent when that is not known.
+                        submodule:
+                          type: object
+                          x-cognia-wire-source: cognia-git::submodule::SubmoduleChange
+                          required:
+                            - commitChanged
+                            - modified
+                            - untracked
+                          properties:
+                            commitChanged:
+                              type: boolean
+                            modified:
+                              type: boolean
+                            untracked:
+                              type: boolean
+                          additionalProperties: false
                       additionalProperties: false
                   isRebasing:
                     type: boolean
@@ -52018,6 +52899,221 @@ paths:
                       - string
                       - "null"
                 additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_submodule_update:
+    post:
+      operationId: internalRpcGitSubmoduleUpdate
+      tags:
+        - headless-rpc
+      summary: git_submodule_update (git.write)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+                - paths
+                - to
+              properties:
+                repoPath:
+                  type: string
+                paths:
+                  type: array
+                  items:
+                    type: string
+                  minItems: 1
+                to:
+                  type: string
+                  enum:
+                    - recorded
+                    - latest
+                syncUrl:
+                  type: boolean
+                operationId:
+                  type:
+                    - string
+                    - "null"
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/git_submodules:
+    post:
+      operationId: internalRpcGitSubmodules
+      tags:
+        - headless-rpc
+      summary: git_submodules (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repoPath
+              properties:
+                repoPath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  x-cognia-wire-source: cognia-git::submodule::GitSubmodule
+                  required:
+                    - name
+                    - path
+                    - url
+                    - urlChanged
+                    - initialized
+                    - recordedOid
+                    - stagedOid
+                    - checkedOutOid
+                    - branch
+                    - changedFiles
+                    - pointer
+                  properties:
+                    name:
+                      type: string
+                    path:
+                      type: string
+                    url:
+                      type:
+                        - string
+                        - "null"
+                    urlChanged:
+                      type: boolean
+                    initialized:
+                      type: boolean
+                    recordedOid:
+                      type:
+                        - string
+                        - "null"
+                    stagedOid:
+                      type:
+                        - string
+                        - "null"
+                    checkedOutOid:
+                      type:
+                        - string
+                        - "null"
+                    branch:
+                      type:
+                        - string
+                        - "null"
+                    changedFiles:
+                      type: integer
+                    pointer:
+                      anyOf:
+                        - type: object
+                          x-cognia-wire-source: cognia-git::submodule::SubmodulePointerChange
+                          required:
+                            - ahead
+                            - behind
+                            - commits
+                            - unknown
+                          properties:
+                            ahead:
+                              type: integer
+                            behind:
+                              type: integer
+                            commits:
+                              type: array
+                              items:
+                                type: object
+                                x-cognia-wire-source: cognia-git::submodule::SubmoduleCommit
+                                required:
+                                  - oid
+                                  - summary
+                                properties:
+                                  oid:
+                                    type: string
+                                  summary:
+                                    type: string
+                                additionalProperties: false
+                            unknown:
+                              type: boolean
+                          additionalProperties: false
+                        - type: "null"
+                  additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -141491,6 +142587,7 @@ components:
           - git_clone_guarded
           - git_commit
           - git_commit_files
+          - git_commit_signature
           - git_conflicts
           - git_create_branch
           - git_create_tag
@@ -141509,10 +142606,14 @@ components:
           - git_fetch
           - git_file_history
           - git_identity
+          - git_identity_report
           - git_ignore_add
           - git_init
           - git_interactive_rebase
           - git_is_repo
+          - git_lfs_install
+          - git_lfs_pull
+          - git_lfs_status
           - git_log
           - git_merge
           - git_merge_abort
@@ -141520,6 +142621,7 @@ components:
           - git_operation_status
           - git_pull
           - git_push
+          - git_push_check
           - git_push_tag
           - git_push_target
           - git_read_blob_at_ref
@@ -141542,6 +142644,7 @@ components:
           - git_sequencer_abort
           - git_sequencer_continue
           - git_set_identity
+          - git_signing_test
           - git_snapshot
           - git_stack_cancel
           - git_stack_capabilities
@@ -141560,6 +142663,8 @@ components:
           - git_stash_pop
           - git_stash_push
           - git_status
+          - git_submodule_update
+          - git_submodules
           - git_sync
           - git_tags
           - git_unstage
@@ -142605,10 +143710,10 @@ x-cognia-generated:
     - scripts/build/companion-route-contracts.mjs
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1093
-  generatedRequestSchemaCount: 1093
+  internalCommandCount: 1102
+  generatedRequestSchemaCount: 1102
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1093
+  contractRequestSchemaCount: 1102
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1093
+  generatedResponseSchemaCount: 1102
   loopbackOnly: true

@@ -727,11 +727,14 @@
       "children": {
         "blob": {},
         "branch": {},
+        "commit_signature": {},
         "conflict": {},
         "default_branch": {},
         "file_history": {},
         "identity": {},
+        "identity_report": {},
         "ignore": {},
+        "lfs": {},
         "log": {},
         "merge": {},
         "operation": {},
@@ -742,6 +745,7 @@
         "remote": {},
         "repo": {},
         "sequencer": {},
+        "signing": {},
         "snapshot": {},
         "stack": {
           "children": {
@@ -752,6 +756,7 @@
           }
         },
         "stash": {},
+        "submodule": {},
         "tag": {},
         "watch": {},
         "workspace": {},

@@ -636,10 +636,20 @@ fn sanitize_remote_result(name: &str, value: Value, target: &RemoteGitTarget) ->
             }
         }
     }
+    let listed = match name {
+        "git_submodules" => value.as_array_mut(),
+        "git_identity_report" => value["remotes"].as_array_mut(),
+        _ => None,
+    };
+    for entry in listed.into_iter().flatten() {
+        if entry["url"].as_str().is_some_and(is_local_remote_url) {
+            entry["url"] = Value::String("local://redacted".into());
+        }
+    }
     // The same address, in a push target.
     let shown = match name {
         "git_push_target" => Some("/url"),
-        "git_push" => Some("/target/url"),
+        "git_push" | "git_push_check" => Some("/target/url"),
         _ => None,
     };
     if let Some(shown) = shown {
@@ -754,6 +764,15 @@ pub(super) const COMMANDS: &[&str] = &[
     "git_clone",
     "git_clone_guarded",
     "git_identity",
+    "git_identity_report",
+    "git_signing_test",
+    "git_commit_signature",
+    "git_push_check",
+    "git_submodules",
+    "git_submodule_update",
+    "git_lfs_status",
+    "git_lfs_install",
+    "git_lfs_pull",
     "git_set_identity",
     "git_ignore_add",
     "git_merge",
@@ -1013,7 +1032,8 @@ pub(super) async fn dispatch(
             let amend: bool = required(&args, "amend")?;
             let signoff: bool = required(&args, "signoff")?;
             let expected: Option<cognia_git::types::HeadExpectation> = optional(&args, "expected")?;
-            cognia_git::commands::git_commit(repo_path, message, amend, signoff, expected)
+            let paths: Option<Vec<String>> = optional(&args, "paths")?;
+            cognia_git::commands::git_commit(repo_path, message, amend, signoff, expected, paths)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
@@ -1406,10 +1426,13 @@ pub(super) async fn dispatch(
             let staged: bool = required(&args, "staged")?;
             let worktree: Option<bool> = optional(&args, "worktree")?;
             let source: Option<String> = optional(&args, "source")?;
-            cognia_git::commands::git_restore(repo_path, paths, staged, worktree, source)
-                .await
-                .map(|_| Value::Null)
-                .map_err(git_error_to_rpc)
+            let hunk_patch: Option<String> = optional(&args, "hunkPatch")?;
+            cognia_git::commands::git_restore(
+                repo_path, paths, staged, worktree, source, hunk_patch,
+            )
+            .await
+            .map(|_| Value::Null)
+            .map_err(git_error_to_rpc)
         }
         "git_rebase" => {
             let repo_path: String = required(&args, "repoPath")?;
@@ -1507,6 +1530,93 @@ pub(super) async fn dispatch(
             .map_err(git_error_to_rpc)?;
             serde_json::to_value(identity)
                 .map_err(|e| RpcError::internal(format!("serialize git identity: {e}")))
+        }
+        "git_identity_report" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::signing::identity_report(&repo_path, remote_target.is_some())
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_signing_test" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            cognia_git::commands::git_signing_test(repo_path, operation_id)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_commit_signature" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let sha: String = required(&args, "sha")?;
+            cognia_git::commands::git_commit_signature(repo_path, sha)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_push_check" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let remote: Option<String> = optional(&args, "remote")?;
+            let branch: Option<String> = optional(&args, "branch")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            if let Some(target) = remote_target.as_ref() {
+                authorize_configured_remotes(&repo_path, remote.as_deref(), target)?;
+            }
+            cognia_git::commands::git_push_check(repo_path, remote, branch, operation_id)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_submodules" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_submodules(repo_path)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_submodule_update" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let paths: Vec<String> = required(&args, "paths")?;
+            let to: cognia_git::submodule::SubmoduleUpdateTo = required(&args, "to")?;
+            let sync_url: Option<bool> = optional(&args, "syncUrl")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            let options = cognia_git::submodule::SubmoduleUpdate {
+                sync_url: sync_url.unwrap_or(false),
+                // A url in the repository must not reach the rest of the disk.
+                protocols: remote_target
+                    .is_some()
+                    .then_some(cognia_git::submodule::REMOTE_PROTOCOLS),
+            };
+            cognia_git::submodule::update(&repo_path, &paths, to, &options, operation_id.as_deref())
+                .await
+                .map(|_| Value::Null)
+                .map_err(git_error_to_rpc)
+        }
+        "git_lfs_status" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_lfs_status(repo_path)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_lfs_install" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_lfs_install(repo_path)
+                .await
+                .map(|_| Value::Null)
+                .map_err(git_error_to_rpc)
+        }
+        "git_lfs_pull" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let paths: Option<Vec<String>> = optional(&args, "paths")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            if let Some(target) = remote_target.as_ref() {
+                authorize_configured_remotes(&repo_path, None, target)?;
+            }
+            cognia_git::commands::git_lfs_pull(repo_path, paths, operation_id)
+                .await
+                .map(|_| Value::Null)
+                .map_err(git_error_to_rpc)
         }
         "git_set_identity" => {
             let repo_path: String = required(&args, "repoPath")?;
@@ -2422,6 +2532,29 @@ mod tests {
         let encoded = serde_json::to_string(&result).unwrap();
         assert!(!encoded.contains(&root.path().to_string_lossy().to_string()));
         assert!(encoded.contains("local://redacted"));
+
+        // The same address wherever else a remote is described.
+        let outside = "/srv/elsewhere.git";
+        for (name, value) in [
+            ("git_submodules", json!([{ "path": "lib", "url": outside }])),
+            (
+                "git_identity_report",
+                json!({ "remotes": [{ "name": "origin", "url": outside }] }),
+            ),
+            (
+                "git_push_check",
+                json!({ "target": { "url": outside }, "upToDate": false }),
+            ),
+        ] {
+            let encoded = sanitize_remote_result(name, value, &target).to_string();
+            assert!(!encoded.contains(outside), "{name}: {encoded}");
+            assert!(encoded.contains("local://redacted"), "{name}: {encoded}");
+        }
+        let kept = json!([{ "path": "lib", "url": null }]);
+        assert_eq!(
+            sanitize_remote_result("git_submodules", kept.clone(), &target),
+            kept
+        );
     }
 
     #[test]

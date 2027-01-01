@@ -89,6 +89,11 @@ pub enum GitError {
     #[error("git commit identity is required: {0}")]
     IdentityRequired(Detail),
 
+    /// The commit was ready and could not be signed. The answer is a key or an
+    /// agent, or committing without a signature; the changes are still staged.
+    #[error("git could not sign the commit: {0}")]
+    SigningFailed(Detail),
+
     #[error("network operation failed: {0}")]
     NetworkFailed(Detail),
 

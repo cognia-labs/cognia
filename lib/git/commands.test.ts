@@ -43,6 +43,15 @@ jest.mock("@/lib/tauri", () => ({
 }))
 
 import {
+  gitCommitSignature,
+  gitIdentityReport,
+  gitLfsInstall,
+  gitLfsPull,
+  gitLfsStatus,
+  gitPushCheck,
+  gitSigningTest,
+  gitSubmodules,
+  gitSubmoduleUpdate,
   gitBranches,
   gitCheckoutBranch,
   gitCherryPick,
@@ -847,6 +856,73 @@ describe("a pinned Git call target", () => {
       ],
       ["git_read_blob_at_ref", { repoPath: "/r", gitRef: "h1", path: "a.bin" }],
     ])
+  })
+
+  it("names the chosen files of a commit and the chosen part of a file", async () => {
+    isTauriMock.mockReturnValue(true)
+    callMock.mockReset().mockResolvedValue("oid")
+    await gitCommit("/r", "m", false, false, undefined, ["a.ts"])
+    await gitRestore("/r", ["a.ts"], { source: "s", hunkPatch: "P" })
+    expect(callMock.mock.calls).toEqual([
+      [
+        "git_commit",
+        { repoPath: "/r", message: "m", amend: false, signoff: false, paths: ["a.ts"] },
+      ],
+      [
+        "git_restore",
+        {
+          repoPath: "/r",
+          paths: ["a.ts"],
+          staged: false,
+          worktree: true,
+          source: "s",
+          hunkPatch: "P",
+        },
+      ],
+    ])
+  })
+
+  it("reads and updates submodules, LFS files and the identity in use", async () => {
+    isTauriMock.mockReturnValue(true)
+    callMock.mockReset().mockResolvedValue(null)
+    await gitSubmodules("/r")
+    await gitSubmoduleUpdate("/r", ["lib"], "latest", { syncUrl: true, operationId: "op" })
+    await gitLfsStatus("/r")
+    await gitLfsInstall("/r")
+    await gitLfsPull("/r", { paths: ["big.bin"] })
+    await gitLfsPull("/r")
+    await gitIdentityReport("/r")
+    await gitSigningTest("/r")
+    await gitCommitSignature("/r", "abc")
+    await gitPushCheck("/r", { remote: "origin" })
+    expect(callMock.mock.calls).toEqual([
+      ["git_submodules", { repoPath: "/r" }],
+      [
+        "git_submodule_update",
+        { repoPath: "/r", paths: ["lib"], to: "latest", syncUrl: true, operationId: "op" },
+      ],
+      ["git_lfs_status", { repoPath: "/r" }],
+      ["git_lfs_install", { repoPath: "/r" }],
+      ["git_lfs_pull", { repoPath: "/r", paths: ["big.bin"], operationId: null }],
+      ["git_lfs_pull", { repoPath: "/r", operationId: null }],
+      ["git_identity_report", { repoPath: "/r" }],
+      ["git_signing_test", { repoPath: "/r", operationId: null }],
+      ["git_commit_signature", { repoPath: "/r", sha: "abc" }],
+      ["git_push_check", { repoPath: "/r", remote: "origin", branch: null, operationId: null }],
+    ])
+  })
+
+  it("has nothing to read without a Host and refuses to change anything", async () => {
+    isTauriMock.mockReturnValue(false)
+    isCapacitorMock.mockReturnValue(false)
+    hasWebCompanionTargetMock.mockReturnValue(false)
+    expect(await gitSubmodules("/r")).toEqual([])
+    expect(await gitLfsStatus("/r")).toMatchObject({ client: null, total: 0 })
+    expect(await gitIdentityReport("/r")).toBeNull()
+    expect(await gitCommitSignature("/r", "abc")).toBeNull()
+    await expect(gitSubmoduleUpdate("/r", ["lib"], "recorded")).rejects.toThrow()
+    await expect(gitLfsPull("/r")).rejects.toThrow()
+    await expect(gitPushCheck("/r")).rejects.toThrow()
   })
 
   it("builds /source-control deep links with root, selection, and changeset parameters", () => {

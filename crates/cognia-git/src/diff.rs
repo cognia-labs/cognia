@@ -15,6 +15,7 @@ use super::read::{
     head_blob_text, index_blob_text, norm_repo_path, open_repo, validate_repo_relative_path,
     workdir_text,
 };
+use super::submodule::{is_gitlink, SubmoduleChange};
 use super::types::{GitDiff, GitDiffLine, GitFileChange, GitFileStatus, GitHunk, GitStatusGroup};
 
 const CONTEXT_LINES: u32 = 3;
@@ -375,6 +376,7 @@ fn deltas_to_changes(diff: &Diff<'_>) -> Vec<GitFileChange> {
             staged: false,
             group: GitStatusGroup::Changes,
             stamp: None,
+            submodule: is_gitlink(&delta).then_some(SubmoduleChange::COMMITTED),
         });
     }
     out

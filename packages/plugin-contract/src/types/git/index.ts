@@ -18,6 +18,136 @@ export interface GitFileChange {
   group: GitStatusGroup
   /** Changes whenever this row's diff could. Absent means it may have. */
   stamp?: string
+  /** Set for a submodule, whose row stands for a commit and not for a file. */
+  submodule?: GitSubmoduleChange
+}
+
+/** Why a submodule is among the changes of its parent. */
+export interface GitSubmoduleChange {
+  /** Another commit than the one this side is compared with. */
+  commitChanged: boolean
+  /** Tracked files were edited inside. Staging the row does not take them. */
+  modified: boolean
+  untracked: boolean
+}
+
+export interface GitSubmoduleCommit {
+  oid: string
+  summary: string
+}
+
+/** What committing the checked-out pointer would change for the parent. */
+export interface GitSubmodulePointerChange {
+  /** Commits the parent would gain and lose. */
+  ahead: number
+  behind: number
+  /** Newest first: the gained ones, or the lost ones when none is gained. */
+  commits: GitSubmoduleCommit[]
+  /** One of the two commits is not in the checkout, so nothing can be said. */
+  unknown: boolean
+}
+
+export interface GitSubmodule {
+  name: string
+  path: string
+  url: string | null
+  /** `.gitmodules` names another url than the one this checkout fetches from. */
+  urlChanged: boolean
+  initialized: boolean
+  /** The commit the parent's last commit records. */
+  recordedOid: string | null
+  /** The commit the parent's index records. */
+  stagedOid: string | null
+  checkedOutOid: string | null
+  branch: string | null
+  /** Changed files inside the submodule, staged or not. */
+  changedFiles: number
+  /** From the recorded commit to the checked-out one. */
+  pointer: GitSubmodulePointerChange | null
+}
+
+/** The commit the parent records, or the newest of the branch that is followed. */
+export type GitSubmoduleUpdateTo = "recorded" | "latest"
+
+/**
+ * `notCheckedOut` and `missing` both leave a three-line pointer in the working
+ * tree; the content of the first is already on this machine. `notAPointer` was
+ * committed in full although `.gitattributes` gives it to LFS.
+ */
+export type GitLfsFileState = "present" | "notCheckedOut" | "missing" | "deleted" | "notAPointer"
+
+export interface GitLfsFile {
+  path: string
+  size: number | null
+  state: GitLfsFileState
+}
+
+export interface GitLfsStatus {
+  /** Version of the `git-lfs` client, or `null` when git cannot find one. */
+  client: string | null
+  filtersConfigured: boolean
+  total: number
+  /** How many files have only their pointer here, and their size together. */
+  absent: number
+  absentBytes: number
+  /** The absent ones first. Cut off in a repository with very many. */
+  files: GitLfsFile[]
+}
+
+/** One effective Git setting and the level it is set at. */
+export interface GitConfigValue {
+  /** `null` when it is set outside a repository this device is let into. */
+  value: string | null
+  /** `system`, `global`, `local`, `worktree`, `command` or `environment`. */
+  scope: string
+}
+
+export type GitSigningFormat = "openpgp" | "ssh" | "x509"
+
+export interface GitSigningConfig {
+  enabled: boolean
+  /** The level `commit.gpgSign` is set at; `null` while it is the default. */
+  enabledBy: string | null
+  format: GitSigningFormat
+  key: GitConfigValue | null
+  /** The key is a file, and it is not there. */
+  keyFileMissing: boolean
+  /** Without it SSH signatures can be made but not attributed to anybody. */
+  allowedSigners: boolean
+}
+
+export interface GitRemoteIdentity {
+  name: string
+  url: string
+  protocol: string
+  host: string | null
+  user: string | null
+  /** The url itself carries a password or token. */
+  hasEmbeddedSecret: boolean
+  /** Programs git asks for credentials, by name only. Empty over SSH. */
+  credentialHelpers: string[]
+}
+
+/** Who commits, how that is signed, and as whom it is pushed. */
+export interface GitIdentityReport {
+  authorName: GitConfigValue | null
+  authorEmail: GitConfigValue | null
+  /** Only when the committer is set to differ from the author. */
+  committerName: GitConfigValue | null
+  committerEmail: GitConfigValue | null
+  signing: GitSigningConfig
+  remotes: GitRemoteIdentity[]
+}
+
+/** `unverifiable`: signed, but this machine lacks what it takes to check it. */
+export type GitSignatureState =
+  "none" | "good" | "untrusted" | "expired" | "revoked" | "bad" | "unverifiable"
+
+export interface GitCommitSignature {
+  state: GitSignatureState
+  format: GitSigningFormat | null
+  signer: string | null
+  key: string | null
 }
 
 /**
@@ -213,6 +343,14 @@ export interface GitPushResult {
   upToDate: boolean
 }
 
+/** Whether the remote would let a push in. Nothing was sent. */
+export interface GitPushCheck {
+  target: GitPushTarget
+  upToDate: boolean
+  /** Let in, but turned down: the remote has commits this branch does not. */
+  behindRemote: boolean
+}
+
 /** One file a discard would touch, and what it looked like when it was shown. */
 export interface GitDiscardTarget {
   path: string
@@ -401,6 +539,7 @@ export type GitErrorKind =
   | "branchNotFullyMerged"
   | "authRequired"
   | "identityRequired"
+  | "signingFailed"
   | "networkFailed"
   | "patchFailed"
   | "lockHeld"

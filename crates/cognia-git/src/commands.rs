@@ -12,13 +12,16 @@ use tauri::{AppHandle, State};
 
 use super::branch::DefaultBranch;
 use super::error::GitError;
+use super::lfs::LfsStatus;
 use super::operation::OperationStatus;
 use super::recovery::{RecoveryEntry, RecoveryRestoreOutcome};
 use super::remote::{GitPushResult, GitPushTarget, PushRequest};
+use super::signing::{CommitSignature, GitPushCheck, IdentityReport};
 use super::stack::{
     PendingRestack, RestackOutcome, StackCapabilities, StackLayerState, StackPushOutcome,
 };
 use super::stage::{DiscardOutcome, DiscardPreview};
+use super::submodule::{GitSubmodule, SubmoduleUpdate, SubmoduleUpdateTo};
 use super::types::{
     AheadBehind, ConflictSide, ConflictStages, GitBlameLine, GitBranch, GitCommit, GitConflict,
     GitDiff, GitFileChange, GitFileDiffStat, GitIdentity, GitRef, GitReflogEntry, GitRemote,
@@ -28,8 +31,9 @@ use super::types::{
 #[cfg(feature = "tauri-host")]
 use super::watcher::GitWatcherState;
 use super::{
-    blame, branch, commit, diff, diff_stat, history, interactive_rebase, merge, operation, read,
-    recovery, remote, repo, reset, restore, sequencer, stack, stage, stash, status, tag, worktree,
+    blame, branch, commit, diff, diff_stat, history, interactive_rebase, lfs, merge, operation,
+    read, recovery, remote, repo, reset, restore, sequencer, signing, stack, stage, stash, status,
+    submodule, tag, worktree,
 };
 
 /// Run a synchronous git2 read on the blocking pool.
@@ -379,8 +383,17 @@ pub async fn git_commit(
     amend: bool,
     signoff: bool,
     expected: Option<HeadExpectation>,
+    paths: Option<Vec<String>>,
 ) -> Result<String, GitError> {
-    commit::commit(&repo_path, &message, amend, signoff, expected.as_ref()).await
+    commit::commit(
+        &repo_path,
+        &message,
+        amend,
+        signoff,
+        expected.as_ref(),
+        paths.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -622,7 +635,16 @@ pub async fn git_restore(
     staged: bool,
     worktree: Option<bool>,
     source: Option<String>,
+    hunk_patch: Option<String>,
 ) -> Result<(), GitError> {
+    if let Some(patch) = hunk_patch {
+        if staged {
+            return Err(GitError::InvalidArgument(
+                "a single hunk is restored to the working tree".into(),
+            ));
+        }
+        return stage::restore_hunk(&repo_path, &patch).await;
+    }
     restore::restore(
         &repo_path,
         &paths,
@@ -900,6 +922,99 @@ pub async fn git_set_identity(
     global: bool,
 ) -> Result<(), GitError> {
     repo::set_identity(&repo_path, &name, &email, global).await
+}
+
+/// Who commits, how they are signed and as whom they are pushed, each with the
+/// configuration level it comes from. Never a secret.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_identity_report(repo_path: String) -> Result<IdentityReport, GitError> {
+    signing::identity_report(&repo_path, false).await
+}
+
+/// Sign a commit that is on no branch, and read the signature back.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_signing_test(
+    repo_path: String,
+    operation_id: Option<String>,
+) -> Result<CommitSignature, GitError> {
+    signing::test_signing(&repo_path, operation_id.as_deref()).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_commit_signature(
+    repo_path: String,
+    sha: String,
+) -> Result<CommitSignature, GitError> {
+    signing::signature(&repo_path, &sha).await
+}
+
+/// Whether the remote would let a push in. Sends nothing.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_push_check(
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    operation_id: Option<String>,
+) -> Result<GitPushCheck, GitError> {
+    signing::check_push(
+        &repo_path,
+        remote.as_deref(),
+        branch.as_deref(),
+        operation_id.as_deref(),
+    )
+    .await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_submodules(repo_path: String) -> Result<Vec<GitSubmodule>, GitError> {
+    blocking("git_submodules", move || submodule::list(&repo_path)).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_submodule_update(
+    repo_path: String,
+    paths: Vec<String>,
+    to: SubmoduleUpdateTo,
+    sync_url: Option<bool>,
+    operation_id: Option<String>,
+) -> Result<(), GitError> {
+    submodule::update(
+        &repo_path,
+        &paths,
+        to,
+        &SubmoduleUpdate {
+            sync_url: sync_url.unwrap_or(false),
+            protocols: None,
+        },
+        operation_id.as_deref(),
+    )
+    .await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_lfs_status(repo_path: String) -> Result<LfsStatus, GitError> {
+    lfs::status(&repo_path).await
+}
+
+/// Set Git LFS up in this repository: its filters and its push hook.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_lfs_install(repo_path: String) -> Result<(), GitError> {
+    lfs::install(&repo_path).await
+}
+
+/// Download the content of these files, or of every one when none is named.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_lfs_pull(
+    repo_path: String,
+    paths: Option<Vec<String>>,
+    operation_id: Option<String>,
+) -> Result<(), GitError> {
+    lfs::pull(
+        &repo_path,
+        paths.as_deref().unwrap_or_default(),
+        operation_id.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
