@@ -23,6 +23,7 @@ cognia_turns_total{rail="other",outcome="cancelled",failure_class=""} 1
 # TYPE cognia_rpc_rejections_total counter
 cognia_rpc_rejections_total{plane="public",reason="capacity"} 5
 cognia_rpc_rejections_total{plane="public",reason="rate_limited"} 7
+cognia_rpc_rejections_total{plane="public",reason="quota_exceeded"} 2
 cognia_rpc_rejections_total{plane="public",reason="unavailable"} 9
 cognia_rpc_rejections_total{plane="internal",reason="capacity"} 100
 # TYPE cognia_rpc_in_flight gauge
@@ -48,12 +49,20 @@ test("an exposition's samples keep their labels, escapes and special values", ()
 
 test("the Host's counts sum every rail and only the public plane's capacity refusals", () => {
   const counts = hostCountsOf(parseExposition(PAGE))
-  assert.deepEqual(counts, { completed: 42, failed: 3, cancelled: 1, rateLimited: 7, capacity: 5 })
+  assert.deepEqual(counts, {
+    completed: 42,
+    failed: 3,
+    cancelled: 1,
+    rateLimited: 7,
+    quotaExceeded: 2,
+    capacity: 5,
+  })
   assert.deepEqual(hostCountsOf([]), {
     completed: 0,
     failed: 0,
     cancelled: 0,
     rateLimited: 0,
+    quotaExceeded: 0,
     capacity: 0,
   })
   assert.deepEqual(countsDelta(counts, { ...counts, completed: 40, capacity: 1 }), {
@@ -61,6 +70,7 @@ test("the Host's counts sum every rail and only the public plane's capacity refu
     failed: 0,
     cancelled: 0,
     rateLimited: 0,
+    quotaExceeded: 0,
     capacity: 4,
   })
   assert.deepEqual(hostGaugesOf(parseExposition(PAGE)), {

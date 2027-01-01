@@ -315,41 +315,26 @@ impl RpcRejection {
         }
     }
 
-    /// Classify a rejection using both HTTP status and stable Problem code.
-    pub fn classify_problem(
-        status: axum::http::StatusCode,
-        code: Option<&str>,
-        detail: &str,
-    ) -> Option<Self> {
+    /// Classify a refusal by its status and stable problem code, never by its
+    /// text. The capacity runner classifies the same answers on its side
+    /// (`refusalOf` in `scripts/load/host-capacity/turns.ts`), and both are
+    /// tested against `protocol/load/rpc-refusals.json`.
+    pub fn classify(status: axum::http::StatusCode, code: &str) -> Option<Self> {
         match status {
-            axum::http::StatusCode::TOO_MANY_REQUESTS => {
-                if let Some(code) = code {
-                    if matches!(
-                        code,
-                        "browser_session_quota_exceeded"
-                            | "quota_exceeded"
-                            | "session_limit_exceeded"
-                            | "concurrency_limit_exceeded"
-                    ) || code.ends_with("_quota_exceeded")
-                    {
-                        return Some(Self::QuotaExceeded);
-                    }
-                }
-                Some(Self::RateLimited)
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+                if code == "quota_exceeded" || code.ends_with("_quota_exceeded") =>
+            {
+                Some(Self::QuotaExceeded)
             }
+            axum::http::StatusCode::TOO_MANY_REQUESTS => Some(Self::RateLimited),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
-                if detail.starts_with(super::rpc_error::BRAIN_BRIDGE_OVERLOADED) =>
+                if code == super::rpc_error::HOST_OVERLOADED =>
             {
                 Some(Self::Capacity)
             }
             axum::http::StatusCode::SERVICE_UNAVAILABLE => Some(Self::Unavailable),
             _ => None,
         }
-    }
-
-    /// Backward-compatible wrapper when no Problem code is available.
-    pub fn classify(status: axum::http::StatusCode, detail: &str) -> Option<Self> {
-        Self::classify_problem(status, None, detail)
     }
 }
 
@@ -1233,35 +1218,42 @@ mod tests {
         assert_ne!(before, after);
     }
 
+    /// The table the capacity runner's classifier is tested against too.
+    #[test]
+    fn refusals_count_under_the_reason_the_shared_table_gives() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../protocol/load/rpc-refusals.json")).unwrap();
+        let refusals = table["refusals"].as_array().unwrap();
+        assert!(!refusals.is_empty());
+        for refusal in refusals {
+            let status = refusal["status"].as_u64().unwrap() as u16;
+            let counted = RpcRejection::classify(
+                axum::http::StatusCode::from_u16(status).unwrap(),
+                refusal["code"].as_str().unwrap(),
+            )
+            .map(|rejection| RPC_REJECTION_LABELS[rejection.index()]);
+            assert_eq!(counted, refusal["reason"].as_str(), "{refusal}");
+        }
+    }
+
+    /// From the bridge's error text to the counter: each refusal it can give
+    /// keeps its meaning through the code on the wire.
     #[test]
     fn only_a_full_brain_bridge_counts_as_capacity() {
-        use axum::http::StatusCode;
+        let counted = |detail: &str| {
+            let (status, axum::Json(error)) =
+                crate::rpc_error::RpcError::internal(detail.to_string());
+            RpcRejection::classify(status, &error.code)
+        };
         assert_eq!(
-            RpcRejection::classify(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "brain bridge overloaded: in-flight request limit reached"
-            ),
+            counted("brain bridge overloaded: in-flight request limit reached"),
             Some(RpcRejection::Capacity)
         );
-        for detail in [
-            "the security database could not complete the request",
-            "the Headless contract catalog is unavailable",
-            "brain bridge disconnected",
-        ] {
-            assert_eq!(
-                RpcRejection::classify(StatusCode::SERVICE_UNAVAILABLE, detail),
-                Some(RpcRejection::Unavailable),
-                "{detail}"
-            );
-        }
         assert_eq!(
-            RpcRejection::classify(StatusCode::TOO_MANY_REQUESTS, "retry_after_seconds=3"),
-            Some(RpcRejection::RateLimited)
+            counted("brain bridge disconnected"),
+            Some(RpcRejection::Unavailable)
         );
-        assert_eq!(
-            RpcRejection::classify(StatusCode::INTERNAL_SERVER_ERROR, "boom"),
-            None
-        );
+        assert_eq!(counted("boom"), None);
     }
 
     /// A 202 and a fast refusal used to share the completed requests'
@@ -1353,27 +1345,6 @@ mod tests {
         ] {
             assert!(text.contains(name), "missing series {name}");
         }
-    }
-
-    #[test]
-    fn f20_quota_exceeded_429_is_distinct_from_rate_limited() {
-        use axum::http::StatusCode;
-        assert_eq!(
-            RpcRejection::classify_problem(
-                StatusCode::TOO_MANY_REQUESTS,
-                Some("browser_session_quota_exceeded"),
-                "workspace browser session limit reached"
-            ),
-            Some(RpcRejection::QuotaExceeded)
-        );
-        assert_eq!(
-            RpcRejection::classify_problem(
-                StatusCode::TOO_MANY_REQUESTS,
-                Some("rate_limited"),
-                "retry_after_seconds=2"
-            ),
-            Some(RpcRejection::RateLimited)
-        );
     }
 
     #[test]

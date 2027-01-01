@@ -414,14 +414,14 @@ export function renderSummary(report: HostCapacityReport): string {
     "",
     `Tolerance: ${(host.crossCheck.toleranceShare * 100).toFixed(1)}% of the larger count, or ${host.crossCheck.toleranceAbsolute} in a stage window.`,
     "",
-    "| Window | Completed (runner/Host) | Failed | Cancelled | 429 | Capacity 503 | Agrees |",
-    "| --- | ---: | ---: | ---: | ---: | ---: | --- |"
+    "| Window | Completed (runner/Host) | Failed | Cancelled | Rate 429 | Quota 429 | Capacity 503 | Agrees |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
   )
   for (const window of host.crossCheck.windows) {
     const pair = (field: keyof typeof window.runner) =>
       `${window.runner[field]}/${window.host ? window.host[field] : "?"}`
     lines.push(
-      `| ${window.name} | ${pair("completed")} | ${pair("failed")} | ${pair("cancelled")} | ${pair("rateLimited")} | ${pair("capacity")} | ${window.agrees ? "yes" : `no: ${window.problems.join("; ")}`} |`
+      `| ${window.name} | ${pair("completed")} | ${pair("failed")} | ${pair("cancelled")} | ${pair("rateLimited")} | ${pair("quotaExceeded")} | ${pair("capacity")} | ${window.agrees ? "yes" : `no: ${window.problems.join("; ")}`} |`
     )
   }
   lines.push("")

@@ -33,11 +33,18 @@ import {
   socketTicket,
 } from "../../smoke/lib/host-device.mjs"
 import type { PlannedArrival, SchedulerClock } from "../lib/arrival.ts"
-import type { Observation } from "../lib/report.ts"
+import type { Observation, Outcome } from "../lib/report.ts"
 import type { HostChatTurnWorkload, Scenario } from "../lib/scenario.ts"
 import type { CapacityTransport, SentTurn, Settlement } from "./orchestrate.ts"
 import type { Sender } from "./senders.ts"
-import { Tally, TurnTracker, classifySubmit, interTextGaps, refusalOf } from "./turns.ts"
+import {
+  Tally,
+  TurnTracker,
+  classifySubmit,
+  interTextGaps,
+  refusalOf,
+  type RefusalReason,
+} from "./turns.ts"
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
 const execFile = promisify(execFileCallback)
@@ -83,7 +90,7 @@ export interface RpcAnswer {
 export interface RpcOptions {
   fetchImpl?: typeof fetch
   /** Called for every refusal the Host counts (`cognia_rpc_rejections_total`). */
-  onRefusal?: (reason: "rate-limited" | "capacity") => void
+  onRefusal?: (reason: RefusalReason) => void
   /** Setup calls wait a 429 out, as a client would; a run's sends never do. */
   waitOutRateLimit?: boolean
 }
@@ -571,6 +578,12 @@ export function promptOf(arrivalIndex: number, promptBytes: number): string {
   )
 }
 
+const REFUSED_OUTCOME = {
+  "rate-limited": "rejected-rate-limit",
+  "quota-exceeded": "rejected-quota",
+  capacity: "rejected-capacity",
+} as const satisfies Record<RefusalReason, Outcome>
+
 export class HostTransport implements CapacityTransport {
   readonly tally = new Tally()
   readonly tracker: TurnTracker
@@ -750,7 +763,7 @@ export class HostTransport implements CapacityTransport {
       // The connection broke: the Host may have taken the send. Its turn,
       // if any, still counts toward the cross-check.
       this.tracker.answerLost(enqueue.actionId)
-      this.tally.answerLost()
+      this.tally.answerLost(() => turn.confirmed || turn.end !== undefined)
       return failed("transport-error", null)
     }
     const answeredMs = clock.now() - sentAtMs
@@ -760,17 +773,13 @@ export class HostTransport implements CapacityTransport {
     })
     if (verdict.kind === "refused") {
       this.tracker.untrack(enqueue.actionId)
-      return failed(
-        verdict.reason === "capacity" ? "rejected-capacity" : "rejected-rate-limit",
-        verdict.status,
-        {
-          refusal: {
-            reason: verdict.reason,
-            retryAfter: verdict.retryAfter,
-            latencyMs: answeredMs,
-          },
-        }
-      )
+      return failed(REFUSED_OUTCOME[verdict.reason], verdict.status, {
+        refusal: {
+          reason: verdict.reason,
+          retryAfter: verdict.retryAfter,
+          latencyMs: answeredMs,
+        },
+      })
     }
     if (verdict.kind === "failed") {
       this.tracker.untrack(enqueue.actionId)

@@ -151,6 +151,8 @@ A new bench target, `gateway_arrival` in `cognia-gateway`, shares `benches/suppo
 
 The runner sends chat turns as paired devices through HostState `message.enqueue` and times them on its own clock. After each stage it reads Prometheus. Its completions must match the change in `cognia_turns_total`, and its 429 and 503 counts must match `cognia_rpc_rejections_total{reason}`. A disagreement above 1 % invalidates the run.
 
+Both sides sort a refusal by its status and stable problem code, never by its text: `rate_limited`, a `*quota_exceeded` code on a 429, and `host_overloaded` for a full brain bridge. `protocol/load/rpc-refusals.json` is the table that both are tested against. When a connection breaks before the answer arrives, only the Host may have counted a refusal. Each such send explains at most one extra refusal over all reasons together, and none once a Host event shows that the Host took it.
+
 | Scenario | Shape |
 | --- | --- |
 | Warm-up | low rate, 5 minutes, not judged |

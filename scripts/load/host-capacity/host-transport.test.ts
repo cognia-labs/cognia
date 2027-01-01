@@ -84,7 +84,7 @@ test("an RPC unwraps the device plane's result and counts the Host's refusals", 
       { status: 429 }
     ),
     Response.json(
-      { code: "service_unavailable", message: "brain bridge overloaded: queue full" },
+      { code: "host_overloaded", message: "brain bridge overloaded: queue full" },
       { status: 503 }
     ),
     Response.json({ code: "invalid_access_token", message: "token expired" }, { status: 401 }),
@@ -346,7 +346,7 @@ test("a refused send is a refusal, and an unanswered one times out and ends late
     refuse
       ? Response.json(
           {
-            code: "service_unavailable",
+            code: "host_overloaded",
             message: "brain bridge overloaded: in-flight request limit reached",
           },
           { status: 503, headers: { "Retry-After": "1" } }
@@ -417,6 +417,8 @@ test("a send whose answer is lost stays tracked, and its turn counts if the Host
   assert.equal(lost.observation.outcome, "transport-error")
   assert.equal(lost.observation.admitted, false)
   assert.equal(transport.tally.unanswered(), 1)
+  // Until the Host names it, the Host may have refused it.
+  assert.equal(transport.tally.possibleRefusals(0, 1), 1)
   // Not an admitted turn, but the drain waits for it.
   assert.equal(transport.settlement().lostAfterAdmission, 0)
   assert.equal(transport.openTurns(), 1)
@@ -443,6 +445,7 @@ test("a send whose answer is lost stays tracked, and its turn counts if the Host
       mutation: { kind: "message.queued", revision: 3 },
     })
   )
+  assert.equal(transport.tally.possibleRefusals(0, 1), 0)
   transport.tracker.applyHostState(
     event(3, { mutation: { kind: "turn.started", turnId: "t", startedAt: 1, revision: 4 } })
   )

@@ -216,7 +216,9 @@ test("quantiles are nearest-rank", () => {
 
 test("calibrating the fixture model recovers the profile it was given", async () => {
   // Real time over loopback: the measured first-text and gap times are the
-  // fixture's waits plus a little transport, never less.
+  // fixture's waits plus transport, never less. How much transport adds to one
+  // turn is the machine's business (the first turn also opens the connection),
+  // so only the quickest turn is held to a bound.
   const profile: ProviderProfile = JSON.parse(
     readFileSync(path.join(PROTOCOL_LOAD_DIR, "provider-profiles/synthetic-fast.json"), "utf8")
   )
@@ -234,14 +236,15 @@ test("calibrating the fixture model recovers the profile it was given", async ()
       maxTokens: 64,
       maxFailures: 0,
     })
+    let leastOverUs = Infinity
     for (const [index, sample] of calibration.samples.entries()) {
       const plan = planRequest(profile, NO_FAULTS, 9, index)
       assert.equal(sample.textDeltas, plan.gapsUs.length + 1, `turn ${index}`)
-      assert.ok(sample.firstTextUs >= plan.firstTokenUs - 1000, `turn ${index} first text`)
-      assert.ok(sample.firstTextUs < plan.firstTokenUs + 50_000, `turn ${index} first text`)
+      const overUs = sample.firstTextUs - plan.firstTokenUs
+      assert.ok(overUs >= -1000, `turn ${index} first text came ${-overUs} µs early`)
+      leastOverUs = Math.min(leastOverUs, overUs)
     }
-    const { firstTokenUs } = seriesOf(calibration.samples)
-    assert.ok(firstTokenUs.every((us) => us >= 1000 - 1000 && us < 5000 + 50_000))
+    assert.ok(leastOverUs < 50_000, `every first text was at least ${leastOverUs} µs late`)
   } finally {
     await fixture.close()
   }

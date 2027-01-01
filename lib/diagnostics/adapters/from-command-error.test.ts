@@ -111,6 +111,7 @@ describe("diagnoseCommandError", () => {
       ["payload_too_large", "payloadTooLarge"],
       ["upgrade_required", "hostUpdateRequired"],
       ["server_draining", "serviceUnavailable"],
+      ["host_overloaded", "serviceUnavailable"],
       ["operation_interrupted", "interrupted"],
       ["command_renamed", "notFound"],
       ["media_not_found", "notFound"],

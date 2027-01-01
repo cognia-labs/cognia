@@ -151,6 +151,8 @@ compose 的 observability profile 增加由契约生成的 recording rules 和�
 
 运行器以配对设备身份，通过 HostState `message.enqueue` 发送聊天 turn，并用自己的时钟计时。每个阶段结束后读取 Prometheus。它的完成数必须与 `cognia_turns_total` 的增量一致，它的 429 和 503 计数必须与 `cognia_rpc_rejections_total{reason}` 一致。差异超过 1% 则本次运行无效。
 
+两侧都按状态码和稳定的问题代码归类拒绝，从不依据文字：`rate_limited`、429 上的 `*quota_exceeded` 代码，以及 brain bridge 已满时的 `host_overloaded`。两侧都用 `protocol/load/rpc-refusals.json` 这张表测试。如果连接在回答到达之前断开，可能只有 Host 计入了一次拒绝。每个这样的发送在所有原因合计中最多解释一次多出的拒绝；一旦 Host 事件表明 Host 已接收该发送，它就不能解释任何拒绝。
+
 | 场景 | 形态 |
 | --- | --- |
 | 预热 | 低速率，5 分钟，不评判 |

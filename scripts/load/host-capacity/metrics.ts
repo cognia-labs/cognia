@@ -8,8 +8,9 @@
  * - `cognia_turns_total{rail,outcome,failure_class}`: one per settled send,
  *   by `outcome` (completed / failed / cancelled), summed over every rail;
  * - `cognia_rpc_rejections_total{plane="public",reason}`: refusals before a
- *   command ran, `rate_limited` (429) and `capacity` (a 503 from a full brain
- *   bridge). `unavailable` is not a capacity refusal and is not compared.
+ *   command ran, `rate_limited` and `quota_exceeded` (429) and `capacity` (a
+ *   503 from a full brain bridge). `unavailable` is not a capacity refusal
+ *   and is not compared.
  *
  * `/metrics` is operator-only: loopback, or the bearer token the Host reads
  * from `COGNIA_METRICS_OPERATOR_TOKEN_FILE`.
@@ -27,6 +28,7 @@ export interface HostCounts {
   failed: number
   cancelled: number
   rateLimited: number
+  quotaExceeded: number
   capacity: number
 }
 
@@ -35,6 +37,7 @@ export const ZERO_COUNTS: HostCounts = Object.freeze({
   failed: 0,
   cancelled: 0,
   rateLimited: 0,
+  quotaExceeded: 0,
   capacity: 0,
 })
 
@@ -43,6 +46,7 @@ export const COUNT_FIELDS = [
   "failed",
   "cancelled",
   "rateLimited",
+  "quotaExceeded",
   "capacity",
 ] as const satisfies readonly (keyof HostCounts)[]
 
@@ -129,6 +133,7 @@ export function hostCountsOf(samples: readonly MetricSample[]): HostCounts {
     failed: turns("failed"),
     cancelled: turns("cancelled"),
     rateLimited: rejections("rate_limited"),
+    quotaExceeded: rejections("quota_exceeded"),
     capacity: rejections("capacity"),
   }
 }

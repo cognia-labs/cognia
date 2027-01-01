@@ -291,6 +291,7 @@ test("a run sends every arrival on time, reads the Host at each stage end, and a
     failed: 0,
     cancelled: 0,
     rateLimited: 5,
+    quotaExceeded: 0,
     capacity: 0,
   })
   assert.equal(whole.fromMs, 0)
@@ -330,7 +331,7 @@ test("a run sends every arrival on time, reads the Host at each stage end, and a
   const summary = renderSummary(built)
   assert.match(summary, /^# Host capacity: host-test/)
   assert.match(summary, /Verdict: \*\*valid\*\* · colocated/)
-  assert.match(summary, /\| run \| 45\/45 \| 0\/0 \| 0\/0 \| 5\/5 \| 0\/0 \| yes \|/)
+  assert.match(summary, /\| run \| 45\/45 \| 0\/0 \| 0\/0 \| 5\/5 \| 0\/0 \| 0\/0 \| yes \|/)
 })
 
 test("counts that disagree with the Host's past 1% make the run invalid", async () => {
@@ -368,6 +369,45 @@ test("counts that disagree with the Host's past 1% make the run invalid", async 
     "cross-check stage steady: completed turns: the runner saw 39, the Host counted 35 (allowed difference 3)",
     "cross-check run: completed turns: the runner saw 50, the Host counted 45 (allowed difference 0.5)",
   ])
+})
+
+test("a run with one lost answer lets the Host count one refusal more, not one in each bucket", async () => {
+  const outcome = async (taken: boolean, extra: Partial<HostCounts>) => {
+    const { clock, run } = discreteClock()
+    const value = scenario()
+    const { transport } = fakeHost(clock)
+    const send = transport.send.bind(transport)
+    let lost = false
+    transport.send = (sender, arrival, sentAtMs) => {
+      if (arrival.index === 15) {
+        transport.tally.answerLost(() => taken)
+        lost = true
+      }
+      return send(sender, arrival, sentAtMs)
+    }
+    const probe = probeOf(transport, {
+      skew: (counts) => (lost ? { ...counts, ...extra } : counts),
+    })
+    const result = await run(
+      runCapacity({
+        scenario: value,
+        senders: expandSenders(value.workload),
+        clock,
+        transport,
+        probe,
+        ...options,
+      })
+    )
+    const whole = result.windows.at(-1)!
+    return { agrees: whole.agrees, unanswered: whole.unansweredSends }
+  }
+  assert.deepEqual(await outcome(false, { capacity: 1 }), { agrees: true, unanswered: 1 })
+  assert.deepEqual(await outcome(false, { capacity: 1, rateLimited: 1 }), {
+    agrees: false,
+    unanswered: 1,
+  })
+  // The Host took the send, so nobody refused it.
+  assert.deepEqual(await outcome(true, { capacity: 1 }), { agrees: false, unanswered: 0 })
 })
 
 test("a window the Host's metrics missed makes the run invalid", async () => {

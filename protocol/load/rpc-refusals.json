@@ -1,0 +1,65 @@
+{
+  "$comment": "RPC refusals and the cognia_rpc_rejections_total reason each one counts under (ADR-0259 §11). The Host (crates/cognia-companion/src/metrics.rs) and the capacity runner (scripts/load/host-capacity/turns.ts) both classify by status and code and are both tested against this table, so neither side can count an answer the other files elsewhere. A null reason is not a refusal. The message is what a person reads; no side may classify by it.",
+  "refusals": [
+    {
+      "status": 429,
+      "code": "rate_limited",
+      "message": "device exceeded the per-minute quota; retry_after_seconds=12",
+      "reason": "rate_limited"
+    },
+    {
+      "status": 429,
+      "code": "quota_exceeded",
+      "message": "quota exceeded",
+      "reason": "quota_exceeded"
+    },
+    {
+      "status": 429,
+      "code": "browser_session_quota_exceeded",
+      "message": "workspace browser session limit reached",
+      "reason": "quota_exceeded"
+    },
+    {
+      "status": 503,
+      "code": "host_overloaded",
+      "message": "brain bridge overloaded: in-flight request limit reached",
+      "reason": "capacity"
+    },
+    {
+      "status": 503,
+      "code": "service_unavailable",
+      "message": "brain bridge disconnected",
+      "reason": "unavailable"
+    },
+    {
+      "status": 503,
+      "code": "service_unavailable",
+      "message": "brain bridge overloaded: a detail that only looks like a capacity refusal",
+      "reason": "unavailable"
+    },
+    {
+      "status": 503,
+      "code": "security_store_unavailable",
+      "message": "the security database could not complete the request",
+      "reason": "unavailable"
+    },
+    {
+      "status": 503,
+      "code": "headless_host_required",
+      "message": "RPC command 'x' is served by the headless host services",
+      "reason": "unavailable"
+    },
+    {
+      "status": 500,
+      "code": "internal_error",
+      "message": "brain bridge overloaded",
+      "reason": null
+    },
+    {
+      "status": 403,
+      "code": "person_workspace_quota_exceeded",
+      "message": "a quota refusal that is not a 429 is the command's own answer",
+      "reason": null
+    }
+  ]
+}

@@ -2,7 +2,7 @@
  * What the Host said about each turn the runner sent (ADR-0259 §11, §12).
  *
  * Admission is the `host_state_submit` answer to the send: an applied
- * `message.enqueue` receipt admits it; a 429 or a capacity 503 refuses it;
+ * `message.enqueue` receipt admits it; a 429 or an overloaded 503 refuses it;
  * anything else fails it. After admission the turn's fate comes from the
  * event socket's `host-state://action` frames, and its text from
  * `agent://message` text deltas or `transcript://live` parts, all timed on
@@ -16,7 +16,7 @@
  * `message.dropped`, or a failed operation that never started. The Host counts
  * each of those as a failed turn too.
  */
-import type { HostCounts } from "./metrics.ts"
+import { ZERO_COUNTS, type HostCounts } from "./metrics.ts"
 
 export type TurnEnd = "completed" | "failed" | "cancelled"
 
@@ -40,9 +40,12 @@ export interface RetryHint {
   retryAfter: boolean
 }
 
+/** Why the Host refused an RPC, as far as the run compares it with the Host's own count. */
+export type RefusalReason = "rate-limited" | "quota-exceeded" | "capacity"
+
 export type SubmitVerdict =
   | { kind: "admitted" }
-  | ({ kind: "refused"; reason: "rate-limited" | "capacity"; status: number } & RetryHint)
+  | ({ kind: "refused"; reason: RefusalReason; status: number } & RetryHint)
   | {
       kind: "failed"
       outcome: "non-success-status" | "invalid-body"
@@ -82,16 +85,20 @@ export function hasRetryHint(headers: HeadersLike, body: unknown): boolean {
 
 /**
  * A refusal of any RPC, as the Host's `cognia_rpc_rejections_total` would
- * count it; null when the answer is not one. A 503 is a capacity refusal
- * only when its detail starts with the brain bridge's overload text
- * (`crates/cognia-companion/src/rpc_error.rs`).
+ * count it, by the same rule: the status and the problem's stable code
+ * (`RpcRejection::classify` in `crates/cognia-companion/src/metrics.rs`). Null
+ * when the answer is not one the run compares. Both sides are tested against
+ * `protocol/load/rpc-refusals.json`.
  */
-export function refusalOf(status: number, body: unknown): "rate-limited" | "capacity" | null {
-  if (status === 429) return "rate-limited"
-  if (status === 503 && refusalDetail(body).startsWith("brain bridge overloaded")) {
-    return "capacity"
+export function refusalOf(status: number, body: unknown): RefusalReason | null {
+  const code = record(body)?.code
+  if (status === 429) {
+    return typeof code === "string" &&
+      (code === "quota_exceeded" || code.endsWith("_quota_exceeded"))
+      ? "quota-exceeded"
+      : "rate-limited"
   }
-  return null
+  return status === 503 && code === "host_overloaded" ? "capacity" : null
 }
 
 /**
@@ -198,30 +205,34 @@ interface ChannelTurns {
   running: TrackedTurn | null
 }
 
+const REFUSAL_FIELD = {
+  "rate-limited": "rateLimited",
+  "quota-exceeded": "quotaExceeded",
+  capacity: "capacity",
+} as const satisfies Record<RefusalReason, keyof HostCounts>
+
 /** Runner-side cumulative counts, compared with the Host's at each window's ends. */
 export class Tally {
-  private counts: HostCounts = {
-    completed: 0,
-    failed: 0,
-    cancelled: 0,
-    rateLimited: 0,
-    capacity: 0,
-  }
+  private readonly counts: HostCounts = { ...ZERO_COUNTS }
 
   ended(end: TurnEnd): void {
     this.counts[end] += 1
   }
 
-  refused(reason: "rate-limited" | "capacity"): void {
-    if (reason === "rate-limited") this.counts.rateLimited += 1
-    else this.counts.capacity += 1
+  refused(reason: RefusalReason): void {
+    this.counts[REFUSAL_FIELD[reason]] += 1
   }
 
-  private lost = 0
+  /** One entry per lost answer: whether the Host is known to have taken the send. */
+  private readonly lost: Array<() => boolean> = []
 
-  /** A submit whose answer never arrived: the Host may have refused it without the runner seeing. */
-  answerLost(): void {
-    this.lost += 1
+  /**
+   * A submit whose answer never arrived: the Host may have refused it without
+   * the runner seeing. `taken` is asked when a window is compared, because the
+   * Host can name the send long after the connection broke.
+   */
+  answerLost(taken: () => boolean): void {
+    this.lost.push(taken)
   }
 
   snapshot(): HostCounts {
@@ -230,7 +241,15 @@ export class Tally {
 
   /** Sends so far whose answer was lost. */
   unanswered(): number {
-    return this.lost
+    return this.lost.length
+  }
+
+  /**
+   * Of the sends whose answers were lost between two `unanswered()` readings,
+   * those that may be refusals only the Host saw: a send it took was not refused.
+   */
+  possibleRefusals(from: number, to: number): number {
+    return this.lost.slice(from, to).filter((taken) => !taken()).length
   }
 }
 

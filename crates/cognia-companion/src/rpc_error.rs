@@ -7,9 +7,13 @@
 
 use axum::{http::StatusCode, Json};
 
-/// How the brain bridge says its in-flight, queue or byte budget is full. The
-/// one refusal that means this Host is saturated (`metrics::RpcRejection`).
-pub const BRAIN_BRIDGE_OVERLOADED: &str = "brain bridge overloaded";
+/// How the brain bridge, whose errors are text, says its in-flight, queue or
+/// byte budget is full. [`RpcError::internal`] turns it into [`HOST_OVERLOADED`];
+/// nothing after that reads the text.
+const BRAIN_BRIDGE_OVERLOADED: &str = "brain bridge overloaded";
+
+/// The one refusal that means this Host is saturated (`metrics::RpcRejection`).
+pub const HOST_OVERLOADED: &str = "host_overloaded";
 
 /// JSON error body returned on any non-200 response.
 #[derive(Debug, serde::Serialize)]
@@ -103,6 +107,16 @@ impl RpcError {
         )
     }
 
+    /// The brain bridge's in-flight, queue or byte budget is full: this Host is
+    /// saturated, not broken. Its own code, because the refusal counter and the
+    /// capacity runner must tell it from a dependency that is down.
+    pub fn host_overloaded(detail: String) -> (StatusCode, Json<Self>) {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(Self::new(HOST_OVERLOADED, detail).retryable()),
+        )
+    }
+
     pub fn upgrade_required(detail: String) -> (StatusCode, Json<Self>) {
         (
             StatusCode::UPGRADE_REQUIRED,
@@ -148,9 +162,10 @@ impl RpcError {
     }
 
     pub fn internal(detail: String) -> (StatusCode, Json<Self>) {
-        if detail.starts_with("brain bridge disconnected")
-            || detail.starts_with(BRAIN_BRIDGE_OVERLOADED)
-        {
+        if detail.starts_with(BRAIN_BRIDGE_OVERLOADED) {
+            return Self::host_overloaded(detail);
+        }
+        if detail.starts_with("brain bridge disconnected") {
             return Self::service_unavailable(detail);
         }
         (
@@ -326,6 +341,7 @@ mod tests {
     #[test]
     fn only_transient_failures_are_retryable() {
         assert!(RpcError::service_unavailable("booting".into()).1.retryable);
+        assert!(RpcError::host_overloaded("full".into()).1.retryable);
         assert!(!RpcError::forbidden("no").1.retryable);
         assert!(!RpcError::headless_unsupported("x").1.retryable);
     }

@@ -16,6 +16,7 @@ const counts = (completed: number, extra: Partial<HostCounts> = {}): HostCounts 
   failed: 0,
   cancelled: 0,
   rateLimited: 0,
+  quotaExceeded: 0,
   capacity: 0,
   ...extra,
 })
@@ -65,11 +66,40 @@ test("a lost answer lets the Host count that many more refusals, never fewer, an
   assert.equal(more.agrees, true)
   assert.equal(more.unansweredSends, 3)
   const tooMany = lost(counts(10, { capacity: 1 }), counts(10, { capacity: 5 }))
-  assert.match(tooMany.problems[0], /allowed difference 0\.05, plus 3 unanswered sends/)
+  assert.deepEqual(tooMany.problems, [
+    "capacity refusals (503): the runner saw 1, the Host counted 5 (allowed difference 0.05)",
+    "unanswered sends explain at most 3 of these",
+  ])
   // The runner never sees a refusal the Host did not count.
   assert.equal(lost(counts(10, { rateLimited: 8 }), counts(10, { rateLimited: 5 })).agrees, false)
   // A lost answer's turn is still counted by the runner when it ends.
   assert.equal(lost(counts(10), counts(13)).agrees, false)
+})
+
+test("one lost answer explains one refusal, whichever count it is in", () => {
+  const lost = (extra: Partial<HostCounts>, unanswered: number) =>
+    crossCheckWindow({
+      name: "run",
+      fromMs: 0,
+      toMs: 60_000,
+      runner: counts(0),
+      host: counts(0, extra),
+      toleranceShare: 0.01,
+      toleranceAbsolute: 0,
+      unanswered,
+    })
+  for (const field of ["rateLimited", "quotaExceeded", "capacity"] as const) {
+    assert.equal(lost({ [field]: 1 }, 1).agrees, true, field)
+  }
+  const double = lost({ capacity: 1, rateLimited: 1 }, 1)
+  assert.equal(double.agrees, false)
+  assert.equal(double.problems.length, 3)
+  assert.equal(lost({ capacity: 1, rateLimited: 1 }, 2).agrees, true)
+  assert.equal(lost({ capacity: 1, rateLimited: 1, quotaExceeded: 1 }, 2).agrees, false)
+  // With no lost answer, a refusal only the Host counted is a disagreement.
+  assert.deepEqual(lost({ quotaExceeded: 1 }, 0).problems, [
+    "quota refusals (429): the runner saw 0, the Host counted 1 (allowed difference 0.01)",
+  ])
 })
 
 test("a window the Host's metrics could not cover, or whose counters reset, does not agree", () => {

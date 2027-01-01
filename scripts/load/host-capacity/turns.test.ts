@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 
+import { hostCountsOf } from "./metrics.ts"
 import {
   Tally,
   TurnTracker,
@@ -76,7 +78,7 @@ test("429s and the brain bridge's 503s are refusals; other errors are not", () =
     true
   )
   const overloaded = {
-    code: "service_unavailable",
+    code: "host_overloaded",
     message: "brain bridge overloaded: in-flight request limit reached",
     details: { retryAfterSeconds: 1 },
   }
@@ -87,15 +89,40 @@ test("429s and the brain bridge's 503s are refusals; other errors are not", () =
     retryAfter: true,
   })
   const disconnected = { code: "service_unavailable", message: "brain bridge disconnected" }
-  assert.equal(refusalOf(503, disconnected), null)
   assert.deepEqual(classifySubmit(503, headers(), disconnected, { enqueue: "e" }), {
     kind: "failed",
     outcome: "non-success-status",
     status: 503,
     detail: "brain bridge disconnected",
   })
-  assert.equal(refusalOf(503, { detail: "brain bridge overloaded: frame queue full" }), "capacity")
-  assert.equal(refusalOf(500, "brain bridge overloaded"), null)
+  assert.equal(refusalOf(503, "brain bridge overloaded"), null)
+  assert.equal(refusalOf(429, "<html>too many requests</html>"), "rate-limited")
+})
+
+test("every refusal counts where the Host counts it", () => {
+  const table = JSON.parse(
+    readFileSync(new URL("../../../protocol/load/rpc-refusals.json", import.meta.url), "utf8")
+  ) as {
+    refusals: Array<{ status: number; code: string; message: string; reason: string | null }>
+  }
+  assert.ok(table.refusals.length > 0)
+  for (const { reason, status, ...problem } of table.refusals) {
+    const host = hostCountsOf(
+      reason === null
+        ? []
+        : [
+            {
+              name: "cognia_rpc_rejections_total",
+              labels: { plane: "public", reason },
+              value: 1,
+            },
+          ]
+    )
+    const tally = new Tally()
+    const refusal = refusalOf(status, problem)
+    if (refusal) tally.refused(refusal)
+    assert.deepEqual(tally.snapshot(), host, `${status} ${problem.code}`)
+  }
 })
 
 const channel = "cognia://target/t/sessions/s"
@@ -181,6 +208,7 @@ test("a conversation's turns end its sends in order, the dequeued one first", as
     failed: 1,
     cancelled: 0,
     rateLimited: 0,
+    quotaExceeded: 0,
     capacity: 0,
   })
 })
@@ -239,6 +267,7 @@ test("a send that never became a turn ends failed once, however the Host says so
     failed: 2,
     cancelled: 1,
     rateLimited: 0,
+    quotaExceeded: 0,
     capacity: 0,
   })
 })
@@ -338,6 +367,7 @@ test("turn ends map to the Host's outcomes", () => {
   assert.equal(turnEndOf("running"), null)
   const tally = new Tally()
   tally.refused("rate-limited")
+  tally.refused("quota-exceeded")
   tally.refused("capacity")
   tally.refused("capacity")
   assert.deepEqual(tally.snapshot(), {
@@ -345,6 +375,7 @@ test("turn ends map to the Host's outcomes", () => {
     failed: 0,
     cancelled: 0,
     rateLimited: 1,
+    quotaExceeded: 1,
     capacity: 2,
   })
 })

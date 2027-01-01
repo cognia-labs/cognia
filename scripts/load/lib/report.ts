@@ -44,6 +44,7 @@ export type Outcome =
   | "transport-error"
   | "rejected-capacity"
   | "rejected-rate-limit"
+  | "rejected-quota"
   | "timeout"
 
 export interface Quantile {

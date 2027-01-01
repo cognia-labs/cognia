@@ -14,7 +14,10 @@ export interface CrossCheckWindow {
   toMs: number
   runner: HostCounts
   host: HostCounts | null
-  /** Sends in the window whose answer never arrived; each may be a refusal only the Host saw. */
+  /**
+   * Sends in the window whose answer never arrived and which no Host event
+   * named: each may be one refusal only the Host saw.
+   */
   unansweredSends: number
   agrees: boolean
   problems: string[]
@@ -32,7 +35,7 @@ export interface CrossCheckInput {
   toleranceShare: number
   /** The slack a stage window allows for turns that settled at its boundary; 0 for the drain and the run. */
   toleranceAbsolute: number
-  /** Sends whose answer was lost in the window (default 0). */
+  /** Sends in the window that may be refusals only the Host saw (default 0). */
   unanswered?: number
 }
 
@@ -41,20 +44,35 @@ const LABELS: Record<keyof HostCounts, string> = {
   failed: "failed turns",
   cancelled: "cancelled turns",
   rateLimited: "rate-limit refusals (429)",
+  quotaExceeded: "quota refusals (429)",
   capacity: "capacity refusals (503)",
 }
 
+/** The counts a lost answer can explain: the Host alone saw the refusal. */
+const REFUSAL_FIELDS: ReadonlySet<keyof HostCounts> = new Set([
+  "rateLimited",
+  "quotaExceeded",
+  "capacity",
+])
+
 /**
  * Whether one window's counts agree: every field within the larger of the
- * share (of the larger of the two counts) and the absolute slack. A window
- * whose Host side could not be read does not agree: the run could not check
- * itself there.
+ * share (of the larger of the two counts) and the absolute slack. A refusal
+ * whose answer was lost is counted by the Host alone, so the Host may count
+ * more refusals than that, one per unanswered send. A send is refused for one
+ * reason only, so all the refusal counts draw on the same unanswered sends. A
+ * window whose Host side could not be read does not agree: the run could not
+ * check itself there.
  */
 export function crossCheckWindow(input: CrossCheckInput): CrossCheckWindow {
   const problems: string[] = []
+  const unanswered = input.unanswered ?? 0
   if (input.host === null) {
     problems.push(`the Host's metrics could not be read (${input.hostError ?? "unknown error"})`)
   } else {
+    const describe = (field: keyof HostCounts, allowed: number) =>
+      `${LABELS[field]}: the runner saw ${input.runner[field]}, the Host counted ${input.host?.[field]} (allowed difference ${Number(allowed.toFixed(2))})`
+    const unseen: Array<{ beyond: number; text: string }> = []
     for (const field of COUNT_FIELDS) {
       const runner = input.runner[field]
       const host = input.host[field]
@@ -66,15 +84,16 @@ export function crossCheckWindow(input: CrossCheckInput): CrossCheckWindow {
         input.toleranceShare * Math.max(runner, host),
         input.toleranceAbsolute
       )
-      // A refusal whose answer was lost is counted by the Host alone, so the
-      // Host may count that many more, never fewer.
-      const unseen = field === "rateLimited" || field === "capacity" ? (input.unanswered ?? 0) : 0
-      if (host - runner > allowed + unseen || runner - host > allowed) {
-        const extra = unseen > 0 && host > runner ? `, plus ${unseen} unanswered sends` : ""
-        problems.push(
-          `${LABELS[field]}: the runner saw ${runner}, the Host counted ${host} (allowed difference ${Number(allowed.toFixed(2))}${extra})`
-        )
-      }
+      const beyond = Math.abs(host - runner) - allowed
+      if (beyond <= 0) continue
+      const text = describe(field, allowed)
+      if (host > runner && REFUSAL_FIELDS.has(field)) unseen.push({ beyond, text })
+      else problems.push(text)
+    }
+    const needed = unseen.reduce((sum, item) => sum + item.beyond, 0)
+    if (needed > unanswered) {
+      const lost = unanswered > 0 ? [`unanswered sends explain at most ${unanswered} of these`] : []
+      problems.push(...unseen.map((item) => item.text), ...lost)
     }
   }
   return {
@@ -83,7 +102,7 @@ export function crossCheckWindow(input: CrossCheckInput): CrossCheckWindow {
     toMs: input.toMs,
     runner: input.runner,
     host: input.host,
-    unansweredSends: input.unanswered ?? 0,
+    unansweredSends: unanswered,
     agrees: problems.length === 0,
     problems,
   }

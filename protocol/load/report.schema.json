@@ -215,7 +215,7 @@
                     "oneOf": [{ "$ref": "#/$defs/hostCounts" }, { "type": "null" }]
                   },
                   "unansweredSends": {
-                    "description": "Sends in the window whose answer never arrived. Each may be a refusal only the Host saw, so the Host may count that many more refusals.",
+                    "description": "Sends in the window whose answer never arrived and which no Host event named. Each may be one refusal only the Host saw, so the Host may count that many more refusals in all, whatever their reasons.",
                     "$ref": "#/$defs/count"
                   },
                   "agrees": { "type": "boolean" },
@@ -392,12 +392,13 @@
     "hostCounts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["completed", "failed", "cancelled", "rateLimited", "capacity"],
+      "required": ["completed", "failed", "cancelled", "rateLimited", "quotaExceeded", "capacity"],
       "properties": {
         "completed": { "$ref": "#/$defs/count" },
         "failed": { "$ref": "#/$defs/count" },
         "cancelled": { "$ref": "#/$defs/count" },
         "rateLimited": { "$ref": "#/$defs/count" },
+        "quotaExceeded": { "$ref": "#/$defs/count" },
         "capacity": { "$ref": "#/$defs/count" }
       }
     },
@@ -496,6 +497,7 @@
               "transport-error",
               "rejected-capacity",
               "rejected-rate-limit",
+              "rejected-quota",
               "timeout"
             ]
           },

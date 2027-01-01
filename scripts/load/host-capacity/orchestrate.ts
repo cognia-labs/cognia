@@ -23,14 +23,14 @@ import type { Observation } from "../lib/report.ts"
 import type { HostChatTurnWorkload, Scenario } from "../lib/scenario.ts"
 import { countsDelta, type ContainerUsage, type HostCounts, type HostGauges } from "./metrics.ts"
 import { createSenderPicker, type Sender } from "./senders.ts"
-import type { Tally } from "./turns.ts"
+import type { RefusalReason, Tally } from "./turns.ts"
 import { crossCheckWindow, type CrossCheckWindow } from "./verdict.ts"
 
 /** What the runner saw of one sent turn. */
 export interface SentTurn {
   observation: Observation
-  /** Set when the Host refused the send with a 429 or a capacity 503. */
-  refusal?: { reason: "rate-limited" | "capacity"; retryAfter: boolean; latencyMs: number }
+  /** Set when the Host refused the send with a 429 or an overloaded 503. */
+  refusal?: { reason: RefusalReason; retryAfter: boolean; latencyMs: number }
   /** Set when the send was answered with another non-200 status. */
   unexpectedStatus?: number
 }
@@ -279,7 +279,7 @@ export async function runCapacity(options: RunCapacityOptions): Promise<Capacity
       toMs: Math.max(0, to.atMs - originMs),
       runner: countsDelta(to.runner, from.runner),
       host: from.host.ok && to.host.ok ? countsDelta(to.host.counts, from.host.counts) : null,
-      unanswered: to.unanswered - from.unanswered,
+      unanswered: transport.tally.possibleRefusals(from.unanswered, to.unanswered),
       ...(hostError === undefined ? {} : { hostError }),
       toleranceShare: options.toleranceShare,
       toleranceAbsolute,

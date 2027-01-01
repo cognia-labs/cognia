@@ -308,6 +308,7 @@ pub fn status_for_code(code: &str) -> Option<u16> {
         "rate_limited" => 429,
         "internal_error" | "operation_failed" | "operation_interrupted" => 500,
         "service_unavailable"
+        | "host_overloaded"
         | "security_store_unavailable"
         | "headless_unsupported"
         | "headless_host_required"

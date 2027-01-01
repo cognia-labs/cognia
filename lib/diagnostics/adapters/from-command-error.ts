@@ -156,6 +156,7 @@ const COMMAND_CODE_TO_DIAGNOSTIC: Readonly<Record<string, DiagnosticCode>> = {
   operation_failed: "serverError",
   operation_interrupted: "interrupted",
   service_unavailable: "serviceUnavailable",
+  host_overloaded: "serviceUnavailable",
   security_store_unavailable: "serviceUnavailable",
   headless_unsupported: "serviceUnavailable",
   headless_host_required: "serviceUnavailable",
