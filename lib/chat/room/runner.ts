@@ -806,9 +806,9 @@ export class RoomRunner {
     }
     // Any turn but an edit's continues the version on screen.
     const before = await this.readMessages(sessionId)
-    const owner = continuationOwnerOf(this.visibleRows(session, before))
-    if (owner === undefined) this.pendingOwners.delete(sessionId)
-    else this.pendingOwners.set(sessionId, owner)
+    const branchOwnerId = continuationOwnerOf(this.visibleRows(session, before))
+    if (branchOwnerId === undefined) this.pendingOwners.delete(sessionId)
+    else this.pendingOwners.set(sessionId, branchOwnerId)
     if (!skipsUserTurn(opts)) {
       const userMsg = withMetadata(
         makeUserMessage(content, automated?.messageId, opts.attachmentManifest),
@@ -837,10 +837,10 @@ export class RoomRunner {
         // Everything this turn appends belongs to the replacement variant —
         // stamp it as the owner so the other sibling keeps its own tail.
         this.pendingOwners.set(sessionId, userMsg.id)
-      } else if (owner !== undefined) {
+      } else if (branchOwnerId !== undefined) {
         ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
           ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
-          branchOwnerId: owner,
+          branchOwnerId,
         }
       }
       // Unproven derived history keeps its sentinel rather than replacing it
