@@ -8,9 +8,9 @@
  *
  * Step lowering rules:
  * - `skill:<id>` -> `action.agent.turn` with the skill attached in `skillIds`.
- *   Known turn keys (`prompt`, `outputSchema`, `model`, `maxTurns`, `instructions`,
- *   `timeoutMs`, `temperature`) map to node params; all other `with` entries are
- *   formatted under an "Inputs" section in the prompt.
+ *   The step's `run` options (model, provider, tools, …) are node params as they
+ *   stand. Of `with`, `prompt`, `instructions` and `outputSchema` are node params;
+ *   every other entry is formatted under an "Inputs" section in the prompt.
  * - `pattern:<kind>` -> `pattern.<kind>` and `squad:<template>` -> `action.team.run`.
  *   Both are currently dormant because workflow-level team binding is not yet wired;
  *   they appear in the graph preview, are listed in the compile result's `dormant`
@@ -29,6 +29,8 @@
  * Guardrails:
  * - `maxBudgetUsd` maps to `maxCostUsd`, and `maxFanout` caps run/loop concurrency
  *   (the top-level playbook's limits govern any inlined sub-playbooks).
+ * - `maxSubagents` is refused: an engine may start sub-agents of its own, which
+ *   leave no run to count, so a workflow run could not hold to the limit.
  * - Playbooks with `sensitive` inputs refuse workflow compilation so secrets are
  *   never persisted in workflow run history; they execute directly as skills instead.
  */
@@ -58,15 +60,7 @@ export const PLAYBOOK_COMPILE_MAX_NODES = 512
 const LOOP_MAX_ITERATION_CONCURRENCY = 64
 
 /** `with` keys of a `skill:` step that are `action.agent.turn` params, not prompt inputs. */
-const AGENT_TURN_WITH_KEYS = [
-  "prompt",
-  "outputSchema",
-  "model",
-  "maxTurns",
-  "instructions",
-  "timeoutMs",
-  "temperature",
-] as const
+const AGENT_TURN_WITH_KEYS = ["prompt", "outputSchema", "instructions"] as const
 
 const LAYOUT = { columnWidth: 360, rowHeight: 240, container: { width: 320, height: 200 } }
 
@@ -98,6 +92,7 @@ export type PlaybookCompileProblemCode =
   | "compile_playbook_input_missing"
   | "compile_playbook_for_each"
   | "compile_input_sensitive"
+  | "compile_limit_unsupported"
   | "compile_reference_unstructured"
   | "compile_too_large"
 
@@ -245,6 +240,15 @@ class Compiler {
         )
       }
     })
+
+    if (flow.limits.maxSubagents !== undefined) {
+      this.problem(
+        "compile_limit_unsupported",
+        skillId,
+        "/limits/maxSubagents",
+        "a workflow run cannot limit how many sub-agents its steps start; use maxFanout or maxBudgetUsd, which it does enforce, or run this playbook as a skill"
+      )
+    }
 
     const inputSchema = triggerInputSchema(flow)
     this.addNode({
@@ -464,6 +468,7 @@ class Compiler {
         const params: Record<string, unknown> = {
           prompt: skillPrompt(step.use.skillId, translated),
           skillIds: [step.use.skillId],
+          ...step.run,
         }
         for (const key of AGENT_TURN_WITH_KEYS) {
           if (key !== "prompt" && translated[key] !== undefined) params[key] = translated[key]

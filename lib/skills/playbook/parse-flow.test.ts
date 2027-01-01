@@ -143,6 +143,31 @@ steps:
     ])
   })
 
+  it("keeps run options out of with, on skill steps only, and consistent", () => {
+    expect(
+      codes(`
+version: 1
+steps:
+  - id: a
+    uses: skill:a
+    with: { toolsEnabled: false, provider: local, topic: x }
+  - id: b
+    uses: skill:b
+    requiresTools: true
+    run: { toolsEnabled: false }
+  - id: c
+    uses: notify
+    with: { provider: local }
+    run: { model: m }
+`)
+    ).toEqual([
+      "flow_step_run_in_with /steps/0/with/provider",
+      "flow_step_run_in_with /steps/0/with/toolsEnabled",
+      "flow_step_run_conflict /steps/1/run/toolsEnabled",
+      "flow_step_run_unsupported /steps/2/run",
+    ])
+  })
+
   it("reports a cycle once, including a step that needs itself", () => {
     expect(
       codes(`

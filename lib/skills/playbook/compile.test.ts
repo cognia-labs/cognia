@@ -92,7 +92,7 @@ steps:
     needs: [scan]
     with:
       findings: "{{steps.scan.output.findings}}"
-      maxTurns: 4
+    run: { maxTurns: 4 }
   - id: tell
     uses: notify
     needs: [summarize]
@@ -142,6 +142,37 @@ describe("compilePlaybook", () => {
       value: { report: "{{ $nodes['pb_summarize'].text }}" },
     })
     expect(dormant).toEqual([])
+    expectValid(workflow)
+  })
+
+  it("puts a step's run options on the node, where the preview and the turn read them", async () => {
+    const { workflow } = await compiled(
+      source(
+        "p",
+        `
+version: 1
+steps:
+  - id: draft
+    uses: skill:draft
+    with: { topic: release notes }
+    run:
+      model: qwen3-coder
+      provider: ollama
+      toolsEnabled: false
+      temperature: 0.2
+      timeoutMs: 120000
+`
+      )
+    )
+    expect(node(workflow, "pb_draft").data.params).toEqual({
+      prompt: 'Run the "draft" skill.\n\nInputs:\n- topic: release notes',
+      skillIds: ["draft"],
+      model: "qwen3-coder",
+      provider: "ollama",
+      toolsEnabled: false,
+      temperature: 0.2,
+      timeoutMs: 120000,
+    })
     expectValid(workflow)
   })
 
@@ -494,6 +525,17 @@ steps:
         )
       )
     ).toEqual(["compile_input_sensitive deploy/inputs/0/kind"])
+  })
+
+  it("refuses a sub-agent limit, which a workflow run could not hold to", async () => {
+    expect(
+      await problems(
+        source(
+          "p",
+          "version: 1\nlimits: { maxSubagents: 2 }\nsteps:\n  - id: a\n    uses: skill:a\n"
+        )
+      )
+    ).toEqual(["compile_limit_unsupported p/limits/maxSubagents"])
   })
 
   it("refuses reading a field of a plain-text skill reply", async () => {

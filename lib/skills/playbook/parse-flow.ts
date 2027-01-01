@@ -8,6 +8,8 @@
  *
  * - step ids and input names are unique;
  * - `uses` names something this version knows;
+ * - `run` is set on a `skill:` step only, agrees with `requiresTools`, and none
+ *   of its options sits in `with`, where it would be sent as text;
  * - `needs` names existing steps and forms no cycle;
  * - every `{{…}}` reference resolves: `inputs.<name>` to a declared input,
  *   `steps.<id>.output…` inside a step to one of its ancestors (a step can only read
@@ -29,6 +31,7 @@ import type { SkillResource } from "@cognia/agent-config-types"
 import {
   PLAYBOOK_FLOW_LIMITS,
   PLAYBOOK_FLOW_PATH,
+  PLAYBOOK_RUN_OPTIONS,
   decodeStepUse,
   playbookFlowSchema,
   type PlaybookFlow,
@@ -47,6 +50,9 @@ export type PlaybookFlowProblemCode =
   | "flow_input_sensitive_default"
   | "flow_step_duplicate"
   | "flow_step_uses_unknown"
+  | "flow_step_run_unsupported"
+  | "flow_step_run_conflict"
+  | "flow_step_run_in_with"
   | "flow_step_needs_unknown"
   | "flow_step_needs_cycle"
   | "flow_reference_invalid"
@@ -160,6 +166,30 @@ export function parsePlaybookFlow(text: string): PlaybookFlowParseResult {
         pointer: jsonPointer(pointer, "uses"),
         message: `"${step.uses}" is not a known step kind (skill:, pattern:, squad:, playbook:, approval, issue.<op>, notify)`,
       })
+    }
+    if (use && use.kind !== "skill" && step.run) {
+      problems.push({
+        code: "flow_step_run_unsupported",
+        pointer: jsonPointer(pointer, "run"),
+        message: `step "${step.id}" is "${step.uses}"; only a skill: step takes run options`,
+      })
+    }
+    if (use?.kind === "skill") {
+      for (const option of PLAYBOOK_RUN_OPTIONS) {
+        if (!Object.hasOwn(step.with, option)) continue
+        problems.push({
+          code: "flow_step_run_in_with",
+          pointer: jsonPointer(pointer, "with", option),
+          message: `"${option}" under with would reach the skill as text; set it under run`,
+        })
+      }
+      if (step.requiresTools && step.run?.toolsEnabled === false) {
+        problems.push({
+          code: "flow_step_run_conflict",
+          pointer: jsonPointer(pointer, "run", "toolsEnabled"),
+          message: `step "${step.id}" requires tools and turns them off`,
+        })
+      }
     }
     step.needs.forEach((need, needIndex) => {
       if (!parsed.data.steps.some((other) => other.id === need)) {

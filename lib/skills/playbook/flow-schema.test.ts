@@ -1,4 +1,12 @@
-import { PLAYBOOK_FLOW_LIMITS, decodeStepUse, playbookFlowSchema } from "./flow-schema"
+import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
+
+import {
+  PLAYBOOK_FLOW_LIMITS,
+  PLAYBOOK_RUN_OPTIONS,
+  decodeStepUse,
+  playbookFlowSchema,
+  playbookStepRunSchema,
+} from "./flow-schema"
 
 describe("decodeStepUse", () => {
   it.each([
@@ -69,6 +77,35 @@ describe("playbookFlowSchema", () => {
     expect(result.error?.issues.filter((issue) => issue.code === "unrecognized_keys")).toHaveLength(
       3
     )
+  })
+
+  it("holds run options to the bounds and names of an agent turn", () => {
+    const withRun = (run: unknown) =>
+      playbookFlowSchema.safeParse({
+        version: 1,
+        steps: [{ id: "review", uses: "skill:review", run }],
+      }).success
+    expect(withRun({ model: "m", provider: "ollama", toolsEnabled: false, maxTurns: 4 })).toBe(true)
+    expect(withRun({ tools: false })).toBe(false)
+    expect(withRun({ maxTurns: 101 })).toBe(false)
+    expect(withRun({ timeoutMs: 999 })).toBe(false)
+    expect(withRun({ toolsEnabled: "false" })).toBe(false)
+    // The compiled graph shows what a step runs on, so it cannot be an input.
+    expect(withRun({ model: "{{inputs.model}}" })).toBe(false)
+  })
+
+  it("keeps every run option a valid agent turn param", () => {
+    const run = {
+      model: "m",
+      provider: "p",
+      toolsEnabled: true,
+      maxTurns: 100,
+      temperature: 2,
+      timeoutMs: 3_600_000,
+    }
+    expect(Object.keys(run).sort()).toEqual([...PLAYBOOK_RUN_OPTIONS].sort())
+    expect(playbookStepRunSchema.parse(run)).toEqual(run)
+    expect(validateNodeParams("action.agent.turn", { prompt: "x", ...run }).summary).toEqual([])
   })
 
   it("rejects a flow without steps, a bad step id and an out-of-range limit", () => {

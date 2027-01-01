@@ -38,6 +38,8 @@ Cognia 有好工程流程的大部分零件，却没有一套现成的流程。
 
 `flow.yaml`（版本 1）声明输入、步骤和限额。每一步的 `uses` 取下列之一：`skill:<id>`、`pattern:<kind>`、`squad:<templateId>`、`playbook:<skillId>`、`approval`、`issue.*`、`notify`。步骤还声明依赖、并行、`requiresTools` 和是否需要人确认。限额限制子 agent 数、扇出和花费。
 
+`skill:` 步骤把「给它什么」和「怎么运行」分开（2027-01-02）。`with` 是交给 skill 的输入；`run` 是这次 agent 回合的类型化选项：`model`、`provider`、`toolsEnabled`、`maxTurns`、`temperature`、`timeoutMs`。把选项写进 `with`，或在其他类型的步骤上写 `run`，都会报错，而不是变成一段模型可能照做也可能不照做的文字。
+
 ### 2. 一份定义，两种运行方式
 
 - **以 skill 运行。** agent 在聊天或房间里按流程执行。流程引用的 skill 经授予的 `skills.add` 进入本次运行范围，`limits.maxBudgetUsd` 成为授予的 `maxBudgetUsd`。写代码的步骤经 `startSquadRun` 启动小队。
@@ -48,7 +50,7 @@ Cognia 有好工程流程的大部分零件，却没有一套现成的流程。
 
   没有 `flow.yaml` 的 skill 仍可由编辑器的 AI 起草成工作流，人审后存为普通工作流。
 
-以工作流运行时，一个流程调用另一个流程，被调用的流程会**内联**到调用它的步骤下，它的文本也计入内容哈希。不用 `flow.subworkflow`：它只能运行已发布的工作流，而派生工作流从不发布。编译器拒绝调用环。带 `sensitive` 输入的流程不编译成工作流，因为工作流运行会把输入存进运行历史；这类流程以 skill 运行。
+以工作流运行时，一个流程调用另一个流程，被调用的流程会**内联**到调用它的步骤下，它的文本也计入内容哈希。不用 `flow.subworkflow`：它只能运行已发布的工作流，而派生工作流从不发布。编译器拒绝调用环，也拒绝 `limits.maxSubagents`（2027-01-02）：引擎可能自己启动子 agent，且不留下可计数的运行，工作流运行无法守住这个上限。扇出和花费的上限会强制执行。带 `sensitive` 输入的流程不编译成工作流，因为工作流运行会把输入存进运行历史；这类流程以 skill 运行。
 
 ### 3. 模式是积木 skill，背后一份核心
 

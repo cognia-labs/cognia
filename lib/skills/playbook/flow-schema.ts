@@ -108,12 +108,42 @@ export const playbookInputSchema = z.strictObject({
   default: z.string().optional(),
 })
 
+/** Written out, so the compiled graph shows what a step will run on. */
+const literalId = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((value) => !value.includes("{{"), "must be written out, not a {{…}} reference")
+
+/**
+ * How a `skill:` step's agent turn runs, apart from what it is asked (`with`).
+ * Each option is an `action.agent.turn` param of the same name, so what a
+ * playbook sets here is what the compiled step shows and what the turn gets.
+ */
+export const playbookStepRunSchema = z.strictObject({
+  model: literalId.optional(),
+  /** The provider `model` runs on. Without one, the provider that offers it. */
+  provider: literalId.optional(),
+  /** `false` runs the step without tools. */
+  toolsEnabled: z.boolean().optional(),
+  maxTurns: z.int().min(1).max(100).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  timeoutMs: z.int().min(1_000).max(3_600_000).optional(),
+})
+
+/** Option names a `skill:` step may not put in `with`, where they would only be text. */
+export const PLAYBOOK_RUN_OPTIONS = Object.keys(
+  playbookStepRunSchema.shape
+) as (keyof PlaybookStepRun)[]
+
 export const playbookStepSchema = z.strictObject({
   id: z.string().regex(PLAYBOOK_STEP_ID),
   /** `skill:<id>`, `pattern:<kind>`, `squad:<templateId>`, `playbook:<skillId>`, `approval`, `issue.<op>`, `notify`. */
   uses: z.string().min(1),
-  /** Step parameters. String values may hold `{{inputs.x}}` / `{{steps.<id>.output…}}` references. */
+  /** What the step is given. String values may hold `{{inputs.x}}` / `{{steps.<id>.output…}}` references. */
   with: z.record(z.string(), z.unknown()).default({}),
+  /** How the step runs. `skill:` steps only. */
+  run: playbookStepRunSchema.optional(),
   /** Steps that must finish first. A reference to another step's output must name an ancestor. */
   needs: z.array(z.string()).default([]),
   /** A reference to an array; the step runs once per item, as `{{item}}`. */
@@ -125,6 +155,7 @@ export const playbookStepSchema = z.strictObject({
 })
 
 export const playbookLimitsSchema = z.strictObject({
+  /** For an agent that follows the playbook. A workflow run cannot hold to it, so it does not compile. */
   maxSubagents: positiveCount.optional(),
   maxFanout: positiveCount.optional(),
   maxBudgetUsd: z.number().positive().finite().optional(),
@@ -140,6 +171,7 @@ export const playbookFlowSchema = z.strictObject({
 })
 
 export type PlaybookInput = z.infer<typeof playbookInputSchema>
+export type PlaybookStepRun = z.infer<typeof playbookStepRunSchema>
 export type PlaybookLimits = z.infer<typeof playbookLimitsSchema>
 
 /** A step after parsing: `uses` decoded, defaults applied. */
