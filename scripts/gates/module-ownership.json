@@ -497,6 +497,7 @@
         "lib/git/conversation-scope.ts",
         "lib/git/diff-presentation.ts",
         "lib/git/load.ts",
+        "lib/git/push-commit.ts",
         "lib/git/target.ts",
         "lib/git/unified-patch.ts",
         "stores/git/git-store.ts"
@@ -505,6 +506,7 @@
     "github": {
       "class": "module",
       "api": [
+        "lib/github/branch-pull-request.ts",
         "lib/github/host.ts",
         "lib/github/octokit-factory.ts",
         "lib/github/pr-observe/discover.ts",

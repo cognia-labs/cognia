@@ -101,6 +101,11 @@ jest.mock("@/components/source-control/agent-changes/agent-changes-view", () => 
     <div data-testid="agent-changes-view">{initialDetailId}</div>
   ),
 }))
+jest.mock("@/components/source-control/pull-request/pull-request-view", () => ({
+  PullRequestView: ({ rootDir }: { rootDir: string }) => (
+    <div data-testid="pull-request-view">{rootDir}</div>
+  ),
+}))
 jest.mock("@/components/source-control/root-switcher", () => ({
   RootSwitcher: ({ remoteWorkspaces }: { remoteWorkspaces?: unknown[] }) => (
     <div data-testid="root-switcher" data-remote={String(remoteWorkspaces !== undefined)} />
@@ -330,6 +335,13 @@ describe("browse", () => {
 
     fireEvent.click(await screen.findByTestId("sc-mobile-view-browse"))
     expect(screen.getByTestId("repository-navigator")).toBeInTheDocument()
+  })
+
+  it("has the branch's pull request too", async () => {
+    render(<SourceControlMobileBody />)
+    fireEvent.click(await screen.findByTestId("sc-mobile-view-pullRequest"))
+    expect(screen.getByTestId("pull-request-view")).toBeInTheDocument()
+    expect(screen.queryByTestId("commit-box")).not.toBeInTheDocument()
   })
 
   it("keeps the change list as the screen it opens on", async () => {

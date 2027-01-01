@@ -71,6 +71,7 @@ import { CommitDetail } from "@/components/source-control/commit-detail"
 import { ConflictResolver } from "@/components/source-control/conflict-resolver"
 import { DiffPane } from "@/components/source-control/diff-pane"
 import { MultiCommitDialog } from "@/components/source-control/multi-commit-dialog"
+import { PullRequestView } from "@/components/source-control/pull-request/pull-request-view"
 import { RecoveryPanel } from "@/components/source-control/recovery-panel"
 import { RepositoryOverviewList } from "@/components/source-control/repository-overview"
 import { RootSwitcher } from "@/components/source-control/root-switcher"
@@ -114,7 +115,7 @@ import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
 
-const VIEWS = ["changes", "browse", "agents"] as const
+const VIEWS = ["changes", "pullRequest", "browse", "agents"] as const
 
 interface SourceControlMobileBodyProps {
   /**
@@ -512,7 +513,7 @@ export function SourceControlMobileBody({
               aria-selected={view === candidate}
               onClick={() => setView(candidate)}
               className={cn(
-                "relative min-h-11 flex-1 px-3 text-xs text-muted-foreground transition-colors active:bg-accent",
+                "relative min-h-11 flex-1 px-2 text-xs text-muted-foreground transition-colors active:bg-accent",
                 view === candidate && "font-medium text-foreground"
               )}
               data-testid={`sc-mobile-view-${candidate}`}
@@ -549,6 +550,8 @@ export function SourceControlMobileBody({
               canMutate={actions.can}
             />
           </div>
+        ) : view === "pullRequest" ? (
+          <PullRequestView key={rootDir} rootDir={rootDir} status={status} />
         ) : view === "agents" ? (
           <AgentChangesView
             rootDir={rootDir}

@@ -713,7 +713,8 @@
     "agents": "Agent changes",
     "browse": "Browse",
     "changes": "Changes",
-    "label": "View"
+    "label": "View",
+    "pullRequest": "Pull request"
   },
   "worktrees": {
     "baseRefLabel": "Start point (optional)",
@@ -847,5 +848,152 @@
     "cancel": "Cancel",
     "added": "Added line {line}: {text}",
     "removed": "Removed line {line}: {text}"
+  },
+  "pullRequest": {
+    "refresh": "Refresh",
+    "loading": "Reading the pull request",
+    "description": "Description",
+    "remarks": "Conversation",
+    "ready": "Ready for review",
+    "reviewChanges": "Review the changes",
+    "openAnother": "Open another pull request",
+    "summary": "{author} wants to merge {head} into {base}",
+    "files": "{count, plural, one {# file} other {# files}}",
+    "localDiffers": "Your branch here is at {local}, the pull request at {head}.",
+    "moved": "The pull request went from {from} to {to} while you were reading. Everything here is about {to}.",
+    "truncated": "This pull request has more discussion than is shown here. The rest is on GitHub.",
+    "state": {
+      "open": "Open",
+      "draft": "Draft",
+      "merged": "Merged",
+      "closed": "Closed"
+    },
+    "empty": {
+      "no_branch": {
+        "title": "No branch is checked out",
+        "description": "A pull request belongs to a branch. Switch to one to see or open its pull request."
+      },
+      "no_remote": {
+        "title": "Nowhere to push yet",
+        "description": "Add a remote to this repository, then its pull requests show here."
+      },
+      "no_repository": {
+        "title": "Not a GitHub repository",
+        "description": "This branch is pushed to {remote}, which is not on GitHub or on a GitHub Enterprise server you have connected."
+      },
+      "no_credentials": {
+        "title": "Connect GitHub",
+        "description": "Connect a GitHub account in Settings, or sign in with the gh CLI, to work on pull requests of {repository}."
+      },
+      "default_branch": {
+        "title": "This is {branch}",
+        "description": "Pull requests of {repository} go into this branch. Switch to another one to see or open its pull request."
+      }
+    },
+    "todo": {
+      "title": "To do",
+      "ready": "Nothing left to do. It can be merged on GitHub.",
+      "readyForQueue": "Nothing left to do. It can go into the merge queue.",
+      "conflicts": "It conflicts with {base}.",
+      "behind": "{base} has commits it has to take in first.",
+      "changes_requested": "Changes requested by {names}.",
+      "changes_requested_unknown": "Changes were requested.",
+      "threads": "{count, plural, one {# discussion is} other {# discussions are}} not resolved.",
+      "checks_failed": "{count, plural, one {# check} other {# checks}} failed.",
+      "required": "{count, plural, one {# of them is} other {# of them are}} required.",
+      "checks_running": "{count, plural, one {# check is} other {# checks are}} still running.",
+      "draft": "It is a draft.",
+      "review_required": "It waits for a review.",
+      "blocked": "A rule of the base branch keeps it from being merged. GitHub says which."
+    },
+    "queue": {
+      "add": "Add to merge queue",
+      "leave": "Leave the queue",
+      "estimate": "About {minutes, plural, one {# minute} other {# minutes}} to go.",
+      "state": {
+        "waiting": "Number {position} in the merge queue.",
+        "checking": "Number {position} in the merge queue, checks are running.",
+        "mergeable": "Number {position} in the merge queue, ready to merge.",
+        "locked": "Number {position} in the merge queue, being merged.",
+        "unmergeable": "Number {position} in the merge queue, and cannot be merged as it is."
+      }
+    },
+    "checks": {
+      "title": "Checks",
+      "none": "No checks ran on this commit.",
+      "unavailable": "Your GitHub sign-in may not read checks. Allow it to, or look at them on GitHub.",
+      "settled": "{count, plural, one {# check} other {# checks}} passed or skipped",
+      "required": "Required",
+      "state": {
+        "failed": "Failed",
+        "running": "Running",
+        "passed": "Passed",
+        "skipped": "Skipped"
+      }
+    },
+    "reviewers": {
+      "title": "Reviewers",
+      "none": "Nobody was asked for a review.",
+      "team": "Team",
+      "outdated": "Older commit",
+      "ask": "Ask for a review",
+      "askAgain": "Ask {name} again",
+      "search": "Name or login",
+      "searching": "Searching…",
+      "noMatch": "Nobody found.",
+      "state": {
+        "requested": "Waiting",
+        "approved": "Approved",
+        "changes_requested": "Changes requested",
+        "commented": "Commented",
+        "dismissed": "Dismissed"
+      }
+    },
+    "threads": {
+      "title": "Discussions",
+      "none": "No discussions about the code.",
+      "resolved": "{count, plural, one {# resolved discussion} other {# resolved discussions}}",
+      "outdated": "Changed since",
+      "omitted": "{count, plural, one {# earlier comment} other {# earlier comments}} on GitHub",
+      "resolve": "Resolve",
+      "unresolve": "Reopen",
+      "reply": "Reply",
+      "replyPlaceholder": "Reply…",
+      "replyTo": "Reply to the discussion in {path}"
+    },
+    "review": {
+      "title": "Your review",
+      "placeholder": "What do you think of this change?",
+      "verdictLabel": "Verdict",
+      "verdict": {
+        "comment": "Comment",
+        "approve": "Approve",
+        "request_changes": "Request changes"
+      },
+      "own": "You cannot approve your own pull request.",
+      "draft": "A draft takes comments, not verdicts.",
+      "submit": "Submit",
+      "moved": "You wrote this about {from}. The pull request is at {to} now.",
+      "keep": "It still holds"
+    },
+    "create": {
+      "title": "Open a pull request",
+      "description": "{head} into {base} of {repository}",
+      "titleLabel": "Title",
+      "bodyLabel": "Description",
+      "draft": "As a draft",
+      "pushed": "{commit} is on {remote}",
+      "willPush": "Pushes {commit} to {remote} first",
+      "submit": "Open pull request"
+    },
+    "failed": {
+      "reply": "The reply was not sent: {error}",
+      "resolve": "The discussion was not changed: {error}",
+      "review": "The review was not submitted: {error}",
+      "request_review": "The review was not requested: {error}",
+      "ready": "The pull request is still a draft: {error}",
+      "enqueue": "It was not added to the merge queue: {error}",
+      "dequeue": "It is still in the merge queue: {error}"
+    }
   }
 }

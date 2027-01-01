@@ -19,10 +19,12 @@ import {
   FileSearchIcon,
   FolderOpenIcon,
   GitBranchIcon,
+  GitPullRequestIcon,
   RefreshCwIcon,
   ScanSearchIcon,
   Settings2Icon,
   SparklesIcon,
+  type LucideIcon,
 } from "lucide-react"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Button } from "@/components/ui/button"
@@ -81,6 +83,7 @@ import {
 } from "./status-banners"
 import { SyncToolbar } from "./sync-toolbar"
 import { TagPanel } from "./tag-panel"
+import { PullRequestView } from "./pull-request/pull-request-view"
 import { RecoveryPanel } from "./recovery-panel"
 import { TimelineView } from "./timeline-view"
 import { SourceControlViewSettings } from "./view-settings"
@@ -111,9 +114,16 @@ export const SOURCE_CONTROL_DENSE_WIDTH = 960
 export const SOURCE_CONTROL_LIST_WIDTH = { default: 340, min: 260, max: "50%" } as const
 
 /** Which body the panel is showing. */
-export type SourceControlView = "changes" | "browse" | "agents"
+export type SourceControlView = "changes" | "pullRequest" | "browse" | "agents"
 
-export const SOURCE_CONTROL_VIEWS: readonly SourceControlView[] = ["changes", "browse", "agents"]
+const VIEW_ICON: Record<SourceControlView, LucideIcon> = {
+  changes: FileSearchIcon,
+  pullRequest: GitPullRequestIcon,
+  browse: GitBranchIcon,
+  agents: BotIcon,
+}
+
+export const SOURCE_CONTROL_VIEWS = Object.keys(VIEW_ICON) as SourceControlView[]
 
 export interface SourceControlPanelProps {
   /** Open on Agent changes with this changeset's detail (a `?changeset=` link). */
@@ -405,12 +415,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
           items: SOURCE_CONTROL_VIEWS.map((candidate) => ({
             value: candidate,
             label: t(`views.${candidate}`),
-            icon:
-              candidate === "changes"
-                ? FileSearchIcon
-                : candidate === "agents"
-                  ? BotIcon
-                  : GitBranchIcon,
+            icon: VIEW_ICON[candidate],
             ...(candidate === "changes" && changed > 0 ? { count: changed } : {}),
             testId: `sc-view-${candidate}`,
           })),
@@ -567,6 +572,13 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
               rootDir={rootDir}
               projectId={activeProject?.id ?? null}
               initialDetailId={initialChangesetId}
+            />
+          ) : view === "pullRequest" ? (
+            <PullRequestView
+              key={rootDir}
+              rootDir={rootDir}
+              status={status}
+              onReviewChanges={() => setReviewOpen(true)}
             />
           ) : view === "browse" ? (
             <RepositoryNavigator

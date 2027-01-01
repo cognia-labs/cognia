@@ -713,7 +713,8 @@
     "agents": "Agent 改动",
     "browse": "浏览",
     "changes": "改动",
-    "label": "视图"
+    "label": "视图",
+    "pullRequest": "拉取请求"
   },
   "worktrees": {
     "baseRefLabel": "起始点（可选）",
@@ -847,5 +848,152 @@
     "cancel": "取消",
     "added": "新增第 {line} 行：{text}",
     "removed": "删除第 {line} 行：{text}"
+  },
+  "pullRequest": {
+    "refresh": "刷新",
+    "loading": "正在读取拉取请求",
+    "description": "说明",
+    "remarks": "对话",
+    "ready": "可以审阅了",
+    "reviewChanges": "审阅改动",
+    "openAnother": "再开一个拉取请求",
+    "summary": "{author} 想把 {head} 合并到 {base}",
+    "files": "{count} 个文件",
+    "localDiffers": "本地分支在 {local}，拉取请求在 {head}。",
+    "moved": "你查看期间，拉取请求从 {from} 更新到了 {to}。这里显示的都是 {to} 的情况。",
+    "truncated": "这个拉取请求的讨论太多，这里没有全部显示，其余的在 GitHub 上。",
+    "state": {
+      "open": "进行中",
+      "draft": "草稿",
+      "merged": "已合并",
+      "closed": "已关闭"
+    },
+    "empty": {
+      "no_branch": {
+        "title": "当前没有检出分支",
+        "description": "拉取请求属于某个分支。切换到一个分支，就能查看或新建它的拉取请求。"
+      },
+      "no_remote": {
+        "title": "还没有推送目标",
+        "description": "给这个仓库添加远端后，这里会显示它的拉取请求。"
+      },
+      "no_repository": {
+        "title": "不是 GitHub 仓库",
+        "description": "这个分支推送到 {remote}，它不在 GitHub 上，也不在你连接过的 GitHub Enterprise 服务器上。"
+      },
+      "no_credentials": {
+        "title": "连接 GitHub",
+        "description": "在设置中连接 GitHub 账号，或用 gh 命令行登录，就能处理 {repository} 的拉取请求。"
+      },
+      "default_branch": {
+        "title": "当前是 {branch}",
+        "description": "{repository} 的拉取请求都合并到这个分支。切换到其他分支，就能查看或新建它的拉取请求。"
+      }
+    },
+    "todo": {
+      "title": "待办",
+      "ready": "没有待办了，可以到 GitHub 上合并。",
+      "readyForQueue": "没有待办了，可以加入合并队列。",
+      "conflicts": "与 {base} 有冲突。",
+      "behind": "需要先并入 {base} 的新提交。",
+      "changes_requested": "{names} 要求修改。",
+      "changes_requested_unknown": "有人要求修改。",
+      "threads": "还有 {count} 个讨论没有解决。",
+      "checks_failed": "{count} 项检查失败。",
+      "required": "其中 {count} 项是必需的。",
+      "checks_running": "{count} 项检查还在运行。",
+      "draft": "还是草稿。",
+      "review_required": "等待审阅。",
+      "blocked": "目标分支的某条规则阻止了合并，具体原因见 GitHub。"
+    },
+    "queue": {
+      "add": "加入合并队列",
+      "leave": "退出队列",
+      "estimate": "预计还需 {minutes} 分钟。",
+      "state": {
+        "waiting": "在合并队列中排第 {position}。",
+        "checking": "在合并队列中排第 {position}，正在运行检查。",
+        "mergeable": "在合并队列中排第 {position}，可以合并。",
+        "locked": "在合并队列中排第 {position}，正在合并。",
+        "unmergeable": "在合并队列中排第 {position}，但目前无法合并。"
+      }
+    },
+    "checks": {
+      "title": "检查",
+      "none": "这个提交没有运行检查。",
+      "unavailable": "当前的 GitHub 登录无权读取检查。请授予权限，或到 GitHub 上查看。",
+      "settled": "{count} 项检查已通过或跳过",
+      "required": "必需",
+      "state": {
+        "failed": "失败",
+        "running": "运行中",
+        "passed": "通过",
+        "skipped": "跳过"
+      }
+    },
+    "reviewers": {
+      "title": "审阅人",
+      "none": "还没有请人审阅。",
+      "team": "团队",
+      "outdated": "针对旧提交",
+      "ask": "请人审阅",
+      "askAgain": "再次请 {name} 审阅",
+      "search": "姓名或用户名",
+      "searching": "正在搜索…",
+      "noMatch": "没有找到。",
+      "state": {
+        "requested": "等待中",
+        "approved": "已批准",
+        "changes_requested": "要求修改",
+        "commented": "已评论",
+        "dismissed": "已撤销"
+      }
+    },
+    "threads": {
+      "title": "讨论",
+      "none": "还没有针对代码的讨论。",
+      "resolved": "{count} 个已解决的讨论",
+      "outdated": "代码已变动",
+      "omitted": "GitHub 上还有 {count} 条更早的评论",
+      "resolve": "标为已解决",
+      "unresolve": "重新打开",
+      "reply": "回复",
+      "replyPlaceholder": "回复…",
+      "replyTo": "回复 {path} 中的讨论"
+    },
+    "review": {
+      "title": "你的审阅",
+      "placeholder": "你对这次改动有什么意见？",
+      "verdictLabel": "结论",
+      "verdict": {
+        "comment": "仅评论",
+        "approve": "批准",
+        "request_changes": "要求修改"
+      },
+      "own": "不能批准自己的拉取请求。",
+      "draft": "草稿只能评论，不能给出结论。",
+      "submit": "提交",
+      "moved": "这段话是针对 {from} 写的，拉取请求现在是 {to}。",
+      "keep": "仍然适用"
+    },
+    "create": {
+      "title": "新建拉取请求",
+      "description": "把 {head} 合并到 {repository} 的 {base}",
+      "titleLabel": "标题",
+      "bodyLabel": "说明",
+      "draft": "作为草稿",
+      "pushed": "{commit} 已在 {remote}",
+      "willPush": "会先把 {commit} 推送到 {remote}",
+      "submit": "新建拉取请求"
+    },
+    "failed": {
+      "reply": "回复没有发出：{error}",
+      "resolve": "讨论状态没有改变：{error}",
+      "review": "审阅没有提交：{error}",
+      "request_review": "审阅请求没有发出：{error}",
+      "ready": "拉取请求仍是草稿：{error}",
+      "enqueue": "没有加入合并队列：{error}",
+      "dequeue": "仍在合并队列中：{error}"
+    }
   }
 }

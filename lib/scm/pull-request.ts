@@ -858,7 +858,7 @@ export async function approveChangesetFromAcceptance(
 
 // ── Defaults ─────────────────────────────────────────────────────────────────
 
-async function repositoryTargetOf(fullName: string, host: GithubHost) {
+export async function repositoryTargetOf(fullName: string, host: GithubHost) {
   const { repositoryOnHost, unknownGithubTarget } =
     await import("@/lib/policy/action-review/outbound-targets")
   // A name that does not parse is never granted, so it reaches a person.
@@ -867,7 +867,9 @@ async function repositoryTargetOf(fullName: string, host: GithubHost) {
 
 let defaultHost: ScmHost | undefined
 
-function withBranchDefaults(overrides: Partial<BranchPullRequestDeps>): BranchPullRequestDeps {
+export function withBranchDefaults(
+  overrides: Partial<BranchPullRequestDeps>
+): BranchPullRequestDeps {
   return {
     resolveRepository:
       overrides.resolveRepository ??

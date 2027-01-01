@@ -157,6 +157,21 @@ jest.mock("./agent-changes/agent-changes-view", () => ({
     />
   ),
 }))
+jest.mock("./pull-request/pull-request-view", () => ({
+  PullRequestView: ({
+    rootDir,
+    status,
+    onReviewChanges,
+  }: {
+    rootDir: string
+    status: { branch: string | null }
+    onReviewChanges: () => void
+  }) => (
+    <button data-testid="pull-request-view-stub" onClick={onReviewChanges}>
+      {rootDir} {status.branch}
+    </button>
+  ),
+}))
 jest.mock("./conflict-resolver", () => ({
   ConflictResolver: ({ onResolve }: { onResolve?: (resolution: string) => void }) => (
     <button
@@ -902,13 +917,27 @@ describe("SourceControlPanel", () => {
     expect(body.className).toMatch(/\bflex-1\b/)
   })
 
+  it("shows the branch's pull request, whose change opens in the review sheet", () => {
+    render(<SourceControlPanel />)
+    fireEvent.mouseDown(screen.getByTestId("sc-view-pullRequest"))
+    const view = screen.getByTestId("pull-request-view-stub")
+    expect(view).toHaveTextContent("/repo main")
+    fireEvent.click(view)
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
   it("draws the views as the header's tab set in its view bar", () => {
     render(<SourceControlPanel />)
     const header = document.querySelector('[data-slot="feature-page-header"]')
     expect(header).toHaveAttribute("data-variant", "management")
     const tablist = screen.getByRole("tablist")
     expect(tablist.closest('[data-slot="feature-header-view-bar"]')).not.toBeNull()
-    expect(screen.getAllByRole("tab")).toHaveLength(3)
+    expect(screen.getAllByRole("tab").map((tab) => tab.dataset.tab)).toEqual([
+      "changes",
+      "pullRequest",
+      "browse",
+      "agents",
+    ])
     expect(screen.getByRole("tab", { selected: true })).toBe(screen.getByTestId("sc-view-changes"))
     // The old sliding pill is gone with the bespoke switcher.
     expect(screen.queryByTestId("sc-view-pill")).not.toBeInTheDocument()
