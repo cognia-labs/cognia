@@ -56,6 +56,8 @@ describe("isRunningOperationState", () => {
       expect(isRunningOperationState(state)).toBe(true)
     }
     for (const state of [
+      // Nobody is known to be working on it.
+      "reconciling",
       "succeeded",
       "failed",
       "rolled_back",

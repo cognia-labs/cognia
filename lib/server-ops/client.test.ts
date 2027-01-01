@@ -13,6 +13,7 @@ const server: ServerSummary = {
   publicUrl: "https://server.example.com",
   health: "healthy",
   releaseDigest: `sha256:${"a".repeat(64)}`,
+  releaseUnknown: false,
   lastSeenAt: "2026-08-01T10:00:00Z",
 }
 
@@ -178,10 +179,13 @@ describe("OpsClient", () => {
       capabilities: {},
     }
     const capabilities = {
-      topologies: ["compose"],
-      snapshotProviders: ["external-command"],
-      secretProviders: ["file"],
-      tlsProviders: ["existing"],
+      topologies: {
+        compose: {
+          snapshotProviders: ["external-command"],
+          secretProviders: ["file"],
+          tlsProviders: ["existing"],
+        },
+      },
       objectStoreProtocols: ["s3-compatible"],
       requiresProviderCredentials: false,
     }
@@ -318,7 +322,7 @@ describe("OpsClient", () => {
     await client.collectStatus("production", "status-1")
     await client.collectStatus("production", "status-2", { includeRuntimeUsage: true })
     await client.collectLogs("production", "logs-1")
-    await client.collectLogs("production", "logs-2", { afterEventId: 7, limit: 5000 })
+    await client.collectLogs("production", "logs-2", { limit: 5000 })
 
     expect(
       fetchImpl.mock.calls.map(([input, init]) => [
@@ -332,11 +336,11 @@ describe("OpsClient", () => {
       ["/v1/servers/production/collect-logs", {}],
       // The agent's own ceiling is 1000 lines; a larger ask is clamped rather
       // than rejected at the controller.
-      ["/v1/servers/production/collect-logs", { afterEventId: 7, limit: 1000 }],
+      ["/v1/servers/production/collect-logs", { limit: 1000 }],
     ])
   })
 
-  it("issues enrollment tokens with a clamped lifetime and cancels operations", async () => {
+  it("issues enrollment tokens with a clamped lifetime and ends operations", async () => {
     const fetchImpl = jest
       .fn<Promise<Response>, Parameters<typeof fetch>>()
       .mockImplementation(async () => jsonResponse({ token: "enroll", expiresAt: "2026-08-01" }))
@@ -353,6 +357,7 @@ describe("OpsClient", () => {
     await client.createEnrollmentToken("staging", "enroll-2", 5)
     await client.createEnrollmentToken("staging", "enroll-3", 99999)
     await client.cancelOperation("op/1", "cancel-1")
+    await client.closeOperation("op/2", "close-1")
 
     expect(
       fetchImpl.mock.calls.map(([input, init]) => [
@@ -366,6 +371,7 @@ describe("OpsClient", () => {
       ["/v1/agents/enrollment-tokens", { targetId: "staging", ttlSeconds: 60 }],
       ["/v1/agents/enrollment-tokens", { targetId: "staging", ttlSeconds: 3600 }],
       ["/v1/operations/op%2F1/cancel", {}],
+      ["/v1/operations/op%2F2/close", {}],
     ])
   })
 
@@ -570,6 +576,7 @@ describe("server operations offline cache", () => {
           { ...server, publicUrl: 12 },
           { ...server, health: "excellent" },
           { ...server, releaseDigest: 12 },
+          { ...server, releaseUnknown: "no" },
           { ...server, lastSeenAt: 12 },
         ],
       })

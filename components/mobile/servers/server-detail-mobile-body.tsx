@@ -25,7 +25,7 @@ import Link from "next/link"
 import { ArrowLeftIcon, PlugZapIcon, RefreshCwIcon } from "lucide-react"
 
 import { ConnectAgentDialog } from "@/components/servers/connect-agent-dialog"
-import { OperationInspector } from "@/components/servers/operation-inspector"
+import { SelectedOperationInspector } from "@/components/servers/operation-inspector"
 import { useServerOps } from "@/components/servers/ops-context"
 import { ServerDetailView, type ServerDetailActions } from "@/components/servers/server-detail"
 import { HealthLabel } from "@/components/servers/server-visuals"
@@ -133,15 +133,7 @@ export function ServerDetailMobileBody({
           onRefresh={ops.refresh}
         />
       ) : null}
-      <OperationInspector
-        operation={inspected}
-        loadEvents={ops.listOperationEvents}
-        onOpenChange={(open) => !open && setInspected(null)}
-        onCancel={(id) => {
-          void ops.cancelOperation(id)
-          setInspected(null)
-        }}
-      />
+      <SelectedOperationInspector selected={inspected} onDeselect={() => setInspected(null)} />
     </div>
   )
 }

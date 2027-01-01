@@ -50,10 +50,16 @@ import type { ProviderCapabilities } from "@/lib/server-ops/client"
 import {
   buildDeploymentTarget,
   DEPLOYMENT_STEPS,
+  DEPLOYMENT_TOPOLOGIES,
   deploymentFormFromTarget,
   INITIAL_DEPLOYMENT_FORM,
+  SECRET_PROVIDERS,
+  selectTopology,
+  SNAPSHOT_PROVIDERS,
   supportedOptions,
+  TLS_PROVIDERS,
   validateDeploymentForm,
+  type DeploymentFormIssue,
   type DeploymentFormState,
   type DeploymentFormTextKey,
   type DeploymentStep,
@@ -113,20 +119,27 @@ function ChoiceField<T extends string>({
   labelKey,
   value,
   options,
+  issue,
   onChange,
 }: {
   id: string
   labelKey: string
   value: T
   options: readonly T[]
+  issue?: string
   onChange: (value: T) => void
 }) {
   const t = useTranslations("servers")
   return (
-    <Field>
+    <Field data-invalid={issue ? true : undefined}>
       <FieldLabel htmlFor={id}>{t(labelKey as "wizard.topology")}</FieldLabel>
       <Select value={value} onValueChange={(next) => onChange(next as T)}>
-        <SelectTrigger id={id} className="w-full" aria-label={t(labelKey as "wizard.topology")}>
+        <SelectTrigger
+          id={id}
+          className="w-full"
+          aria-label={t(labelKey as "wizard.topology")}
+          aria-invalid={Boolean(issue)}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -137,6 +150,7 @@ function ChoiceField<T extends string>({
           ))}
         </SelectContent>
       </Select>
+      {issue && <FieldDescription className="text-destructive">{issue}</FieldDescription>}
     </Field>
   )
 }
@@ -160,11 +174,21 @@ export function DeploymentWizard({
   /** Issues stay hidden until the operator leaves a step or tries to submit. */
   const [visited, setVisited] = useState<ReadonlySet<DeploymentStep>>(new Set(["target"]))
 
-  const validation = useMemo(() => validateDeploymentForm(state), [state])
+  const validation = useMemo(
+    () => validateDeploymentForm(state, capabilities),
+    [capabilities, state]
+  )
   const issuesByPath = useMemo(
-    () => new Map(validation.issues.map((issue) => [issue.path, issue.message])),
+    () => new Map(validation.issues.map((issue) => [issue.path, issue])),
     [validation.issues]
   )
+  const issueText = ({ message, unsupported }: DeploymentFormIssue) =>
+    unsupported
+      ? t("wizard.unsupportedProvider", {
+          provider: t(`options.${unsupported.provider}` as "options.none"),
+          topology: t(`topology.${unsupported.topology}`),
+        })
+      : message
   const issueCountByStep = useMemo(() => {
     const counts = new Map<DeploymentStep, number>()
     for (const issue of validation.issues) {
@@ -184,7 +208,10 @@ export function DeploymentWizard({
   }
 
   const stepIndex = DEPLOYMENT_STEPS.indexOf(step)
-  const issueFor = (path: string) => (visited.has(step) ? issuesByPath.get(path) : undefined)
+  const issueFor = (path: string) => {
+    const issue = visited.has(step) ? issuesByPath.get(path) : undefined
+    return issue && issueText(issue)
+  }
 
   const submit = async () => {
     setVisited(new Set(DEPLOYMENT_STEPS))
@@ -207,26 +234,23 @@ export function DeploymentWizard({
     }
   }
 
+  const supported = capabilities?.topologies[state.topology]
   const topologyOptions = supportedOptions(
-    capabilities?.topologies,
-    ["compose", "kubernetes"] as const,
+    capabilities ? Object.keys(capabilities.topologies) : undefined,
+    DEPLOYMENT_TOPOLOGIES,
     state.topology
   )
   const snapshotOptions = supportedOptions(
-    capabilities?.snapshotProviders,
-    ["kubernetes-csi", "external-command", "none"] as const,
+    supported?.snapshotProviders,
+    SNAPSHOT_PROVIDERS,
     state.snapshotProvider
   )
   const secretOptions = supportedOptions(
-    capabilities?.secretProviders,
-    ["file", "kubernetes", "vault", "aws-secrets-manager"] as const,
+    supported?.secretProviders,
+    SECRET_PROVIDERS,
     state.secretProvider
   )
-  const tlsOptions = supportedOptions(
-    capabilities?.tlsProviders,
-    ["ingress", "existing", "acme-http01", "acme-dns01"] as const,
-    state.tlsProvider
-  )
+  const tlsOptions = supportedOptions(supported?.tlsProviders, TLS_PROVIDERS, state.tlsProvider)
 
   const targetFields: readonly TextFieldSpec[] = [
     ["id", "wizard.targetId", "wizard.placeholders.targetId"],
@@ -267,9 +291,9 @@ export function DeploymentWizard({
   // would leave that field's error unroutable.
   const issuePathFor: Record<DeploymentFormTextKey, string> = {
     topology: "spec.topology",
-    snapshotProvider: "spec.snapshots",
+    snapshotProvider: "spec.snapshots.provider",
     secretProvider: "spec.secrets.provider",
-    tlsProvider: "spec.tls",
+    tlsProvider: "spec.tls.provider",
     id: "metadata.id",
     label: "metadata.label",
     publicUrl: "spec.publicUrl",
@@ -285,9 +309,12 @@ export function DeploymentWizard({
     objectStoreRegion: "spec.objectStore.region",
     objectStoreBucket: "spec.objectStore.bucket",
     objectStoreCredentialRef: "spec.objectStore.credentialRef",
-    snapshotRef: "spec.snapshots",
+    snapshotRef:
+      state.snapshotProvider === "kubernetes-csi"
+        ? "spec.snapshots.className"
+        : "spec.snapshots.adapterRef",
     secretRootRef: "spec.secrets.rootRef",
-    tlsRef: "spec.tls",
+    tlsRef: state.tlsProvider === "acme-dns01" ? "spec.tls.credentialRef" : "spec.tls.secretRef",
     serverImage: "spec.images.server",
     runnerImage: "spec.images.runner",
     workspaceRuntimeImage: "spec.images.workspaceRuntime",
@@ -378,7 +405,9 @@ export function DeploymentWizard({
                       labelKey="wizard.topology"
                       value={state.topology}
                       options={topologyOptions}
-                      onChange={(value) => set("topology", value)}
+                      onChange={(value) =>
+                        setState((current) => selectTopology(current, value, capabilities))
+                      }
                     />
                     {renderFields(targetFields)}
                   </div>
@@ -417,6 +446,7 @@ export function DeploymentWizard({
                         labelKey="wizard.snapshotProvider"
                         value={state.snapshotProvider}
                         options={snapshotOptions}
+                        issue={issueFor(issuePathFor.snapshotProvider)}
                         onChange={(value) => set("snapshotProvider", value)}
                       />
                       {/* `none` takes no reference at all — the schema's
@@ -430,6 +460,7 @@ export function DeploymentWizard({
                         labelKey="wizard.secretProvider"
                         value={state.secretProvider}
                         options={secretOptions}
+                        issue={issueFor(issuePathFor.secretProvider)}
                         onChange={(value) => set("secretProvider", value)}
                       />
                       {renderFields([
@@ -444,6 +475,7 @@ export function DeploymentWizard({
                         labelKey="wizard.tlsProvider"
                         value={state.tlsProvider}
                         options={tlsOptions}
+                        issue={issueFor(issuePathFor.tlsProvider)}
                         onChange={(value) => set("tlsProvider", value)}
                       />
                       {/* HTTP-01 proves the domain over the deployment's own
@@ -514,7 +546,7 @@ export function DeploymentWizard({
                                 >
                                   <span className="font-mono text-xs">{issue.path}</span>
                                 </Button>
-                                <span className="ml-2 text-xs">{issue.message}</span>
+                                <span className="ml-2 text-xs">{issueText(issue)}</span>
                               </li>
                             ))}
                           </ul>

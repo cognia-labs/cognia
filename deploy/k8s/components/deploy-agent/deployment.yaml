@@ -9,7 +9,8 @@ metadata:
   name: cognia-deploy-agent
 # Exactly what the Kubernetes driver runs (crates/cognia-deploy-agent/src/driver.rs):
 # `set env|image`, `patch`, `rollout status` and `scale` on the server
-# StatefulSet; the target's ConfigMap and Ingress patches; migration, backup
+# StatefulSet, and deleting its pod when that one is not ready and blocks a
+# rollout; the target's ConfigMap and Ingress patches; migration, backup
 # and restore Jobs; the restore PVC it creates and, on a retried restore,
 # deletes again (F25).
 rules:
@@ -30,7 +31,7 @@ rules:
     verbs: [create, get, list, watch, delete]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create]
+    verbs: [get, list, watch, create, delete]
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, list, watch, create, delete]

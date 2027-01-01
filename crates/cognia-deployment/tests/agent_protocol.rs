@@ -1,7 +1,8 @@
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use cognia_deployment::agent_protocol::{
-    AgentOperation, AgentRelease, ReleaseParameters, SignedOperation, AGENT_PROTOCOL_VERSION,
+    is_running_release_unknown, running_release_unknown_result, AgentOperation, AgentRelease,
+    ReleaseParameters, SignedOperation, AGENT_PROTOCOL_VERSION,
 };
 use cognia_deployment::DeploymentTarget;
 use ed25519_dalek::{Signer, SigningKey};
@@ -257,4 +258,43 @@ fn image_digest_normalises_case_and_refuses_tags() {
         cognia_deployment::image_digest(&format!("repo@sha256:{}", "a".repeat(63))),
         None
     );
+}
+
+/// Controller and agent are deployed apart, so their message shapes are pinned.
+#[test]
+fn preflight_carries_the_target_and_log_collection_a_cursor() {
+    let preflight = serde_json::json!({
+        "kind": "preflight",
+        "parameters": { "targetRevision": 7, "target": target() }
+    });
+    let parsed: AgentOperation = serde_json::from_value(preflight.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), preflight);
+    let without_target =
+        serde_json::json!({ "kind": "preflight", "parameters": { "targetRevision": 7 } });
+    assert!(serde_json::from_value::<AgentOperation>(without_target).is_err());
+
+    let first = serde_json::json!({ "kind": "collect-logs", "parameters": { "limit": 200 } });
+    let later = serde_json::json!({
+        "kind": "collect-logs",
+        "parameters": {
+            "after": { "timestamp": "2026-08-01T10:00:00.123456789Z", "lines": 2 },
+            "limit": 200
+        }
+    });
+    for wire in [first, later] {
+        let parsed: AgentOperation = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+    }
+}
+
+#[test]
+fn an_unknown_running_release_still_names_the_last_verified_one() {
+    let release = release_with_bundles(None, Vec::new());
+    let result = running_release_unknown_result(Some(&release));
+    assert!(is_running_release_unknown(Some(&result)));
+    assert_eq!(result["lastVerifiedRelease"]["configRevision"], "revision-1");
+    assert!(!is_running_release_unknown(Some(
+        &serde_json::json!({ "release": release })
+    )));
+    assert!(!is_running_release_unknown(None));
 }

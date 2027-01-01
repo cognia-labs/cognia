@@ -11,6 +11,7 @@
 
 import { z } from "zod"
 
+import type { ProviderCapabilities } from "./client"
 import {
   DEPLOYMENT_TARGET_API_VERSION,
   deploymentTargetSchema,
@@ -18,10 +19,15 @@ import {
   type DeploymentTarget,
 } from "./deployment-target"
 
-export type DeploymentTopology = "compose" | "kubernetes"
-export type SnapshotProvider = "kubernetes-csi" | "external-command" | "none"
-export type SecretProvider = "file" | "kubernetes" | "vault" | "aws-secrets-manager"
-export type TlsProvider = "ingress" | "existing" | "acme-http01" | "acme-dns01"
+export const DEPLOYMENT_TOPOLOGIES = ["compose", "kubernetes"] as const
+export const SNAPSHOT_PROVIDERS = ["kubernetes-csi", "external-command", "none"] as const
+export const SECRET_PROVIDERS = ["file", "kubernetes", "vault", "aws-secrets-manager"] as const
+export const TLS_PROVIDERS = ["ingress", "existing", "acme-http01", "acme-dns01"] as const
+
+export type DeploymentTopology = (typeof DEPLOYMENT_TOPOLOGIES)[number]
+export type SnapshotProvider = (typeof SNAPSHOT_PROVIDERS)[number]
+export type SecretProvider = (typeof SECRET_PROVIDERS)[number]
+export type TlsProvider = (typeof TLS_PROVIDERS)[number]
 
 export interface DeploymentFormState {
   id: string
@@ -147,6 +153,8 @@ export interface DeploymentFormIssue {
   path: string
   message: string
   step: DeploymentStep
+  /** Set when the target's own topology does not support the chosen provider. */
+  unsupported?: { provider: string; topology: DeploymentTopology }
 }
 
 export interface DeploymentFormValidation {
@@ -237,21 +245,74 @@ export function buildDeploymentTarget(state: DeploymentFormState): unknown {
   }
 }
 
-/** Validate the form and route every failure to the step that owns it. */
-export function validateDeploymentForm(state: DeploymentFormState): DeploymentFormValidation {
+/**
+ * Validate the form and route every failure to the step that owns it.
+ *
+ * A provider the topology's agent does not carry out is a failure too: the
+ * document is well formed, but every deploy of it would be refused on the host.
+ * Without `capabilities` nothing is known to be unsupported.
+ */
+export function validateDeploymentForm(
+  state: DeploymentFormState,
+  capabilities?: ProviderCapabilities | null
+): DeploymentFormValidation {
   const parsed = deploymentTargetSchema.safeParse(buildDeploymentTarget(state))
-  if (parsed.success) {
-    return {
-      target: parsed.data,
-      issues: [],
-      certificationIssues: productionCertificationIssues(parsed.data),
+  const issues: DeploymentFormIssue[] = (parsed.error?.issues ?? []).map(
+    (issue: z.core.$ZodIssue) => {
+      const path = issue.path.join(".")
+      return { path, message: issue.message, step: stepForIssuePath(path) }
+    }
+  )
+  const { topology } = state
+  const supported = capabilities?.topologies[topology]
+  if (supported) {
+    for (const [path, provider, accepted] of [
+      ["spec.snapshots.provider", state.snapshotProvider, supported.snapshotProviders],
+      ["spec.secrets.provider", state.secretProvider, supported.secretProviders],
+      ["spec.tls.provider", state.tlsProvider, supported.tlsProviders],
+    ] as const) {
+      if (accepted.includes(provider)) continue
+      issues.push({
+        path,
+        message: `${provider} is not supported on ${topology}`,
+        step: stepForIssuePath(path),
+        unsupported: { provider, topology },
+      })
     }
   }
-  const issues = parsed.error.issues.map((issue: z.core.$ZodIssue) => {
-    const path = issue.path.join(".")
-    return { path, message: issue.message, step: stepForIssuePath(path) }
-  })
-  return { target: null, issues, certificationIssues: [] }
+  if (!parsed.success || issues.length > 0) return { target: null, issues, certificationIssues: [] }
+  return {
+    target: parsed.data,
+    issues,
+    certificationIssues: productionCertificationIssues(parsed.data),
+  }
+}
+
+/**
+ * Switch the topology, and replace each provider the new one does not support
+ * with the first it does.
+ */
+export function selectTopology(
+  state: DeploymentFormState,
+  topology: DeploymentTopology,
+  capabilities: ProviderCapabilities | null
+): DeploymentFormState {
+  const supported = capabilities?.topologies[topology]
+  const keep = <T extends string>(current: T, known: readonly T[], accepted?: readonly string[]) =>
+    !accepted || accepted.includes(current)
+      ? current
+      : (known.find((option) => accepted.includes(option)) ?? current)
+  return {
+    ...state,
+    topology,
+    snapshotProvider: keep(
+      state.snapshotProvider,
+      SNAPSHOT_PROVIDERS,
+      supported?.snapshotProviders
+    ),
+    secretProvider: keep(state.secretProvider, SECRET_PROVIDERS, supported?.secretProviders),
+    tlsProvider: keep(state.tlsProvider, TLS_PROVIDERS, supported?.tlsProviders),
+  }
 }
 
 /** Which steps currently hold at least one problem. */
@@ -319,8 +380,8 @@ export function deploymentFormFromTarget(target: DeploymentTarget): DeploymentFo
  * Narrow a capability list to the options this controller reports.
  *
  * The current value is always kept, even when unsupported: dropping it would
- * silently rewrite a choice the operator made, and the schema will reject it at
- * review anyway — with a message that says so.
+ * silently rewrite a choice the operator made, and `validateDeploymentForm`
+ * rejects it with a message that says so.
  */
 export function supportedOptions<T extends string>(
   supported: readonly string[] | undefined,

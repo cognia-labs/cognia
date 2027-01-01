@@ -13,18 +13,12 @@ const server = (overrides: Partial<ServerDetail> = {}): ServerDetail => ({
   publicUrl: "https://server.example.com",
   health: "unknown",
   releaseDigest: null,
+  releaseUnknown: false,
   lastSeenAt: null,
   targetRevision: 1,
   productionCertified: false,
   certificationIssues: [],
-  capabilities: {
-    topologies: [],
-    snapshotProviders: [],
-    secretProviders: [],
-    tlsProviders: [],
-    objectStoreProtocols: [],
-    requiresProviderCredentials: false,
-  },
+  capabilities: { snapshotProviders: [], secretProviders: [], tlsProviders: [] },
   ...overrides,
 })
 

@@ -1,5 +1,7 @@
 use crate::{ActiveRelease, Driver, DriverError};
-use cognia_deployment::agent_protocol::{AgentOperation, AgentRelease, SignedOperation};
+use cognia_deployment::agent_protocol::{
+    running_release_unknown_result, AgentOperation, AgentRelease, SignedOperation,
+};
 use cognia_deployment::{DeploymentTarget, OperationState};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,12 @@ impl ExecutionOutcome {
             error_message: Some(error.into()),
         }
     }
+
+    /// Ended with the target on something the agent could not verify.
+    fn running_release_unknown(mut self, verified: Option<&AgentRelease>) -> Self {
+        self.result = Some(running_release_unknown_result(verified));
+        self
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -46,13 +54,30 @@ pub struct CompletedOperation {
     pub outcome: ExecutionOutcome,
 }
 
+/// A release the agent started to activate on the platform.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnverifiedActivation {
+    pub operation_id: String,
+    pub release: AgentRelease,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutionState {
+    /// The last release this agent verified. Only a strict smoke moves it.
     pub current_release: Option<AgentRelease>,
+    /// The verified release before it, which a rollback returns to.
     pub previous_release: Option<AgentRelease>,
     pub current_target: Option<DeploymentTarget>,
     pub previous_target: Option<DeploymentTarget>,
+    /// Set before the platform is touched, cleared by the next verification.
+    /// While it is set the target may run this instead of `current_release`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<UnverifiedActivation>,
+    /// Outcomes answered again when an operation is redelivered. Operations
+    /// that only read the target are left out: running them again is harmless,
+    /// and their results are the bulk of what would be rewritten here.
     pub completed_operations: Vec<CompletedOperation>,
 }
 
@@ -144,15 +169,22 @@ impl AgentExecutor {
         let outcome = match &operation.payload {
             AgentOperation::Preflight(parameters) => self
                 .driver
-                .preflight(parameters.target_revision)
+                .preflight(parameters.target_revision, &parameters.target)
                 .await
                 .map(ExecutionOutcome::succeeded)
                 .unwrap_or_else(driver_failure),
             AgentOperation::Deploy(parameters) | AgentOperation::Upgrade(parameters) => {
-                self.activate_with_rollback(&mut state, &parameters.release, &parameters.target)
-                    .await
+                self.activate_with_rollback(
+                    &mut state,
+                    &operation.operation_id,
+                    &parameters.release,
+                    &parameters.target,
+                )
+                .await
             }
-            AgentOperation::Rollback(_) => self.rollback_to_previous(&mut state).await,
+            AgentOperation::Rollback(_) => {
+                self.rollback(&mut state, &operation.operation_id).await
+            }
             AgentOperation::Backup(parameters) => self
                 .driver
                 .backup(&parameters.backup_id)
@@ -191,12 +223,15 @@ impl AgentExecutor {
                 .unwrap_or_else(driver_failure),
             AgentOperation::CollectLogs(parameters) => self
                 .driver
-                .collect_logs(parameters.after_event_id, parameters.limit.min(1000))
+                .collect_logs(parameters.after.as_ref(), parameters.limit)
                 .await
                 .map(ExecutionOutcome::succeeded)
                 .unwrap_or_else(driver_failure),
         };
 
+        if operation.payload.kind().is_read_only() {
+            return outcome;
+        }
         state.completed_operations.push(CompletedOperation {
             operation_id: operation.operation_id,
             outcome: outcome.clone(),
@@ -206,25 +241,41 @@ impl AgentExecutor {
             state.completed_operations.drain(0..overflow);
         }
         if let Err(error) = self.store.save(&state).await {
-            return ExecutionOutcome::failed("state_save_failed", error.to_string());
+            // What happened on the target happened; only the record of it is
+            // missing, and the state on disk still names this activation as
+            // unverified.
+            let unsaved = format!("the agent could not save its state: {error}");
+            return ExecutionOutcome {
+                error_code: outcome.error_code.or(Some("state_save_failed".into())),
+                error_message: Some(match outcome.error_message {
+                    Some(message) => format!("{message}; {unsaved}"),
+                    None => unsaved,
+                }),
+                ..outcome
+            };
         }
         outcome
+    }
+
+    /// Activate `release` and verify it.
+    async fn activate(
+        &self,
+        release: &AgentRelease,
+        target: &DeploymentTarget,
+    ) -> Result<Value, DriverError> {
+        self.driver.activate_release(release, target).await?;
+        self.driver.strict_smoke(release).await
     }
 
     async fn activate_with_rollback(
         &self,
         state: &mut ExecutionState,
+        operation_id: &str,
         release: &AgentRelease,
         target: &DeploymentTarget,
     ) -> ExecutionOutcome {
-        if !release.has_immutable_images() {
-            return ExecutionOutcome::failed(
-                "mutable_release_image",
-                "production operations require sha256 image digests",
-            );
-        }
-        if let Some(problem) = release.agent_bundle_problem() {
-            return ExecutionOutcome::failed("invalid_release_bundles", problem);
+        if let Some(refused) = refused_release(release) {
+            return refused;
         }
         if target.metadata.id != self.target_id {
             return ExecutionOutcome::failed(
@@ -232,170 +283,196 @@ impl AgentExecutor {
                 "operation DeploymentTarget does not match the enrolled target",
             );
         }
-        let previous = state.current_release.clone();
-        let previous_target = state.current_target.clone();
-        // The rollback point before this release: restored when it fails
-        // and the previous release comes back, so a failed release never
-        // costs the verified release behind it.
-        let earlier = state.previous_release.clone();
-        let earlier_target = state.previous_target.clone();
-        state.previous_release = previous.clone();
-        state.previous_target = previous_target.clone();
+        if let Err(error) = self.driver.check_target(target) {
+            return ExecutionOutcome::failed("deployment_target_refused", error.to_string());
+        }
+        state.unverified = Some(UnverifiedActivation {
+            operation_id: operation_id.to_owned(),
+            release: release.clone(),
+        });
         if let Err(error) = self.store.save(state).await {
             return ExecutionOutcome::failed("state_save_failed", error.to_string());
         }
 
-        let activation = async {
-            self.driver.activate_release(release, target).await?;
-            self.driver.strict_smoke(release).await
-        }
-        .await;
-        match activation {
+        let primary_error = match self.activate(release, target).await {
             Ok(smoke) => {
-                state.current_release = Some(release.clone());
-                state.current_target = Some(target.clone());
-                ExecutionOutcome::succeeded(json!({
+                state.previous_release = state.current_release.replace(release.clone());
+                state.previous_target = state.current_target.replace(target.clone());
+                state.unverified = None;
+                return ExecutionOutcome::succeeded(json!({
                     "release": release,
                     "strictSmoke": smoke,
-                }))
+                }));
             }
-            Err(primary_error) => {
-                let Some(previous) = previous else {
-                    state.current_release = Some(release.clone());
-                    state.current_target = Some(target.clone());
-                    return driver_failure(primary_error);
-                };
-                let Some(previous_target) = previous_target else {
-                    state.current_release = Some(release.clone());
-                    state.current_target = Some(target.clone());
-                    return ExecutionOutcome::failed(
-                        "previous_target_unavailable",
-                        "previous release has no persisted DeploymentTarget",
-                    );
-                };
-                let rollback = async {
-                    self.driver
-                        .activate_release(&previous, &previous_target)
-                        .await?;
-                    self.driver.strict_smoke(&previous).await
-                }
-                .await;
-                match rollback {
-                    Ok(smoke) => {
-                        state.current_release = Some(previous.clone());
-                        state.current_target = Some(previous_target.clone());
-                        state.previous_release = earlier;
-                        state.previous_target = earlier_target;
-                        ExecutionOutcome {
-                            state: OperationState::RolledBack,
-                            result: Some(json!({
-                                "restoredRelease": previous,
-                                "strictSmoke": smoke,
-                            })),
-                            error_code: Some("release_verification_failed".into()),
-                            error_message: Some(primary_error.to_string()),
-                        }
-                    }
-                    Err(rollback_error) => {
-                        state.current_release = Some(release.clone());
-                        state.current_target = Some(target.clone());
-                        ExecutionOutcome {
-                            state: OperationState::RollbackFailed,
-                            result: None,
-                            error_code: Some("automatic_rollback_failed".into()),
-                            error_message: Some(format!(
-                                "release failed: {primary_error}; rollback failed: {rollback_error}"
-                            )),
-                        }
-                    }
+            Err(error) => error,
+        };
+        let Some(previous) = state.current_release.clone() else {
+            return driver_failure(primary_error).running_release_unknown(None);
+        };
+        let Some(previous_target) = state.current_target.clone() else {
+            return ExecutionOutcome::failed(
+                "previous_target_unavailable",
+                format!(
+                    "release failed: {primary_error}; the previous release has no persisted DeploymentTarget to return to"
+                ),
+            )
+            .running_release_unknown(Some(&previous));
+        };
+        match self.activate(&previous, &previous_target).await {
+            Ok(smoke) => {
+                state.unverified = None;
+                ExecutionOutcome {
+                    state: OperationState::RolledBack,
+                    result: Some(json!({
+                        "restoredRelease": previous,
+                        "strictSmoke": smoke,
+                    })),
+                    error_code: Some("release_verification_failed".into()),
+                    error_message: Some(primary_error.to_string()),
                 }
             }
+            Err(rollback_error) => ExecutionOutcome {
+                state: OperationState::RollbackFailed,
+                result: None,
+                error_code: Some("automatic_rollback_failed".into()),
+                error_message: Some(format!(
+                    "release failed: {primary_error}; rollback failed: {rollback_error}"
+                )),
+            }
+            .running_release_unknown(Some(&previous)),
         }
     }
 
-    async fn rollback_to_previous(&self, state: &mut ExecutionState) -> ExecutionOutcome {
-        let Some(target) = state.previous_release.clone() else {
+    /// Return to the release before the current one. After another operation's
+    /// activation that was neither verified nor undone, that is the last
+    /// verified release itself: the target may be running the other one. A
+    /// marker of this same operation only means that it was interrupted.
+    async fn rollback(&self, state: &mut ExecutionState, operation_id: &str) -> ExecutionOutcome {
+        let verified = state
+            .current_release
+            .clone()
+            .zip(state.current_target.clone());
+        let undo_unverified = verified.is_some()
+            && state
+                .unverified
+                .as_ref()
+                .is_some_and(|unverified| unverified.operation_id != operation_id);
+        let (release, target) = if undo_unverified {
+            (state.current_release.clone(), state.current_target.clone())
+        } else {
+            (
+                state.previous_release.clone(),
+                state.previous_target.clone(),
+            )
+        };
+        let Some(release) = release else {
             return ExecutionOutcome::failed(
                 "previous_release_unavailable",
                 "no persisted previous release is available for rollback",
             );
         };
-        let Some(target_config) = state.previous_target.clone() else {
+        let Some(target) = target else {
             return ExecutionOutcome::failed(
                 "previous_target_unavailable",
                 "no persisted previous DeploymentTarget is available for rollback",
             );
         };
-        if !target.has_immutable_images() {
-            return ExecutionOutcome::failed(
-                "mutable_release_image",
-                "the persisted rollback release is not digest-pinned",
-            );
+        if let Some(refused) = refused_release(&release) {
+            return refused;
         }
-        if let Some(problem) = target.agent_bundle_problem() {
-            return ExecutionOutcome::failed("invalid_release_bundles", problem);
+        if let Err(error) = self.driver.check_target(&target) {
+            return ExecutionOutcome::failed("deployment_target_refused", error.to_string());
         }
-        let current = state.current_release.clone();
-        let current_target = state.current_target.clone();
-        let activation = async {
-            self.driver
-                .activate_release(&target, &target_config)
-                .await?;
-            self.driver.strict_smoke(&target).await
+        if !undo_unverified {
+            state.unverified = Some(UnverifiedActivation {
+                operation_id: operation_id.to_owned(),
+                release: release.clone(),
+            });
+            if let Err(error) = self.store.save(state).await {
+                return ExecutionOutcome::failed("state_save_failed", error.to_string());
+            }
         }
-        .await;
-        match activation {
+        let primary_error = match self.activate(&release, &target).await {
             Ok(smoke) => {
-                state.current_release = Some(target.clone());
-                state.current_target = Some(target_config.clone());
-                state.previous_release = current;
-                state.previous_target = current_target;
-                ExecutionOutcome::succeeded(json!({
-                    "release": target,
+                if !undo_unverified {
+                    state.previous_release = state.current_release.replace(release.clone());
+                    state.previous_target = state.current_target.replace(target);
+                }
+                state.unverified = None;
+                return ExecutionOutcome::succeeded(json!({
+                    "release": release,
                     "strictSmoke": smoke,
-                }))
+                }));
             }
-            Err(primary_error) => {
-                let recovery = async {
-                    let current = current.as_ref().ok_or_else(|| {
-                        DriverError::Readiness(
-                            "current release is unavailable for rollback recovery".into(),
-                        )
-                    })?;
-                    let current_target = current_target.as_ref().ok_or_else(|| {
-                        DriverError::Readiness(
-                            "current DeploymentTarget is unavailable for rollback recovery".into(),
-                        )
-                    })?;
-                    self.driver
-                        .activate_release(current, current_target)
-                        .await?;
-                    self.driver.strict_smoke(current).await
-                }
-                .await;
-                match recovery {
-                    Ok(_) => ExecutionOutcome {
-                        state: OperationState::RollbackFailed,
-                        result: None,
-                        error_code: Some("manual_rollback_failed".into()),
-                        error_message: Some(format!(
-                            "rollback target failed verification and the current release was restored: {primary_error}"
-                        )),
-                    },
-                    Err(recovery_error) => ExecutionOutcome {
-                        state: OperationState::RollbackFailed,
-                        result: None,
-                        error_code: Some("manual_rollback_recovery_failed".into()),
-                        error_message: Some(format!(
-                            "rollback failed: {primary_error}; restoring the current release failed: {recovery_error}"
-                        )),
-                    },
+            Err(error) => error,
+        };
+        let recovery = match &verified {
+            Some((current, current_target)) if !undo_unverified => {
+                self.activate(current, current_target).await.map(|_| ())
+            }
+            Some(_) => Err(DriverError::Readiness(
+                "the last verified release is the one that failed".into(),
+            )),
+            None => Err(DriverError::Readiness(
+                "current release is unavailable for rollback recovery".into(),
+            )),
+        };
+        match recovery {
+            Ok(()) => {
+                state.unverified = None;
+                ExecutionOutcome {
+                    state: OperationState::RollbackFailed,
+                    result: None,
+                    error_code: Some("manual_rollback_failed".into()),
+                    error_message: Some(format!(
+                        "rollback target failed verification and the current release was restored: {primary_error}"
+                    )),
                 }
             }
+            Err(recovery_error) => ExecutionOutcome {
+                state: OperationState::RollbackFailed,
+                result: None,
+                error_code: Some("manual_rollback_recovery_failed".into()),
+                error_message: Some(format!(
+                    "rollback failed: {primary_error}; restoring the current release failed: {recovery_error}"
+                )),
+            }
+            .running_release_unknown(state.current_release.as_ref()),
         }
     }
 }
 
+/// Why a release may not run here at all, before anything is touched.
+fn refused_release(release: &AgentRelease) -> Option<ExecutionOutcome> {
+    if !release.has_immutable_images() {
+        return Some(ExecutionOutcome::failed(
+            "mutable_release_image",
+            "production operations require sha256 image digests",
+        ));
+    }
+    release
+        .agent_bundle_problem()
+        .map(|problem| ExecutionOutcome::failed("invalid_release_bundles", problem))
+}
+
 fn driver_failure(error: DriverError) -> ExecutionOutcome {
-    ExecutionOutcome::failed("platform_operation_failed", error.to_string())
+    let message = error.to_string();
+    match error {
+        DriverError::Reverted(_) => ExecutionOutcome {
+            state: OperationState::RolledBack,
+            ..ExecutionOutcome::failed("switch_reverted", message)
+        },
+        DriverError::RevertFailed(_) => ExecutionOutcome {
+            state: OperationState::RollbackFailed,
+            ..ExecutionOutcome::failed("switch_revert_failed", message)
+        },
+        DriverError::Incomplete { completed, .. } => ExecutionOutcome {
+            result: Some(completed),
+            ..ExecutionOutcome::failed("platform_operation_incomplete", message)
+        },
+        DriverError::TimedOut(_) => ExecutionOutcome::failed("platform_command_timed_out", message),
+        DriverError::Command(_) | DriverError::Readiness(_) | DriverError::Configuration(_) => {
+            ExecutionOutcome::failed("platform_operation_failed", message)
+        }
+    }
 }

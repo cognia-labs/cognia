@@ -36,8 +36,10 @@ jest.mock("@/stores/account/account-store", () => ({
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 
+import { toast } from "sonner"
+
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
-import { OpsClient } from "@/lib/server-ops/client"
+import { OpsClient, OpsError } from "@/lib/server-ops/client"
 import { followOperationStream, pollOperationUpdates } from "@/lib/server-ops/operation-stream"
 import {
   createOpsEventStream,
@@ -73,6 +75,7 @@ const client = {
   rotateKey: jest.fn(),
   upgrade: jest.fn(),
   cancelOperation: jest.fn(),
+  closeOperation: jest.fn(),
   listOperations: jest.fn(),
   listOperationEvents: jest.fn(),
   createEnrollmentToken: jest.fn(),
@@ -93,6 +96,7 @@ const summary: ServerSummary = {
   publicUrl: "https://server.example.com",
   health: "healthy",
   releaseDigest: null,
+  releaseUnknown: false,
   lastSeenAt: null,
 }
 const detail: ServerDetail = {
@@ -100,14 +104,7 @@ const detail: ServerDetail = {
   targetRevision: 3,
   productionCertified: true,
   certificationIssues: [],
-  capabilities: {
-    topologies: [],
-    snapshotProviders: [],
-    secretProviders: [],
-    tlsProviders: [],
-    objectStoreProtocols: [],
-    requiresProviderCredentials: false,
-  },
+  capabilities: { snapshotProviders: [], secretProviders: [], tlsProviders: [] },
 }
 const operation: Operation = {
   id: "op-1",
@@ -154,6 +151,7 @@ function Probe() {
       <button onClick={() => void ops.preflight("staging")}>preflight</button>
       <button onClick={() => void ops.collectStatus("staging", true)}>collect</button>
       <button onClick={() => void ops.rollback("staging")}>rollback</button>
+      <button onClick={() => void ops.closeOperation("op-1")}>close</button>
       <button
         onClick={() =>
           void ops.upgrade("staging", {
@@ -193,10 +191,7 @@ beforeEach(() => {
   tokenStore.save.mockResolvedValue(undefined)
   tokenStore.delete.mockResolvedValue(undefined)
   client.capabilities.mockResolvedValue({
-    topologies: ["kubernetes"],
-    snapshotProviders: [],
-    secretProviders: [],
-    tlsProviders: [],
+    topologies: {},
     objectStoreProtocols: [],
     requiresProviderCredentials: false,
   })
@@ -465,6 +460,35 @@ it("takes a fresh admin lease for each protected operation", async () => {
   // The lease is spent by the mutation, so it is requested at the moment of
   // use rather than held.
   expect(client.rollback).toHaveBeenCalledWith("staging", "lease", expect.any(String))
+})
+
+it("closes an operation with an unknown result, or says why it cannot", async () => {
+  const user = userEvent.setup()
+  client.listOperations.mockResolvedValue({
+    items: [{ ...operation, state: "reconciling" }],
+    lastEventId: 50000,
+  })
+  await renderConnected()
+  await waitFor(() => expect(screen.getByTestId("states")).toHaveTextContent("reconciling"))
+
+  client.closeOperation.mockRejectedValueOnce(
+    new OpsError("operation_not_reconciling", 409, "operation has a result")
+  )
+  await user.click(screen.getByRole("button", { name: "close" }))
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("The operation could not be closed", {
+      description: "This operation already has a result, so there is nothing to close.",
+    })
+  )
+
+  client.closeOperation.mockResolvedValue({
+    ...operation,
+    state: "failed",
+    updatedAt: "2026-08-19T10:05:00.000Z",
+  })
+  await user.click(screen.getByRole("button", { name: "close" }))
+  await waitFor(() => expect(screen.getByTestId("states")).toHaveTextContent("failed"))
+  expect(client.closeOperation).toHaveBeenLastCalledWith("op-1", expect.any(String))
 })
 
 it("upgrades at the revision the controller reported, not one the form guessed", async () => {

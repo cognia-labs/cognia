@@ -13,17 +13,15 @@ const server = (overrides: Partial<ServerDetail> = {}): ServerDetail => ({
   publicUrl: "https://server.example.com",
   health: "healthy",
   releaseDigest: `sha256:${"a".repeat(64)}`,
+  releaseUnknown: false,
   lastSeenAt: "2026-08-19T10:00:00.000Z",
   targetRevision: 3,
   productionCertified: true,
   certificationIssues: [],
   capabilities: {
-    topologies: ["kubernetes"],
     snapshotProviders: ["kubernetes-csi"],
     secretProviders: ["kubernetes"],
     tlsProviders: ["ingress"],
-    objectStoreProtocols: ["s3-compatible"],
-    requiresProviderCredentials: false,
   },
   ...overrides,
 })
@@ -189,6 +187,27 @@ it("gates key rotation on a key version being supplied", async () => {
   await user.click(rotate)
   await user.click(screen.getByRole("button", { name: "Request admin lease and continue" }))
   expect(actions.onRotateKey).toHaveBeenCalledWith("key-2026-08")
+})
+
+it("does not present the last verified release as the running one when that is unknown", async () => {
+  const user = userEvent.setup()
+  renderDetail({ server: server({ releaseUnknown: true }) })
+
+  expect(screen.getByText("The running version is not known")).toBeInTheDocument()
+  expect(screen.getByText("Last verified release digest")).toBeInTheDocument()
+  expect(screen.queryByText("Release digest")).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole("tab", { name: "Deployments" }))
+  expect(screen.getByText("Last verified release digest")).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Rollback" }))
+  expect(
+    screen.getByText(/returns Staging to the last release that was verified on it/)
+  ).toBeInTheDocument()
+})
+
+it("says when a target has no verified release at all", () => {
+  renderDetail({ server: server({ releaseUnknown: true, releaseDigest: null }) })
+  expect(screen.getByText(/none has been verified there/)).toBeInTheDocument()
 })
 
 it("surfaces certification issues on the overview instead of burying them", () => {

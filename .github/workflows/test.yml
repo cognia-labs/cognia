@@ -1839,6 +1839,18 @@ jobs:
           COLLAB_RLS_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
           COLLAB_RLS_APP_DATABASE_URL: postgresql://cognia_rls_app:cognia_rls_app@127.0.0.1:5432/postgres?sslmode=disable
         run: cargo test --locked -p cognia-collab-server --test postgres_rls -- --ignored
+      # Its own database: each of these tests creates a schema, which the
+      # application role may not do in the one above.
+      - name: Create the ops controller test database
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1
+          -c "CREATE DATABASE ops_test OWNER cognia_rls_app;"
+      - name: Run the ops controller store contract on PostgreSQL
+        env:
+          COGNIA_OPS_TEST_DATABASE_URL: postgresql://cognia_rls_app:cognia_rls_app@127.0.0.1:5432/ops_test?sslmode=disable
+        run: cargo test --locked -p cognia-ops-controller --test store_contract -- --ignored
 
   # The services (signaling, share, status, identity, sync, diagnostics) and
   # the wire contracts they share with the app live in

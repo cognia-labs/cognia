@@ -25181,7 +25181,7 @@
       "team_files_existing_only": "目前只能更新这里已有的文件，因此没有添加这个新名称。",
       "team_files_feature_unavailable": "这台服务器暂停了团队文件。",
       "team_files_folder_changed": "确认期间此文件夹的内容发生了变化，请刷新查看后重试。",
-      "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
+      "team_files_folder_clash": "同一位置的文件和文件夹不能同名。",
       "team_files_forbidden": "你在这里没有执行此操作的权限。",
       "team_files_held_back": "团队文件不支持此操作。",
       "team_files_inputs_full": "那条消息已带满团队文件。",
@@ -25204,6 +25204,8 @@
       "team_files_too_large": "文件超过了这个工作区允许的大小。",
       "team_files_unauthorized": "组织账户的登录已过期，请重新登录。",
       "team_files_unavailable": "协作服务暂不可用，请稍后重试。",
+      "team_files_workspace_archived": "这个工作区已归档，恢复后才能更改其中的文件。",
+      "team_files_workspace_retired": "这个工作区已停用，由组织所有者或管理员恢复后才能更改其中的文件。",
       "unknown": "出了点问题，请重试。"
     },
     "exportFilename": "文件.zip",
@@ -25650,11 +25652,13 @@
     "trashDialog": {
       "cancel": "取消",
       "deleteConfirm": "永久删除",
+      "deleteFolderTitle": "永久删除文件夹「{name}」？",
       "deleteManyTitle": "永久删除 {count} 项？",
       "deleteOneTitle": "永久删除「{title}」？",
       "description": "上传到文件的内容会从本设备删除；来自对话或画布的内容只会离开文件，原处保留不变。",
       "emptyConfirm": "清空回收站",
-      "emptyTitle": "永久删除回收站中的 {count} 项？"
+      "emptyTitle": "永久删除回收站中的 {count} 项？",
+      "folderDescription": "与该文件夹一起移入回收站的所有内容都会为工作区的所有人删除，且无法撤销。"
     },
     "untitled": {
       "artifact": "未命名产物",
@@ -53619,13 +53623,14 @@
     },
     "actionsHelp": {
       "backup": "让 Agent 使用该目标已配置的快照与对象存储提供方创建一个恢复点。",
-      "collectLogs": "从主机拉取最近的服务器日志到控制器，随后会出现在「日志」标签页。",
+      "collectLogs": "把上次采集之后新写入的服务器日志拉取到控制器，随后会出现在「日志」标签页。",
       "collectStatus": "让 Agent 上报该目标的实时状态。勾选运行时占用会额外采集每个容器的资源数据，探测耗时更长。",
       "enroll": "签发一次性接入令牌并连接部署 Agent。在 Agent 接入之前，所有操作都会一直排队、无人执行。",
       "preflight": "对照已登记的配置修订版本检查主机，不做任何变更。",
       "rollback": "回到 Agent 记录的上一个发布版本，需要管理员租约。",
+      "rollbackToVerified": "回到该目标上最后一个通过验证的发布版本，需要管理员租约。",
       "rollbackUnavailable": "该目标尚未部署过任何版本，没有可回滚的对象。",
-      "rotateKey": "切换到已预配的密钥版本，需要管理员租约。",
+      "rotateKey": "让运行中的服务器切换到已预配的密钥版本，并确认它下次启动时仍能读取机密数据，需要管理员租约。",
       "upgrade": "在目标当前配置修订版本上部署新的不可变镜像摘要。"
     },
     "addAsHost": {
@@ -53649,6 +53654,7 @@
       "confirm": "申请管理员租约并继续",
       "restore": "恢复会用该恢复点覆盖 {label} 上的实时数据。系统会申请一个短期、绑定用户的管理员租约，并写入审计日志。",
       "rollback": "这会让 {label} 回到 Agent 记录的上一个发布版本。系统会申请一个短期、绑定用户的管理员租约，并写入审计日志。",
+      "rollback-to-verified": "这会让 {label} 回到其上最后一个通过验证的发布版本。系统会申请一个短期、绑定用户的管理员租约，并写入审计日志。",
       "rotate-key": "这会把 {label} 重新加密到所选的预配密钥版本。系统会申请一个短期、绑定用户的管理员租约，并写入审计日志。",
       "title": "确认受保护的服务器操作"
     },
@@ -53720,15 +53726,16 @@
       "authenticationRequired": "OIDC 会话缺失或已过期，请重新登录后连接。",
       "cancel": "无法取消该操作",
       "capabilities": "无法加载服务器能力",
+      "close": "无法关闭该操作",
       "detail": "无法加载服务器详情",
       "insufficientScope": "当前令牌不包含该操作所需的权限范围。",
       "networkUnavailable": "运维控制器不可用，请检查地址、TLS 证书和网络路由。",
       "networkUnavailableBrowser": "控制器没有响应。在浏览器中它必须返回 CORS 头；桌面版和移动版可以直连。",
       "notCancellable": "已有 Agent 领取该操作，控制器不会在它仍在执行时把它标记为已取消。",
+      "notReconciling": "该操作已经有了结果，无需关闭。",
       "operation": "无法将服务器操作加入队列",
       "recovery": "请重试操作；若仍然失败，请使用运维身份检查控制器审计日志。",
-      "refresh": "无法刷新服务器列表",
-      "targetBusy": "该目标上已有另一个破坏性操作正在执行。"
+      "refresh": "无法刷新服务器列表"
     },
     "fields": {
       "certification": "认证状态",
@@ -53741,7 +53748,8 @@
       "secretProviders": "密钥提供方",
       "snapshotProviders": "快照提供方",
       "tlsProviders": "TLS 提供方",
-      "topology": "部署拓扑"
+      "topology": "部署拓扑",
+      "verifiedRelease": "最后一次通过验证的镜像摘要"
     },
     "filters": {
       "all": "全部",
@@ -53753,6 +53761,7 @@
       "emptyTitle": "还没有部署目标",
       "noMatchDescription": "当前没有服务器上报这个健康状态。",
       "noMatchTitle": "没有符合筛选条件的服务器",
+      "releaseUnknown": "运行版本未知",
       "summary": "{count} 个目标"
     },
     "health": {
@@ -53793,6 +53802,7 @@
       "failed": "失败",
       "preparing": "准备中",
       "queued": "排队中",
+      "reconciling": "结果未知",
       "rollback_failed": "回滚失败",
       "rolled_back": "已回滚",
       "succeeded": "成功",
@@ -53807,6 +53817,11 @@
       "cancelHint": "仍在排队 —— 还没有 Agent 领取。",
       "cancelUnavailable": "已有 Agent 领取该操作，无法再从这里取消。",
       "cancelled": "操作已取消",
+      "close": "不等结果直接关闭",
+      "closeConfirmDescription": "请先自行检查 {target}。控制器会把该操作记为失败（结果未知），并放行下一个操作。如果 Agent 其实还在执行它，就会有两个操作同时改动 {target}。",
+      "closeConfirmTitle": "不等结果就关闭这个操作？",
+      "closeHint": "仅当 Agent 不会再回来时才关闭。",
+      "closed": "操作已关闭",
       "copied": "已复制到剪贴板",
       "copy": "复制",
       "copyFailed": "无法复制到剪贴板",
@@ -53815,7 +53830,11 @@
       "emptyDescription": "针对该机群发起的操作都会出现在这里，包括从其他设备发起的工作。",
       "emptyTitle": "暂无操作",
       "errorDetails": "错误详情",
+      "preflightOutdated": "这次检查针对的是配置修订版本 {checked}，目标现在已是修订版本 {current}，请重新运行部署前检查。",
+      "preflightOutdatedTitle": "检查结果已过期",
       "queued": "操作已加入队列",
+      "reconcilingDescription": "Agent 已领取该操作，但没有上报结果，因此 {target} 可能已经发生变更。该 Agent 重新连接并上报它保存的结果后，操作会自行结束。在此之前，{target} 上不会执行其他操作。",
+      "reconcilingTitle": "结果未知",
       "request": "请求参数",
       "result": "执行结果",
       "target": "目标",
@@ -53843,7 +53862,10 @@
       "health": "当前健康状态",
       "issues": "认证问题",
       "latestRecoveryPoint": "最新恢复点",
-      "production": "生产就绪度"
+      "production": "生产就绪度",
+      "releaseNeverVerified": "{label} 上启动过发布，但没有任何版本通过验证。它可能正在运行未经验证的版本，也可能什么都没运行。请重新部署。",
+      "releaseUnknown": "{label} 上最近一次发布操作结束时没有得到通过验证的结果，因此它实际运行的可能不是这里显示的最后一个已验证版本。请回滚到该版本，或重新部署。",
+      "releaseUnknownTitle": "当前运行版本未知"
     },
     "preview": {
       "notice": "仅在本地渲染用于核对。部署时 Agent 会依据已登记的目标自行渲染同一份产物。",
@@ -53953,6 +53975,7 @@
       "tlsProvider": "TLS 提供方",
       "tlsRef": "TLS 密文或凭据引用",
       "topology": "部署拓扑",
+      "unsupportedProvider": "{topology} 不支持「{provider}」，请选择其他选项。",
       "validate": "登记并部署",
       "validating": "正在登记…",
       "workspaceRuntimeImage": "工作区运行时镜像摘要"
@@ -63157,7 +63180,7 @@
       "managedTasksOpen": "查看任务访问权限",
       "managedTasksTitle": "由 Cognia 启动的任务",
       "maxConcurrentPerKey": "最大并发 / 网关密钥",
-      "maxConcurrentPerKeyHelp": "每个 API 密钥允许的同时在途请求数，chat、embeddings、responses 共用同一并发上限。0 = 不限。流式对话会占用并发槽直到整条流结束。",
+      "maxConcurrentPerKeyHelp": "每个 API 密钥允许的同时在途请求数，chat、embeddings、responses 共用同一并发上限。在多人共用的主机上，同一上限按成员分别计算，与该成员开了多少个会话无关。0 = 不限。流式对话会占用并发槽直到整条流结束。",
       "maxConcurrentPerUpstreamKey": "最大并发 / 上游账号",
       "maxConcurrentPerUpstreamKeyHelp": "每个池内上游账号允许的同时在途调用数，所有端点共用同一并发上限。0 = 不限。流式对话会占用并发槽直到整条流结束。",
       "maxRetries": "最大尝试数",

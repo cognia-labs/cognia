@@ -45,6 +45,46 @@ pub async fn backup_handler(Json(request): Json<BackupRequest>) -> impl IntoResp
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RotateKeyRequest {
+    key_version: String,
+}
+
+/// Rotate the running server's secret store to a master key version the
+/// operator provisioned. It answers success only when the next start can read
+/// the store as it is configured now.
+pub async fn rotate_key_handler(Json(request): Json<RotateKeyRequest>) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || rotate_key(&request)).await {
+        Ok(Ok(result)) => (StatusCode::OK, Json(result)).into_response(),
+        failed => {
+            let message = match failed {
+                Ok(Err(error)) => error,
+                _ => "the key rotation did not finish".to_string(),
+            };
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "code": "key_rotation_failed", "message": message })),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn rotate_key(request: &RotateKeyRequest) -> Result<serde_json::Value, String> {
+    use cognia_secrets::secret_store;
+    let data_dir = std::env::var_os("COGNIA_DATA_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| "COGNIA_DATA_DIR is required for online key rotation".to_string())?;
+    secret_store::rotate_open_store(&data_dir, &request.key_version)?;
+    Ok(json!({
+        "keyVersion": request.key_version,
+        "nextStartVerified": true,
+        // While this is false, the next start needs the version's file.
+        "configuredKeyIsCurrent": secret_store::configured_key_opens_store(&data_dir)?,
+    }))
+}
+
 async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value, String> {
     let data_dir = std::env::var_os("COGNIA_DATA_DIR")
         .map(PathBuf::from)
@@ -101,6 +141,16 @@ mod tests {
         assert!(serde_json::from_value::<BackupRequest>(json!({
             "backupId": "backup-1",
             "argv": ["sh", "-c", "unsafe"]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn rotate_key_request_names_a_version_and_nothing_else() {
+        assert!(serde_json::from_value::<RotateKeyRequest>(json!({ "keyVersion": "v2" })).is_ok());
+        assert!(serde_json::from_value::<RotateKeyRequest>(json!({
+            "keyVersion": "v2",
+            "newKey": "0".repeat(64)
         }))
         .is_err());
     }

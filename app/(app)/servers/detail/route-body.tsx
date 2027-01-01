@@ -14,7 +14,7 @@ import {
 } from "@/components/feature-shell/feature-page-header"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { ConnectAgentDialog } from "@/components/servers/connect-agent-dialog"
-import { OperationInspector } from "@/components/servers/operation-inspector"
+import { SelectedOperationInspector } from "@/components/servers/operation-inspector"
 import { OperationsRail } from "@/components/servers/operations-rail"
 import { ServerDetailView } from "@/components/servers/server-detail"
 
@@ -144,15 +144,7 @@ function ServerDetailWideBody({
         onIssueToken={ops.createEnrollmentToken}
         onRefresh={ops.refresh}
       />
-      <OperationInspector
-        operation={inspected}
-        loadEvents={ops.listOperationEvents}
-        onOpenChange={(open) => !open && setInspected(null)}
-        onCancel={(id) => {
-          void ops.cancelOperation(id)
-          setInspected(null)
-        }}
-      />
+      <SelectedOperationInspector selected={inspected} onDeselect={() => setInspected(null)} />
     </>
   )
 }

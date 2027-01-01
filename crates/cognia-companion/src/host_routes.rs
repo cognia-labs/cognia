@@ -42,6 +42,7 @@ pub const HOST_ROUTES: &[HostRoute] = &[
     HostRoute { path: "/.well-known/agent-card.json", class: PublicAuth, capability: None, execution: false },
     HostRoute { path: "/metrics", class: GatedByDispatch, capability: Some("service.internal"), execution: false },
     HostRoute { path: "/operator/maintenance/backups", class: GatedByDispatch, capability: Some("service.internal"), execution: false },
+    HostRoute { path: "/operator/maintenance/rotate-key", class: GatedByDispatch, capability: Some("service.internal"), execution: false },
     HostRoute { path: "/api/portal/bootstrap", class: AppSession, capability: None, execution: false },
     HostRoute { path: "/api/apps/{app_slug}/bootstrap", class: AppSession, capability: None, execution: false },
     HostRoute { path: "/api/apps/{app_slug}/embed-token", class: AppSession, capability: None, execution: false },

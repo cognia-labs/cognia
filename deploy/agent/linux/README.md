@@ -34,6 +34,14 @@ port, or an arbitrary command surface.
    `cognia-deploy-agent.service`, run `systemd-analyze verify` on it, then
    enable and start the service.
 
+Update the agent and the controller together. They refuse messages with fields
+they do not know, and an operation the other side cannot read ends with an
+[unknown result](../../controller/README.md#operations-with-an-unknown-result).
+
+Keep `/var/lib/cognia-agent/state`. It holds the last verified release and the
+result of each finished operation, which the agent reports again when it
+reconnects.
+
 For production certification, install the configured `snapshotAdapter.binary`
 as a root-owned executable. The Agent invokes it only with the versioned JSON
 protocol on stdin; requests cannot provide shell, argv, executable, or host

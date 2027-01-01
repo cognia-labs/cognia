@@ -36,7 +36,7 @@ export interface OperationsSheetProps {
  * on the trigger. A finished deploy is history and belongs inside.
  *
  * "Still going" is `isTerminalOperation`, not a second list of states written
- * out here. There are ten of them and the rail already reads the same
+ * out here. The rail already reads the same
  * predicate, so a new one added to the controller must not mean two places
  * disagree about whether a deploy has finished.
  */

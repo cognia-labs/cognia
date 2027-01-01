@@ -116,7 +116,7 @@ function FleetRow({
       </span>
 
       <span className="hidden w-44 shrink-0 truncate font-mono text-xs text-muted-foreground xl:block">
-        {digest ?? t("notAvailable")}
+        {server.releaseUnknown ? t("fleet.releaseUnknown") : (digest ?? t("notAvailable"))}
       </span>
 
       <span className="hidden w-32 shrink-0 text-right text-xs text-muted-foreground lg:block">

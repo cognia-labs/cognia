@@ -74,6 +74,18 @@ checks, and return:
 Unknown response fields, mismatched IDs, mutable/unverified recovery points,
 negative sizes, non-SHA-256 manifests, and mismatched destination volumes are
 rejected. After a verified response, the agent stops the single writer,
-persists a Compose runtime override, activates the new volume, checks
-`/readyz`, and automatically restores the previous override if the
-readiness check fails.
+persists a Compose runtime override, activates the new volume, and checks
+`/readyz`. If that check fails, it restores the previous override and checks
+which volume and image run and `/readyz` again. Only then is the operation
+reported as `rolled_back`; otherwise it is `rollback_failed` and names the step
+that failed.
+
+The adapter has 4 hours to answer, then the agent stops it. Write diagnostics to
+stderr: the agent adds them to the error it reports. A backup also writes an
+object-store archive. When one of the two fails, the operation fails and still
+lists the recovery points that were finished.
+
+The agent runs an operation again under the same identifiers when it was
+stopped before it could save the result. For a `snapshotId` or
+`destinationVolumeName` it has seen before, the adapter must answer with what it
+already made, or refuse. It must not overwrite it.

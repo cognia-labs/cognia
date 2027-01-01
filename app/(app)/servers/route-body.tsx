@@ -16,7 +16,7 @@ import { FeaturePageHeader } from "@/components/feature-shell/feature-page-heade
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
 import { ConnectAgentDialog } from "@/components/servers/connect-agent-dialog"
 import { DeploymentWizard } from "@/components/servers/deployment-wizard"
-import { OperationInspector } from "@/components/servers/operation-inspector"
+import { SelectedOperationInspector } from "@/components/servers/operation-inspector"
 import { OperationsRail } from "@/components/servers/operations-rail"
 import { OpsConnectPanel } from "@/components/servers/ops-connect-panel"
 import { useServerOps } from "@/components/servers/ops-context"
@@ -146,15 +146,7 @@ function ServersWideBody() {
         onIssueToken={ops.createEnrollmentToken}
         onRefresh={ops.refresh}
       />
-      <OperationInspector
-        operation={inspected}
-        loadEvents={ops.listOperationEvents}
-        onOpenChange={(open) => !open && setInspected(null)}
-        onCancel={(id) => {
-          void ops.cancelOperation(id)
-          setInspected(null)
-        }}
-      />
+      <SelectedOperationInspector selected={inspected} onDeselect={() => setInspected(null)} />
     </>
   )
 }

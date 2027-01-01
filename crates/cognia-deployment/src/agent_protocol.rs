@@ -112,11 +112,13 @@ impl AgentOperation {
     }
 }
 
+/// The registered target is sent along, so the agent checks that configuration
+/// and not only its own host's.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreflightParameters {
     pub target_revision: i64,
-    pub topology: DeploymentTopology,
+    pub target: DeploymentTarget,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -224,8 +226,59 @@ pub struct CollectStatusParameters {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CollectLogsParameters {
-    pub after_event_id: Option<i64>,
+    /// Where the previous collection stopped. The controller fills it in from
+    /// what it stored; `None` collects the newest `limit` lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<LogCursor>,
     pub limit: u16,
+}
+
+/// A position in the target's own log: its last collected timestamp, and how
+/// many collected lines carry it, since several lines can share one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogCursor {
+    /// RFC 3339 as the platform wrote it. Kept as text: Docker and Kubernetes
+    /// stamp nanoseconds, which a database timestamp would round.
+    pub timestamp: String,
+    pub lines: u32,
+}
+
+/// The `result` of a collect-logs operation: only lines past the cursor the
+/// operation carried, oldest first.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectedLogs {
+    pub lines: Vec<CollectedLogLine>,
+    /// Where the next collection starts; `None` while the log is empty.
+    pub cursor: Option<LogCursor>,
+    /// More than `limit` lines were new, and the older ones were left out.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectedLogLine {
+    pub timestamp: String,
+    pub message: String,
+}
+
+/// Error codes of an operation the agent answered without looking at what it
+/// did with that operation id before. They settle a first delivery, which then
+/// never ran, and say nothing about an operation that was delivered earlier.
+pub const AGENT_UNREAD_CODES: [&str; 2] = ["operation_verification_failed", "state_load_failed"];
+
+/// The `result` of an operation that left the target on a release the agent
+/// could not verify. `verified` is the last release it did verify.
+pub fn running_release_unknown_result(verified: Option<&AgentRelease>) -> serde_json::Value {
+    serde_json::json!({ "runningRelease": "unknown", "lastVerifiedRelease": verified })
+}
+
+pub fn is_running_release_unknown(result: Option<&serde_json::Value>) -> bool {
+    result
+        .and_then(|result| result.get("runningRelease"))
+        .and_then(serde_json::Value::as_str)
+        == Some("unknown")
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -261,6 +314,8 @@ pub struct AgentHello {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentHeartbeat {
+    /// The operation the agent is running now. The controller renews the
+    /// operation's lease only on a heartbeat that names it.
     pub operation_id: Option<String>,
     pub observed_at: i64,
 }

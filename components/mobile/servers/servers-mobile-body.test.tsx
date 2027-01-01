@@ -18,7 +18,7 @@ jest.mock("@/components/servers/connect-agent-dialog", () => ({
     open ? <div data-testid="connect-agent-dialog" /> : null,
 }))
 jest.mock("@/components/servers/operation-inspector", () => ({
-  OperationInspector: () => null,
+  SelectedOperationInspector: () => null,
 }))
 jest.mock("@/components/servers/ops-connect-panel", () => ({
   OpsConnectPanel: () => <div data-testid="ops-connect-panel" />,

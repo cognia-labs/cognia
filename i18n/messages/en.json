@@ -25181,7 +25181,7 @@
       "team_files_existing_only": "Only files that are already here can be updated for now, so this new name was not added.",
       "team_files_feature_unavailable": "Team files are paused on this server.",
       "team_files_folder_changed": "This folder changed while you were confirming. Review the updated list and try again.",
-      "team_files_folder_clash": "A folder with files in it already has that name.",
+      "team_files_folder_clash": "A file and a folder cannot have the same name here.",
       "team_files_forbidden": "You don’t have permission to do that here.",
       "team_files_held_back": "Not available for team files.",
       "team_files_inputs_full": "That message already carries as many team files as one can.",
@@ -25204,6 +25204,8 @@
       "team_files_too_large": "The file is larger than this workspace accepts.",
       "team_files_unauthorized": "Your sign-in to the organization has expired. Sign in again.",
       "team_files_unavailable": "The collaboration server is unavailable. Try again later.",
+      "team_files_workspace_archived": "This workspace is archived. Its files can’t be changed until it is restored.",
+      "team_files_workspace_retired": "This workspace is retired. Its files can’t be changed until an organization owner or admin restores it.",
       "unknown": "Something went wrong. Try again."
     },
     "exportFilename": "Files.zip",
@@ -25650,11 +25652,13 @@
     "trashDialog": {
       "cancel": "Cancel",
       "deleteConfirm": "Delete forever",
+      "deleteFolderTitle": "Delete folder “{name}” forever?",
       "deleteManyTitle": "Delete {count, plural, one {# item} other {# items}} forever?",
       "deleteOneTitle": "Delete “{title}” forever?",
       "description": "Files you uploaded to Files are deleted from this device. Anything from a conversation or the canvas only leaves Files and stays where it is.",
       "emptyConfirm": "Empty Trash",
-      "emptyTitle": "Delete {count, plural, one {# item} other {# items}} in the Trash forever?"
+      "emptyTitle": "Delete {count, plural, one {# item} other {# items}} in the Trash forever?",
+      "folderDescription": "Everything that was moved to the Trash with this folder is deleted for everyone in the workspace. This cannot be undone."
     },
     "untitled": {
       "artifact": "Untitled artifact",
@@ -53619,13 +53623,14 @@
     },
     "actionsHelp": {
       "backup": "Ask the agent to take a recovery point using the target's configured snapshot and object-store providers.",
-      "collectLogs": "Pull recent server logs from the host into the controller so they appear on the Logs tab.",
+      "collectLogs": "Pull the server log lines written since the last collection into the controller, so they appear on the Logs tab.",
       "collectStatus": "Ask the agent to report the target's live status. Runtime usage adds per-container resource figures at the cost of a slower probe.",
       "enroll": "Issue a single-use enrollment token and connect a deploy agent. Until an agent enrolls, operations stay queued with nothing to run them.",
       "preflight": "Check the host against the registered revision without changing anything.",
       "rollback": "Return to the release the agent recorded before the current one. Requires an admin lease.",
+      "rollbackToVerified": "Return to the last release that was verified on this target. Requires an admin lease.",
       "rollbackUnavailable": "No release has been deployed to this target yet, so there is nothing to roll back to.",
-      "rotateKey": "Switch to a pre-provisioned key version. Requires an admin lease.",
+      "rotateKey": "Switch the running server to a pre-provisioned key version and check that its next start can read its secrets. Requires an admin lease.",
       "upgrade": "Deploy new immutable image digests at the target's current configuration revision."
     },
     "addAsHost": {
@@ -53649,6 +53654,7 @@
       "confirm": "Request admin lease and continue",
       "restore": "Restoring overwrites the live data on {label} with this recovery point. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
       "rollback": "This returns {label} to the release the agent recorded before the current one. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
+      "rollback-to-verified": "This returns {label} to the last release that was verified on it. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
       "rotate-key": "This re-keys {label} to the selected pre-provisioned key version. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
       "title": "Confirm protected server operation"
     },
@@ -53720,15 +53726,16 @@
       "authenticationRequired": "Your OIDC session is missing or expired. Sign in again and reconnect.",
       "cancel": "The operation could not be cancelled",
       "capabilities": "Could not load server capabilities",
+      "close": "The operation could not be closed",
       "detail": "Could not load server details",
       "insufficientScope": "This token does not carry the scope this operation requires.",
       "networkUnavailable": "The controller is unavailable. Check its URL, TLS certificate, and network route.",
       "networkUnavailableBrowser": "The controller did not answer. In a browser it must return CORS headers; the desktop and mobile apps reach it directly.",
       "notCancellable": "An agent has already claimed this operation, so the controller will not report it as cancelled while it is still running.",
+      "notReconciling": "This operation already has a result, so there is nothing to close.",
       "operation": "The server operation could not be queued",
       "recovery": "Retry the operation. If it still fails, inspect the controller audit log with an operator identity.",
-      "refresh": "Could not refresh the server fleet",
-      "targetBusy": "Another destructive operation is already running on this target."
+      "refresh": "Could not refresh the server fleet"
     },
     "fields": {
       "certification": "Certification",
@@ -53741,7 +53748,8 @@
       "secretProviders": "Secret providers",
       "snapshotProviders": "Snapshot providers",
       "tlsProviders": "TLS providers",
-      "topology": "Topology"
+      "topology": "Topology",
+      "verifiedRelease": "Last verified release digest"
     },
     "filters": {
       "all": "All",
@@ -53753,6 +53761,7 @@
       "emptyTitle": "No deployment targets yet",
       "noMatchDescription": "No server currently reports this health state.",
       "noMatchTitle": "Nothing matches this filter",
+      "releaseUnknown": "Running version unknown",
       "summary": "{count, plural, one {# target} other {# targets}}"
     },
     "health": {
@@ -53793,6 +53802,7 @@
       "failed": "Failed",
       "preparing": "Preparing",
       "queued": "Queued",
+      "reconciling": "Result unknown",
       "rollback_failed": "Rollback failed",
       "rolled_back": "Rolled back",
       "succeeded": "Succeeded",
@@ -53807,6 +53817,11 @@
       "cancelHint": "Still queued — no agent has claimed it yet.",
       "cancelUnavailable": "An agent has claimed this operation, so it can no longer be cancelled from here.",
       "cancelled": "Operation cancelled",
+      "close": "Close without a result",
+      "closeConfirmDescription": "Check {target} yourself first. The controller records this operation as failed with an unknown result and lets the next one run. If the agent is still working on it, two operations can change {target} at the same time.",
+      "closeConfirmTitle": "Close this operation without its result?",
+      "closeHint": "Close it only if the agent will not come back.",
+      "closed": "Operation closed",
       "copied": "Copied to the clipboard",
       "copy": "Copy",
       "copyFailed": "Could not copy to the clipboard",
@@ -53815,7 +53830,11 @@
       "emptyDescription": "Operations queued against this fleet appear here, including work started from another device.",
       "emptyTitle": "No operations yet",
       "errorDetails": "Error details",
+      "preflightOutdated": "This check covered configuration revision {checked}. The target is now at revision {current}, so run preflight again.",
+      "preflightOutdatedTitle": "This check is out of date",
       "queued": "Operation queued",
+      "reconcilingDescription": "An agent took this operation and has not reported how it ended, so {target} may have changed. The operation ends by itself when that agent reconnects and reports the result it saved. Until then nothing else runs on {target}.",
+      "reconcilingTitle": "The result is not known",
       "request": "Request",
       "result": "Result",
       "target": "Target",
@@ -53843,7 +53862,10 @@
       "health": "Current health",
       "issues": "Certification issues",
       "latestRecoveryPoint": "Latest recovery point",
-      "production": "Production readiness"
+      "production": "Production readiness",
+      "releaseNeverVerified": "A release was started on {label}, but none has been verified there. It may be running an unverified version or nothing at all. Deploy again.",
+      "releaseUnknown": "The last release operation on {label} ended without a verified result, so it may be running something other than the last verified release shown here. Roll back to that release, or deploy again.",
+      "releaseUnknownTitle": "The running version is not known"
     },
     "preview": {
       "notice": "Rendered locally for review. The agent renders its own copy from the registered target at deploy time.",
@@ -53953,6 +53975,7 @@
       "tlsProvider": "TLS provider",
       "tlsRef": "TLS secret or credential reference",
       "topology": "Topology",
+      "unsupportedProvider": "{provider} is not supported on {topology}. Choose another option.",
       "validate": "Register and deploy",
       "validating": "Registering…",
       "workspaceRuntimeImage": "Workspace runtime image digest"
@@ -63157,7 +63180,7 @@
       "managedTasksOpen": "View task access",
       "managedTasksTitle": "Tasks launched by Cognia",
       "maxConcurrentPerKey": "Max concurrent / gateway key",
-      "maxConcurrentPerKeyHelp": "Simultaneous in-flight requests allowed per API key, shared across chat, embeddings and responses. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
+      "maxConcurrentPerKeyHelp": "Simultaneous in-flight requests allowed per API key, shared across chat, embeddings and responses. On a shared Host the same limit applies to each member, however many sessions they run. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
       "maxConcurrentPerUpstreamKey": "Max concurrent / upstream account",
       "maxConcurrentPerUpstreamKeyHelp": "Simultaneous upstream calls allowed per pooled account, shared across all endpoints. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
       "maxRetries": "Max attempts",

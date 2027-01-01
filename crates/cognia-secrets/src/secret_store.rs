@@ -79,6 +79,11 @@ pub const MASTER_KEY_ENV: &str = "COGNIA_MASTER_KEY";
 /// Env var naming a file whose contents are the 64-hex master key (for
 /// Docker/K8s secret mounts).
 pub const MASTER_KEY_FILE_ENV: &str = "COGNIA_MASTER_KEY_FILE";
+/// Env var naming a directory of versioned master keys, each a `<version>.key`
+/// file with 64 hex chars. A headless boot also tries these on the store it
+/// finds, so a rotation to one of them needs no other change before the next
+/// start.
+pub const MASTER_KEY_DIR_ENV: &str = "COGNIA_MASTER_KEY_DIR";
 /// systemd credential name (`LoadCredential=cognia-master-key:<path>`) read
 /// from `$CREDENTIALS_DIRECTORY`, so a root-only key file can feed a service
 /// that runs as an unprivileged account (ADR-0224).
@@ -1001,14 +1006,79 @@ fn data_dir_master_key(data_dir: &Path) -> Result<Option<[u8; 32]>, String> {
     }
 }
 
-/// The master key a headless boot on `data_dir` uses: the configured source
-/// ([`resolve_master_key_from_env`]) first, then the data dir's own
+/// The master key a headless boot is configured with:
+/// [`resolve_master_key_from_env`] first, then the data dir's own
 /// [`DATA_DIR_MASTER_KEY_FILE`]. `Ok(None)` when neither exists.
-pub fn resolve_headless_master_key(data_dir: &Path) -> Result<Option<[u8; 32]>, String> {
+fn configured_headless_master_key(data_dir: &Path) -> Result<Option<[u8; 32]>, String> {
     match resolve_master_key_from_env()? {
         Some(key) => Ok(Some(key)),
         None => data_dir_master_key(data_dir),
     }
+}
+
+/// The master key a headless boot on `data_dir` uses: the configured one,
+/// unless only a version in [`MASTER_KEY_DIR_ENV`] opens the store that is
+/// there, which then was rotated to it. `Ok(None)` when no key is configured.
+pub fn resolve_headless_master_key(data_dir: &Path) -> Result<Option<[u8; 32]>, String> {
+    let Some(configured) = configured_headless_master_key(data_dir)? else {
+        return Ok(None);
+    };
+    let Some(key_dir) = master_key_dir() else {
+        return Ok(Some(configured));
+    };
+    key_that_opens(&headless_store_path(data_dir), configured, &key_dir).map(Some)
+}
+
+fn master_key_dir() -> Option<PathBuf> {
+    std::env::var_os(MASTER_KEY_DIR_ENV)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `configured`, or the version in `key_dir` that opens the store at `path`
+/// when `configured` does not. A store nothing opens keeps the configured key,
+/// whose error then says what is wrong.
+fn key_that_opens(path: &Path, configured: [u8; 32], key_dir: &Path) -> Result<[u8; 32], String> {
+    let opens = |key: &[u8; 32]| SecretStore::open(path.to_path_buf(), *key).is_ok();
+    if opens(&configured) {
+        return Ok(configured);
+    }
+    let entries = match std::fs::read_dir(key_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(configured),
+        Err(error) => return Err(format!("read {}: {error}", key_dir.display())),
+    };
+    for entry in entries {
+        let name = entry
+            .map_err(|error| format!("read {}: {error}", key_dir.display()))?
+            .file_name();
+        let Some(version) = name.to_str().and_then(|name| name.strip_suffix(".key")) else {
+            continue;
+        };
+        // Another version's broken file says nothing about this store.
+        if let Ok(key) = versioned_master_key(key_dir, version) {
+            if opens(&key) {
+                return Ok(key);
+            }
+        }
+    }
+    Ok(configured)
+}
+
+/// Master key `version` of [`MASTER_KEY_DIR_ENV`].
+pub fn versioned_master_key(key_dir: &Path, version: &str) -> Result<[u8; 32], String> {
+    let named = !version.is_empty()
+        && !version.starts_with('.')
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+    if !named {
+        return Err(format!("`{version}` is not a master key version"));
+    }
+    let path = key_dir.join(format!("{version}.key"));
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read master key {}: {error}", path.display()))?;
+    parse_hex_key(&raw).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// After [`rotate_master_key`]: replace the data dir's [`DATA_DIR_MASTER_KEY_FILE`]
@@ -1117,6 +1187,61 @@ pub fn rotate_master_key(
     let mut store = SecretStore::open(path, old_key)?;
     store.key = new_key;
     store.persist()
+}
+
+/// Whether the next headless boot on `data_dir` can read the store, with the
+/// key sources as they are in this process.
+pub fn check_next_headless_boot(data_dir: &Path) -> Result<(), String> {
+    build_headless_store(data_dir).map(|_| ())
+}
+
+/// Whether the configured key, and not only a version in
+/// [`MASTER_KEY_DIR_ENV`], opens the store on `data_dir`.
+pub fn configured_key_opens_store(data_dir: &Path) -> Result<bool, String> {
+    Ok(configured_headless_master_key(data_dir)?
+        .is_some_and(|key| SecretStore::open(headless_store_path(data_dir), key).is_ok()))
+}
+
+/// Rotate the store this process is running on to master key `version`.
+///
+/// The running process has to do it: it holds the key and every value, so a
+/// store re-encrypted from outside is written back under the old key with the
+/// next secret it saves. The rotation is undone when the next boot could not
+/// read the result.
+pub fn rotate_open_store(data_dir: &Path, version: &str) -> Result<(), String> {
+    let key_dir = master_key_dir()
+        .ok_or_else(|| format!("{MASTER_KEY_DIR_ENV} is required for versioned key rotation"))?;
+    let new_key = versioned_master_key(&key_dir, version)?;
+    let mut store = global()?.write();
+    if store.path != Some(headless_store_path(data_dir)) {
+        return Err(format!(
+            "this process does not run on the secret store in {}",
+            data_dir.display()
+        ));
+    }
+    let old_key = rotate_store(&mut store, new_key, || check_next_headless_boot(data_dir))?;
+    rotate_data_dir_master_key_file(data_dir, old_key, new_key).map(|_| ())
+}
+
+/// Returns the key the store had.
+fn rotate_store(
+    store: &mut SecretStore,
+    new_key: [u8; 32],
+    check_next_boot: impl FnOnce() -> Result<(), String>,
+) -> Result<[u8; 32], String> {
+    let old_key = std::mem::replace(&mut store.key, new_key);
+    let rotated = store.persist().and_then(|()| check_next_boot());
+    let Err(error) = rotated else {
+        return Ok(old_key);
+    };
+    store.key = old_key;
+    Err(match store.persist() {
+        Ok(()) => format!("the master key was not rotated: {error}"),
+        Err(undo) => format!(
+            "the master key was not rotated: {error}; \
+             writing the store back under the old key failed: {undo}"
+        ),
+    })
 }
 
 /// Parse a user-supplied 64-hex key (rotate-master-key CLI). Public thin
@@ -2348,6 +2473,46 @@ mod tests {
         }
         std::fs::remove_file(&key_path).unwrap();
 
+        // 6c. A running server rotated to a version it was given, and the
+        //     configured key left as it was: what it saves afterwards and its
+        //     next start both use that version.
+        let prev_dir = std::env::var(MASTER_KEY_DIR_ENV).ok();
+        let key_dir = dir.join("master-keys");
+        std::fs::create_dir_all(&key_dir).unwrap();
+        std::fs::write(&key_file, hex::encode(new_key)).unwrap();
+        let version = [45u8; 32];
+        std::fs::write(key_dir.join("broken.key"), "not a key").unwrap();
+        std::fs::write(key_dir.join("v3.key"), hex::encode(version)).unwrap();
+        let mut running = build_headless_store(&dir).expect("running server");
+        // Without the directory the next start would have nothing to open it
+        // with, so the rotation does not stand.
+        let error = rotate_store(&mut running, version, || check_next_headless_boot(&dir))
+            .expect_err("unreadable at the next start");
+        assert!(error.contains("not rotated"), "{error}");
+        assert!(SecretStore::open(headless_store_path(&dir), new_key).is_ok());
+
+        std::env::set_var(MASTER_KEY_DIR_ENV, &key_dir);
+        rotate_store(&mut running, version, || check_next_headless_boot(&dir)).expect("rotate");
+        running
+            .set("com.cognia.companion", "saved-after", "sekrit-2")
+            .unwrap();
+        assert!(!configured_key_opens_store(&dir).unwrap());
+        let restarted = build_headless_store(&dir).expect("next start");
+        for (account, value) in [("signing-key", "sekrit-1"), ("saved-after", "sekrit-2")] {
+            assert_eq!(
+                restarted.peek("com.cognia.companion", account),
+                Some(value.to_string())
+            );
+        }
+        // The configured key follows at any time later.
+        std::fs::write(&key_file, hex::encode(version)).unwrap();
+        assert!(configured_key_opens_store(&dir).unwrap());
+        assert!(rotate_open_store(&dir, "v3").is_err(), "not this process's store");
+        match prev_dir {
+            Some(v) => std::env::set_var(MASTER_KEY_DIR_ENV, v),
+            None => std::env::remove_var(MASTER_KEY_DIR_ENV),
+        }
+
         // 7. Rotating a non-existent store errors loudly.
         let empty_dir = tmp_path().parent().unwrap().join("no-store-here");
         assert!(rotate_master_key(&empty_dir, old_key, new_key).is_err());
@@ -2360,6 +2525,16 @@ mod tests {
         match prev_file {
             Some(v) => std::env::set_var(MASTER_KEY_FILE_ENV, v),
             None => std::env::remove_var(MASTER_KEY_FILE_ENV),
+        }
+    }
+
+    #[test]
+    fn a_master_key_version_is_a_file_name_and_nothing_else() {
+        let dir = tmp_data_dir();
+        std::fs::write(dir.join("2026-08.key"), hex::encode([7u8; 32])).unwrap();
+        assert_eq!(versioned_master_key(&dir, "2026-08"), Ok([7u8; 32]));
+        for refused in ["", "../2026-08", ".hidden", "a/b", "missing"] {
+            assert!(versioned_master_key(&dir, refused).is_err(), "{refused}");
         }
     }
 

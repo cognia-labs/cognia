@@ -148,6 +148,44 @@ pub enum DeploymentTopology {
     Kubernetes,
 }
 
+/// The provider names one topology's driver accepts in a [`DeploymentTarget`].
+#[derive(Clone, Copy, Debug)]
+pub struct SupportedProviders {
+    pub snapshots: &'static [&'static str],
+    pub secrets: &'static [&'static str],
+    pub tls: &'static [&'static str],
+}
+
+impl DeploymentTopology {
+    pub const ALL: [Self; 2] = [Self::Compose, Self::Kubernetes];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compose => "compose",
+            Self::Kubernetes => "kubernetes",
+        }
+    }
+
+    /// The one capability matrix: the deploy agent's drivers refuse a target by
+    /// it, production certification reports against it, and the controller
+    /// serves it to clients. Add an entry only together with the driver code
+    /// that carries it out.
+    pub const fn supported_providers(self) -> SupportedProviders {
+        match self {
+            Self::Compose => SupportedProviders {
+                snapshots: &["external-command", "none"],
+                secrets: &["file"],
+                tls: &["existing", "acme-http01", "ingress"],
+            },
+            Self::Kubernetes => SupportedProviders {
+                snapshots: &["kubernetes-csi"],
+                secrets: &["kubernetes"],
+                tls: &["ingress", "existing"],
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ControllerConfig {
@@ -249,6 +287,38 @@ pub enum SecretConfig {
     },
 }
 
+impl SnapshotConfig {
+    pub const fn provider(&self) -> &'static str {
+        match self {
+            Self::KubernetesCsi { .. } => "kubernetes-csi",
+            Self::ExternalCommand { .. } => "external-command",
+            Self::None => "none",
+        }
+    }
+}
+
+impl TlsConfig {
+    pub const fn provider(&self) -> &'static str {
+        match self {
+            Self::Ingress { .. } => "ingress",
+            Self::AcmeHttp01 => "acme-http01",
+            Self::AcmeDns01 { .. } => "acme-dns01",
+            Self::Existing { .. } => "existing",
+        }
+    }
+}
+
+impl SecretConfig {
+    pub const fn provider(&self) -> &'static str {
+        match self {
+            Self::File { .. } => "file",
+            Self::Kubernetes { .. } => "kubernetes",
+            Self::Vault { .. } => "vault",
+            Self::AwsSecretsManager { .. } => "aws-secrets-manager",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageConfig {
@@ -265,8 +335,17 @@ pub struct ImageConfig {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProductionCertificationIssue {
-    MutableImage { image: &'static str },
+    MutableImage {
+        image: &'static str,
+    },
     SnapshotProviderMissing,
+    /// No driver of this topology accepts the provider, so a deploy of the
+    /// target is refused on the host.
+    UnsupportedProvider {
+        field: &'static str,
+        provider: &'static str,
+        topology: &'static str,
+    },
 }
 
 impl DeploymentTarget {
@@ -293,7 +372,36 @@ impl DeploymentTarget {
         if matches!(self.spec.snapshots, SnapshotConfig::None) {
             issues.push(ProductionCertificationIssue::SnapshotProviderMissing);
         }
+        issues.extend(self.unsupported_providers().into_iter().filter(|issue| {
+            // Already reported as the missing provider it is.
+            !matches!(issue, ProductionCertificationIssue::UnsupportedProvider { provider, .. } if *provider == "none")
+        }));
         issues
+    }
+
+    /// The providers this target names that its topology's driver refuses.
+    pub fn unsupported_providers(&self) -> Vec<ProductionCertificationIssue> {
+        let topology = self.spec.topology;
+        let supported = topology.supported_providers();
+        [
+            (
+                "snapshots",
+                self.spec.snapshots.provider(),
+                supported.snapshots,
+            ),
+            ("secrets", self.spec.secrets.provider(), supported.secrets),
+            ("tls", self.spec.tls.provider(), supported.tls),
+        ]
+        .into_iter()
+        .filter(|(_, provider, accepted)| !accepted.contains(provider))
+        .map(
+            |(field, provider, _)| ProductionCertificationIssue::UnsupportedProvider {
+                field,
+                provider,
+                topology: topology.as_str(),
+            },
+        )
+        .collect()
     }
 
     pub fn snapshot_class_name(&self) -> Option<&str> {
@@ -343,6 +451,19 @@ impl OperationKind {
     pub fn requires_admin_lease(self) -> bool {
         matches!(self, Self::Rollback | Self::Restore | Self::RotateKey)
     }
+
+    /// Only reads the target, so running it again after a lost result is harmless.
+    pub fn is_read_only(self) -> bool {
+        matches!(
+            self,
+            Self::Preflight | Self::CollectStatus | Self::CollectLogs
+        )
+    }
+
+    /// Decides which release the target runs.
+    pub fn activates_release(self) -> bool {
+        matches!(self, Self::Deploy | Self::Upgrade | Self::Rollback)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -353,6 +474,11 @@ pub enum OperationState {
     Preparing,
     Executing,
     Verifying,
+    /// An agent was given the operation and has not said how it ended. It may
+    /// have changed the target, so it is neither cancellable nor put back in the
+    /// queue, and it holds the target until that agent reports the result it
+    /// saved under this operation id or an operator closes it.
+    Reconciling,
     Succeeded,
     Failed,
     RolledBack,
@@ -370,10 +496,22 @@ impl OperationState {
                 | (S::Preparing, S::Executing | S::Failed | S::Cancelled)
                 | (
                     S::Executing,
-                    S::Verifying | S::Failed | S::RolledBack | S::RollbackFailed
+                    S::Verifying
+                        | S::Reconciling
+                        | S::Failed
+                        | S::RolledBack
+                        | S::RollbackFailed
                 )
                 | (
                     S::Verifying,
+                    S::Succeeded
+                        | S::Reconciling
+                        | S::Failed
+                        | S::RolledBack
+                        | S::RollbackFailed
+                )
+                | (
+                    S::Reconciling,
                     S::Succeeded | S::Failed | S::RolledBack | S::RollbackFailed
                 )
         )

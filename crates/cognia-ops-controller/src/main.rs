@@ -7,7 +7,7 @@
 use clap::Parser;
 use cognia_ops_controller::{
     router, AppState, OidcAuthenticator, OidcConfig, OperationSigner, PgStore,
-    RcgenCertificateIssuer,
+    RcgenCertificateIssuer, Store,
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -101,8 +101,8 @@ async fn main() -> anyhow::Result<()> {
             // One sweep per controller, independent of the number of agent connections.
             let recover = async {
                 loop {
-                    if let Err(error) = store.requeue_expired_leases().await {
-                        tracing::warn!(%error, "failed to requeue expired operations");
+                    if let Err(error) = store.expire_leases().await {
+                        tracing::warn!(%error, "settling expired operation leases failed");
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }

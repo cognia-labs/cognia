@@ -46,18 +46,12 @@ const server = {
   publicUrl: "https://server.example.com",
   health: "healthy",
   releaseDigest: null,
+  releaseUnknown: false,
   lastSeenAt: null,
   targetRevision: 1,
   productionCertified: false,
   certificationIssues: [],
-  capabilities: {
-    topologies: [],
-    snapshotProviders: [],
-    secretProviders: [],
-    tlsProviders: [],
-    objectStoreProtocols: [],
-    requiresProviderCredentials: false,
-  },
+  capabilities: { snapshotProviders: [], secretProviders: [], tlsProviders: [] },
 } as unknown as ServerDetail
 
 const base = (): ServerOpsValue =>

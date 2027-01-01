@@ -15,6 +15,7 @@ import { useTranslations } from "next-intl"
 import Link from "next/link"
 import {
   ArchiveRestoreIcon,
+  CircleHelpIcon,
   DatabaseBackupIcon,
   FileTextIcon,
   KeyRoundIcon,
@@ -261,6 +262,7 @@ export function ServerDetailView({
   }
 
   const latestBackup = backups[0] ?? null
+  const releaseLabel = server.releaseUnknown ? t("fields.verifiedRelease") : t("fields.release")
 
   return (
     <Tabs defaultValue="overview" className="flex h-full min-h-0 flex-col gap-0">
@@ -277,6 +279,18 @@ export function ServerDetailView({
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto w-full max-w-[1100px]">
           <TabsContent value="overview" className="space-y-4 p-4 md:p-6">
+            {server.releaseUnknown && (
+              <Alert>
+                <CircleHelpIcon className="size-4" aria-hidden="true" />
+                <AlertTitle>{t("overview.releaseUnknownTitle")}</AlertTitle>
+                <AlertDescription>
+                  {server.releaseDigest
+                    ? t("overview.releaseUnknown", { label: server.label })
+                    : t("overview.releaseNeverVerified", { label: server.label })}
+                </AlertDescription>
+              </Alert>
+            )}
+
             {server.certificationIssues.length > 0 && (
               <Alert variant="destructive">
                 <ShieldAlertIcon className="size-4" aria-hidden="true" />
@@ -314,7 +328,7 @@ export function ServerDetailView({
                 [t("fields.revision"), String(server.targetRevision)],
                 [t("fields.lastSeen"), relative(server.lastSeenAt)],
                 [
-                  t("fields.release"),
+                  releaseLabel,
                   <span key="release" className="font-mono text-xs">
                     {server.releaseDigest ?? t("notAvailable")}
                   </span>,
@@ -423,7 +437,7 @@ export function ServerDetailView({
             <FactGrid
               items={[
                 [
-                  t("fields.release"),
+                  releaseLabel,
                   <span key="digest" className="font-mono text-xs">
                     {server.releaseDigest ?? t("notAvailable")}
                   </span>,
@@ -448,9 +462,11 @@ export function ServerDetailView({
                 icon={RotateCcwIcon}
                 title={t("actions.rollback")}
                 description={
-                  server.releaseDigest
-                    ? t("actionsHelp.rollback")
-                    : t("actionsHelp.rollbackUnavailable")
+                  !server.releaseDigest
+                    ? t("actionsHelp.rollbackUnavailable")
+                    : server.releaseUnknown
+                      ? t("actionsHelp.rollbackToVerified")
+                      : t("actionsHelp.rollback")
                 }
                 actionLabel={t("actions.rollback")}
                 disabled={!server.releaseDigest}
@@ -635,7 +651,12 @@ export function ServerDetailView({
             <AlertDialogTitle>{t("confirm.title")}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmation
-                ? t(`confirm.${confirmation.kind}` as "confirm.rollback", { label: server.label })
+                ? t(
+                    (confirmation.kind === "rollback" && server.releaseUnknown
+                      ? "confirm.rollback-to-verified"
+                      : `confirm.${confirmation.kind}`) as "confirm.rollback",
+                    { label: server.label }
+                  )
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

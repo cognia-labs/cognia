@@ -292,6 +292,16 @@ catch-up, the parity gate, `serve --flush-debounce`, and the
   it seals the archive. Point-in-time rollback within one store was only ever
   possible across rungs; a default `sqlite-v5` account never had a generation
   to roll back to.
+  An online backup pauses writes while it stages the databases and every other
+  file that can change. The binary side files are copied after the pause: they
+  are complete before a row refers to them, never change, and the lease keeps
+  GC away. The archive is compressed, encrypted, uploaded and restored as a
+  stream, so its size does not set the memory the Host needs.
+- **A restore reads the local copy, or the object store's when there is none.**
+  A local copy that is damaged, or is another recovery point, is refused, and
+  the error says whether the object store holds a copy. Only the operator can
+  choose that one (`cognia-server restore --from-object-store`); it passes the
+  same identity and integrity checks.
 - `durability compact` (offline `VACUUM`) remains for reclaiming space.
 
 An account root written by an older build (journal generations, a
@@ -310,6 +320,17 @@ standalone Web runtime with no Host never attempts remote Langfuse export.
 Langfuse is an AI-trace destination only. It coexists with generic OTLP and
 PostHog processors in the brain's single NodeSDK and never receives application
 logs or metrics.
+
+### 2027-01-01 — The deploy control plane records what happened on the target
+
+The Ops Controller and the deploy agent follow these rules. The operator's view is in `deploy/controller/README.md`.
+
+- **A lost result is not a failure, a cancellation or a retry.** Once an operation was sent to an agent, only that agent can say how it ended. When its reports stop, or go on for longer than such an operation takes, the operation becomes `reconciling`. It keeps its target, cannot be cancelled and is not queued again. The same agent gets it again under the same ID and answers with the result it saved. If the agent is gone, an operator closes the operation after checking the target.
+- **Only the agent's own heartbeat, naming the operation, renews its lease.** An open connection does not.
+- **A release becomes current only after its strict smoke.** The agent writes a marker before it touches the platform and clears it after a verification. While no verified release followed, the controller keeps the last verified one and says that the running version is unknown.
+- **`rolled_back` means that the old volume, image and readiness were checked.** Anything less is `rollback_failed`.
+- **There is one capability matrix**, `DeploymentTopology::supported_providers`. The drivers refuse a target by it, certification reports against it, and the app offers its choices from it.
+- **The running server rotates its own master key.** It holds the key and every value, so a store that is re-encrypted from outside is written back under the old key. The server starts with the configured key, or with the version in `COGNIA_MASTER_KEY_DIR` that opens the store. A rotation is complete only when the next start was checked to read it, and is undone otherwise.
 
 ### Phase 3 — Scale-out (only if/when multi-tenant is wanted)
 

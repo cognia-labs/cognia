@@ -5,8 +5,11 @@
 //! log streaming across Docker Compose and Kubernetes targets.
 
 use async_trait::async_trait;
-use cognia_deployment::agent_protocol::AgentRelease;
-use cognia_deployment::{DeploymentTarget, DeploymentTopology, SecretConfig, TlsConfig};
+use chrono::{DateTime, FixedOffset};
+use cognia_deployment::agent_protocol::{AgentRelease, CollectedLogLine, CollectedLogs, LogCursor};
+use cognia_deployment::{
+    DeploymentTarget, DeploymentTopology, ProductionCertificationIssue, TlsConfig,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +26,23 @@ const SNAPSHOT_ADAPTER_PROTOCOL: &str = "deploy.cognia.dev/snapshot-adapter/v1al
 /// restore, so a retried operation recognizes what an interrupted attempt
 /// left behind.
 const RESTORE_POINT_LABEL: &str = "dev.cognia.restore-point";
+/// On the server StatefulSet while a release has put its own runtime class
+/// there: what the pod template carried before (empty for none), so a release
+/// that names no runtime class gets that back instead of the other release's.
+const RUNTIME_CLASS_BASE_ANNOTATION: &str = "dev.cognia.runtime-class-base";
+
+/// A platform command past its limit is stopped and reported, so a hung call
+/// cannot hold the target. Above every `--timeout` a command is given.
+const COMMAND_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// `compose up` may have to pull the release's images first.
+const ACTIVATION_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Backups, restores and snapshots take as long as the data is big.
+const DATA_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+/// The StatefulSet controller takes up a change in well under a second.
+const REVISION_LIMIT: Duration = Duration::from_secs(60);
+
+/// The one pod of the server StatefulSet.
+const SERVER_POD: &str = "cognia-server-0";
 
 /// The release and target the agent runs now, as its state recorded them
 /// after verifying them.
@@ -41,13 +61,33 @@ pub enum DriverError {
     Readiness(String),
     #[error("platform configuration is invalid: {0}")]
     Configuration(String),
+    /// Stopped at its limit. What it did on the target before that is not known.
+    #[error("platform command timed out: {0}")]
+    TimedOut(String),
+    /// A switch failed, and what ran before it was checked to run again.
+    #[error("{0}")]
+    Reverted(String),
+    /// A switch failed, and what ran before it could not be confirmed to run again.
+    #[error("{0}")]
+    RevertFailed(String),
+    /// Part of the operation finished and is worth recording.
+    #[error("{reason}")]
+    Incomplete { completed: Value, reason: String },
 }
 
 /// Platform-agnostic interface implemented by each deployment target driver
 /// (Docker Compose and Kubernetes).
 #[async_trait]
 pub trait Driver: Send + Sync {
-    async fn preflight(&self, target_revision: i64) -> Result<Value, DriverError>;
+    /// Whether this agent may run `target` at all: its topology, its providers
+    /// and the allowlist the agent was enrolled with. Touches nothing.
+    fn check_target(&self, target: &DeploymentTarget) -> Result<(), DriverError>;
+    /// Check `target` against this host without changing anything.
+    async fn preflight(
+        &self,
+        target_revision: i64,
+        target: &DeploymentTarget,
+    ) -> Result<Value, DriverError>;
     async fn activate_release(
         &self,
         release: &AgentRelease,
@@ -67,9 +107,10 @@ pub trait Driver: Send + Sync {
     ) -> Result<Value, DriverError>;
     async fn rotate_key(&self, key_version: &str) -> Result<Value, DriverError>;
     async fn collect_status(&self, include_runtime_usage: bool) -> Result<Value, DriverError>;
+    /// The server's log past `after`, as a [`CollectedLogs`].
     async fn collect_logs(
         &self,
-        after_event_id: Option<i64>,
+        after: Option<&LogCursor>,
         limit: u16,
     ) -> Result<Value, DriverError>;
 }
@@ -94,10 +135,21 @@ impl PlatformDriver {
 
 #[async_trait]
 impl Driver for PlatformDriver {
-    async fn preflight(&self, target_revision: i64) -> Result<Value, DriverError> {
+    fn check_target(&self, target: &DeploymentTarget) -> Result<(), DriverError> {
         match self {
-            Self::Compose(driver) => driver.preflight(target_revision).await,
-            Self::Kubernetes(driver) => driver.preflight(target_revision).await,
+            Self::Compose(driver) => driver.check_target(target),
+            Self::Kubernetes(driver) => driver.check_target(target),
+        }
+    }
+
+    async fn preflight(
+        &self,
+        target_revision: i64,
+        target: &DeploymentTarget,
+    ) -> Result<Value, DriverError> {
+        match self {
+            Self::Compose(driver) => driver.preflight(target_revision, target).await,
+            Self::Kubernetes(driver) => driver.preflight(target_revision, target).await,
         }
     }
 
@@ -162,12 +214,12 @@ impl Driver for PlatformDriver {
 
     async fn collect_logs(
         &self,
-        after_event_id: Option<i64>,
+        after: Option<&LogCursor>,
         limit: u16,
     ) -> Result<Value, DriverError> {
         match self {
-            Self::Compose(driver) => driver.collect_logs(after_event_id, limit).await,
-            Self::Kubernetes(driver) => driver.collect_logs(after_event_id, limit).await,
+            Self::Compose(driver) => driver.collect_logs(after, limit).await,
+            Self::Kubernetes(driver) => driver.collect_logs(after, limit).await,
         }
     }
 }
@@ -195,15 +247,14 @@ impl ExternalSnapshotAdapter {
 
     async fn execute(&self, request: Value) -> Result<Value, DriverError> {
         let mut command = Command::new(&self.binary);
-        command
-            .arg("--protocol")
-            .arg(SNAPSHOT_ADAPTER_PROTOCOL)
-            .stdin(Stdio::piped())
-            .kill_on_drop(true);
-        let output = command_json_input(
+        command.arg("--protocol").arg(SNAPSHOT_ADAPTER_PROTOCOL);
+        let output = run_command(
             command,
-            serde_json::to_vec(&request)
-                .map_err(|error| DriverError::Configuration(error.to_string()))?,
+            Some(
+                serde_json::to_vec(&request)
+                    .map_err(|error| DriverError::Configuration(error.to_string()))?,
+            ),
+            DATA_LIMIT,
         )
         .await?;
         parse_stdout_json(output)
@@ -290,6 +341,15 @@ impl ComposeDriver {
         args: &[&str],
         release: Option<(&AgentRelease, &DeploymentTarget)>,
     ) -> Result<Value, DriverError> {
+        self.compose_within(COMMAND_LIMIT, args, release).await
+    }
+
+    async fn compose_within(
+        &self,
+        limit: Duration,
+        args: &[&str],
+        release: Option<(&AgentRelease, &DeploymentTarget)>,
+    ) -> Result<Value, DriverError> {
         let mut command = Command::new(&self.docker);
         command
             .current_dir(&self.root)
@@ -303,10 +363,9 @@ impl ComposeDriver {
             .arg("-f")
             .arg("compose.production.yaml")
             .arg("-f")
-            .arg(&self.runtime_override_file)
-            .kill_on_drop(true);
+            .arg(&self.runtime_override_file);
         if let Some((release, target)) = release {
-            self.validate_target(target)?;
+            self.check_target(target)?;
             if matches!(
                 target.spec.tls,
                 TlsConfig::AcmeHttp01 | TlsConfig::Existing { .. }
@@ -353,47 +412,7 @@ impl ComposeDriver {
                 );
         }
         command.args(args);
-        command_json(command).await
-    }
-
-    fn validate_target(&self, target: &DeploymentTarget) -> Result<(), DriverError> {
-        if target.metadata.id.is_empty() || target.spec.topology != DeploymentTopology::Compose {
-            return Err(DriverError::Configuration(
-                "agent received a non-Compose deployment target".into(),
-            ));
-        }
-        let platform = target.spec.compose.as_ref().ok_or_else(|| {
-            DriverError::Configuration("Compose platform settings are missing".into())
-        })?;
-        let deployment_root = canonical_directory(Path::new(&platform.deployment_root))?;
-        if deployment_root != self.root
-            || platform.project_name != self.project_name
-            || target.spec.public_url != self.public_url
-        {
-            return Err(DriverError::Configuration(
-                "DeploymentTarget does not match the enrolled Compose allowlist".into(),
-            ));
-        }
-        if !matches!(target.spec.secrets, SecretConfig::File { .. }) {
-            return Err(DriverError::Configuration(
-                "Compose currently requires the file SecretProvider".into(),
-            ));
-        }
-        if matches!(target.spec.tls, TlsConfig::AcmeDns01 { .. }) {
-            return Err(DriverError::Configuration(
-                "Compose ACME DNS-01 requires a separately allowlisted Caddy DNS build".into(),
-            ));
-        }
-        let configured_adapter = self
-            .snapshot_adapter
-            .as_ref()
-            .map(|adapter| adapter.adapter_ref.as_str());
-        if target.snapshot_adapter_ref() != configured_adapter {
-            return Err(DriverError::Configuration(
-                "snapshot adapter does not match the enrolled Compose allowlist".into(),
-            ));
-        }
-        Ok(())
+        run_command(command, None, limit).await
     }
 
     async fn create_external_snapshot(
@@ -466,13 +485,49 @@ impl ComposeDriver {
 
 #[async_trait]
 impl Driver for ComposeDriver {
-    async fn preflight(&self, target_revision: i64) -> Result<Value, DriverError> {
+    fn check_target(&self, target: &DeploymentTarget) -> Result<(), DriverError> {
+        check_topology(target, DeploymentTopology::Compose)?;
+        let platform = target.spec.compose.as_ref().ok_or_else(|| {
+            DriverError::Configuration("Compose platform settings are missing".into())
+        })?;
+        let deployment_root = canonical_directory(Path::new(&platform.deployment_root))?;
+        if deployment_root != self.root
+            || platform.project_name != self.project_name
+            || target.spec.public_url != self.public_url
+        {
+            return Err(DriverError::Configuration(
+                "DeploymentTarget does not match the enrolled Compose allowlist".into(),
+            ));
+        }
+        let configured_adapter = self
+            .snapshot_adapter
+            .as_ref()
+            .map(|adapter| adapter.adapter_ref.as_str());
+        if target.snapshot_adapter_ref() != configured_adapter {
+            return Err(DriverError::Configuration(
+                "snapshot adapter does not match the enrolled Compose allowlist".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn preflight(
+        &self,
+        target_revision: i64,
+        target: &DeploymentTarget,
+    ) -> Result<Value, DriverError> {
+        self.check_target(target)?;
         let mut version_command = Command::new(&self.docker);
         version_command.arg("compose").arg("version");
-        let version = command_json(version_command).await?;
-        let config = self.compose(&["config", "--quiet"], None).await?;
+        let version = run_command(version_command, None, COMMAND_LIMIT).await?;
+        // Rendered with the target's own values, as its deploy would be.
+        let release = target_release(target_revision, target);
+        let config = self
+            .compose(&["config", "--quiet"], Some((&release, target)))
+            .await?;
         Ok(json!({
             "targetRevision": target_revision,
+            "targetSha256": target_sha256(target)?,
             "docker": version,
             "config": config,
             "snapshotAdapter": self.snapshot_adapter.as_ref().map(|adapter| &adapter.adapter_ref)
@@ -484,7 +539,8 @@ impl Driver for ComposeDriver {
         release: &AgentRelease,
         target: &DeploymentTarget,
     ) -> Result<(), DriverError> {
-        self.compose(
+        self.compose_within(
+            ACTIVATION_LIMIT,
             &[
                 "up",
                 "-d",
@@ -507,31 +563,13 @@ impl Driver for ComposeDriver {
         let request = serde_json::to_string(&json!({ "backupId": backup_id }))
             .map_err(|error| DriverError::Configuration(error.to_string()))?;
         let output = self
-            .compose(
-                &[
-                    "exec",
-                    "-T",
-                    "cognia-server",
-                    "curl",
-                    "--silent",
-                    "--show-error",
-                    "--fail",
-                    "--insecure",
-                    "--request",
-                    "POST",
-                    "--header",
-                    "content-type: application/json",
-                    "--data",
-                    &request,
-                    "https://127.0.0.1:27890/operator/maintenance/backups",
-                ],
-                None,
-            )
+            .operator_request(DATA_LIMIT, "backups", &request)
             .await?;
         let mut result = parse_stdout_json(output)?;
-        self.create_external_snapshot(backup_id, &mut result)
-            .await?;
-        Ok(result)
+        match self.create_external_snapshot(backup_id, &mut result).await {
+            Ok(()) => Ok(result),
+            Err(error) => Err(snapshot_incomplete(result, error)),
+        }
     }
 
     async fn restore(
@@ -544,7 +582,10 @@ impl Driver for ComposeDriver {
         let release = active.map(|active| (active.release, active.target));
         // The override can survive a crash between stopping the server and starting it.
         if self.configures_volume(&volume_name).await? {
-            let readiness = self.activate_restored_volume(release).await?;
+            let readiness = self
+                .start_server(release)
+                .await
+                .map_err(resumed_switch_failed)?;
             return Ok(json!({
                 "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
                 "destinationVolumeId": volume_name,
@@ -565,14 +606,14 @@ impl Driver for ComposeDriver {
                 .arg(format!("dev.cognia.project={}", self.project_name))
                 .arg("--label")
                 .arg(format!("{RESTORE_POINT_LABEL}={recovery_point_id}"))
-                .arg(&volume_name)
-                .kill_on_drop(true);
-            command_json(create_volume).await?;
+                .arg(&volume_name);
+            run_command(create_volume, None, COMMAND_LIMIT).await?;
             let volume_mount = format!("{volume_name}:/restore");
             // The image's entrypoint is `cognia-server`: the arguments after
             // the service name are its subcommand, not another program.
             let output = self
-                .compose(
+                .compose_within(
+                    DATA_LIMIT,
                     &[
                         "run",
                         "--rm",
@@ -601,19 +642,12 @@ impl Driver for ComposeDriver {
     }
 
     async fn rotate_key(&self, key_version: &str) -> Result<Value, DriverError> {
-        self.compose(
-            &[
-                "exec",
-                "-T",
-                "cognia-server",
-                "cognia-server",
-                "rotate-key",
-                "--version",
-                key_version,
-            ],
-            None,
+        let request = serde_json::to_string(&json!({ "keyVersion": key_version }))
+            .map_err(|error| DriverError::Configuration(error.to_string()))?;
+        parse_stdout_json(
+            self.operator_request(COMMAND_LIMIT, "rotate-key", &request)
+                .await?,
         )
-        .await
     }
 
     async fn collect_status(&self, include_runtime_usage: bool) -> Result<Value, DriverError> {
@@ -626,19 +660,65 @@ impl Driver for ComposeDriver {
 
     async fn collect_logs(
         &self,
-        _after_event_id: Option<i64>,
+        after: Option<&LogCursor>,
         limit: u16,
     ) -> Result<Value, DriverError> {
-        let limit = limit.min(1000).to_string();
-        self.compose(
-            &["logs", "--no-color", "--tail", &limit, "cognia-server"],
-            None,
-        )
-        .await
+        let tail = log_tail(limit).to_string();
+        let mut args = vec![
+            "logs",
+            "--no-color",
+            "--no-log-prefix",
+            "--timestamps",
+            "--tail",
+            &tail,
+        ];
+        if let Some(after) = after {
+            args.extend(["--since", &after.timestamp]);
+        }
+        args.push("cognia-server");
+        collected_logs(&self.compose(&args, None).await?, after, limit)
     }
 }
 
+/// What the server container runs.
+#[derive(Debug, PartialEq)]
+struct RunningServer {
+    image: String,
+    data_volume: String,
+}
+
 impl ComposeDriver {
+    /// POST to the server's loopback operator surface, from inside its container.
+    async fn operator_request(
+        &self,
+        limit: Duration,
+        operation: &str,
+        request: &str,
+    ) -> Result<Value, DriverError> {
+        let command = operator_request_command(operation, request);
+        let args = ["exec", "-T", "cognia-server"]
+            .into_iter()
+            .chain(command.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        self.compose_within(limit, &args, None).await
+    }
+
+    /// `None` when the project has no server container, running or stopped.
+    async fn running_server(
+        &self,
+        release: Option<(&AgentRelease, &DeploymentTarget)>,
+    ) -> Result<Option<RunningServer>, DriverError> {
+        let listed = self
+            .compose(&["ps", "--all", "--quiet", "cognia-server"], release)
+            .await?;
+        let Some(container) = listed["stdout"].as_str().and_then(|ids| ids.lines().next()) else {
+            return Ok(None);
+        };
+        let mut inspect = Command::new(&self.docker);
+        inspect.args(["inspect", container]);
+        let inspected = parse_stdout_json(run_command(inspect, None, COMMAND_LIMIT).await?)?;
+        running_server(&inspected[0]).map(Some)
+    }
     /// Whether the runtime override already points the server's data at
     /// `volume_name`.
     async fn configures_volume(&self, volume_name: &str) -> Result<bool, DriverError> {
@@ -664,9 +744,8 @@ impl ComposeDriver {
         recovery_point_id: &str,
     ) -> Result<(), DriverError> {
         let mut list = Command::new(&self.docker);
-        list.args(["volume", "ls", "--format", "{{.Name}}\t{{.Labels}}"])
-            .kill_on_drop(true);
-        let listed = command_json(list).await?;
+        list.args(["volume", "ls", "--format", "{{.Name}}\t{{.Labels}}"]);
+        let listed = run_command(list, None, COMMAND_LIMIT).await?;
         let Some(labels) = volume_labels(
             listed
                 .get("stdout")
@@ -685,19 +764,19 @@ impl ComposeDriver {
             )));
         }
         let mut remove = Command::new(&self.docker);
-        remove
-            .args(["volume", "rm"])
-            .arg(volume_name)
-            .kill_on_drop(true);
-        command_json(remove).await?;
+        remove.args(["volume", "rm"]).arg(volume_name);
+        run_command(remove, None, COMMAND_LIMIT).await?;
         Ok(())
     }
 
-    async fn activate_restored_volume(
+    /// Start the server on what the runtime override names, and wait until it
+    /// is ready.
+    async fn start_server(
         &self,
         release: Option<(&AgentRelease, &DeploymentTarget)>,
     ) -> Result<Value, DriverError> {
-        self.compose(
+        self.compose_within(
+            ACTIVATION_LIMIT,
             &[
                 "up",
                 "-d",
@@ -721,41 +800,32 @@ impl ComposeDriver {
         let previous = tokio::fs::read(&self.runtime_override_file)
             .await
             .map_err(|error| DriverError::Configuration(error.to_string()))?;
-        self.compose(&["stop", "--timeout", "300", "cognia-server"], release)
-            .await?;
-        if let Err(error) = write_runtime_override(&self.runtime_override_file, volume_name).await {
-            let _ = self
-                .compose(&["up", "-d", "--no-deps", "cognia-server"], release)
-                .await;
-            return Err(error);
+        let before = self.running_server(release).await?;
+        let switch = async {
+            self.compose(&["stop", "--timeout", "300", "cognia-server"], release)
+                .await?;
+            write_runtime_override(&self.runtime_override_file, volume_name).await?;
+            self.start_server(release).await
         }
-        let activation = self.activate_restored_volume(release).await;
-        if let Err(primary) = activation {
+        .await;
+        let Err(primary) = switch else {
+            return Ok(());
+        };
+        let revert = async {
             restore_runtime_override(&self.runtime_override_file, &previous).await?;
-            let rollback = self
-                .compose(
-                    &[
-                        "up",
-                        "-d",
-                        "--no-deps",
-                        "--wait",
-                        "--wait-timeout",
-                        "300",
-                        "cognia-server",
-                    ],
-                    release,
-                )
-                .await;
-            return match rollback {
-                Ok(_) => Err(DriverError::Readiness(format!(
-                    "restored volume failed readiness and the previous volume was reactivated: {primary}"
-                ))),
-                Err(rollback) => Err(DriverError::Readiness(format!(
-                    "restored volume failed readiness: {primary}; reactivating the previous volume failed: {rollback}"
-                ))),
-            };
+            self.start_server(release).await?;
+            let after = self.running_server(release).await?.ok_or_else(|| {
+                DriverError::Readiness("the server has no container after the revert".into())
+            })?;
+            confirm_previous_server(
+                before.as_ref(),
+                release.map(|(release, _)| release.server_image.as_str()),
+                volume_name,
+                &after,
+            )
         }
-        Ok(())
+        .await;
+        Err(switch_failed(primary, revert))
     }
 }
 
@@ -803,30 +873,121 @@ impl KubernetesDriver {
     }
 
     async fn kubectl(&self, args: &[&str]) -> Result<Value, DriverError> {
-        let mut command = Command::new(&self.kubectl);
-        command
-            .arg("--namespace")
-            .arg(&self.namespace)
-            .args(args)
-            .kill_on_drop(true);
-        command_json(command).await
+        self.kubectl_within(COMMAND_LIMIT, args, None).await
     }
 
     async fn kubectl_input(&self, args: &[&str], input: &Value) -> Result<Value, DriverError> {
+        let input = serde_json::to_vec(input).map_err(|error| {
+            DriverError::Configuration(format!("serialize Kubernetes resource: {error}"))
+        })?;
+        self.kubectl_within(COMMAND_LIMIT, args, Some(input)).await
+    }
+
+    async fn kubectl_within(
+        &self,
+        limit: Duration,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Value, DriverError> {
         let mut command = Command::new(&self.kubectl);
-        command
-            .arg("--namespace")
-            .arg(&self.namespace)
-            .args(args)
-            .stdin(Stdio::piped())
-            .kill_on_drop(true);
-        command_json_input(
-            command,
-            serde_json::to_vec(input).map_err(|error| {
-                DriverError::Configuration(format!("serialize Kubernetes resource: {error}"))
-            })?,
+        command.arg("--namespace").arg(&self.namespace).args(args);
+        run_command(command, input, limit).await
+    }
+
+    /// POST to the server's loopback operator surface, from inside its pod.
+    async fn operator_request(
+        &self,
+        limit: Duration,
+        operation: &str,
+        request: &str,
+    ) -> Result<Value, DriverError> {
+        let command = operator_request_command(operation, request);
+        let args = ["exec", "statefulset/cognia-server", "--"]
+            .into_iter()
+            .chain(command.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        self.kubectl_within(limit, &args, None).await
+    }
+
+    async fn server_statefulset(&self) -> Result<Value, DriverError> {
+        parse_stdout_json(
+            self.kubectl(&["get", "statefulset/cognia-server", "-o", "json"])
+                .await?,
         )
-        .await
+    }
+
+    /// The named resource, or `None` when there is none.
+    async fn find(&self, kind: &str, name: &str) -> Result<Option<Value>, DriverError> {
+        let found = self
+            .kubectl(&["get", kind, name, "--ignore-not-found", "-o", "json"])
+            .await?;
+        let found = found["stdout"].as_str().unwrap_or_default();
+        if found.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(found).map(Some).map_err(|error| {
+            DriverError::Command(format!("kubectl get {kind} {name} was not JSON: {error}"))
+        })
+    }
+
+    /// The pod template revision the server should run, once the StatefulSet
+    /// controller has seen the last change of the template. Before that its
+    /// status still names an earlier one.
+    async fn wanted_revision(&self) -> Result<Option<String>, DriverError> {
+        let deadline = tokio::time::Instant::now() + REVISION_LIMIT;
+        loop {
+            let statefulset = self.server_statefulset().await?;
+            let seen = statefulset["status"]["observedGeneration"].as_i64();
+            if seen >= statefulset["metadata"]["generation"].as_i64() {
+                return Ok(statefulset["status"]["updateRevision"]
+                    .as_str()
+                    .map(str::to_owned));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DriverError::Readiness(format!(
+                    "the StatefulSet controller did not take up the new pod template within {} s",
+                    REVISION_LIMIT.as_secs()
+                )));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Delete the server pod if it is not ready and has another revision than
+    /// the template now names. With `OrderedReady`, the default pod management
+    /// policy, the controller waits for such a pod before it replaces it, so a
+    /// pod that can never become ready would block every later release and the
+    /// rollback from it
+    /// (https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback).
+    /// A ready pod is left to the controller, which replaces it itself.
+    async fn delete_stuck_pod(&self) -> Result<(), DriverError> {
+        let Some(wanted) = self.wanted_revision().await? else {
+            return Ok(());
+        };
+        let Some(pod) = self.find("pod", SERVER_POD).await? else {
+            return Ok(());
+        };
+        let Some(uid) = stuck_pod(&pod, &wanted) else {
+            return Ok(());
+        };
+        // Bound to this very pod: its successor has the same name.
+        let options = json!({
+            "apiVersion": "v1",
+            "kind": "DeleteOptions",
+            "preconditions": { "uid": uid }
+        });
+        let path = format!("/api/v1/namespaces/{}/pods/{SERVER_POD}", self.namespace);
+        let Err(error) = self
+            .kubectl_input(&["delete", "--raw", &path, "-f", "-"], &options)
+            .await
+        else {
+            return Ok(());
+        };
+        match self.find("pod", SERVER_POD).await? {
+            Some(pod) if pod["metadata"]["uid"].as_str() == Some(uid) => Err(error),
+            // It went away by itself.
+            _ => Ok(()),
+        }
     }
 
     async fn apply_target(
@@ -834,28 +995,10 @@ impl KubernetesDriver {
         target: &DeploymentTarget,
         release: &AgentRelease,
     ) -> Result<(), DriverError> {
-        if target.metadata.id.is_empty() || target.spec.topology != DeploymentTopology::Kubernetes {
-            return Err(DriverError::Configuration(
-                "agent received a non-Kubernetes deployment target".into(),
-            ));
-        }
+        self.check_target(target)?;
         let platform = target.spec.kubernetes.as_ref().ok_or_else(|| {
             DriverError::Configuration("Kubernetes platform settings are missing".into())
         })?;
-        if platform.namespace != self.namespace
-            || platform.storage_class_name != self.restore_storage_class_name
-            || target.snapshot_class_name() != Some(self.snapshot_class_name.as_str())
-            || target.spec.public_url != self.public_url
-        {
-            return Err(DriverError::Configuration(
-                "DeploymentTarget does not match the enrolled Kubernetes allowlist".into(),
-            ));
-        }
-        if !matches!(target.spec.secrets, SecretConfig::Kubernetes { .. }) {
-            return Err(DriverError::Configuration(
-                "Kubernetes currently requires the kubernetes SecretProvider".into(),
-            ));
-        }
         let tls_secret = match &target.spec.tls {
             TlsConfig::Ingress { secret_ref } | TlsConfig::Existing { secret_ref } => secret_ref,
             _ => {
@@ -894,18 +1037,16 @@ impl KubernetesDriver {
             &ingress_patch,
         ])
         .await?;
-        if let Some(runtime_class) = &platform.runtime_class_name {
-            validate_dns_name("runtime class", runtime_class)?;
-            let runtime_patch = serde_json::to_string(&json!([
-                { "op": "add", "path": "/spec/template/spec/runtimeClassName", "value": runtime_class }
-            ]))
-            .map_err(|error| DriverError::Configuration(error.to_string()))?;
+        if let Some(patch) = runtime_class_patch(
+            &self.server_statefulset().await?,
+            platform.runtime_class_name.as_deref(),
+        ) {
             self.kubectl(&[
                 "patch",
                 "statefulset/cognia-server",
-                "--type=json",
+                "--type=merge",
                 "-p",
-                &runtime_patch,
+                &patch.to_string(),
             ])
             .await?;
         }
@@ -947,14 +1088,45 @@ impl KubernetesDriver {
     /// names in its volumes, else its own claim template's (the configured
     /// data PVC).
     async fn mounted_data_pvc(&self) -> Result<String, DriverError> {
-        let statefulset = parse_stdout_json(
-            self.kubectl(&["get", "statefulset/cognia-server", "-o", "json"])
-                .await?,
-        )?;
-        mounted_data_pvc(&statefulset, &self.data_pvc_name)
+        mounted_data_pvc(&self.server_statefulset().await?, &self.data_pvc_name)
     }
 
-    async fn activate_restored_volume(&self) -> Result<Value, DriverError> {
+    /// Scale the server to zero and confirm no pod is left: the data volume has
+    /// one writer, and the mount is changed only while there is none.
+    async fn stop_server(&self) -> Result<(), DriverError> {
+        self.kubectl(&["scale", "statefulset/cognia-server", "--replicas=0"])
+            .await?;
+        let waited = self
+            .kubectl(&[
+                "wait",
+                "--for=delete",
+                "pod",
+                "-l",
+                "app=cognia-server",
+                "--timeout=300s",
+            ])
+            .await;
+        // `kubectl wait` also fails when the pod was gone before it looked, so
+        // the pod list decides.
+        let pods = self
+            .kubectl(&["get", "pods", "-l", "app=cognia-server", "-o", "name"])
+            .await?;
+        match pods["stdout"].as_str().map(str::trim) {
+            Some("") => Ok(()),
+            left => Err(DriverError::Readiness(format!(
+                "the server pod did not stop ({}): {}",
+                left.unwrap_or_default(),
+                waited.err().map_or_else(
+                    || "it was still listed".to_owned(),
+                    |error| error.to_string()
+                )
+            ))),
+        }
+    }
+
+    /// Scale the server to one on what its pod template names, and wait until
+    /// it is ready.
+    async fn start_server(&self) -> Result<Value, DriverError> {
         self.kubectl(&["scale", "statefulset/cognia-server", "--replicas=1"])
             .await?;
         self.kubectl(&[
@@ -967,107 +1139,85 @@ impl KubernetesDriver {
         http_ready_smoke(&self.client, &self.public_url).await
     }
 
-    async fn switch_data_volume(&self, pvc_name: &str) -> Result<(), DriverError> {
-        let current = self
-            .kubectl(&[
-                "get",
-                "statefulset/cognia-server",
-                "-o",
-                "jsonpath={.spec.template.spec.containers[0].volumeMounts[?(@.mountPath=='/data')].name}",
-            ])
-            .await?
-            .get("stdout")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| DriverError::Configuration("server data volume mount not found".into()))?
-            .to_owned();
-        let volume_name = safe_resource_name("data", pvc_name)?;
-        self.kubectl(&["scale", "statefulset/cognia-server", "--replicas=0"])
-            .await?;
-        let _ = self
-            .kubectl(&[
-                "wait",
-                "--for=delete",
-                "pod",
-                "-l",
-                "app=cognia-server",
-                "--timeout=300s",
-            ])
-            .await;
-        let patch = json!([
-            {
-                "op": "test",
-                "path": "/spec/template/spec/containers/0/volumeMounts/0/mountPath",
-                "value": "/data"
-            },
-            {
-                "op": "replace",
-                "path": "/spec/template/spec/containers/0/volumeMounts/0/name",
-                "value": volume_name
-            },
-            {
-                "op": "add",
-                "path": "/spec/template/spec/volumes/-",
-                "value": {
-                    "name": volume_name,
-                    "persistentVolumeClaim": { "claimName": pvc_name }
-                }
-            }
-        ]);
-        let patch_text = serde_json::to_string(&patch)
-            .map_err(|error| DriverError::Configuration(error.to_string()))?;
-        let switched = self
-            .kubectl(&[
-                "patch",
-                "statefulset/cognia-server",
-                "--type=json",
-                "-p",
-                &patch_text,
-            ])
-            .await;
-        if let Err(error) = switched {
-            let _ = self
-                .kubectl(&["scale", "statefulset/cognia-server", "--replicas=1"])
-                .await;
-            return Err(error);
-        }
-        let activation = self.activate_restored_volume().await;
-        if let Err(primary) = activation {
-            let _ = self
-                .kubectl(&["scale", "statefulset/cognia-server", "--replicas=0"])
-                .await;
-            let rollback = json!([
-                {
-                    "op": "replace",
-                    "path": "/spec/template/spec/containers/0/volumeMounts/0/name",
-                    "value": current
-                }
-            ]);
-            let rollback_text = serde_json::to_string(&rollback)
-                .map_err(|error| DriverError::Configuration(error.to_string()))?;
-            let _ = self
-                .kubectl(&[
-                    "patch",
-                    "statefulset/cognia-server",
-                    "--type=json",
-                    "-p",
-                    &rollback_text,
-                ])
-                .await;
-            let _ = self
-                .kubectl(&["scale", "statefulset/cognia-server", "--replicas=1"])
-                .await;
-            return Err(DriverError::Readiness(format!(
-                "restored volume failed readiness and traffic was rolled back: {primary}"
-            )));
-        }
+    async fn patch_server(&self, patch: &Value) -> Result<(), DriverError> {
+        self.kubectl(&[
+            "patch",
+            "statefulset/cognia-server",
+            "--type=json",
+            "-p",
+            &patch.to_string(),
+        ])
+        .await?;
         Ok(())
+    }
+
+    async fn switch_data_volume(&self, pvc_name: &str) -> Result<(), DriverError> {
+        let statefulset = self.server_statefulset().await?;
+        let before = RunningServer {
+            image: server_image(&statefulset)?,
+            data_volume: mounted_data_pvc(&statefulset, &self.data_pvc_name)?,
+        };
+        let (_, previous_mount) = data_mount(&statefulset)?;
+        let volume_name = safe_resource_name("data", pvc_name)?;
+        let patch = switch_data_volume_patch(&statefulset, &volume_name, pvc_name)?;
+        let switch = async {
+            self.stop_server().await?;
+            self.patch_server(&patch).await?;
+            self.start_server().await
+        }
+        .await;
+        let Err(primary) = switch else {
+            return Ok(());
+        };
+        let revert = async {
+            self.stop_server().await?;
+            let switched = self.server_statefulset().await?;
+            if let Some(patch) =
+                revert_data_volume_patch(&switched, &previous_mount, &volume_name)?
+            {
+                self.patch_server(&patch).await?;
+            }
+            self.start_server().await?;
+            let reverted = self.server_statefulset().await?;
+            let after = RunningServer {
+                image: server_image(&reverted)?,
+                data_volume: mounted_data_pvc(&reverted, &self.data_pvc_name)?,
+            };
+            confirm_previous_server(Some(&before), None, pvc_name, &after)
+        }
+        .await;
+        Err(switch_failed(primary, revert))
     }
 }
 
 #[async_trait]
 impl Driver for KubernetesDriver {
-    async fn preflight(&self, target_revision: i64) -> Result<Value, DriverError> {
+    fn check_target(&self, target: &DeploymentTarget) -> Result<(), DriverError> {
+        check_topology(target, DeploymentTopology::Kubernetes)?;
+        let platform = target.spec.kubernetes.as_ref().ok_or_else(|| {
+            DriverError::Configuration("Kubernetes platform settings are missing".into())
+        })?;
+        if platform.namespace != self.namespace
+            || platform.storage_class_name != self.restore_storage_class_name
+            || target.snapshot_class_name() != Some(self.snapshot_class_name.as_str())
+            || target.spec.public_url != self.public_url
+        {
+            return Err(DriverError::Configuration(
+                "DeploymentTarget does not match the enrolled Kubernetes allowlist".into(),
+            ));
+        }
+        if let Some(runtime_class) = &platform.runtime_class_name {
+            validate_dns_name("runtime class", runtime_class)?;
+        }
+        Ok(())
+    }
+
+    async fn preflight(
+        &self,
+        target_revision: i64,
+        target: &DeploymentTarget,
+    ) -> Result<Value, DriverError> {
+        self.check_target(target)?;
         let version = self.kubectl(&["version", "--client", "-o", "json"]).await?;
         let access = self
             .kubectl(&["auth", "can-i", "update", "statefulset/cognia-server"])
@@ -1085,6 +1235,7 @@ impl Driver for KubernetesDriver {
             .await?;
         Ok(json!({
             "targetRevision": target_revision,
+            "targetSha256": target_sha256(target)?,
             "kubectl": version,
             "access": access,
             "snapshotApi": snapshot_api,
@@ -1103,6 +1254,7 @@ impl Driver for KubernetesDriver {
             let args = command.iter().map(String::as_str).collect::<Vec<_>>();
             self.kubectl(&args).await?;
         }
+        self.delete_stuck_pod().await?;
         self.kubectl(&[
             "rollout",
             "status",
@@ -1121,51 +1273,13 @@ impl Driver for KubernetesDriver {
         let request = serde_json::to_string(&json!({ "backupId": backup_id }))
             .map_err(|error| DriverError::Configuration(error.to_string()))?;
         let output = self
-            .kubectl(&[
-                "exec",
-                "statefulset/cognia-server",
-                "--",
-                "curl",
-                "--silent",
-                "--show-error",
-                "--fail",
-                "--insecure",
-                "--request",
-                "POST",
-                "--header",
-                "content-type: application/json",
-                "--data",
-                &request,
-                "https://127.0.0.1:27890/operator/maintenance/backups",
-            ])
+            .operator_request(DATA_LIMIT, "backups", &request)
             .await?;
         let mut result = parse_stdout_json(output)?;
-        let snapshot_name = safe_resource_name("snapshot", backup_id)?;
-        // The volume the server uses now: after a restore that is the
-        // restored PVC, not the one the agent was configured with.
-        let source_pvc = self.mounted_data_pvc().await?;
-        let snapshot =
-            volume_snapshot_manifest(&snapshot_name, &self.snapshot_class_name, &source_pvc);
-        self.kubectl_input(&["create", "-f", "-"], &snapshot)
-            .await?;
-        self.kubectl(&[
-            "wait",
-            "--for=jsonpath={.status.readyToUse}=true",
-            &format!("volumesnapshot/{snapshot_name}"),
-            "--timeout=300s",
-        ])
-        .await?;
-        let taken = parse_stdout_json(
-            self.kubectl(&[
-                "get",
-                &format!("volumesnapshot/{snapshot_name}"),
-                "-o",
-                "json",
-            ])
-            .await?,
-        )?;
-        append_snapshot_recovery_point(&mut result, &snapshot_name, &source_pvc, &taken)?;
-        Ok(result)
+        match self.create_csi_snapshot(backup_id, &mut result).await {
+            Ok(()) => Ok(result),
+            Err(error) => Err(snapshot_incomplete(result, error)),
+        }
     }
 
     async fn restore(
@@ -1180,7 +1294,10 @@ impl Driver for KubernetesDriver {
         validate_dns_name("destination PVC", destination_volume_id)?;
         // The pod template can already select the PVC with the StatefulSet still at zero.
         if self.mounted_data_pvc().await? == destination_volume_id {
-            let readiness = self.activate_restored_volume().await?;
+            let readiness = self
+                .start_server()
+                .await
+                .map_err(resumed_switch_failed)?;
             return Ok(json!({
                 "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
                 "destinationVolumeId": destination_volume_id,
@@ -1197,26 +1314,7 @@ impl Driver for KubernetesDriver {
             "--wait=true",
         ])
         .await?;
-        let existing = self
-            .kubectl(&[
-                "get",
-                "pvc",
-                destination_volume_id,
-                "--ignore-not-found",
-                "-o",
-                "json",
-            ])
-            .await?;
-        let existing = existing
-            .get("stdout")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if !existing.is_empty() {
-            let pvc: Value = serde_json::from_str(&existing).map_err(|error| {
-                DriverError::Command(format!("kubectl get pvc was not JSON: {error}"))
-            })?;
+        if let Some(pvc) = self.find("pvc", destination_volume_id).await? {
             if pvc["metadata"]["annotations"][RESTORE_POINT_LABEL].as_str()
                 != Some(recovery_point_id)
             {
@@ -1276,16 +1374,12 @@ impl Driver for KubernetesDriver {
     }
 
     async fn rotate_key(&self, key_version: &str) -> Result<Value, DriverError> {
-        self.kubectl(&[
-            "exec",
-            "statefulset/cognia-server",
-            "--",
-            "cognia-server",
-            "rotate-key",
-            "--version",
-            key_version,
-        ])
-        .await
+        let request = serde_json::to_string(&json!({ "keyVersion": key_version }))
+            .map_err(|error| DriverError::Configuration(error.to_string()))?;
+        parse_stdout_json(
+            self.operator_request(COMMAND_LIMIT, "rotate-key", &request)
+                .await?,
+        )
     }
 
     async fn collect_status(&self, include_runtime_usage: bool) -> Result<Value, DriverError> {
@@ -1299,17 +1393,307 @@ impl Driver for KubernetesDriver {
 
     async fn collect_logs(
         &self,
-        _after_event_id: Option<i64>,
+        after: Option<&LogCursor>,
         limit: u16,
     ) -> Result<Value, DriverError> {
-        self.kubectl(&[
+        let tail = log_tail(limit).to_string();
+        let mut args = vec![
             "logs",
             "statefulset/cognia-server",
+            "--timestamps",
             "--tail",
-            &limit.min(1000).to_string(),
-        ])
-        .await
+            &tail,
+        ];
+        if let Some(after) = after {
+            // Rounded down to the second by the API server; the lines before
+            // the cursor are dropped here.
+            args.extend(["--since-time", &after.timestamp]);
+        }
+        collected_logs(&self.kubectl(&args).await?, after, limit)
     }
+}
+
+impl KubernetesDriver {
+    async fn create_csi_snapshot(
+        &self,
+        backup_id: &str,
+        result: &mut Value,
+    ) -> Result<(), DriverError> {
+        let snapshot_name = safe_resource_name("snapshot", backup_id)?;
+        // The volume the server uses now: after a restore that is the
+        // restored PVC, not the one the agent was configured with.
+        let source_pvc = self.mounted_data_pvc().await?;
+        match self.find("volumesnapshot", &snapshot_name).await? {
+            // The name holds the backup ID, so an interrupted attempt of this
+            // same backup took it. What it took is the recovery point.
+            Some(taken)
+                if taken["spec"]["source"]["persistentVolumeClaimName"].as_str()
+                    == Some(source_pvc.as_str()) => {}
+            Some(taken) => {
+                return Err(DriverError::Configuration(format!(
+                    "VolumeSnapshot {snapshot_name} already exists and is of another source, {}",
+                    taken["spec"]["source"]
+                )))
+            }
+            None => {
+                let snapshot =
+                    volume_snapshot_manifest(&snapshot_name, &self.snapshot_class_name, &source_pvc);
+                self.kubectl_input(&["create", "-f", "-"], &snapshot)
+                    .await?;
+            }
+        }
+        self.kubectl(&[
+            "wait",
+            "--for=jsonpath={.status.readyToUse}=true",
+            &format!("volumesnapshot/{snapshot_name}"),
+            "--timeout=300s",
+        ])
+        .await?;
+        let taken = parse_stdout_json(
+            self.kubectl(&[
+                "get",
+                &format!("volumesnapshot/{snapshot_name}"),
+                "-o",
+                "json",
+            ])
+            .await?,
+        )?;
+        append_snapshot_recovery_point(result, &snapshot_name, &source_pvc, &taken)
+    }
+}
+
+/// Refuse a target of another topology, or one naming a provider this
+/// topology's driver does not carry out.
+fn check_topology(
+    target: &DeploymentTarget,
+    topology: DeploymentTopology,
+) -> Result<(), DriverError> {
+    if target.metadata.id.is_empty() || target.spec.topology != topology {
+        return Err(DriverError::Configuration(format!(
+            "the deployment target is not a {} target",
+            topology.as_str()
+        )));
+    }
+    let refused = target
+        .unsupported_providers()
+        .into_iter()
+        .filter_map(|issue| match issue {
+            ProductionCertificationIssue::UnsupportedProvider {
+                field, provider, ..
+            } => Some(format!("{field}.provider {provider}")),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(DriverError::Configuration(format!(
+            "a {} target does not support {}",
+            topology.as_str(),
+            refused.join(" or ")
+        )))
+    }
+}
+
+/// The release a deploy of `target` at `target_revision` runs.
+fn target_release(target_revision: i64, target: &DeploymentTarget) -> AgentRelease {
+    let images = &target.spec.images;
+    AgentRelease {
+        server_image: images.server.clone(),
+        runner_image: images.runner.clone(),
+        workspace_runtime_image: images.workspace_runtime.clone(),
+        agent_bundle_image: images.agent_bundle.clone(),
+        retained_agent_bundle_images: Vec::new(),
+        config_revision: target_revision.to_string(),
+    }
+}
+
+/// Identifies the configuration a preflight really checked.
+fn target_sha256(target: &DeploymentTarget) -> Result<String, DriverError> {
+    use sha2::{Digest as _, Sha256};
+    let bytes = serde_json::to_vec(target)
+        .map_err(|error| DriverError::Configuration(error.to_string()))?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+fn operator_request_command(operation: &str, request: &str) -> Vec<String> {
+    [
+        "curl",
+        "--silent",
+        "--show-error",
+        // The server's JSON error says what went wrong; `--fail` would drop it.
+        "--fail-with-body",
+        "--insecure",
+        "--request",
+        "POST",
+        "--header",
+        "content-type: application/json",
+        "--data",
+        request,
+        &format!("https://127.0.0.1:27890/operator/maintenance/{operation}"),
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
+/// The object backup is done and stays a recovery point of its own, whatever
+/// happened to the volume snapshot after it.
+fn snapshot_incomplete(completed: Value, error: DriverError) -> DriverError {
+    DriverError::Incomplete {
+        completed,
+        reason: format!("the object backup finished, the volume snapshot did not: {error}"),
+    }
+}
+
+/// A restore that was interrupted after it switched volumes no longer knows
+/// what ran before, so it cannot put that back.
+fn resumed_switch_failed(error: DriverError) -> DriverError {
+    DriverError::RevertFailed(format!(
+        "the server was already switched to the restored volume and did not become ready; \
+         the previous volume was not put back: {error}"
+    ))
+}
+
+fn switch_failed(primary: DriverError, revert: Result<(), DriverError>) -> DriverError {
+    match revert {
+        Ok(()) => DriverError::Reverted(format!(
+            "the restored volume was not put in service, and the previous volume and image were \
+             checked to be running and ready again: {primary}"
+        )),
+        Err(revert) => DriverError::RevertFailed(format!(
+            "the restored volume was not put in service: {primary}; \
+             the previous volume could not be confirmed in service: {revert}"
+        )),
+    }
+}
+
+/// Whether the server that answers after a revert is the one from before the
+/// switch. `release_image` is the image a Compose start was given, which
+/// decides over what an unverified release left running.
+fn confirm_previous_server(
+    before: Option<&RunningServer>,
+    release_image: Option<&str>,
+    restored_volume: &str,
+    after: &RunningServer,
+) -> Result<(), DriverError> {
+    let volume_reverted = match before {
+        Some(before) => before.data_volume == after.data_volume,
+        None => after.data_volume != restored_volume,
+    };
+    if !volume_reverted {
+        return Err(DriverError::Readiness(format!(
+            "the server runs on volume {}",
+            after.data_volume
+        )));
+    }
+    let expected_image = release_image.or(before.map(|before| before.image.as_str()));
+    if expected_image.is_some_and(|image| image != after.image) {
+        return Err(DriverError::Readiness(format!(
+            "the server runs image {}",
+            after.image
+        )));
+    }
+    Ok(())
+}
+
+/// The image and `/data` volume in one `docker inspect` entry.
+fn running_server(container: &Value) -> Result<RunningServer, DriverError> {
+    let mount = container["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|mount| mount["Destination"] == "/data")
+        .ok_or_else(|| {
+            DriverError::Configuration("the server container has no /data mount".into())
+        })?;
+    // A bind mount has no volume name.
+    let data_volume = mount["Name"]
+        .as_str()
+        .or_else(|| mount["Source"].as_str())
+        .unwrap_or_default();
+    Ok(RunningServer {
+        image: container["Config"]["Image"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        data_volume: data_volume.to_owned(),
+    })
+}
+
+/// How many lines to ask the platform for: one more than wanted, which tells
+/// whether new lines had to be left out.
+fn log_tail(limit: u16) -> usize {
+    usize::from(limit.clamp(1, 1000)) + 1
+}
+
+/// The lines of `output` past `after`, at most `limit`, oldest first.
+fn collected_logs(
+    output: &Value,
+    after: Option<&LogCursor>,
+    limit: u16,
+) -> Result<Value, DriverError> {
+    let limit = log_tail(limit) - 1;
+    // The container's stderr arrives on Compose's own, whose messages carry no
+    // timestamp.
+    let mut lines = ["stdout", "stderr"]
+        .into_iter()
+        .filter_map(|stream| output[stream].as_str())
+        .flat_map(str::lines)
+        .filter_map(|line| {
+            let (timestamp, message) = line.split_once(' ').unwrap_or((line, ""));
+            let at = DateTime::parse_from_rfc3339(timestamp).ok()?;
+            Some((
+                at,
+                CollectedLogLine {
+                    timestamp: timestamp.to_owned(),
+                    message: message.to_owned(),
+                },
+            ))
+        })
+        .collect::<Vec<(DateTime<FixedOffset>, _)>>();
+    lines.sort_by_key(|(at, _)| *at);
+
+    let mut known = match after {
+        Some(cursor) => Some((
+            DateTime::parse_from_rfc3339(&cursor.timestamp).map_err(|error| {
+                DriverError::Configuration(format!("log cursor is not a timestamp: {error}"))
+            })?,
+            cursor.lines,
+        )),
+        None => None,
+    };
+    if let Some((cursor, collected)) = known.as_mut() {
+        let mut to_skip = *collected;
+        lines.retain(|(at, _)| {
+            if at == &*cursor && to_skip > 0 {
+                to_skip -= 1;
+                return false;
+            }
+            at >= &*cursor
+        });
+    }
+    let truncated = after.is_some() && lines.len() > limit;
+    lines.drain(..lines.len().saturating_sub(limit));
+
+    let cursor = match lines.last() {
+        None => after.cloned(),
+        Some((last, line)) => {
+            let here = lines.iter().filter(|(at, _)| at == last).count();
+            let before = known
+                .filter(|(cursor, _)| cursor == last)
+                .map_or(0, |(_, collected)| collected);
+            Some(LogCursor {
+                timestamp: line.timestamp.clone(),
+                lines: before + u32::try_from(here).unwrap_or(u32::MAX),
+            })
+        }
+    };
+    serde_json::to_value(CollectedLogs {
+        lines: lines.into_iter().map(|(_, line)| line).collect(),
+        cursor,
+        truncated,
+    })
+    .map_err(|error| DriverError::Command(error.to_string()))
 }
 
 /// The labels of `name` in `docker volume ls --format '{{.Name}}\t{{.Labels}}'`
@@ -1492,43 +1876,74 @@ pub(crate) async fn http_ready_smoke(
         .map_err(|error| DriverError::Readiness(error.to_string()))
 }
 
-async fn command_json(mut command: Command) -> Result<Value, DriverError> {
-    let output = command
-        .output()
-        .await
-        .map_err(|error| DriverError::Command(error.to_string()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if !output.status.success() {
-        return Err(DriverError::Command(format!(
-            "exit={:?}; stderr={stderr}",
-            output.status.code()
-        )));
-    }
-    Ok(json!({ "stdout": stdout, "stderr": stderr }))
-}
-
-async fn command_json_input(mut command: Command, input: Vec<u8>) -> Result<Value, DriverError> {
+/// Run `command` with `input` on its stdin and read both of its streams, for
+/// at most `limit`.
+async fn run_command(
+    mut command: Command,
+    input: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<Value, DriverError> {
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
     let mut child = command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
-        .map_err(|error| DriverError::Command(error.to_string()))?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| DriverError::Command("platform command stdin is unavailable".into()))?
-        .write_all(&input)
-        .await
-        .map_err(|error| DriverError::Command(format!("write platform command stdin: {error}")))?;
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|error| DriverError::Command(error.to_string()))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        .map_err(|error| DriverError::Command(format!("{program}: {error}")))?;
+    let stdin = child.stdin.take();
+    let feed = async {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            match stdin.write_all(&input).await {
+                // A command that ends without reading says why on its own.
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let finished = tokio::time::timeout(limit, async {
+        tokio::try_join!(feed, child.wait_with_output())
+    })
+    .await;
+    let output = match finished {
+        Ok(Ok(((), output))) => output,
+        Ok(Err(error)) => return Err(DriverError::Command(format!("{program}: {error}"))),
+        Err(_) => {
+            return Err(DriverError::TimedOut(format!(
+                "{program} did not end within {} s and was stopped",
+                limit.as_secs()
+            )))
+        }
+    };
+    // PostgreSQL stores no NUL, and a result goes there.
+    let text = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .trim()
+            .replace('\0', "\u{fffd}")
+    };
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     if !output.status.success() {
+        let detail = [stderr, stdout].map(|stream| {
+            let mut end = stream.len().min(4096);
+            while !stream.is_char_boundary(end) {
+                end -= 1;
+            }
+            stream[..end].to_owned()
+        });
         return Err(DriverError::Command(format!(
-            "exit={:?}; stderr={stderr}",
-            output.status.code()
+            "exit={:?}; stderr={}; stdout={}",
+            output.status.code(),
+            detail[0],
+            detail[1]
         )));
     }
     Ok(json!({ "stdout": stdout, "stderr": stderr }))
@@ -1636,16 +2051,120 @@ fn restore_pvc_manifest(
     })
 }
 
-/// The PVC mounted at `/data` in a `cognia-server` StatefulSet.
-fn mounted_data_pvc(statefulset: &Value, claim_template_pvc: &str) -> Result<String, DriverError> {
-    let spec = &statefulset["spec"]["template"]["spec"];
-    let mount = spec["containers"][0]["volumeMounts"]
+/// Index and volume name of the `/data` mount in a `cognia-server` StatefulSet.
+fn data_mount(statefulset: &Value) -> Result<(usize, String), DriverError> {
+    statefulset["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|mount| mount["mountPath"] == "/data")
-        .and_then(|mount| mount["name"].as_str())
-        .ok_or_else(|| DriverError::Configuration("server data volume mount not found".into()))?;
+        .enumerate()
+        .find(|(_, mount)| mount["mountPath"] == "/data")
+        .and_then(|(index, mount)| Some((index, mount["name"].as_str()?.to_owned())))
+        .ok_or_else(|| DriverError::Configuration("server data volume mount not found".into()))
+}
+
+fn server_image(statefulset: &Value) -> Result<String, DriverError> {
+    statefulset["spec"]["template"]["spec"]["containers"][0]["image"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| DriverError::Configuration("server image not found".into()))
+}
+
+/// JSON Patch that mounts `pvc_name` at `/data` as volume `volume_name`.
+fn switch_data_volume_patch(
+    statefulset: &Value,
+    volume_name: &str,
+    pvc_name: &str,
+) -> Result<Value, DriverError> {
+    let (index, _) = data_mount(statefulset)?;
+    let mount = format!("/spec/template/spec/containers/0/volumeMounts/{index}");
+    Ok(json!([
+        { "op": "test", "path": format!("{mount}/mountPath"), "value": "/data" },
+        { "op": "replace", "path": format!("{mount}/name"), "value": volume_name },
+        {
+            "op": "add",
+            "path": "/spec/template/spec/volumes/-",
+            "value": {
+                "name": volume_name,
+                "persistentVolumeClaim": { "claimName": pvc_name }
+            }
+        }
+    ]))
+}
+
+/// JSON Patch that undoes [`switch_data_volume_patch`]: the mount, and the
+/// volume it added, which would otherwise keep the pod waiting for the PVC that
+/// just failed. `None` when the switch never changed the template.
+fn revert_data_volume_patch(
+    statefulset: &Value,
+    previous_mount: &str,
+    volume_name: &str,
+) -> Result<Option<Value>, DriverError> {
+    let (index, mounted) = data_mount(statefulset)?;
+    if mounted == previous_mount {
+        return Ok(None);
+    }
+    let mount = format!("/spec/template/spec/containers/0/volumeMounts/{index}");
+    let mut patch = vec![
+        json!({ "op": "test", "path": format!("{mount}/mountPath"), "value": "/data" }),
+        json!({ "op": "replace", "path": format!("{mount}/name"), "value": previous_mount }),
+    ];
+    if let Some(added) = statefulset["spec"]["template"]["spec"]["volumes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .position(|volume| volume["name"] == volume_name)
+    {
+        patch.push(json!({
+            "op": "remove",
+            "path": format!("/spec/template/spec/volumes/{added}")
+        }));
+    }
+    Ok(Some(Value::Array(patch)))
+}
+
+/// The UID of `pod` when it is not ready, is not going away already, and was
+/// made from another pod template than `wanted`.
+fn stuck_pod<'a>(pod: &'a Value, wanted: &str) -> Option<&'a str> {
+    let metadata = &pod["metadata"];
+    let revision = metadata["labels"]["controller-revision-hash"].as_str()?;
+    let ready = pod["status"]["conditions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|condition| condition["type"] == "Ready" && condition["status"] == "True");
+    if ready || revision == wanted || metadata["deletionTimestamp"].is_string() {
+        return None;
+    }
+    metadata["uid"].as_str()
+}
+
+/// Merge patch that gives the pod template the runtime class a release asks
+/// for. A release that names none gets what the template had before any release
+/// set one, which an overlay may own; see [`RUNTIME_CLASS_BASE_ANNOTATION`].
+/// `None` when nothing has to change.
+fn runtime_class_patch(statefulset: &Value, wanted: Option<&str>) -> Option<Value> {
+    let live = statefulset["spec"]["template"]["spec"]["runtimeClassName"].as_str();
+    let base = statefulset["metadata"]["annotations"][RUNTIME_CLASS_BASE_ANNOTATION].as_str();
+    let patch = |runtime_class: Option<&str>, base: Option<&str>| {
+        // `null` deletes the key under a merge patch.
+        json!({
+            "metadata": { "annotations": { RUNTIME_CLASS_BASE_ANNOTATION: base } },
+            "spec": { "template": { "spec": { "runtimeClassName": runtime_class } } }
+        })
+    };
+    match (wanted, base) {
+        (Some(wanted), _) if live == Some(wanted) => None,
+        (Some(wanted), base) => Some(patch(Some(wanted), base.or(live).or(Some("")))),
+        (None, Some(base)) => Some(patch(Some(base).filter(|base| !base.is_empty()), None)),
+        (None, None) => None,
+    }
+}
+
+/// The PVC mounted at `/data` in a `cognia-server` StatefulSet.
+fn mounted_data_pvc(statefulset: &Value, claim_template_pvc: &str) -> Result<String, DriverError> {
+    let spec = &statefulset["spec"]["template"]["spec"];
+    let (_, mount) = data_mount(statefulset)?;
     if let Some(volume) = spec["volumes"]
         .as_array()
         .into_iter()
@@ -2467,8 +2986,8 @@ esac
                 "jobs",
                 &["create", "get", "list", "watch", "delete"],
             ),
-            // wait --for=delete, exec, logs.
-            ("", "pods", &["get", "list", "watch"]),
+            // wait --for=delete, exec, logs, and delete_stuck_pod.
+            ("", "pods", &["get", "list", "watch", "delete"]),
             ("", "pods/exec", &["create"]),
             ("", "pods/log", &["get"]),
             // The restore PVC, and a retried restore's leftover.
@@ -2487,5 +3006,42 @@ esac
                 );
             }
         }
+    }
+
+    /// A command that hangs is stopped at its limit and said to be unknown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_hangs_is_stopped_at_its_limit() {
+        use super::{run_command, DriverError};
+        use std::time::{Duration, Instant};
+        let mut sleep = tokio::process::Command::new("sleep");
+        sleep.arg("30");
+        let started = Instant::now();
+        let result = run_command(sleep, None, Duration::from_millis(200)).await;
+        assert!(matches!(result, Err(DriverError::TimedOut(_))), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Input and both streams move at the same time: a command that answers
+    /// while it still reads would otherwise fill a pipe and hang.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_gets_its_input_while_its_output_is_read() {
+        use super::{run_command, COMMAND_LIMIT};
+        let input = "x".repeat(1 << 20);
+        let cat = tokio::process::Command::new("cat");
+        let output = run_command(cat, Some(input.clone().into_bytes()), COMMAND_LIMIT)
+            .await
+            .unwrap();
+        assert!(output["stdout"] == input);
+
+        // One that never reads its input still says why it failed.
+        let mut refuses = tokio::process::Command::new("sh");
+        refuses.args(["-c", "echo refused >&2; exit 3"]);
+        let error = run_command(refuses, Some(input.into_bytes()), COMMAND_LIMIT)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refused"), "{error}");
     }
 }

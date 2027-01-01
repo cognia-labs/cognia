@@ -1,5 +1,6 @@
 use cognia_deployment::{
-    DeploymentTarget, OperationKind, OperationState, ProductionCertificationIssue,
+    DeploymentTarget, DeploymentTopology, OperationKind, OperationState,
+    ProductionCertificationIssue,
 };
 
 fn valid_yaml() -> String {
@@ -138,6 +139,65 @@ fn operation_state_machine_rejects_skipped_and_terminal_transitions() {
     assert!(OperationKind::Restore.requires_admin_lease());
     assert!(OperationKind::Rollback.requires_admin_lease());
     assert!(!OperationKind::Backup.requires_admin_lease());
+}
+
+/// An operation whose result is not known can only be settled: cancelling or
+/// queueing it again would say that it did not change the target.
+#[test]
+fn an_operation_with_an_unknown_result_can_only_be_settled() {
+    use OperationState as S;
+    for from in [S::Executing, S::Verifying] {
+        assert!(from.can_transition_to(S::Reconciling));
+        assert!(!from.can_transition_to(S::Cancelled));
+    }
+    for settled in [S::Succeeded, S::Failed, S::RolledBack, S::RollbackFailed] {
+        assert!(S::Reconciling.can_transition_to(settled));
+        assert!(!settled.can_transition_to(S::Reconciling));
+    }
+    for never in [S::Cancelled, S::Queued, S::Validating, S::Executing] {
+        assert!(!S::Reconciling.can_transition_to(never));
+    }
+    assert!(!S::Reconciling.is_terminal());
+    assert_eq!(
+        serde_json::to_value(S::Reconciling).unwrap(),
+        "reconciling"
+    );
+}
+
+#[test]
+fn certification_names_a_provider_the_topology_does_not_carry_out() {
+    let vault = valid_yaml().replace(
+        "  secrets:\n    provider: kubernetes",
+        "  secrets:\n    provider: vault",
+    );
+    let target: DeploymentTarget = serde_yaml::from_str(&vault).unwrap();
+    let unsupported = ProductionCertificationIssue::UnsupportedProvider {
+        field: "secrets",
+        provider: "vault",
+        topology: "kubernetes",
+    };
+    assert_eq!(target.production_certification_issues(), [unsupported]);
+
+    // Every name in the matrix is one a target can really carry.
+    for topology in DeploymentTopology::ALL {
+        let supported = topology.supported_providers();
+        for (providers, known) in [
+            (
+                supported.snapshots,
+                &["kubernetes-csi", "external-command", "none"][..],
+            ),
+            (
+                supported.secrets,
+                &["file", "kubernetes", "vault", "aws-secrets-manager"],
+            ),
+            (
+                supported.tls,
+                &["ingress", "acme-http01", "acme-dns01", "existing"],
+            ),
+        ] {
+            assert!(providers.iter().all(|name| known.contains(name)));
+        }
+    }
 }
 
 #[test]

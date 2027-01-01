@@ -7,6 +7,8 @@ export type OperationState =
   | "preparing"
   | "executing"
   | "verifying"
+  /** An agent was given the operation and has not reported how it ended. */
+  | "reconciling"
   | "succeeded"
   | "failed"
   | "rolled_back"
@@ -19,15 +21,22 @@ export interface ServerSummary {
   topology: string
   publicUrl: string
   health: ServerHealth
+  /** The last release an agent verified on the target. */
   releaseDigest: string | null
+  /** A release operation ended since then without a verified release. */
+  releaseUnknown: boolean
   lastSeenAt: string | null
 }
 
-export interface ProviderCapabilities {
-  topologies: string[]
+/** The providers one topology's agent carries out. */
+export interface TopologyCapabilities {
   snapshotProviders: string[]
   secretProviders: string[]
   tlsProviders: string[]
+}
+
+export interface ProviderCapabilities {
+  topologies: Record<string, TopologyCapabilities>
   objectStoreProtocols: string[]
   requiresProviderCredentials: boolean
 }
@@ -36,7 +45,8 @@ export interface ServerDetail extends ServerSummary {
   targetRevision: number
   productionCertified: boolean
   certificationIssues: string[]
-  capabilities: ProviderCapabilities
+  /** What this target's own topology supports. */
+  capabilities: TopologyCapabilities
 }
 
 export interface RecoveryPoint {
@@ -280,23 +290,20 @@ export class OpsClient {
   }
 
   /**
-   * Pull fresh log lines from the target. The agent's result is materialized
-   * into the controller's log store, so the Logs tab reflects it on the next
+   * Pull the log lines written since the last collection. The controller keeps
+   * the cursor and stores the lines, so the Logs tab reflects them on the next
    * refresh rather than through a second channel.
    */
   async collectLogs(
     id: string,
     idempotencyKey: string,
-    options: { afterEventId?: number; limit?: number } = {}
+    options: { limit?: number } = {}
   ): Promise<Operation> {
-    const body =
-      options.afterEventId === undefined && options.limit === undefined
-        ? {}
-        : {
-            afterEventId: options.afterEventId ?? null,
-            limit: Math.min(Math.max(options.limit ?? 200, 1), 1000),
-          }
-    return this.mutation(`/v1/servers/${encodeURIComponent(id)}/collect-logs`, idempotencyKey, body)
+    return this.mutation(
+      `/v1/servers/${encodeURIComponent(id)}/collect-logs`,
+      idempotencyKey,
+      options.limit === undefined ? {} : { limit: Math.min(Math.max(options.limit, 1), 1000) }
+    )
   }
 
   /**
@@ -410,6 +417,17 @@ export class OpsClient {
    */
   async cancelOperation(id: string, idempotencyKey: string): Promise<Operation> {
     return this.mutation(`/v1/operations/${encodeURIComponent(id)}/cancel`, idempotencyKey, {})
+  }
+
+  /**
+   * Give up on the result of a `reconciling` operation.
+   *
+   * For an agent that will not come back. The controller records the operation
+   * as failed with an unknown result and releases its target, so the caller must
+   * have checked the target first.
+   */
+  async closeOperation(id: string, idempotencyKey: string): Promise<Operation> {
+    return this.mutation(`/v1/operations/${encodeURIComponent(id)}/close`, idempotencyKey, {})
   }
 
   /**
@@ -590,6 +608,7 @@ function isServerSummary(value: unknown): value is ServerSummary {
     typeof server.publicUrl === "string" &&
     ["healthy", "degraded", "unavailable", "unknown"].includes(server.health ?? "") &&
     (server.releaseDigest === null || typeof server.releaseDigest === "string") &&
+    typeof server.releaseUnknown === "boolean" &&
     (server.lastSeenAt === null || typeof server.lastSeenAt === "string")
   )
 }

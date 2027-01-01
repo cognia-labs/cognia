@@ -13,6 +13,7 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
+  CircleHelpIcon,
   CircleSlashIcon,
   LoaderCircleIcon,
   type LucideIcon,
@@ -54,7 +55,10 @@ const HEALTH_TEXT: Record<ServerHealth, string> = {
   unknown: "text-muted-foreground",
 }
 
-/** A state that is still moving; rendered with a spinner rather than a dot. */
+/**
+ * A state that is still moving; rendered with a spinner rather than a dot.
+ * `reconciling` has no end of its own and is not one of them.
+ */
 const RUNNING_STATES: ReadonlySet<OperationState> = new Set([
   "queued",
   "validating",
@@ -69,6 +73,7 @@ const OPERATION_TONE: Record<OperationState, string> = {
   preparing: "text-muted-foreground",
   executing: "text-primary",
   verifying: "text-primary",
+  reconciling: "text-amber-600 dark:text-amber-400",
   succeeded: "text-emerald-600 dark:text-emerald-400",
   failed: "text-destructive",
   rolled_back: "text-amber-600 dark:text-amber-400",
@@ -108,6 +113,8 @@ export function OperationStateBadge({ state }: { state: OperationState }) {
     <Badge variant="outline" className={cn("gap-1.5 font-normal", OPERATION_TONE[state])}>
       {isRunningOperationState(state) ? (
         <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
+      ) : state === "reconciling" ? (
+        <CircleHelpIcon className="size-3" aria-hidden="true" />
       ) : (
         <span className="inline-block size-1.5 rounded-full bg-current" aria-hidden="true" />
       )}

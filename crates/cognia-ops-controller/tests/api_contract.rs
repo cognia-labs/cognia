@@ -942,3 +942,107 @@ async fn operation_events_are_addressable_by_operation() {
         .expect("events across tenants");
     assert_eq!(cross_tenant.status(), StatusCode::NOT_FOUND);
 }
+
+/// A client builds its form from this, so each topology lists what its own
+/// driver carries out and nothing of the other's.
+#[tokio::test]
+async fn capabilities_are_listed_per_topology() {
+    let application = app_with_staging().await;
+    let get = |path: &'static str| {
+        let application = application.clone();
+        async move {
+            let token = "tenant-a:servers:read";
+            json_body(
+                application
+                    .oneshot(request("GET", path, token, json!({})))
+                    .await
+                    .expect("response"),
+            )
+            .await
+        }
+    };
+    let capabilities = get("/v1/providers/capabilities").await;
+    let kubernetes = json!({
+        "snapshotProviders": ["kubernetes-csi"],
+        "secretProviders": ["kubernetes"],
+        "tlsProviders": ["ingress", "existing"]
+    });
+    assert_eq!(capabilities["topologies"]["kubernetes"], kubernetes);
+    assert_eq!(
+        capabilities["topologies"]["compose"],
+        json!({
+            "snapshotProviders": ["external-command", "none"],
+            "secretProviders": ["file"],
+            "tlsProviders": ["existing", "acme-http01", "ingress"]
+        })
+    );
+    let server = get("/v1/servers/staging").await;
+    assert_eq!(server["topology"], "kubernetes");
+    assert_eq!(server["capabilities"], kubernetes);
+    assert_eq!(server["releaseUnknown"], false);
+}
+
+#[tokio::test]
+async fn close_applies_only_to_an_operation_with_an_unknown_result() {
+    use cognia_ops_controller::{AgentWorker, Store};
+    let store = Arc::new(InMemoryStore::default());
+    let application = router(AppState::new(store.clone(), Arc::new(TestAuthenticator)));
+    let queued = application
+        .clone()
+        .oneshot(keyed(
+            "POST",
+            "/v1/servers/staging/backups",
+            "tenant-a:servers:operate",
+            json!({}),
+            "backup",
+        ))
+        .await
+        .expect("queue backup");
+    let operation = json_body(queued).await;
+    let path = format!(
+        "/v1/operations/{}/close",
+        operation["id"].as_str().expect("operation id")
+    );
+    let close = |token: &'static str, key: &'static str| {
+        let request = keyed("POST", &path, token, json!({}), key);
+        application.clone().oneshot(request)
+    };
+    let early = close("tenant-a:servers:operate", "close-1").await.unwrap();
+    assert_eq!(early.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(early).await["code"], "operation_not_reconciling");
+
+    let worker = AgentWorker {
+        agent_id: "agent-1".into(),
+        connection_id: uuid::Uuid::new_v4(),
+    };
+    let claimed = store
+        .claim_operation_for_target("tenant-a", "staging", &worker, 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = claimed.operation.id;
+    let preparing = cognia_deployment::OperationState::Preparing;
+    store
+        .transition_operation("tenant-a", id, &worker, preparing, None, None)
+        .await
+        .unwrap();
+    store
+        .dispatch_operation("tenant-a", id, &worker, &json!({}))
+        .await
+        .unwrap();
+    store
+        .heartbeat_operation("tenant-a", id, &worker, 0)
+        .await
+        .unwrap();
+    store.expire_leases().await.unwrap();
+
+    let reader = close("tenant-a:servers:read", "close-2").await.unwrap();
+    assert_eq!(reader.status(), StatusCode::FORBIDDEN);
+    let stranger = close("tenant-b:servers:operate", "close-3").await.unwrap();
+    assert_eq!(stranger.status(), StatusCode::NOT_FOUND);
+    let closed = close("tenant-a:servers:operate", "close-4").await.unwrap();
+    assert_eq!(closed.status(), StatusCode::OK);
+    let closed = json_body(closed).await;
+    assert_eq!(closed["state"], "failed");
+    assert_eq!(closed["error"]["code"], "operation_result_unknown");
+}

@@ -52,7 +52,6 @@
     "crates/cognia-cli/src/shared/encoding.rs",
     "crates/cognia-cli/src/shared/manifest.rs",
     "crates/cognia-connectors/src/sigverify/mod.rs",
-    "crates/cognia-deploy-agent/src/client.rs",
     "crates/cognia-deploy-agent/src/config.rs",
     "crates/cognia-deploy-agent/src/enroll.rs",
     "crates/cognia-deploy-agent/src/executor.rs",

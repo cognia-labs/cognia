@@ -31,4 +31,5 @@ pub use driver::{
 pub use enroll::{enroll, EnrollmentOptions};
 pub use executor::{
     AgentExecutor, CompletedOperation, ExecutionOutcome, ExecutionState, StateStore,
+    UnverifiedActivation,
 };

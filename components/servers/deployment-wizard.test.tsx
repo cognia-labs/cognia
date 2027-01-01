@@ -7,10 +7,18 @@ import type { ProviderCapabilities } from "@/lib/server-ops/client"
 import { DeploymentWizard } from "./deployment-wizard"
 
 const capabilities: ProviderCapabilities = {
-  topologies: ["compose", "kubernetes"],
-  snapshotProviders: ["kubernetes-csi", "none"],
-  secretProviders: ["kubernetes"],
-  tlsProviders: ["ingress"],
+  topologies: {
+    compose: {
+      snapshotProviders: ["external-command", "none"],
+      secretProviders: ["file"],
+      tlsProviders: ["existing", "acme-http01", "ingress"],
+    },
+    kubernetes: {
+      snapshotProviders: ["kubernetes-csi"],
+      secretProviders: ["kubernetes"],
+      tlsProviders: ["ingress", "existing"],
+    },
+  },
   objectStoreProtocols: ["s3-compatible"],
   requiresProviderCredentials: false,
 }
@@ -188,10 +196,69 @@ it("swaps the platform step's fields with the topology", async () => {
   expect(screen.getByLabelText("Compose project name")).toBeInTheDocument()
 })
 
+it("offers each topology its own providers and reselects on a switch", async () => {
+  const user = userEvent.setup()
+  renderWizard()
+
+  await user.click(screen.getByRole("combobox", { name: "Topology" }))
+  await user.click(screen.getByRole("option", { name: "Docker Compose" }))
+  await user.click(screen.getByTestId("wizard-step-storage"))
+
+  expect(screen.getByRole("combobox", { name: "Snapshot provider" })).toHaveTextContent(
+    "External snapshot adapter"
+  )
+  const secrets = screen.getByRole("combobox", { name: "Secret provider" })
+  expect(secrets).toHaveTextContent("Secret files")
+  await user.click(secrets)
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Secret files",
+  ])
+})
+
+it("does not register a provider its topology's agent would refuse", async () => {
+  const user = userEvent.setup()
+  const { onSubmit, rerender } = renderWizard({ capabilities: null })
+
+  await completeForm(user)
+  await user.click(screen.getByTestId("wizard-step-storage"))
+  await user.click(screen.getByRole("combobox", { name: "Secret provider" }))
+  await user.click(screen.getByRole("option", { name: "Vault" }))
+
+  rerender(
+    <DeploymentWizard
+      open
+      onOpenChange={jest.fn()}
+      capabilities={capabilities}
+      onSubmit={onSubmit}
+    />
+  )
+  const message = "Vault is not supported on Kubernetes. Choose another option."
+  expect(screen.getByText(message)).toBeInTheDocument()
+  expect(screen.getByRole("combobox", { name: "Secret provider" })).toBeInvalid()
+
+  await user.click(screen.getByTestId("wizard-step-review"))
+  expect(screen.getByText(message)).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Register and deploy" }))
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it("marks the reference a provider needs", async () => {
+  const user = userEvent.setup()
+  renderWizard()
+
+  await user.click(screen.getByTestId("wizard-step-storage"))
+  await user.clear(screen.getByLabelText("Snapshot class or adapter reference"))
+  await user.clear(screen.getByLabelText("TLS secret or credential reference"))
+  expect(screen.getByLabelText("Snapshot class or adapter reference")).toBeInvalid()
+  expect(screen.getByLabelText("TLS secret or credential reference")).toBeInvalid()
+})
+
 it("hides the reference field for providers that take none", async () => {
   const user = userEvent.setup()
   renderWizard()
 
+  await user.click(screen.getByRole("combobox", { name: "Topology" }))
+  await user.click(screen.getByRole("option", { name: "Docker Compose" }))
   await user.click(screen.getByTestId("wizard-step-storage"))
   expect(screen.getByLabelText("Snapshot class or adapter reference")).toBeInTheDocument()
 

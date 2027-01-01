@@ -1,11 +1,11 @@
 //! WebSocket gateway and Ed25519 operation signer for connected deploy agents.
 //!
-//! Authenticates agent connections, renews agent leases, signs queued
-//! controller-to-agent operations, and processes operation progress and status
-//! reports from remote targets.
+//! Authenticates agent connections, signs queued controller-to-agent
+//! operations, renews their leases while the agent reports that it runs them,
+//! and records what it says came of them.
 
 use crate::store::StoreError;
-use crate::{AppState, Operation, OpsErrorBody, ReleaseBundle};
+use crate::{AgentIdentity, AgentWorker, AppState, ClaimedOperation, Operation, OpsErrorBody, ReleaseBundle};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -13,21 +13,68 @@ use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use cognia_deployment::agent_protocol::{
-    AgentOperation, AgentRelease, AgentToControllerMessage, BackupParameters,
-    CertificateRotationRequest, CollectLogsParameters, CollectStatusParameters,
-    ControllerToAgentMessage, PreflightParameters, ReleaseParameters, RestoreParameters,
-    RollbackParameters, RotateKeyParameters, SignedOperation, AGENT_PROTOCOL_VERSION,
+    is_running_release_unknown, running_release_unknown_result, AgentOperation, AgentRelease,
+    AgentToControllerMessage, AgentTransition, BackupParameters, CertificateRotationRequest,
+    CollectLogsParameters, CollectStatusParameters, ControllerToAgentMessage, LogCursor,
+    PreflightParameters, ReleaseParameters, RestoreParameters, RollbackParameters,
+    RotateKeyParameters, SignedOperation, AGENT_PROTOCOL_VERSION, AGENT_UNREAD_CODES,
     RETAINED_AGENT_BUNDLE_LIMIT,
 };
-use cognia_deployment::{OperationKind, OperationState};
+use cognia_deployment::{DeploymentTarget, OperationKind, OperationState};
 use ed25519_dalek::{Signer, SigningKey};
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use uuid::Uuid;
 
-const AGENT_LEASE_SECONDS: i64 = 60;
+/// How long a signed operation stays valid for the agent.
+const SIGNATURE_SECONDS: i64 = 60;
+
+/// Log lines collected when the request names no number.
+const DEFAULT_LOG_LINES: u16 = 200;
+
+/// The clocks of an agent connection.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentTiming {
+    /// How often a connection looks for work and retries an unrecorded result.
+    pub poll: Duration,
+    /// How long an operation stays leased after the agent last said it runs it.
+    pub lease_seconds: i64,
+    /// A connection that said nothing for this long is dead: the agent sends a
+    /// heartbeat every 20 seconds, whatever it is doing.
+    pub silence: Duration,
+    /// How long heartbeats keep renewing the lease of one operation. An agent
+    /// that reports it as running after that has one that hangs, and the
+    /// operation is shown as having an unknown result.
+    pub report_limit: fn(OperationKind) -> Duration,
+}
+
+impl Default for AgentTiming {
+    fn default() -> Self {
+        Self {
+            poll: Duration::from_secs(1),
+            lease_seconds: 60,
+            silence: Duration::from_secs(90),
+            report_limit,
+        }
+    }
+}
+
+/// Longer than such an operation takes in practice: a deploy may pull images and
+/// roll back, and a backup or restore takes as long as the data is big.
+fn report_limit(kind: OperationKind) -> Duration {
+    let minutes = match kind {
+        OperationKind::Preflight
+        | OperationKind::CollectStatus
+        | OperationKind::CollectLogs
+        | OperationKind::RotateKey => 30,
+        OperationKind::Deploy | OperationKind::Upgrade | OperationKind::Rollback => 2 * 60,
+        OperationKind::Backup | OperationKind::Restore => 6 * 60,
+    };
+    Duration::from_secs(minutes * 60)
+}
 
 /// How long the gateway keeps asking the store to record the result an agent
 /// sent before it records the operation as failed instead. The agent sends a
@@ -38,13 +85,13 @@ const TERMINAL_RECORD_WINDOW: Duration = Duration::from_secs(300);
 /// A terminal result the agent sent, kept until the store has recorded it.
 #[derive(Debug, Clone)]
 struct PendingTerminal {
-    operation_id: Uuid,
+    kind: OperationKind,
     state: OperationState,
     result: Option<serde_json::Value>,
     error: Option<OpsErrorBody>,
     /// `Succeeded` passes through `Verifying` first; set once that is recorded.
     verified: bool,
-    since: tokio::time::Instant,
+    since: Instant,
     last_error: Option<String>,
 }
 
@@ -53,9 +100,9 @@ struct PendingTerminal {
 enum TerminalWrite {
     /// The operation now holds the result (or the fallback failure).
     Recorded,
-    /// The operation is no longer this worker's to finish: its lease is gone,
-    /// or it already reached a terminal state (a write that committed before
-    /// its answer was lost reads back this way).
+    /// The operation is no longer this agent's to finish: it already reached a
+    /// terminal state (a write that committed before its answer was lost reads
+    /// back this way).
     Gone,
     /// Not recorded yet; ask again on the next tick.
     Pending,
@@ -66,7 +113,7 @@ enum TerminalWrite {
 /// as failed with the reason, so the queue moves on.
 async fn record_terminal<W, F>(
     pending: &mut PendingTerminal,
-    now: tokio::time::Instant,
+    now: Instant,
     write: W,
 ) -> TerminalWrite
 where
@@ -109,7 +156,13 @@ where
         ),
         details: None,
     };
-    match write(OperationState::Failed, None, Some(unrecorded)).await {
+    // The release this operation left running is not recorded, so the one on
+    // record may no longer be the one that runs.
+    let changed_release = pending.kind.activates_release()
+        && (pending.state == OperationState::Succeeded
+            || is_running_release_unknown(pending.result.as_ref()));
+    let result = changed_release.then(|| running_release_unknown_result(None));
+    match write(OperationState::Failed, result, Some(unrecorded)).await {
         Ok(_) => TerminalWrite::Recorded,
         Err(StoreError::InvalidTransition | StoreError::NotFound) => TerminalWrite::Gone,
         Err(error) => {
@@ -144,7 +197,7 @@ impl OperationSigner {
         }))
     }
 
-    /// Wraps and signs an [`AgentOperation`] payload with an expiration bound to `AGENT_LEASE_SECONDS`.
+    /// Wraps and signs an [`AgentOperation`] payload that the agent accepts for [`SIGNATURE_SECONDS`].
     pub fn sign(
         &self,
         operation_id: String,
@@ -157,7 +210,7 @@ impl OperationSigner {
             operation_id,
             target_id,
             issued_at: now,
-            expires_at: now + AGENT_LEASE_SECONDS,
+            expires_at: now + SIGNATURE_SECONDS,
             key_id: self.key_id.clone(),
             payload,
             signature: String::new(),
@@ -265,7 +318,8 @@ async fn run_socket(
     {
         return;
     }
-    if hello.certificate_expires_at <= now_unix_seconds() + 6 * 60 * 60 {
+    let certificate_expires = hello.certificate_expires_at <= now_unix_seconds() + 6 * 60 * 60;
+    if certificate_expires {
         let rotation = state
             .store
             .create_enrollment_token(
@@ -286,239 +340,394 @@ async fn run_socket(
             return;
         }
     }
-    let worker_id = format!("{}:{}", identity.agent_id, Uuid::new_v4());
-    let mut readiness = None;
-    let mut active_operation: Option<Uuid> = None;
-    let mut pending_terminal: Option<PendingTerminal> = None;
-    let mut poll = tokio::time::interval(Duration::from_secs(1));
-    let write_for = |operation_id: Uuid| {
-        let state = state.clone();
-        let tenant_id = identity.tenant_id.clone();
-        let worker_id = worker_id.clone();
-        move |next: OperationState,
-              result: Option<serde_json::Value>,
-              error: Option<OpsErrorBody>| {
-            let state = state.clone();
-            let tenant_id = tenant_id.clone();
-            let worker_id = worker_id.clone();
-            async move {
-                state
-                    .store
-                    .transition_operation(&tenant_id, operation_id, &worker_id, next, result, error)
-                    .await
-            }
-        }
+    let mut connection = AgentConnection {
+        worker: AgentWorker {
+            agent_id: identity.agent_id.clone(),
+            connection_id: Uuid::new_v4(),
+        },
+        state,
+        signer,
+        identity,
+        in_flight: None,
     };
+    // The agent drops a connection that asked it to renew its certificate, so
+    // an operation sent over it would only be lost.
+    connection
+        .serve(&mut writer, &mut reader, !certificate_expires)
+        .await;
+    connection.end().await;
+}
 
-    loop {
-        tokio::select! {
-            _ = poll.tick() => {
-                if let Some(operation_id) = active_operation {
-                    match state.store.heartbeat_operation(&identity.tenant_id, operation_id, &worker_id, AGENT_LEASE_SECONDS).await {
-                        Ok(true) => {}
-                        // The lease went to someone else: nothing here is ours to record.
-                        Ok(false) => {
-                            active_operation = None;
-                            pending_terminal = None;
-                            continue;
-                        }
-                        // The store did not answer: keep the operation and ask again.
-                        Err(error) => tracing::warn!(%error, %operation_id, "operation lease renewal failed"),
+/// The operation a connection sent out and has no recorded result for. Nothing
+/// else is sent while there is one: the agent runs one operation at a time.
+struct InFlight {
+    operation_id: Uuid,
+    kind: OperationKind,
+    /// Heartbeats renew its lease until then.
+    renew_until: Instant,
+    /// It was sent before, so the agent may have run it already.
+    redelivered: bool,
+    /// The result, when the agent sent it and the store did not take it yet.
+    result: Option<PendingTerminal>,
+}
+
+struct AgentConnection {
+    state: AppState,
+    signer: Arc<OperationSigner>,
+    identity: AgentIdentity,
+    worker: AgentWorker,
+    in_flight: Option<InFlight>,
+}
+
+/// Why a claimed operation was not sent.
+#[derive(Debug, thiserror::Error)]
+enum DispatchError {
+    /// The request itself cannot become an agent operation, now or later.
+    #[error(transparent)]
+    Request(#[from] anyhow::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl AgentConnection {
+    async fn serve(
+        &mut self,
+        writer: &mut SplitSink<WebSocket, Message>,
+        reader: &mut SplitStream<WebSocket>,
+        accepts_operations: bool,
+    ) {
+        let timing = self.state.agent_timing;
+        let mut readiness = None;
+        let mut heard_at = Instant::now();
+        let mut poll = tokio::time::interval(timing.poll);
+        loop {
+            tokio::select! {
+                _ = poll.tick() => {
+                    if heard_at.elapsed() > timing.silence {
+                        tracing::warn!(target_id = %self.identity.target_id, "deploy agent went silent");
+                        return;
                     }
-                    // The agent sent its result once; keep asking the store
-                    // to record it rather than holding the lease on it forever.
-                    if let Some(pending) = pending_terminal.as_mut() {
-                        let outcome = record_terminal(
-                            pending,
-                            tokio::time::Instant::now(),
-                            write_for(pending.operation_id),
-                        )
-                        .await;
-                        if outcome != TerminalWrite::Pending {
-                            active_operation = None;
-                            pending_terminal = None;
-                        }
-                    }
-                    continue;
-                }
-                let claimed = state.store.claim_operation_for_target(
-                    &identity.tenant_id,
-                    &identity.target_id,
-                    &worker_id,
-                    AGENT_LEASE_SECONDS,
-                ).await;
-                let operation = match claimed {
-                    Ok(Some(operation)) => operation,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        tracing::warn!(%error, target_id = %identity.target_id, "claiming operation failed");
+                    if self.in_flight.is_some() {
+                        self.record_result().await;
                         continue;
                     }
-                };
-                let operation_id = operation.id;
-                match prepare_operation(&state, &worker_id, operation, &signer).await {
-                    Ok(signed) => {
-                        let message = ControllerToAgentMessage::Operation(Box::new(signed));
-                        let Ok(json) = serde_json::to_string(&message) else { continue };
-                        if writer.send(Message::Text(json.into())).await.is_err() {
-                            return;
-                        }
-                        active_operation = Some(operation_id);
+                    if !accepts_operations {
+                        continue;
                     }
-                    Err(error) => {
-                        let _ = state.store.transition_operation(
-                            &identity.tenant_id,
-                            operation_id,
-                            &worker_id,
-                            OperationState::Failed,
-                            None,
-                            Some(OpsErrorBody {
-                                code: "invalid_agent_operation".into(),
-                                message: error.to_string(),
-                                details: None,
-                            }),
-                        ).await;
+                    let Some(message) = self.next_operation().await else { continue };
+                    if writer.send(message).await.is_err() {
+                        return;
                     }
                 }
-            }
-            message = reader.next() => {
-                let Some(Ok(message)) = message else { return };
-                let Message::Text(text) = message else { continue };
-                let Ok(message) = serde_json::from_str::<AgentToControllerMessage>(&text) else { continue };
-                match message {
-                    AgentToControllerMessage::Readiness(ready) => {
-                        if readiness != Some(ready) {
-                            readiness = Some(ready);
-                            if let Err(error) = state.store.record_agent_heartbeat(
-                                &identity.tenant_id, &identity.target_id, readiness,
-                            ).await {
-                                tracing::warn!(%error, "recording workload readiness failed");
+                message = reader.next() => {
+                    let Some(Ok(message)) = message else { return };
+                    heard_at = Instant::now();
+                    let Message::Text(text) = message else { continue };
+                    let Ok(message) = serde_json::from_str::<AgentToControllerMessage>(&text) else { continue };
+                    match message {
+                        AgentToControllerMessage::Readiness(ready) => {
+                            if readiness != Some(ready) {
+                                readiness = Some(ready);
+                                self.record_health(readiness).await;
                             }
                         }
+                        AgentToControllerMessage::Heartbeat(heartbeat) => {
+                            self.record_health(readiness).await;
+                            self.renew_lease(heartbeat.operation_id.as_deref()).await;
+                        }
+                        AgentToControllerMessage::Transition(transition) => {
+                            self.settle(transition).await;
+                        }
+                        AgentToControllerMessage::Hello(_) => return,
                     }
-                    AgentToControllerMessage::Heartbeat(heartbeat) => {
-                        if let Err(error) = state.store.record_agent_heartbeat(
-                            &identity.tenant_id,
-                            &identity.target_id,
-                            readiness,
-                        ).await {
-                            tracing::warn!(%error, "recording agent heartbeat failed");
-                        }
-                        if let Some(operation_id) = heartbeat.operation_id.and_then(|id| Uuid::parse_str(&id).ok()) {
-                            let _ = state.store.heartbeat_operation(&identity.tenant_id, operation_id, &worker_id, AGENT_LEASE_SECONDS).await;
-                        }
-                    }
-                    AgentToControllerMessage::Transition(transition) => {
-                        let Ok(operation_id) = Uuid::parse_str(&transition.operation_id) else { continue };
-                        if active_operation != Some(operation_id) || !transition.state.is_terminal() {
-                            continue;
-                        }
-                        if pending_terminal.is_some() {
-                            continue;
-                        }
-                        let error = transition.error_code.map(|code| OpsErrorBody {
-                            code,
-                            message: transition.error_message.unwrap_or_default(),
-                            details: None,
-                        });
-                        let mut pending = PendingTerminal {
-                            operation_id,
-                            state: transition.state,
-                            result: transition.result,
-                            error,
-                            verified: false,
-                            since: tokio::time::Instant::now(),
-                            last_error: None,
-                        };
-                        let outcome = record_terminal(
-                            &mut pending,
-                            tokio::time::Instant::now(),
-                            write_for(operation_id),
-                        )
-                        .await;
-                        if outcome == TerminalWrite::Pending {
-                            pending_terminal = Some(pending);
-                        } else {
-                            active_operation = None;
-                        }
-                    }
-                    AgentToControllerMessage::Hello(_) => return,
                 }
             }
         }
     }
+
+    async fn record_health(&self, readiness: Option<bool>) {
+        if let Err(error) = self
+            .state
+            .store
+            .record_agent_heartbeat(
+                &self.identity.tenant_id,
+                &self.identity.target_id,
+                readiness,
+            )
+            .await
+        {
+            tracing::warn!(%error, "recording agent heartbeat failed");
+        }
+    }
+
+    /// Only the agent can say that the operation still runs, so its heartbeat
+    /// renews the lease and the connection being open does not.
+    async fn renew_lease(&self, running: Option<&str>) {
+        let Some(in_flight) = &self.in_flight else {
+            return;
+        };
+        let reported = running.and_then(|id| Uuid::parse_str(id).ok());
+        if reported != Some(in_flight.operation_id) || Instant::now() >= in_flight.renew_until {
+            return;
+        }
+        if let Err(error) = self
+            .state
+            .store
+            .heartbeat_operation(
+                &self.identity.tenant_id,
+                in_flight.operation_id,
+                &self.worker,
+                self.state.agent_timing.lease_seconds,
+            )
+            .await
+        {
+            tracing::warn!(%error, operation_id = %in_flight.operation_id, "operation lease renewal failed");
+        }
+    }
+
+    /// Claim the operation this agent should work on and record it as sent.
+    async fn next_operation(&mut self) -> Option<Message> {
+        let claimed = self
+            .state
+            .store
+            .claim_operation_for_target(
+                &self.identity.tenant_id,
+                &self.identity.target_id,
+                &self.worker,
+                self.state.agent_timing.lease_seconds,
+            )
+            .await;
+        let claimed = match claimed {
+            Ok(claimed) => claimed?,
+            Err(error) => {
+                tracing::warn!(%error, target_id = %self.identity.target_id, "claiming operation failed");
+                return None;
+            }
+        };
+        let operation_id = claimed.operation.id;
+        let kind = claimed.operation.kind;
+        let redelivered = claimed.dispatched_payload.is_some();
+        match self.dispatch(claimed).await {
+            Ok(message) => {
+                self.in_flight = Some(InFlight {
+                    operation_id,
+                    kind,
+                    renew_until: Instant::now() + (self.state.agent_timing.report_limit)(kind),
+                    redelivered,
+                    result: None,
+                });
+                Some(message)
+            }
+            Err(DispatchError::Request(error)) if !redelivered => {
+                let refused = OpsErrorBody {
+                    code: "invalid_agent_operation".into(),
+                    message: error.to_string(),
+                    details: None,
+                };
+                if let Err(error) = self
+                    .transition(operation_id, OperationState::Failed, None, Some(refused))
+                    .await
+                {
+                    tracing::warn!(%error, %operation_id, "recording a refused operation failed");
+                }
+                None
+            }
+            // The lease runs out and settles the operation by what was recorded:
+            // queued again when nothing was sent, of unknown result otherwise.
+            Err(error) => {
+                tracing::warn!(%error, %operation_id, "sending operation failed");
+                None
+            }
+        }
+    }
+
+    async fn dispatch(&self, claimed: ClaimedOperation) -> Result<Message, DispatchError> {
+        let ClaimedOperation {
+            operation,
+            dispatched_payload,
+        } = claimed;
+        let redelivered = dispatched_payload.is_some();
+        let payload = match dispatched_payload {
+            Some(payload) => serde_json::from_value(payload).map_err(anyhow::Error::from)?,
+            None => operation_payload(&operation, self.payload_context(&operation).await?)?,
+        };
+        let stored_payload = serde_json::to_value(&payload).map_err(anyhow::Error::from)?;
+        let signed = self.signer.sign(
+            operation.id.to_string(),
+            operation.target_id,
+            payload,
+            now_unix_seconds(),
+        )?;
+        let message = ControllerToAgentMessage::Operation(Box::new(signed));
+        let message = serde_json::to_string(&message).map_err(anyhow::Error::from)?;
+        if !redelivered {
+            self.transition(operation.id, OperationState::Preparing, None, None)
+                .await?;
+            self.state
+                .store
+                .dispatch_operation(
+                    &self.identity.tenant_id,
+                    operation.id,
+                    &self.worker,
+                    &stored_payload,
+                )
+                .await?;
+        }
+        Ok(Message::Text(message.into()))
+    }
+
+    async fn payload_context(&self, operation: &Operation) -> Result<PayloadContext, StoreError> {
+        let store = &self.state.store;
+        let (tenant_id, target_id) = (&operation.tenant_id, &operation.target_id);
+        let mut context = PayloadContext::default();
+        match operation.kind {
+            OperationKind::Deploy | OperationKind::Upgrade => {
+                context.target = store.get_deployment_target(tenant_id, target_id).await?;
+                context.bundles = store.list_release_bundles(tenant_id, target_id).await?;
+            }
+            OperationKind::Preflight => {
+                context.target = store.get_deployment_target(tenant_id, target_id).await?;
+            }
+            OperationKind::CollectLogs => {
+                context.log_cursor = store.log_cursor(tenant_id, target_id).await?;
+            }
+            _ => {}
+        }
+        Ok(context)
+    }
+
+    async fn transition(
+        &self,
+        operation_id: Uuid,
+        next: OperationState,
+        result: Option<serde_json::Value>,
+        error: Option<OpsErrorBody>,
+    ) -> Result<Operation, StoreError> {
+        self.state
+            .store
+            .transition_operation(
+                &self.identity.tenant_id,
+                operation_id,
+                &self.worker,
+                next,
+                result,
+                error,
+            )
+            .await
+    }
+
+    async fn settle(&mut self, transition: AgentTransition) {
+        let Some(in_flight) = self.in_flight.as_mut() else {
+            return;
+        };
+        if Uuid::parse_str(&transition.operation_id).ok() != Some(in_flight.operation_id)
+            || !transition.state.is_terminal()
+            || in_flight.result.is_some()
+        {
+            return;
+        }
+        if in_flight.redelivered
+            && transition
+                .error_code
+                .as_deref()
+                .is_some_and(|code| AGENT_UNREAD_CODES.contains(&code))
+        {
+            // It did not look up what it saved. The lease paces the next try.
+            tracing::warn!(
+                operation_id = %in_flight.operation_id,
+                code = transition.error_code.as_deref().unwrap_or_default(),
+                "the agent could not say how an earlier operation ended"
+            );
+            self.in_flight = None;
+            return;
+        }
+        in_flight.result = Some(PendingTerminal {
+            kind: in_flight.kind,
+            state: transition.state,
+            result: transition.result,
+            error: transition.error_code.map(|code| OpsErrorBody {
+                code,
+                message: transition.error_message.unwrap_or_default(),
+                details: None,
+            }),
+            verified: false,
+            since: Instant::now(),
+            last_error: None,
+        });
+        self.record_result().await;
+    }
+
+    /// The agent sends its result once; ask the store to record it until it
+    /// does, rather than hold the target for ever.
+    async fn record_result(&mut self) {
+        let Some(mut in_flight) = self.in_flight.take() else {
+            return;
+        };
+        if let Some(pending) = in_flight.result.as_mut() {
+            let operation_id = in_flight.operation_id;
+            let recorded = record_terminal(pending, Instant::now(), |next, result, error| {
+                self.transition(operation_id, next, result, error)
+            })
+            .await;
+            if recorded != TerminalWrite::Pending {
+                return;
+            }
+        }
+        self.in_flight = Some(in_flight);
+    }
+
+    /// The connection is gone. An operation it sent out without getting a
+    /// result may have run, so it waits for this agent to come back and say so.
+    async fn end(mut self) {
+        self.record_result().await;
+        let Some(in_flight) = self.in_flight else {
+            return;
+        };
+        let lost = OpsErrorBody {
+            code: "agent_connection_lost".into(),
+            message: "the agent disconnected before the result of this operation was recorded"
+                .into(),
+            details: None,
+        };
+        if let Err(error) = self
+            .state
+            .store
+            .mark_result_unknown(
+                &self.identity.tenant_id,
+                in_flight.operation_id,
+                &self.worker,
+                lost,
+            )
+            .await
+        {
+            tracing::warn!(%error, operation_id = %in_flight.operation_id, "recording an unknown result failed");
+        }
+    }
 }
 
-async fn prepare_operation(
-    state: &AppState,
-    worker_id: &str,
-    operation: Operation,
-    signer: &OperationSigner,
-) -> anyhow::Result<SignedOperation> {
-    let release_context = if matches!(
-        operation.kind,
-        OperationKind::Deploy | OperationKind::Upgrade
-    ) {
-        let target = state
-            .store
-            .get_deployment_target(&operation.tenant_id, &operation.target_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("deployment target is missing"))?;
-        let revision = state
-            .store
-            .get_server(&operation.tenant_id, &operation.target_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("server target is missing"))?
-            .target_revision;
-        let bundles = state
-            .store
-            .list_release_bundles(&operation.tenant_id, &operation.target_id)
-            .await?;
-        Some(ReleaseContext {
-            target,
-            revision,
-            bundles,
-        })
-    } else {
-        None
-    };
-    let payload = operation_payload(&operation, release_context)?;
-    state
-        .store
-        .transition_operation(
-            &operation.tenant_id,
-            operation.id,
-            worker_id,
-            OperationState::Preparing,
-            None,
-            None,
-        )
-        .await?;
-    state
-        .store
-        .transition_operation(
-            &operation.tenant_id,
-            operation.id,
-            worker_id,
-            OperationState::Executing,
-            None,
-            None,
-        )
-        .await?;
-    signer.sign(
-        operation.id.to_string(),
-        operation.target_id,
-        payload,
-        now_unix_seconds(),
-    )
-}
-
-/// What a deploy or upgrade is signed against, read from the store.
-struct ReleaseContext {
-    target: cognia_deployment::DeploymentTarget,
-    revision: i64,
+/// What the controller adds to a request before it signs it, read from the store.
+#[derive(Default)]
+struct PayloadContext {
+    /// The registered target and its revision.
+    target: Option<(DeploymentTarget, i64)>,
     /// The target's bundle history, newest first.
     bundles: Vec<ReleaseBundle>,
+    log_cursor: Option<LogCursor>,
+}
+
+impl PayloadContext {
+    /// The registered target, if it is still the one the request was made for.
+    fn target_at(&mut self, requested_revision: i64) -> anyhow::Result<DeploymentTarget> {
+        let (target, revision) = self
+            .target
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("deployment target is missing"))?;
+        anyhow::ensure!(
+            requested_revision == revision,
+            "deployment target revision changed: requested {requested_revision}, current {revision}",
+        );
+        Ok(target)
+    }
 }
 
 /// The release a client asks for. Unlike [`AgentRelease`] it has no retained
@@ -555,12 +764,22 @@ fn retained_agent_bundles(current: Option<&str>, history: &[ReleaseBundle]) -> V
 
 fn operation_payload(
     operation: &Operation,
-    release_context: Option<ReleaseContext>,
+    mut context: PayloadContext,
 ) -> anyhow::Result<AgentOperation> {
     Ok(match operation.kind {
-        OperationKind::Preflight => AgentOperation::Preflight(serde_json::from_value::<
-            PreflightParameters,
-        >(operation.request.clone())?),
+        OperationKind::Preflight => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct PreflightRequest {
+                target_revision: i64,
+            }
+            let PreflightRequest { target_revision } =
+                serde_json::from_value(operation.request.clone())?;
+            AgentOperation::Preflight(PreflightParameters {
+                target_revision,
+                target: context.target_at(target_revision)?,
+            })
+        }
         OperationKind::Deploy | OperationKind::Upgrade => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -569,20 +788,10 @@ fn operation_payload(
                 release: RequestedRelease,
             }
             let request: ReleaseRequest = serde_json::from_value(operation.request.clone())?;
-            let ReleaseContext {
-                target,
-                revision: current_revision,
-                bundles,
-            } = release_context.ok_or_else(|| anyhow::anyhow!("deployment target is missing"))?;
-            anyhow::ensure!(
-                request.target_revision == current_revision,
-                "deployment target revision changed: requested {}, current {}",
-                request.target_revision,
-                current_revision
-            );
+            let target = context.target_at(request.target_revision)?;
             let requested = request.release;
             let retained_agent_bundle_images =
-                retained_agent_bundles(requested.agent_bundle_image.as_deref(), &bundles);
+                retained_agent_bundles(requested.agent_bundle_image.as_deref(), &context.bundles);
             let parameters = ReleaseParameters {
                 target_revision: request.target_revision,
                 target,
@@ -643,19 +852,16 @@ fn operation_payload(
             AgentOperation::CollectStatus(parameters)
         }
         OperationKind::CollectLogs => {
-            let parameters = if operation
-                .request
-                .as_object()
-                .is_some_and(|map| map.is_empty())
-            {
-                CollectLogsParameters {
-                    after_event_id: None,
-                    limit: 200,
-                }
-            } else {
-                serde_json::from_value(operation.request.clone())?
-            };
-            AgentOperation::CollectLogs(parameters)
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct CollectLogsRequest {
+                limit: Option<u16>,
+            }
+            let CollectLogsRequest { limit } = serde_json::from_value(operation.request.clone())?;
+            AgentOperation::CollectLogs(CollectLogsParameters {
+                after: context.log_cursor,
+                limit: limit.unwrap_or(DEFAULT_LOG_LINES),
+            })
         }
     })
 }
@@ -721,7 +927,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
-        assert!(operation_payload(&operation, None).is_err());
+        assert!(operation_payload(&operation, PayloadContext::default()).is_err());
 
         let _ = AgentRelease {
             server_image: String::new(),
@@ -759,11 +965,11 @@ mod tests {
         let target: cognia_deployment::DeploymentTarget =
             serde_json::from_value(target_json()).expect("target");
 
-        let error = operation_payload(&operation, Some(context(target.clone(), 4, Vec::new())))
+        let error = operation_payload(&operation, context(target.clone(), 4, Vec::new()))
             .unwrap_err();
         assert!(error.to_string().contains("revision changed"));
         let AgentOperation::Upgrade(parameters) =
-            operation_payload(&operation, Some(context(target, 3, Vec::new()))).unwrap()
+            operation_payload(&operation, context(target, 3, Vec::new())).unwrap()
         else {
             panic!("upgrade payload")
         };
@@ -780,11 +986,11 @@ mod tests {
         target: cognia_deployment::DeploymentTarget,
         revision: i64,
         bundles: Vec<ReleaseBundle>,
-    ) -> ReleaseContext {
-        ReleaseContext {
-            target,
-            revision,
+    ) -> PayloadContext {
+        PayloadContext {
+            target: Some((target, revision)),
             bundles,
+            log_cursor: None,
         }
     }
 
@@ -858,7 +1064,7 @@ mod tests {
         };
         let recent = history(&[bundle('3', ":v3"), bundle('2', ":v2"), bundle('1', ":v1")]);
         let AgentOperation::Upgrade(parameters) =
-            operation_payload(&operation, Some(context(target.clone(), 3, recent.clone())))
+            operation_payload(&operation, context(target.clone(), 3, recent.clone()))
                 .unwrap()
         else {
             panic!("upgrade payload")
@@ -874,7 +1080,7 @@ mod tests {
         assert_eq!(parameters.release.agent_bundle_problem(), None);
 
         operation.request["release"]["retainedAgentBundleImages"] = json!([bundle('9', "")]);
-        let error = operation_payload(&operation, Some(context(target, 3, recent))).unwrap_err();
+        let error = operation_payload(&operation, context(target, 3, recent)).unwrap_err();
         assert!(
             error.to_string().contains("retainedAgentBundleImages"),
             "{error}"
@@ -928,7 +1134,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
-        let AgentOperation::Restore(parameters) = operation_payload(&operation, None).unwrap()
+        let AgentOperation::Restore(parameters) = operation_payload(&operation, PayloadContext::default()).unwrap()
         else {
             panic!("restore payload")
         };
@@ -943,7 +1149,7 @@ mod tests {
             "recoveryPointId": "backup-1",
             "destinationVolumeId": "/host/path"
         });
-        assert!(operation_payload(&injected, None).is_err());
+        assert!(operation_payload(&injected, PayloadContext::default()).is_err());
     }
 
     #[test]
@@ -962,13 +1168,13 @@ mod tests {
             updated_at: chrono::Utc::now(),
         };
         assert!(matches!(
-            operation_payload(&operation, None).unwrap(),
+            operation_payload(&operation, PayloadContext::default()).unwrap(),
             AgentOperation::Rollback(_)
         ));
 
         let mut injected = operation;
         injected.request = json!({ "releaseDigest": "client-controlled" });
-        assert!(operation_payload(&injected, None).is_err());
+        assert!(operation_payload(&injected, PayloadContext::default()).is_err());
     }
 
     /// A store that answers each write from a script and logs what it was
@@ -976,6 +1182,7 @@ mod tests {
     struct ScriptedStore {
         answers: parking_lot::Mutex<std::collections::VecDeque<Result<(), StoreError>>>,
         writes: parking_lot::Mutex<Vec<(OperationState, Option<String>)>>,
+        last_result: parking_lot::Mutex<Option<serde_json::Value>>,
     }
 
     impl ScriptedStore {
@@ -983,6 +1190,7 @@ mod tests {
             Self {
                 answers: parking_lot::Mutex::new(answers.into()),
                 writes: parking_lot::Mutex::new(Vec::new()),
+                last_result: parking_lot::Mutex::new(None),
             }
         }
 
@@ -994,7 +1202,8 @@ mod tests {
             Option<OpsErrorBody>,
         ) -> std::future::Ready<Result<Operation, StoreError>>
                + '_ {
-            move |next, _result, error| {
+            move |next, result, error| {
+                *self.last_result.lock() = result;
                 self.writes
                     .lock()
                     .push((next, error.map(|error| error.code)));
@@ -1016,9 +1225,9 @@ mod tests {
         }
     }
 
-    fn succeeded(since: tokio::time::Instant) -> PendingTerminal {
+    fn succeeded(since: Instant) -> PendingTerminal {
         PendingTerminal {
-            operation_id: Uuid::nil(),
+            kind: OperationKind::Deploy,
             state: OperationState::Succeeded,
             result: Some(json!({ "ok": true })),
             error: None,
@@ -1036,7 +1245,7 @@ mod tests {
     /// later tick, verifying only once.
     #[tokio::test]
     async fn a_result_the_store_missed_is_recorded_on_a_later_tick() {
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         let store = ScriptedStore::new(vec![Ok(()), down(), down(), Ok(())]);
         let mut pending = succeeded(start);
         assert_eq!(
@@ -1068,7 +1277,7 @@ mod tests {
     /// the reason, so the target's queue moves on.
     #[tokio::test]
     async fn a_result_the_store_never_takes_fails_the_operation_after_the_window() {
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         let malformed = || Err(StoreError::Database("invalid backup result".into()));
         let store = ScriptedStore::new(vec![Ok(()), malformed(), malformed(), Ok(())]);
         let mut pending = succeeded(start);
@@ -1089,13 +1298,28 @@ mod tests {
                 Some("agent_result_unrecorded".to_owned())
             ))
         );
+        assert!(
+            is_running_release_unknown(store.last_result.lock().as_ref()),
+            "the release on record may no longer be the one that runs"
+        );
+
+        let store = ScriptedStore::new(vec![Ok(()), malformed(), Ok(())]);
+        let mut backup = PendingTerminal {
+            kind: OperationKind::Backup,
+            ..succeeded(start)
+        };
+        assert_eq!(
+            record_terminal(&mut backup, late, store.write()).await,
+            TerminalWrite::Recorded
+        );
+        assert_eq!(*store.last_result.lock(), None);
     }
 
-    /// An operation already finished (a write whose answer was lost) or no
-    /// longer leased to this worker is let go, not retried.
+    /// An operation already finished (a write whose answer was lost, or one an
+    /// operator closed) is let go, not retried.
     #[tokio::test]
     async fn a_finished_or_lost_operation_is_let_go() {
-        let start = tokio::time::Instant::now();
+        let start = Instant::now();
         // Verifying was recorded before; the final write then lands.
         let store = ScriptedStore::new(vec![Err(StoreError::InvalidTransition), Ok(())]);
         let mut pending = succeeded(start);

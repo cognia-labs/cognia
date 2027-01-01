@@ -13,18 +13,12 @@ const server = (overrides: Partial<ServerDetail> = {}): ServerDetail => ({
   publicUrl: "https://server.example.com",
   health: "healthy",
   releaseDigest: `sha256:${"a".repeat(64)}`,
+  releaseUnknown: false,
   lastSeenAt: "2026-08-19T10:00:00.000Z",
   targetRevision: 3,
   productionCertified: true,
   certificationIssues: [],
-  capabilities: {
-    topologies: [],
-    snapshotProviders: [],
-    secretProviders: [],
-    tlsProviders: [],
-    objectStoreProtocols: [],
-    requiresProviderCredentials: false,
-  },
+  capabilities: { snapshotProviders: [], secretProviders: [], tlsProviders: [] },
   ...overrides,
 })
 
@@ -89,6 +83,15 @@ it("counts only unfinished operations as active", () => {
   // Matched loosely: the plural form is the message's job, the count is the
   // component's.
   expect(screen.getByText(/^1 operations?$/)).toBeInTheDocument()
+})
+
+it("keeps an operation with an unknown result open and its version unclaimed", () => {
+  renderFleet({
+    servers: [server({ releaseUnknown: true })],
+    operations: [operation({ state: "reconciling" })],
+  })
+  expect(screen.getByText(/^1 operations?$/)).toBeInTheDocument()
+  expect(screen.getByText("Running version unknown")).toBeInTheDocument()
 })
 
 it("offers both first steps when the fleet is empty", async () => {

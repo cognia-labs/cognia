@@ -8,7 +8,7 @@ use crate::auth::{Authenticator, Claims};
 use crate::enrollment::CertificateIssuer;
 use crate::model::*;
 use crate::store::{Store, StoreError};
-use crate::OperationSigner;
+use crate::{AgentTiming, OperationSigner};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -34,6 +34,7 @@ pub struct AppState {
     pub certificate_issuer: Option<Arc<dyn CertificateIssuer>>,
     pub operation_signer: Option<Arc<OperationSigner>>,
     pub agent_proxy_token: Option<Arc<[u8]>>,
+    pub agent_timing: AgentTiming,
 }
 
 impl AppState {
@@ -45,6 +46,7 @@ impl AppState {
             certificate_issuer: None,
             operation_signer: None,
             agent_proxy_token: None,
+            agent_timing: AgentTiming::default(),
         }
     }
 
@@ -96,6 +98,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/operations", get(list_operations))
         .route("/v1/operations/{id}", get(get_operation))
         .route("/v1/operations/{id}/cancel", post(cancel_operation))
+        .route("/v1/operations/{id}/close", post(close_operation))
         .route("/v1/operations/{id}/events", get(list_operation_events))
         .route("/v1/admin-leases", post(create_admin_lease))
         .route(
@@ -627,6 +630,36 @@ async fn cancel_operation(
     }
 }
 
+/// Close an operation whose result never came back.
+///
+/// Only an operator can say that the agent it was given to is not coming back
+/// and that the target was looked at, so this is never done on a timer. It is
+/// recorded as failed with an unknown result, not as undone.
+async fn close_operation(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let claims = match authorize_mutation(&state, &headers, "servers:operate").await {
+        Ok(claims) => claims,
+        Err(response) => return response,
+    };
+    match state
+        .store
+        .close_operation(&claims.tenant_id, id, &claims.subject)
+        .await
+    {
+        Ok(operation) => Json(operation).into_response(),
+        Err(StoreError::InvalidTransition) => api_error(
+            StatusCode::CONFLICT,
+            "operation_not_reconciling",
+            "Only an operation with an unknown result can be closed",
+            None,
+        ),
+        Err(error) => store_error(error),
+    }
+}
+
 async fn create_admin_lease(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -859,9 +892,6 @@ fn store_error(error: StoreError) -> Response {
             "The requested resource was not found",
             None,
         ),
-        StoreError::TargetBusy => {
-            api_error(StatusCode::CONFLICT, "target_busy", error.to_string(), None)
-        }
         StoreError::InvalidTransition => api_error(
             StatusCode::CONFLICT,
             "invalid_operation_transition",

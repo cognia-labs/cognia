@@ -93,6 +93,8 @@ export interface ServerOpsValue {
   rotateKey: (id: string, keyVersion: string) => Promise<void>
   upgrade: (id: string, release: ReleaseImages) => Promise<void>
   cancelOperation: (operationId: string) => Promise<void>
+  /** Give up on the result of an operation whose agent never reported it. */
+  closeOperation: (operationId: string) => Promise<void>
   registerAndDeploy: (target: DeploymentTarget) => Promise<void>
   createEnrollmentToken: (targetId: string) => Promise<EnrollmentToken | null>
   listBackups: OpsClient["listBackups"] | null
@@ -128,14 +130,7 @@ function cachedDetail(summary: ServerSummary): ServerDetail {
     targetRevision: 0,
     productionCertified: false,
     certificationIssues: [],
-    capabilities: {
-      topologies: [],
-      snapshotProviders: [],
-      secretProviders: [],
-      tlsProviders: [],
-      objectStoreProtocols: [],
-      requiresProviderCredentials: false,
-    },
+    capabilities: { snapshotProviders: [], secretProviders: [], tlsProviders: [] },
   }
 }
 
@@ -154,8 +149,8 @@ export function localizedOpsError(
         : t("errors.networkUnavailable")
     }
     if (error.code === "operation_not_cancellable") return t("errors.notCancellable")
+    if (error.code === "operation_not_reconciling") return t("errors.notReconciling")
     if (error.code === "insufficient_scope") return t("errors.insufficientScope")
-    if (error.code === "target_busy") return t("errors.targetBusy")
   }
   return t("errors.recovery")
 }
@@ -559,6 +554,14 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
           toast.success(t("operations.cancelled"))
         } catch (error) {
           toast.error(t("errors.cancel"), { description: localizedOpsError(t, error) })
+        }
+      }),
+      closeOperation: requireClient(async (ops, operationId: string) => {
+        try {
+          mergeOperations([await ops.closeOperation(operationId, crypto.randomUUID())])
+          toast.success(t("operations.closed"))
+        } catch (error) {
+          toast.error(t("errors.close"), { description: localizedOpsError(t, error) })
         }
       }),
       registerAndDeploy: async (target: DeploymentTarget) => {

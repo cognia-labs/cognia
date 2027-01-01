@@ -4,7 +4,17 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { Operation, OperationEvent } from "@/lib/server-ops/client"
-import { isCancellableOperation, OperationInspector } from "./operation-inspector"
+import type { ServerOpsValue } from "./ops-context"
+
+// eslint-disable-next-line no-var -- jest.mock factories hoist above this body.
+var mockOps: Partial<ServerOpsValue>
+jest.mock("./ops-context", () => ({ useServerOps: () => mockOps }))
+
+import {
+  isCancellableOperation,
+  OperationInspector,
+  SelectedOperationInspector,
+} from "./operation-inspector"
 
 const operation = (overrides: Partial<Operation> = {}): Operation => ({
   id: "3f1d2c00-0000-4000-8000-000000000001",
@@ -22,19 +32,23 @@ const operation = (overrides: Partial<Operation> = {}): Operation => ({
 
 function renderInspector(
   value: Operation | null,
-  loadEvents?: ((operationId: string) => Promise<OperationEvent[]>) | null
+  loadEvents?: ((operationId: string) => Promise<OperationEvent[]>) | null,
+  targetRevision?: number
 ) {
   const onCancel = jest.fn()
+  const onClose = jest.fn()
   const onOpenChange = jest.fn()
   render(
     <OperationInspector
       operation={value}
+      targetRevision={targetRevision}
       loadEvents={loadEvents}
       onOpenChange={onOpenChange}
       onCancel={onCancel}
+      onClose={onClose}
     />
   )
-  return { onCancel, onOpenChange }
+  return { onCancel, onClose, onOpenChange }
 }
 
 const event = (overrides: Partial<OperationEvent> = {}): OperationEvent => ({
@@ -52,7 +66,13 @@ describe("isCancellableOperation", () => {
     // Past `queued` the agent holds the target lock and is already changing the
     // host, so a controller-side "cancelled" would be a claim it cannot back.
     expect(isCancellableOperation(operation({ state: "queued" }))).toBe(true)
-    for (const state of ["validating", "preparing", "executing", "succeeded"] as const) {
+    for (const state of [
+      "validating",
+      "preparing",
+      "executing",
+      "reconciling",
+      "succeeded",
+    ] as const) {
       expect(isCancellableOperation(operation({ state }))).toBe(false)
     }
   })
@@ -64,12 +84,12 @@ it("shows the controller's error code and message on a failure", () => {
   renderInspector(
     operation({
       state: "failed",
-      error: { code: "target_busy", message: "Another destructive operation is running" },
+      error: { code: "deployment_target_refused", message: "the target names another host" },
     })
   )
 
-  expect(screen.getByText("target_busy")).toBeInTheDocument()
-  expect(screen.getByText("Another destructive operation is running")).toBeInTheDocument()
+  expect(screen.getByText("deployment_target_refused")).toBeInTheDocument()
+  expect(screen.getByText("the target names another host")).toBeInTheDocument()
 })
 
 it("marks the fact grid as a hairline grid whose children are the facts", () => {
@@ -119,6 +139,79 @@ it("disables cancelling for a claimed operation and says why", () => {
       "An agent has claimed this operation, so it can no longer be cancelled from here."
     )
   ).toBeInTheDocument()
+})
+
+it("says that a lost result is unknown and closes it only after a confirmation", async () => {
+  const user = userEvent.setup()
+  const { onCancel, onClose } = renderInspector(
+    operation({
+      state: "reconciling",
+      error: { code: "agent_result_unknown", message: "the agent stopped reporting" },
+    })
+  )
+
+  expect(screen.getByText("Result unknown")).toBeInTheDocument()
+  expect(screen.getByText(/so staging may have changed/)).toBeInTheDocument()
+  // It may still be running, so it is not offered as cancellable or as failed.
+  expect(screen.queryByRole("button", { name: "Cancel operation" })).not.toBeInTheDocument()
+  expect(screen.queryByText("agent_result_unknown")).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole("button", { name: "Close without a result" }))
+  expect(screen.getByText(/Check staging yourself first/)).toBeInTheDocument()
+  expect(onClose).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "Close without a result" }))
+  expect(onClose).toHaveBeenCalledWith(operation().id)
+  expect(onCancel).not.toHaveBeenCalled()
+})
+
+it("marks a preflight of an earlier configuration as out of date", () => {
+  const preflight = operation({ kind: "preflight", state: "succeeded" })
+  renderInspector(preflight, null, 4)
+  expect(
+    screen.getByText(
+      "This check covered configuration revision 3. The target is now at revision 4, so run preflight again."
+    )
+  ).toBeInTheDocument()
+})
+
+it.each([
+  ["a preflight of the current revision", "preflight", 3],
+  ["a preflight while the revision is not known", "preflight", 0],
+  ["a deploy, which changed the target when it ran", "deploy", 4],
+])("does not call %s out of date", (_, kind, revision) => {
+  renderInspector(operation({ kind, state: "succeeded" }), null, revision)
+  expect(screen.queryByText("This check is out of date")).not.toBeInTheDocument()
+})
+
+describe("SelectedOperationInspector", () => {
+  it("follows the operation instead of freezing it at the click", async () => {
+    const user = userEvent.setup()
+    const picked = operation({ state: "executing" })
+    mockOps = {
+      operations: [{ ...picked, state: "reconciling" }],
+      serverById: () => null,
+      listOperationEvents: null,
+      cancelOperation: jest.fn().mockResolvedValue(undefined),
+      closeOperation: jest.fn().mockResolvedValue(undefined),
+    }
+    const onDeselect = jest.fn()
+    const { rerender } = render(
+      <SelectedOperationInspector selected={picked} onDeselect={onDeselect} />
+    )
+    await user.click(screen.getByRole("button", { name: "Close without a result" }))
+    await user.click(screen.getByRole("button", { name: "Close without a result" }))
+    expect(mockOps.closeOperation).toHaveBeenCalledWith(picked.id)
+    expect(onDeselect).toHaveBeenCalled()
+
+    mockOps = { ...mockOps, operations: [{ ...picked, state: "succeeded" }] }
+    rerender(<SelectedOperationInspector selected={picked} onDeselect={onDeselect} />)
+    expect(screen.getByText("Succeeded")).toBeInTheDocument()
+
+    // Older than the history page: what was picked is all there is.
+    mockOps = { ...mockOps, operations: [] }
+    rerender(<SelectedOperationInspector selected={picked} onDeselect={onDeselect} />)
+    expect(screen.getByText("Executing")).toBeInTheDocument()
+  })
 })
 
 it("renders nothing when no operation is selected", () => {

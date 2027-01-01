@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { BanIcon, CopyIcon } from "lucide-react"
+import { BanIcon, CircleHelpIcon, CopyIcon, UnplugIcon } from "lucide-react"
 import { toast } from "sonner"
 import { writeTextToClipboardOrThrow } from "@/hooks/ui/use-copy"
 
@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/sheet"
 import type { Operation, OperationEvent } from "@/lib/server-ops/client"
 import { cn } from "@/lib/utils"
+import { useServerOps } from "./ops-context"
 import { isRunningOperationState, OperationStateBadge, useAbsoluteTime } from "./server-visuals"
 
 /** Only a still-queued operation can be cancelled — see `cancelOperation`. */
@@ -165,21 +166,41 @@ function OperationTimeline({
   )
 }
 
+/** The configuration revision a preflight checked. */
+function checkedRevision(operation: Operation): number | null {
+  const request = operation.request as { targetRevision?: unknown } | null
+  return operation.kind === "preflight" && typeof request?.targetRevision === "number"
+    ? request.targetRevision
+    : null
+}
+
 export function OperationInspector({
   operation,
+  targetRevision,
   onOpenChange,
   onCancel,
+  onClose,
   loadEvents,
 }: {
   operation: Operation | null
+  /** The target's revision now; absent while this client does not know it. */
+  targetRevision?: number
   onOpenChange: (open: boolean) => void
   onCancel: (operationId: string) => void
+  onClose: (operationId: string) => void
   /** Null while disconnected; the timeline then explains itself instead. */
   loadEvents?: ((operationId: string) => Promise<OperationEvent[]>) | null
 }) {
   const t = useTranslations("servers")
   const absolute = useAbsoluteTime()
-  const [confirmingCancel, setConfirmingCancel] = useState(false)
+  // The action stays set while the dialog closes, so its text does not change.
+  const [confirmation, setConfirmation] = useState<{ action: "cancel" | "close"; open: boolean }>({
+    action: "cancel",
+    open: false,
+  })
+  const closing = confirmation.action === "close"
+  const reconciling = operation?.state === "reconciling"
+  const checked = operation && checkedRevision(operation)
 
   return (
     <>
@@ -198,7 +219,27 @@ export function OperationInspector({
               </SheetHeader>
               <ScrollArea className="min-h-0 flex-1">
                 <div className="space-y-5 p-4">
-                  {operation.error && (
+                  {reconciling && (
+                    <Alert>
+                      <CircleHelpIcon className="size-4" aria-hidden="true" />
+                      <AlertTitle>{t("operations.reconcilingTitle")}</AlertTitle>
+                      <AlertDescription>
+                        {t("operations.reconcilingDescription", { target: operation.targetId })}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {checked && targetRevision && checked !== targetRevision ? (
+                    <Alert>
+                      <AlertTitle>{t("operations.preflightOutdatedTitle")}</AlertTitle>
+                      <AlertDescription>
+                        {t("operations.preflightOutdated", {
+                          checked: String(checked),
+                          current: String(targetRevision),
+                        })}
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+                  {operation.error && !reconciling && (
                     <Alert variant="destructive">
                       <AlertTitle className="font-mono text-xs">{operation.error.code}</AlertTitle>
                       <AlertDescription>{operation.error.message}</AlertDescription>
@@ -240,47 +281,101 @@ export function OperationInspector({
               </ScrollArea>
               <div className="flex items-center justify-between gap-2 border-t p-4">
                 <p className="text-xs text-muted-foreground">
-                  {isCancellableOperation(operation)
-                    ? t("operations.cancelHint")
-                    : t("operations.cancelUnavailable")}
+                  {reconciling
+                    ? t("operations.closeHint")
+                    : isCancellableOperation(operation)
+                      ? t("operations.cancelHint")
+                      : t("operations.cancelUnavailable")}
                 </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!isCancellableOperation(operation)}
-                  onClick={() => setConfirmingCancel(true)}
-                >
-                  <BanIcon className="size-4" aria-hidden="true" />
-                  {t("operations.cancel")}
-                </Button>
+                {reconciling ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setConfirmation({ action: "close", open: true })}
+                  >
+                    <UnplugIcon className="size-4" aria-hidden="true" />
+                    {t("operations.close")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!isCancellableOperation(operation)}
+                    onClick={() => setConfirmation({ action: "cancel", open: true })}
+                  >
+                    <BanIcon className="size-4" aria-hidden="true" />
+                    {t("operations.cancel")}
+                  </Button>
+                )}
               </div>
             </>
           )}
         </SheetContent>
       </Sheet>
 
-      <AlertDialog open={confirmingCancel} onOpenChange={setConfirmingCancel}>
+      <AlertDialog
+        open={confirmation.open}
+        onOpenChange={(open) => setConfirmation((current) => ({ ...current, open }))}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("operations.cancelConfirmTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {closing ? t("operations.closeConfirmTitle") : t("operations.cancelConfirmTitle")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("operations.cancelConfirmDescription")}
+              {closing
+                ? t("operations.closeConfirmDescription", { target: operation?.targetId ?? "" })
+                : t("operations.cancelConfirmDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("confirm.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (operation) onCancel(operation.id)
-                setConfirmingCancel(false)
+                if (operation) (closing ? onClose : onCancel)(operation.id)
+                setConfirmation((current) => ({ ...current, open: false }))
               }}
             >
-              {t("operations.cancel")}
+              {closing ? t("operations.close") : t("operations.cancel")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+/**
+ * The inspector for an operation picked in a Servers route.
+ *
+ * It shows the operation as the controller reports it now: the picked one is
+ * what it was at the click, and its state decides which actions are offered.
+ */
+export function SelectedOperationInspector({
+  selected,
+  onDeselect,
+}: {
+  selected: Operation | null
+  onDeselect: () => void
+}) {
+  const ops = useServerOps()
+  const operation = selected && (ops.operations.find(({ id }) => id === selected.id) ?? selected)
+  return (
+    <OperationInspector
+      operation={operation}
+      targetRevision={operation ? ops.serverById(operation.targetId)?.targetRevision : undefined}
+      loadEvents={ops.listOperationEvents}
+      onOpenChange={(open) => !open && onDeselect()}
+      onCancel={(id) => {
+        void ops.cancelOperation(id)
+        onDeselect()
+      }}
+      onClose={(id) => {
+        void ops.closeOperation(id)
+        onDeselect()
+      }}
+    />
   )
 }

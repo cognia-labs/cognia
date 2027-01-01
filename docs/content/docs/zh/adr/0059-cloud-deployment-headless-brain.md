@@ -201,6 +201,17 @@ Cognia本地优先：Next.js静态导出被三个壳消耗，**桌面是服务�
 
 Langfuse 只接收 AI trace。它与 brain 单一 NodeSDK 中的通用 OTLP、PostHog processor 并存，永不接收应用日志或 metrics。
 
+### 2027-01-01 —— 部署控制面只记录目标上真实发生的事
+
+Ops Controller 与部署 Agent 遵循以下规则。面向运维人员的说明见 `deploy/controller/README.md`。
+
+- **结果丢失不等于失败、取消或重试。**操作一旦发给 Agent，就只有该 Agent 知道它如何结束。当它停止上报，或上报时间超过这类操作应有的时长，操作进入 `reconciling`。它继续占用目标，不能取消，也不会重新排队。同一个 Agent 会以相同 ID 再次收到它，并回答自己保存的结果。如果 Agent 已经不在，由运维人员检查目标后关闭该操作。
+- **只有 Agent 自己、并且指明该操作的心跳才会续租。**连接保持打开不算。
+- **发布版本只有通过严格 smoke 之后才成为当前版本。**Agent 在改动平台之前写入标记，验证通过后清除。在出现新的已验证版本之前，控制器保留最后一个已验证版本，并说明当前运行版本未知。
+- **`rolled_back` 表示旧卷、旧镜像和就绪状态都检查过。**缺任何一项都是 `rollback_failed`。
+- **能力矩阵只有一份**，即 `DeploymentTopology::supported_providers`。驱动据此拒绝目标，认证据此报告，应用据此给出选项。
+- **运行中的服务器轮换自己的主密钥。**它持有密钥和全部值，所以从外部重新加密的存储会被它用旧密钥写回。服务器启动时使用配置的密钥，或 `COGNIA_MASTER_KEY_DIR` 中能打开存储的那个版本。只有确认下次启动能读取之后，轮换才算完成；否则会撤销。
+
 ### 第三阶段 — 扩展（仅if/when多租户）
 
 `ExecBackend::Container`（每个工作空间运行者）→每个租户单位，采用gVisor/Kata → K8s编排+`ExecutionBroker`-backed配额→可观察性，符合服务惯例（Prometheus `/metrics` everywhere）。
@@ -230,7 +241,8 @@ Brain 只通过 `sqlite-v5` 持久化。`snapshot-v3`（去抖写入，崩溃时
 
 - **崩溃安全**由 SQLite 提供：WAL + `synchronous=FULL`，同一个 `complete` 监听器里每个 Dexie 事务一次 `COMMIT`，因此对调用方 resolve 的事务一定已经落盘。
 - **损坏**以带类型的故障暴露：打开时 `integrity_check`；`durability verify`（只读，作用于一次性副本）物化每一行并解码每个值及其二进制旁文件。某张表的行若不在其模式行列出的表中，现在直接判为故障，而不再静默补列。
-- **恢复即 Host 备份还原。** Host 备份在 `backup` 租约（同时挡住二进制 GC）下用 SQLite 在线备份 API 复制每个账号的存储，再对暂存副本运行 `durability verify --root`，通过后才封存归档。单一存储内的时间点回滚只在跨档位时才可能出现；默认的 `sqlite-v5` 账号从来没有可回滚的世代。
+- **恢复即 Host 备份还原。** Host 备份在 `backup` 租约（同时挡住二进制 GC）下用 SQLite 在线备份 API 复制每个账号的存储，再对暂存副本运行 `durability verify --root`，通过后才封存归档。单一存储内的时间点回滚只在跨档位时才可能出现；默认的 `sqlite-v5` 账号从来没有可回滚的世代。在线备份只在暂存数据库和其他会变化的文件时暂停写入。二进制旁文件在暂停结束后才复制：它们在被行引用之前就已完整，之后从不改变，并且租约会挡住 GC。归档的压缩、加密、上传和还原都以流的方式进行，所以归档大小不决定 Host 需要多少内存。
+- **还原读取本地副本；没有本地副本时读取对象存储中的副本。** 如果本地副本已损坏，或者是另一个恢复点，还原会被拒绝，错误信息会说明对象存储是否有副本。只有操作者可以选择那一份（`cognia-server restore --from-object-store`），它要通过同样的身份和完整性检查。
 - 保留 `durability compact`（离线 `VACUUM`）用于回收空间。
 
 旧版本写出的账号根目录（日志世代、`backend-manifest.json`、`db-<account>.json` 快照存储）不再读取：serve 只打开 `sqlite/store.sqlite`，Host 备份也只识别这一种存储。

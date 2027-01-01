@@ -2,12 +2,14 @@ import {
   buildDeploymentTarget,
   deploymentFormFromTarget,
   INITIAL_DEPLOYMENT_FORM,
+  selectTopology,
   stepForIssuePath,
   stepsWithIssues,
   supportedOptions,
   validateDeploymentForm,
   type DeploymentFormState,
 } from "./deployment-form"
+import type { ProviderCapabilities } from "./client"
 import { parseDeploymentTarget } from "./deployment-target"
 
 const digest = (name: string) => `ghcr.io/owner/${name}@sha256:${"a".repeat(64)}`
@@ -152,6 +154,76 @@ describe("validateDeploymentForm", () => {
   })
 })
 
+const capabilities: ProviderCapabilities = {
+  topologies: {
+    compose: {
+      snapshotProviders: ["external-command", "none"],
+      secretProviders: ["file"],
+      tlsProviders: ["existing", "acme-http01", "ingress"],
+    },
+    kubernetes: {
+      snapshotProviders: ["kubernetes-csi"],
+      secretProviders: ["kubernetes"],
+      tlsProviders: ["ingress", "existing"],
+    },
+  },
+  objectStoreProtocols: ["s3-compatible"],
+  requiresProviderCredentials: false,
+}
+
+describe("provider support per topology", () => {
+  it("refuses a provider the target's own topology does not support", () => {
+    expect(validateDeploymentForm(complete, capabilities).issues).toEqual([])
+
+    // Well-formed documents that every deploy would be refused on the host for.
+    const result = validateDeploymentForm(
+      { ...complete, topology: "compose", tlsProvider: "acme-dns01" },
+      capabilities
+    )
+    expect(result.target).toBeNull()
+    expect(result.issues).toEqual([
+      expect.objectContaining({
+        path: "spec.snapshots.provider",
+        step: "storage",
+        unsupported: { provider: "kubernetes-csi", topology: "compose" },
+      }),
+      expect.objectContaining({
+        path: "spec.secrets.provider",
+        unsupported: { provider: "kubernetes", topology: "compose" },
+      }),
+      expect.objectContaining({
+        path: "spec.tls.provider",
+        unsupported: { provider: "acme-dns01", topology: "compose" },
+      }),
+    ])
+  })
+
+  it("calls nothing unsupported before the controller has said", () => {
+    const vault = { ...complete, secretProvider: "vault" } as const
+    expect(validateDeploymentForm(vault, null).issues).toEqual([])
+    expect(validateDeploymentForm(vault, { ...capabilities, topologies: {} }).issues).toEqual([])
+  })
+
+  it("replaces only what the new topology does not support", () => {
+    const compose = selectTopology(complete, "compose", capabilities)
+    expect(compose).toMatchObject({
+      topology: "compose",
+      snapshotProvider: "external-command",
+      secretProvider: "file",
+      // Both topologies take it, so the choice stands.
+      tlsProvider: "ingress",
+    })
+    expect(
+      selectTopology({ ...compose, tlsProvider: "acme-http01" }, "kubernetes", capabilities)
+    ).toMatchObject({
+      snapshotProvider: "kubernetes-csi",
+      secretProvider: "kubernetes",
+      tlsProvider: "ingress",
+    })
+    expect(selectTopology(complete, "compose", null)).toEqual({ ...complete, topology: "compose" })
+  })
+})
+
 describe("deploymentFormFromTarget", () => {
   it("round-trips a validated target without losing a field", () => {
     const target = parseDeploymentTarget(buildDeploymentTarget(complete))
@@ -205,8 +277,8 @@ describe("supportedOptions", () => {
   })
 
   it("keeps an unsupported current value visible instead of rewriting the choice", () => {
-    // Dropping it would silently change what the operator selected; the schema
-    // rejects it at review with a message that explains why.
+    // Dropping it would silently change what the operator selected; validation
+    // rejects it with a message that explains why.
     expect(supportedOptions(["compose"], ["compose", "kubernetes"], "kubernetes")).toEqual([
       "kubernetes",
       "compose",

@@ -380,6 +380,7 @@ test("embedded native inputs and shared tenant auth activate their consumers", (
     assert.equal(impact.productionBuild, file.startsWith("hooks/"), file)
   }
   assert.equal(classifyCiImpact(["crates/cognia-tenant-auth/src/lib.rs"]).postgres, true)
+  assert.equal(classifyCiImpact(["crates/cognia-ops-controller/src/store.rs"]).postgres, true)
   assert.equal(classifyCiImpact(["tests/conformance/harness.ts"]).gateway, true)
   assert.equal(classifyCiImpact(["crates/cognia-tenant-auth/src/rls.rs"]).cogniaServices, true)
   assert.ok(Object.values(classifyCiImpact(["scripts/test/coverage-changed.mjs"])).every(Boolean))

@@ -61,6 +61,19 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   stamping more tenants (one namespace + one PVC each), not by raising
   `replicas`. The rolling update terminates the old pod before the new one
   starts, which is the only order the lock permits.
+- **Deploy agent permissions**. The Role in `components/deploy-agent` lets the
+  agent delete pods in its namespace. It needs this for a rollback. A StatefulSet
+  waits for a pod that never becomes ready, even after its template was put back
+  ([forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback)),
+  so the agent deletes `cognia-server-0` when it is not ready and has another
+  revision than the template. It never deletes a ready pod. Update the Role
+  together with the agent image; without the permission such a rollback fails.
+- **Master key rotation**. Put each version in the Secret
+  `cognia-master-key-versions` as `<version>.key`, the current key included,
+  before the first rotation. The mounted Secret updates in the running pod after
+  a short time. Then follow
+  [the Compose guide](../compose/README.md#rotate-the-master-key); the key the
+  server is configured with is `COGNIA_MASTER_KEY` in `cognia-secrets`.
 - **Control plane**. Render `kubectl kustomize deploy/k8s/tenant-template`
   for a multi-tenant Host with execution disabled. Set the namespace,
   `collabOrgId`, `collabUrl`, `logtoIssuer`, `logtoAudience` and origins in
@@ -120,7 +133,10 @@ envsubst` and apply it in the same namespace. Each rendered runtime receives
   `remoteBrowserWorkspaces=<comma-separated ids>` to `cognia-config`; the base
   server mounts the same Secret read-only and resolves runtimes through
   `workspace-runtime-{workspace}:27910`. Keep the feature flag false until the
-  image, Secret, PVC, and health probe exist. Never mount another workspace,
+  image, Secret, PVC, and health probe exist. A runtime that is stopping answers
+  `/v1/health` with 503 and `"status":"draining"`: it leaves the Service, and
+  its liveness probe accepts the answer, so it can finish the work it accepted.
+  Never mount another workspace,
   the host filesystem, or a container-runtime socket into these pods.
   The runtime image carries no agent CLI: a workspace in
   `remoteBrowserWorkspaces` runs its agents there only after

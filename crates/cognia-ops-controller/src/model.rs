@@ -1,9 +1,10 @@
 //! Domain data types shared across the ops controller API, storage, and agent gateway.
 
 use chrono::{DateTime, Utc};
-use cognia_deployment::{OperationKind, OperationState};
+use cognia_deployment::{DeploymentTopology, OperationKind, OperationState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Compact summary of a managed deployment target returned in fleet listings.
@@ -15,7 +16,11 @@ pub struct ServerSummary {
     pub topology: String,
     pub public_url: String,
     pub health: ServerHealth,
+    /// The last release an agent verified on the target.
     pub release_digest: Option<String>,
+    /// A release operation ended since then without a verified release, so the
+    /// target may be running something else.
+    pub release_unknown: bool,
     pub last_seen_at: Option<DateTime<Utc>>,
 }
 
@@ -38,17 +43,15 @@ pub struct ServerDetail {
     pub target_revision: i64,
     pub production_certified: bool,
     pub certification_issues: Vec<String>,
-    pub capabilities: ProviderCapabilities,
+    /// What this target's own topology supports.
+    pub capabilities: TopologyCapabilities,
 }
 
-/// Supported topologies, snapshot/secret/TLS providers, and object-store protocols advertised by the controller.
+/// What a deployment target may use, per topology, and the object-store protocols of either.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCapabilities {
-    pub topologies: Vec<String>,
-    pub snapshot_providers: Vec<String>,
-    pub secret_providers: Vec<String>,
-    pub tls_providers: Vec<String>,
+    pub topologies: BTreeMap<String, TopologyCapabilities>,
     pub object_store_protocols: Vec<String>,
     pub requires_provider_credentials: bool,
 }
@@ -56,22 +59,32 @@ pub struct ProviderCapabilities {
 impl Default for ProviderCapabilities {
     fn default() -> Self {
         Self {
-            topologies: vec!["compose".into(), "kubernetes".into()],
-            snapshot_providers: vec!["kubernetes-csi".into(), "external-command".into()],
-            secret_providers: vec![
-                "file".into(),
-                "kubernetes".into(),
-                "vault".into(),
-                "aws-secrets-manager".into(),
-            ],
-            tls_providers: vec![
-                "ingress".into(),
-                "acme-http01".into(),
-                "acme-dns01".into(),
-                "existing".into(),
-            ],
+            topologies: DeploymentTopology::ALL
+                .map(|topology| (topology.as_str().to_owned(), topology.into()))
+                .into(),
             object_store_protocols: vec!["s3-compatible".into()],
             requires_provider_credentials: false,
+        }
+    }
+}
+
+/// The providers one topology's driver carries out.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyCapabilities {
+    pub snapshot_providers: Vec<String>,
+    pub secret_providers: Vec<String>,
+    pub tls_providers: Vec<String>,
+}
+
+impl From<DeploymentTopology> for TopologyCapabilities {
+    fn from(topology: DeploymentTopology) -> Self {
+        let supported = topology.supported_providers();
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        Self {
+            snapshot_providers: names(supported.snapshots),
+            secret_providers: names(supported.secrets),
+            tls_providers: names(supported.tls),
         }
     }
 }
@@ -261,6 +274,29 @@ pub struct EnrollAgentResponse {
 pub struct EnrollmentGrant {
     pub tenant_id: String,
     pub target_id: String,
+}
+
+/// One connection of a deploy agent. The connection holds an operation's lease;
+/// what was given to the agent stays the agent's over its next connections.
+#[derive(Clone, Debug)]
+pub struct AgentWorker {
+    pub agent_id: String,
+    pub connection_id: Uuid,
+}
+
+impl AgentWorker {
+    pub fn lease_owner(&self) -> String {
+        format!("{}:{}", self.agent_id, self.connection_id)
+    }
+}
+
+/// An operation an agent connection may work on now.
+#[derive(Clone, Debug)]
+pub struct ClaimedOperation {
+    pub operation: Operation,
+    /// What the agent was given before, when that result is still missing. It
+    /// is sent again as it was, so the agent answers from what it saved.
+    pub dispatched_payload: Option<Value>,
 }
 
 /// Authenticated deploy agent identity resolved from a verified client certificate fingerprint.

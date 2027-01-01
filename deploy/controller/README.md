@@ -21,3 +21,46 @@ docker compose -f deploy/controller/compose.yaml up -d --wait
 
 Only Caddy publishes ports. Never publish port 8080 or place another proxy between Caddy and the
 controller unless it preserves the same header-stripping and private proxy-token contract.
+
+## What a target may use
+
+The deploy agent carries out a fixed set of providers per topology, listed in
+`DeploymentTopology::supported_providers` (`crates/cognia-deployment/src/lib.rs`) and served by
+`GET /v1/providers/capabilities`:
+
+| Topology     | Snapshots                  | Secrets      | TLS                                  |
+| ------------ | -------------------------- | ------------ | ------------------------------------ |
+| `compose`    | `external-command`, `none` | `file`       | `existing`, `acme-http01`, `ingress` |
+| `kubernetes` | `kubernetes-csi`           | `kubernetes` | `ingress`, `existing`                |
+
+A target that names another provider is not production certified, and the agent refuses its preflight
+and deploys.
+
+## Operations with an unknown result
+
+An agent names the operation it runs in every heartbeat, and only that renews the operation's lease.
+The operation becomes `reconciling` ("Result unknown" in the app) when:
+
+- the agent disconnects, or is silent for 90 seconds, before its result is recorded;
+- the agent still reports it after 30 minutes for a check, a collection or a key rotation, 2 hours for
+  a release operation, or 6 hours for a backup or restore.
+
+It may have changed the target. So it is not queued again, it cannot be cancelled, and no other
+operation runs on that target. It ends in one of two ways:
+
+- The same agent reconnects and gets the operation again under its original ID. It answers with the
+  result it saved, or, if it was stopped halfway, finishes the work.
+- The agent is gone for good. Check the target, then close the operation in the app or with
+  `POST /v1/operations/{id}/close` (scope `servers:operate`). It is recorded as failed with
+  `operation_result_unknown`, and the next operation may run.
+
+After a release operation without a verified release, the server keeps showing the last verified one
+and says that the running version is unknown. A rollback returns to that verified release.
+
+Operations that were running while the controller was upgraded from a version without this state keep
+no copy of what was sent, so an operator has to close them.
+
+## Updating
+
+Update the controller and its agents together; see
+[the agent's README](../agent/linux/README.md).

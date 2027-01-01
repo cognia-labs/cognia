@@ -93,14 +93,19 @@ impl AgentRuntime {
             });
         tokio::pin!(probes);
         let mut operations = futures_util::stream::FuturesUnordered::new();
+        // Named in every heartbeat while it runs: that is what keeps its lease.
+        let mut running: Option<String> = None;
         loop {
             let report = tokio::select! {
                 _ = heartbeat.tick() => AgentToControllerMessage::Heartbeat(AgentHeartbeat {
-                    operation_id: None,
+                    operation_id: running.clone(),
                     observed_at: now_unix_seconds(),
                 }),
                 Some(ready) = probes.next() => AgentToControllerMessage::Readiness(ready),
-                Some(transition) = operations.next(), if !operations.is_empty() => transition,
+                Some(transition) = operations.next(), if !operations.is_empty() => {
+                    running = None;
+                    transition
+                }
                 message = reader.next(), if operations.is_empty() => {
                     let Some(message) = message else { anyhow::bail!("controller closed connection") };
                     let message = message?;
@@ -112,6 +117,7 @@ impl AgentRuntime {
                     let message: ControllerToAgentMessage = serde_json::from_str(&text)?;
                     match message {
                         ControllerToAgentMessage::Operation(operation) => {
+                            running = Some(operation.operation_id.clone());
                             operations.push(async move {
                                 let operation_id = operation.operation_id.clone();
                                 let outcome = self.executor.execute(*operation, now_unix_seconds()).await;
@@ -225,4 +231,166 @@ fn now_unix_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ActiveRelease, ComposeConfig, Driver, DriverError, PlatformConfig, StateStore,
+        TlsClientConfig,
+    };
+    use cognia_deployment::agent_protocol::{
+        AgentOperation, AgentRelease, CollectStatusParameters, LogCursor, SignedOperation,
+    };
+    use cognia_deployment::DeploymentTarget;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::{json, Value};
+    use url::Url;
+
+    /// Its only operation takes a while.
+    struct SlowStatus;
+
+    #[async_trait::async_trait]
+    impl Driver for SlowStatus {
+        fn check_target(&self, _: &DeploymentTarget) -> Result<(), DriverError> {
+            unreachable!()
+        }
+        async fn preflight(&self, _: i64, _: &DeploymentTarget) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+        async fn activate_release(
+            &self,
+            _: &AgentRelease,
+            _: &DeploymentTarget,
+        ) -> Result<(), DriverError> {
+            unreachable!()
+        }
+        async fn strict_smoke(&self, _: &AgentRelease) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+        async fn backup(&self, _: &str) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+        async fn restore(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<ActiveRelease<'_>>,
+        ) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+        async fn rotate_key(&self, _: &str) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+        async fn collect_status(&self, _: bool) -> Result<Value, DriverError> {
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            Ok(json!({ "ok": true }))
+        }
+        async fn collect_logs(&self, _: Option<&LogCursor>, _: u16) -> Result<Value, DriverError> {
+            unreachable!()
+        }
+    }
+
+    /// The controller keeps an operation's lease only while the agent says it
+    /// is running that operation, so every heartbeat of a long one names it.
+    #[tokio::test(start_paused = true)]
+    async fn heartbeats_name_the_operation_while_it_runs() {
+        crate::ensure_crypto_provider();
+        let directory = tempfile::tempdir().unwrap();
+        let certified = rcgen::generate_simple_self_signed(vec!["agent".into()]).unwrap();
+        let certificate_file = directory.path().join("agent.crt");
+        let private_key_file = directory.path().join("agent.key");
+        std::fs::write(&certificate_file, certified.cert.pem()).unwrap();
+        std::fs::write(&private_key_file, certified.signing_key.serialize_pem()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let signing_key = SigningKey::from_bytes(&[3; 32]);
+        let executor = AgentExecutor::new(
+            "staging".into(),
+            signing_key.verifying_key(),
+            StateStore::new(directory.path().join("state.json")),
+            Arc::new(SlowStatus),
+        );
+        let runtime = AgentRuntime::new(
+            AgentConfig {
+                api_version: String::new(),
+                agent_id: "agent-1".into(),
+                target_id: "staging".into(),
+                controller_url: Url::parse(&format!("ws://{}", listener.local_addr().unwrap()))
+                    .unwrap(),
+                controller_signing_key: String::new(),
+                controller_signing_key_id: String::new(),
+                certificate_expires_at: 0,
+                state_file: directory.path().join("state.json"),
+                tls: TlsClientConfig {
+                    ca_file: Some(certificate_file.clone()),
+                    certificate_file,
+                    private_key_file,
+                },
+                platform: PlatformConfig::Compose(ComposeConfig {
+                    deployment_root: directory.path().into(),
+                    runtime_override_file: directory.path().join("override.json"),
+                    snapshot_adapter: None,
+                    public_url: Url::parse("http://127.0.0.1:1").unwrap(),
+                    docker_binary: "docker".into(),
+                    project_name: "cognia".into(),
+                }),
+            },
+            Arc::new(executor),
+        );
+        let controller = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let now = now_unix_seconds();
+            let mut operation = SignedOperation {
+                api_version: AGENT_PROTOCOL_VERSION.into(),
+                operation_id: "status-1".into(),
+                target_id: "staging".into(),
+                issued_at: now,
+                expires_at: now + 60,
+                key_id: "controller-1".into(),
+                payload: AgentOperation::CollectStatus(CollectStatusParameters {
+                    include_runtime_usage: false,
+                }),
+                signature: String::new(),
+            };
+            let signature = signing_key.sign(&operation.signing_bytes().unwrap());
+            operation.signature = BASE64.encode(signature.to_bytes());
+            let message = ControllerToAgentMessage::Operation(Box::new(operation));
+            socket
+                .send(Message::Text(
+                    serde_json::to_string(&message).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+            let (mut running, mut settled) = (0, false);
+            loop {
+                let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                    continue;
+                };
+                match serde_json::from_str(&text).unwrap() {
+                    AgentToControllerMessage::Heartbeat(heartbeat) => {
+                        match heartbeat.operation_id.as_deref() {
+                            Some("status-1") if !settled => running += 1,
+                            None if settled => return running,
+                            // The one sent on connect, before the operation came.
+                            None if running == 0 => {}
+                            other => panic!("unexpected heartbeat for {other:?}"),
+                        }
+                    }
+                    AgentToControllerMessage::Transition(transition) => {
+                        assert_eq!(transition.operation_id, "status-1");
+                        settled = true;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let running = tokio::select! {
+            ended = runtime.run_connection() => panic!("the agent disconnected: {ended:?}"),
+            running = controller => running,
+        };
+        // At 20 s and 40 s, and the one on connect when the operation beat it.
+        assert!((2..=3).contains(&running), "{running}");
+    }
 }

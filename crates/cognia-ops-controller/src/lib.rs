@@ -7,9 +7,9 @@ mod enrollment;
 mod model;
 mod store;
 
-pub use agent_gateway::OperationSigner;
+pub use agent_gateway::{AgentTiming, OperationSigner};
 pub use api::{router, AppState};
 pub use auth::{Authenticator, Claims, OidcAuthenticator, OidcConfig, TestAuthenticator};
 pub use enrollment::{CertificateIssuer, IssuedCertificate, RcgenCertificateIssuer};
 pub use model::*;
-pub use store::{InMemoryStore, PgStore, Store};
+pub use store::{InMemoryStore, PgStore, Store, StoreError};

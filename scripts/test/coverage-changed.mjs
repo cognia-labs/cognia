@@ -265,7 +265,11 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
       any(
         /^(?:sidecar|packages|lib\/companion|tests\/conformance|scripts\/eval\/certify|scripts\/build)\//
       ),
-    postgres: globalRust || any(/^crates\/(?:cognia-collab-server|cognia-tenant-auth)\//),
+    postgres:
+      globalRust ||
+      any(
+        /^crates\/(?:cognia-collab-server|cognia-tenant-auth|cognia-ops-controller|cognia-deployment)\//
+      ),
     // The real-binary Pro IDE E2E: slow (it starts code-server and Chromium),
     // so only the pathway it exercises triggers it; the full run covers the rest.
     proIde: any(

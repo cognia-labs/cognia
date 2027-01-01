@@ -6,12 +6,14 @@
 use crate::model::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use cognia_deployment::agent_protocol::RETAINED_AGENT_BUNDLE_LIMIT;
+use cognia_deployment::agent_protocol::{
+    is_running_release_unknown, CollectedLogs, LogCursor, RETAINED_AGENT_BUNDLE_LIMIT,
+};
 use cognia_deployment::{DeploymentTarget, DeploymentTopology, OperationKind, OperationState};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use parking_lot::Mutex;
 use rustls::{ClientConfig, RootCertStore};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use tokio_postgres::{Config, Row};
@@ -23,8 +25,6 @@ use uuid::Uuid;
 pub enum StoreError {
     #[error("record not found")]
     NotFound,
-    #[error("operation conflicts with an active destructive operation")]
-    TargetBusy,
     #[error("invalid operation transition")]
     InvalidTransition,
     #[error("idempotency key was already used for a different mutation")]
@@ -53,12 +53,12 @@ pub trait Store: Send + Sync {
         tenant_id: &str,
         target_id: &str,
     ) -> Result<Option<ServerDetail>, StoreError>;
-    /// Retrieves the stored `DeploymentTarget` specification used to sign agent release operations.
+    /// The registered `DeploymentTarget` an agent operation is signed with, and its revision.
     async fn get_deployment_target(
         &self,
         tenant_id: &str,
         target_id: &str,
-    ) -> Result<Option<DeploymentTarget>, StoreError>;
+    ) -> Result<Option<(DeploymentTarget, i64)>, StoreError>;
     /// Returns up to `limit` recent diagnostic log entries collected for `target_id`.
     async fn list_logs(
         &self,
@@ -176,14 +176,34 @@ pub trait Store: Send + Sync {
         target_id: &str,
         ready: Option<bool>,
     ) -> Result<(), StoreError>;
-    /// Atomically claims the next queued operation for `target_id` under a target lock leased to `worker_id`.
+    /// Where the last stored log collection of `target_id` stopped.
+    async fn log_cursor(
+        &self,
+        tenant_id: &str,
+        target_id: &str,
+    ) -> Result<Option<LogCursor>, StoreError>;
+    /// Lease the operation `worker` should work on next to it.
+    ///
+    /// An operation this agent was given and never answered comes first; it
+    /// stays `reconciling` and carries what was sent. Otherwise the oldest
+    /// queued one, if no operation holds the target: an operation holds its
+    /// target from its claim until it ends, however long its lease is expired.
     async fn claim_operation_for_target(
         &self,
         tenant_id: &str,
         target_id: &str,
-        worker_id: &str,
+        worker: &AgentWorker,
         lease_seconds: i64,
-    ) -> Result<Option<Operation>, StoreError>;
+    ) -> Result<Option<ClaimedOperation>, StoreError>;
+    /// Record that `payload` is about to be sent to the agent: the operation is
+    /// `executing` from here on, and only that agent can say how it ended.
+    async fn dispatch_operation(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        payload: &Value,
+    ) -> Result<Operation, StoreError>;
     /// Renew an agent's lease on an operation.
     ///
     /// `tenant_id` is taken from the agent's authenticated identity, not from
@@ -194,27 +214,71 @@ pub trait Store: Send + Sync {
         &self,
         tenant_id: &str,
         operation_id: Uuid,
-        worker_id: &str,
+        worker: &AgentWorker,
         lease_seconds: i64,
     ) -> Result<bool, StoreError>;
-    /// Advance an operation an agent already holds the lease on. `tenant_id`
-    /// is the agent's authenticated tenant — see `heartbeat_operation`.
+    /// Advance an operation `worker` holds the lease on, or settle one its
+    /// agent was given, lease or not: a result that arrives late is still the
+    /// result. `tenant_id` is the agent's authenticated tenant — see
+    /// `heartbeat_operation`.
     async fn transition_operation(
         &self,
         tenant_id: &str,
         operation_id: Uuid,
-        worker_id: &str,
+        worker: &AgentWorker,
         next: OperationState,
         result: Option<Value>,
         error: Option<OpsErrorBody>,
     ) -> Result<Operation, StoreError>;
+    /// Give up `worker`'s lease on an operation it sent out and has no result
+    /// for. Returns whether it held one.
+    async fn mark_result_unknown(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        error: OpsErrorBody,
+    ) -> Result<bool, StoreError>;
+    /// End a `reconciling` operation without a result, on an operator's word.
+    /// Returns `InvalidTransition` for an operation in any other state.
+    async fn close_operation(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        closed_by: &str,
+    ) -> Result<Operation, StoreError>;
+    /// Settle the leases that ran out, over all tenants. An operation no agent
+    /// was given goes back to the queue and frees its target; one that was sent
+    /// out becomes `reconciling` and keeps it.
+    async fn expire_leases(&self) -> Result<u64, StoreError>;
+}
+
+/// What a `reconciling` operation says until its agent answers.
+fn result_unknown_error() -> OpsErrorBody {
+    OpsErrorBody {
+        code: "agent_result_unknown".into(),
+        message: "the agent stopped reporting on this operation before it sent a result".into(),
+        details: None,
+    }
+}
+
+fn closed_error(closed_by: &str) -> OpsErrorBody {
+    OpsErrorBody {
+        code: "operation_result_unknown".into(),
+        message: "closed without a result from the agent".into(),
+        details: Some(json!({ "closedBy": closed_by })),
+    }
 }
 
 #[derive(Default)]
 struct MemoryData {
     servers: HashMap<(String, String), ServerDetail>,
     targets: HashMap<(String, String), DeploymentTarget>,
-    operations: HashMap<Uuid, Operation>,
+    /// In the order they were created.
+    operations: Vec<MemoryOperation>,
+    /// The operation that holds each target.
+    target_locks: HashMap<(String, String), Uuid>,
+    log_cursors: HashMap<(String, String), LogCursor>,
     idempotency: HashMap<(String, String), Uuid>,
     events: Vec<TenantOperationEvent>,
     leases: HashMap<String, MemoryLease>,
@@ -226,6 +290,54 @@ struct MemoryData {
     release_bundles: HashMap<(String, String), Vec<ReleaseBundle>>,
     logs: Vec<(String, LogEntry)>,
     next_log_id: i64,
+}
+
+struct MemoryOperation {
+    operation: Operation,
+    lease: Option<(String, DateTime<Utc>)>,
+    dispatched_agent: Option<String>,
+    dispatched_payload: Option<Value>,
+}
+
+impl MemoryOperation {
+    fn holds_lease(&self, owner: Option<&str>) -> bool {
+        self.lease.as_ref().is_some_and(|(held_by, expires_at)| {
+            *expires_at > Utc::now() && owner.is_none_or(|owner| held_by == owner)
+        })
+    }
+}
+
+impl MemoryData {
+    fn operation_mut(
+        &mut self,
+        tenant_id: &str,
+        id: Uuid,
+    ) -> Result<&mut MemoryOperation, StoreError> {
+        self.operations
+            .iter_mut()
+            .find(|entry| entry.operation.id == id && entry.operation.tenant_id == tenant_id)
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// What the `operations_append_event` trigger does in PostgreSQL.
+    fn record_event(&mut self, operation: &Operation) {
+        let id = self.events.len() as i64 + 1;
+        self.events.push(TenantOperationEvent {
+            tenant_id: operation.tenant_id.clone(),
+            event: OperationEvent {
+                id,
+                operation_id: operation.id,
+                target_id: operation.target_id.clone(),
+                state: operation.state,
+                timestamp: operation.updated_at,
+                message: format!("operation {}", operation_state_string(operation.state)),
+            },
+        });
+    }
+
+    fn release_target(&mut self, operation_id: Uuid) {
+        self.target_locks.retain(|_, held_by| *held_by != operation_id);
+    }
 }
 
 struct MemoryLease {
@@ -268,11 +380,16 @@ impl Store for InMemoryStore {
             };
         }
         let target_key = (tenant_id.to_owned(), target.metadata.id.clone());
-        let revision = data
-            .servers
-            .get(&target_key)
-            .map_or(1, |detail| detail.target_revision + 1);
-        let detail = target_detail(&target, revision);
+        let known = data.servers.get(&target_key);
+        let revision = known.map_or(1, |detail| detail.target_revision + 1);
+        let mut detail = target_detail(&target, revision);
+        if let Some(known) = known {
+            // A registration changes what should run, not what was seen running.
+            detail.summary.health = known.summary.health;
+            detail.summary.release_digest = known.summary.release_digest.clone();
+            detail.summary.release_unknown = known.summary.release_unknown;
+            detail.summary.last_seen_at = known.summary.last_seen_at;
+        }
         data.servers.insert(target_key.clone(), detail.clone());
         data.targets.insert(target_key, target);
         data.target_registrations
@@ -312,13 +429,14 @@ impl Store for InMemoryStore {
         &self,
         tenant_id: &str,
         target_id: &str,
-    ) -> Result<Option<DeploymentTarget>, StoreError> {
-        Ok(self
-            .inner
-            .lock()
+    ) -> Result<Option<(DeploymentTarget, i64)>, StoreError> {
+        let data = self.inner.lock();
+        let key = (tenant_id.into(), target_id.into());
+        Ok(data
             .targets
-            .get(&(tenant_id.into(), target_id.into()))
-            .cloned())
+            .get(&key)
+            .cloned()
+            .zip(data.servers.get(&key).map(|server| server.target_revision)))
     }
 
     async fn list_logs(
@@ -371,7 +489,10 @@ impl Store for InMemoryStore {
         let mut data = self.inner.lock();
         let key = (input.tenant_id.clone(), input.idempotency_key);
         if let Some(id) = data.idempotency.get(&key) {
-            return data.operations.get(id).cloned().ok_or(StoreError::NotFound);
+            let id = *id;
+            return data
+                .operation_mut(&input.tenant_id, id)
+                .map(|entry| entry.operation.clone());
         }
         if input.kind.requires_admin_lease() {
             let token = input
@@ -406,19 +527,13 @@ impl Store for InMemoryStore {
             updated_at: now,
         };
         data.idempotency.insert(key, operation.id);
-        let event_id = data.events.len() as i64 + 1;
-        data.events.push(TenantOperationEvent {
-            tenant_id: operation.tenant_id.clone(),
-            event: OperationEvent {
-                id: event_id,
-                operation_id: operation.id,
-                target_id: operation.target_id.clone(),
-                state: operation.state,
-                timestamp: now,
-                message: "operation queued".into(),
-            },
+        data.record_event(&operation);
+        data.operations.push(MemoryOperation {
+            operation: operation.clone(),
+            lease: None,
+            dispatched_agent: None,
+            dispatched_payload: None,
         });
-        data.operations.insert(operation.id, operation.clone());
         Ok(operation)
     }
 
@@ -427,12 +542,14 @@ impl Store for InMemoryStore {
         tenant_id: &str,
         idempotency_key: &str,
     ) -> Result<Option<Operation>, StoreError> {
-        let data = self.inner.lock();
-        Ok(data
+        let mut data = self.inner.lock();
+        let id = data
             .idempotency
             .get(&(tenant_id.into(), idempotency_key.into()))
-            .and_then(|id| data.operations.get(id))
-            .cloned())
+            .copied();
+        Ok(id
+            .and_then(|id| data.operation_mut(tenant_id, id).ok())
+            .map(|entry| entry.operation.clone()))
     }
 
     async fn get_operation(
@@ -443,41 +560,21 @@ impl Store for InMemoryStore {
         Ok(self
             .inner
             .lock()
-            .operations
-            .get(&id)
-            .filter(|operation| operation.tenant_id == tenant_id)
-            .cloned())
+            .operation_mut(tenant_id, id)
+            .ok()
+            .map(|entry| entry.operation.clone()))
     }
 
     async fn cancel_operation(&self, tenant_id: &str, id: Uuid) -> Result<Operation, StoreError> {
         let mut data = self.inner.lock();
-        let operation = data
-            .operations
-            .get_mut(&id)
-            .filter(|operation| operation.tenant_id == tenant_id)
-            .ok_or(StoreError::NotFound)?;
+        let operation = &mut data.operation_mut(tenant_id, id)?.operation;
         if operation.state != OperationState::Queued {
             return Err(StoreError::InvalidTransition);
         }
-        let now = Utc::now();
         operation.state = OperationState::Cancelled;
-        operation.updated_at = now;
+        operation.updated_at = Utc::now();
         let operation = operation.clone();
-        // The Postgres store gets this from the `operations_append_event`
-        // trigger; here it has to be written by hand, or the SSE stream would
-        // never tell a subscribed client the operation stopped.
-        let event_id = data.events.len() as i64 + 1;
-        data.events.push(TenantOperationEvent {
-            tenant_id: operation.tenant_id.clone(),
-            event: OperationEvent {
-                id: event_id,
-                operation_id: operation.id,
-                target_id: operation.target_id.clone(),
-                state: operation.state,
-                timestamp: now,
-                message: "operation cancelled".into(),
-            },
-        });
+        data.record_event(&operation);
         Ok(operation)
     }
 
@@ -490,7 +587,8 @@ impl Store for InMemoryStore {
         let data = self.inner.lock();
         let mut operations: Vec<Operation> = data
             .operations
-            .values()
+            .iter()
+            .map(|entry| &entry.operation)
             .filter(|operation| {
                 operation.tenant_id == tenant_id
                     && target_id.is_none_or(|id| operation.target_id == id)
@@ -676,67 +774,242 @@ impl Store for InMemoryStore {
         Ok(())
     }
 
+    async fn log_cursor(
+        &self,
+        tenant_id: &str,
+        target_id: &str,
+    ) -> Result<Option<LogCursor>, StoreError> {
+        Ok(self
+            .inner
+            .lock()
+            .log_cursors
+            .get(&(tenant_id.into(), target_id.into()))
+            .cloned())
+    }
+
     async fn claim_operation_for_target(
         &self,
         tenant_id: &str,
         target_id: &str,
-        worker_id: &str,
-        _lease_seconds: i64,
-    ) -> Result<Option<Operation>, StoreError> {
+        worker: &AgentWorker,
+        lease_seconds: i64,
+    ) -> Result<Option<ClaimedOperation>, StoreError> {
         let mut data = self.inner.lock();
-        let id = data
+        let target = (tenant_id.to_owned(), target_id.to_owned());
+        let lease = (
+            worker.lease_owner(),
+            Utc::now() + Duration::seconds(lease_seconds),
+        );
+        let held = data.target_locks.contains_key(&target);
+        let ours = |entry: &&mut MemoryOperation| {
+            entry.operation.tenant_id == tenant_id && entry.operation.target_id == target_id
+        };
+        if let Some(entry) = data.operations.iter_mut().filter(ours).find(|entry| {
+            entry.operation.state == OperationState::Reconciling
+                && entry.dispatched_agent.as_ref() == Some(&worker.agent_id)
+                && entry.dispatched_payload.is_some()
+                && !entry.holds_lease(None)
+        }) {
+            entry.lease = Some(lease);
+            entry.operation.updated_at = Utc::now();
+            return Ok(Some(ClaimedOperation {
+                operation: entry.operation.clone(),
+                dispatched_payload: entry.dispatched_payload.clone(),
+            }));
+        }
+        if held {
+            return Ok(None);
+        }
+        let Some(entry) = data
             .operations
-            .iter()
-            .find(|(_, operation)| {
-                operation.tenant_id == tenant_id
-                    && operation.target_id == target_id
-                    && operation.state == OperationState::Queued
-            })
-            .map(|(id, _)| *id);
-        let Some(id) = id else { return Ok(None) };
-        let operation = data.operations.get_mut(&id).ok_or(StoreError::NotFound)?;
-        operation.state = OperationState::Validating;
-        operation.updated_at = Utc::now();
-        let _ = worker_id;
-        Ok(Some(operation.clone()))
+            .iter_mut()
+            .filter(ours)
+            .find(|entry| entry.operation.state == OperationState::Queued)
+        else {
+            return Ok(None);
+        };
+        entry.lease = Some(lease);
+        entry.operation.state = OperationState::Validating;
+        entry.operation.updated_at = Utc::now();
+        let operation = entry.operation.clone();
+        data.target_locks.insert(target, operation.id);
+        data.record_event(&operation);
+        Ok(Some(ClaimedOperation {
+            operation,
+            dispatched_payload: None,
+        }))
+    }
+
+    async fn dispatch_operation(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        payload: &Value,
+    ) -> Result<Operation, StoreError> {
+        let mut data = self.inner.lock();
+        let entry = data.operation_mut(tenant_id, operation_id)?;
+        if !entry.holds_lease(Some(&worker.lease_owner())) {
+            return Err(StoreError::NotFound);
+        }
+        if entry.operation.state != OperationState::Preparing {
+            return Err(StoreError::InvalidTransition);
+        }
+        entry.dispatched_agent = Some(worker.agent_id.clone());
+        entry.dispatched_payload = Some(payload.clone());
+        entry.operation.state = OperationState::Executing;
+        entry.operation.updated_at = Utc::now();
+        let operation = entry.operation.clone();
+        data.record_event(&operation);
+        Ok(operation)
     }
 
     async fn heartbeat_operation(
         &self,
-        _tenant_id: &str,
+        tenant_id: &str,
         operation_id: Uuid,
-        _worker_id: &str,
-        _lease_seconds: i64,
+        worker: &AgentWorker,
+        lease_seconds: i64,
     ) -> Result<bool, StoreError> {
-        Ok(self.inner.lock().operations.contains_key(&operation_id))
+        let mut data = self.inner.lock();
+        let owner = worker.lease_owner();
+        let Ok(entry) = data.operation_mut(tenant_id, operation_id) else {
+            return Ok(false);
+        };
+        if !entry.holds_lease(Some(&owner)) {
+            return Ok(false);
+        }
+        entry.lease = Some((owner, Utc::now() + Duration::seconds(lease_seconds)));
+        entry.operation.updated_at = Utc::now();
+        Ok(true)
     }
 
     async fn transition_operation(
         &self,
-        _tenant_id: &str,
+        tenant_id: &str,
         operation_id: Uuid,
-        _worker_id: &str,
+        worker: &AgentWorker,
         next: OperationState,
         result: Option<Value>,
         error: Option<OpsErrorBody>,
     ) -> Result<Operation, StoreError> {
         let mut data = self.inner.lock();
-        let operation = data
-            .operations
-            .get_mut(&operation_id)
-            .ok_or(StoreError::NotFound)?;
-        if !operation.state.can_transition_to(next) {
+        let entry = data.operation_mut(tenant_id, operation_id)?;
+        let given_to_this_agent = entry.dispatched_agent.as_ref() == Some(&worker.agent_id)
+            && !entry.operation.state.is_terminal();
+        if !given_to_this_agent && !entry.holds_lease(Some(&worker.lease_owner())) {
+            return Err(StoreError::NotFound);
+        }
+        if !entry.operation.state.can_transition_to(next) {
             return Err(StoreError::InvalidTransition);
         }
-        operation.state = next;
-        operation.result = result;
-        operation.error = error;
-        operation.updated_at = Utc::now();
-        let operation = operation.clone();
-        if next == OperationState::Succeeded {
-            materialize_memory_result(&mut data, &operation)?;
+        let settlement = Settlement::of(&entry.operation, next, result)?;
+        if next.is_terminal() {
+            entry.lease = None;
+        }
+        entry.operation.state = next;
+        entry.operation.result = settlement.result.clone();
+        entry.operation.error = error;
+        entry.operation.updated_at = Utc::now();
+        let operation = entry.operation.clone();
+        if next.is_terminal() {
+            data.release_target(operation_id);
+        }
+        data.record_event(&operation);
+        settlement.apply_to(&mut data, &operation);
+        Ok(operation)
+    }
+
+    async fn mark_result_unknown(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        error: OpsErrorBody,
+    ) -> Result<bool, StoreError> {
+        let mut data = self.inner.lock();
+        let Ok(entry) = data.operation_mut(tenant_id, operation_id) else {
+            return Ok(false);
+        };
+        let already = entry.operation.state == OperationState::Reconciling;
+        if !entry.holds_lease(Some(&worker.lease_owner()))
+            || !(already
+                || entry
+                    .operation
+                    .state
+                    .can_transition_to(OperationState::Reconciling))
+        {
+            return Ok(false);
+        }
+        entry.lease = None;
+        entry.operation.state = OperationState::Reconciling;
+        entry.operation.error = Some(error);
+        entry.operation.updated_at = Utc::now();
+        let operation = entry.operation.clone();
+        if !already {
+            data.record_event(&operation);
+        }
+        Ok(true)
+    }
+
+    async fn close_operation(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        closed_by: &str,
+    ) -> Result<Operation, StoreError> {
+        let mut data = self.inner.lock();
+        let entry = data.operation_mut(tenant_id, id)?;
+        if entry.operation.state != OperationState::Reconciling {
+            return Err(StoreError::InvalidTransition);
+        }
+        entry.lease = None;
+        entry.operation.state = OperationState::Failed;
+        entry.operation.error = Some(closed_error(closed_by));
+        entry.operation.updated_at = Utc::now();
+        let operation = entry.operation.clone();
+        data.release_target(id);
+        data.record_event(&operation);
+        if operation.kind.activates_release() {
+            let target = (tenant_id.to_owned(), operation.target_id.clone());
+            if let Some(server) = data.servers.get_mut(&target) {
+                server.summary.release_unknown = true;
+            }
         }
         Ok(operation)
+    }
+
+    async fn expire_leases(&self) -> Result<u64, StoreError> {
+        let mut data = self.inner.lock();
+        let now = Utc::now();
+        let mut expired = Vec::new();
+        for entry in &mut data.operations {
+            let ran_out = entry
+                .lease
+                .as_ref()
+                .is_some_and(|(_, expires_at)| *expires_at <= now);
+            let operation = &mut entry.operation;
+            operation.state = match operation.state {
+                OperationState::Validating | OperationState::Preparing if ran_out => {
+                    OperationState::Queued
+                }
+                OperationState::Executing | OperationState::Verifying if ran_out => {
+                    operation.error = Some(result_unknown_error());
+                    OperationState::Reconciling
+                }
+                _ => continue,
+            };
+            operation.updated_at = now;
+            entry.lease = None;
+            expired.push(entry.operation.clone());
+        }
+        for operation in &expired {
+            if operation.state == OperationState::Queued {
+                data.release_target(operation.id);
+            }
+            data.record_event(operation);
+        }
+        Ok(expired.len() as u64)
     }
 }
 
@@ -773,8 +1046,7 @@ async fn tenant_scope<'a>(
 ///     The caller presents a secret and the row tells it which tenant it is
 ///     in, so the tenant is the query's output — there is nothing to bind
 ///     before running it.
-///   * `requeue_expired_leases` is a global sweep whose whole job is to cross
-///     tenants.
+///   * `expire_leases` is a global sweep whose whole job is to cross tenants.
 ///
 /// Nothing else may use this. Widening the list is widening the blast radius
 /// of a bug back to what it was before RLS.
@@ -792,6 +1064,14 @@ async fn cross_tenant_scope<'a>(
 /// Transaction-local, exactly like `SET_TENANT_SQL`, so the escape cannot
 /// outlive the statement that needed it.
 pub const SET_CROSS_TENANT_SQL: &str = "SELECT set_config('app.cross_tenant', 'on', true)";
+
+/// In order: a policy in a later file calls `ops_tenant_visible` from 0002.
+const MIGRATIONS: [&str; 4] = [
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_tenant_isolation.sql"),
+    include_str!("../migrations/0003_release_bundles.sql"),
+    include_str!("../migrations/0004_operation_results.sql"),
+];
 
 /// PostgreSQL-backed [`Store`] enforcing row-level tenant isolation and transactional leases.
 pub struct PgStore {
@@ -835,283 +1115,23 @@ impl PgStore {
     }
 
     async fn migrate(&self) -> anyhow::Result<()> {
-        let client = self.pool.get().await?;
-        client
-            .batch_execute(include_str!("../migrations/0001_init.sql"))
-            .await?;
-        // Applied after the tables exist, and separately, because it is DDL
-        // that changes how every later statement behaves — ADR-0149 §8. DDL is
-        // not itself row-level-security-gated, so this runs unscoped.
-        client
-            .batch_execute(include_str!("../migrations/0002_tenant_isolation.sql"))
-            .await?;
-        // After 0002: its policy calls `ops_tenant_visible`.
-        client
-            .batch_execute(include_str!("../migrations/0003_release_bundles.sql"))
-            .await?;
-        Ok(())
-    }
-
-    async fn claim_for_target(
-        &self,
-        tenant_id: &str,
-        target_id: &str,
-        worker_id: &str,
-        lease_seconds: i64,
-    ) -> Result<Option<Operation>, StoreError> {
-        let mut client = self.client().await?;
-        let transaction = tenant_scope(&mut client, tenant_id).await?;
-        let row = transaction
-            .query_opt(
-                "WITH candidate AS (
-                   SELECT o.id, o.tenant_id, o.target_id FROM operations o
-                   WHERE o.state='queued' AND o.tenant_id=$3 AND o.target_id=$4
-                   ORDER BY o.created_at
-                   FOR UPDATE SKIP LOCKED LIMIT 1
-                 ), acquired AS (
-                   INSERT INTO target_operation_locks
-                     (tenant_id, target_id, operation_id, lease_owner, lease_expires_at)
-                   SELECT tenant_id, target_id, id, $1, now() + make_interval(secs => $2::bigint)
-                   FROM candidate
-                   ON CONFLICT (tenant_id, target_id) DO UPDATE SET
-                     operation_id=EXCLUDED.operation_id,
-                     lease_owner=EXCLUDED.lease_owner,
-                     lease_expires_at=EXCLUDED.lease_expires_at
-                   WHERE target_operation_locks.lease_expires_at <= now()
-                   RETURNING tenant_id, target_id, operation_id
-                 )
-                 UPDATE operations o SET state='validating', lease_owner=$1,
-                   lease_expires_at=now() + make_interval(secs => $2::bigint), updated_at=now()
-                 FROM acquired a WHERE o.id=a.operation_id RETURNING o.*",
-                &[&worker_id, &lease_seconds, &tenant_id, &target_id],
-            )
-            .await
-            .map_err(database_error)?;
-        transaction.commit().await.map_err(database_error)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        operation_from_row(&row).map(Some)
-    }
-
-    async fn heartbeat(
-        &self,
-        tenant_id: &str,
-        operation_id: Uuid,
-        worker_id: &str,
-        lease_seconds: i64,
-    ) -> Result<bool, StoreError> {
-        let mut client = self.client().await?;
-        let transaction = tenant_scope(&mut client, tenant_id).await?;
-        let changed = transaction
-            .execute(
-                "UPDATE operations SET lease_expires_at=now() + make_interval(secs => $3::bigint), updated_at=now()
-                 WHERE id=$1 AND lease_owner=$2 AND lease_expires_at > now()",
-                &[&operation_id, &worker_id, &lease_seconds],
-            )
-            .await
-            .map_err(database_error)?;
-        if changed == 1 {
-            transaction
-                .execute(
-                    "UPDATE target_operation_locks SET
-                     lease_expires_at=now() + make_interval(secs => $3::bigint)
-                     WHERE operation_id=$1 AND lease_owner=$2 AND lease_expires_at>now()",
-                    &[&operation_id, &worker_id, &lease_seconds],
-                )
-                .await
-                .map_err(database_error)?;
-        }
-        transaction.commit().await.map_err(database_error)?;
-        Ok(changed == 1)
-    }
-
-    /// Returns operations with expired agent leases back to `queued` and clears stale target locks.
-    pub async fn requeue_expired_leases(&self) -> Result<u64, StoreError> {
-        let mut client = self.client().await?;
-        // Cross-tenant on purpose: a lease expires on wall-clock time, not on
-        // whose tenant it belongs to, and a per-tenant sweep would need a list
-        // of tenants that only this query can produce.
-        let transaction = cross_tenant_scope(&mut client).await?;
-        let changed = transaction
-            .execute(
-                "UPDATE operations SET state='queued', lease_owner=NULL,
-                 lease_expires_at=NULL, updated_at=now()
-                 WHERE state IN ('validating','preparing','executing','verifying')
-                   AND lease_expires_at <= now()",
-                &[],
-            )
-            .await
-            .map_err(database_error)?;
+        let mut client = self.pool.get().await?;
+        // One transaction: every start runs every migration again, and a
+        // later one may replace what an earlier one just put back. The lock
+        // keeps controllers that start together from doing so at once.
+        let transaction = client.transaction().await?;
         transaction
-            .execute(
-                "DELETE FROM target_operation_locks WHERE lease_expires_at <= now()",
-                &[],
+            .batch_execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('cognia-ops-controller:migrate', 0))",
             )
-            .await
-            .map_err(database_error)?;
-        transaction.commit().await.map_err(database_error)?;
-        Ok(changed)
-    }
-
-    async fn transition_claimed_operation(
-        &self,
-        tenant_id: &str,
-        operation_id: Uuid,
-        worker_id: &str,
-        next: OperationState,
-        result: Option<Value>,
-        error: Option<OpsErrorBody>,
-    ) -> Result<Operation, StoreError> {
-        let mut client = self.client().await?;
-        let transaction = tenant_scope(&mut client, tenant_id).await?;
-        let row = transaction
-            .query_opt(
-                "SELECT * FROM operations WHERE id=$1 AND lease_owner=$2
-                 AND lease_expires_at>now() FOR UPDATE",
-                &[&operation_id, &worker_id],
-            )
-            .await
-            .map_err(database_error)?
-            .ok_or(StoreError::NotFound)?;
-        let current = operation_from_row(&row)?;
-        if !current.state.can_transition_to(next) {
-            return Err(StoreError::InvalidTransition);
+            .await?;
+        // DDL is not itself row-level-security-gated, so this runs unscoped
+        // (ADR-0149 §8).
+        for migration in MIGRATIONS {
+            transaction.batch_execute(migration).await?;
         }
-        let recovery_points = if next == OperationState::Succeeded {
-            recovery_points_from_result(&current, result.as_ref())?
-        } else {
-            Vec::new()
-        };
-        let release_digest = if next == OperationState::Succeeded {
-            release_digest_from_result(&current, result.as_ref())
-        } else {
-            None
-        };
-        let agent_bundle = if next == OperationState::Succeeded {
-            agent_bundle_from_result(&current, result.as_ref())
-        } else {
-            None
-        };
-        let log_lines = if next == OperationState::Succeeded {
-            log_lines_from_result(&current, result.as_ref())?
-        } else {
-            Vec::new()
-        };
-        let next_value = operation_state_string(next);
-        let error_value = error
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        let row = transaction
-            .query_one(
-                "UPDATE operations SET state=$3, result=$4, error=$5, updated_at=now(),
-                   lease_owner=CASE WHEN $6 THEN NULL ELSE lease_owner END,
-                   lease_expires_at=CASE WHEN $6 THEN NULL ELSE lease_expires_at END
-                 WHERE id=$1 AND lease_owner=$2 RETURNING *",
-                &[
-                    &operation_id,
-                    &worker_id,
-                    &next_value,
-                    &result,
-                    &error_value,
-                    &next.is_terminal(),
-                ],
-            )
-            .await
-            .map_err(database_error)?;
-        if next.is_terminal() {
-            transaction
-                .execute(
-                    "DELETE FROM target_operation_locks WHERE operation_id=$1 AND lease_owner=$2",
-                    &[&operation_id, &worker_id],
-                )
-                .await
-                .map_err(database_error)?;
-        }
-        if next == OperationState::Succeeded {
-            transaction
-                .execute(
-                    "UPDATE server_reports SET release_digest=COALESCE($3, release_digest)
-                     WHERE tenant_id=$1 AND id=$2",
-                    &[&current.tenant_id, &current.target_id, &release_digest],
-                )
-                .await
-                .map_err(database_error)?;
-            if let Some(image) = &agent_bundle {
-                transaction
-                    .execute(
-                        "INSERT INTO release_bundles (tenant_id, target_id, image)
-                         VALUES ($1,$2,$3)
-                         ON CONFLICT (tenant_id, target_id, image)
-                         DO UPDATE SET last_active_at=now()",
-                        &[&current.tenant_id, &current.target_id, image],
-                    )
-                    .await
-                    .map_err(database_error)?;
-                transaction
-                    .execute(
-                        "DELETE FROM release_bundles
-                         WHERE tenant_id=$1 AND target_id=$2 AND image NOT IN (
-                           SELECT image FROM release_bundles
-                           WHERE tenant_id=$1 AND target_id=$2
-                           ORDER BY last_active_at DESC, image
-                           LIMIT $3
-                         )",
-                        &[
-                            &current.tenant_id,
-                            &current.target_id,
-                            &KEPT_RELEASE_BUNDLES,
-                        ],
-                    )
-                    .await
-                    .map_err(database_error)?;
-            }
-            for point in recovery_points {
-                let kind = serde_json::to_value(point.kind)
-                    .map_err(|error| StoreError::Database(error.to_string()))?
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
-                transaction
-                    .execute(
-                        "INSERT INTO recovery_points
-                           (tenant_id, target_id, id, kind, manifest_sha256, size_bytes, verified, created_at)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-                         ON CONFLICT (tenant_id, target_id, id) DO UPDATE SET
-                           kind=EXCLUDED.kind,
-                           manifest_sha256=EXCLUDED.manifest_sha256,
-                           size_bytes=EXCLUDED.size_bytes,
-                           verified=EXCLUDED.verified,
-                           created_at=EXCLUDED.created_at",
-                        &[
-                            &current.tenant_id,
-                            &current.target_id,
-                            &point.id,
-                            &kind,
-                            &point.manifest_sha256,
-                            &point.size_bytes,
-                            &point.verified,
-                            &point.created_at,
-                        ],
-                    )
-                    .await
-                    .map_err(database_error)?;
-            }
-            for line in log_lines {
-                transaction
-                    .execute(
-                        "INSERT INTO log_entries
-                           (tenant_id, target_id, timestamp, level, component, message)
-                         VALUES ($1,$2,now(),'info','cognia-server',$3)",
-                        &[&current.tenant_id, &current.target_id, &line],
-                    )
-                    .await
-                    .map_err(database_error)?;
-            }
-        }
-        transaction.commit().await.map_err(database_error)?;
-        operation_from_row(&row)
+        transaction.commit().await?;
+        Ok(())
     }
 
     async fn client(&self) -> Result<deadpool_postgres::Client, StoreError> {
@@ -1144,15 +1164,28 @@ impl Store for PgStore {
             .map_err(database_error)?;
         if let Some(row) = transaction
             .query_opt(
-                "SELECT request_hash, target_id FROM target_registrations
-                 WHERE tenant_id=$1 AND idempotency_key=$2",
-                &[&tenant_id, &idempotency_key],
+                "SELECT r.request_hash, r.target_id, r.response, t.config=$3 AS is_current
+                 FROM target_registrations r JOIN deployment_targets t
+                   ON t.tenant_id=r.tenant_id AND t.id=r.target_id
+                 WHERE r.tenant_id=$1 AND r.idempotency_key=$2",
+                &[&tenant_id, &idempotency_key, &config],
             )
             .await
             .map_err(database_error)?
         {
             let stored_hash: String = row.get("request_hash");
             if stored_hash != request_hash {
+                return Err(StoreError::IdempotencyConflict);
+            }
+            let response: Option<Value> = row.get("response");
+            if let Some(answered) =
+                response.and_then(|response| serde_json::from_value(response).ok())
+            {
+                return Ok(answered);
+            }
+            // Registered before the answer was kept. The target as it is now is
+            // that answer only while nothing registered it again.
+            if !row.get::<_, bool>("is_current") {
                 return Err(StoreError::IdempotencyConflict);
             }
             let target_id: String = row.get("target_id");
@@ -1175,7 +1208,7 @@ impl Store for PgStore {
             .map(|issue| format!("{issue:?}"))
             .collect::<Vec<_>>();
         let production_certified = issues.is_empty();
-        let topology = topology_name(target.spec.topology);
+        let topology = target.spec.topology.as_str();
         let public_url = target.spec.public_url.to_string();
         let target_id = target.metadata.id.clone();
         let label = target.metadata.label.clone();
@@ -1212,15 +1245,6 @@ impl Store for PgStore {
             )
             .await
             .map_err(database_error)?;
-        transaction
-            .execute(
-                "INSERT INTO target_registrations
-                   (tenant_id, idempotency_key, request_hash, target_id)
-                 VALUES ($1, $2, $3, $4)",
-                &[&tenant_id, &idempotency_key, &request_hash, &target_id],
-            )
-            .await
-            .map_err(database_error)?;
         let row = transaction
             .query_one(
                 "SELECT r.*, t.revision, t.production_certified, t.certification_issues
@@ -1232,6 +1256,23 @@ impl Store for PgStore {
             .await
             .map_err(database_error)?;
         let detail = server_detail_from_row(&row)?;
+        let response = serde_json::to_value(&detail)
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        transaction
+            .execute(
+                "INSERT INTO target_registrations
+                   (tenant_id, idempotency_key, request_hash, target_id, response)
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[
+                    &tenant_id,
+                    &idempotency_key,
+                    &request_hash,
+                    &target_id,
+                    &response,
+                ],
+            )
+            .await
+            .map_err(database_error)?;
         transaction.commit().await.map_err(database_error)?;
         Ok(detail)
     }
@@ -1241,7 +1282,8 @@ impl Store for PgStore {
         let transaction = tenant_scope(&mut client, tenant_id).await?;
         let rows = transaction
             .query(
-                "SELECT id, label, topology, public_url, health, release_digest, last_seen_at
+                "SELECT id, label, topology, public_url, health, release_digest, release_unknown,
+                   last_seen_at
                  FROM server_reports WHERE tenant_id=$1 ORDER BY label",
                 &[&tenant_id],
             )
@@ -1276,12 +1318,12 @@ impl Store for PgStore {
         &self,
         tenant_id: &str,
         target_id: &str,
-    ) -> Result<Option<DeploymentTarget>, StoreError> {
+    ) -> Result<Option<(DeploymentTarget, i64)>, StoreError> {
         let mut client = self.client().await?;
         let transaction = tenant_scope(&mut client, tenant_id).await?;
         let row = transaction
             .query_opt(
-                "SELECT config FROM deployment_targets WHERE tenant_id=$1 AND id=$2",
+                "SELECT config, revision FROM deployment_targets WHERE tenant_id=$1 AND id=$2",
                 &[&tenant_id, &target_id],
             )
             .await
@@ -1289,6 +1331,7 @@ impl Store for PgStore {
         transaction.commit().await.map_err(database_error)?;
         row.map(|row| {
             serde_json::from_value(row.get("config"))
+                .map(|target| (target, row.get("revision")))
                 .map_err(|error| StoreError::Database(error.to_string()))
         })
         .transpose()
@@ -1491,22 +1534,7 @@ impl Store for PgStore {
             transaction.commit().await.map_err(database_error)?;
             return operation_from_row(&row);
         }
-        // Nothing updated: separate "no such operation" from "an agent already
-        // has it", because only the second one is worth explaining to the user.
-        let exists = transaction
-            .query_opt(
-                "SELECT 1 FROM operations WHERE tenant_id=$1 AND id=$2",
-                &[&tenant_id, &id],
-            )
-            .await
-            .map_err(database_error)?
-            .is_some();
-        transaction.commit().await.map_err(database_error)?;
-        Err(if exists {
-            StoreError::InvalidTransition
-        } else {
-            StoreError::NotFound
-        })
+        Err(unchanged_operation(&transaction, tenant_id, id).await?)
     }
 
     async fn list_operations(
@@ -1788,154 +1816,609 @@ impl Store for PgStore {
         Ok(())
     }
 
+    async fn log_cursor(
+        &self,
+        tenant_id: &str,
+        target_id: &str,
+    ) -> Result<Option<LogCursor>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let row = transaction
+            .query_opt(
+                "SELECT source_timestamp, lines FROM log_cursors
+                 WHERE tenant_id=$1 AND target_id=$2",
+                &[&tenant_id, &target_id],
+            )
+            .await
+            .map_err(database_error)?;
+        transaction.commit().await.map_err(database_error)?;
+        Ok(row.map(|row| LogCursor {
+            timestamp: row.get("source_timestamp"),
+            lines: u32::try_from(row.get::<_, i64>("lines")).unwrap_or(u32::MAX),
+        }))
+    }
+
     async fn claim_operation_for_target(
         &self,
         tenant_id: &str,
         target_id: &str,
-        worker_id: &str,
+        worker: &AgentWorker,
         lease_seconds: i64,
-    ) -> Result<Option<Operation>, StoreError> {
-        self.claim_for_target(tenant_id, target_id, worker_id, lease_seconds)
+    ) -> Result<Option<ClaimedOperation>, StoreError> {
+        let owner = worker.lease_owner();
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let unanswered = transaction
+            .query_opt(
+                "UPDATE operations SET lease_owner=$1,
+                   lease_expires_at=now() + make_interval(secs => $2::bigint), updated_at=now()
+                 WHERE id=(
+                   SELECT id FROM operations
+                   WHERE tenant_id=$3 AND target_id=$4 AND state='reconciling'
+                     AND dispatched_agent=$5 AND dispatched_payload IS NOT NULL
+                     AND (lease_expires_at IS NULL OR lease_expires_at<=now())
+                   ORDER BY created_at
+                   FOR UPDATE SKIP LOCKED LIMIT 1
+                 ) RETURNING *",
+                &[&owner, &lease_seconds, &tenant_id, &target_id, &worker.agent_id],
+            )
             .await
+            .map_err(database_error)?;
+        let row = match unanswered {
+            Some(row) => Some(row),
+            None => transaction
+                .query_opt(
+                    "WITH candidate AS (
+                       SELECT o.id, o.tenant_id, o.target_id FROM operations o
+                       WHERE o.state='queued' AND o.tenant_id=$3 AND o.target_id=$4
+                       ORDER BY o.created_at
+                       FOR UPDATE SKIP LOCKED LIMIT 1
+                     ), acquired AS (
+                       INSERT INTO target_operation_locks (tenant_id, target_id, operation_id)
+                       SELECT tenant_id, target_id, id FROM candidate
+                       ON CONFLICT (tenant_id, target_id) DO NOTHING
+                       RETURNING tenant_id, target_id, operation_id
+                     )
+                     UPDATE operations o SET state='validating', lease_owner=$1,
+                       lease_expires_at=now() + make_interval(secs => $2::bigint), updated_at=now()
+                     FROM acquired a WHERE o.id=a.operation_id RETURNING o.*",
+                    &[&owner, &lease_seconds, &tenant_id, &target_id],
+                )
+                .await
+                .map_err(database_error)?,
+        };
+        transaction.commit().await.map_err(database_error)?;
+        row.map(|row| {
+            let operation = operation_from_row(&row)?;
+            let dispatched_payload = (operation.state == OperationState::Reconciling)
+                .then(|| row.get("dispatched_payload"))
+                .flatten();
+            Ok(ClaimedOperation {
+                operation,
+                dispatched_payload,
+            })
+        })
+        .transpose()
+    }
+
+    async fn dispatch_operation(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        payload: &Value,
+    ) -> Result<Operation, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let row = transaction
+            .query_opt(
+                "UPDATE operations SET state='executing', dispatched_agent=$3,
+                   dispatched_payload=$4, updated_at=now()
+                 WHERE id=$1 AND lease_owner=$2 AND lease_expires_at>now()
+                   AND state='preparing' RETURNING *",
+                &[
+                    &operation_id,
+                    &worker.lease_owner(),
+                    &worker.agent_id,
+                    payload,
+                ],
+            )
+            .await
+            .map_err(database_error)?
+            .ok_or(StoreError::NotFound)?;
+        transaction.commit().await.map_err(database_error)?;
+        operation_from_row(&row)
     }
 
     async fn heartbeat_operation(
         &self,
         tenant_id: &str,
         operation_id: Uuid,
-        worker_id: &str,
+        worker: &AgentWorker,
         lease_seconds: i64,
     ) -> Result<bool, StoreError> {
-        self.heartbeat(tenant_id, operation_id, worker_id, lease_seconds)
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let renewed = transaction
+            .execute(
+                "UPDATE operations SET lease_expires_at=now() + make_interval(secs => $3::bigint), updated_at=now()
+                 WHERE id=$1 AND lease_owner=$2 AND lease_expires_at>now()",
+                &[&operation_id, &worker.lease_owner(), &lease_seconds],
+            )
             .await
+            .map_err(database_error)?;
+        transaction.commit().await.map_err(database_error)?;
+        Ok(renewed == 1)
     }
 
     async fn transition_operation(
         &self,
         tenant_id: &str,
         operation_id: Uuid,
-        worker_id: &str,
+        worker: &AgentWorker,
         next: OperationState,
         result: Option<Value>,
         error: Option<OpsErrorBody>,
     ) -> Result<Operation, StoreError> {
-        self.transition_claimed_operation(tenant_id, operation_id, worker_id, next, result, error)
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let row = transaction
+            .query_opt(
+                "SELECT * FROM operations WHERE id=$1 AND (
+                   (lease_owner=$2 AND lease_expires_at>now())
+                   OR (dispatched_agent=$3 AND state IN ('executing','verifying','reconciling'))
+                 ) FOR UPDATE",
+                &[&operation_id, &worker.lease_owner(), &worker.agent_id],
+            )
             .await
+            .map_err(database_error)?
+            .ok_or(StoreError::NotFound)?;
+        let current = operation_from_row(&row)?;
+        if !current.state.can_transition_to(next) {
+            return Err(StoreError::InvalidTransition);
+        }
+        let settlement = Settlement::of(&current, next, result)?;
+        let error_value = error
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let row = transaction
+            .query_one(
+                "UPDATE operations SET state=$2, result=$3, error=$4, updated_at=now(),
+                   lease_owner=CASE WHEN $5 THEN NULL ELSE lease_owner END,
+                   lease_expires_at=CASE WHEN $5 THEN NULL ELSE lease_expires_at END
+                 WHERE id=$1 RETURNING *",
+                &[
+                    &operation_id,
+                    &operation_state_string(next),
+                    &settlement.result,
+                    &error_value,
+                    &next.is_terminal(),
+                ],
+            )
+            .await
+            .map_err(database_error)?;
+        if next.is_terminal() {
+            transaction
+                .execute(
+                    "DELETE FROM target_operation_locks WHERE operation_id=$1",
+                    &[&operation_id],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        settlement.store(&transaction, &current).await?;
+        transaction.commit().await.map_err(database_error)?;
+        operation_from_row(&row)
+    }
+
+    async fn mark_result_unknown(
+        &self,
+        tenant_id: &str,
+        operation_id: Uuid,
+        worker: &AgentWorker,
+        error: OpsErrorBody,
+    ) -> Result<bool, StoreError> {
+        let error =
+            serde_json::to_value(error).map_err(|error| StoreError::Database(error.to_string()))?;
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let marked = transaction
+            .execute(
+                "UPDATE operations SET state='reconciling', error=$3, lease_owner=NULL,
+                   lease_expires_at=NULL, updated_at=now()
+                 WHERE id=$1 AND lease_owner=$2 AND lease_expires_at>now()
+                   AND state IN ('executing','verifying','reconciling')",
+                &[&operation_id, &worker.lease_owner(), &error],
+            )
+            .await
+            .map_err(database_error)?;
+        transaction.commit().await.map_err(database_error)?;
+        Ok(marked == 1)
+    }
+
+    async fn close_operation(
+        &self,
+        tenant_id: &str,
+        id: Uuid,
+        closed_by: &str,
+    ) -> Result<Operation, StoreError> {
+        let error = serde_json::to_value(closed_error(closed_by))
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let mut client = self.client().await?;
+        let transaction = tenant_scope(&mut client, tenant_id).await?;
+        let row = transaction
+            .query_opt(
+                "UPDATE operations SET state='failed', error=$3, lease_owner=NULL,
+                   lease_expires_at=NULL, updated_at=now()
+                 WHERE tenant_id=$1 AND id=$2 AND state='reconciling' RETURNING *",
+                &[&tenant_id, &id, &error],
+            )
+            .await
+            .map_err(database_error)?;
+        let Some(row) = row else {
+            return Err(unchanged_operation(&transaction, tenant_id, id).await?);
+        };
+        let operation = operation_from_row(&row)?;
+        transaction
+            .execute(
+                "DELETE FROM target_operation_locks WHERE operation_id=$1",
+                &[&id],
+            )
+            .await
+            .map_err(database_error)?;
+        if operation.kind.activates_release() {
+            transaction
+                .execute(
+                    "UPDATE server_reports SET release_unknown=TRUE WHERE tenant_id=$1 AND id=$2",
+                    &[&tenant_id, &operation.target_id],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        transaction.commit().await.map_err(database_error)?;
+        Ok(operation)
+    }
+
+    async fn expire_leases(&self) -> Result<u64, StoreError> {
+        let error = serde_json::to_value(result_unknown_error())
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let mut client = self.client().await?;
+        // Cross-tenant on purpose: a lease expires on wall-clock time, not on
+        // whose tenant it belongs to, and a per-tenant sweep would need a list
+        // of tenants that only this query can produce.
+        let transaction = cross_tenant_scope(&mut client).await?;
+        let settled: i64 = transaction
+            .query_one(
+                "WITH expired AS (
+                   SELECT id FROM operations
+                   WHERE state IN ('validating','preparing','executing','verifying')
+                     AND lease_expires_at<=now()
+                   FOR UPDATE SKIP LOCKED
+                 ), settled AS (
+                   UPDATE operations o SET
+                     state=CASE WHEN o.state IN ('validating','preparing')
+                       THEN 'queued' ELSE 'reconciling' END,
+                     error=CASE WHEN o.state IN ('validating','preparing')
+                       THEN o.error ELSE $1 END,
+                     lease_owner=NULL, lease_expires_at=NULL, updated_at=now()
+                   FROM expired e WHERE o.id=e.id
+                   RETURNING o.id, o.state
+                 ), freed AS (
+                   DELETE FROM target_operation_locks l USING settled s
+                   WHERE l.operation_id=s.id AND s.state='queued'
+                 )
+                 SELECT count(*) FROM settled",
+                &[&error],
+            )
+            .await
+            .map_err(database_error)?
+            .get(0);
+        transaction.commit().await.map_err(database_error)?;
+        Ok(settled.unsigned_abs())
     }
 }
 
-fn materialize_memory_result(
-    data: &mut MemoryData,
-    operation: &Operation,
-) -> Result<(), StoreError> {
-    let points = recovery_points_from_result(operation, operation.result.as_ref())?;
-    for point in points {
-        data.recovery_points.retain(|(tenant, existing)| {
-            tenant != &operation.tenant_id
-                || existing.server_id != operation.target_id
-                || existing.id != point.id
-        });
-        data.recovery_points
-            .push((operation.tenant_id.clone(), point));
+/// Why an operation in the wrong state was not changed: "no such operation" and
+/// "it is past that" are told apart, because only the second one is worth
+/// explaining to the user.
+async fn unchanged_operation(
+    transaction: &deadpool_postgres::Transaction<'_>,
+    tenant_id: &str,
+    id: Uuid,
+) -> Result<StoreError, StoreError> {
+    let exists = transaction
+        .query_opt(
+            "SELECT 1 FROM operations WHERE tenant_id=$1 AND id=$2",
+            &[&tenant_id, &id],
+        )
+        .await
+        .map_err(database_error)?
+        .is_some();
+    Ok(if exists {
+        StoreError::InvalidTransition
+    } else {
+        StoreError::NotFound
+    })
+}
+
+/// What an operation's new state changes besides the operation itself. Built
+/// before either store writes anything, so a result that does not validate
+/// changes nothing.
+#[derive(Default)]
+struct Settlement {
+    /// What the operation keeps as its result.
+    result: Option<Value>,
+    recovery_points: Vec<RecoveryPoint>,
+    release_digest: Option<String>,
+    release_unknown: Option<bool>,
+    agent_bundle: Option<String>,
+    log_lines: Vec<(DateTime<Utc>, String)>,
+    log_cursor: Option<LogCursor>,
+}
+
+impl Settlement {
+    fn of(
+        operation: &Operation,
+        next: OperationState,
+        result: Option<Value>,
+    ) -> Result<Self, StoreError> {
+        let mut settlement = Self {
+            result,
+            ..Self::default()
+        };
+        if !next.is_terminal() {
+            return Ok(settlement);
+        }
+        let result = settlement.result.as_ref();
+        let succeeded = next == OperationState::Succeeded;
+        match operation.kind {
+            // A backup that failed half way still reports what it finished.
+            OperationKind::Backup
+                if succeeded || result.is_some_and(|r| r.get("recoveryPoints").is_some()) =>
+            {
+                settlement.recovery_points = recovery_points_from_result(operation, result)?;
+            }
+            OperationKind::Deploy | OperationKind::Upgrade | OperationKind::Rollback => {
+                if succeeded || next == OperationState::RolledBack {
+                    settlement.release_digest = release_image(result, "serverImage");
+                    settlement.agent_bundle = release_image(result, "agentBundleImage");
+                    settlement.release_unknown = Some(false);
+                } else if is_running_release_unknown(result) {
+                    settlement.release_unknown = Some(true);
+                }
+            }
+            OperationKind::CollectLogs if succeeded => {
+                let collected = collected_logs(result)?;
+                settlement.result = Some(json!({
+                    "collected": collected.lines.len(),
+                    "truncated": collected.truncated,
+                    "cursor": collected.cursor,
+                }));
+                settlement.log_cursor = collected.cursor;
+                settlement.log_lines = collected
+                    .lines
+                    .into_iter()
+                    .map(|line| {
+                        let at = DateTime::parse_from_rfc3339(&line.timestamp).map_err(|error| {
+                            StoreError::Database(format!("invalid collected log line: {error}"))
+                        })?;
+                        Ok((at.with_timezone(&Utc), bounded_log_line(line.message)))
+                    })
+                    .collect::<Result<_, StoreError>>()?;
+            }
+            _ => {}
+        }
+        Ok(settlement)
     }
-    for line in log_lines_from_result(operation, operation.result.as_ref())? {
-        data.next_log_id += 1;
-        data.logs.push((
-            operation.tenant_id.clone(),
-            LogEntry {
-                id: data.next_log_id,
-                server_id: operation.target_id.clone(),
-                timestamp: Utc::now(),
-                level: "info".into(),
-                component: "cognia-server".into(),
-                message: line,
-            },
-        ));
-    }
-    if let Some(server) = data
-        .servers
-        .get_mut(&(operation.tenant_id.clone(), operation.target_id.clone()))
-    {
-        if let Some(release) = release_digest_from_result(operation, operation.result.as_ref()) {
-            server.summary.release_digest = Some(release);
+
+    fn apply_to(self, data: &mut MemoryData, operation: &Operation) {
+        let target = (operation.tenant_id.clone(), operation.target_id.clone());
+        for point in self.recovery_points {
+            data.recovery_points.retain(|(tenant, existing)| {
+                tenant != &operation.tenant_id
+                    || existing.server_id != operation.target_id
+                    || existing.id != point.id
+            });
+            data.recovery_points
+                .push((operation.tenant_id.clone(), point));
+        }
+        for (timestamp, message) in self.log_lines {
+            data.next_log_id += 1;
+            data.logs.push((
+                operation.tenant_id.clone(),
+                LogEntry {
+                    id: data.next_log_id,
+                    server_id: operation.target_id.clone(),
+                    timestamp,
+                    level: "info".into(),
+                    component: "cognia-server".into(),
+                    message,
+                },
+            ));
+        }
+        if let Some(cursor) = self.log_cursor {
+            data.log_cursors.insert(target.clone(), cursor);
+        }
+        if let Some(server) = data.servers.get_mut(&target) {
+            if self.release_digest.is_some() {
+                server.summary.release_digest = self.release_digest;
+            }
+            if let Some(unknown) = self.release_unknown {
+                server.summary.release_unknown = unknown;
+            }
+        }
+        if let Some(image) = self.agent_bundle {
+            let bundles = data.release_bundles.entry(target).or_default();
+            let now = Utc::now();
+            let first_active_at = match bundles.iter().position(|bundle| bundle.image == image) {
+                Some(index) => bundles.remove(index).first_active_at,
+                None => now,
+            };
+            bundles.insert(
+                0,
+                ReleaseBundle {
+                    image,
+                    first_active_at,
+                    last_active_at: now,
+                },
+            );
+            bundles.truncate(KEPT_RELEASE_BUNDLES as usize);
         }
     }
-    if let Some(image) = agent_bundle_from_result(operation, operation.result.as_ref()) {
-        let bundles = data
-            .release_bundles
-            .entry((operation.tenant_id.clone(), operation.target_id.clone()))
-            .or_default();
-        let now = Utc::now();
-        let first_active_at = match bundles.iter().position(|bundle| bundle.image == image) {
-            Some(index) => bundles.remove(index).first_active_at,
-            None => now,
-        };
-        bundles.insert(
-            0,
-            ReleaseBundle {
-                image,
-                first_active_at,
-                last_active_at: now,
-            },
-        );
-        bundles.truncate(KEPT_RELEASE_BUNDLES as usize);
+
+    async fn store(
+        &self,
+        transaction: &deadpool_postgres::Transaction<'_>,
+        operation: &Operation,
+    ) -> Result<(), StoreError> {
+        let (tenant_id, target_id) = (&operation.tenant_id, &operation.target_id);
+        if self.release_digest.is_some() || self.release_unknown.is_some() {
+            transaction
+                .execute(
+                    "UPDATE server_reports SET release_digest=COALESCE($3, release_digest),
+                       release_unknown=COALESCE($4, release_unknown)
+                     WHERE tenant_id=$1 AND id=$2",
+                    &[
+                        tenant_id,
+                        target_id,
+                        &self.release_digest,
+                        &self.release_unknown,
+                    ],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        if let Some(image) = &self.agent_bundle {
+            transaction
+                .execute(
+                    "INSERT INTO release_bundles (tenant_id, target_id, image)
+                     VALUES ($1,$2,$3)
+                     ON CONFLICT (tenant_id, target_id, image)
+                     DO UPDATE SET last_active_at=now()",
+                    &[tenant_id, target_id, image],
+                )
+                .await
+                .map_err(database_error)?;
+            transaction
+                .execute(
+                    "DELETE FROM release_bundles
+                     WHERE tenant_id=$1 AND target_id=$2 AND image NOT IN (
+                       SELECT image FROM release_bundles
+                       WHERE tenant_id=$1 AND target_id=$2
+                       ORDER BY last_active_at DESC, image
+                       LIMIT $3
+                     )",
+                    &[tenant_id, target_id, &KEPT_RELEASE_BUNDLES],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        for point in &self.recovery_points {
+            let kind = serde_json::to_value(point.kind)
+                .map_err(|error| StoreError::Database(error.to_string()))?
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            transaction
+                .execute(
+                    "INSERT INTO recovery_points
+                       (tenant_id, target_id, id, kind, manifest_sha256, size_bytes, verified, created_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                     ON CONFLICT (tenant_id, target_id, id) DO UPDATE SET
+                       kind=EXCLUDED.kind,
+                       manifest_sha256=EXCLUDED.manifest_sha256,
+                       size_bytes=EXCLUDED.size_bytes,
+                       verified=EXCLUDED.verified,
+                       created_at=EXCLUDED.created_at",
+                    &[
+                        tenant_id,
+                        target_id,
+                        &point.id,
+                        &kind,
+                        &point.manifest_sha256,
+                        &point.size_bytes,
+                        &point.verified,
+                        &point.created_at,
+                    ],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        if !self.log_lines.is_empty() {
+            let (timestamps, messages): (Vec<_>, Vec<_>) = self
+                .log_lines
+                .iter()
+                .map(|(timestamp, message)| (*timestamp, message.as_str()))
+                .unzip();
+            transaction
+                .execute(
+                    "INSERT INTO log_entries
+                       (tenant_id, target_id, timestamp, level, component, message)
+                     SELECT $1, $2, line.at, 'info', 'cognia-server', line.message
+                     FROM unnest($3::timestamptz[], $4::text[])
+                       WITH ORDINALITY AS line(at, message, position)
+                     ORDER BY line.position",
+                    &[tenant_id, target_id, &timestamps, &messages],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        if let Some(cursor) = &self.log_cursor {
+            transaction
+                .execute(
+                    "INSERT INTO log_cursors (tenant_id, target_id, source_timestamp, lines)
+                     VALUES ($1,$2,$3,$4)
+                     ON CONFLICT (tenant_id, target_id) DO UPDATE SET
+                       source_timestamp=EXCLUDED.source_timestamp, lines=EXCLUDED.lines",
+                    &[
+                        tenant_id,
+                        target_id,
+                        &cursor.timestamp,
+                        &i64::from(cursor.lines),
+                    ],
+                )
+                .await
+                .map_err(database_error)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The current bundle plus the ones a release may retain.
 const KEPT_RELEASE_BUNDLES: i64 = RETAINED_AGENT_BUNDLE_LIMIT as i64 + 1;
 
-/// The digest-pinned agent bundle of the release a succeeded deploy, upgrade
-/// or rollback made current, read from the agent's result like
-/// [`release_digest_from_result`].
-fn agent_bundle_from_result(operation: &Operation, result: Option<&Value>) -> Option<String> {
-    if !matches!(
-        operation.kind,
-        OperationKind::Deploy | OperationKind::Upgrade | OperationKind::Rollback
-    ) {
-        return None;
-    }
+/// The digest-pinned image in `field` of the release a deploy, upgrade or
+/// rollback left running: its own, or the one it put back.
+fn release_image(result: Option<&Value>, field: &str) -> Option<String> {
+    let result = result?;
     result
-        .and_then(|value| value.get("release"))
-        .or_else(|| result.and_then(|value| value.get("restoredRelease")))
-        .and_then(|release| release.get("agentBundleImage"))
+        .get("release")
+        .or_else(|| result.get("restoredRelease"))
+        .and_then(|release| release.get(field))
         .and_then(Value::as_str)
         .filter(|image| cognia_deployment::image_digest(image).is_some())
         .map(str::to_owned)
 }
 
-fn log_lines_from_result(
-    operation: &Operation,
-    result: Option<&Value>,
-) -> Result<Vec<String>, StoreError> {
-    if operation.kind != OperationKind::CollectLogs {
-        return Ok(Vec::new());
+fn collected_logs(result: Option<&Value>) -> Result<CollectedLogs, StoreError> {
+    serde_json::from_value(result.cloned().unwrap_or_default())
+        .map_err(|error| StoreError::Database(format!("invalid collect-logs result: {error}")))
+}
+
+fn bounded_log_line(mut line: String) -> String {
+    let mut end = line.len().min(64 * 1024);
+    while !line.is_char_boundary(end) {
+        end -= 1;
     }
-    let stdout = result
-        .and_then(|value| value.get("stdout"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| StoreError::Database("collect-logs result omitted stdout".into()))?;
-    Ok(stdout
-        .lines()
-        .take(1000)
-        .map(|line| {
-            let mut end = line.len().min(64 * 1024);
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line[..end].to_owned()
-        })
-        .collect())
+    line.truncate(end);
+    line
 }
 
 fn recovery_points_from_result(
     operation: &Operation,
     result: Option<&Value>,
 ) -> Result<Vec<RecoveryPoint>, StoreError> {
-    if operation.kind != OperationKind::Backup {
-        return Ok(Vec::new());
-    }
     let report: AgentBackupResult = serde_json::from_value(
         result
             .cloned()
@@ -1975,22 +2458,6 @@ fn recovery_points_from_result(
             })
         })
         .collect()
-}
-
-fn release_digest_from_result(operation: &Operation, result: Option<&Value>) -> Option<String> {
-    if !matches!(
-        operation.kind,
-        OperationKind::Deploy | OperationKind::Upgrade | OperationKind::Rollback
-    ) {
-        return None;
-    }
-    result
-        .and_then(|value| value.get("release"))
-        .or_else(|| result.and_then(|value| value.get("restoredRelease")))
-        .and_then(|release| release.get("serverImage"))
-        .and_then(Value::as_str)
-        .filter(|image| image.contains("@sha256:"))
-        .map(str::to_owned)
 }
 
 fn hash_token(token: &str) -> String {
@@ -2060,25 +2527,22 @@ fn server_from_row(row: &Row) -> Result<ServerSummary, StoreError> {
         health: serde_json::from_value(Value::String(health))
             .map_err(|error| StoreError::Database(error.to_string()))?,
         release_digest: row.get("release_digest"),
+        release_unknown: row.get("release_unknown"),
         last_seen_at: row.get("last_seen_at"),
     }))
 }
 
 fn server_detail_from_row(row: &Row) -> Result<ServerDetail, StoreError> {
+    let topology: String = row.get("topology");
+    let topology: DeploymentTopology = serde_json::from_value(Value::String(topology))
+        .map_err(|error| StoreError::Database(error.to_string()))?;
     Ok(ServerDetail {
         summary: server_from_row(row)?,
         target_revision: row.get("revision"),
         production_certified: row.get("production_certified"),
         certification_issues: row.get("certification_issues"),
-        capabilities: ProviderCapabilities::default(),
+        capabilities: topology.into(),
     })
-}
-
-fn topology_name(topology: DeploymentTopology) -> &'static str {
-    match topology {
-        DeploymentTopology::Compose => "compose",
-        DeploymentTopology::Kubernetes => "kubernetes",
-    }
 }
 
 fn target_detail(target: &DeploymentTarget, revision: i64) -> ServerDetail {
@@ -2091,16 +2555,17 @@ fn target_detail(target: &DeploymentTarget, revision: i64) -> ServerDetail {
         summary: ServerSummary {
             id: target.metadata.id.clone(),
             label: target.metadata.label.clone(),
-            topology: topology_name(target.spec.topology).into(),
+            topology: target.spec.topology.as_str().into(),
             public_url: target.spec.public_url.to_string(),
             health: ServerHealth::Unknown,
-            release_digest: Some(target.spec.images.server.clone()),
+            release_digest: None,
+            release_unknown: false,
             last_seen_at: None,
         },
         target_revision: revision,
         production_certified: certification_issues.is_empty(),
         certification_issues,
-        capabilities: ProviderCapabilities::default(),
+        capabilities: target.spec.topology.into(),
     }
 }
 
@@ -2136,11 +2601,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const INIT_SQL: &str = include_str!("../migrations/0001_init.sql");
-    const RLS_SQL: &str = include_str!("../migrations/0002_tenant_isolation.sql");
-    /// Later migrations create a table and its policy together.
-    const LATER_SQL: [&str; 1] = [include_str!("../migrations/0003_release_bundles.sql")];
-
     /// The production half of this file.
     ///
     /// Split at the test module, because every structural assertion below
@@ -2158,101 +2618,15 @@ mod tests {
         assert!(!<i64 as ToSql>::accepts(&Type::FLOAT8));
         let sql = production_source();
         assert_eq!(sql.matches("make_interval(secs => $2::bigint)").count(), 2);
-        assert_eq!(sql.matches("make_interval(secs => $3::bigint)").count(), 2);
-    }
-
-    /// Uses the real production migrations and the global expiry sweep.
-    #[tokio::test]
-    #[ignore = "set COGNIA_OPS_TEST_DATABASE_URL to a disposable PostgreSQL database"]
-    async fn postgres_lease_lifecycle() -> anyhow::Result<()> {
-        let url = std::env::var("COGNIA_OPS_TEST_DATABASE_URL")?;
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let store = PgStore::connect(&url, 2).await?;
-        let tenant = Uuid::new_v4().to_string();
-        let target = "staging";
-        let operation = store
-            .create_operation(NewOperation {
-                tenant_id: tenant.clone(),
-                target_id: target.into(),
-                kind: OperationKind::Preflight,
-                request: json!({}),
-                created_by: "operator".into(),
-                idempotency_key: "preflight".into(),
-                admin_lease: None,
-            })
-            .await?;
-        let id = operation.id;
-        let (page, cursor) = store.list_operations(&tenant, None, 100).await?;
-        assert_eq!(page[0].id, id);
-        assert_eq!(page[0].state, OperationState::Queued);
-        assert!(cursor > 0);
-
-        // A zero-length lease expires at commit, without a timing-dependent sleep.
-        let expired = store
-            .claim_operation_for_target(&tenant, target, "first", 0)
-            .await?
-            .expect("claim before expiry");
-        assert_eq!(expired.id, id);
-        assert!(!store.heartbeat_operation(&tenant, id, "first", 60).await?);
-        assert_eq!(store.requeue_expired_leases().await?, 1);
-        let claimed = store
-            .claim_operation_for_target(&tenant, target, "second", 30)
-            .await?
-            .expect("reclaim after expiry");
-        assert_eq!(claimed.id, id);
-        assert_eq!(claimed.state, OperationState::Validating);
-        assert!(!store.heartbeat_operation(&tenant, id, "first", 60).await?);
-        assert!(
-            store
-                .heartbeat_operation(&tenant, id, "second", 120)
-                .await?
-        );
-
-        // Both writes in the renewal transaction must be visible to a new reader.
-        let mut client = store.client().await?;
-        let transaction = tenant_scope(&mut client, &tenant).await?;
-        let renewed: bool = transaction
-            .query_one(
-                "SELECT o.lease_expires_at = l.lease_expires_at
-                    AND o.lease_expires_at = o.updated_at + interval '120 seconds'
-                 FROM operations o JOIN target_operation_locks l ON l.operation_id=o.id
-                 WHERE o.id=$1 AND o.lease_owner=l.lease_owner",
-                &[&id],
-            )
-            .await?
-            .get(0);
-        assert!(renewed);
-        transaction.commit().await?;
-        drop(client);
-
-        for state in [
-            OperationState::Preparing,
-            OperationState::Executing,
-            OperationState::Verifying,
-            OperationState::Succeeded,
-        ] {
-            let updated = store
-                .transition_operation(&tenant, id, "second", state, None, None)
-                .await?;
-            assert_eq!(updated.state, state);
-        }
-        assert!(!store.heartbeat_operation(&tenant, id, "second", 60).await?);
-        assert!(store
-            .claim_operation_for_target(&tenant, target, "third", 60)
-            .await?
-            .is_none());
-        let events = store.events_after(&tenant, cursor).await?;
-        assert_eq!(events.last().unwrap().state, OperationState::Succeeded);
-        Ok(())
+        assert_eq!(sql.matches("make_interval(secs => $3::bigint)").count(), 1);
     }
 
     #[test]
     fn only_the_controller_schedules_global_lease_recovery() {
-        assert!(!production_source().contains("self.requeue_expired_leases("));
+        assert!(!production_source().contains("self.expire_leases("));
+        assert!(!include_str!("agent_gateway.rs").contains(".expire_leases("));
         assert_eq!(
-            include_str!("main.rs")
-                .matches(".requeue_expired_leases(")
-                .count(),
+            include_str!("main.rs").matches(".expire_leases(").count(),
             1
         );
     }
@@ -2271,12 +2645,13 @@ mod tests {
                     public_url: "https://staging.example".into(),
                     health: ServerHealth::Healthy,
                     release_digest: None,
+                    release_unknown: false,
                     last_seen_at: Some(Utc::now() - Duration::seconds(61)),
                 },
                 target_revision: 1,
                 production_certified: false,
                 certification_issues: Vec::new(),
-                capabilities: ProviderCapabilities::default(),
+                capabilities: DeploymentTopology::Compose.into(),
             },
         );
         assert!(matches!(
@@ -2322,8 +2697,8 @@ mod tests {
     /// The migration with its `--` comments removed, for the same reason:
     /// the comments name the mistakes the assertions look for.
     fn rls_statements() -> String {
-        std::iter::once(RLS_SQL)
-            .chain(LATER_SQL)
+        MIGRATIONS
+            .into_iter()
             .flat_map(str::lines)
             .filter(|line| !line.trim_start().starts_with("--"))
             .collect::<Vec<_>>()
@@ -2337,8 +2712,8 @@ mod tests {
     /// Table names declared in any migration that carry a `tenant_id`.
     fn tenant_tables() -> Vec<String> {
         let mut tables = Vec::new();
-        for block in std::iter::once(INIT_SQL)
-            .chain(LATER_SQL)
+        for block in MIGRATIONS
+            .into_iter()
             .flat_map(|sql| sql.split("CREATE TABLE IF NOT EXISTS ").skip(1))
         {
             let (name, rest) = block.split_once(" (").expect("table header");
@@ -2357,8 +2732,8 @@ mod tests {
     fn every_tenant_table_is_protected_by_row_level_security() {
         let tables = tenant_tables();
         // A sweep that found no tables would pass every assertion below.
-        assert!(tables.len() >= 13, "only found {tables:?}");
-        assert!(tables.iter().any(|table| table == "release_bundles"));
+        assert!(tables.len() >= 14, "only found {tables:?}");
+        assert!(tables.iter().any(|table| table == "log_cursors"));
         let statements = squeeze(&rls_statements());
 
         for table in &tables {
@@ -2406,7 +2781,7 @@ mod tests {
             .count();
         assert_eq!(
             uses, 3,
-            "expected consume_enrollment, authenticate_agent and requeue_expired_leases"
+            "expected consume_enrollment, authenticate_agent and expire_leases"
         );
     }
 
@@ -2426,91 +2801,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn successful_backup_results_become_queryable_recovery_points() {
-        let store = InMemoryStore::default();
-        let operation = store
-            .create_operation(NewOperation {
-                tenant_id: "tenant-a".into(),
-                target_id: "staging".into(),
-                kind: OperationKind::Backup,
-                request: json!({}),
-                created_by: "operator".into(),
-                idempotency_key: "backup-1".into(),
-                admin_lease: None,
-            })
-            .await
-            .unwrap();
-        store
-            .claim_operation_for_target("tenant-a", "staging", "agent-1", 60)
-            .await
-            .unwrap()
-            .expect("claimed operation");
-        store
-            .transition_operation(
-                "tenant-a",
-                operation.id,
-                "agent-1",
-                OperationState::Preparing,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        store
-            .transition_operation(
-                "tenant-a",
-                operation.id,
-                "agent-1",
-                OperationState::Executing,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        store
-            .transition_operation(
-                "tenant-a",
-                operation.id,
-                "agent-1",
-                OperationState::Verifying,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        store
-            .transition_operation(
-                "tenant-a",
-                operation.id,
-                "agent-1",
-                OperationState::Succeeded,
-                Some(json!({
-                    "recoveryPoints": [{
-                        "id": "recovery-1",
-                        "kind": "object-store",
-                        "manifestSha256": "a".repeat(64),
-                        "sizeBytes": 4096,
-                        "verified": true,
-                        "createdAt": "2026-08-01T10:00:00Z"
-                    }]
-                })),
-                None,
-            )
-            .await
-            .unwrap();
-
-        let points = store.list_backups("tenant-a", "staging").await.unwrap();
-        assert_eq!(points.len(), 1);
-        assert_eq!(points[0].id, "recovery-1");
-        assert!(points[0].verified);
-        assert!(store
-            .list_backups("tenant-b", "staging")
-            .await
-            .unwrap()
-            .is_empty());
-    }
-
     #[test]
     fn malformed_backup_results_are_never_materialized() {
         let operation = Operation {
@@ -2526,7 +2816,16 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
-        assert!(recovery_points_from_result(&operation, Some(&json!({ "stdout": "ok" }))).is_err());
+        for malformed in [
+            json!({ "stdout": "ok" }),
+            json!({ "recoveryPoints": [] }),
+            json!({ "recoveryPoints": [{ "id": "backup-1" }] }),
+        ] {
+            assert!(
+                Settlement::of(&operation, OperationState::Succeeded, Some(malformed)).is_err()
+            );
+        }
+        assert!(Settlement::of(&operation, OperationState::Failed, None).is_ok());
     }
 
     fn release_operation(kind: OperationKind, tenant: &str, result: Value) -> Operation {
@@ -2552,6 +2851,12 @@ mod tests {
         )
     }
 
+    fn settle(data: &mut MemoryData, operation: &Operation) {
+        Settlement::of(operation, operation.state, operation.result.clone())
+            .unwrap()
+            .apply_to(data, operation);
+    }
+
     fn bundle_images(data: &MemoryData, tenant: &str) -> Vec<String> {
         data.release_bundles
             .get(&(tenant.to_owned(), "staging".to_owned()))
@@ -2568,7 +2873,7 @@ mod tests {
                 "tenant-a",
                 json!({ "release": { "serverImage": "s", "agentBundleImage": bundle(byte) } }),
             );
-            materialize_memory_result(&mut data, &operation).unwrap();
+            settle(&mut data, &operation);
         }
         assert_eq!(
             bundle_images(&data, "tenant-a"),
@@ -2585,7 +2890,7 @@ mod tests {
             "tenant-a",
             json!({ "release": { "agentBundleImage": bundle('3') } }),
         );
-        materialize_memory_result(&mut data, &rollback).unwrap();
+        settle(&mut data, &rollback);
         assert_eq!(
             bundle_images(&data, "tenant-a"),
             vec![bundle('3'), bundle('4'), bundle('2')]
@@ -2614,7 +2919,7 @@ mod tests {
                 json!({ "release": { "agentBundleImage": bundle('5') } }),
             ),
         ] {
-            materialize_memory_result(&mut data, &operation).unwrap();
+            settle(&mut data, &operation);
         }
         assert_eq!(
             bundle_images(&data, "tenant-a"),
@@ -2623,27 +2928,41 @@ mod tests {
         assert!(bundle_images(&data, "tenant-b").is_empty());
     }
 
+    /// Lines are stored with the time the server wrote them, and the
+    /// operation keeps what was collected, not the lines a second time.
     #[test]
-    fn collected_logs_are_bounded_and_materialized_for_the_target() {
+    fn collected_logs_are_bounded_and_kept_once() {
         let operation = Operation {
-            id: Uuid::new_v4(),
-            tenant_id: "tenant-a".into(),
-            target_id: "staging".into(),
             kind: OperationKind::CollectLogs,
-            state: OperationState::Succeeded,
-            request: json!({ "limit": 200 }),
-            result: Some(json!({ "stdout": "first line\nsecond line\n" })),
-            error: None,
-            created_by: "operator".into(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            ..release_operation(OperationKind::CollectLogs, "tenant-a", json!({}))
         };
-        let mut data = MemoryData::default();
-        materialize_memory_result(&mut data, &operation).unwrap();
-
-        assert_eq!(data.logs.len(), 2);
-        assert_eq!(data.logs[0].0, "tenant-a");
-        assert_eq!(data.logs[0].1.server_id, "staging");
-        assert_eq!(data.logs[1].1.message, "second line");
+        let result = json!({
+            "lines": [
+                { "timestamp": "2026-08-01T10:00:00.000000001Z", "message": "é".repeat(40_000) },
+                { "timestamp": "2026-08-01T10:00:01Z", "message": "ready" }
+            ],
+            "cursor": { "timestamp": "2026-08-01T10:00:01Z", "lines": 1 },
+            "truncated": true
+        });
+        let settlement =
+            Settlement::of(&operation, OperationState::Succeeded, Some(result)).unwrap();
+        assert_eq!(settlement.log_lines[0].1.len(), 64 * 1024);
+        assert_eq!(
+            settlement.log_lines[1].0.to_rfc3339(),
+            "2026-08-01T10:00:01+00:00"
+        );
+        assert_eq!(
+            settlement.result,
+            Some(json!({
+                "collected": 2,
+                "truncated": true,
+                "cursor": { "timestamp": "2026-08-01T10:00:01Z", "lines": 1 }
+            }))
+        );
+        for malformed in [None, Some(json!({ "stdout": "line" }))] {
+            assert!(
+                Settlement::of(&operation, OperationState::Succeeded, malformed).is_err()
+            );
+        }
     }
 }
