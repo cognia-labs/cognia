@@ -3,6 +3,10 @@ import userEvent from "@testing-library/user-event"
 import { ShareLinkDialog } from "./share-link-dialog"
 import type { SharePayload } from "@/lib/share/types"
 
+const mockOrganization = jest.fn()
+jest.mock("@/lib/share/organization", () => ({
+  resolveOrganizationShareEndpoint: () => mockOrganization(),
+}))
 const mockCreate = jest.fn()
 const mockRevoke = jest.fn()
 
@@ -23,7 +27,8 @@ jest.mock("@/lib/share/client", () => {
   class ShareFilesUploadError extends Error {
     constructor(
       readonly revoked: boolean,
-      readonly cause: unknown
+      readonly cause: unknown,
+      readonly code: string = "DRAFT"
     ) {
       super("upload failed")
     }
@@ -32,7 +37,6 @@ jest.mock("@/lib/share/client", () => {
     constructor(
       readonly revoked: boolean,
       readonly code: string,
-      readonly url: string,
       readonly cause: unknown
     ) {
       super("record failed")
@@ -41,6 +45,7 @@ jest.mock("@/lib/share/client", () => {
   return {
     createShareLink: (...a: unknown[]) => mockCreate(...a),
     revokeShareLink: (...a: unknown[]) => mockRevoke(...a),
+    ShareOwnerSyncError: class ShareOwnerSyncError extends Error {},
     ShareNotConfiguredError,
     SharePayloadTooLargeError,
     ShareRequestError,
@@ -94,6 +99,7 @@ const NO_SELECTION = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockOrganization.mockResolvedValue(null)
   mockSelection.mockReturnValue(NO_SELECTION)
   mockPolicy.mockResolvedValue({
     policy: DEFAULT_FILE_SHARING_POLICY,
@@ -188,6 +194,56 @@ describe("ShareLinkDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
     await waitFor(() => expect(mockRevoke).toHaveBeenCalledWith("Z"))
     expect(await screen.findByText("Link revoked")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull()
+    expect(screen.queryByDisplayValue("https://share.test/v/Z#k=K")).toBeNull()
+  })
+
+  it("rejects fractional, empty and out-of-range view counts before creating", async () => {
+    const user = userEvent.setup()
+    open()
+    await user.click(screen.getAllByRole("combobox")[1])
+    await user.click(screen.getByRole("option", { name: "Limit views" }))
+    const count = screen.getByRole("spinbutton", { name: "Max views" })
+    const create = screen.getByRole("button", { name: "Create link" })
+    for (const value of ["0.5", "1.5", "2147483648", "", "0"]) {
+      fireEvent.change(count, { target: { value } })
+      expect(count).toHaveAttribute("aria-invalid", "true")
+      expect(create).toBeDisabled()
+    }
+    fireEvent.change(count, { target: { value: "1" } })
+    expect(create).toBeEnabled()
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it("publishes personally by default and uses exactly the chosen organization when selected", async () => {
+    const endpoint = {
+      baseUrl: "https://same.test",
+      uploadSecret: "",
+      organization: { orgId: "acme", request: jest.fn() },
+    }
+    mockOrganization.mockResolvedValue(endpoint)
+    mockCreate.mockResolvedValue({ code: "X", url: "https://same.test/share/view?c=X#k=K" })
+    open()
+    const choice = await screen.findByRole("checkbox", { name: /acme/ })
+    expect(choice).not.toBeChecked()
+    fireEvent.click(choice)
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    await screen.findByText("Your share link is ready")
+    expect(mockCreate.mock.calls[0][1]).toBe(endpoint)
+  })
+
+  it("prioritizes unresolved withdrawal on a file change and only offers recovery", async () => {
+    mockCreate.mockRejectedValueOnce(
+      new ShareFilesUploadError(false, new ShareFileChangedError("a.txt"), "DRAFT")
+    )
+    mockRevoke.mockResolvedValueOnce(undefined)
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+    expect(await screen.findByText(/withdrawal could not be confirmed.*a.txt/i)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Create link" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry withdrawal" }))
+    await screen.findByText("Link revoked")
+    expect(mockRevoke).toHaveBeenCalledWith("DRAFT")
   })
 
   it("shows the unconfigured state and fires onConfigure", async () => {
@@ -331,7 +387,7 @@ describe("ShareLinkDialog", () => {
     await screen.findByText("Your share link is ready")
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
     expect(
-      await screen.findByText("Couldn’t revoke the link, so it still works. Try again.")
+      await screen.findByText("Revocation could not be confirmed. Check the status or retry.")
     ).toBeInTheDocument()
   })
 
@@ -539,7 +595,7 @@ describe("ShareLinkDialog", () => {
             })
             return new Promise((_, reject) =>
               input.signal.addEventListener("abort", () =>
-                reject(new ShareFilesUploadError(revoked, new Error("aborted")))
+                reject(new ShareFilesUploadError(revoked, new Error("aborted"), "abortedCode1"))
               )
             )
           }
@@ -559,7 +615,7 @@ describe("ShareLinkDialog", () => {
         ).toBeInTheDocument()
       })
 
-      it("says the link is still live when withdrawing it failed", async () => {
+      it("reports uncertainty when withdrawing the cancelled upload failed", async () => {
         mockSelection.mockReturnValue(selectionOf([file("/workspace/a.txt")]))
         hangUntilAborted(false)
         open({
@@ -568,9 +624,7 @@ describe("ShareLinkDialog", () => {
         fireEvent.click(screen.getByRole("button", { name: "Create link" }))
         fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
         expect(
-          await screen.findByText(
-            "Uploading the files failed and the link could not be withdrawn. Revoke it from My Shares."
-          )
+          await screen.findByText("Withdrawal could not be confirmed. Retry here or in My shares.")
         ).toBeInTheDocument()
       })
     })
@@ -614,15 +668,21 @@ describe("ShareLinkDialog", () => {
     it("says when a file changed under the upload or the link could not be withdrawn", async () => {
       mockSelection.mockReturnValue(selectionOf([file("/workspace/a.txt")]))
       mockCreate.mockRejectedValueOnce(
-        new ShareFilesUploadError(true, new ShareFileChangedError("/workspace/a.txt"))
+        new ShareFilesUploadError(
+          true,
+          new ShareFileChangedError("/workspace/a.txt"),
+          "abortedCode1"
+        )
       )
       open({ files: { session: SESSION, initialSelection: ["/workspace/a.txt" as FileSpacePath] } })
       fireEvent.click(screen.getByRole("button", { name: "Create link" }))
       expect(await screen.findByText(/changed while it was being shared/)).toBeInTheDocument()
 
-      mockCreate.mockRejectedValueOnce(new ShareFilesUploadError(false, new Error("network")))
+      mockCreate.mockRejectedValueOnce(
+        new ShareFilesUploadError(false, new Error("network"), "abortedCode1")
+      )
       fireEvent.click(screen.getByRole("button", { name: "Create link" }))
-      expect(await screen.findByText(/Revoke it from My Shares/)).toBeInTheDocument()
+      expect(await screen.findByText(/Retry here or in My shares/)).toBeInTheDocument()
     })
 
     it("hands a transcript's own attachments to the share", async () => {
@@ -735,14 +795,7 @@ describe("ShareLinkDialog", () => {
   })
 
   it("surfaces ShareLocalRecordError withdrawal status and offers a default settings link when unconfigured (S05)", async () => {
-    mockCreate.mockRejectedValueOnce(
-      new ShareLocalRecordError(
-        true,
-        "X1",
-        "https://share.test/share/view?c=X1#k=K",
-        new Error("db")
-      )
-    )
+    mockCreate.mockRejectedValueOnce(new ShareLocalRecordError(true, "X1", new Error("db")))
     open()
     fireEvent.click(screen.getByRole("button", { name: "Create link" }))
     expect(
@@ -785,24 +838,35 @@ describe("ShareLinkDialog", () => {
     )
   })
 
-  it("displays the live unwithdrawn URL when ShareLocalRecordError reports revoked=false (S05)", async () => {
-    mockCreate.mockRejectedValueOnce(
-      new ShareLocalRecordError(
-        false,
-        "ORPHAN",
-        "https://share.test/share/view?c=ORPHAN#k=LIVE",
-        new Error("db")
-      )
-    )
+  it("keeps the management action without exposing an unconfirmed URL (S05,S11)", async () => {
+    mockCreate.mockRejectedValueOnce(new ShareLocalRecordError(false, "ORPHAN", new Error("db")))
     open()
     fireEvent.click(screen.getByRole("button", { name: "Create link" }))
     expect(
-      await screen.findByText(
-        /Could not save this link on this device, and the published link could not be withdrawn/
-      )
+      await screen.findByText(/Could not confirm publication or withdrawal/)
     ).toBeInTheDocument()
-    expect(
-      screen.getByDisplayValue("https://share.test/share/view?c=ORPHAN#k=LIVE")
-    ).toBeInTheDocument()
+    expect(screen.queryByDisplayValue(/ORPHAN/)).toBeNull()
+    expect(screen.getByRole("button", { name: "Retry withdrawal" })).toBeEnabled()
+    expect(screen.queryByRole("button", { name: "Create link" })).toBeNull()
   })
+})
+
+it("requires confirmation of a shorter service lifetime before resubmitting (S20)", async () => {
+  const { ShareDeploymentError } = await import("@/lib/share/capabilities")
+  mockCreate.mockRejectedValueOnce(new ShareDeploymentError("ttl", 1800)).mockResolvedValueOnce({
+    code: "short",
+    url: "https://share.test/share/view?c=short#k=key",
+    expiresAt: Date.now() + 1800000,
+  })
+  open()
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+  expect(await screen.findByText(/Choose a shorter lifetime/)).toBeInTheDocument()
+  expect(screen.getAllByRole("combobox")[0]).toHaveTextContent("1,800 seconds")
+  expect(mockCreate).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+  await screen.findByText("Your share link is ready")
+  expect(mockCreate).toHaveBeenLastCalledWith(
+    expect.objectContaining({ ttlSeconds: 1800 }),
+    undefined
+  )
 })

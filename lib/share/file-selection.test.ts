@@ -393,3 +393,28 @@ describe("checkShareSelectionLimits", () => {
     expect(violations.map((v) => v.kind)).toEqual(["file-too-large", "total-too-large"])
   })
 })
+
+it("applies the advertised limits and available ciphertext space before reading files (S20, S38)", () => {
+  const limits = {
+    maxBlobBytes: 40,
+    maxShareBlobBytes: 100,
+    maxBlobsPerShare: 1,
+    availableBlobBytes: 55,
+  }
+  expect(checkShareSelectionLimits([{ path: "a", size: 40 }], limits)).toEqual([
+    { kind: "total-too-large", total: 56, max: 55 },
+  ])
+  expect(
+    checkShareSelectionLimits(
+      [
+        { path: "a", size: 41 },
+        { path: "b", size: 0 },
+      ],
+      limits
+    )
+  ).toEqual([
+    { kind: "too-many-files", count: 2, max: 1 },
+    { kind: "file-too-large", path: "a", size: 41, max: 40 },
+    { kind: "total-too-large", total: 57, max: 55 },
+  ])
+})

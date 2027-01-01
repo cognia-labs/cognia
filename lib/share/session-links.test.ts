@@ -6,7 +6,11 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/share/client", () => ({ revokeShareLink: jest.fn() }))
 
-import { listLiveShareLinksForSessions, revokeShareLinksForSessions } from "./session-links"
+import {
+  listLiveShareLinksForSessions,
+  revokeShareLinksForSessions,
+  retryPendingShareRevocations,
+} from "./session-links"
 
 const dbFixture = createDbTestFixture()
 
@@ -60,6 +64,30 @@ describe("listLiveShareLinksForSessions", () => {
 })
 
 describe("revokeShareLinksForSessions", () => {
+  it("saves the queue before sending, caps parallel work and resumes only unsettled links (S33)", async () => {
+    for (let i = 0; i < 48; i++) await link("batch-" + i, { sessionId: "s", createdAt: i })
+    let peak = 0,
+      pending = 0
+    const revoke = jest.fn(async (code: string) => {
+      const row = await getDb().sharedLinks.where("code").equals(code).first()
+      expect(row?.revokePending).toBe(true)
+      pending++
+      peak = Math.max(peak, pending)
+      await new Promise((resolve) => setTimeout(resolve, 3))
+      pending--
+      if (code === "batch-12") throw new Error("offline")
+      await markSharedLinkRevoked(code)
+    })
+    expect(await revokeShareLinksForSessions(["s"], revoke)).toEqual({ revoked: 47, failed: 1 })
+    expect(peak).toBeGreaterThan(0)
+    expect(peak).toBeLessThanOrEqual(4)
+    const retry = jest.fn(async (code: string) => {
+      await markSharedLinkRevoked(code)
+    })
+    expect(await retryPendingShareRevocations(retry)).toEqual({ revoked: 1, failed: 0 })
+    expect(retry.mock.calls).toEqual([["batch-12"]])
+    expect(await retryPendingShareRevocations(retry)).toEqual({ revoked: 0, failed: 0 })
+  })
   it("revokes each link on its own and counts the ones that failed", async () => {
     await link("A", { sessionId: "s1" })
     await link("B", { sessionId: "s1" })
@@ -76,4 +104,15 @@ describe("revokeShareLinksForSessions", () => {
     expect(await revokeShareLinksForSessions(["s9"], revoke)).toEqual({ revoked: 0, failed: 0 })
     expect(revoke).not.toHaveBeenCalled()
   })
+})
+
+it("includes an unconfirmed renewal beyond the old deadline for session withdrawal (S08, S28)", async () => {
+  await link("lost-reply", {
+    sessionId: "s",
+    expiresAt: 1000,
+    renewal: { ttlSeconds: 1800, expiresAt: Date.now() + 1800000 },
+  })
+  const revoke = jest.fn(async () => {})
+  expect(await revokeShareLinksForSessions(["s"], revoke)).toEqual({ revoked: 1, failed: 0 })
+  expect(revoke).toHaveBeenCalledWith("lost-reply")
 })

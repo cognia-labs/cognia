@@ -884,6 +884,14 @@
       "introducedIn": "0.1.0"
     },
     {
+      "id": "onShareLinkRenew",
+      "kind": "hook",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.1.0",
+      "permission": "share:read"
+    },
+    {
       "id": "onShareLinkRevoke",
       "kind": "hook",
       "stability": "stable",

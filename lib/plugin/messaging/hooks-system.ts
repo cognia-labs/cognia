@@ -1385,6 +1385,12 @@ export class PluginEventHooks {
     return this.executeHook("onShareLinkCreate", (hooks) => hooks.onShareLinkCreate?.(link))
   }
 
+  async dispatchShareLinkRenew(code: string, expiresAt: number) {
+    return this.executeHook("onShareLinkRenew", (hooks) =>
+      hooks.onShareLinkRenew?.({ code, expiresAt })
+    )
+  }
+
   async dispatchShareLinkRevoke(code: string) {
     return this.executeHook("onShareLinkRevoke", (hooks) => hooks.onShareLinkRevoke?.(code))
   }

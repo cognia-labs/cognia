@@ -2635,3 +2635,23 @@ it("does not deliver queued stream chunks to a replacement activation", async ()
   expect(next.mock.calls.map((call) => call[1])).toEqual(["c"])
   seedPlugins({ plugins: {} })
 })
+
+it("delivers only the renewed code and expiry to share readers (S22)", async () => {
+  const observe = jest.fn()
+  const denied = jest.fn()
+  seedPlugins({
+    plugins: {
+      "share-reader": { status: "enabled", hooks: { onShareLinkRenew: observe } },
+      unrelated: { status: "enabled", hooks: { onShareLinkRenew: denied } },
+    },
+  })
+  getPermissionGuard().registerPlugin("share-reader", ["share:read"])
+  getPermissionGuard().registerPlugin("unrelated", ["session:read"])
+  try {
+    await getPluginEventHooks().dispatchShareLinkRenew("abc", 4200)
+    expect(observe.mock.calls).toEqual([[{ code: "abc", expiresAt: 4200 }]])
+    expect(denied).not.toHaveBeenCalled()
+  } finally {
+    seedPlugins({ plugins: {} })
+  }
+})

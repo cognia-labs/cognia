@@ -9,7 +9,7 @@
   "dialogTitle": "生成分享链接",
   "done": "完成",
   "errorGeneric": "创建分享链接失败。",
-  "errorRecordNotWithdrawn": "在本地保存分享链接失败，且已发布的链接未能撤回。",
+  "errorRecordNotWithdrawn": "无法确认发布或撤回结果。请保留恢复记录，在这里或“我的分享”中重试撤回。",
   "errorRecordWithdrawn": "在本地保存分享链接失败，链接已撤回，请重试。",
   "errorTooLarge": "分享内容过大，请移除部分图片或导出到本地。",
   "limit": {
@@ -34,7 +34,7 @@
     "burnBadge": "阅后即焚",
     "copy": "复制",
     "created": "创建于",
-    "description": "你创建过的链接。撤销会立即从服务器删除。",
+    "description": "本设备保存的分享链接和恢复记录。查询阅读统计可更新链接状态。",
     "empty": "你还没有创建任何分享链接。",
     "expires": "过期",
     "kind": {
@@ -57,26 +57,40 @@
     "open": "打开",
     "passphraseBadge": "口令保护",
     "renew": "延长有效期",
-    "renewError": "无法延长链接有效期。",
+    "renewError": "未能确认续期结果，重试前请查询链接状态。",
     "renewed": "有效期已更新：{date}。",
-    "revokeFailed": "撤销失败，链接仍然有效，请重试。",
+    "revokeFailed": "无法确认撤销结果，请查询状态或重试。",
     "revokedToast": "已撤销链接。",
     "openFailed": "无法打开链接。",
     "linkUnavailable": "无法在此设备上读取这个链接的密钥。",
     "showMore": "显示更多",
     "revoke": "撤销",
-    "statsError": "无法加载查看统计。",
+    "statsError": "无法查询服务器，当前显示上次已知状态。",
     "title": "我的分享链接",
     "views": "{count} 次查看",
     "viewsAction": "查看次数",
     "expiryUnavailable": "过期时间未知",
-    "renewedUnknown": "有效期已更新，服务器未返回过期时间。",
     "files": "{count} 个文件 · {size}",
     "fromConversation": "来自「{title}」",
     "fromDeletedConversation": "来自已删除的对话",
-    "untitledConversation": "未命名对话"
+    "untitledConversation": "未命名对话",
+    "revokedSync": "服务器已撤销链接，本地记录仍待同步。",
+    "renewedSync": "服务器已续期至 {date}。请刷新阅读统计以更新本地记录。",
+    "renewChoice": "延长至 {date}",
+    "renewPending": "续期待确认 · 请刷新阅读统计或重试原期限。",
+    "noExtension": "当前限制下无法延长有效期。",
+    "unavailable": "服务器上不可用",
+    "expired": "本地记录已过期",
+    "exhausted": "已达到阅读次数上限。撤销可关闭仍有效的文件访问权限。",
+    "unknown": "尚未查询状态",
+    "active": "上次查询时有效",
+    "draft": "上传未完成 · 可撤销以清理。",
+    "publishing": "发布待确认 · 请查询状态或撤销。",
+    "revokePending": "撤回待确认 · 请重试以核实。",
+    "retryPending": "重试待确认的撤回",
+    "maxViews": "阅读次数上限 · {count}"
   },
-  "notConfiguredBody": "请先设置分享 worker 地址和上传密钥。",
+  "notConfiguredBody": "请设置分享服务和个人上传密钥，或选择可用的组织。",
   "notConfiguredCta": "打开设置",
   "notConfiguredTitle": "分享服务未配置",
   "openLink": "打开",
@@ -110,17 +124,22 @@
     "clear": "清除",
     "cleared": "已清除",
     "clearFailed": "无法删除已保存的密钥，请重试。",
-    "description": "在 Cloudflare 自部署分享 worker，然后让应用指向它。上传密钥保存在操作系统钥匙串中。",
+    "description": "请填写同时提供公开阅读页和分享 API 的地址。保存时会验证部署并显示服务限制。",
     "save": "保存",
     "saved": "已保存",
     "saveFailed": "保存失败，仍在使用原来的分享服务。",
     "secretLabel": "上传密钥",
     "secretPlaceholder": "用于创建链接的 Bearer 密钥",
-    "secretScope": "密钥只用于对应的服务地址。更换地址后，请填写新服务自己的密钥。",
+    "secretScope": "个人上传密钥仅用于当前地址。组织分享使用同源协作服务的登录账号。",
     "secretSet": "已保存密钥",
     "title": "公开分享链接",
-    "urlLabel": "分享 worker 地址",
-    "urlPlaceholder": "https://share.example.com"
+    "urlLabel": "分享服务地址",
+    "urlPlaceholder": "https://share.example.com",
+    "serviceLimits": "已验证阅读页 · 加密正文上限 {size} · 有效期上限 {lifetime}",
+    "filesOff": "此服务未开启文件分享。",
+    "fileLimits": "最多 {count, number} 个文件 · 单个文件上限 {single} · 总密文上限 {total}",
+    "available": "当前可用文件存储空间 · {size}",
+    "verifying": "正在验证服务…"
   },
   "shareAction": "生成分享链接",
   "templateShare": {
@@ -140,7 +159,8 @@
     "d7": "7 天后",
     "h1": "1 小时后",
     "h24": "24 小时后",
-    "d30": "最长 30 天"
+    "d30": "最长 30 天",
+    "seconds": "{seconds, number} 秒"
   },
   "ttlLabel": "有效期",
   "view": {
@@ -271,8 +291,11 @@
       "noPreview": "此类文件无法在这里预览，请下载后打开。",
       "showPreview": "显示预览 · {size}",
       "downloadButton": "下载",
-      "availableUntil": "可下载至 {time}"
-    }
+      "availableUntil": "可下载至 {time}",
+      "cancel": "取消下载 {name}"
+    },
+    "passphraseLimitedWarning": "此链接最多可查看 {count} 次，首次提交口令将占用一次。在此页面重试口令不会再次扣除次数。",
+    "retryClaim": "恢复本次查看"
   },
   "createdExpiry": "过期时间：{date}",
   "expiryUnavailable": "过期时间未知",
@@ -331,9 +354,9 @@
     "policyOrgUnavailable": "无法读取所在组织的文件分享策略，在恢复之前无法分享文件。",
     "ttlLimitedByPolicy": "可选的有效期受你的文件分享策略限制。",
     "errorTooLarge": "所选文件超过了单个链接可承载的上限。",
-    "errorChanged": "{path} 在分享过程中发生了变化。未发布任何内容，请重试。",
+    "errorChanged": "分享过程中 {path} 发生了变化，已撤回上传，请重试。",
     "errorUploadWithdrawn": "文件上传失败，链接已撤回。请重试。",
-    "errorUploadNotWithdrawn": "文件上传失败，且链接未能撤回。请在“我的分享”中撤销它。",
+    "errorUploadNotWithdrawn": "无法确认是否已撤回。请在这里或“我的分享”中重试。",
     "cancelled": "已取消分享，没有内容保持发布状态。",
     "createdCount": "包含 {count} 个文件。",
     "unavailableMedia": "有 {count} 张图片已不在此设备上保存，仅以名称分享。",
@@ -345,7 +368,8 @@
       "reading": "正在读取所选项目…",
       "readFailed": "无法读取所选项目，请重试。",
       "missing": "{name} 已不在此设备上，不会被分享。"
-    }
+    },
+    "errorChangedNotWithdrawn": "无法确认是否已撤回。上传过程中 {path} 发生了变化，请先重试撤回。"
   },
   "policy": {
     "title": "文件分享策略",
@@ -408,7 +432,8 @@
     "option": "同时撤销由要删除的内容创建的 {count} 个分享链接。否则它们会作为独立副本继续可用。",
     "revoked": "已撤销 {count} 个分享链接。",
     "failed": "有 {count} 个分享链接无法撤销，请到“我的分享”中完成。",
-    "failedAll": "无法撤销这些分享链接，请到“我的分享”中完成。"
+    "failedAll": "无法撤销这些分享链接，请到“我的分享”中完成。",
+    "otherConversations": "这些链接还包含其他 {count} 个会话。撤销链接后，整个快照都将无法访问。"
   },
   "publicScope": {
     "title": "公开内容范围",
@@ -417,5 +442,39 @@
     "includeToolDetails": "工具输入输出与附加上下文",
     "includeMetadata": "对话元数据（模型、时间戳）",
     "includeSessionConfig": "系统提示与工作目录"
+  },
+  "organization": {
+    "label": "组织分享",
+    "personal": "个人链接",
+    "choice": "以组织 {orgId} 的名义发布",
+    "help": "组织成员可以查看创建者并撤销此链接。持有链接的人仍可公开访问。",
+    "scope": "组织 · {orgId}",
+    "load": "查看组织链接",
+    "refresh": "刷新组织链接",
+    "more": "下一页",
+    "by": "创建者为 {creator}",
+    "unknown": "创建者未知",
+    "views": "已阅读 {count} 次",
+    "partial": "部分记录未能获取，请刷新后重试。",
+    "empty": "此组织没有有效链接。",
+    "failed": "无法加载组织链接，请检查连接和组织成员身份。",
+    "unavailable": "组织分享需要与协作服务同源，并具备有效的组织授权。",
+    "confirm": "要对所有人撤销 {code} 吗？",
+    "cancel": "取消",
+    "action": "撤销 {code}",
+    "revoke": "确认撤销",
+    "emptyPage": "此页已没有链接。刷新可回到第一页。"
+  },
+  "invalidViews": "请输入 1 到 2,147,483,647 之间的整数。",
+  "retryWithdrawal": "重试撤回",
+  "deployment": {
+    "invalid": "请输入正确的分享服务地址，并检查服务能力响应是否兼容。",
+    "unsupported": "请升级分享服务后再发布新链接。仍可管理已有链接。",
+    "viewer": "未找到公开阅读页，或阅读页构建时使用了其他服务地址。请核对地址并重新构建阅读页。",
+    "files": "此服务无法接收加密附件。",
+    "organization": "此服务未启用组织发布，请检查协作配置。",
+    "storage": "发布前请解锁用于保存分享密钥的持久化存储。尚未上传任何内容。",
+    "network": "无法验证分享服务和阅读页，请检查网络和地址。",
+    "ttl": "请选择较短的有效期。列表已按服务上限更新。"
   }
 }

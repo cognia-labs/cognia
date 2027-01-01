@@ -2468,6 +2468,12 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.share.list": {
     kind: "none",
   },
+  "ctx.share.listSummaries": {
+    kind: "none",
+  },
+  "ctx.share.renew": {
+    kind: "none",
+  },
   "ctx.share.revoke": {
     kind: "none",
   },

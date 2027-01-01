@@ -48,23 +48,12 @@ export interface ShareLifecycle {
   burnAfterRead?: boolean
 }
 
-/** Wire body for `POST /v1/share`. */
 export interface CreateShareRequest extends ShareLifecycle {
   envelope: ShareEnvelopeV1
+  blobIds: string[]
+  blobBytes: number
   /** Non-secret hint; servers derive the authoritative flag from envelope.pp. */
   passphrase?: boolean
-}
-
-/** Wire body for the create response. */
-export interface CreateShareResponse {
-  code: string
-  /**
-   * Per-share owner secret minted by the worker. Required (via the
-   * `X-Owner-Token` header) to call stats/delete on a multi-tenant deployment.
-   * Stored locally; never embedded in the shareable URL.
-   */
-  ownerToken?: string
-  expiresAt?: number
 }
 
 /** Wire body for `GET /v1/share/:code`. */
@@ -83,6 +72,7 @@ export interface ReadShareResponse {
 
 /** Public, non-consuming GET /v1/share/:code/metadata. Contains no content or secrets. */
 export interface SharePublicMetadata {
+  claimClockOffsetMs?: number
   passphrase: boolean
   burnAfterRead: boolean
   maxViews?: number

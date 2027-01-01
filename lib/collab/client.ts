@@ -3307,6 +3307,56 @@ export class CollabClient {
     return readJson<T>(await this.request(orgId, path, init))
   }
 
+  async requestShare(
+    person: CollabIdentity,
+    shareBase: string,
+    path: string,
+    init: RequestInit,
+    assertCurrent?: () => void
+  ): Promise<Response> {
+    const base = new URL(shareBase)
+    const { orgId, userId } = person
+    const listing = "/v1/orgs/" + encodeURIComponent(orgId) + "/shares"
+    const operation =
+      (init.method === "GET" && path === "/v1/share-capabilities") ||
+      (init.method === "PUT" && /^\/v1\/share\/[a-zA-Z0-9]{12}\/draft$/.test(path)) ||
+      (init.method === "GET" && (path === listing || path.startsWith(listing + "?"))) ||
+      (init.method === "DELETE" &&
+        path.startsWith(listing + "/") &&
+        /^[A-Za-z0-9_-]+$/.test(path.slice(listing.length + 1)))
+    if (
+      !operation ||
+      base.origin !== new URL(this.baseUrl).origin ||
+      base.username ||
+      base.password ||
+      base.search ||
+      base.hash ||
+      !["https:", "http:"].includes(base.protocol)
+    ) {
+      throw new CollabError(400, "Share service must use the collaboration origin")
+    }
+    return this.withGrant(orgId, init.signal, async (grant) => {
+      const current = this.grants.get(orgId)
+      if (
+        !current ||
+        current.grant !== grant ||
+        current.orgId !== orgId ||
+        current.userId !== userId
+      )
+        throw new CollabError(401, "Collaboration identity changed")
+      assertCurrent?.()
+      return this.fetchImpl(shareBase + path, {
+        ...init,
+        credentials: "omit",
+        redirect: "error",
+        headers: {
+          ...Object.fromEntries(new Headers(init.headers).entries()),
+          authorization: "Bearer " + grant,
+        },
+      })
+    })
+  }
+
   /** One authenticated call, retried once with a fresh grant on a 401. */
   private async request(orgId: string, path: string, init: RequestInit = {}): Promise<Response> {
     const attempt = async (grant: string) =>
@@ -3320,13 +3370,21 @@ export class CollabClient {
         },
       })
 
-    let response = await attempt(await this.grantFor(orgId, init.signal))
+    return this.withGrant(orgId, init.signal, attempt)
+  }
+
+  private async withGrant(
+    orgId: string,
+    signal: AbortSignal | null | undefined,
+    attempt: (grant: string) => Promise<Response>
+  ): Promise<Response> {
+    let response = await attempt(await this.grantFor(orgId, signal))
     if (response.status === 401) {
       // The cached grant expired against the server's clock rather than ours —
       // clock skew, or a restart that rotated the signing key. One retry with a
       // fresh grant, then the error stands.
       this.grants.delete(orgId)
-      response = await attempt(await this.grantFor(orgId, init.signal))
+      response = await attempt(await this.grantFor(orgId, signal))
     }
     return response
   }

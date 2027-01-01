@@ -12346,6 +12346,30 @@
           }
         },
         {
+          "id": "share.listSummaries",
+          "name": "listSummaries",
+          "requiredPermissions": ["share:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "share.renew",
+          "name": "renew",
+          "requiredPermissions": ["share:create"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "share.revoke",
           "name": "revoke",
           "requiredPermissions": ["share:create"],

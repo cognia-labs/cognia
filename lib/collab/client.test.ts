@@ -2006,3 +2006,75 @@ describe("grantFor single-flight & bounded listAll pagination", () => {
     expect(await oldest.listUpdatedSince(ORG, "plans", 1)).toBeNull()
   })
 })
+
+describe("organization share grants (S19)", () => {
+  const shareBase = "https://collab.test"
+  const path = "/v1/orgs/" + ORG + "/shares?limit=50"
+  it("binds storage discovery only to the fixed service route", async () => {
+    const { fetchImpl, calls } = harness()
+    const client = new CollabClient({
+      baseUrl: shareBase + "/collab",
+      fetchImpl,
+      accessToken: async () => "token",
+      now: () => 1,
+    })
+    const person = { orgId: ORG, userId: ADA }
+    await expect(
+      client.requestShare(person, shareBase, "/v1/share-capabilities?org=other", { method: "GET" })
+    ).rejects.toThrow()
+    await client.requestShare(person, shareBase, "/v1/share-capabilities", { method: "GET" })
+    expect(calls.map(grantHeader)).toEqual(["Bearer token", "Bearer grant-1"])
+    expect(calls[1].url).toBe(shareBase + "/v1/share-capabilities")
+  })
+  it("uses one renewed org grant on a sibling route without handing over the account token", async () => {
+    const { fetchImpl, calls } = harness({ issueStatuses: [401, 200] })
+    const client = new CollabClient({
+      baseUrl: shareBase + "/collab",
+      fetchImpl,
+      accessToken: async () => "token",
+      now: () => 1,
+    })
+    const result = await client.requestShare({ orgId: ORG, userId: ADA }, shareBase, path, {
+      method: "GET",
+    })
+    expect(result.status).toBe(200)
+    expect(calls.map((call) => call.url)).toEqual([
+      shareBase + "/collab/v1/orgs/" + ORG + "/grants",
+      shareBase + path,
+      shareBase + "/collab/v1/orgs/" + ORG + "/grants",
+      shareBase + path,
+    ])
+    expect(calls.map(grantHeader)).toEqual([
+      "Bearer token",
+      "Bearer grant-1",
+      "Bearer token",
+      "Bearer grant-2",
+    ])
+    expect(calls[1].init?.redirect).toBe("error")
+    expect(calls[1].init?.headers).not.toHaveProperty("x-cognia-collab-protocol")
+  })
+  it("keeps grants on the configured origin and the active organization's share routes", async () => {
+    const { fetchImpl, calls } = harness()
+    const client = new CollabClient({
+      baseUrl: shareBase + "/collab",
+      fetchImpl,
+      accessToken: async () => "token",
+      now: () => 1,
+    })
+    const person = { orgId: ORG, userId: ADA }
+    await expect(
+      client.requestShare(person, "https://other.test", path, { method: "GET" })
+    ).rejects.toThrow()
+    await expect(
+      client.requestShare(person, shareBase, "/v1/orgs/other/shares", { method: "GET" })
+    ).rejects.toThrow()
+    await expect(
+      client.requestShare(person, shareBase, "/v1/share/other/stats", { method: "GET" })
+    ).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    await expect(
+      client.requestShare({ ...person, userId: "other" }, shareBase, path, { method: "GET" })
+    ).rejects.toThrow()
+    expect(calls).toHaveLength(1)
+  })
+})

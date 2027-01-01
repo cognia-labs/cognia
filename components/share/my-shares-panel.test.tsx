@@ -10,6 +10,11 @@ import { getDb } from "@/lib/db/schema"
 const revokeShareLink = jest.fn((code: string) => markSharedLinkRevoked(code))
 const getShareStats = jest.fn()
 jest.mock("@/lib/share/client", () => ({
+  ShareOwnerSyncError: class ShareOwnerSyncError extends Error {
+    constructor(readonly remote: string) {
+      super(remote)
+    }
+  },
   revokeShareLink: (code: string) => revokeShareLink(code),
   getShareStats: (code: string) => getShareStats(code),
 }))
@@ -19,8 +24,10 @@ jest.mock("@/lib/tauri/opener", () => ({
   openExternal: (...a: unknown[]) => openExternal(...a),
 }))
 
+const loadOptions = jest.fn()
 const extendShareLink = jest.fn()
 jest.mock("@/lib/share/renew", () => ({
+  loadShareRenewalOptions: (...a: unknown[]) => loadOptions(...a),
   extendShareLink: (...a: unknown[]) => extendShareLink(...a),
 }))
 
@@ -38,6 +45,7 @@ beforeEach(async () => {
   await restoreDb()
   await getDb().sharedLinks.clear()
   jest.clearAllMocks()
+  loadOptions.mockResolvedValue([{ ttlSeconds: 604800, expiresAt: 1_900_000_000_000 }])
   Object.assign(navigator, { clipboard: { writeText: jest.fn().mockResolvedValue(undefined) } })
   // Cold Dexie open walks every schema version and can exceed 5s.
 }, 30_000)
@@ -113,26 +121,38 @@ describe("MySharesPanel", () => {
   })
 
   it("fetches and shows the view count on demand", async () => {
+    getShareStats.mockResolvedValueOnce({ viewCount: 1, revoked: false })
     getShareStats.mockResolvedValue({ viewCount: 7, revoked: false })
     await seed()
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Check views" }))
     await waitFor(() => expect(getShareStats).toHaveBeenCalledWith("AbC"))
+    expect(await screen.findByText("1 view")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Check views" }))
     expect(await screen.findByText("7 views")).toBeInTheDocument()
+    getShareStats.mockResolvedValueOnce({ viewCount: 8, revoked: false, state: "exhausted" })
+    fireEvent.click(screen.getByRole("button", { name: "Check views" }))
+    expect(await screen.findByText("8 views")).toBeInTheDocument()
+    expect(screen.getByText(/View limit reached/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Revoke" })).toBeEnabled()
   })
 
-  it("toasts an error when stats come back null", async () => {
+  it("marks a link unavailable on an authoritative missing response", async () => {
     getShareStats.mockResolvedValue(null)
     await seed()
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Check views" }))
-    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(await screen.findByText("Unavailable on the server")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Check views" })).toBeEnabled()
   })
 
   it("toasts an error when stats fetch throws", async () => {
-    getShareStats.mockRejectedValue(new Error("network"))
+    getShareStats.mockRejectedValueOnce(new Error("network"))
     await seed()
     render(<MySharesPanel />)
     await screen.findByText("My chat")
@@ -188,10 +208,9 @@ describe("MySharesPanel", () => {
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }))
-    // The link still works, so the person is told and can try again (S08).
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
-        "Couldn’t revoke the link, so it still works. Try again."
+        "Revocation could not be confirmed. Check the status or retry."
       )
     )
     expect(toastSuccess).not.toHaveBeenCalled()
@@ -250,58 +269,92 @@ describe("MySharesPanel", () => {
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull()
   })
 
-  it("requests at least a week remaining and reports the returned expiry", async () => {
+  it("lets the owner choose the proposed expiry and reports the returned expiry", async () => {
     extendShareLink.mockResolvedValueOnce(1_900_000_000_000)
-    await seed()
+    await seed({ expiresAt: Date.now() + 60000 })
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
-    await waitFor(() => expect(extendShareLink).toHaveBeenCalledWith("AbC", 7 * 24 * 60 * 60))
+    expect(extendShareLink).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: /Extend until/ }))
+    await waitFor(() =>
+      expect(extendShareLink).toHaveBeenCalledWith(
+        "AbC",
+        { ttlSeconds: 7 * 24 * 60 * 60, expiresAt: 1_900_000_000_000 },
+        undefined,
+        undefined,
+        expect.any(String)
+      )
+    )
     await waitFor(() =>
       expect(toastSuccess).toHaveBeenCalledWith(
-        `Expiry updated: ${new Date(1_900_000_000_000).toLocaleString()}.`
+        `Expiry updated: ${new Date(1_900_000_000_000).toLocaleString("en")}.`
       )
     )
   })
 
-  it("does not invent an expiry when a legacy unbounded link is renewed", async () => {
-    extendShareLink.mockResolvedValueOnce(undefined)
+  it("omits renewal for a legacy link without expiry", async () => {
     await seed()
     render(<MySharesPanel />)
     await screen.findByText("My chat")
-    fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
-    await waitFor(() =>
-      expect(toastSuccess).toHaveBeenCalledWith(
-        "Expiry updated; the server did not return an expiry timestamp."
-      )
-    )
+    expect(screen.queryByRole("button", { name: "Extend expiry" })).toBeNull()
+    expect(extendShareLink).not.toHaveBeenCalled()
+  })
+
+  it("does not report success for a no-op or a service ceiling below the current expiry", async () => {
+    loadOptions.mockResolvedValueOnce([])
+    await seed({ expiresAt: Date.now() + 1800000 })
+    render(<MySharesPanel />)
+    fireEvent.click(await screen.findByRole("button", { name: "Extend expiry" }))
+    expect(await screen.findByText(/No later expiry/)).toBeInTheDocument()
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(extendShareLink).not.toHaveBeenCalled()
+  })
+
+  it("only offers management for drafts, exhausted and expired links, and resumes pending revocation", async () => {
+    await seed({ publication: "draft", revokePending: true })
+    await seed({ code: "other", title: "Old", expiresAt: 10 })
+    render(<MySharesPanel />)
+    expect(await screen.findByText(/Withdrawal pending/)).toBeInTheDocument()
+    expect(screen.getByText("Expired locally")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Extend expiry" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry pending withdrawals" }))
+    await waitFor(() => expect(revokeShareLink.mock.calls).toEqual([["AbC"]]))
+    await waitFor(() => expect(screen.queryByText("My chat")).toBeNull())
   })
 
   it("toasts an error when extending fails", async () => {
     extendShareLink.mockRejectedValueOnce(new Error("network"))
-    await seed()
+    await seed({ expiresAt: Date.now() + 60000 })
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
+    expect(extendShareLink).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: /Extend until/ }))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 
   it("toasts an error when extending rejects with a non-Error value", async () => {
     extendShareLink.mockRejectedValueOnce("boom")
-    await seed()
+    await seed({ expiresAt: Date.now() + 60000 })
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
+    expect(extendShareLink).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: /Extend until/ }))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 
   it("shows the specific policy refusal reason when renewing a file link is denied (#8)", async () => {
     const { FileShareRefusedError } = await import("@/lib/filespace/share-files")
     extendShareLink.mockRejectedValueOnce(new FileShareRefusedError("public-snapshots-disabled"))
-    await seed({ kind: "file-bundle", hasFiles: true })
+    await seed({ kind: "file-bundle", hasFiles: true, expiresAt: Date.now() + 60000 })
     render(<MySharesPanel />)
     await screen.findByText("My chat")
     fireEvent.click(screen.getByRole("button", { name: "Extend expiry" }))
+    expect(extendShareLink).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: /Extend until/ }))
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
         "Your file-sharing policy does not allow publishing files as links."

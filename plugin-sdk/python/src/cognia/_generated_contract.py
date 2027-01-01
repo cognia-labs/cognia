@@ -2645,6 +2645,14 @@ PLUGIN_POINT_CONTRACTS = [
         "introducedIn": "0.1.0",
     },
     {
+        "id": "onShareLinkRenew",
+        "kind": "hook",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.1.0",
+        "permission": "share:read",
+    },
+    {
         "id": "onShareLinkRevoke",
         "kind": "hook",
         "stability": "stable",
@@ -16767,6 +16775,34 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "medium",
                 "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "share.listSummaries",
+                "name": "listSummaries",
+                "requiredPermissions": [
+                    "share:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "share.renew",
+                "name": "renew",
+                "requiredPermissions": [
+                    "share:create",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "none",

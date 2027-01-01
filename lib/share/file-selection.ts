@@ -325,26 +325,39 @@ export type ShareSelectionLimitViolation =
  * count, per-file size, and the ciphertext total the server's quota counts.
  */
 export function checkShareSelectionLimits(
-  files: readonly { path: string; size: number }[]
+  files: readonly { path: string; size: number }[],
+  limits?: {
+    maxBlobBytes: number
+    maxShareBlobBytes: number
+    maxBlobsPerShare: number
+    availableBlobBytes?: number
+  }
 ): ShareSelectionLimitViolation[] {
+  const fileCount = Math.min(SHARE_MAX_BLOBS, limits?.maxBlobsPerShare ?? Infinity)
+  const fileBytes = Math.min(SHARE_MAX_BLOB_BYTES, limits?.maxBlobBytes ?? Infinity)
+  const totalBytes = Math.min(
+    SHARE_MAX_TOTAL_BLOB_BYTES,
+    limits?.maxShareBlobBytes ?? Infinity,
+    limits?.availableBlobBytes ?? Infinity
+  )
   const violations: ShareSelectionLimitViolation[] = []
-  if (files.length > SHARE_MAX_BLOBS) {
-    violations.push({ kind: "too-many-files", count: files.length, max: SHARE_MAX_BLOBS })
+  if (files.length > fileCount) {
+    violations.push({ kind: "too-many-files", count: files.length, max: fileCount })
   }
   let total = 0
   for (const file of files) {
-    if (file.size > SHARE_MAX_BLOB_BYTES) {
+    if (file.size > fileBytes) {
       violations.push({
         kind: "file-too-large",
         path: file.path,
         size: file.size,
-        max: SHARE_MAX_BLOB_BYTES,
+        max: fileBytes,
       })
     }
     total += shareBlobStoredBytes(file.size)
   }
-  if (total > SHARE_MAX_TOTAL_BLOB_BYTES) {
-    violations.push({ kind: "total-too-large", total, max: SHARE_MAX_TOTAL_BLOB_BYTES })
+  if (total > totalBytes) {
+    violations.push({ kind: "total-too-large", total, max: totalBytes })
   }
   return violations
 }

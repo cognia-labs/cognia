@@ -16,6 +16,10 @@ export interface ShareEndpoint {
   baseUrl: string
   /** Bearer secret for write/delete; empty string when unconfigured. */
   uploadSecret: string
+  organization?: {
+    orgId: string
+    request: (path: string, init: RequestInit) => Promise<Response>
+  }
 }
 
 /** The service a `shareUrl` setting names; blank means the build's default. */

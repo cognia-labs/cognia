@@ -108,12 +108,13 @@ export interface ShareLinkHookPayload {
 
 /**
  * Public-share-link lifecycle hooks (ADR-0037). Fired by `lib/share/client.ts`.
- * Only owner-observable transitions exist (create / revoke); reads happen on
+ * Only owner-observable transitions exist. Reads happen on
  * the worker/viewer, so there is intentionally no `onShareLinkAccess`.
  */
 export interface ShareHookEvents {
   /** A share link was created + mirrored locally. */
   onShareLinkCreate?: (link: ShareLinkHookPayload) => void | Promise<void>
+  onShareLinkRenew?: (receipt: { code: string; expiresAt: number }) => void | Promise<void>
   /** A share link was revoked. */
   onShareLinkRevoke?: (code: string) => void | Promise<void>
 }
@@ -744,6 +745,7 @@ export interface PluginHooksAll extends PluginHooks {
 
   // Share-link hooks
   onShareLinkCreate?: ShareHookEvents["onShareLinkCreate"]
+  onShareLinkRenew?: ShareHookEvents["onShareLinkRenew"]
   onShareLinkRevoke?: ShareHookEvents["onShareLinkRevoke"]
 
   // Canvas hooks

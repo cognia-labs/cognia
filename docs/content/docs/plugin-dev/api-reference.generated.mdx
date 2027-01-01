@@ -82,7 +82,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.securityScans` | 2 | `terminal:kill`, `database:write` | frontend, hybrid | sensitive |
 | `ctx.session` | 16 | `session:write`, `session:delete`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.settings` | 3 | `settings:read`, `settings:write` | frontend, hybrid | internal |
-| `ctx.share` | 6 | `share:create`, `share:read` | frontend, hybrid | internal |
+| `ctx.share` | 8 | `share:create`, `share:read` | frontend, hybrid | internal |
 | `ctx.endpoints` | 5 | `endpoint:mcp`, `endpoint:http`, `endpoint:program` | frontend, hybrid | sensitive |
 | `ctx.persistentProcesses` | 11 | `process:persistent` | frontend, python, hybrid | sensitive |
 | `ctx.shell` | 4 | `shell:execute`, `process:spawn` | frontend, hybrid | internal |
@@ -1247,6 +1247,8 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `share.getByCode` | `share:read` | medium | Yes | frontend, hybrid |
 | `share.getStats` | `share:read` | medium | Yes | frontend, hybrid |
 | `share.list` | `share:read` | medium | Yes | frontend, hybrid |
+| `share.listSummaries` | `share:read` | medium | Yes | frontend, hybrid |
+| `share.renew` | `share:create` | high | No | frontend, hybrid |
 | `share.revoke` | `share:create` | high | No | frontend, hybrid |
 
 ## `ctx.endpoints`

@@ -589,3 +589,67 @@ describe("legacy secret migration concurrency (A05)", () => {
     })
   })
 })
+
+describe("lifecycle receipts (S05, S08, S11, S12)", () => {
+  it("keeps an in-progress create in the management list without leaking recovery secrets", async () => {
+    await recordSharedLink(input("DRAFT", { publication: "draft", ownerToken: "secret" }))
+    const [draft] = await listSharedLinkSummaries()
+    expect(draft.publication).toBe("draft")
+    expect(draft).not.toHaveProperty("ownerToken")
+    expect(draft.publicUrl).not.toContain("#")
+    expect(await getSharedLinkByCode("DRAFT")).toMatchObject({ ownerToken: "secret" })
+  })
+
+  it("preserves pending work at the original expiry and merges newer receipts monotonically", async () => {
+    const row = await recordSharedLink(input("RENEW", { expiresAt: 1000, ownerToken: "manage" }))
+    const db = getDb()
+    await db.sharedLinks.update(row.id, { renewal: { expiresAt: 8000, ttlSeconds: 7 } })
+    await recordSharedLink(input("CANCEL", { expiresAt: 1000, revokePending: true }))
+    expect(await pruneExpiredSharedLinks(2000)).toBe(0)
+    await updateSharedLinkExpiry("RENEW", 8000)
+    await updateSharedLinkExpiry("RENEW", 3000)
+    expect(await getSharedLinkByCode("RENEW")).toMatchObject({
+      expiresAt: 8000,
+      ownerToken: "manage",
+    })
+    expect((await getSharedLinkByCode("RENEW"))?.renewal).toBeUndefined()
+    expect(await pruneExpiredSharedLinks(9000)).toBe(1)
+    expect((await getSharedLinkByCode("CANCEL"))?.revokePending).toBe(true)
+  })
+
+  it("never applies a delayed expiry receipt to a replacement row", async () => {
+    const previous = await recordSharedLink(input("REUSED", { expiresAt: 1200 }))
+    await deleteSharedLink("REUSED")
+    await expect(updateSharedLinkExpiry("REUSED", 8000)).rejects.toThrow()
+    await recordSharedLink(input("REUSED", { expiresAt: 2300 }))
+    await expect(
+      updateSharedLinkExpiry("REUSED", 8000, captureDatabaseScope(), previous.id)
+    ).rejects.toThrow()
+    expect((await getSharedLinkByCode("REUSED"))?.expiresAt).toBe(2300)
+  })
+})
+
+it("checks the requested owner before loading a link's protected fields", async () => {
+  await recordSharedLink(input("PRIVATE", { ownerScope: "plugin:mine", ownerToken: "token" }))
+  const where = jest.fn((row: { ownerScope?: string }) => row.ownerScope === "plugin:other")
+  expect(await getSharedLinkByCode("PRIVATE", where)).toBeUndefined()
+  expect(where).toHaveBeenCalledWith(
+    expect.objectContaining({ publicUrl: "https://share.example/v/PRIVATE" })
+  )
+  expect(where.mock.calls[0]![0]).not.toHaveProperty("ownerToken")
+})
+
+it("pages identical creation times by row ID without skipping or duplicating links (S22)", async () => {
+  for (const id of ["aa", "ab", "ac", "ad", "ae"])
+    await recordSharedLink(input("tie-" + id, { id, createdAt: 12345 }))
+  const first = await listSharedLinkSummaries({ limit: 2 })
+  const second = await listSharedLinkSummaries({ limit: 2, before: first[1] })
+  const last = await listSharedLinkSummaries({ limit: 2, before: second[1] })
+  expect([...first, ...second, ...last].map((row) => row.id)).toEqual([
+    "ae",
+    "ad",
+    "ac",
+    "ab",
+    "aa",
+  ])
+})

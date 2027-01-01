@@ -20,6 +20,12 @@ it("keeps public lifecycle metadata separate from encrypted payloads", () => {
     maxViews: 1,
   } satisfies SharePublicMetadata
   expect(Object.keys(metadata)).toEqual(["passphrase", "burnAfterRead", "maxViews"])
-  const body: Partial<CreateShareRequest> = { ttlSeconds: 30 * 86400, passphrase: true }
+  const body: Partial<CreateShareRequest> = {
+    ttlSeconds: 30 * 86400,
+    passphrase: true,
+    blobIds: [],
+    blobBytes: 0,
+  }
   expect(body.ttlSeconds).toBe(2592000)
+  expect(body.blobIds).toHaveLength(0)
 })

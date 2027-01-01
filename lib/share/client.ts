@@ -4,34 +4,36 @@
 // typed in Settings, so it is never on the packaged shell's `connect-src`
 // allowlist, and a renderer `fetch` would also ignore the configured proxy.
 //
-// Create flow: generate a random key → encrypt the payload (key never uploaded)
-// → POST the opaque envelope to the worker with the bearer secret → mint the
-// shareable URL `${base}/share/view?c=<code>#k=<key>` → mirror it into Dexie.
-// The viewer is the app's own `/share/view` route (ADR-0037); reads are
-// public and handled there, not by this module.
-//
-// A share may carry files (ADR-0222). Their manifest rides inside the
-// envelope; their bytes are uploaded as encrypted blobs once the server has
-// minted the code. If any file fails, the share is revoked so no half-share
-// stays live.
-
 import {
   runPersonalEgressOperation,
   type PersonalEgressContext,
 } from "@/lib/execution/personal-egress"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { abortError } from "@/lib/network/http-retry"
+import { checkSnapshotFileShare, loadEffectiveFileSharingPolicy } from "@/lib/filespace/policy"
+import { abortError, withHttpRetry, throwIfAborted } from "@/lib/network/http-retry"
 
 import { generateShareKey, encodeShareKey } from "./keys"
-import { encryptSharePayloadWithMaterial, prepareShareKeyMaterial } from "./crypto"
+import { bytesToHex } from "@noble/hashes/utils.js"
+import { verifyShareDeployment, ShareDeploymentError } from "./capabilities"
+import { SHARE_BLOB_CHUNK_BYTES, shareBlobStoredBytes } from "./blob-crypto"
+import { encryptSharePayloadWithMaterial, prepareShareKeyMaterial, randomBytes } from "./crypto"
 import { resolveShareEndpoint, type ShareEndpoint } from "./config"
-import { prepareShareFileEntry, readShareResponseError, uploadShareBlob } from "./blobs"
+import {
+  prepareShareFileEntry,
+  readShareResponseError,
+  uploadShareBlob,
+  type ShareBlobSource,
+} from "./blobs"
 import { assertPersonalShareSnapshot } from "./personal-snapshot"
 import { checkShareSelectionLimits, type ShareSelectionLimitViolation } from "./file-selection"
 import {
+  deleteSharedLink,
+  editSharedLink,
+  hasPersistentShareStorage,
   recordSharedLink,
   markSharedLinkRevoked,
   recordDirectRevoke,
+  SharedLinkChangedError,
   getSharedLinkByCode,
   type SharedLinkRow,
 } from "@/lib/db/shared-links"
@@ -41,13 +43,7 @@ import {
   type DatabaseScopeSnapshot,
 } from "@/lib/db/schema"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import type {
-  CreateShareRequest,
-  CreateShareResponse,
-  ShareFileEntry,
-  SharePayload,
-  ShareStats,
-} from "./types"
+import type { CreateShareRequest, ShareFileEntry, SharePayload, ShareStats } from "./types"
 import type {
   CreateShareFile,
   CreateShareInput,
@@ -123,12 +119,13 @@ export class ShareFilesTooLargeError extends Error {
 export class ShareFilesUploadError extends Error {
   constructor(
     readonly revoked: boolean,
-    readonly cause: unknown
+    readonly cause: unknown,
+    readonly code: string
   ) {
     super(
       revoked
         ? "Uploading the share's files failed; the link was withdrawn"
-        : "Uploading the share's files failed and the link could not be withdrawn"
+        : "Share withdrawal could not be confirmed. Retry withdrawal in My shares."
     )
     this.name = "ShareFilesUploadError"
   }
@@ -143,13 +140,12 @@ export class ShareLocalRecordError extends Error {
   constructor(
     readonly revoked: boolean,
     readonly code: string,
-    readonly url: string,
     readonly cause: unknown
   ) {
     super(
       revoked
         ? "Saving the share link locally failed; the link was withdrawn"
-        : "Saving the share link locally failed and the link could not be withdrawn"
+        : "Share publication and withdrawal could not be confirmed. Retry withdrawal in My shares."
     )
     this.name = "ShareLocalRecordError"
   }
@@ -173,14 +169,6 @@ export interface ShareBuild {
    * build without rebuilding its content.
    */
   revalidate?: () => Promise<void>
-}
-
-function authHeaders(endpoint: ShareEndpoint): HeadersInit {
-  if (!endpoint.uploadSecret) throw new ShareNotConfiguredError()
-  return {
-    Authorization: `Bearer ${endpoint.uploadSecret}`,
-    "Content-Type": "application/json",
-  }
 }
 
 /**
@@ -239,13 +227,9 @@ export async function resolveShareOwnerRequest(
 
 async function hashShareFiles(
   files: CreateShareFile[],
+  sources: ShareBlobSource[],
   input: CreateShareInput
 ): Promise<ShareFileEntry[]> {
-  const sources = await Promise.all(files.map((file) => file.open()))
-  const violations = checkShareSelectionLimits(
-    files.map((file, index) => ({ path: file.path, size: sources[index].size }))
-  )
-  if (violations.length > 0) throw new ShareFilesTooLargeError(violations)
   const total = sources.reduce((sum, source) => sum + source.size, 0)
   const entries: ShareFileEntry[] = []
   let before = 0
@@ -269,37 +253,68 @@ async function hashShareFiles(
   return entries
 }
 
-/** Withdraw a share whose files did not all arrive or whose initiating account switched. */
+function newShareCode(): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  let code = ""
+  while (code.length < 12) {
+    for (const byte of randomBytes(16)) {
+      if (byte >= 248) continue
+      code += alphabet[byte % alphabet.length]
+      if (code.length === 12) break
+    }
+  }
+  return code
+}
+
+export class ShareOwnerSyncError extends Error {
+  constructor(
+    readonly remote: "revoked" | "renewed",
+    readonly cause: unknown,
+    readonly expiresAt?: number
+  ) {
+    super("Remote share " + remote + " but the local receipt could not be saved")
+    this.name = "ShareOwnerSyncError"
+  }
+}
+
+async function readPublishReceipt(response: Response, code: string, draft: boolean) {
+  if (!response.ok)
+    throw new ShareRequestError(response.status, await readShareResponseError(response))
+  const body = await response.json()
+  if (
+    body?.code !== code ||
+    !Number.isSafeInteger(body.expiresAt) ||
+    body.expiresAt <= 0 ||
+    (draft ? body.draft !== true : body.draft === true)
+  ) {
+    throw new ShareRequestError(502, "Invalid share publication receipt")
+  }
+  return body.expiresAt as number
+}
+
 async function withdrawShare(
   baseUrl: string,
-  code: string,
-  ownerToken: string | undefined,
-  credentialContext?: PersonalEgressContext,
-  uploadSecret?: string
+  row: SharedLinkRow,
+  scope: DatabaseScopeSnapshot,
+  request: typeof proxyFetch
 ): Promise<boolean> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" }
-  if (ownerToken) headers["X-Owner-Token"] = ownerToken
-  else if (uploadSecret) headers["Authorization"] = `Bearer ${uploadSecret}`
-  else return false
-  try {
-    const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
-      proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
-        method: "DELETE",
-        headers,
-      })
-    )
-    return res.ok || res.status === 404
-  } catch {
-    return false
+  if (scope.isActive()) {
+    await editSharedLink(row.code, row.id, scope, (current) => {
+      current.revokePending = true
+    }).catch(() => undefined)
   }
+  const response = await request(baseUrl + "/v1/share/" + row.code, {
+    method: "DELETE",
+    redirect: "error",
+    headers: { "X-Owner-Token": row.ownerToken! },
+  }).catch(() => null)
+  if (response?.status !== 204) return false
+  if (scope.isActive()) await deleteSharedLink(row.code, scope, row.id).catch(() => undefined)
+  return true
 }
 
 let pendingCreateScope: DatabaseScopeSnapshot | null = null
 
-/**
- * Synchronously pass a pre-captured database scope into `createShareLink`
- * without altering its public argument arity (#13).
- */
 export function runWithPinnedShareScope<T>(scope: DatabaseScopeSnapshot, fn: () => T): T {
   const previous = pendingCreateScope
   pendingCreateScope = scope
@@ -310,7 +325,6 @@ export function runWithPinnedShareScope<T>(scope: DatabaseScopeSnapshot, fn: () 
   }
 }
 
-/** Create a share link and mirror it locally. */
 export async function createShareLink(
   input: CreateShareInput,
   endpoint?: ShareEndpoint,
@@ -319,218 +333,350 @@ export async function createShareLink(
 ): Promise<CreatedShare> {
   const dbScope = scope ?? pendingCreateScope ?? captureDatabaseScope()
   dbScope.assertActive()
-  const fetchForProducer: typeof proxyFetch = (url, init) =>
-    runPersonalEgressOperation(credentialContext ?? {}, () => proxyFetch(url, init))
+  if (
+    (input.maxViews !== undefined &&
+      (!Number.isInteger(input.maxViews) || input.maxViews < 1 || input.maxViews > 2147483647)) ||
+    (input.burnAfterRead !== undefined && typeof input.burnAfterRead !== "boolean")
+  )
+    throw new RangeError("Invalid share view limit")
   await assertPersonalShareSnapshot(input.payload)
   const ep = endpoint ?? (await resolveShareEndpoint())
-  const headers = authHeaders(ep)
-  const files = input.files ?? []
-
-  const entries = files.length > 0 ? await hashShareFiles(files, input) : []
-  const payload: SharePayload =
-    entries.length > 0 ? { ...input.payload, files: entries } : input.payload
-
+  if (!ep.organization && !ep.uploadSecret) throw new ShareNotConfiguredError()
+  if (!hasPersistentShareStorage()) throw new ShareDeploymentError("storage")
+  const files = input.files?.slice() ?? []
+  const request: typeof proxyFetch = (url, init) =>
+    runPersonalEgressOperation(credentialContext ?? {}, () => proxyFetch(url, init))
+  if (
+    input.ownerScope?.startsWith("plugin:") &&
+    (files.length || input.hasFiles || input.payload.kind === "file-bundle")
+  ) {
+    const { policy } = await loadEffectiveFileSharingPolicy({ refreshOrg: true })
+    dbScope.assertActive()
+    const denial = checkSnapshotFileShare(policy, input.ttlSeconds)
+    if (denial) throw new Error(denial)
+  }
+  const sources = await Promise.all(files.map((file) => file.open()))
+  const sizes = files.map((file, index) => ({ path: file.path, size: sources[index].size }))
+  const violations = checkShareSelectionLimits(sizes)
+  if (violations.length) throw new ShareFilesTooLargeError(violations)
   const key = generateShareKey()
   const material = await prepareShareKeyMaterial(key, input.passphrase)
+  dbScope.assertActive()
+  await assertPersonalShareSnapshot(input.payload)
+  const organization = files.length ? ep.organization : undefined
+  const service = await verifyShareDeployment(
+    ep.baseUrl,
+    request,
+    input.signal,
+    organization
+      ? (_, init) =>
+          runPersonalEgressOperation(credentialContext ?? {}, () =>
+            organization.request("/v1/share-capabilities", init ?? {})
+          )
+      : request
+  )
+  if (
+    input.ttlSeconds !== undefined &&
+    (!Number.isSafeInteger(input.ttlSeconds) ||
+      input.ttlSeconds < 1 ||
+      input.ttlSeconds > service.maxTtlSeconds)
+  )
+    throw new ShareDeploymentError("ttl", service.maxTtlSeconds)
+  if (ep.organization && !service.organizations) throw new ShareDeploymentError("organization")
+  if (files.length && (!service.files || service.blobChunkBytes !== SHARE_BLOB_CHUNK_BYTES))
+    throw new ShareDeploymentError("files")
+  const actualLimits = checkShareSelectionLimits(sizes, service)
+  if (actualLimits.length) throw new ShareFilesTooLargeError(actualLimits)
+  dbScope.assertActive()
+  const entries = await hashShareFiles(files, sources, input)
+  const payload = entries.length > 0 ? { ...input.payload, files: entries } : input.payload
   const envelope = await encryptSharePayloadWithMaterial(payload, material)
-
   const body: CreateShareRequest = {
     envelope,
     passphrase: Boolean(envelope.pp),
     ttlSeconds: input.ttlSeconds,
     maxViews: input.burnAfterRead ? 1 : input.maxViews,
     burnAfterRead: input.burnAfterRead,
+    blobIds: entries.filter((entry) => entry.chunkCount > 0).map((entry) => entry.blobId),
+    blobBytes: entries.reduce((total, entry) => total + shareBlobStoredBytes(entry.size), 0),
   }
   const serializedBody = JSON.stringify(body)
-  assertShareRequestSize(serializedBody)
-
+  assertShareRequestSize(serializedBody, service.maxBodyBytes)
   await assertPersonalShareSnapshot(input.payload)
   dbScope.assertActive()
-  const res = await fetchForProducer(`${ep.baseUrl}/v1/share`, {
-    method: "POST",
-    headers,
-    body: serializedBody,
-    signal: input.signal,
-  })
-  if (!res.ok) throw new ShareRequestError(res.status, await readShareResponseError(res))
+  throwIfAborted(input.signal)
 
-  const { code, ownerToken, expiresAt } = (await res.json()) as CreateShareResponse
-  const url = `${ep.baseUrl}/share/view?c=${code}#k=${encodeShareKey(key)}`
-
-  const row: Omit<SharedLinkRow, "id" | "revoked"> = {
-    code,
-    kind: payload.kind,
-    title: payload.title,
-    url,
-    createdAt: Date.now(),
-    expiresAt,
-    maxViews: body.maxViews,
-    burnAfterRead: Boolean(input.burnAfterRead),
-    hasPassphrase: Boolean(input.passphrase),
-    ownerToken,
-    ownerScope: input.ownerScope,
-    files: entries.map((entry) => ({ path: entry.path, size: entry.size, sha256: entry.sha256 })),
-    ...(input.hasFiles || entries.length > 0 || payload.kind === "file-bundle"
-      ? { hasFiles: true }
-      : {}),
-    sessionId: input.sessionId,
-    ...(input.sessionIds && input.sessionIds.length > 0 ? { sessionIds: input.sessionIds } : {}),
+  const code = newShareCode()
+  const ownerToken = bytesToHex(randomBytes(32))
+  const publicUrl = ep.baseUrl + "/share/view?c=" + code
+  const url = publicUrl + "#k=" + encodeShareKey(key)
+  const path = "/v1/share/" + code
+  let row: SharedLinkRow
+  try {
+    row = await recordSharedLink(
+      {
+        code,
+        url,
+        ownerToken,
+        publication: "draft",
+        orgId: ep.organization?.orgId,
+        kind: payload.kind,
+        title: payload.title,
+        createdAt: Date.now(),
+        maxViews: body.maxViews,
+        burnAfterRead: Boolean(body.burnAfterRead),
+        hasPassphrase: Boolean(input.passphrase),
+        ownerScope: input.ownerScope,
+        files: entries.map((entry) => ({
+          path: entry.path,
+          size: entry.size,
+          sha256: entry.sha256,
+        })),
+        hasFiles: input.hasFiles || entries.length > 0 || payload.kind === "file-bundle",
+        sessionId: input.sessionId,
+        sessionIds: input.sessionIds,
+      },
+      dbScope
+    )
+  } catch (error) {
+    if (error instanceof DatabaseScopeChangedError) throw error
+    throw new ShareDeploymentError("storage")
   }
 
-  if (entries.length > 0) {
-    try {
-      dbScope.assertActive()
-      // Blob uploads authenticate with the per-share owner token; a server
-      // that mints none predates file blobs.
-      if (!ownerToken) throw new ShareRequestError(501, "The share server does not accept files")
-      const total = entries.reduce((sum, entry) => sum + entry.size, 0)
-      let before = 0
-      for (const [index, entry] of entries.entries()) {
+  let activated = false
+  let draftAttempts = 0
+  let step: "draft" | "upload" | "publish" | "record" = "draft"
+  let expiresAt: number
+  try {
+    const init: RequestInit = {
+      method: "PUT",
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Owner-Token": ownerToken,
+        ...(!ep.organization ? { Authorization: "Bearer " + ep.uploadSecret } : {}),
+      },
+      body: serializedBody,
+      signal: input.signal,
+    }
+    const created = await withHttpRetry(
+      () => {
         dbScope.assertActive()
-        await uploadShareBlob({
-          baseUrl: ep.baseUrl,
-          code,
-          ownerToken,
-          material: material.bytes,
-          entry,
-          source: await files[index].open(),
-          fetchImpl: fetchForProducer,
-          signal: input.signal,
-          onProgress: (done) =>
-            input.onProgress?.({
-              phase: "uploading",
-              fileIndex: index,
-              fileCount: entries.length,
-              path: filePathFor(files[index], entry),
-              done: before + done,
-              total,
-            }),
-        })
-        before += entry.size
-      }
-    } catch (error) {
-      const revoked = await withdrawShare(
-        ep.baseUrl,
+        if (!hasPersistentShareStorage()) throw new ShareDeploymentError("storage")
+        draftAttempts++
+        return ep.organization
+          ? runPersonalEgressOperation(credentialContext ?? {}, () =>
+              ep.organization!.request(path + "/draft", init)
+            )
+          : request(ep.baseUrl + path + "/draft", init)
+      },
+      { signal: input.signal, maxAttempts: 2 }
+    )
+    await readPublishReceipt(created, code, true)
+    step = "upload"
+    const total = entries.reduce((sum, entry) => sum + entry.size, 0)
+    let before = 0
+    for (const [index, entry] of entries.entries()) {
+      dbScope.assertActive()
+      await uploadShareBlob({
+        baseUrl: ep.baseUrl,
         code,
         ownerToken,
-        credentialContext,
-        ep.uploadSecret
-      )
-      if (!revoked && dbScope.isActive()) {
-        try {
-          await recordSharedLink(row, dbScope)
-        } catch (recordError) {
-          if (recordError instanceof DatabaseScopeChangedError) throw recordError
-          throw new ShareLocalRecordError(false, code, url, recordError)
-        }
-      }
-      if (error instanceof DatabaseScopeChangedError) throw error
-      throw new ShareFilesUploadError(revoked, error)
+        material: material.bytes,
+        entry,
+        source: await files[index].open(),
+        fetchImpl: request,
+        signal: input.signal,
+        onProgress: (done) =>
+          input.onProgress?.({
+            phase: "uploading",
+            fileIndex: index,
+            fileCount: entries.length,
+            path: entry.path,
+            done: before + done,
+            total,
+          }),
+      })
+      before += entry.size
     }
-  }
-
-  // Honor a cancellation that landed right after remote creation / last blob upload
-  // before committing the local mirror. When remote withdrawal fails and the
-  // original account scope is still active, persist the local mirror (including
-  // ownerToken) so the user can retry revocation from My Shares.
-  if (input.signal?.aborted) {
-    const revoked = await withdrawShare(
-      ep.baseUrl,
-      code,
-      ownerToken,
-      credentialContext,
-      ep.uploadSecret
+    throwIfAborted(input.signal)
+    await assertPersonalShareSnapshot(input.payload)
+    step = "record"
+    await editSharedLink(code, row.id, dbScope, (current) => {
+      if (current.revokePending) throw abortError()
+      current.publication = "publishing"
+    })
+    step = "publish"
+    const published = await withHttpRetry(
+      () => {
+        dbScope.assertActive()
+        return request(ep.baseUrl + path + "/publish", {
+          method: "POST",
+          headers: { "X-Owner-Token": ownerToken },
+          signal: input.signal,
+          redirect: "error",
+        })
+      },
+      { signal: input.signal, maxAttempts: 2 }
     )
-    if (revoked) throw abortError()
-    if (dbScope.isActive()) {
-      try {
-        await recordSharedLink(row, dbScope)
-      } catch (recordError) {
-        if (recordError instanceof DatabaseScopeChangedError) throw recordError
-        throw new ShareLocalRecordError(false, code, url, recordError)
-      }
-      throw new ShareFilesUploadError(false, abortError())
-    }
-    throw new ShareLocalRecordError(false, code, url, abortError())
-  }
-
-  try {
-    await recordSharedLink(row, dbScope)
+    expiresAt = await readPublishReceipt(published, code, false)
+    throwIfAborted(input.signal)
+    step = "record"
+    await editSharedLink(code, row.id, dbScope, (current) => {
+      if (current.revokePending) throw abortError()
+      activated = current.publication === "publishing"
+      current.expiresAt = expiresAt
+      delete current.publication
+    })
   } catch (error) {
-    const revoked = await withdrawShare(
-      ep.baseUrl,
-      code,
-      ownerToken,
-      credentialContext,
-      ep.uploadSecret
-    )
-    if (error instanceof DatabaseScopeChangedError) {
+    if (
+      step === "draft" &&
+      draftAttempts === 1 &&
+      error instanceof ShareRequestError &&
+      error.status >= 400 &&
+      error.status < 500
+    ) {
+      if (dbScope.isActive()) await deleteSharedLink(code, dbScope, row.id)
       throw error
     }
-    throw new ShareLocalRecordError(revoked, code, url, error)
+    const revoked = await withdrawShare(ep.baseUrl, row, dbScope, request)
+    if (error instanceof DatabaseScopeChangedError) throw error
+    if (input.signal?.aborted && revoked) throw abortError()
+    if (step === "record" || !dbScope.isActive())
+      throw new ShareLocalRecordError(revoked, code, error)
+    if (step === "upload" || !revoked) throw new ShareFilesUploadError(revoked, error, code)
+    throw error
   }
 
-  // Plugin hook — fragment-stripped URL only (the `#k=` decryption key is
-  // never exposed to plugin hooks). Best-effort.
-  if (dbScope.isActive()) {
+  if (activated && dbScope.isActive()) {
     void getPluginEventHooks().dispatchShareLinkCreate({
       code,
       kind: payload.kind,
       title: payload.title,
-      url: `${ep.baseUrl}/share/view?c=${code}`,
+      url: publicUrl,
       expiresAt,
     })
   }
-
   return { code, url, expiresAt }
 }
 
-function filePathFor(file: CreateShareFile | undefined, entry: ShareFileEntry): string {
-  return file?.path ?? entry.path
-}
-
-/** Revoke a share on the worker and flag the local mirror. */
 export async function revokeShareLink(
   code: string,
   endpoint?: ShareEndpoint,
-  credentialContext?: PersonalEgressContext
+  credentialContext?: PersonalEgressContext,
+  options?: { retry?: boolean; rowId?: string }
 ): Promise<void> {
   const dbScope = captureDatabaseScope()
   const { baseUrl, headers, row } = await resolveShareOwnerRequest(code, endpoint)
   dbScope.assertActive()
-  const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
-    proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}`, {
-      method: "DELETE",
-      headers,
+  if (options?.rowId && row?.id !== options.rowId) throw new SharedLinkChangedError()
+  if (row?.revoked) return
+  if (row && !row.revokePending) {
+    await editSharedLink(code, row.id, dbScope, (current) => {
+      current.revokePending = true
     })
-  )
-  // 404 means it's already gone (expired/burned) — treat as success.
-  if (!res.ok && res.status !== 404) {
-    throw new ShareRequestError(res.status, await readShareResponseError(res))
   }
-  if (!dbScope.isActive() || (!row && !res.ok)) return
-  const result = row
-    ? await markSharedLinkRevoked(code, dbScope, row.id)
-    : await recordDirectRevoke(dbScope, baseUrl, code)
-  if (result === "revoked" && dbScope.isActive()) {
-    void getPluginEventHooks().dispatchShareLinkRevoke(code)
+  const send = () => {
+    dbScope.assertActive()
+    return runPersonalEgressOperation(credentialContext ?? {}, () =>
+      proxyFetch(baseUrl + "/v1/share/" + encodeURIComponent(code), {
+        method: "DELETE",
+        headers,
+        redirect: "error",
+      })
+    )
+  }
+  const res = options?.retry ? await withHttpRetry(send, { maxAttempts: 3 }) : await send()
+  if (res.status !== 204) throw new ShareRequestError(res.status, await readShareResponseError(res))
+  if (!dbScope.isActive()) return
+  try {
+    const result = row
+      ? await markSharedLinkRevoked(code, dbScope, row.id)
+      : await recordDirectRevoke(dbScope, baseUrl, code)
+    if (result === "revoked" && !row?.publication && dbScope.isActive()) {
+      void getPluginEventHooks().dispatchShareLinkRevoke(code)
+    }
+  } catch (error) {
+    throw new ShareOwnerSyncError("revoked", error)
   }
 }
 
-/** Owner-only live stats (view count / expiry / revoked). Null if not found. */
 export async function getShareStats(
   code: string,
   endpoint?: ShareEndpoint,
-  credentialContext?: PersonalEgressContext
+  credentialContext?: PersonalEgressContext,
+  rowId?: string
 ): Promise<ShareStats | null> {
-  const { baseUrl, headers } = await resolveShareOwnerRequest(code, endpoint)
+  const dbScope = captureDatabaseScope()
+  const { baseUrl, headers, row } = await resolveShareOwnerRequest(code, endpoint)
+  dbScope.assertActive()
+  if (rowId && row?.id !== rowId) throw new SharedLinkChangedError()
   const res = await runPersonalEgressOperation(credentialContext ?? {}, () =>
-    proxyFetch(`${baseUrl}/v1/share/${encodeURIComponent(code)}/stats`, {
+    proxyFetch(baseUrl + "/v1/share/" + encodeURIComponent(code) + "/stats?lifecycle=1", {
       method: "GET",
       headers,
+      cache: "no-store",
+      redirect: "error",
     })
   )
-  if (res.status === 404) return null
-  if (!res.ok) throw new ShareRequestError(res.status, await readShareResponseError(res))
-  return (await res.json()) as ShareStats
+  let stats: ShareStats | null
+  if (!res.ok) {
+    if (res.status !== 404)
+      throw new ShareRequestError(res.status, await readShareResponseError(res))
+    const receipt = await res.json().catch(() => null)
+    if (receipt?.error !== "not found") throw new ShareRequestError(res.status, res.statusText)
+    stats = null
+  } else {
+    stats = (await res.json()) as ShareStats
+    if (
+      !Number.isSafeInteger(stats?.viewCount) ||
+      stats.viewCount < 0 ||
+      (stats.revoked !== undefined && typeof stats.revoked !== "boolean") ||
+      (stats.expiresAt !== undefined &&
+        (!Number.isSafeInteger(stats.expiresAt) || stats.expiresAt <= 0)) ||
+      (stats.state !== undefined && !["draft", "active", "exhausted"].includes(stats.state))
+    )
+      throw new ShareRequestError(502, "Invalid owner statistics")
+  }
+  if (row && !row.revoked && dbScope.isActive()) {
+    let activated = false
+    let renewed: number | undefined
+    const current = await editSharedLink(code, row.id, dbScope, (link) => {
+      if (stats?.expiresAt !== undefined) {
+        if (link.renewal && link.renewal.expiresAt <= stats.expiresAt) {
+          if (stats.expiresAt > (link.expiresAt ?? 0)) renewed = stats.expiresAt
+          delete link.renewal
+        }
+        link.expiresAt = Math.max(link.expiresAt ?? 0, stats.expiresAt)
+      }
+      if (!stats || stats.revoked) link.remoteState = "unavailable"
+      else {
+        link.viewCount = Math.max(stats.viewCount, link.viewCount ?? 0)
+        if (
+          stats.state === "exhausted" ||
+          (link.maxViews !== undefined && link.viewCount >= link.maxViews)
+        )
+          link.remoteState = "exhausted"
+        else if (stats.state === "active" && link.remoteState !== "exhausted") {
+          if (link.publication === "publishing" && !link.revokePending) {
+            delete link.publication
+            activated = true
+          }
+          delete link.remoteState
+        }
+      }
+    })
+    if (renewed !== undefined && dbScope.isActive())
+      void getPluginEventHooks().dispatchShareLinkRenew(code, renewed)
+    if (activated && dbScope.isActive()) {
+      void getPluginEventHooks().dispatchShareLinkCreate({
+        code,
+        kind: current.kind,
+        title: current.title,
+        url: current.url.split("#")[0],
+        expiresAt: current.expiresAt,
+      })
+    }
+  }
+  return stats
 }

@@ -80,6 +80,7 @@ export interface SharePayload {
 
 /** Wire body for the owner-only `GET /v1/share/:code/stats`. */
 export interface ShareStats {
+  state?: "active" | "draft" | "exhausted"
   viewCount: number
   expiresAt?: number
   revoked: boolean

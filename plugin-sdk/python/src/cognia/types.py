@@ -717,6 +717,7 @@ class PluginHook(Enum):
     ON_GOAL_COMPLETE = "onGoalComplete"
     ON_GOAL_DELETE = "onGoalDelete"
     ON_SHARE_LINK_CREATE = "onShareLinkCreate"
+    ON_SHARE_LINK_RENEW = "onShareLinkRenew"
     ON_SHARE_LINK_REVOKE = "onShareLinkRevoke"
     ON_KNOWLEDGE_FILE_ADD = "onKnowledgeFileAdd"
     ON_KNOWLEDGE_FILE_REMOVE = "onKnowledgeFileRemove"

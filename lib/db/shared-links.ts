@@ -14,13 +14,19 @@ import { sha256Hex } from "@cognia/plugin-contract/lib/share/hash"
 import type {
   SharedLinkRow,
   SharedLinkSecretRefs,
+  SharedLinkSummary,
 } from "@cognia/plugin-contract/lib/db/shared-links"
 export type {
   SharedLinkFileSummary,
   SharedLinkRow,
+  SharedLinkSummary,
 } from "@cognia/plugin-contract/lib/db/shared-links"
 
 const secretStore = createKeyringStore("share-links")
+
+export function hasPersistentShareStorage(): boolean {
+  return secretStore.isPersistent?.() === true
+}
 
 function newId(): string {
   return "sl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
@@ -67,6 +73,12 @@ export async function recordSharedLink(
       kind: partial.kind,
       title: partial.title,
       ownerScope: partial.ownerScope,
+      ...(partial.orgId ? { orgId: partial.orgId } : {}),
+      ...(partial.publication ? { publication: partial.publication } : {}),
+      ...(partial.revokePending ? { revokePending: true } : {}),
+      ...(partial.renewal ? { renewal: partial.renewal } : {}),
+      ...(partial.remoteState ? { remoteState: partial.remoteState } : {}),
+      ...(partial.viewCount !== undefined ? { viewCount: partial.viewCount } : {}),
       url: baseUrl,
       createdAt: partial.createdAt,
       expiresAt: partial.expiresAt,
@@ -91,10 +103,14 @@ export async function recordSharedLink(
   }
 }
 
-/** What a list needs to know about a link: everything but its secrets. */
-export type SharedLinkSummary = Omit<SharedLinkRow, "url" | "ownerToken" | "secretRefs"> & {
-  /** The viewer address without the `#k=` key, so it cannot open the share. */
-  publicUrl: string
+export function canOpenSharedLink(row: SharedLinkSummary | SharedLinkRow, now: number): boolean {
+  return (
+    !row.revoked &&
+    !row.publication &&
+    !row.revokePending &&
+    !row.remoteState &&
+    (row.expiresAt === undefined || row.expiresAt > now)
+  )
 }
 
 /** The stored row alone: `where` cannot see the secrets kept in the keyring. */
@@ -109,11 +125,19 @@ export async function listSharedLinkSummaries(opts?: {
   includeRevoked?: boolean
   where?: SharedLinkFilter
   limit?: number
+  before?: Pick<SharedLinkRow, "createdAt" | "id">
 }): Promise<SharedLinkSummary[]> {
-  const matching = getDb()
-    .sharedLinks.orderBy("createdAt")
+  const links = getDb().sharedLinks
+  const before = opts?.before
+  const matching = (
+    before ? links.where("createdAt").belowOrEqual(before.createdAt) : links.orderBy("createdAt")
+  )
     .reverse()
-    .filter((row) => matchesSharedLink(row, opts))
+    .filter(
+      (row) =>
+        (!before || row.createdAt < before.createdAt || row.id < before.id) &&
+        matchesSharedLink(row, opts)
+    )
   const rows = await (opts?.limit === undefined ? matching : matching.limit(opts.limit)).toArray()
   return rows.map(summarizeSharedLink)
 }
@@ -163,10 +187,15 @@ export async function listSharedLinksForSession(
   })
 }
 
-export async function getSharedLinkByCode(code: string): Promise<SharedLinkRow | undefined> {
+export async function getSharedLinkByCode(
+  code: string,
+  where?: SharedLinkFilter
+): Promise<SharedLinkRow | undefined> {
   const scope = captureDatabaseScope()
   const row = await getDb().sharedLinks.where("code").equals(code).first()
-  return row ? hydrateSharedLink(row, scope) : undefined
+  return row && (!where || where(summarizeSharedLink(row)))
+    ? hydrateSharedLink(row, scope)
+    : undefined
 }
 
 // DELETE returns 204 for both removed and already absent direct links. Keep
@@ -237,27 +266,99 @@ export async function markSharedLinkRevoked(
     const row = await db.sharedLinks.where("code").equals(code).first()
     if (!row || (rowId && row.id !== rowId)) return "missing" as const
     if (row.revoked) return "already-revoked" as const
-    await db.sharedLinks.update(row.id, { revoked: true })
+    await db.sharedLinks.update(row.id, {
+      revoked: true,
+      revokePending: undefined,
+      renewal: undefined,
+      publication: undefined,
+    })
     return "revoked" as const
   })
 }
 
-/** Update the local mirror's cached expiry after a successful worker renew. */
-export async function updateSharedLinkExpiry(
-  code: string,
-  expiresAt: number,
-  scope?: DatabaseScopeSnapshot
-): Promise<void> {
-  scope?.assertActive()
-  await getDb().sharedLinks.where("code").equals(code).modify({ expiresAt })
+export class SharedLinkChangedError extends Error {
+  constructor() {
+    super("The share no longer matches the managed record")
+    this.name = "SharedLinkChangedError"
+  }
 }
 
-export async function deleteSharedLink(code: string, scope?: DatabaseScopeSnapshot): Promise<void> {
+export async function editSharedLink(
+  code: string,
+  rowId: string | undefined,
+  scope: DatabaseScopeSnapshot,
+  edit: (row: SharedLinkRow) => void
+): Promise<SharedLinkRow> {
+  scope.assertActive()
+  const db = getDb()
+  return db.transaction("rw", db.sharedLinks, async () => {
+    const row = await db.sharedLinks.where("code").equals(code).first()
+    scope.assertActive()
+    if (!row || (rowId !== undefined && rowId !== row.id) || row.revoked) {
+      throw new SharedLinkChangedError()
+    }
+    edit(row)
+    await db.sharedLinks.put(row)
+    return row
+  })
+}
+
+export async function updateSharedLinkExpiry(
+  code: string,
+  expiresAt: number | undefined,
+  scope = captureDatabaseScope(),
+  rowId?: string,
+  target?: number
+): Promise<boolean> {
+  let increased = false
+  await editSharedLink(code, rowId, scope, (row) => {
+    if (expiresAt !== undefined && expiresAt > (row.expiresAt ?? 0)) {
+      row.expiresAt = expiresAt
+      increased = true
+    }
+    if (
+      row.renewal &&
+      (target === row.renewal.expiresAt ||
+        (expiresAt !== undefined && row.renewal.expiresAt <= expiresAt))
+    )
+      delete row.renewal
+  })
+  return increased
+}
+
+export function mayStillBeActive(
+  row: SharedLinkRow | SharedLinkSummary,
+  now = Date.now()
+): boolean {
+  return (
+    !row.revoked &&
+    Boolean(
+      row.renewal ||
+      row.publication ||
+      row.revokePending ||
+      row.expiresAt === undefined ||
+      row.expiresAt > now
+    )
+  )
+}
+
+export async function deleteSharedLink(
+  code: string,
+  scope?: DatabaseScopeSnapshot,
+  rowId?: string,
+  onlyInactive = false
+): Promise<void> {
   const activeScope = scope ?? captureDatabaseScope()
   activeScope.assertActive()
-  const row = await getDb().sharedLinks.where("code").equals(code).first()
-  activeScope.assertActive()
-  await getDb().sharedLinks.where("code").equals(code).delete()
+  const db = getDb()
+  const row = await db.transaction("rw", db.sharedLinks, async () => {
+    const current = await db.sharedLinks.where("code").equals(code).first()
+    activeScope.assertActive()
+    if (!current || (rowId && rowId !== current.id)) return
+    if (onlyInactive && mayStillBeActive(current)) throw new SharedLinkChangedError()
+    await db.sharedLinks.delete(current.id)
+    return current
+  })
   if (row && activeScope.isActive()) await deleteSharedLinkSecrets(row)
 }
 
@@ -269,14 +370,17 @@ export async function pruneExpiredSharedLinks(
   const activeScope = scope ?? captureDatabaseScope()
   activeScope.assertActive()
   const db = getDb()
-  const expired = await db.sharedLinks.where("expiresAt").below(now).toArray()
-  if (!activeScope.isActive()) return 0
-  if (expired.length > 0) {
-    await db.sharedLinks.bulkDelete(expired.map((row) => row.id))
-    if (activeScope.isActive()) {
-      await Promise.all(expired.map(deleteSharedLinkSecrets))
-    }
-  }
+  const expired = await db.transaction("rw", db.sharedLinks, async () => {
+    const rows = await db.sharedLinks
+      .where("expiresAt")
+      .belowOrEqual(now)
+      .and((row) => !row.renewal && !row.revokePending && !row.publication)
+      .toArray()
+    if (!activeScope.isActive()) return []
+    if (rows.length) await db.sharedLinks.bulkDelete(rows.map((row) => row.id))
+    return rows
+  })
+  if (activeScope.isActive()) await Promise.all(expired.map(deleteSharedLinkSecrets))
   return expired.length
 }
 

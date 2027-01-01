@@ -704,6 +704,7 @@ export const CANONICAL_HOOK_POINTS = [
   // Owner-observable transitions only — no onShareLinkAccess (reads happen on
   // the worker/viewer, not the owner). URL payload is fragment-stripped.
   "onShareLinkCreate",
+  "onShareLinkRenew",
   "onShareLinkRevoke",
   "onKnowledgeFileAdd",
   "onKnowledgeFileRemove",
@@ -1018,6 +1019,7 @@ export const HOOK_POINT_BINDING = "lib/plugin/messaging/hooks-system.ts"
 export const HOOK_POINT_PERMISSIONS: Readonly<
   Partial<Record<CanonicalHookPoint, PluginPermission>>
 > = {
+  onShareLinkRenew: "share:read",
   onScheduledTaskCreate: "database:read",
   onScheduledTaskUpdate: "database:read",
   onScheduledTaskDelete: "database:read",

@@ -29,6 +29,12 @@ export interface SharedLinkRow {
   title?: string
   /** Non-secret local namespace used by the creating domain for revocation. */
   ownerScope?: string
+  orgId?: string
+  publication?: "draft" | "publishing"
+  renewal?: { expiresAt: number; ttlSeconds: number }
+  revokePending?: boolean
+  remoteState?: "exhausted" | "unavailable"
+  viewCount?: number
   /**
    * Full shareable URL including the `#fragment` decryption key. Persisted so
    * the owner can re-copy without re-encrypting; never leaves this device.
@@ -59,4 +65,8 @@ export interface SharedLinkRow {
   sessionId?: string
   /** All source conversations for a multi-conversation share, when more than one. */
   sessionIds?: string[]
+}
+
+export type SharedLinkSummary = Omit<SharedLinkRow, "url" | "ownerToken" | "secretRefs"> & {
+  publicUrl: string
 }

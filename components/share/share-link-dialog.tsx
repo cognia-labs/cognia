@@ -16,7 +16,7 @@
 import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { QRCodeSVG } from "qrcode.react"
 import { ExternalLinkIcon, Link2Icon, ShieldOffIcon } from "lucide-react"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -37,6 +37,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
@@ -47,12 +48,18 @@ import {
   ShareFilesUploadError,
   ShareLocalRecordError,
   ShareNotConfiguredError,
+  ShareOwnerSyncError,
   SharePayloadTooLargeError,
   ShareRequestError,
   type CreateShareProgress,
   type ShareBuild,
 } from "@/lib/share/client"
 import { captureDatabaseScope } from "@/lib/db/schema"
+import { ShareDeploymentError } from "@/lib/share/capabilities"
+import {
+  resolveOrganizationShareEndpoint,
+  type OrganizationShareEndpoint,
+} from "@/lib/share/organization"
 import { ShareFileChangedError } from "@/lib/share/blobs"
 import { checkShareSelectionLimits } from "@/lib/share/file-selection"
 import type { ShareFileEntry, SharePayload } from "@/lib/share/types"
@@ -81,21 +88,13 @@ import { createLogger } from "@cognia/logging"
 
 const log = createLogger("share-link")
 
-type TtlOption = "30d" | "1h" | "24h" | "7d"
-const TTL_SECONDS: Record<TtlOption, number> = {
-  "30d": 2_592_000,
-  "1h": 3600,
-  "24h": 86_400,
-  "7d": 604_800,
+const TTL_LABEL: Record<number, string> = {
+  3600: "ttl.h1",
+  86400: "ttl.h24",
+  604800: "ttl.d7",
+  2592000: "ttl.d30",
 }
-/** Shortest first, for picking the longest one a policy still allows. */
-const TTL_ASCENDING: TtlOption[] = ["1h", "24h", "7d", "30d"]
-const TTL_LABEL: Record<TtlOption, string> = {
-  "30d": "ttl.d30",
-  "1h": "ttl.h1",
-  "24h": "ttl.h24",
-  "7d": "ttl.d7",
-}
+const DEFAULT_LIFETIMES = Object.keys(TTL_LABEL).map(Number)
 type LimitMode = "unlimited" | "count" | "burn"
 
 const REFUSAL_KEY: Record<FileShareRefusal, string> = {
@@ -215,17 +214,26 @@ export function ShareLinkDialog({
   onConfigure,
 }: Props) {
   const t = useTranslations("share")
+  const locale = useLocale()
   // Callers either control `open` or hand over a trigger; track the
   // uncontrolled case too so open-time work (the file policy) runs for both.
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const isOpen = open ?? uncontrolledOpen
-  const [ttl, setTtl] = useState<TtlOption>("7d")
+  const [ttl, setTtl] = useState(604800)
+  const [serviceTtl, setServiceTtl] = useState<number>()
   const [limitMode, setLimitMode] = useState<LimitMode>("unlimited")
-  const [maxViews, setMaxViews] = useState(5)
+  const [viewsInput, setViewsInput] = useState("5")
+  const maxViews = Number(viewsInput)
+  const invalidViews =
+    limitMode === "count" &&
+    (!Number.isSafeInteger(maxViews) || maxViews < 1 || maxViews > 2147483647)
+  const [organization, setOrganization] = useState<OrganizationShareEndpoint | null>(null)
+  const [publishForOrg, setPublishForOrg] = useState(false)
+  const ownerScope = useRef<ReturnType<typeof captureDatabaseScope> | null>(null)
   const [passphrase, setPassphrase] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [unwithdrawnUrl, setUnwithdrawnUrl] = useState<string | null>(null)
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null)
   const [notConfigured, setNotConfigured] = useState(false)
   const [created, setCreated] = useState<CreatedShare | null>(null)
   const [createdFiles, setCreatedFiles] = useState(0)
@@ -253,8 +261,11 @@ export function ShareLinkDialog({
       setCreated(null)
       setCreatedFiles(0)
       setError(null)
-      setUnwithdrawnUrl(null)
+      setRecoveryCode(null)
       setNotConfigured(false)
+      setPublishForOrg(false)
+      setServiceTtl(undefined)
+      setOrganization(null)
       setCopied(false)
       setRevoked(false)
       setPassphrase("")
@@ -309,6 +320,22 @@ export function ShareLinkDialog({
     }
   }, [isOpen])
 
+  useEffect(() => {
+    if (!isOpen) return
+    let active = true
+    void resolveOrganizationShareEndpoint().then(
+      (endpoint) => {
+        if (active) setOrganization(endpoint)
+      },
+      () => {
+        if (active) setOrganization(null)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [isOpen])
+
   // The effective policy decides which lifetimes a file share may ask for.
   // Keyed by the conversation (or by there being picked files / batch sessions),
   // not inline object props.
@@ -333,15 +360,23 @@ export function ShareLinkDialog({
     }
   }, [offersFiles, isOpen])
 
-  const ttlCeiling = carriesFiles && policy ? policy.policy.maxSnapshotTtlSeconds : Infinity
-  const ttlOptions = TTL_ASCENDING.filter((option) => TTL_SECONDS[option] <= ttlCeiling)
-  // A lifetime the policy no longer allows reads as the longest one it does.
-  const effectiveTtl: TtlOption | null = ttlOptions.includes(ttl)
-    ? ttl
-    : (ttlOptions.at(-1) ?? null)
+  const policyTtl = carriesFiles && policy ? policy.policy.maxSnapshotTtlSeconds : Infinity
+  const ttlCeiling = Math.min(policyTtl, serviceTtl ?? Infinity)
+  const ttlOptions = DEFAULT_LIFETIMES.filter((seconds) => seconds <= ttlCeiling)
+  if (
+    ttlCeiling > 0 &&
+    Number.isFinite(ttlCeiling) &&
+    ttlCeiling < DEFAULT_LIFETIMES.at(-1)! &&
+    !ttlOptions.includes(ttlCeiling)
+  )
+    ttlOptions.push(ttlCeiling)
+  const effectiveTtl = ttlOptions.includes(ttl) ? ttl : (ttlOptions.at(-1) ?? null)
   const snapshotsForbidden = carriesFiles && policy?.policy.allowPublicSnapshots === false
 
   const canCreate =
+    !invalidViews &&
+    !recoveryCode &&
+    (!publishForOrg || !!organization) &&
     !busy &&
     !previewing &&
     !filesPending &&
@@ -360,7 +395,7 @@ export function ShareLinkDialog({
     setCreated(null)
     setCreatedFiles(0)
     setError(null)
-    setUnwithdrawnUrl(null)
+    setRecoveryCode(null)
     setNotConfigured(false)
     setCopied(false)
     setRevoked(false)
@@ -446,11 +481,14 @@ export function ShareLinkDialog({
   }
 
   const describeError = (err: unknown): string => {
+    if (err instanceof ShareDeploymentError) return t(`deployment.${err.reason}`)
     if (err instanceof FileShareRefusedError) return t(REFUSAL_KEY[err.reason])
     if (err instanceof ShareFilesTooLargeError) return t("files.errorTooLarge")
     if (err instanceof ShareFilesUploadError) {
       if (err.cause instanceof ShareFileChangedError) {
-        return t("files.errorChanged", { path: err.cause.path })
+        return t(err.revoked ? "files.errorChanged" : "files.errorChangedNotWithdrawn", {
+          path: err.cause.path,
+        })
       }
       return err.revoked ? t("files.errorUploadWithdrawn") : t("files.errorUploadNotWithdrawn")
     }
@@ -467,8 +505,9 @@ export function ShareLinkDialog({
   }
 
   const onCreate = async () => {
-    if (!effectiveTtl) return
+    if (!effectiveTtl || !canCreate) return
     const dbScope = captureDatabaseScope()
+    ownerScope.current = dbScope
     // `activePreview` already validates `selectionKey` and `sourceKey`, so
     // retrying after a transient failure keeps publishing the previewed
     // snapshot rather than silently rebuilding unpreviewed content.
@@ -478,7 +517,7 @@ export function ShareLinkDialog({
     setPreviewing(false)
     setBusy(true)
     setError(null)
-    setUnwithdrawnUrl(null)
+    setRecoveryCode(null)
     setNotConfigured(false)
     const controller = new AbortController()
     abortRef.current = controller
@@ -498,23 +537,27 @@ export function ShareLinkDialog({
       }
       dbScope.assertActive()
       setUnavailableMedia(build.unavailableMedia ?? 0)
-      const result = await createFileShare({
-        payload: build.payload,
-        ttlSeconds: TTL_SECONDS[effectiveTtl],
-        maxViews: limitMode === "count" ? maxViews : undefined,
-        burnAfterRead: limitMode === "burn",
-        passphrase: passphrase || undefined,
-        session: files?.session,
-        sourceSessionId: build.sessionId,
-        sessions,
-        files: filesToSend,
-        attachments: build.attachments,
-        inlinedMediaCount: build.inlinedMediaCount,
-        confirmedSensitive: sensitiveToSend,
-        databaseScope: dbScope,
-        onProgress: setProgress,
-        signal: controller.signal,
-      })
+      const result = await createFileShare(
+        {
+          payload: build.payload,
+          ttlSeconds: effectiveTtl,
+          maxViews: limitMode === "count" ? maxViews : undefined,
+          burnAfterRead: limitMode === "burn",
+          passphrase: passphrase || undefined,
+          session: files?.session,
+          sourceSessionId: build.sessionId,
+          sessions,
+          files: filesToSend,
+          attachments: build.attachments,
+          inlinedMediaCount: build.inlinedMediaCount,
+          confirmedSensitive: sensitiveToSend,
+          databaseScope: dbScope,
+          onProgress: setProgress,
+          signal: controller.signal,
+        },
+        publishForOrg && organization ? organization : undefined
+      )
+      dbScope.assertActive()
       setCreatedFiles(filesToSend.length + build.attachments.length)
       setCreated(result)
       if (dbScope.isActive()) onCreated?.(result, filesToSend)
@@ -528,19 +571,17 @@ export function ShareLinkDialog({
         setConfirmedPreview(null)
         setPreviewOpen(false)
       }
-      if (err instanceof ShareLocalRecordError && !err.revoked) {
-        setUnwithdrawnUrl(err.url)
-      }
-      if (controller.signal.aborted) {
-        // Cancelling withdraws a half-made link like any failed upload; when
-        // that withdrawal failed too, the link is live and must be revoked.
-        setError(
-          err instanceof ShareLocalRecordError && !err.revoked
-            ? t("errorRecordNotWithdrawn")
-            : err instanceof ShareFilesUploadError && !err.revoked
-              ? t("files.errorUploadNotWithdrawn")
-              : t("files.cancelled")
-        )
+      if (
+        (err instanceof ShareLocalRecordError || err instanceof ShareFilesUploadError) &&
+        !err.revoked
+      ) {
+        setRecoveryCode(err.code)
+        setError(describeError(err))
+      } else if (controller.signal.aborted) {
+        setError(t("files.cancelled"))
+      } else if (err instanceof ShareDeploymentError && err.reason === "ttl") {
+        setServiceTtl(err.maxTtlSeconds)
+        setError(describeError(err))
       } else if (err instanceof ShareNotConfiguredError) {
         setNotConfigured(true)
       } else {
@@ -557,7 +598,7 @@ export function ShareLinkDialog({
   }
 
   const onCopy = async () => {
-    if (!created) return
+    if (!created || revoked || revoking || !ownerScope.current?.isActive()) return
     const ok = await copyTextToClipboard(created.url, { scope: "share" })
     if (!ok) return
     setCopied(true)
@@ -565,15 +606,23 @@ export function ShareLinkDialog({
   }
 
   const onRevoke = async () => {
-    if (!created) return
+    const code = recoveryCode ?? created?.code
+    if (!code || revoked || revoking) return
     setRevoking(true)
     setError(null)
     try {
-      await revokeShareLink(created.code)
+      ownerScope.current?.assertActive()
+      await revokeShareLink(code)
       setRevoked(true)
     } catch (err) {
       log.error("share-revoke-failed", { error: err instanceof Error ? err.message : String(err) })
-      setError(t("myShares.revokeFailed"))
+      if (err instanceof ShareOwnerSyncError && err.remote === "revoked") {
+        setRevoked(true)
+        setError(t("myShares.revokedSync"))
+      } else {
+        setRecoveryCode(code)
+        setError(t("myShares.revokeFailed"))
+      }
     } finally {
       setRevoking(false)
     }
@@ -614,6 +663,11 @@ export function ShareLinkDialog({
               </Button>
             )}
           </div>
+        ) : revoked || recoveryCode ? (
+          <div className="space-y-2 py-2" role="status">
+            {revoked && <p className="text-sm font-medium">{t("revoked")}</p>}
+            {error && <p className="text-sm text-destructive">{error}</p>}
+          </div>
         ) : created ? (
           <div className="space-y-4 py-2">
             <p className="text-sm font-medium">{t("createdTitle")}</p>
@@ -636,7 +690,7 @@ export function ShareLinkDialog({
             <p className="text-xs text-muted-foreground">{t("createdHelp")}</p>
             <p className="text-xs text-muted-foreground">
               {created.expiresAt !== undefined
-                ? t("createdExpiry", { date: new Date(created.expiresAt).toLocaleString() })
+                ? t("createdExpiry", { date: new Date(created.expiresAt).toLocaleString(locale) })
                 : t("expiryUnavailable")}
             </p>
             {createdFiles > 0 ? (
@@ -653,7 +707,6 @@ export function ShareLinkDialog({
               <QRCodeSVG value={created.url} size={160} level="M" aria-label={t("scanHint")} />
               <span className="text-xs text-muted-foreground">{t("scanHint")}</span>
             </div>
-            {revoked && <p className="text-center text-sm text-muted-foreground">{t("revoked")}</p>}
             {error && <p className="text-center text-sm text-destructive">{error}</p>}
           </div>
         ) : isShowingPreview && activePreview ? (
@@ -695,18 +748,25 @@ export function ShareLinkDialog({
               </div>
             ) : null}
             {error && <p className="text-sm text-destructive">{error}</p>}
-            {unwithdrawnUrl && (
-              <Input
-                readOnly
-                value={unwithdrawnUrl}
-                aria-label={t("linkLabel")}
-                className="font-mono text-xs"
-              />
-            )}
           </div>
         ) : (
           <div className="space-y-4 py-2">
             {artifactSummary}
+            {organization && (
+              <div className="space-y-1">
+                <Label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={publishForOrg}
+                    disabled={busy}
+                    onCheckedChange={(next) => setPublishForOrg(next === true)}
+                  />
+                  {t("organization.choice", { orgId: organization.organization.orgId })}
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {publishForOrg ? t("organization.help") : t("organization.personal")}
+                </p>
+              </div>
+            )}
             {contentOptions}
             {picked ? (
               <SharePickedFilesField
@@ -736,23 +796,22 @@ export function ShareLinkDialog({
             ) : null}
             <div className="space-y-1">
               <Label className="text-xs">{t("ttlLabel")}</Label>
-              <Select
-                value={effectiveTtl ?? undefined}
-                onValueChange={(v) => setTtl(v as TtlOption)}
-              >
+              <Select value={effectiveTtl?.toString()} onValueChange={(v) => setTtl(Number(v))}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {[...ttlOptions].reverse().map((option) => (
-                    <SelectItem key={option} value={option}>
-                      {t(TTL_LABEL[option])}
+                    <SelectItem key={option} value={String(option)}>
+                      {TTL_LABEL[option]
+                        ? t(TTL_LABEL[option])
+                        : t("ttl.seconds", { seconds: option })}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">{t("ttlHelp")}</p>
-              {carriesFiles && ttlOptions.length < TTL_ASCENDING.length ? (
+              {carriesFiles && policyTtl < DEFAULT_LIFETIMES.at(-1)! ? (
                 <p className="text-xs text-muted-foreground">{t("files.ttlLimitedByPolicy")}</p>
               ) : null}
             </div>
@@ -777,9 +836,18 @@ export function ShareLinkDialog({
                 <Input
                   type="number"
                   min={1}
-                  value={maxViews}
-                  onChange={(e) => setMaxViews(Math.max(1, Number(e.target.value) || 1))}
+                  max={2147483647}
+                  step={1}
+                  aria-label={t("maxViewsLabel")}
+                  aria-invalid={invalidViews}
+                  value={viewsInput}
+                  onChange={(e) => setViewsInput(e.target.value)}
                 />
+                {invalidViews && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {t("invalidViews")}
+                  </p>
+                )}
               </div>
             )}
 
@@ -807,19 +875,20 @@ export function ShareLinkDialog({
             ) : null}
 
             {error && <p className="text-sm text-destructive">{error}</p>}
-            {unwithdrawnUrl && (
-              <Input
-                readOnly
-                value={unwithdrawnUrl}
-                aria-label={t("linkLabel")}
-                className="font-mono text-xs"
-              />
-            )}
           </div>
         )}
 
         <DialogFooter>
-          {created ? (
+          {revoked || recoveryCode ? (
+            <>
+              {!revoked && (
+                <Button variant="outline" disabled={revoking} onClick={() => void onRevoke()}>
+                  {revoking ? t("revoking") : t("retryWithdrawal")}
+                </Button>
+              )}
+              <Button onClick={() => handleOpenChange(false)}>{t("done")}</Button>
+            </>
+          ) : created ? (
             <>
               <Button
                 variant="ghost"

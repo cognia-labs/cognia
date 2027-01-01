@@ -414,7 +414,31 @@ pub(crate) const PLUGIN_PATH_FIELDS: &[&str] = &[\n${rustStrings(
     catalog.pathFields.map((entry) => entry.path)
   )}\n];\n\n\
 /// Complete canonical catalog used by read-only authoring queries.\n\
-pub(crate) const AUTHORING_CATALOG_JSON: &str = ${authoringCatalog};\n`)
+pub(crate) const AUTHORING_CATALOG_JSON: &str = ${authoringCatalog};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authoring_methods_only_require_declared_permissions() {
+        let catalog: serde_json::Value = serde_json::from_str(AUTHORING_CATALOG_JSON).unwrap();
+        let namespaces = catalog["apiNamespaces"].as_array().unwrap();
+        assert!(!namespaces.is_empty());
+        for namespace in namespaces {
+            for method in namespace["methods"].as_array().unwrap() {
+                for permission in method["requiredPermissions"].as_array().unwrap() {
+                    assert!(
+                        VALID_PERMISSIONS.contains(&permission.as_str().unwrap()),
+                        "{} requires unknown permission {}",
+                        method["id"], permission
+                    );
+                }
+            }
+        }
+    }
+}
+`)
 }
 
 function pythonTuple(values) {
