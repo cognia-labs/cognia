@@ -251,6 +251,14 @@ pub trait Store: Send + Sync {
     /// was given goes back to the queue and frees its target; one that was sent
     /// out becomes `reconciling` and keeps it.
     async fn expire_leases(&self) -> Result<u64, StoreError>;
+    /// Delete the log lines stored `retention` ago or earlier, over all
+    /// tenants and at most `limit` of them, oldest first. Returns how many were
+    /// deleted. Log cursors stay, so a deleted line is not collected again.
+    async fn delete_expired_logs(
+        &self,
+        retention: Duration,
+        limit: usize,
+    ) -> Result<usize, StoreError>;
 }
 
 /// What a `reconciling` operation says until its agent answers.
@@ -288,8 +296,15 @@ struct MemoryData {
     recovery_points: Vec<(String, RecoveryPoint)>,
     /// Newest first by insertion, so equal timestamps cannot reorder them.
     release_bundles: HashMap<(String, String), Vec<ReleaseBundle>>,
-    logs: Vec<(String, LogEntry)>,
+    /// In the order they were collected.
+    logs: Vec<MemoryLog>,
     next_log_id: i64,
+}
+
+struct MemoryLog {
+    tenant_id: String,
+    collected_at: DateTime<Utc>,
+    entry: LogEntry,
 }
 
 struct MemoryOperation {
@@ -450,9 +465,9 @@ impl Store for InMemoryStore {
             .logs
             .iter()
             .rev()
-            .filter(|(tenant, entry)| tenant == tenant_id && entry.server_id == target_id)
+            .filter(|log| log.tenant_id == tenant_id && log.entry.server_id == target_id)
             .take(limit.min(1000))
-            .map(|(_, entry)| entry.clone())
+            .map(|log| log.entry.clone())
             .collect())
     }
 
@@ -1011,6 +1026,22 @@ impl Store for InMemoryStore {
         }
         Ok(expired.len() as u64)
     }
+
+    async fn delete_expired_logs(
+        &self,
+        retention: Duration,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let mut data = self.inner.lock();
+        let cutoff = Utc::now() - retention;
+        let mut deleted = 0;
+        data.logs.retain(|log| {
+            let expired = deleted < limit && log.collected_at <= cutoff;
+            deleted += usize::from(expired);
+            !expired
+        });
+        Ok(deleted)
+    }
 }
 
 /// Open a transaction with `app.tenant_id` bound — ADR-0149 §8.
@@ -1040,13 +1071,14 @@ async fn tenant_scope<'a>(
 /// `app.cross_tenant`, the escape the policies in `0002_tenant_isolation.sql`
 /// honour.
 ///
-/// Three statements need it, and each says so where it is used:
+/// Four statements need it, and each says so where it is used:
 ///
 ///   * `consume_enrollment` and `authenticate_agent` are CREDENTIAL lookups.
 ///     The caller presents a secret and the row tells it which tenant it is
 ///     in, so the tenant is the query's output — there is nothing to bind
 ///     before running it.
-///   * `expire_leases` is a global sweep whose whole job is to cross tenants.
+///   * `expire_leases` and `delete_expired_logs` are global sweeps whose whole
+///     job is to cross tenants.
 ///
 /// Nothing else may use this. Widening the list is widening the blast radius
 /// of a bug back to what it was before RLS.
@@ -1066,11 +1098,12 @@ async fn cross_tenant_scope<'a>(
 pub const SET_CROSS_TENANT_SQL: &str = "SELECT set_config('app.cross_tenant', 'on', true)";
 
 /// In order: a policy in a later file calls `ops_tenant_visible` from 0002.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_tenant_isolation.sql"),
     include_str!("../migrations/0003_release_bundles.sql"),
     include_str!("../migrations/0004_operation_results.sql"),
+    include_str!("../migrations/0005_log_retention.sql"),
 ];
 
 /// PostgreSQL-backed [`Store`] enforcing row-level tenant isolation and transactional leases.
@@ -2117,6 +2150,33 @@ impl Store for PgStore {
         transaction.commit().await.map_err(database_error)?;
         Ok(settled.unsigned_abs())
     }
+
+    async fn delete_expired_logs(
+        &self,
+        retention: Duration,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut client = self.client().await?;
+        // Cross-tenant on purpose: retention is the controller's setting, and a
+        // tenant that is not used any more has logs that expire too.
+        let transaction = cross_tenant_scope(&mut client).await?;
+        let deleted = transaction
+            .execute(
+                "WITH expired AS (
+                   SELECT id FROM log_entries
+                   WHERE collected_at<=now() - make_interval(secs => $1::bigint)
+                   ORDER BY collected_at LIMIT $2
+                   FOR UPDATE SKIP LOCKED
+                 )
+                 DELETE FROM log_entries l USING expired e WHERE l.id=e.id",
+                &[&retention.num_seconds(), &limit],
+            )
+            .await
+            .map_err(database_error)?;
+        transaction.commit().await.map_err(database_error)?;
+        Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
+    }
 }
 
 /// Why an operation in the wrong state was not changed: "no such operation" and
@@ -2225,17 +2285,19 @@ impl Settlement {
         }
         for (timestamp, message) in self.log_lines {
             data.next_log_id += 1;
-            data.logs.push((
-                operation.tenant_id.clone(),
-                LogEntry {
-                    id: data.next_log_id,
-                    server_id: operation.target_id.clone(),
-                    timestamp,
-                    level: "info".into(),
-                    component: "cognia-server".into(),
-                    message,
-                },
-            ));
+            let entry = LogEntry {
+                id: data.next_log_id,
+                server_id: operation.target_id.clone(),
+                timestamp,
+                level: "info".into(),
+                component: "cognia-server".into(),
+                message,
+            };
+            data.logs.push(MemoryLog {
+                tenant_id: operation.tenant_id.clone(),
+                collected_at: Utc::now(),
+                entry,
+            });
         }
         if let Some(cursor) = self.log_cursor {
             data.log_cursors.insert(target.clone(), cursor);
@@ -2631,6 +2693,51 @@ mod tests {
         );
     }
 
+    /// The lines go by when the controller stored them, of every tenant. What a
+    /// target's clock said does not matter, in either direction.
+    #[tokio::test(start_paused = true)]
+    async fn the_controller_deletes_logs_it_has_held_past_the_retention() {
+        assert_eq!(
+            include_str!("main.rs")
+                .matches("enforce_log_retention(")
+                .count(),
+            1
+        );
+        let store = InMemoryStore::default();
+        let clock = |value: &str| value.parse::<DateTime<Utc>>().unwrap();
+        for (tenant, days_held, timestamp) in [
+            ("tenant-a", 31, clock("2100-01-01T00:00:00Z")),
+            ("tenant-b", 31, Utc::now()),
+            ("tenant-a", 29, clock("2001-01-01T00:00:00Z")),
+        ] {
+            store.inner.lock().logs.push(MemoryLog {
+                tenant_id: tenant.into(),
+                collected_at: Utc::now() - Duration::days(days_held),
+                entry: LogEntry {
+                    id: days_held,
+                    server_id: "staging".into(),
+                    timestamp,
+                    level: "info".into(),
+                    component: "cognia-server".into(),
+                    message: String::new(),
+                },
+            });
+        }
+        let held = || {
+            let data = store.inner.lock();
+            data.logs.iter().map(|log| log.entry.id).collect::<Vec<_>>()
+        };
+        let run = async |days| {
+            let year = std::time::Duration::from_secs(365 * 24 * 60 * 60);
+            let sweeps = crate::enforce_log_retention(&store, days);
+            assert!(tokio::time::timeout(year, sweeps).await.is_err());
+        };
+        run(0).await;
+        assert_eq!(held(), [31, 31, 29], "0 keeps every line");
+        run(30).await;
+        assert_eq!(held(), [29]);
+    }
+
     #[tokio::test]
     async fn stale_agent_reports_are_unavailable_for_both_fleet_and_detail() {
         let store = InMemoryStore::default();
@@ -2771,17 +2878,17 @@ mod tests {
         assert!(SET_CROSS_TENANT_SQL.ends_with(", true)"));
     }
 
-    /// Only the three statements RLS cannot answer may bypass it. Widening
+    /// Only the four statements RLS cannot answer may bypass it. Widening
     /// this list widens the blast radius of a bug back to what it was before
     /// row-level security existed, so it is pinned rather than trusted.
     #[test]
-    fn the_cross_tenant_escape_has_exactly_three_users() {
+    fn the_cross_tenant_escape_has_exactly_four_users() {
         let uses = production_source()
             .matches("cross_tenant_scope(&mut client).await?")
             .count();
         assert_eq!(
-            uses, 3,
-            "expected consume_enrollment, authenticate_agent and expire_leases"
+            uses, 4,
+            "expected consume_enrollment, authenticate_agent, expire_leases and delete_expired_logs"
         );
     }
 

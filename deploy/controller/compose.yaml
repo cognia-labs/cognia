@@ -35,6 +35,7 @@ services:
       COGNIA_OPS_AGENT_CA_KEY: /run/cognia-controller-secrets/agent-ca.key.pem
       COGNIA_OPS_SIGNING_KEY_FILE: /run/cognia-controller-secrets/operation-signing-key
       COGNIA_OPS_AGENT_PROXY_TOKEN_FILE: /run/cognia-controller-secrets/agent-proxy-token
+      COGNIA_OPS_LOG_RETENTION_DAYS: ${COGNIA_OPS_LOG_RETENTION_DAYS:-30}
     volumes:
       - ${COGNIA_OPS_SECRET_ROOT:?set COGNIA_OPS_SECRET_ROOT}:/run/cognia-controller-secrets:ro
     depends_on:

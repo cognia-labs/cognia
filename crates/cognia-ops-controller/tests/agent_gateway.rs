@@ -74,6 +74,16 @@ impl Controller {
     }
 
     async fn queue(&self, kind: OperationKind, request: Value) -> Uuid {
+        let mut admin_lease = None;
+        if kind.requires_admin_lease() {
+            let ttl = chrono::Duration::minutes(1);
+            let lease = self
+                .store
+                .create_admin_lease(TENANT, "operator", TARGET, kind, ttl)
+                .await
+                .unwrap();
+            admin_lease = Some(lease.token);
+        }
         self.store
             .create_operation(NewOperation {
                 tenant_id: TENANT.into(),
@@ -82,7 +92,7 @@ impl Controller {
                 request,
                 created_by: "operator".into(),
                 idempotency_key: Uuid::new_v4().to_string(),
-                admin_lease: None,
+                admin_lease,
             })
             .await
             .unwrap()
@@ -165,15 +175,19 @@ impl Agent {
         }
     }
 
-    async fn message(&mut self) -> ControllerToAgentMessage {
-        let text = timeout(Duration::from_secs(5), self.socket.next())
+    async fn text(&mut self) -> String {
+        timeout(Duration::from_secs(5), self.socket.next())
             .await
             .expect("nothing came")
             .expect("closed")
             .unwrap()
             .into_text()
-            .unwrap();
-        serde_json::from_str(&text).unwrap()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn message(&mut self) -> ControllerToAgentMessage {
+        serde_json::from_str(&self.text().await).unwrap()
     }
 
     async fn operation(&mut self) -> SignedOperation {
@@ -402,6 +416,41 @@ async fn a_preflight_is_sent_with_the_registered_target() {
         serde_json::to_value(parameters.target).unwrap()["spec"]["objectStore"]["bucket"],
         "backups"
     );
+}
+
+/// The chosen copy reaches the agent inside what is signed. The default is sent
+/// as it was before there was a choice, which an earlier agent can read.
+#[tokio::test]
+async fn a_restore_is_signed_for_the_copy_that_was_asked_for() {
+    let controller = Controller::start(no_limit).await;
+    let mut agent = controller.connect().await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[5_u8; 32]).verifying_key();
+    for (request, source) in [
+        (json!({ "recoveryPointId": "backup-1" }), None),
+        (
+            json!({ "recoveryPointId": "backup-1", "source": "object-store" }),
+            Some("object-store"),
+        ),
+    ] {
+        let id = controller.queue(OperationKind::Restore, request).await;
+        let sent: Value = serde_json::from_str(&agent.text().await).unwrap();
+        let mut parameters = json!({
+            "recoveryPointId": "backup-1",
+            "destinationVolumeId": format!("restore-{id}"),
+        });
+        if let Some(source) = source {
+            parameters["source"] = json!(source);
+        }
+        assert_eq!(sent["payload"]["payload"]["parameters"], parameters);
+        let operation: SignedOperation = serde_json::from_value(sent["payload"].clone()).unwrap();
+        operation
+            .verify(TARGET, chrono::Utc::now().timestamp(), &key)
+            .unwrap();
+        agent
+            .answer(id, OperationState::Succeeded, None, json!({}))
+            .await;
+        controller.wait_for(id, OperationState::Succeeded).await;
+    }
 }
 
 fn upgrade() -> Value {

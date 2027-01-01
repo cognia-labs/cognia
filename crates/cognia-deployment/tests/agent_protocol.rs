@@ -2,7 +2,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use cognia_deployment::agent_protocol::{
     is_running_release_unknown, running_release_unknown_result, AgentOperation, AgentRelease,
-    ReleaseParameters, SignedOperation, AGENT_PROTOCOL_VERSION,
+    ReleaseParameters, RestoreParameters, RestoreSource, SignedOperation, AGENT_PROTOCOL_VERSION,
 };
 use cognia_deployment::DeploymentTarget;
 use ed25519_dalek::{Signer, SigningKey};
@@ -33,6 +33,26 @@ fn target() -> DeploymentTarget {
 }
 
 fn signed_operation(target_id: &str, now: i64) -> (SignedOperation, ed25519_dalek::VerifyingKey) {
+    let payload = AgentOperation::Upgrade(ReleaseParameters {
+        target_revision: 7,
+        target: target(),
+        release: AgentRelease {
+            server_image: format!("ghcr.io/cognia/server@sha256:{}", "a".repeat(64)),
+            runner_image: format!("ghcr.io/cognia/runner@sha256:{}", "b".repeat(64)),
+            workspace_runtime_image: format!("ghcr.io/cognia/runtime@sha256:{}", "c".repeat(64)),
+            agent_bundle_image: None,
+            retained_agent_bundle_images: Vec::new(),
+            config_revision: "revision-7".into(),
+        },
+    });
+    signed(target_id, payload, now)
+}
+
+fn signed(
+    target_id: &str,
+    payload: AgentOperation,
+    now: i64,
+) -> (SignedOperation, ed25519_dalek::VerifyingKey) {
     let signing_key = SigningKey::from_bytes(&[7_u8; 32]);
     let mut operation = SignedOperation {
         api_version: AGENT_PROTOCOL_VERSION.into(),
@@ -41,21 +61,7 @@ fn signed_operation(target_id: &str, now: i64) -> (SignedOperation, ed25519_dale
         issued_at: now - 1,
         expires_at: now + 60,
         key_id: "controller-key-1".into(),
-        payload: AgentOperation::Upgrade(ReleaseParameters {
-            target_revision: 7,
-            target: target(),
-            release: AgentRelease {
-                server_image: format!("ghcr.io/cognia/server@sha256:{}", "a".repeat(64)),
-                runner_image: format!("ghcr.io/cognia/runner@sha256:{}", "b".repeat(64)),
-                workspace_runtime_image: format!(
-                    "ghcr.io/cognia/runtime@sha256:{}",
-                    "c".repeat(64)
-                ),
-                agent_bundle_image: None,
-                retained_agent_bundle_images: Vec::new(),
-                config_revision: "revision-7".into(),
-            },
-        }),
+        payload,
         signature: String::new(),
     };
     operation.signature = BASE64.encode(
@@ -297,4 +303,71 @@ fn an_unknown_running_release_still_names_the_last_verified_one() {
         &serde_json::json!({ "release": release })
     )));
     assert!(!is_running_release_unknown(None));
+}
+
+fn signed_restore(
+    source: RestoreSource,
+    now: i64,
+) -> (SignedOperation, ed25519_dalek::VerifyingKey) {
+    let payload = AgentOperation::Restore(RestoreParameters {
+        recovery_point_id: "backup-1".into(),
+        destination_volume_id: "restore-1".into(),
+        source,
+    });
+    signed("staging", payload, now)
+}
+
+/// The restore an agent from before the choice of a copy reads.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct EarlierRestoreParameters {
+    recovery_point_id: String,
+    destination_volume_id: String,
+}
+
+#[test]
+fn an_earlier_agent_restores_the_default_copy_and_refuses_the_other_one() {
+    let parameters = |source| {
+        let (operation, _) = signed_restore(source, 1_700_000_000);
+        serde_json::to_value(operation).unwrap()["payload"]["parameters"].clone()
+    };
+    let local = parameters(RestoreSource::Local);
+    assert_eq!(
+        local,
+        serde_json::json!({ "recoveryPointId": "backup-1", "destinationVolumeId": "restore-1" })
+    );
+    serde_json::from_value::<EarlierRestoreParameters>(local).unwrap();
+
+    let object_store = parameters(RestoreSource::ObjectStore);
+    assert_eq!(object_store["source"], "object-store");
+    let refused = serde_json::from_value::<EarlierRestoreParameters>(object_store).unwrap_err();
+    assert!(refused.to_string().contains("source"), "{refused}");
+}
+
+#[test]
+fn the_restored_copy_is_covered_by_the_signature() {
+    let now = 1_700_000_000;
+    for source in [RestoreSource::Local, RestoreSource::ObjectStore] {
+        let (operation, key) = signed_restore(source, now);
+        let wire = serde_json::to_string(&operation).unwrap();
+        let mut received: SignedOperation = serde_json::from_str(&wire).unwrap();
+        received.verify("staging", now, &key).unwrap();
+        let AgentOperation::Restore(parameters) = &mut received.payload else {
+            panic!("restore payload")
+        };
+        assert_eq!(parameters.source, source);
+        parameters.source = match source {
+            RestoreSource::Local => RestoreSource::ObjectStore,
+            RestoreSource::ObjectStore => RestoreSource::Local,
+        };
+        assert!(received.verify("staging", now, &key).is_err());
+    }
+    let unknown = serde_json::json!({
+        "kind": "restore",
+        "parameters": {
+            "recoveryPointId": "backup-1", "destinationVolumeId": "restore-1", "source": "tape"
+        }
+    });
+    assert!(serde_json::from_value::<AgentOperation>(unknown).is_err());
 }

@@ -29,6 +29,7 @@ import {
   type Operation,
   type ProviderCapabilities,
   type ReleaseImages,
+  type RestoreSource,
   type ServerDetail,
   type ServerSummary,
 } from "@/lib/server-ops/client"
@@ -88,7 +89,7 @@ export interface ServerOpsValue {
   preflight: (id: string) => Promise<void>
   collectStatus: (id: string, includeRuntimeUsage: boolean) => Promise<void>
   collectLogs: (id: string) => Promise<void>
-  restore: (id: string, recoveryPointId: string) => Promise<void>
+  restore: (id: string, recoveryPointId: string, source: RestoreSource) => Promise<void>
   rollback: (id: string) => Promise<void>
   rotateKey: (id: string, keyVersion: string) => Promise<void>
   upgrade: (id: string, release: ReleaseImages) => Promise<void>
@@ -519,10 +520,10 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       collectLogs: requireClient((ops, id: string) =>
         run(() => ops.collectLogs(id, crypto.randomUUID()))
       ),
-      restore: async (id, recoveryPointId) =>
+      restore: async (id, recoveryPointId, source) =>
         withAdminLease(id, "restore", (lease, key) => {
           if (!client) throw new Error("disconnected")
-          return client.restore(id, recoveryPointId, lease, key)
+          return client.restore(id, recoveryPointId, source, lease, key)
         }),
       rollback: async (id) =>
         withAdminLease(id, "rollback", (lease, key) => {

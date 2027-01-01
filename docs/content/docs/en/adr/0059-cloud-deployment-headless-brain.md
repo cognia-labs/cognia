@@ -310,8 +310,9 @@ catch-up, the parity gate, `serve --flush-debounce`, and the
 - **A restore reads the local copy, or the object store's when there is none.**
   A local copy that is damaged, or is another recovery point, is refused, and
   the error says whether the object store holds a copy. Only the operator can
-  choose that one (`cognia-server restore --from-object-store`); it passes the
-  same identity and integrity checks.
+  choose that one (`cognia-server restore --from-object-store`, or the same
+  choice in the Servers page's confirmation); it passes the same identity and
+  integrity checks.
 - `durability compact` (offline `VACUUM`) remains for reclaiming space.
 
 An account root written by an older build (journal generations, a
@@ -341,6 +342,8 @@ The Ops Controller and the deploy agent follow these rules. The operator's view 
 - **`rolled_back` means that the old volume, image and readiness were checked.** Anything less is `rollback_failed`.
 - **There is one capability matrix**, `DeploymentTopology::supported_providers`. The drivers refuse a target by it, certification reports against it, and the app offers its choices from it.
 - **The running server rotates its own master key.** It holds the key and every value, so a store that is re-encrypted from outside is written back under the old key. The server starts with the configured key, or with the version in `COGNIA_MASTER_KEY_DIR` that opens the store. A rotation is complete only when the next start was checked to read it, and is undone otherwise.
+- **The copy a restore reads is part of the signed operation.** The operator's choice is in the idempotent request and in the payload the agent verifies. The default is left out, so an earlier agent still runs it. That agent cannot read the other choice, so it restores nothing instead of the local copy. A restore on Kubernetes only ever reads the object store, so the app does not ask there.
+- **Collected server logs expire by the controller's own clock.** A target writes the time in its lines, so that time does not decide when they are deleted. The position up to which logs were collected is kept, or the deleted lines would be collected again.
 
 ### Phase 3 — Scale-out (only if/when multi-tenant is wanted)
 

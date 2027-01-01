@@ -53648,6 +53648,12 @@
       "cancel": "Cancel",
       "confirm": "Request admin lease and continue",
       "restore": "Restoring overwrites the live data on {label} with this recovery point. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
+      "restoreSource": {
+        "hint": "Choose the object store copy when the local one is damaged.",
+        "label": "Copy to restore",
+        "local": "Local copy (default)",
+        "object-store": "Object store copy"
+      },
       "rollback": "This returns {label} to the release the agent recorded before the current one. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
       "rollback-to-verified": "This returns {label} to the last release that was verified on it. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",
       "rotate-key": "This re-keys {label} to the selected pre-provisioned key version. A short-lived, user-bound admin lease is requested and the operation is recorded in the audit log.",

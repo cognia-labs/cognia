@@ -51,15 +51,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldDescription,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type {
   RecoveryPoint,
   ReleaseImages,
+  RestoreSource,
   ServerDetail,
   ServerLogEntry,
 } from "@/lib/server-ops/client"
@@ -67,7 +76,7 @@ import { cn } from "@/lib/utils"
 import { formatBytes, HealthLabel, useAbsoluteTime, useRelativeTime } from "./server-visuals"
 
 type Confirmation =
-  | { kind: "restore"; recoveryPointId: string }
+  | { kind: "restore"; recoveryPoint: RecoveryPoint; source: RestoreSource }
   | { kind: "rollback" }
   | { kind: "rotate-key"; keyVersion: string }
 
@@ -76,7 +85,7 @@ export interface ServerDetailActions {
   onPreflight: () => void
   onCollectStatus: (includeRuntimeUsage: boolean) => void
   onCollectLogs: () => void
-  onRestore: (recoveryPointId: string) => void
+  onRestore: (recoveryPointId: string, source: RestoreSource) => void
   onRollback: () => void
   onRotateKey: (keyVersion: string) => void
   onUpgrade: (release: ReleaseImages) => void
@@ -232,6 +241,49 @@ function UpgradeDialog({
   )
 }
 
+const RESTORE_SOURCES: readonly RestoreSource[] = ["local", "object-store"]
+
+/** Which copy to restore, for a recovery point that has two. */
+function RestoreSourceField({
+  value,
+  onChange,
+}: {
+  value: RestoreSource
+  onChange: (source: RestoreSource) => void
+}) {
+  const t = useTranslations("servers")
+  return (
+    <FieldSet>
+      <FieldLegend id="restore-source-label" variant="label">
+        {t("confirm.restoreSource.label")}
+      </FieldLegend>
+      <RadioGroup
+        aria-labelledby="restore-source-label"
+        aria-describedby="restore-source-hint"
+        className="gap-2"
+        value={value}
+        onValueChange={(next) => onChange(next as RestoreSource)}
+      >
+        {RESTORE_SOURCES.map((source) => (
+          <FieldLabel
+            key={source}
+            htmlFor={`restore-source-${source}`}
+            className="cursor-pointer hover:bg-accent/50 [&>*]:data-[slot=field]:p-3"
+          >
+            <Field orientation="horizontal">
+              <RadioGroupItem id={`restore-source-${source}`} value={source} />
+              <FieldTitle>{t(`confirm.restoreSource.${source}`)}</FieldTitle>
+            </Field>
+          </FieldLabel>
+        ))}
+      </RadioGroup>
+      <FieldDescription id="restore-source-hint">
+        {t("confirm.restoreSource.hint")}
+      </FieldDescription>
+    </FieldSet>
+  )
+}
+
 export function ServerDetailView({
   server,
   backups,
@@ -253,9 +305,14 @@ export function ServerDetailView({
   const [includeRuntimeUsage, setIncludeRuntimeUsage] = useState(false)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
 
+  const confirmRestore = (recoveryPoint: RecoveryPoint) =>
+    setConfirmation({ kind: "restore", recoveryPoint, source: "local" })
+
   const confirm = () => {
     if (!confirmation) return
-    if (confirmation.kind === "restore") actions.onRestore(confirmation.recoveryPointId)
+    if (confirmation.kind === "restore") {
+      actions.onRestore(confirmation.recoveryPoint.id, confirmation.source)
+    }
     if (confirmation.kind === "rollback") actions.onRollback()
     if (confirmation.kind === "rotate-key") actions.onRotateKey(confirmation.keyVersion)
     setConfirmation(null)
@@ -418,13 +475,7 @@ export function ServerDetailView({
                       {absolute(latestBackup.createdAt)} · {formatBytes(latestBackup.sizeBytes)}
                     </p>
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      setConfirmation({ kind: "restore", recoveryPointId: latestBackup.id })
-                    }
-                  >
+                  <Button variant="outline" size="sm" onClick={() => confirmRestore(latestBackup)}>
                     <ArchiveRestoreIcon className="size-4" aria-hidden="true" />
                     {t("actions.restore")}
                   </Button>
@@ -516,13 +567,7 @@ export function ServerDetailView({
                         {t(`backups.kind.${backup.kind}` as "backups.kind.snapshot")}
                       </p>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setConfirmation({ kind: "restore", recoveryPointId: backup.id })
-                      }
-                    >
+                    <Button variant="outline" size="sm" onClick={() => confirmRestore(backup)}>
                       <ArchiveRestoreIcon className="size-4" aria-hidden="true" />
                       {t("actions.restore")}
                     </Button>
@@ -660,6 +705,14 @@ export function ServerDetailView({
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {confirmation?.kind === "restore" &&
+            confirmation.recoveryPoint.kind === "object-store" &&
+            server.topology === "compose" && (
+              <RestoreSourceField
+                value={confirmation.source}
+                onChange={(source) => setConfirmation({ ...confirmation, source })}
+              />
+            )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("confirm.cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={confirm}>{t("confirm.confirm")}</AlertDialogAction>

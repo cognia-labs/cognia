@@ -6,7 +6,9 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset};
-use cognia_deployment::agent_protocol::{AgentRelease, CollectedLogLine, CollectedLogs, LogCursor};
+use cognia_deployment::agent_protocol::{
+    AgentRelease, CollectedLogLine, CollectedLogs, LogCursor, RestoreSource,
+};
 use cognia_deployment::{
     DeploymentTarget, DeploymentTopology, ProductionCertificationIssue, TlsConfig,
 };
@@ -95,14 +97,15 @@ pub trait Driver: Send + Sync {
     ) -> Result<(), DriverError>;
     async fn strict_smoke(&self, release: &AgentRelease) -> Result<Value, DriverError>;
     async fn backup(&self, backup_id: &str) -> Result<Value, DriverError>;
-    /// Restore into a new volume and switch the server to it. `active` is the
-    /// release and target the agent last verified: a platform that recreates
-    /// the server for the switch runs exactly those, never what its own
-    /// config files happen to say.
+    /// Restore the copy in `source` into a new volume and switch the server to
+    /// it. `active` is the release and target the agent last verified: a
+    /// platform that recreates the server for the switch runs exactly those,
+    /// never what its own config files happen to say.
     async fn restore(
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        source: RestoreSource,
         active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError>;
     async fn rotate_key(&self, key_version: &str) -> Result<Value, DriverError>;
@@ -182,17 +185,18 @@ impl Driver for PlatformDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        source: RestoreSource,
         active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         match self {
             Self::Compose(driver) => {
                 driver
-                    .restore(recovery_point_id, destination_volume_id, active)
+                    .restore(recovery_point_id, destination_volume_id, source, active)
                     .await
             }
             Self::Kubernetes(driver) => {
                 driver
-                    .restore(recovery_point_id, destination_volume_id, active)
+                    .restore(recovery_point_id, destination_volume_id, source, active)
                     .await
             }
         }
@@ -576,6 +580,7 @@ impl Driver for ComposeDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        source: RestoreSource,
         active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         let volume_name = safe_resource_name("cognia-restore", destination_volume_id)?;
@@ -592,7 +597,7 @@ impl Driver for ComposeDriver {
                 "trafficSwitched": true
             }));
         }
-        let verification = if recovery_point_id.starts_with("snapshot-") {
+        let verification = if is_volume_snapshot(recovery_point_id, source) {
             self.restore_external_snapshot(recovery_point_id, &volume_name)
                 .await?
         } else {
@@ -611,26 +616,16 @@ impl Driver for ComposeDriver {
             let volume_mount = format!("{volume_name}:/restore");
             // The image's entrypoint is `cognia-server`: the arguments after
             // the service name are its subcommand, not another program.
-            let output = self
-                .compose_within(
-                    DATA_LIMIT,
-                    &[
-                        "run",
-                        "--rm",
-                        "--no-deps",
-                        "--volume",
-                        &volume_mount,
-                        "cognia-server",
-                        "restore",
-                        "--recovery-point",
-                        recovery_point_id,
-                        "--destination-volume",
-                        "/restore",
-                        "--read-only-smoke",
-                    ],
-                    release,
-                )
-                .await?;
+            let mut args = vec![
+                "run",
+                "--rm",
+                "--no-deps",
+                "--volume",
+                &volume_mount,
+                "cognia-server",
+            ];
+            args.extend(restore_subcommand(recovery_point_id, source));
+            let output = self.compose_within(DATA_LIMIT, &args, release).await?;
             parse_stdout_json(output)?
         };
         self.switch_data_volume(&volume_name, release).await?;
@@ -1286,6 +1281,7 @@ impl Driver for KubernetesDriver {
         &self,
         recovery_point_id: &str,
         destination_volume_id: &str,
+        source: RestoreSource,
         _active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         // The StatefulSet carries its release; the switch only patches the
@@ -1325,9 +1321,8 @@ impl Driver for KubernetesDriver {
             self.kubectl(&["delete", "pvc", destination_volume_id, "--wait=true"])
                 .await?;
         }
-        let snapshot_source = recovery_point_id
-            .starts_with("snapshot-")
-            .then_some(recovery_point_id);
+        let snapshot_source =
+            is_volume_snapshot(recovery_point_id, source).then_some(recovery_point_id);
         self.kubectl_input(
             &["create", "-f", "-"],
             &restore_pvc_manifest(
@@ -1339,30 +1334,18 @@ impl Driver for KubernetesDriver {
             ),
         )
         .await?;
-        let command = if snapshot_source.is_some() {
-            vec![
-                "cognia-server".to_string(),
-                "verify-restore".to_string(),
-                "--data-dir".to_string(),
-                "/restore".to_string(),
-            ]
+        let mut command = vec!["cognia-server"];
+        if snapshot_source.is_some() {
+            command.extend(["verify-restore", "--data-dir", "/restore"]);
         } else {
-            vec![
-                "cognia-server".to_string(),
-                "restore".to_string(),
-                "--recovery-point".to_string(),
-                recovery_point_id.to_string(),
-                "--destination-volume".to_string(),
-                "/restore".to_string(),
-                "--read-only-smoke".to_string(),
-            ]
-        };
+            command.extend(restore_subcommand(recovery_point_id, source));
+        }
         let result = self
             .run_maintenance_job(maintenance_job_manifest(
                 &job_name,
                 &self.maintenance_image,
                 destination_volume_id,
-                command,
+                command.into_iter().map(str::to_owned).collect(),
             ))
             .await?;
         self.switch_data_volume(destination_volume_id).await?;
@@ -1514,6 +1497,31 @@ fn target_sha256(target: &DeploymentTarget) -> Result<String, DriverError> {
     let bytes = serde_json::to_vec(target)
         .map_err(|error| DriverError::Configuration(error.to_string()))?;
     Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+/// Whether the recovery point is a volume snapshot, which the platform restores
+/// itself. An archive whose ID looks like one is still what a restore from the
+/// object store reads.
+fn is_volume_snapshot(recovery_point_id: &str, source: RestoreSource) -> bool {
+    source.is_local() && recovery_point_id.starts_with("snapshot-")
+}
+
+/// `cognia-server`'s arguments for a restore of an archive into `/restore`. A
+/// server image from before `--from-object-store` refuses it and restores
+/// nothing.
+fn restore_subcommand(recovery_point_id: &str, source: RestoreSource) -> Vec<&str> {
+    let mut args = vec![
+        "restore",
+        "--recovery-point",
+        recovery_point_id,
+        "--destination-volume",
+        "/restore",
+        "--read-only-smoke",
+    ];
+    if source == RestoreSource::ObjectStore {
+        args.push("--from-object-store");
+    }
+    args
 }
 
 fn operator_request_command(operation: &str, request: &str) -> Vec<String> {
@@ -2442,7 +2450,7 @@ mod tests {
         AGENT_BUNDLE_IMAGE_ENV, AGENT_BUNDLE_RETAINED_IMAGES_ENV, RESTORE_POINT_LABEL,
     };
     use crate::KubernetesConfig;
-    use cognia_deployment::agent_protocol::AgentRelease;
+    use cognia_deployment::agent_protocol::{AgentRelease, RestoreSource};
     use cognia_deployment::DeploymentTarget;
     use serde_json::Value;
     use std::path::PathBuf;
@@ -2841,7 +2849,7 @@ esac
             .await
             .unwrap();
         compose
-            .restore("backup-1", "restored", None)
+            .restore("backup-1", "restored", RestoreSource::Local, None)
             .await
             .unwrap_err();
         let kubernetes = KubernetesDriver::new(KubernetesConfig {
@@ -2856,7 +2864,7 @@ esac
         })
         .unwrap();
         kubernetes
-            .restore("backup-1", "restored", None)
+            .restore("backup-1", "restored", RestoreSource::Local, None)
             .await
             .unwrap_err();
         let commands = fs::read_to_string(log).unwrap();

@@ -5,7 +5,7 @@ use cognia_deploy_agent::{
     ActiveRelease, ComposeConfig, ComposeDriver, Driver, DriverError,
     ExternalSnapshotAdapterConfig, KubernetesConfig, KubernetesDriver,
 };
-use cognia_deployment::agent_protocol::{AgentRelease, CollectedLogs};
+use cognia_deployment::agent_protocol::{AgentRelease, CollectedLogs, RestoreSource};
 use cognia_deployment::DeploymentTarget;
 use serde_json::{json, Value};
 use std::fs;
@@ -198,7 +198,7 @@ esac
     // No server container yet: `ps --quiet` prints nothing.
     fs::write(dir.path().join("docker"), "#!/bin/sh\nexit 0\n").unwrap();
     let restored = driver
-        .restore("snapshot-backup-1", "restored", None)
+        .restore("snapshot-backup-1", "restored", RestoreSource::Local, None)
         .await
         .unwrap();
     assert_eq!(restored["verification"]["files"], 3);
@@ -303,7 +303,7 @@ async fn kubernetes_restore(url: &Url, arms: &str) -> (Result<Value, DriverError
         fs::write(dir.path().join("restored-works"), "").unwrap();
     }
     let result = kubernetes(kubectl, url)
-        .restore("backup-1", "restored", None)
+        .restore("backup-1", "restored", RestoreSource::Local, None)
         .await;
     (result, commands(dir.path(), "kubectl"))
 }
@@ -393,6 +393,7 @@ inspect*) if grep -q restored "$dir/override.json"; then v=cognia-restore-restor
         .restore(
             "backup-1",
             "restored",
+            RestoreSource::Local,
             Some(ActiveRelease {
                 release: &release,
                 target: &target,
@@ -438,6 +439,154 @@ async fn a_compose_restore_is_rolled_back_only_when_the_old_volume_is_ready_agai
             "{broken}: {result:?}"
         );
     }
+}
+
+const ARCHIVE_RESTORE: &str =
+    "restore --recovery-point backup-1 --destination-volume /restore --read-only-smoke";
+
+/// The one command that restores an archive under Compose, and the object
+/// store it was given.
+async fn compose_archive_restore(source: RestoreSource) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let url = ready_server().await;
+    let docker = cli(
+        dir.path(),
+        "docker",
+        r#"*'ps --all --quiet'*) ;;
+*' run --rm '*) echo "$COGNIA_S3_ENDPOINT $COGNIA_S3_BUCKET" > "$dir/store"; echo '{"verified":true}' ;;"#,
+    );
+    let mut target = target("compose", dir.path(), &url, None);
+    target.spec.snapshots = serde_json::from_value(json!({ "provider": "none" })).unwrap();
+    let release = release();
+    let active = ActiveRelease {
+        release: &release,
+        target: &target,
+    };
+    let restored = compose(dir.path(), docker, None, &url)
+        .restore("backup-1", "restored", source, Some(active))
+        .await
+        .unwrap();
+    assert_eq!(restored["trafficSwitched"], true);
+    let commands = commands(dir.path(), "docker");
+    let run = commands
+        .lines()
+        .filter(|line| line.contains(" run --rm "))
+        .collect::<Vec<_>>();
+    assert_eq!(run.len(), 1, "{commands}");
+    let store = fs::read_to_string(dir.path().join("store")).unwrap();
+    (run[0].to_owned(), store)
+}
+
+/// What a Kubernetes restore creates: the PVC, then the Job's only container.
+async fn kubernetes_restore_resources(
+    recovery_point_id: &str,
+    source: RestoreSource,
+) -> (Value, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("live.json"), statefulset(None).to_string()).unwrap();
+    let kubectl = cli(
+        dir.path(),
+        "kubectl",
+        r#"*'create -f -'*) cat >> "$dir/created.json"; echo >> "$dir/created.json" ;;
+*'get statefulset'*) cat "$dir/live.json" ;;
+*'get pvc'*|*'get pods'*) ;;
+*'logs job/'*) echo '{"verified":true}' ;;"#,
+    );
+    let restored = kubernetes(kubectl, &ready_server().await)
+        .restore(recovery_point_id, "restored", source, None)
+        .await
+        .unwrap();
+    assert_eq!(restored["trafficSwitched"], true);
+    let created = fs::read_to_string(dir.path().join("created.json")).unwrap();
+    let created = created
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(created.len(), 2, "{created:?}");
+    let pod = &created[1]["spec"]["template"]["spec"];
+    for (volume, secret) in [
+        ("backup-secrets", "cognia-backup-secrets"),
+        ("backup-keys", "cognia-backup-keys"),
+    ] {
+        let volumes = pod["volumes"].as_array().unwrap();
+        assert!(
+            volumes
+                .iter()
+                .any(|entry| entry["name"] == volume && entry["secret"]["secretName"] == secret),
+            "{volumes:?}"
+        );
+    }
+    (created[0].clone(), pod["containers"][0].clone())
+}
+
+/// The default restore is the command every server image knows, so only a
+/// choice of the object store depends on the image's version.
+#[tokio::test]
+async fn a_restore_reads_the_object_store_copy_only_when_it_was_chosen() {
+    for (source, arguments) in [
+        (RestoreSource::Local, ARCHIVE_RESTORE.to_owned()),
+        (
+            RestoreSource::ObjectStore,
+            format!("{ARCHIVE_RESTORE} --from-object-store"),
+        ),
+    ] {
+        let (run, store) = compose_archive_restore(source).await;
+        assert!(
+            run.ends_with(&format!(" cognia-server {arguments}")),
+            "{run}"
+        );
+        assert_eq!(store.trim(), "https://s3.example.com/ backups");
+
+        let (pvc, container) = kubernetes_restore_resources("backup-1", source).await;
+        assert!(pvc["spec"]["dataSource"].is_null(), "{pvc}");
+        assert_eq!(
+            container["command"],
+            json!(format!("cognia-server {arguments}")
+                .split(' ')
+                .collect::<Vec<_>>())
+        );
+        let environment = container["env"].as_array().unwrap();
+        for (name, key) in [
+            ("COGNIA_S3_ENDPOINT", "objectStoreEndpoint"),
+            ("COGNIA_S3_REGION", "objectStoreRegion"),
+            ("COGNIA_S3_BUCKET", "objectStoreBucket"),
+            ("COGNIA_S3_PATH_STYLE", "objectStorePathStyle"),
+            ("COGNIA_BACKUP_PREFIX", "backupPrefix"),
+        ] {
+            assert!(
+                environment.iter().any(|entry| entry["name"] == name
+                    && entry["valueFrom"]["configMapKeyRef"]["key"] == key),
+                "{name}: {environment:?}"
+            );
+        }
+        for (name, file) in [
+            ("COGNIA_S3_ACCESS_KEY_FILE", "s3-access-key"),
+            ("COGNIA_S3_SECRET_KEY_FILE", "s3-secret-key"),
+        ] {
+            assert!(
+                environment.iter().any(|entry| entry["name"] == name
+                    && entry["value"] == format!("/run/cognia-backup-secrets/{file}")),
+                "{name}: {environment:?}"
+            );
+        }
+    }
+}
+
+/// A volume snapshot is restored by the platform. A restore that asks for the
+/// object store is never answered with the snapshot instead.
+#[tokio::test]
+async fn a_volume_snapshot_does_not_stand_in_for_an_object_store_copy() {
+    let (pvc, container) =
+        kubernetes_restore_resources("snapshot-backup-1", RestoreSource::Local).await;
+    assert_eq!(pvc["spec"]["dataSource"]["name"], "snapshot-backup-1");
+    assert_eq!(container["command"][1], "verify-restore");
+
+    let (pvc, container) =
+        kubernetes_restore_resources("snapshot-backup-1", RestoreSource::ObjectStore).await;
+    assert!(pvc["spec"]["dataSource"].is_null(), "{pvc}");
+    let command = container["command"].as_array().unwrap();
+    assert_eq!(command[1], "restore");
+    assert_eq!(command.last().unwrap(), "--from-object-store");
 }
 
 /// A preflight of the registered target: its own values reach the platform

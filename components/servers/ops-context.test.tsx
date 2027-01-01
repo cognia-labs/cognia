@@ -151,6 +151,7 @@ function Probe() {
       <button onClick={() => void ops.preflight("staging")}>preflight</button>
       <button onClick={() => void ops.collectStatus("staging", true)}>collect</button>
       <button onClick={() => void ops.rollback("staging")}>rollback</button>
+      <button onClick={() => void ops.restore("staging", "rp-1", "object-store")}>restore</button>
       <button onClick={() => void ops.closeOperation("op-1")}>close</button>
       <button
         onClick={() =>
@@ -209,6 +210,7 @@ beforeEach(() => {
   client.collectStatus.mockResolvedValue({ ...operation, id: "op-status" })
   client.createAdminLease.mockResolvedValue({ token: "lease", expiresAt: "" })
   client.rollback.mockResolvedValue({ ...operation, id: "op-rollback" })
+  client.restore.mockResolvedValue({ ...operation, id: "op-restore" })
   client.upgrade.mockResolvedValue({ ...operation, id: "op-upgrade" })
   client.validateTarget.mockResolvedValue(undefined)
   client.registerTarget.mockResolvedValue({ ...detail, targetRevision: 4 })
@@ -460,6 +462,22 @@ it("takes a fresh admin lease for each protected operation", async () => {
   // The lease is spent by the mutation, so it is requested at the moment of
   // use rather than held.
   expect(client.rollback).toHaveBeenCalledWith("staging", "lease", expect.any(String))
+
+  await user.click(screen.getByRole("button", { name: "restore" }))
+  await waitFor(() =>
+    expect(client.createAdminLease).toHaveBeenLastCalledWith(
+      "staging",
+      "restore",
+      expect.any(String)
+    )
+  )
+  expect(client.restore).toHaveBeenCalledWith(
+    "staging",
+    "rp-1",
+    "object-store",
+    "lease",
+    expect.any(String)
+  )
 })
 
 it("closes an operation with an unknown result, or says why it cannot", async () => {

@@ -241,7 +241,8 @@ mod tests {
         TlsClientConfig,
     };
     use cognia_deployment::agent_protocol::{
-        AgentOperation, AgentRelease, CollectStatusParameters, LogCursor, SignedOperation,
+        AgentOperation, AgentRelease, CollectStatusParameters, LogCursor, RestoreSource,
+        SignedOperation,
     };
     use cognia_deployment::DeploymentTarget;
     use ed25519_dalek::{Signer, SigningKey};
@@ -276,6 +277,7 @@ mod tests {
             &self,
             _: &str,
             _: &str,
+            _: RestoreSource,
             _: Option<ActiveRelease<'_>>,
         ) -> Result<Value, DriverError> {
             unreachable!()

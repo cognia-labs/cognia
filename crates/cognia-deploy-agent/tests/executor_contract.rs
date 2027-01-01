@@ -7,8 +7,8 @@ use cognia_deploy_agent::{
 };
 use cognia_deployment::agent_protocol::{
     is_running_release_unknown, AgentOperation, AgentRelease, BackupParameters,
-    CollectStatusParameters, LogCursor, ReleaseParameters, RestoreParameters, RollbackParameters,
-    SignedOperation, AGENT_PROTOCOL_VERSION,
+    CollectStatusParameters, LogCursor, ReleaseParameters, RestoreParameters, RestoreSource,
+    RollbackParameters, SignedOperation, AGENT_PROTOCOL_VERSION,
 };
 use cognia_deployment::{DeploymentTarget, OperationState};
 use ed25519_dalek::{Signer, SigningKey};
@@ -89,10 +89,11 @@ impl Driver for FakeDriver {
         &self,
         _recovery_point_id: &str,
         _destination_volume_id: &str,
+        source: RestoreSource,
         active: Option<ActiveRelease<'_>>,
     ) -> Result<Value, DriverError> {
         self.calls.lock().push(format!(
-            "restore:{}",
+            "restore:{}:{source:?}",
             active.map_or("none", |active| active.release.config_revision.as_str())
         ));
         self.outcome()
@@ -263,16 +264,23 @@ async fn smoke_failure_rolls_back_from_persisted_previous_release() {
     );
 }
 
-fn signed_restore(signing_key: &SigningKey, operation_id: &str, now: i64) -> SignedOperation {
+fn signed_restore(
+    signing_key: &SigningKey,
+    operation_id: &str,
+    source: RestoreSource,
+    now: i64,
+) -> SignedOperation {
     let payload = AgentOperation::Restore(RestoreParameters {
         recovery_point_id: "backup-1".into(),
         destination_volume_id: "restore-1".into(),
+        source,
     });
     signed(signing_key, operation_id, payload, now)
 }
 
 /// A restore recreates the server on the release the agent verified,
-/// which the driver receives, rather than on what the platform files say.
+/// which the driver receives, rather than on what the platform files say. The
+/// driver also gets the copy that was signed for.
 #[tokio::test]
 async fn a_restore_runs_on_the_verified_release() {
     let temp = tempfile::tempdir().unwrap();
@@ -296,11 +304,19 @@ async fn a_restore_runs_on_the_verified_release() {
         driver.clone(),
     );
     let now = 1_700_000_000;
-    let outcome = executor
-        .execute(signed_restore(&signing_key, "restore-op", now), now)
-        .await;
-    assert_eq!(outcome.state, cognia_deployment::OperationState::Succeeded);
-    assert_eq!(driver.calls.lock().as_slice(), ["restore:revision-2"]);
+    for (id, source) in [
+        ("restore-1", RestoreSource::Local),
+        ("restore-2", RestoreSource::ObjectStore),
+    ] {
+        let outcome = executor
+            .execute(signed_restore(&signing_key, id, source, now), now)
+            .await;
+        assert_eq!(outcome.state, cognia_deployment::OperationState::Succeeded);
+    }
+    assert_eq!(
+        driver.calls.lock().as_slice(),
+        ["restore:revision-2:Local", "restore:revision-2:ObjectStore"]
+    );
 }
 
 /// A→B verified, then C fails and B comes back. B's own rollback point
@@ -878,6 +894,7 @@ async fn a_failed_switch_says_whether_the_old_volume_runs_again() {
                 AgentOperation::Restore(RestoreParameters {
                     recovery_point_id: "backup-1".into(),
                     destination_volume_id: "restore-1".into(),
+                    source: RestoreSource::default(),
                 }),
             )
             .await;

@@ -6,8 +6,8 @@
 
 use clap::Parser;
 use cognia_ops_controller::{
-    router, AppState, OidcAuthenticator, OidcConfig, OperationSigner, PgStore,
-    RcgenCertificateIssuer, Store,
+    enforce_log_retention, router, AppState, OidcAuthenticator, OidcConfig, OperationSigner,
+    PgStore, RcgenCertificateIssuer, Store,
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -51,6 +51,15 @@ struct Args {
         default_value = "controller-primary"
     )]
     operation_signing_key_id: String,
+    /// Days a collected server log line is kept, counted from its collection.
+    /// 0 keeps them for ever.
+    #[arg(
+        long,
+        env = "COGNIA_OPS_LOG_RETENTION_DAYS",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(..=36_500)
+    )]
+    log_retention_days: u32,
 }
 
 #[tokio::main]
@@ -110,6 +119,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::select! {
                 () = shutdown_signal() => {},
                 () = recover => {},
+                never = enforce_log_retention(store.as_ref(), args.log_retention_days) => match never {},
             }
         })
         .await?;
@@ -160,5 +170,43 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn log_retention(value: &[&str]) -> Result<u32, clap::Error> {
+        let required = [
+            "cognia-ops-controller",
+            "--oidc-issuer=https://auth.example.com/oidc",
+            "--oidc-audience=https://ops.example.com/api",
+            "--agent-ca-certificate=ca.crt",
+            "--agent-ca-private-key=ca.key",
+            "--operation-signing-key-file=signing-key",
+            "--agent-proxy-token-file=proxy-token",
+        ];
+        Args::try_parse_from(required.iter().chain(value)).map(|args| args.log_retention_days)
+    }
+
+    #[test]
+    fn log_retention_is_a_number_of_days_and_refuses_anything_else() {
+        assert_eq!(log_retention(&[]).unwrap(), 30);
+        assert_eq!(log_retention(&["--log-retention-days=0"]).unwrap(), 0);
+        assert_eq!(log_retention(&["--log-retention-days=365"]).unwrap(), 365);
+        for invalid in ["", "-1", "30d", "1.5", "36501"] {
+            let error = log_retention(&[&format!("--log-retention-days={invalid}")])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("--log-retention-days"), "{invalid}: {error}");
+        }
+        let command = Args::command();
+        let variable = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "log_retention_days")
+            .and_then(|argument| argument.get_env());
+        assert_eq!(variable, Some("COGNIA_OPS_LOG_RETENTION_DAYS".as_ref()));
     }
 }

@@ -59,6 +59,13 @@ export interface RecoveryPoint {
   verified: boolean
 }
 
+/**
+ * Which copy of a recovery point a restore reads. Only an `object-store` point
+ * of a Compose server has both: a `snapshot` is the one copy there is, and a
+ * restore on Kubernetes cannot reach the server's local copies.
+ */
+export type RestoreSource = "local" | "object-store"
+
 export interface ServerLogEntry {
   id: number
   serverId: string
@@ -336,16 +343,24 @@ export class OpsClient {
     })
   }
 
+  /**
+   * Restore a recovery point into a new volume and switch the server to it.
+   *
+   * The local copy is the controller's default and is left out of the request,
+   * which a controller from before the choice still understands. Asked for the
+   * object store copy, such a controller fails the operation.
+   */
   async restore(
     id: string,
     recoveryPointId: string,
+    source: RestoreSource,
     adminLease: string,
     idempotencyKey: string
   ): Promise<Operation> {
     return this.mutation(
       `/v1/servers/${encodeURIComponent(id)}/restore`,
       idempotencyKey,
-      { recoveryPointId },
+      source === "local" ? { recoveryPointId } : { recoveryPointId, source },
       adminLease
     )
   }

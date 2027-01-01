@@ -5,7 +5,10 @@
 //! and records what it says came of them.
 
 use crate::store::StoreError;
-use crate::{AgentIdentity, AgentWorker, AppState, ClaimedOperation, Operation, OpsErrorBody, ReleaseBundle};
+use crate::{
+    AgentIdentity, AgentWorker, AppState, ClaimedOperation, Operation, OpsErrorBody, ReleaseBundle,
+    RestoreRequest,
+};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -170,12 +173,6 @@ where
             TerminalWrite::Pending
         }
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RestoreApiRequest {
-    recovery_point_id: String,
 }
 
 /// Ed25519 signer producing short-lived [`SignedOperation`] envelopes for deploy agents.
@@ -828,10 +825,11 @@ fn operation_payload(
             AgentOperation::Backup(parameters)
         }
         OperationKind::Restore => {
-            let request: RestoreApiRequest = serde_json::from_value(operation.request.clone())?;
+            let request: RestoreRequest = serde_json::from_value(operation.request.clone())?;
             AgentOperation::Restore(RestoreParameters {
                 recovery_point_id: request.recovery_point_id,
                 destination_volume_id: format!("restore-{}", operation.id),
+                source: request.source,
             })
         }
         OperationKind::RotateKey => AgentOperation::RotateKey(serde_json::from_value::<
@@ -876,7 +874,7 @@ fn now_unix_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cognia_deployment::agent_protocol::AgentRelease;
+    use cognia_deployment::agent_protocol::{AgentRelease, RestoreSource};
     use ed25519_dalek::VerifyingKey;
     use serde_json::json;
 
@@ -1139,6 +1137,7 @@ mod tests {
             panic!("restore payload")
         };
         assert_eq!(parameters.recovery_point_id, "backup-1");
+        assert_eq!(parameters.source, RestoreSource::Local);
         assert_eq!(
             parameters.destination_volume_id,
             "restore-12345678-1234-1234-1234-123456789abc"

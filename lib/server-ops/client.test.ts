@@ -265,7 +265,8 @@ describe("OpsClient", () => {
       "upgrade-1"
     )
     await client.createAdminLease("target/a", "restore", "lease-1")
-    await client.restore("target/a", "rp-1", "lease-token", "restore-1")
+    await client.restore("target/a", "rp-1", "local", "lease-token", "restore-1")
+    await client.restore("target/a", "rp-1", "object-store", "lease-token", "restore-2")
     await client.rotateKey("target/a", "key-v2", "lease-token", "rotate-1")
 
     const requests = fetchImpl.mock.calls.map(([input, init]) => ({
@@ -296,6 +297,11 @@ describe("OpsClient", () => {
       {
         path: "/v1/servers/target%2Fa/restore",
         body: { recoveryPointId: "rp-1" },
+        lease: "lease-token",
+      },
+      {
+        path: "/v1/servers/target%2Fa/restore",
+        body: { recoveryPointId: "rp-1", source: "object-store" },
         lease: "lease-token",
       },
       {

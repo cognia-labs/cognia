@@ -26,6 +26,7 @@ import type {
   Operation,
   RecoveryPoint,
   ReleaseImages,
+  RestoreSource,
   ServerLogEntry,
 } from "@/lib/server-ops/client"
 
@@ -134,7 +135,8 @@ function ServerDetailRoute() {
     onCollectStatus: (includeRuntimeUsage: boolean) =>
       void ops.collectStatus(server.id, includeRuntimeUsage),
     onCollectLogs: () => void ops.collectLogs(server.id),
-    onRestore: (recoveryPointId: string) => void ops.restore(server.id, recoveryPointId),
+    onRestore: (recoveryPointId: string, source: RestoreSource) =>
+      void ops.restore(server.id, recoveryPointId, source),
     onRollback: () => void ops.rollback(server.id),
     onRotateKey: (keyVersion: string) => void ops.rotateKey(server.id, keyVersion),
     onUpgrade: (release: ReleaseImages) => void ops.upgrade(server.id, release),

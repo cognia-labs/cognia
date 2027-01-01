@@ -1046,3 +1046,148 @@ async fn close_applies_only_to_an_operation_with_an_unknown_result() {
     assert_eq!(closed["state"], "failed");
     assert_eq!(closed["error"]["code"], "operation_result_unknown");
 }
+
+/// A store with what one backup of `staging` left: an archive that was also
+/// uploaded, and a volume snapshot.
+async fn store_with_recovery_points() -> Arc<InMemoryStore> {
+    use cognia_deployment::{OperationKind, OperationState};
+    use cognia_ops_controller::{AgentWorker, NewOperation, Store};
+    let store = Arc::new(InMemoryStore::default());
+    store
+        .create_operation(NewOperation {
+            tenant_id: "tenant-a".into(),
+            target_id: "staging".into(),
+            kind: OperationKind::Backup,
+            request: json!({}),
+            created_by: "operator".into(),
+            idempotency_key: "backup".into(),
+            admin_lease: None,
+        })
+        .await
+        .unwrap();
+    let worker = AgentWorker {
+        agent_id: "agent-1".into(),
+        connection_id: uuid::Uuid::new_v4(),
+    };
+    let claimed = store
+        .claim_operation_for_target("tenant-a", "staging", &worker, 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = claimed.operation.id;
+    let point = |id: &str, kind: &str| {
+        json!({
+            "id": id, "kind": kind, "manifestSha256": "a".repeat(64), "sizeBytes": 1,
+            "verified": true, "createdAt": "2026-08-01T10:00:00Z"
+        })
+    };
+    let result = json!({ "recoveryPoints": [
+        point("backup-1", "object-store"),
+        point("snapshot-backup-1", "snapshot"),
+    ] });
+    for (state, result) in [
+        (OperationState::Preparing, None),
+        (OperationState::Executing, None),
+        (OperationState::Verifying, None),
+        (OperationState::Succeeded, Some(result)),
+    ] {
+        store
+            .transition_operation("tenant-a", id, &worker, state, result, None)
+            .await
+            .unwrap();
+    }
+    store
+}
+
+#[tokio::test]
+async fn a_restore_names_a_copy_that_exists_and_keeps_it_in_the_request() {
+    use cognia_deployment::OperationKind;
+    use cognia_ops_controller::Store;
+    const ADMIN: &str = "tenant-a:servers:operate,servers:admin";
+    let store = store_with_recovery_points().await;
+    let application = router(AppState::new(store.clone(), Arc::new(TestAuthenticator)));
+    let restore = async |body: Value, key: &str, lease: Option<&str>| {
+        let mut request = keyed("POST", "/v1/servers/staging/restore", ADMIN, body, key);
+        if let Some(lease) = lease {
+            request
+                .headers_mut()
+                .insert("x-admin-lease", lease.parse().unwrap());
+        }
+        let response = application.clone().oneshot(request).await.unwrap();
+        (response.status(), json_body(response).await)
+    };
+    let lease = async || {
+        let body = json!({ "targetId": "staging", "operation": "restore" });
+        let request = keyed("POST", "/v1/admin-leases", ADMIN, body, "lease");
+        let response = application.clone().oneshot(request).await.unwrap();
+        json_body(response).await["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let remote = |id: &str| json!({ "recoveryPointId": id, "source": "object-store" });
+
+    for invalid in [
+        json!({}),
+        json!({ "recoveryPointId": "backup-1", "source": "tape" }),
+        json!({ "recoveryPointId": "backup-1", "destinationVolumeId": "/host/path" }),
+    ] {
+        let (status, body) = restore(invalid, "invalid", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_restore_request");
+    }
+    let (status, body) = restore(remote("snapshot-backup-1"), "no-lease", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Refused before the lease is spent, so it still pays for the next one.
+    let token = lease().await;
+    for (id, status, code) in [
+        (
+            "snapshot-backup-1",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "object_store_copy_unavailable",
+        ),
+        (
+            "backup-2",
+            StatusCode::NOT_FOUND,
+            "recovery_point_not_found",
+        ),
+    ] {
+        let (answered, body) = restore(remote(id), "refused", Some(&token)).await;
+        assert_eq!(answered, status, "{body}");
+        assert_eq!(body["code"], code);
+    }
+    let (operations, _) = store.list_operations("tenant-a", None, 10).await.unwrap();
+    assert!(operations
+        .iter()
+        .all(|operation| operation.kind != OperationKind::Restore));
+
+    let (status, queued) = restore(remote("backup-1"), "remote", Some(&token)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!(queued["request"], remote("backup-1"));
+    let (status, replay) = restore(remote("backup-1"), "remote", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(replay["id"], queued["id"]);
+    let local = || json!({ "recoveryPointId": "backup-1" });
+    let (status, body) = restore(local(), "remote", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "idempotency_conflict");
+
+    // The default is stored without a source, whether it was named or not.
+    let token = lease().await;
+    let (status, queued) = restore(local(), "local", Some(&token)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
+    assert_eq!(queued["request"], local());
+    let named = json!({ "recoveryPointId": "backup-1", "source": "local" });
+    let (status, replay) = restore(named, "local", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(replay["id"], queued["id"]);
+    let (status, _) = restore(remote("backup-1"), "local", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A volume snapshot is restored as before.
+    let token = lease().await;
+    let snapshot = json!({ "recoveryPointId": "snapshot-backup-1" });
+    let (status, _) = restore(snapshot, "snapshot", Some(&token)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}

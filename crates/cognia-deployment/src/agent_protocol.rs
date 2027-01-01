@@ -209,6 +209,30 @@ pub struct BackupParameters {
 pub struct RestoreParameters {
     pub recovery_point_id: String,
     pub destination_volume_id: String,
+    /// Left out for the default, which an agent from before this field knows
+    /// how to restore. Such an agent refuses a payload that names the other
+    /// copy; it cannot restore the local one in its place.
+    #[serde(default, skip_serializing_if = "RestoreSource::is_local")]
+    pub source: RestoreSource,
+}
+
+/// Which copy of a recovery point a restore reads. Only an archive that was
+/// also uploaded has two; a volume snapshot has one.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RestoreSource {
+    /// The archive in the server's data directory, or the object store's where
+    /// the restore finds none there. A damaged one is refused, not replaced.
+    #[default]
+    Local,
+    /// The object store's archive, whatever the data directory holds.
+    ObjectStore,
+}
+
+impl RestoreSource {
+    pub fn is_local(&self) -> bool {
+        *self == Self::Local
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

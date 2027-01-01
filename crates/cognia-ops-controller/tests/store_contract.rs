@@ -70,6 +70,7 @@ on_both_stores!(
     the_release_shown_is_the_last_one_an_agent_verified,
     a_partly_finished_backup_keeps_its_recovery_points,
     a_log_line_is_stored_once,
+    a_deleted_log_line_is_not_collected_again,
     a_repeated_registration_gets_its_own_answer,
     every_state_change_is_an_event,
 );
@@ -472,6 +473,46 @@ async fn a_log_line_is_stored_once(store: &dyn Store) {
     assert_eq!(store.log_cursor("tenant-b", TARGET).await.unwrap(), None);
 }
 
+async fn a_deleted_log_line_is_not_collected_again(store: &dyn Store) {
+    let cursor = LogCursor {
+        timestamp: "2100-01-01T00:00:00Z".into(),
+        lines: 2,
+    };
+    // The target's clock was behind and is now ahead.
+    run(
+        store,
+        OperationKind::CollectLogs,
+        OperationState::Succeeded,
+        json!({
+            "lines": [
+                { "timestamp": "2001-01-01T00:00:00Z", "message": "one" },
+                { "timestamp": "2100-01-01T00:00:00Z", "message": "two" },
+                { "timestamp": "2100-01-01T00:00:00Z", "message": "three" }
+            ],
+            "cursor": cursor,
+            "truncated": false
+        }),
+    )
+    .await;
+    let stored = async || store.list_logs(TENANT, TARGET, 10).await.unwrap().len();
+    let day = chrono::Duration::days(1);
+    assert_eq!(store.delete_expired_logs(day, 10).await.unwrap(), 0);
+    assert_eq!(stored().await, 3);
+
+    let at_once = chrono::Duration::zero();
+    for (deleted, left) in [(2, 1), (1, 0), (0, 0)] {
+        assert_eq!(
+            store.delete_expired_logs(at_once, 2).await.unwrap(),
+            deleted
+        );
+        assert_eq!(stored().await, left);
+    }
+    assert_eq!(
+        store.log_cursor(TENANT, TARGET).await.unwrap(),
+        Some(cursor)
+    );
+}
+
 fn target(label: &str) -> DeploymentTarget {
     serde_json::from_value(json!({
         "apiVersion": "deploy.cognia.dev/v1alpha1",
@@ -643,7 +684,67 @@ async fn postgres_orders_events_per_tenant_only() {
         .unwrap();
 }
 
-/// A database from before the last migration: what it holds stays usable.
+/// Logs of every tenant expire, by when the controller stored them. Those from
+/// before it recorded that are kept for a full period after the upgrade.
+#[tokio::test]
+#[ignore = "set COGNIA_OPS_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+async fn postgres_deletes_expired_logs_of_every_tenant() {
+    let url = postgres_schema().await;
+    let other = raw(&url).await;
+    for migration in [
+        include_str!("../migrations/0001_init.sql"),
+        include_str!("../migrations/0002_tenant_isolation.sql"),
+        include_str!("../migrations/0003_release_bundles.sql"),
+        include_str!("../migrations/0004_operation_results.sql"),
+    ] {
+        other.batch_execute(migration).await.unwrap();
+    }
+    other
+        .batch_execute(
+            "SELECT set_config('app.cross_tenant', 'on', false);
+             INSERT INTO log_entries (tenant_id, target_id, timestamp, level, component, message)
+             SELECT tenant, 'staging', day::timestamptz, 'info', 'cognia-server', day
+             FROM unnest(ARRAY['tenant-a', 'tenant-b']) AS tenants(tenant),
+                  unnest(ARRAY['2001-01-01', '2100-01-01']) AS days(day)",
+        )
+        .await
+        .unwrap();
+
+    let store = PgStore::connect(&url, 2).await.unwrap();
+    // Every start runs the migrations again and must not date the lines anew.
+    let collected_at = "SELECT max(collected_at) FROM log_entries";
+    let first = other.query_one(collected_at, &[]).await.unwrap();
+    drop(PgStore::connect(&url, 1).await.unwrap());
+    let second = other.query_one(collected_at, &[]).await.unwrap();
+    assert_eq!(
+        first.get::<_, chrono::DateTime<chrono::Utc>>(0),
+        second.get::<_, chrono::DateTime<chrono::Utc>>(0)
+    );
+    let month = chrono::Duration::days(30);
+    assert_eq!(store.delete_expired_logs(month, 10).await.unwrap(), 0);
+
+    other
+        .batch_execute(
+            "UPDATE log_entries SET collected_at=now() - interval '31 days'
+             WHERE message='2100-01-01' OR tenant_id='tenant-b'",
+        )
+        .await
+        .unwrap();
+    for deleted in [2, 1, 0] {
+        assert_eq!(store.delete_expired_logs(month, 2).await.unwrap(), deleted);
+    }
+    let left = store.list_logs("tenant-a", TARGET, 10).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message, "2001-01-01");
+    assert!(store
+        .list_logs("tenant-b", TARGET, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// A database from before operations kept what was sent: what it holds stays
+/// usable.
 #[tokio::test]
 #[ignore = "set COGNIA_OPS_TEST_DATABASE_URL to a disposable PostgreSQL database"]
 async fn postgres_upgrades_a_database_with_work_in_it() {

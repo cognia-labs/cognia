@@ -1,6 +1,7 @@
 //! Domain data types shared across the ops controller API, storage, and agent gateway.
 
 use chrono::{DateTime, Utc};
+use cognia_deployment::agent_protocol::RestoreSource;
 use cognia_deployment::{DeploymentTopology, OperationKind, OperationState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,11 +123,24 @@ pub struct AgentRecoveryPoint {
 }
 
 /// Storage mechanism backing a [`RecoveryPoint`].
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecoveryPointKind {
     Snapshot,
     ObjectStore,
+}
+
+/// What an operator asks a restore for, and what the operation keeps as its
+/// request. Another source is another request, also for a repeated
+/// idempotency key.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreRequest {
+    pub recovery_point_id: String,
+    /// Left out of the stored request for the default, so asking for the local
+    /// copy by name and not naming one are the same request.
+    #[serde(default, skip_serializing_if = "RestoreSource::is_local")]
+    pub source: RestoreSource,
 }
 
 /// An agent bundle a target has run (ADR-0183). The controller keeps the

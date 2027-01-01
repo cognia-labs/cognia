@@ -203,6 +203,7 @@ impl AgentExecutor {
                     .restore(
                         &parameters.recovery_point_id,
                         &parameters.destination_volume_id,
+                        parameters.source,
                         active,
                     )
                     .await

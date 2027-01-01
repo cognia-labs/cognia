@@ -110,8 +110,79 @@ it("confirms a restore and names the server in the warning", async () => {
   await user.click(screen.getAllByRole("button", { name: "Restore" })[0])
   expect(screen.getByText(/Restoring overwrites the live data on Staging/)).toBeInTheDocument()
 
+  // A volume snapshot is the one copy there is, so there is nothing to choose.
+  expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument()
+
   await user.click(screen.getByRole("button", { name: "Request admin lease and continue" }))
-  expect(actions.onRestore).toHaveBeenCalledWith("rp-1")
+  expect(actions.onRestore).toHaveBeenCalledWith("rp-1", "local")
+})
+
+it("offers both copies of an archive and never carries a choice over", async () => {
+  const user = userEvent.setup()
+  const archive = recoveryPoint({ id: "rp-archive", kind: "object-store" })
+  const { actions } = renderDetail({
+    server: server({ topology: "compose" }),
+    backups: [archive],
+  })
+  const local = () => screen.getByRole("radio", { name: "Local copy (default)" })
+  const objectStore = () => screen.getByRole("radio", { name: "Object store copy" })
+  const open = () => user.click(screen.getByRole("button", { name: "Restore" }))
+  const confirm = () =>
+    user.click(screen.getByRole("button", { name: "Request admin lease and continue" }))
+
+  await open()
+  expect(screen.getByRole("radiogroup", { name: "Copy to restore" })).toHaveAccessibleDescription(
+    "Choose the object store copy when the local one is damaged."
+  )
+  expect(local()).toBeChecked()
+  await user.click(objectStore())
+  expect(objectStore()).toBeChecked()
+  await user.click(screen.getByRole("button", { name: "Cancel" }))
+  expect(actions.onRestore).not.toHaveBeenCalled()
+
+  await open()
+  expect(local()).toBeChecked()
+  await confirm()
+  expect(actions.onRestore).toHaveBeenLastCalledWith("rp-archive", "local")
+
+  await open()
+  await user.click(objectStore())
+  await confirm()
+  expect(actions.onRestore).toHaveBeenLastCalledWith("rp-archive", "object-store")
+
+  // The list of recovery points opens the same dialog.
+  await user.click(screen.getByRole("tab", { name: "Backups" }))
+  await open()
+  expect(local()).toBeChecked()
+  await confirm()
+  expect(actions.onRestore).toHaveBeenLastCalledWith("rp-archive", "local")
+})
+
+it("offers no choice on Kubernetes, where a restore only ever reads the object store", async () => {
+  const user = userEvent.setup()
+  const { actions } = renderDetail({
+    server: server({ topology: "kubernetes" }),
+    backups: [recoveryPoint({ kind: "object-store" })],
+  })
+
+  await user.click(screen.getByRole("button", { name: "Restore" }))
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+  expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "Request admin lease and continue" }))
+  expect(actions.onRestore).toHaveBeenCalledWith("rp-1", "local")
+})
+
+it("offers no copy to choose for the other protected operations", async () => {
+  const user = userEvent.setup()
+  renderDetail({
+    server: server({ topology: "compose" }),
+    backups: [recoveryPoint({ kind: "object-store" })],
+  })
+
+  await user.click(screen.getByRole("tab", { name: "Deployments" }))
+  await user.click(screen.getByRole("button", { name: "Rollback" }))
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+  expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument()
 })
 
 it("refuses to offer a rollback on a target that has never been deployed", async () => {

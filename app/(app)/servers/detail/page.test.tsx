@@ -139,6 +139,16 @@ it("loads the recovery points and logs for that target", async () => {
   expect(detailProps?.logs).toEqual([{ id: 1 }])
 })
 
+it("restores the copy that was chosen", async () => {
+  renderPage()
+  await waitFor(() => expect(screen.getByText("detail view")).toBeInTheDocument())
+  const { onRestore } = detailProps?.actions as {
+    onRestore: (recoveryPointId: string, source: string) => void
+  }
+  onRestore("rp-1", "object-store")
+  expect(mockOps.restore).toHaveBeenCalledWith("staging", "rp-1", "object-store")
+})
+
 it("shows nothing but summaries while running on the offline cache", async () => {
   // The cache stores summaries only, so a recovery point rendered here would be
   // an invitation to restore from something the app cannot vouch for.

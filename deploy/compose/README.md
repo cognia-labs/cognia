@@ -124,7 +124,8 @@ copy when there is one. If that copy is damaged, the restore stops and its error
 says whether the object store also holds the recovery point. Add
 `--from-object-store` to restore that copy. It is downloaded into the
 destination first, which needs room for the archive and the restored data
-together.
+together. The Servers page offers the same choice when it asks to confirm a
+restore.
 
 A personal always-on host at home does not need this overlay: the base `server`
 profile with `init` is the BYO path (ADR-0224).

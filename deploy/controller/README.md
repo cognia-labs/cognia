@@ -36,6 +36,27 @@ The deploy agent carries out a fixed set of providers per topology, listed in
 A target that names another provider is not production certified, and the agent refuses its preflight
 and deploys.
 
+## Restoring from a recovery point
+
+A restore reads the server's local copy of the recovery point, and the object store's when there is no
+local copy. A damaged local copy is refused and never replaced. To restore the object store's copy
+instead, choose it in the app's confirmation, or send `"source": "object-store"` with the
+`recoveryPointId` to `POST /v1/servers/{id}/restore`. The controller refuses that choice with
+`object_store_copy_unavailable` for a volume snapshot, which has no such copy.
+
+A restore on Kubernetes always reads the object store: the container that does it does not mount the
+live data volume, which holds the local copy. The app therefore does not ask there.
+
+## Collected server logs
+
+The controller deletes the server log lines it collected 30 days after it stored them. Set
+`COGNIA_OPS_LOG_RETENTION_DAYS` to keep them for another number of days, up to 36500, or to `0` to keep
+them forever. The controller does not start with any other value. It cleans up when it starts and then
+once a day. A cleanup that fails is logged and tried again the next day.
+
+The age counts from when the controller stored the line, not from the time the server wrote in it. Lines
+stored by a version without this setting count from the upgrade. A deleted line is not collected again.
+
 ## Operations with an unknown result
 
 An agent names the operation it runs in every heartbeat, and only that renews the operation's lease.

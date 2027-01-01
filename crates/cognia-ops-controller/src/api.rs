@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Duration;
+use cognia_deployment::agent_protocol::RestoreSource;
 use cognia_deployment::{DeploymentTarget, OperationKind};
 use futures_util::Stream;
 use serde::Deserialize;
@@ -362,7 +363,63 @@ async fn create_restore(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
-    create_operation(state, headers, id, OperationKind::Restore, body).await
+    let body = body.map_or(Value::Null, |Json(value)| value);
+    let request = match serde_json::from_value::<RestoreRequest>(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_restore_request",
+                "Restore takes a recoveryPointId and a source of local or object-store",
+                Some(json!({ "validation": error.to_string() })),
+            )
+        }
+    };
+    let kind = OperationKind::Restore;
+    let request_value = json!(request);
+    let admitted = match admit_operation(&state, &headers, &id, kind, &request_value).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
+    };
+    if request.source == RestoreSource::ObjectStore {
+        let tenant_id = &admitted.claims.tenant_id;
+        if let Err(response) =
+            require_object_store_copy(&state, tenant_id, &id, &request.recovery_point_id).await
+        {
+            return response;
+        }
+    }
+    queue_operation(&state, &headers, admitted, id, kind, request_value).await
+}
+
+/// Refuse a restore of an object store copy that does not exist, before the
+/// admin lease is spent and the target is held for it.
+async fn require_object_store_copy(
+    state: &AppState,
+    tenant_id: &str,
+    target_id: &str,
+    recovery_point_id: &str,
+) -> Result<(), Response> {
+    let recorded = state
+        .store
+        .list_backups(tenant_id, target_id)
+        .await
+        .map_err(store_error)?;
+    match recorded.iter().find(|point| point.id == recovery_point_id) {
+        Some(point) if point.kind == RecoveryPointKind::ObjectStore => Ok(()),
+        Some(_) => Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "object_store_copy_unavailable",
+            "This recovery point is a volume snapshot and has no copy in the object store",
+            None,
+        )),
+        None => Err(api_error(
+            StatusCode::NOT_FOUND,
+            "recovery_point_not_found",
+            "The controller has no record of this recovery point on this server",
+            None,
+        )),
+    }
 }
 
 async fn create_upgrade(
@@ -428,11 +485,32 @@ async fn create_operation_with_request(
     kind: OperationKind,
     request_value: Value,
 ) -> Response {
-    let claims = match authorize_mutation(&state, &headers, "servers:operate").await {
-        Ok(claims) => claims,
-        Err(response) => return response,
-    };
-    let idempotency_key = header_value(&headers, "idempotency-key")
+    match admit_operation(&state, &headers, &target_id, kind, &request_value).await {
+        Ok(admitted) => {
+            queue_operation(&state, &headers, admitted, target_id, kind, request_value).await
+        }
+        Err(response) => response,
+    }
+}
+
+/// A new operation whose caller may queue it.
+struct AdmittedOperation {
+    claims: Claims,
+    idempotency_key: String,
+}
+
+/// Check who asks, whether the same was asked before, and the admin lease.
+/// `Err` is the answer to send: a refusal, or the operation that an earlier
+/// request with this key already queued.
+async fn admit_operation(
+    state: &AppState,
+    headers: &HeaderMap,
+    target_id: &str,
+    kind: OperationKind,
+    request_value: &Value,
+) -> Result<AdmittedOperation, Response> {
+    let claims = authorize_mutation(state, headers, "servers:operate").await?;
+    let idempotency_key = header_value(headers, "idempotency-key")
         .expect("authorize_mutation checked the header")
         .to_owned();
     match state
@@ -443,66 +521,77 @@ async fn create_operation_with_request(
         Ok(Some(existing))
             if existing.target_id == target_id
                 && existing.kind == kind
-                && existing.request == request_value =>
+                && existing.request == *request_value =>
         {
-            return (StatusCode::ACCEPTED, Json(existing)).into_response();
+            return Err((StatusCode::ACCEPTED, Json(existing)).into_response());
         }
         Ok(Some(_)) => {
-            return api_error(
+            return Err(api_error(
                 StatusCode::CONFLICT,
                 "idempotency_conflict",
                 "Idempotency-Key was already used for a different mutation",
                 None,
-            );
+            ));
         }
         Ok(None) => {}
-        Err(error) => return store_error(error),
+        Err(error) => return Err(store_error(error)),
     }
     if kind.requires_admin_lease() {
         if !claims.has_scope("servers:admin") {
-            return api_error(
+            return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "insufficient_scope",
                 "servers:admin is required",
                 None,
-            );
+            ));
         }
-        let token = match header_value(&headers, "x-admin-lease") {
-            Some(token) => token,
-            None => {
-                return api_error(
-                    StatusCode::FORBIDDEN,
-                    "admin_lease_required",
-                    "A short-lived operation-bound admin lease is required",
-                    None,
-                )
-            }
+        let Some(token) = header_value(headers, "x-admin-lease") else {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "admin_lease_required",
+                "A short-lived operation-bound admin lease is required",
+                None,
+            ));
         };
         match state
             .store
-            .validate_admin_lease(&claims.tenant_id, &claims.subject, &target_id, kind, token)
+            .validate_admin_lease(&claims.tenant_id, &claims.subject, target_id, kind, token)
             .await
         {
             Ok(true) => {}
             Ok(false) => {
-                return api_error(
+                return Err(api_error(
                     StatusCode::FORBIDDEN,
                     "admin_lease_invalid",
                     "The admin lease is expired or does not match this user and operation",
                     None,
-                )
+                ))
             }
-            Err(error) => return store_error(error),
+            Err(error) => return Err(store_error(error)),
         }
     }
+    Ok(AdmittedOperation {
+        claims,
+        idempotency_key,
+    })
+}
+
+async fn queue_operation(
+    state: &AppState,
+    headers: &HeaderMap,
+    admitted: AdmittedOperation,
+    target_id: String,
+    kind: OperationKind,
+    request_value: Value,
+) -> Response {
     let input = NewOperation {
-        tenant_id: claims.tenant_id,
+        tenant_id: admitted.claims.tenant_id,
         target_id,
         kind,
         request: request_value,
-        created_by: claims.subject,
-        idempotency_key,
-        admin_lease: header_value(&headers, "x-admin-lease").map(str::to_owned),
+        created_by: admitted.claims.subject,
+        idempotency_key: admitted.idempotency_key,
+        admin_lease: header_value(headers, "x-admin-lease").map(str::to_owned),
     };
     match state.store.create_operation(input).await {
         Ok(operation) => (StatusCode::ACCEPTED, Json(operation)).into_response(),

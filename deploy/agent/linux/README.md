@@ -37,6 +37,8 @@ port, or an arbitrary command surface.
 Update the agent and the controller together. They refuse messages with fields
 they do not know, and an operation the other side cannot read ends with an
 [unknown result](../../controller/README.md#operations-with-an-unknown-result).
+A restore from the object store copy is such an operation for an agent from before
+that choice: it restores nothing until it is updated, and then runs the restore.
 
 Keep `/var/lib/cognia-agent/state`. It holds the last verified release and the
 result of each finished operation, which the agent reports again when it
