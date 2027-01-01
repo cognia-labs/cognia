@@ -13,29 +13,17 @@
  * all, which is the worse half of the original problem.
  */
 
-import { useMemo, useState } from "react"
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { planTaskMove, workspaceMoveHint } from "@/lib/scheduler/move-task-workspace"
 import { acceptsWorkspaceMove } from "@/lib/workspace/workspace-removal"
 import { useSchedulerHostTarget } from "@/hooks/scheduler/use-scheduler-host-target"
 import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { ScheduledTask } from "@/types/scheduler"
-
-/**
- * Radix refuses an empty string as an item value, and "no workspace" is a real
- * choice rather than the absence of one, so it needs a value of its own.
- */
-const UNBOUND = "__unbound__"
+import { TaskWorkspaceSelect } from "./task-workspace-select"
 
 export interface TaskWorkspaceMoveProps {
   task: ScheduledTask
@@ -57,21 +45,9 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
   // module-variable read would leave this control describing the previous one.
   const { target: hostTarget } = useSchedulerHostTarget()
   const remoteHost = hostTarget !== "local"
-  const available = useMemo(() => projects.filter((p) => acceptsWorkspaceMove(p)), [projects])
 
-  /**
-   * A task can point at a workspace that was archived or deleted. Radix renders
-   * an EMPTY trigger for a value with no matching item, so the dangling id gets
-   * an item of its own rather than being silently blanked. Naming the id the
-   * task actually holds is the only way the user can tell "unbound" apart from
-   * "bound to something that is gone".
-   */
-  const dangling =
-    task.projectId && !available.some((p) => p.id === task.projectId) ? task.projectId : null
-
-  async function move(next: string) {
-    const targetId = next === UNBOUND ? null : next
-    const target = targetId ? available.find((p) => p.id === targetId) : null
+  async function move(targetId: string | null) {
+    const target = targetId ? projects.find((p) => p.id === targetId) : null
     if (targetId && !acceptsWorkspaceMove(target)) {
       toast.error(t("notSaved"))
       return
@@ -106,28 +82,12 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
 
   return (
     <div className="flex flex-col gap-1" data-testid="task-workspace-move">
-      <Select
-        value={task.projectId ?? UNBOUND}
+      <TaskWorkspaceSelect
+        value={task.projectId ?? null}
         disabled={busy || Boolean(disabledReason)}
-        onValueChange={(next) => void move(next)}
-      >
-        <SelectTrigger aria-label={t("label")} size="sm" title={disabledReason}>
-          <SelectValue placeholder={t("placeholder")} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={UNBOUND}>{t("unbound")}</SelectItem>
-          {available.map((project) => (
-            <SelectItem key={project.id} value={project.id}>
-              {project.name || project.id}
-            </SelectItem>
-          ))}
-          {dangling ? (
-            <SelectItem value={dangling} disabled>
-              {t("missingWorkspace", { id: dangling })}
-            </SelectItem>
-          ) : null}
-        </SelectContent>
-      </Select>
+        title={disabledReason}
+        onChange={(next) => void move(next)}
+      />
       <p className="text-xs text-muted-foreground">
         {disabledReason ?? t(workspaceMoveHint(task))}
       </p>

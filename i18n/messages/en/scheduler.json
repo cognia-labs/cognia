@@ -1452,6 +1452,7 @@
     "placeholder": "Select a workspace",
     "unbound": "Every workspace",
     "missingWorkspace": "Missing workspace ({id})",
+    "createHint": "Where this schedule is listed and runs. Switching workspaces elsewhere does not change it.",
     "hint": "Choose where this schedule appears. Moving it keeps any explicit working directory.",
     "newConversationHint": "New conversations use the selected workspace. An explicit working directory stays the same.",
     "existingConversationHint": "Moving the schedule changes its listing. The conversation keeps its workspace. Archiving either workspace pauses runs.",

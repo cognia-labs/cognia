@@ -4,7 +4,7 @@ export type { ChatPayloadEditorProps } from "./chat-payload-editor"
 export { ExternalAgentPayloadEditor } from "./external-agent-payload-editor"
 export type { ExternalAgentPayloadEditorProps } from "./external-agent-payload-editor"
 
-export { TeamPayloadEditor } from "./team-payload-editor"
+export { squadFitsWorkspace, TeamPayloadEditor } from "./team-payload-editor"
 export type { TeamPayloadEditorProps } from "./team-payload-editor"
 
 export { GoalPayloadEditor } from "./goal-payload-editor"

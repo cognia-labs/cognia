@@ -3,7 +3,7 @@
  */
 
 import "fake-indexeddb/auto"
-import { render, screen, fireEvent } from "@testing-library/react"
+import { act, render, screen, fireEvent } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () =>
@@ -120,6 +120,13 @@ jest.mock("@/components/scheduler/timezone-select", () => ({
 
 // Stub payload-editors module.
 jest.mock("@/components/scheduler/payload-editors", () => ({
+  EMPTY_AGENT_TEAM_DRAFT: { teamId: "sq", ultracode: false },
+  payloadToAgentTeamDraft: () => ({ teamId: "sq", ultracode: false }),
+  agentTeamDraftToPayload: (draft: unknown) => draft,
+  squadFitsWorkspace: (_teamId: string, workspaceId?: string) => workspaceId !== "ws_b",
+  TeamPayloadEditor: ({ draft }: { draft: { teamId: string } }) => (
+    <div data-testid="team-payload-editor">{draft.teamId || "no squad"}</div>
+  ),
   ChatPayloadEditor: () => <div data-testid="chat-payload-editor" />,
   ExternalAgentPayloadEditor: () => <div data-testid="external-agent-payload-editor" />,
   EMPTY_CHAT_LIKE_DRAFT: {},
@@ -133,8 +140,14 @@ jest.mock("@/components/scheduler/payload-editors", () => ({
   workflowDraftToPayload: () => ({ workflowId: "wf1" }),
   isChatLikeTaskType: (t: string) => ["chat", "agent", "skill"].includes(t),
   isStructuredEditableTaskType: (t: string) =>
-    ["chat", "agent", "skill", "external-agent", "workflow"].includes(t),
+    ["chat", "agent", "skill", "external-agent", "workflow", "agent-team"].includes(t),
   DraftValidationError: class extends Error {},
+}))
+
+let mockHostTarget = "local"
+jest.mock("@/hooks/scheduler/use-scheduler-host-target", () => ({
+  ...jest.requireActual("@/hooks/scheduler/use-scheduler-host-target"),
+  useSchedulerHostTarget: () => ({ target: mockHostTarget }),
 }))
 
 jest.mock("@/components/usage/run-estimate-hint", () => ({ RunEstimateHint: jest.fn(() => null) }))
@@ -997,6 +1010,84 @@ describe("TaskForm — excluded dates and condition monitoring", () => {
         }),
       })
     )
+  })
+})
+
+describe("the workspace a new task goes to (W06)", () => {
+  const initialValues = {
+    name: "Nightly",
+    type: "test",
+    trigger: { type: "event", eventType: "x" },
+  } as const
+  const picker = () =>
+    screen.getAllByTestId("select-stub").find((select) => select.textContent?.includes("unbound"))
+  const submit = () => fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+  const mount = (props: Partial<React.ComponentProps<typeof TaskForm>> = {}) => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm initialValues={initialValues} onSubmit={onSubmit} onCancel={jest.fn()} {...props} />
+    )
+    return onSubmit
+  }
+
+  beforeEach(() =>
+    useProjectStore.setState({
+      activeProjectId: "ws_a",
+      projects: [
+        { id: "ws_a", name: "Backend" },
+        { id: "ws_b", name: "Docs" },
+      ] as never,
+    })
+  )
+  afterEach(() => {
+    mockHostTarget = "local"
+    useProjectStore.setState({ activeProjectId: null, projects: [] })
+  })
+
+  it("is the one open when the form opened, shown and sent", () => {
+    const onSubmit = mount()
+    expect(picker()).toHaveValue("ws_a")
+    act(() => useProjectStore.setState({ activeProjectId: "ws_b" }))
+    expect(picker()).toHaveValue("ws_a")
+    submit()
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "ws_a", workspaceResolved: true })
+    )
+  })
+
+  it("is the one its draft names, before the one on screen", () => {
+    const onSubmit = mount({ initialValues: { ...initialValues, projectId: "ws_b" } })
+    submit()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ projectId: "ws_b" }))
+  })
+
+  it("can be none, which is an answer and not a missing one", () => {
+    const onSubmit = mount()
+    fireEvent.click(screen.getByTestId("scheduler-condition-new-commits"))
+    fireEvent.change(picker()!, { target: { value: "__unbound__" } })
+    submit()
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: undefined, workspaceResolved: true })
+    )
+    expect(onSubmit.mock.calls[0][0].config.conditions).toBeUndefined()
+  })
+
+  it("does not keep a Squad of the workspace it left", () => {
+    mount({ initialValues: { ...initialValues, type: "agent-team" } })
+    expect(screen.getByTestId("team-payload-editor")).toHaveTextContent("sq")
+    fireEvent.change(picker()!, { target: { value: "ws_b" } })
+    expect(screen.getByTestId("team-payload-editor")).toHaveTextContent("no squad")
+  })
+
+  it("is left to a paired Host, whose workspaces are not these", () => {
+    mockHostTarget = "paired"
+    const onSubmit = mount({
+      hostForTesting: { platform: "tauri", capabilities: ["sidecar", "shell"] } as never,
+    })
+    expect(picker()).toBeUndefined()
+    submit()
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("workspaceResolved")
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("projectId")
   })
 })
 

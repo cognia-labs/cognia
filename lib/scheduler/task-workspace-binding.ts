@@ -69,7 +69,14 @@ async function defaultSquadWorkspace(squadId: string): Promise<string | null | u
   return useAgentTeamStore.getState().teams[squadId]?.projectId
 }
 
+/**
+ * The workspace open in THIS window. The saved pointer names whichever window
+ * switched last, so it answers only where no window has one of its own.
+ */
 async function defaultActiveWorkspace(): Promise<string | null | undefined> {
+  const { useProjectStore } = await import("@/stores/project/project-store")
+  const { activeProjectId } = useProjectStore.getState()
+  if (activeProjectId) return activeProjectId
   const { resolveScopeProjectId } = await import("@/lib/db/project-scope")
   return resolveScopeProjectId()
 }

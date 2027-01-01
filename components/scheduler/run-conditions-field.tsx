@@ -42,6 +42,36 @@ function compactFilter(filter: IssueBoardFilter): TaskIssueFilter | undefined {
   return kept.length > 0 ? (Object.fromEntries(kept) as TaskIssueFilter) : undefined
 }
 
+/** A view with the filter it has now, in this workspace, on this device. */
+function conditionForView(viewId: string, workspaceId: string | undefined): MatchingIssues {
+  const { overrides, entityFilters } = useIssueViewStore.getState()
+  const view = findIssueView(viewId) ?? BUILTIN_ISSUE_VIEWS[0]
+  const { filter } = resolveIssueViewPreferences(
+    view,
+    overrides[view.id],
+    workspaceId ? entityFilters[view.id]?.[workspaceId] : undefined
+  )
+  const compact = compactFilter(filter)
+  return { kind: "matching-issues", viewId: view.id, ...(compact ? { filter: compact } : {}) }
+}
+
+/**
+ * The same conditions for a task that now belongs to another workspace. A view's
+ * filter can name people, labels and projects of the workspace it was copied
+ * from, so it is copied again; without a workspace there is nothing to read.
+ */
+export function conditionsForWorkspace(
+  conditions: readonly TaskRunCondition[],
+  workspaceId: string | undefined
+): TaskRunCondition[] {
+  if (!workspaceId) return []
+  return conditions.map((condition) =>
+    condition.kind === "matching-issues"
+      ? conditionForView(condition.viewId, workspaceId)
+      : condition
+  )
+}
+
 export function RunConditionsField({
   value,
   onChange,
@@ -56,20 +86,10 @@ export function RunConditionsField({
   const tViews = useTranslations("issues.views")
   const newCommits = value.some(({ kind }) => kind === "new-commits")
   const issues = value.find((entry): entry is MatchingIssues => entry.kind === "matching-issues")
-  const overrides = useIssueViewStore((state) => state.overrides)
-  const entityFilters = useIssueViewStore((state) => state.entityFilters)
-  /** A view with the filter it has now, in this workspace, on this device. */
-  const conditionForView = (viewId: string): MatchingIssues => {
-    const view = findIssueView(viewId) ?? BUILTIN_ISSUE_VIEWS[0]
-    const { filter } = resolveIssueViewPreferences(
-      view,
-      overrides[view.id],
-      workspaceId ? entityFilters[view.id]?.[workspaceId] : undefined
-    )
-    const compact = compactFilter(filter)
-    return { kind: "matching-issues", viewId: view.id, ...(compact ? { filter: compact } : {}) }
-  }
-  const current = issues && conditionForView(issues.viewId)
+  // Read again when the board's own filters change under the open form.
+  useIssueViewStore((state) => state.overrides)
+  useIssueViewStore((state) => state.entityFilters)
+  const current = issues && conditionForView(issues.viewId, workspaceId)
 
   const set = (kind: TaskRunCondition["kind"], condition: TaskRunCondition | null) => {
     const others = value.filter((entry) => entry.kind !== kind)
@@ -89,7 +109,7 @@ export function RunConditionsField({
       checked: issues !== undefined,
       label: t("matchingIssues"),
       hint: t("matchingIssuesHint"),
-      on: conditionForView(DEFAULT_ISSUE_VIEW_ID),
+      on: conditionForView(DEFAULT_ISSUE_VIEW_ID, workspaceId),
     },
   ]
 
@@ -126,7 +146,9 @@ export function RunConditionsField({
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 value={issues.viewId}
-                onValueChange={(viewId) => set("matching-issues", conditionForView(viewId))}
+                onValueChange={(viewId) =>
+                  set("matching-issues", conditionForView(viewId, workspaceId))
+                }
               >
                 <SelectTrigger
                   className="h-9 w-full text-sm sm:w-56"

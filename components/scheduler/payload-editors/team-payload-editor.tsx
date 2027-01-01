@@ -21,13 +21,20 @@ import {
 import { cn } from "@/lib/utils"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { AgentTeamDraft } from "./types"
-import { useProjectStore } from "@/stores/project/project-store"
+
+/** A schedule runs a Squad of its own workspace, or one that belongs to none. */
+export function squadFitsWorkspace(teamId: string, workspaceId: string | undefined): boolean {
+  const owner = useAgentTeamStore.getState().teams[teamId]?.projectId
+  return !workspaceId || !owner || owner === workspaceId
+}
 
 export interface TeamPayloadEditorProps {
   draft: AgentTeamDraft
   onDraftChange: (next: AgentTeamDraft) => void
   errors?: Record<string, string>
   disabled?: boolean
+  /** The workspace the schedule will belong to; absent when it belongs to none. */
+  workspaceId?: string
   testId?: string
   /** Injectable list for tests (bypasses the team store). */
   teamsForTesting?: Array<{ id: string; name: string }>
@@ -38,6 +45,7 @@ export function TeamPayloadEditor({
   onDraftChange,
   errors,
   disabled,
+  workspaceId,
   testId = "team-payload-editor",
   teamsForTesting,
 }: TeamPayloadEditorProps) {
@@ -56,10 +64,9 @@ export function TeamPayloadEditor({
           // Workspace-scoped, like the assignee picker and the fleet console.
           // Offering another workspace's Squad here schedules work that the
           // resolved workspace binding will then attribute somewhere else.
-          const activeProjectId = useProjectStore.getState().activeProjectId
           setTeams(
             Object.values(useAgentTeamStore.getState().teams)
-              .filter((tm) => !activeProjectId || !tm.projectId || tm.projectId === activeProjectId)
+              .filter((tm) => squadFitsWorkspace(tm.id, workspaceId))
               .map((tm) => ({ id: tm.id, name: tm.name }))
           )
         } catch {
@@ -72,7 +79,7 @@ export function TeamPayloadEditor({
     return () => {
       cancelled = true
     }
-  }, [teamsForTesting])
+  }, [teamsForTesting, workspaceId])
 
   function update<K extends keyof AgentTeamDraft>(key: K, value: AgentTeamDraft[K]) {
     onDraftChange({ ...draft, [key]: value })

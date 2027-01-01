@@ -8,7 +8,7 @@ import { EMPTY_ISSUE_FILTER } from "@/lib/issues/board-model"
 import { useIssueViewStore } from "@/stores/issues/issue-view-store"
 import type { TaskRunCondition } from "@/types/scheduler"
 
-import { RunConditionsField } from "./run-conditions-field"
+import { conditionsForWorkspace, RunConditionsField } from "./run-conditions-field"
 
 function mount(initial: TaskRunCondition[] = [], workspaceId: string | undefined = "ws") {
   const onChange = jest.fn()
@@ -32,6 +32,22 @@ const commits = () => screen.getByRole("switch", { name: "The workspace has new 
 const issues = () => screen.getByRole("switch", { name: "An issue is in a view" })
 
 beforeEach(() => useIssueViewStore.getState().reset())
+
+describe("conditionsForWorkspace (W06)", () => {
+  it("copies a view's filter again, and keeps nothing for a task in no workspace", () => {
+    const { setFilter } = useIssueViewStore.getState()
+    setFilter("all", "there", { ...EMPTY_ISSUE_FILTER, issueProjectIds: ["there"] })
+    const conditions: TaskRunCondition[] = [
+      { kind: "new-commits" },
+      { kind: "matching-issues", viewId: "all", filter: { issueProjectIds: ["here"] } },
+    ]
+    expect(conditionsForWorkspace(conditions, "there")).toEqual([
+      { kind: "new-commits" },
+      { kind: "matching-issues", viewId: "all", filter: { issueProjectIds: ["there"] } },
+    ])
+    expect(conditionsForWorkspace(conditions, undefined)).toEqual([])
+  })
+})
 
 describe("RunConditionsField", () => {
   it("adds and removes each condition by itself", () => {

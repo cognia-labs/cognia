@@ -64,6 +64,7 @@ import {
 import {
   ChatPayloadEditor,
   ExternalAgentPayloadEditor,
+  squadFitsWorkspace,
   TeamPayloadEditor,
   GoalPayloadEditor,
   PlanPayloadEditor,
@@ -113,7 +114,11 @@ import {
   parseCronExpression,
 } from "@/lib/scheduler/cron-parser"
 import { TriggerPreview } from "@/components/scheduler/trigger-preview"
-import { RunConditionsField } from "@/components/scheduler/run-conditions-field"
+import {
+  conditionsForWorkspace,
+  RunConditionsField,
+} from "@/components/scheduler/run-conditions-field"
+import { TaskWorkspaceSelect } from "@/components/scheduler/task-workspace-select"
 import { TaskTagsInput } from "@/components/scheduler/task-tags-input"
 import { useProjectStore } from "@/stores/project/project-store"
 import { testNotificationChannel } from "@/lib/scheduler/notification-integration"
@@ -806,6 +811,7 @@ export function TaskForm({
 }: TaskFormProps) {
   const t = useTranslations("scheduler")
   const scheduleId = useId()
+  const workspaceFieldId = useId()
   const tCron = useTranslations("scheduler.cronDescribe")
   // Reuses the settings section's channel labels + webhook copy so the two
   // surfaces cannot drift into naming the same channel differently.
@@ -819,13 +825,19 @@ export function TaskForm({
   }))
   const { initialValues, defaultTimezone, initialForm } = baseline
   const [f, updateForm] = useReducer(formReducer, initialForm)
-  // Where the scheduler will bind the task: an existing one keeps its
-  // workspace, or its lack of one, and a new one takes the open workspace.
+  const { target } = useSchedulerHostTarget()
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
-  const workspaceId =
-    editing || initialValues?.workspaceResolved
-      ? initialValues?.projectId
-      : (initialValues?.projectId ?? activeProjectId ?? undefined)
+  // Fixed when the form opens, like the other seeds: the workspace open in this
+  // window then, or the one its draft names. Another window, or a switch behind
+  // the form, does not change where the task goes.
+  const [chosenWorkspaceId, setChosenWorkspaceId] = useState<string | null | undefined>(
+    initialValues?.projectId ?? activeProjectId ?? undefined
+  )
+  // An existing task keeps its workspace, or its lack of one. Workspace ids mean
+  // nothing on a paired Host, which files a new task itself.
+  const picksWorkspace = !editing && !initialValues?.workspaceResolved && target === "local"
+  const newWorkspaceId = chosenWorkspaceId === undefined ? activeProjectId : chosenWorkspaceId
+  const workspaceId = (picksWorkspace ? newWorkspaceId : initialValues?.projectId) ?? undefined
   const runPreview = useMemo(() => {
     const { trigger, endAt } = taskFormSchedule(
       {
@@ -887,7 +899,6 @@ export function TaskForm({
   // The host whose schedule is being edited (this device or the paired host):
   // task types the host cannot run are shown disabled with the reason —
   // never hidden (Working Rule 7).
-  const { target } = useSchedulerHostTarget()
   const resolvedHost = useSchedulerTargetHost(target)
   const cleanup = f.taskType === "attachment-upload-cleanup"
   const preview = useLiveQuery(async () => {
@@ -1111,6 +1122,17 @@ export function TaskForm({
     })
   }, [])
 
+  // What was picked from one workspace is not offered in another.
+  const handleWorkspaceChange = (next: string | null) => {
+    setChosenWorkspaceId(next)
+    updateForm({
+      conditions: conditionsForWorkspace(f.conditions, next ?? undefined),
+      ...(squadFitsWorkspace(f.agentTeamDraft.teamId, next ?? undefined)
+        ? {}
+        : { agentTeamDraft: { ...f.agentTeamDraft, teamId: "" } }),
+    })
+  }
+
   // Toggle notification channel
   const toggleChannel = useCallback(
     (channel: NotificationChannel) => {
@@ -1270,7 +1292,8 @@ export function TaskForm({
       }
       return onSubmit({ ...original, ...applyTaskEdit(original, changes) })
     }
-    if (initialValues?.projectId) input.projectId = initialValues.projectId
+    if (picksWorkspace) Object.assign(input, { projectId: workspaceId, workspaceResolved: true })
+    else if (initialValues?.projectId) input.projectId = initialValues.projectId
     if (initialValues?.status) input.status = initialValues.status
     await onSubmit(input)
   }
@@ -1384,6 +1407,24 @@ export function TaskForm({
               className="resize-none transition-all focus:ring-2 focus:ring-primary/20"
             />
           </div>
+
+          {picksWorkspace && (
+            <div className="space-y-2">
+              <Label htmlFor={workspaceFieldId} className="text-sm font-medium">
+                {t("workspaceMove.label")}
+              </Label>
+              <TaskWorkspaceSelect
+                id={workspaceFieldId}
+                aria-describedby={`${workspaceFieldId}-hint`}
+                value={newWorkspaceId}
+                onChange={handleWorkspaceChange}
+                disabled={isSubmitting}
+              />
+              <p id={`${workspaceFieldId}-hint`} className="text-xs text-muted-foreground">
+                {t("workspaceMove.createHint")}
+              </p>
+            </div>
+          )}
 
           <TaskTagsInput
             value={f.tags}
@@ -1965,6 +2006,7 @@ export function TaskForm({
             }
             errors={f.payloadFieldErrors}
             disabled={isSubmitting}
+            workspaceId={workspaceId}
             testId="scheduler-task-team-editor"
           />
         )}

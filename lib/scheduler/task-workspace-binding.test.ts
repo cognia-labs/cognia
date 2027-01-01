@@ -5,6 +5,28 @@ import {
   workspaceScopeForSchedulerHost,
 } from "./task-workspace-binding"
 
+let mockOpenHere: string | null = null
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: { getState: () => ({ activeProjectId: mockOpenHere }) },
+}))
+jest.mock("@/lib/db/project-scope", () => ({
+  resolveScopeProjectId: async () => "saved-by-the-last-window",
+}))
+
+describe("the workspace on screen", () => {
+  const input = { type: "chat", payload: { prompt: "test" }, createdBy: { kind: "user" } } as const
+
+  it("is this window's, not the one another window saved (W06)", async () => {
+    mockOpenHere = "open-here"
+    await expect(resolveTaskWorkspace(input)).resolves.toBe("open-here")
+  })
+
+  it("is the saved one where no window has its own", async () => {
+    mockOpenHere = null
+    await expect(resolveTaskWorkspace(input)).resolves.toBe("saved-by-the-last-window")
+  })
+})
+
 const deps = (over: Partial<Parameters<typeof resolveTaskWorkspace>[1]> = {}) => ({
   sessionWorkspace: async () => null,
   activeWorkspace: async () => null,
