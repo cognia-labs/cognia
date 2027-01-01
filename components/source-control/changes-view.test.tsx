@@ -617,9 +617,12 @@ describe("ChangesView", () => {
         keys: "[MouseRight]",
         target: screen.getByTestId("change-item-a.ts"),
       })
-      await user.click(await screen.findByTestId("list-menu-a.ts"))
-      // jsdom has no layout, so the pointer's way into the submenu closes it.
-      fireEvent.click(await screen.findByTestId("list-new-a.ts"))
+      // By keyboard: jsdom has no layout, so the pointer's way into the submenu closes it.
+      const menu = await screen.findByTestId("list-menu-a.ts")
+      act(() => menu.focus())
+      await user.keyboard("{ArrowRight}")
+      await waitFor(() => expect(screen.getByTestId("list-new-a.ts")).toHaveFocus())
+      await user.keyboard("{Enter}")
       await user.type(await screen.findByTestId("change-list-name"), "Login")
       await user.click(screen.getByTestId("change-list-confirm"))
       expect(lists().lists).toMatchObject([{ name: "Login", paths: ["a.ts"] }])
