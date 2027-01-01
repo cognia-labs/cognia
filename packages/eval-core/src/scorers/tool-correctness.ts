@@ -3,8 +3,14 @@
  *
  * Mirrors the fine-grained tool-use metric family from TRAJECT-Bench / BFCL /
  * DeepEval `ToolCorrectness`: selection accuracy, argument correctness, call
- * order, and redundancy. All four are pure functions over an {@link EvalSample}
- * so they run in the CI deterministic tier every change.
+ * order, redundancy, and whether the expected tools returned. All are pure
+ * functions over an {@link EvalSample} so they run in the CI deterministic tier
+ * every change.
+ *
+ * Looking a tool up ({@link isToolDiscovery}) is how a run reaches a tool that
+ * was not in its request, decided by a setting and the size of the tool set.
+ * It is no choice of a wrong tool, so it is left out of the verdicts and
+ * counted on its own; the selection score keeps the value of the whole path.
  *
  * Reference-based scorers (selection / args / order) return a `not-applicable`
  * Score when the case carries no matching reference, rather than throwing —
@@ -55,6 +61,47 @@ export function matchToolArguments(
       )
 }
 
+const DISCOVERY_TOOLS: ReadonlySet<string> = new Set([
+  "ToolSearch",
+  "tool_search",
+  // Recorded under its own name only when it named no tool to run.
+  "call_deferred_tool",
+])
+
+/** A call that looks for a tool rather than doing the task. */
+export function isToolDiscovery(name: string): boolean {
+  return DISCOVERY_TOOLS.has(name)
+}
+
+/** The calls in order that a reference judges: lookups count only where it names one. */
+export function judgedToolNames(sample: EvalSample, expected: readonly string[]): string[] {
+  return [...sample.toolCalls]
+    .sort((a, b) => a.index - b.index)
+    .map((call) => call.name)
+    .filter((name) => !isToolDiscovery(name) || expected.includes(name))
+}
+
+/** Counts that tell how a run got to its result, apart from whether it was right. */
+export interface ToolUseCounts {
+  /** Calls that did the task's work. */
+  calls: number
+  discoveryCalls: number
+  /** Of `calls`, those that came back as an error. */
+  erroredCalls: number
+  /** Of all calls, those repeating an earlier one with the same arguments. */
+  repeatedCalls: number
+}
+
+export function countToolUse(sample: EvalSample): ToolUseCounts {
+  const work = sample.toolCalls.filter((call) => !isToolDiscovery(call.name))
+  return {
+    calls: work.length,
+    discoveryCalls: sample.toolCalls.length - work.length,
+    erroredCalls: work.filter((call) => call.errored).length,
+    repeatedCalls: comparedRepeats(sample).repeated,
+  }
+}
+
 function uniqueOrdered(names: string[]): string[] {
   const seen = new Set<string>()
   const out: string[] = []
@@ -88,28 +135,79 @@ export const toolSelectionScorer: Scorer = {
     if (!expected) {
       return notApplicable(this.id, "no expectedTools reference")
     }
-    const expectedSet = uniqueOrdered(expected)
-    const calledSet = uniqueOrdered(sample.toolCalls.map((t) => t.name))
-    const expectedLookup = new Set(expectedSet)
-    const calledLookup = new Set(calledSet)
-    const tp = calledSet.filter((n) => expectedLookup.has(n)).length
-    const precision = calledSet.length > 0 ? tp / calledSet.length : 0
-    const recall = expectedSet.length > 0 ? tp / expectedSet.length : 0
-    const value =
-      !expectedSet.length && !calledSet.length
-        ? 1
-        : precision + recall > 0
-          ? (2 * precision * recall) / (precision + recall)
-          : 0
-    const missingTools = expectedSet.filter((n) => !calledLookup.has(n))
-    const extraTools = calledSet.filter((n) => !expectedLookup.has(n))
+    const names = judgedToolNames(sample, expected)
+    const { precision, recall, value } = setMatch(names, expected)
+    const expectedLookup = new Set(expected)
+    const calledLookup = new Set(names)
     return {
       scorerId: this.id,
       dimension: "tool-use",
       status: "scored",
       value,
       passed: value >= 1,
-      metadata: { precision, recall, missingTools, extraTools },
+      metadata: {
+        precision,
+        recall,
+        missingTools: uniqueOrdered(expected).filter((n) => !calledLookup.has(n)),
+        extraTools: uniqueOrdered(names).filter((n) => !expectedLookup.has(n)),
+        /** The same score over every call, lookups included. */
+        pathValue: setMatch(
+          sample.toolCalls.map((call) => call.name),
+          expected
+        ).value,
+        ...(names.length > 0 && expected.length > 0
+          ? { firstTool: names[0], firstToolExpected: expectedLookup.has(names[0]) }
+          : {}),
+      },
+    }
+  },
+}
+
+/** Set F1 of the called names against the expected ones. */
+function setMatch(
+  called: readonly string[],
+  expected: readonly string[]
+): { precision: number; recall: number; value: number } {
+  const calledSet = new Set(called)
+  const expectedSet = new Set(expected)
+  const tp = [...calledSet].filter((n) => expectedSet.has(n)).length
+  const precision = calledSet.size > 0 ? tp / calledSet.size : 0
+  const recall = expectedSet.size > 0 ? tp / expectedSet.size : 0
+  const value =
+    !expectedSet.size && !calledSet.size
+      ? 1
+      : precision + recall > 0
+        ? (2 * precision * recall) / (precision + recall)
+        : 0
+  return { precision, recall, value }
+}
+
+/**
+ * Whether each expected tool worked at least once. Selection is about the name
+ * alone: the right tool called and failing every time scores 1 there.
+ */
+export const toolSuccessScorer: Scorer = {
+  id: "tool-success",
+  dimension: "tool-use",
+  requiresLlm: false,
+  gating: true,
+  score(sample: EvalSample, evalCase: EvalCase): Score {
+    const expected = new Set(evalCase.reference?.expectedTools ?? [])
+    if (expected.size === 0) {
+      return notApplicable(this.id, "the case expects no tool")
+    }
+    const succeeded = new Set(
+      sample.toolCalls.filter((call) => !call.errored).map((call) => call.name)
+    )
+    const failedTools = [...expected].filter((name) => !succeeded.has(name))
+    const value = (expected.size - failedTools.length) / expected.size
+    return {
+      scorerId: this.id,
+      dimension: "tool-use",
+      status: "scored",
+      value,
+      passed: failedTools.length === 0,
+      metadata: { failedTools, ...countToolUse(sample) },
     }
   },
 }
@@ -177,7 +275,7 @@ export const toolOrderScorer: Scorer = {
     if (!expected) {
       return notApplicable(this.id, "no expectedTools reference")
     }
-    const called = [...sample.toolCalls].sort((x, y) => x.index - y.index).map((t) => t.name)
+    const called = judgedToolNames(sample, expected)
     const lcs = lcsLength(called, expected)
     const value = expected.length > 0 ? lcs / expected.length : Number(!called.length)
     return {
@@ -189,6 +287,37 @@ export const toolOrderScorer: Scorer = {
       metadata: { lcs, expectedLength: expected.length },
     }
   },
+}
+
+/** How many calls have known arguments, and how many of those repeat an earlier call. */
+function comparedRepeats(sample: EvalSample): { compared: number; repeated: number } {
+  // Distinguish unknown, genuinely empty `{}`, and preimage-free equivalence
+  // groups (audit A13). Legacy callers omitting `argsKnown` keep empty `args`
+  // without `argsGroup` / `argsDigest` as unknown.
+  const isComparable = (tc: EvalSample["toolCalls"][number]): boolean => {
+    if (tc.argsKnown === false) return false
+    if (tc.argsKnown === true) return true
+    return (
+      typeof tc.argsGroup === "number" || Boolean(tc.argsDigest) || Object.keys(tc.args).length > 0
+    )
+  }
+  const known = sample.toolCalls.filter(isComparable)
+  const seen = new Set<string>()
+  let repeated = 0
+  for (const tc of known) {
+    // Prefer `argsGroup` when present so calls within one trace remain
+    // comparable even if one call's `inputPreview` was PII-redacted and another's wasn't.
+    const hasRawArgs = Object.keys(tc.args).length > 0
+    const key =
+      typeof tc.argsGroup === "number"
+        ? `${tc.name}#g${tc.argsGroup}`
+        : !hasRawArgs && tc.argsDigest
+          ? `${tc.name}#${tc.argsDigest}`
+          : `${tc.name}::${stableStringify(tc.args)}`
+    if (seen.has(key)) repeated += 1
+    else seen.add(key)
+  }
+  return { compared: known.length, repeated }
 }
 
 export const redundancyScorer: Scorer = {
@@ -210,42 +339,15 @@ export const redundancyScorer: Scorer = {
         metadata: { redundantCount: 0, totalCalls: 0 },
       }
     }
-    // Distinguish unknown, genuinely empty `{}`, and preimage-free equivalence
-    // groups (audit A13). Legacy callers omitting `argsKnown` keep empty `args`
-    // without `argsGroup` / `argsDigest` as unknown.
-    const isComparable = (tc: EvalSample["toolCalls"][number]): boolean => {
-      if (tc.argsKnown === false) return false
-      if (tc.argsKnown === true) return true
-      return (
-        typeof tc.argsGroup === "number" ||
-        Boolean(tc.argsDigest) ||
-        Object.keys(tc.args).length > 0
-      )
-    }
-    const known = sample.toolCalls.filter(isComparable)
-    const argsUnknownCount = total - known.length
-    if (known.length === 0) {
+    const { compared, repeated } = comparedRepeats(sample)
+    const argsUnknownCount = total - compared
+    if (compared === 0) {
       return {
         ...notApplicable(this.id, "tool arguments were not recorded"),
         metadata: { redundantCount: 0, totalCalls: total, argsUnknownCount },
       }
     }
-    const seen = new Set<string>()
-    let redundant = 0
-    for (const tc of known) {
-      // Prefer `argsGroup` when present so calls within one trace remain
-      // comparable even if one call's `inputPreview` was PII-redacted and another's wasn't.
-      const hasRawArgs = Object.keys(tc.args).length > 0
-      const key =
-        typeof tc.argsGroup === "number"
-          ? `${tc.name}#g${tc.argsGroup}`
-          : !hasRawArgs && tc.argsDigest
-            ? `${tc.name}#${tc.argsDigest}`
-            : `${tc.name}::${stableStringify(tc.args)}`
-      if (seen.has(key)) redundant += 1
-      else seen.add(key)
-    }
-    const value = (known.length - redundant) / known.length
+    const value = (compared - repeated) / compared
     return {
       scorerId: this.id,
       dimension: "tool-use",
@@ -253,9 +355,9 @@ export const redundancyScorer: Scorer = {
       value,
       passed: value >= 1,
       metadata: {
-        redundantCount: redundant,
+        redundantCount: repeated,
         totalCalls: total,
-        comparedCalls: known.length,
+        comparedCalls: compared,
         argsUnknownCount,
       },
     }

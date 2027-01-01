@@ -14,6 +14,7 @@ import {
   toolArgsScorer,
   toolOrderScorer,
   redundancyScorer,
+  toolSuccessScorer,
 } from "./tool-correctness"
 import { trajectoryScorer, makeTrajectoryScorer } from "./trajectory"
 import { assertionScorer } from "./assertion"
@@ -27,6 +28,7 @@ export {
   toolArgsScorer,
   toolOrderScorer,
   redundancyScorer,
+  toolSuccessScorer,
   trajectoryScorer,
   makeTrajectoryScorer,
   assertionScorer,
@@ -63,6 +65,7 @@ export interface DeterministicScorerOptions {
 export function deterministicScorers(options: DeterministicScorerOptions = {}): Scorer[] {
   return [
     toolSelectionScorer,
+    toolSuccessScorer,
     toolArgsScorer,
     toolOrderScorer,
     redundancyScorer,

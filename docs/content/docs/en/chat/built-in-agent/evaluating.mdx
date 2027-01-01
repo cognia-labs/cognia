@@ -25,10 +25,12 @@ Every run is scored across `EvalDimension` (`packages/plugin-contract/src/types/
 
 | Dimension | What it measures | Scorers | Needs LLM |
 | --- | --- | --- | --- |
-| `tool-use` | Right tool, right args, right order, no redundancy; whole-trajectory match | `toolSelectionScorer` / `toolArgsScorer` / `toolOrderScorer` / `redundancyScorer` / `trajectoryScorer` | no |
+| `tool-use` | Right tool, and it worked; right args, right order, no redundancy; whole-trajectory match | `toolSelectionScorer` / `toolSuccessScorer` / `toolArgsScorer` / `toolOrderScorer` / `redundancyScorer` / `trajectoryScorer` | no |
 | `response-quality` | Task completion, instruction following | `makeJudgeScorer({criterion, rubric})` | yes |
 | `rag` | Faithfulness, answer relevancy, context precision / recall | `makeRagScorer({metric})` | partly |
 | `cost` | Tokens / USD / wall-clock / step count | `costScorer` / `makeCostScorer({budget})` | no |
+
+Looking a tool up (`ToolSearch`) depends on a setting and the size of the tool set, so it does not count for or against a run. The report counts lookups, failed calls and repeats, and shows how often the first tool was an expected one and what each passed attempt cost. `tool-selection` keeps the score over every call in `pathValue`.
 
 Quick sets: `deterministicScorers({costBudget?})` (L1+L2, runs in CI with no provider key) and `llmScorers({client, includeRag?})` (L3 judge + RAG). Judges are binary pass/fail, one criterion each, cross-model (the judge model differs from the model under test), with position-bias swap and fail-open parsing.
 

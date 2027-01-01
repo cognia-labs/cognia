@@ -35,6 +35,7 @@ export interface ScorerCatalogEntry {
  */
 export const SCORER_CATALOG: readonly ScorerCatalogEntry[] = [
   { id: "tool-selection", dimension: "tool-use", requiresLlm: false, gating: true },
+  { id: "tool-success", dimension: "tool-use", requiresLlm: false, gating: true },
   { id: "tool-args", dimension: "tool-use", requiresLlm: false, gating: true },
   { id: "tool-order", dimension: "tool-use", requiresLlm: false, gating: true },
   { id: "tool-redundancy", dimension: "tool-use", requiresLlm: false, gating: true },

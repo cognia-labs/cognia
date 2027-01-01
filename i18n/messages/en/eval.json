@@ -718,6 +718,10 @@
     "judgeUsage": "Judge cost ({count} calls)",
     "ragMap": "Mean AP@K (ranked chunks)",
     "abstention": "Correct abstentions",
+    "toolUse": "Tool calls",
+    "toolUseValue": "{calls} ({errors} failed, {repeats} repeated), {lookups} lookups",
+    "firstTool": "First tool was an expected one",
+    "costPerPass": "Cost per passed attempt",
     "agentOutput": "Agent answer",
     "back": "Back",
     "calibration": {
@@ -812,6 +816,7 @@
     "tool-order": "Tool order",
     "tool-redundancy": "Tool redundancy",
     "tool-selection": "Tool selection",
+    "tool-success": "Expected tools succeeded",
     "trajectory-unordered": "Trajectory (unordered)"
   },
   "scorerPicker": {

@@ -383,6 +383,21 @@ export interface EvalReport {
     noAnswerCases: number
     abstentionRate?: number
   }
+  /**
+   * How the run used its tools, apart from whether it was right. Absent when no
+   * attempt called one.
+   */
+  toolUse?: {
+    /** Calls that did the task's work; looking a tool up is `discoveryCalls`. */
+    calls: number
+    discoveryCalls: number
+    erroredCalls: number
+    repeatedCalls: number
+    /** Of the attempts judged on an expected tool, how often the first work call was one. */
+    firstToolRate?: number
+  }
+  /** What the target spent for each attempt that passed, failed attempts included. */
+  costPerPassUsd?: number
   totalCostUsd: number
   avgLatencyMs: number
   createdAt: number
@@ -391,7 +406,7 @@ export interface EvalReport {
    * partial-case reliability, tool expectations and judge accounting.
    * Earlier versions are read-only.
    */
-  scoringVersion?: 3 | 4
+  scoringVersion?: 3 | 4 | 5
   /**
    * How far the run got. Written as `"running"` BEFORE the first case, then
    * overwritten when it settles.

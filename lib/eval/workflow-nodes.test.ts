@@ -17,7 +17,7 @@ jest.mock("@/lib/db/eval-runs", () => ({
       return {
         runId: "r1",
         datasetId: "d1",
-        scoringVersion: 4,
+        scoringVersion: 5,
         passAt1: 0.9,
         passHatK: 0.8,
         totalCostUsd: 0.4,
@@ -29,7 +29,7 @@ jest.mock("@/lib/db/eval-runs", () => ({
       return {
         runId: "r-ungraded",
         datasetId: "d1",
-        scoringVersion: 4,
+        scoringVersion: 5,
         caseCount: 4,
         gradedCaseCount: 0,
         ungradedCaseCount: 4,

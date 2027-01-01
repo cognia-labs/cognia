@@ -22515,7 +22515,9 @@
         "setId": "Calibration set"
       },
       "caseColumn": "Case",
+      "costPerPass": "Cost per passed attempt",
       "fail": "Fail",
+      "firstTool": "First tool was an expected one",
       "gateFailed": "Gate failed",
       "gatePassed": "Gate passed",
       "graded": "{graded} graded · {ungraded} ungraded",
@@ -22542,6 +22544,8 @@
         "running": "Running",
         "scored": "Scored"
       },
+      "toolUse": "Tool calls",
+      "toolUseValue": "{calls} ({errors} failed, {repeats} repeated), {lookups} lookups",
       "traceCollection": "Trace collection took {ms} ms",
       "ungraded": "Ungraded",
       "ungradedHint": "{count} case(s) had no applicable scorer, so they are excluded from the pass rates above. Add a reference (expected output, tools or context) or select a scorer that can grade them.",
@@ -22595,6 +22599,7 @@
       "tool-order": "Tool order",
       "tool-redundancy": "Tool redundancy",
       "tool-selection": "Tool selection",
+      "tool-success": "Expected tools succeeded",
       "trajectory-unordered": "Trajectory (unordered)"
     },
     "scorerPicker": {

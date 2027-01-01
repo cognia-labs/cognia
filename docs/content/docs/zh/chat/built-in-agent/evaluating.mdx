@@ -22,10 +22,12 @@ Cognia 内置使用 TS 实现、在进程内运行的 **eval 引擎**（`lib/ai/
 
 | 维度 | 测什么 | Scorer | 需 LLM |
 | --- | --- | --- | --- |
-| `tool-use` | 选对工具、参数对、顺序对、不冗余；整体轨迹匹配 | `toolSelectionScorer` / `toolArgsScorer` / `toolOrderScorer` / `redundancyScorer` / `trajectoryScorer` | 否 |
+| `tool-use` | 选对工具且执行成功；参数对、顺序对、不冗余；整体轨迹匹配 | `toolSelectionScorer` / `toolSuccessScorer` / `toolArgsScorer` / `toolOrderScorer` / `redundancyScorer` / `trajectoryScorer` | 否 |
 | `response-quality` | 任务完成度、指令遵循 | `makeJudgeScorer({criterion, rubric})` | 是 |
 | `rag` | 忠实度、回答相关性、上下文精确率 / 召回率 | `makeRagScorer({metric})` | 部分 |
 | `cost` | Token / 美元 / 墙钟 / 步数 | `costScorer` / `makeCostScorer({budget})` | 否 |
+
+查找工具（`ToolSearch`）取决于设置和工具集大小，因此不影响一次运行的通过与否。报告另行统计查找次数、失败调用和重复调用，并显示首个工具即为期望工具的比例，以及每次通过的成本。`tool-selection` 在 `pathValue` 中保留包含全部调用的得分。
 
 快捷集：`deterministicScorers({costBudget?})`（L1+L2，无 provider key 即可在 CI 跑）与 `llmScorers({client, includeRag?})`（L3 judge + RAG）。Judge 一律二元 pass/fail、一个 judge 只评一个维度、**跨模型评判**（judge 模型 ≠ 被测模型），并做 position-bias 换序、解析失败 fail-open。
 

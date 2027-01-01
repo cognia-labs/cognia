@@ -4,7 +4,10 @@ import {
   toolArgsScorer,
   toolOrderScorer,
   redundancyScorer,
+  toolSuccessScorer,
+  countToolUse,
 } from "./tool-correctness"
+import { trajectoryScorer } from "./trajectory"
 
 function call(name: string, index: number, args: Record<string, unknown> = {}): EvalToolCall {
   return { name, index, args }
@@ -76,6 +79,74 @@ describe("toolSelectionScorer", () => {
     )
     expect(score.value).toBeLessThan(1)
     expect(score.metadata?.extraTools).toEqual(["Bash", "Edit"])
+  })
+})
+
+describe("tool lookups and results", () => {
+  const c = makeCase({ reference: { expectedTools: ["git_status"] } })
+  const direct = sample([call("git_status", 0)])
+  const lookedUp = sample([call("ToolSearch", 0, { query: "git" }), call("git_status", 1)])
+  const failing = sample([{ ...call("git_status", 0), errored: true }])
+
+  it("judges a looked-up call like a direct one and keeps the score of the whole path", async () => {
+    for (const run of [direct, lookedUp]) {
+      expect(await toolSelectionScorer.score(run, c)).toMatchObject({ value: 1, passed: true })
+      expect(await trajectoryScorer.score(run, c)).toMatchObject({ value: 1, passed: true })
+    }
+    const score = await toolSelectionScorer.score(lookedUp, c)
+    expect(score.metadata?.pathValue).toBeCloseTo(2 / 3)
+    expect(score.metadata).toMatchObject({ firstTool: "git_status", firstToolExpected: true })
+  })
+
+  it("says when the first work call was a wrong tool", async () => {
+    const score = await toolSelectionScorer.score(
+      sample([call("ToolSearch", 0), call("git_log", 1), call("git_status", 2)]),
+      c
+    )
+    expect(score).toMatchObject({
+      passed: false,
+      metadata: { firstTool: "git_log", firstToolExpected: false, extraTools: ["git_log"] },
+    })
+  })
+
+  it("lets a lookup pass a case that expects no tool, and another tool fail it", async () => {
+    const none = makeCase({ reference: { expectedTools: [] } })
+    expect((await toolSelectionScorer.score(sample([call("ToolSearch", 0)]), none)).passed).toBe(
+      true
+    )
+    expect((await toolSelectionScorer.score(direct, none)).passed).toBe(false)
+  })
+
+  it("judges the lookup itself when the reference names it", async () => {
+    const wantsLookup = makeCase({ reference: { expectedTools: ["ToolSearch", "git_status"] } })
+    expect((await toolSelectionScorer.score(lookedUp, wantsLookup)).passed).toBe(true)
+    expect((await toolSelectionScorer.score(direct, wantsLookup)).passed).toBe(false)
+  })
+
+  it("fails a run whose expected tool never worked, though it chose the right one", async () => {
+    expect((await toolSelectionScorer.score(failing, c)).passed).toBe(true)
+    expect(await toolSuccessScorer.score(failing, c)).toMatchObject({
+      status: "scored",
+      value: 0,
+      passed: false,
+      metadata: { failedTools: ["git_status"], calls: 1, erroredCalls: 1 },
+    })
+    const recovered = sample([...failing.toolCalls, call("git_status", 1)])
+    expect((await toolSuccessScorer.score(recovered, c)).passed).toBe(true)
+    expect((await toolSuccessScorer.score(direct, makeCase())).status).toBe("not-applicable")
+  })
+
+  it("counts work, lookups, errors and repeats apart", () => {
+    expect(
+      countToolUse(
+        sample([
+          call("ToolSearch", 0, { query: "git" }),
+          { ...call("git_log", 1, { n: 1 }), errored: true },
+          call("git_log", 2, { n: 1 }),
+          call("git_status", 3),
+        ])
+      )
+    ).toEqual({ calls: 3, discoveryCalls: 1, erroredCalls: 1, repeatedCalls: 1 })
   })
 })
 

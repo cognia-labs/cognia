@@ -22,7 +22,7 @@ const RUN = {
   totalCostUsd: 0.5,
   avgLatencyMs: 100,
   createdAt: 1717400000000,
-  scoringVersion: 4 as const,
+  scoringVersion: 5 as const,
   status: "completed" as const,
 }
 

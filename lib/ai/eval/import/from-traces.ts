@@ -7,6 +7,7 @@
 
 import type { EvalCase } from "@cognia/plugin-contract/types/eval/eval"
 import type { ImportPreview } from "@cognia/eval-core/domain/import"
+import { isToolDiscovery } from "@cognia/eval-core/scorers/tool-correctness"
 import type { TraceSummary } from "../trace-summary"
 import type { MappingDeps } from "./field-mapping"
 
@@ -59,6 +60,7 @@ export function tracesToCases(
       skipped.push({ row: index, reason: "empty trace preview" })
       return
     }
+    const observedTools = summary.toolNames.filter((name) => !isToolDiscovery(name))
     const ts = deps.now()
     cases.push({
       id: "trace-" + summary.traceId,
@@ -69,7 +71,8 @@ export function tracesToCases(
       sourceTraceId: summary.traceId,
       createdAt: ts,
       updatedAt: ts,
-      ...(summary.toolNames.length > 0 ? { metadata: { observedTools: summary.toolNames } } : {}),
+      // Looking a tool up depends on how the run was set up, so it is not expected of the next one.
+      ...(observedTools.length > 0 ? { metadata: { observedTools } } : {}),
     })
   })
   return { cases, skipped }

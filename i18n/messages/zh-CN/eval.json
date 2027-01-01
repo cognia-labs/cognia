@@ -718,6 +718,10 @@
     "judgeUsage": "裁判费用（{count} 次调用）",
     "ragMap": "平均 AP@K（按检索顺序）",
     "abstention": "无答案拒答率",
+    "toolUse": "工具调用",
+    "toolUseValue": "{calls} 次（失败 {errors}，重复 {repeats}），查找工具 {lookups} 次",
+    "firstTool": "首个工具即为期望工具",
+    "costPerPass": "每次通过的成本",
     "agentOutput": "模型回答",
     "back": "返回",
     "calibration": {
@@ -812,6 +816,7 @@
     "tool-order": "工具调用顺序",
     "tool-redundancy": "工具冗余",
     "tool-selection": "工具选择",
+    "tool-success": "期望工具执行成功",
     "trajectory-unordered": "轨迹（无序）"
   },
   "scorerPicker": {

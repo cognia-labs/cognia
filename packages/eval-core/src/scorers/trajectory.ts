@@ -16,7 +16,7 @@
  * treats a trajectory as either matching or not.
  */
 
-import { matchToolArguments } from "./tool-correctness"
+import { judgedToolNames, matchToolArguments } from "./tool-correctness"
 import type { EvalCase, EvalSample, Score, Scorer } from "../domain/eval"
 
 export type TrajectoryMode = "strict" | "unordered" | "superset" | "subset"
@@ -67,7 +67,7 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
           error: "not-applicable: no expectedTools reference",
         }
       }
-      const calledSeq = [...sample.toolCalls].sort((a, b) => a.index - b.index).map((t) => t.name)
+      const calledSeq = judgedToolNames(sample, expected)
       const calledSet = new Set(calledSeq)
       const expectedSet = new Set(expected)
 

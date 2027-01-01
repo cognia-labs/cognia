@@ -35,6 +35,18 @@ describe("tracesToCases", () => {
     expect(out.skipped).toHaveLength(1)
   })
 
+  it("does not offer a tool lookup as an expected tool", () => {
+    const [found, lookedOnly] = tracesToCases(
+      [
+        summary({ traceId: "a", toolNames: ["ToolSearch", "git_status"] }),
+        summary({ traceId: "b", toolNames: ["ToolSearch"] }),
+      ],
+      deps
+    ).cases
+    expect(found.metadata).toEqual({ observedTools: ["git_status"] })
+    expect(lookedOnly.metadata).toBeUndefined()
+  })
+
   it("filters by toolNames / time window / explicit ids", () => {
     const list = [
       summary({ traceId: "a", startTime: 100, toolNames: ["Read"] }),

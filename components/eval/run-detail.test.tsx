@@ -85,7 +85,7 @@ const RUN = {
   totalCostUsd: 0.12,
   avgLatencyMs: 800,
   createdAt: 1717400000000,
-  scoringVersion: 4 as const,
+  scoringVersion: 5 as const,
 }
 
 function agg(scorerId: string, over: Record<string, number> = {}) {
@@ -498,6 +498,14 @@ it("shows inconclusive evidence and makes every repetition available for review"
     ungradedCaseCount: 2,
     judgeUsage: { calls: 2, costUsd: 0.2, costStatus: "estimated" },
     rag: { meanAveragePrecisionAtK: 0.5, abstentionRate: 1 },
+    toolUse: {
+      calls: 3,
+      discoveryCalls: 1,
+      erroredCalls: 1,
+      repeatedCalls: 0,
+      firstToolRate: 0.5,
+    },
+    costPerPassUsd: 0.25,
   })
   ;(useEvalRunCaseResults as jest.Mock).mockReturnValue([
     {
@@ -521,6 +529,9 @@ it("shows inconclusive evidence and makes every repetition available for review"
   expect(screen.getByRole("alert")).toHaveTextContent(/no case produced a verdict/)
   expect(screen.getByText("ragMap")).toBeVisible()
   expect(screen.getByText("abstention")).toBeVisible()
+  expect(screen.getByTestId("run-tool-use")).toHaveTextContent("toolUseValue")
+  expect(screen.getByText("50%")).toBeVisible()
+  expect(screen.getByText(/0\.2500/)).toBeVisible()
   expect(screen.getByText(/judgeUsage/)).toBeVisible()
   expect(table().getByText("output-2")).toBeInTheDocument()
 })

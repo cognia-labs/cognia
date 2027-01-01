@@ -97,6 +97,79 @@ describe("repetitionVerdict", () => {
   })
 })
 
+describe("tool use and cost per pass", () => {
+  const call = (name: string, index: number, errored = false) => ({
+    name,
+    args: {},
+    index,
+    ...(errored ? { errored } : {}),
+  })
+  const known = {
+    usage: "known" as const,
+    cost: "known" as const,
+    latency: "known" as const,
+  }
+  const first = (expected: boolean): Score => ({
+    ...sc("tool-selection", expected ? 1 : 0, expected),
+    metadata: { firstToolExpected: expected },
+  })
+
+  it("totals lookups and errors, and charges failed attempts to the ones that passed", () => {
+    const report = build([
+      {
+        caseId: "a",
+        repetitions: [
+          rep(
+            [first(true)],
+            sample({
+              costUsd: 0.02,
+              metricAvailability: known,
+              toolCalls: [call("ToolSearch", 0), call("git_status", 1)],
+            })
+          ),
+        ],
+      },
+      {
+        caseId: "b",
+        repetitions: [
+          rep(
+            [first(false)],
+            sample({
+              costUsd: 0.06,
+              metricAvailability: known,
+              toolCalls: [call("git_log", 0, true)],
+            })
+          ),
+        ],
+      },
+    ])
+    expect(report.toolUse).toEqual({
+      calls: 2,
+      discoveryCalls: 1,
+      erroredCalls: 1,
+      repeatedCalls: 0,
+      firstToolRate: 0.5,
+    })
+    expect(report.costPerPassUsd).toBeCloseTo(0.08)
+  })
+
+  it("says nothing about tools never called, or a cost that is not known", () => {
+    const report = build([
+      {
+        caseId: "a",
+        repetitions: [
+          rep(
+            [sc("s1", 1, true)],
+            sample({ metricAvailability: { ...known, cost: "unavailable" } })
+          ),
+        ],
+      },
+    ])
+    expect(report.toolUse).toBeUndefined()
+    expect(report.costPerPassUsd).toBeUndefined()
+  })
+})
+
 describe("scoringVersion", () => {
   it("stamps the current scoring semantics on a freshly built report", () => {
     expect(build([{ caseId: "a", repetitions: [rep([sc("s1", 1, true)])] }]).scoringVersion).toBe(

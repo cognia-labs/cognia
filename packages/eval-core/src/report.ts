@@ -37,9 +37,10 @@ import type {
   Score,
   ScorerAggregate,
 } from "./domain/eval"
+import { countToolUse } from "./scorers/tool-correctness"
 
 /** The current scoring semantics — stamped on every report this file builds. */
-export const SCORING_VERSION = 4 as const
+export const SCORING_VERSION = 5 as const
 
 /**
  * True when the run did not finish, so its rates cover only the cases that DID
@@ -141,6 +142,10 @@ export function buildReport(input: BuildReportInput): EvalReport {
   let precisionSum = 0
   let noAnswerCases = 0
   let abstained = 0
+  const toolUse = { calls: 0, discoveryCalls: 0, erroredCalls: 0, repeatedCalls: 0 }
+  let firstToolJudged = 0
+  let firstToolExpected = 0
+  let passedRepetitionCount = 0
   let latencySum = 0
   let sampleCount = 0
   let latencySampleCount = 0
@@ -175,7 +180,12 @@ export function buildReport(input: BuildReportInput): EvalReport {
         latencySampleCount += 1
       }
       sampleCount += 1
-      if (repetitionVerdict(rep) !== "ungraded") gradedRepetitionCount += 1
+      const verdict = repetitionVerdict(rep)
+      if (verdict !== "ungraded") gradedRepetitionCount += 1
+      if (verdict === "pass") passedRepetitionCount += 1
+      const counts = countToolUse(rep.sample)
+      for (const field of Object.keys(toolUse) as (keyof typeof toolUse)[])
+        toolUse[field] += counts[field]
       if (missingRequiredScore(rep)) missingRequiredRepetitionCount++
       const failed = sampleExecutionFailed(rep.sample)
       if (failed) executionFailureCount += 1
@@ -209,6 +219,10 @@ export function buildReport(input: BuildReportInput): EvalReport {
             noAnswerCases++
             if (score.metadata.abstained) abstained++
           }
+        }
+        if (typeof score.metadata?.firstToolExpected === "boolean") {
+          firstToolJudged += 1
+          if (score.metadata.firstToolExpected) firstToolExpected += 1
         }
         const slot = acc.get(score.scorerId) ?? {
           dimension: score.dimension,
@@ -289,6 +303,7 @@ export function buildReport(input: BuildReportInput): EvalReport {
     judgeUsage.costStatus = measuredJudgeCalls === judgeUsage.calls ? "estimated" : "partial"
   }
   const measuredCosts = costSampleCount + measuredJudgeCalls
+  const targetCostKnown = costSampleCount === sampleCount && sampleCount > 0
   return {
     runId: input.runId,
     datasetId: input.datasetId,
@@ -326,14 +341,13 @@ export function buildReport(input: BuildReportInput): EvalReport {
     passHatK: reliabilityCaseCount > 0 ? passHatKCount / reliabilityCaseCount : 0,
     totalCostUsd: targetCostUsd + judgeUsage.costUsd,
     targetCostUsd,
-    targetCostStatus:
-      costSampleCount === sampleCount && sampleCount > 0
-        ? estimatedCostCount
-          ? "estimated"
-          : "known"
-        : costSampleCount || hasPartialCost
-          ? "partial"
-          : "unavailable",
+    targetCostStatus: targetCostKnown
+      ? estimatedCostCount
+        ? "estimated"
+        : "known"
+      : costSampleCount || hasPartialCost
+        ? "partial"
+        : "unavailable",
     ...(judgeUsage.calls ? { judgeUsage } : {}),
     ...(rankedCases || noAnswerCases
       ? {
@@ -344,6 +358,17 @@ export function buildReport(input: BuildReportInput): EvalReport {
             ...(noAnswerCases ? { abstentionRate: abstained / noAnswerCases } : {}),
           },
         }
+      : {}),
+    ...(toolUse.calls + toolUse.discoveryCalls > 0
+      ? {
+          toolUse: {
+            ...toolUse,
+            ...(firstToolJudged ? { firstToolRate: firstToolExpected / firstToolJudged } : {}),
+          },
+        }
+      : {}),
+    ...(targetCostKnown && passedRepetitionCount > 0
+      ? { costPerPassUsd: targetCostUsd / passedRepetitionCount }
       : {}),
     avgLatencyMs: latencySampleCount > 0 ? latencySum / latencySampleCount : 0,
     createdAt: input.createdAt,

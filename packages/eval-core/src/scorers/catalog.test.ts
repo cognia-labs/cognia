@@ -59,6 +59,7 @@ describe("SCORER_CATALOG", () => {
     const toolUse = scorersForDimension("tool-use").map((s) => s.id)
     expect(toolUse).toEqual([
       "tool-selection",
+      "tool-success",
       "tool-args",
       "tool-order",
       "tool-redundancy",

@@ -568,6 +568,33 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
             <dd>{Math.round(run.rag.abstentionRate * 100)}%</dd>
           </>
         )}
+        {run.toolUse && (
+          <>
+            <dt>{t("toolUse")}</dt>
+            <dd data-testid="run-tool-use">
+              {t("toolUseValue", {
+                calls: run.toolUse.calls,
+                errors: run.toolUse.erroredCalls,
+                repeats: run.toolUse.repeatedCalls,
+                lookups: run.toolUse.discoveryCalls,
+              })}
+            </dd>
+          </>
+        )}
+        {run.toolUse?.firstToolRate !== undefined && (
+          <>
+            <dt>{t("firstTool")}</dt>
+            <dd>{Math.round(run.toolUse.firstToolRate * 100)}%</dd>
+          </>
+        )}
+        {run.costPerPassUsd !== undefined && (
+          <>
+            <dt>{t("costPerPass")}</dt>
+            <dd>
+              {resourceMeasurement("$" + run.costPerPassUsd.toFixed(4), run.targetCostStatus)}
+            </dd>
+          </>
+        )}
         <dt className="font-medium text-muted-foreground">{evalT("lab.executionProfile.label")}</dt>
         <dd className="flex flex-wrap gap-1">
           {executionProfiles.map((profile) => (

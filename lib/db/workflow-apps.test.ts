@@ -359,7 +359,7 @@ describe("workflow app release control plane", () => {
       totalCostUsd: 0.5,
       avgLatencyMs: 1_000,
       createdAt: 9_000,
-      scoringVersion: 4,
+      scoringVersion: 5,
       status: "completed",
       config: {
         targetKind: "workflow",

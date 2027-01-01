@@ -22515,7 +22515,9 @@
         "setId": "校准集"
       },
       "caseColumn": "用例",
+      "costPerPass": "每次通过的成本",
       "fail": "失败",
+      "firstTool": "首个工具即为期望工具",
       "gateFailed": "门限未过",
       "gatePassed": "门限通过",
       "graded": "已判定 {graded} · 无判定 {ungraded}",
@@ -22542,6 +22544,8 @@
         "running": "运行中",
         "scored": "已判定"
       },
+      "toolUse": "工具调用",
+      "toolUseValue": "{calls} 次（失败 {errors}，重复 {repeats}），查找工具 {lookups} 次",
       "traceCollection": "轨迹采集耗时 {ms} 毫秒",
       "ungraded": "无判定",
       "ungradedHint": "有 {count} 条用例没有任何可用的评分器，已从上方通过率中排除。请补充参考答案（期望输出 / 期望工具 / 期望上下文），或选择一个能判定它们的评分器。",
@@ -22595,6 +22599,7 @@
       "tool-order": "工具调用顺序",
       "tool-redundancy": "工具冗余",
       "tool-selection": "工具选择",
+      "tool-success": "期望工具执行成功",
       "trajectory-unordered": "轨迹（无序）"
     },
     "scorerPicker": {

@@ -66,7 +66,7 @@ export function makeRun(over: Partial<EvalRunRow>): EvalRunRow {
     totalCostUsd: 0.48,
     avgLatencyMs: 1200,
     createdAt: NOW,
-    scoringVersion: 4,
+    scoringVersion: 5,
     ...over,
   } as EvalRunRow
 }
