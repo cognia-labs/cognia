@@ -265,7 +265,12 @@ function SigningPart({
         </span>
         {signing.enabledBy ? <Scope scope={signing.enabledBy} /> : null}
       </p>
-      {signing.key ? <Setting value={signing.key} missing="" /> : null}
+      {signing.key ? (
+        <div className="flex items-baseline gap-2">
+          <span className="shrink-0 text-muted-foreground">{t("key")}</span>
+          <Setting value={signing.key} missing="" />
+        </div>
+      ) : null}
       {signing.enabled && !signing.key ? (
         <p className="text-xs text-muted-foreground">
           {t(signing.format === "ssh" ? "noSshKey" : "defaultKey")}

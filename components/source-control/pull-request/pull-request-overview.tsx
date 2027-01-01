@@ -226,12 +226,9 @@ function TodoText({ todo, base }: { todo: PullRequestTodo; base: string }) {
     case "checks_running":
       return t("checks_running", { count: todo.count })
     case "checks_failed":
-      return [
-        t("checks_failed", { count: todo.count }),
-        todo.required > 0 ? t("required", { count: todo.required }) : null,
-      ]
-        .filter(Boolean)
-        .join(" ")
+      return todo.required > 0
+        ? t("checks_failed_required", { count: todo.count, required: todo.required })
+        : t("checks_failed", { count: todo.count })
     case "changes_requested":
       return todo.by.length > 0
         ? t("changes_requested", { names: todo.by.join(", ") })

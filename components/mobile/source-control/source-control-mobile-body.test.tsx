@@ -290,7 +290,8 @@ beforeEach(() => {
 it("renders the list as the page and the commit box pinned below it", () => {
   render(<SourceControlMobileBody />)
   expect(screen.getByTestId("source-control-mobile-body")).toBeInTheDocument()
-  expect(screen.getByTestId("branch-header").textContent).toBe("dev +2 -3")
+  // The counts are on the pull and push buttons, and only there.
+  expect(screen.getByTestId("branch-header").textContent).toBe("dev +0 -0")
   // Touch density, which the same components already support for the chat
   // dock's narrow pane. Compact targets at 375px are the reason.
   expect(screen.getByTestId("changes-view-touch")).toBeInTheDocument()

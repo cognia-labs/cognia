@@ -29,7 +29,7 @@ it("names what is left to do", () => {
     "It conflicts with main.",
     "Changes requested by cat.",
     "1 discussions are not resolved.",
-    "1 checks failed. 1 of them are required.",
+    "1 checks failed, 1 of them required.",
     "1 checks are still running.",
   ])
 })

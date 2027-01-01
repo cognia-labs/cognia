@@ -11,11 +11,15 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { BotIcon, FileSearchIcon, GitBranchIcon, RefreshCwIcon } from "lucide-react"
-import { SshWorkspaceTrustControl } from "@/components/terminal/ssh-workspace/ssh-workspace-trust-control"
+import {
+  SshWorkspaceTrustControlView,
+  sshWorkspaceTrustDisplayState,
+} from "@/components/terminal/ssh-workspace/ssh-workspace-trust-control"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { PluginRepositories } from "@/hooks/scm/use-plugin-repositories"
+import { useSshWorkspaceTrust } from "@/hooks/terminal/use-ssh-workspace-trust"
 import { CapabilityList } from "../capabilities/capability-list"
 import { PluginRepositoriesView } from "../plugin-repositories/plugin-repositories-view"
 import { pluginChangeCount } from "../plugin-repositories/plugin-repository-list"
@@ -35,6 +39,8 @@ export function SshRepositoryView({
 }) {
   const t = useTranslations("sourceControl")
   const [view, setView] = useState<View>("changes")
+  const trust = useSshWorkspaceTrust(binding)
+  const trustState = sshWorkspaceTrustDisplayState(trust)
   const changed = repositories.rows.reduce((sum, row) => sum + pluginChangeCount(row), 0)
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="ssh-repository-view">
@@ -71,7 +77,11 @@ export function SshRepositoryView({
           </>
         }
       />
-      <SshWorkspaceTrustControl binding={binding} className="shrink-0 border-b px-3 py-1.5" />
+      {/* Only while it keeps something from working here. A trusted folder is
+          managed on the conversation's environment chip. */}
+      {trustState === "trusted" || trustState === "checking" ? null : (
+        <SshWorkspaceTrustControlView view={trust} className="shrink-0 border-b px-3 py-1.5" />
+      )}
       <div className="flex min-h-0 flex-1 flex-col">
         {view === "agents" ? (
           <SshAgentChanges binding={binding} />

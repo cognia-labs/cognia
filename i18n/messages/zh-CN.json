@@ -72269,7 +72269,7 @@
       "title": "分支"
     },
     "capabilities": {
-      "description": "取决于本设备连接的宿主、本设备在那里的权限，以及屏幕大小。",
+      "description": "取决于本设备连接的主机、本设备在那里的权限，以及屏幕大小。",
       "features": {
         "agentChanges": "Agent 改动",
         "blame": "追溯",
@@ -72277,7 +72277,7 @@
         "changes": "改动与差异",
         "clone": "克隆",
         "commit": "提交",
-        "compare": "比较分支",
+        "compare": "对比引用",
         "conflicts": "解决冲突",
         "discard": "放弃更改",
         "history": "历史",
@@ -72289,10 +72289,10 @@
         "recovery": "恢复",
         "remotes": "远程仓库",
         "restore": "还原版本",
-        "review": "统一审阅",
+        "review": "统一审查",
         "stacks": "堆叠分支",
         "stage": "暂存",
-        "stash": "储藏",
+        "stash": "贮藏",
         "submodules": "子模块",
         "sync": "获取、拉取与推送",
         "tags": "标签",
@@ -72301,12 +72301,12 @@
       "openOnComputer": "在电脑上打开{name}",
       "reasons": {
         "computer": "这些功能需要更大的屏幕。",
-        "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该宿主的终端中完成。"
+        "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该主机的终端中完成。"
       },
       "states": {
         "blocked": "不可用",
         "computer": "在电脑上",
-        "terminal": "在宿主的终端中",
+        "terminal": "在主机的终端中",
         "viewOnly": "仅可查看",
         "works": "这里可用"
       },
@@ -72462,7 +72462,7 @@
         "loadFull": "加载完整差异",
         "loadOmitted": "加载完整文件",
         "loadOmittedFailed": "无法加载完整文件，读取差异后它可能已被修改。仅显示改动的片段。",
-        "omitted": "此文件过大，未完整传输，仅显示改动的片段。",
+        "omitted": "仅显示改动的片段，未传输完整文件。",
         "truncated": "文件过大，无法完整发送，当前只显示前面一部分改动。"
       },
       "loading": "正在加载差异…",
@@ -72617,6 +72617,7 @@
         "commitAgain": "重新提交",
         "commitFailed": "提交没有完成，因为无法签名。",
         "defaultKey": "没有指定密钥，会使用与提交者邮箱匹配的密钥。",
+        "key": "密钥",
         "keyFileMissing": "密钥文件不存在，请把 user.signingKey 指向存在的文件。",
         "noAllowedSigners": "可以生成 SSH 签名，但无法确认签名人，因为没有设置 gpg.ssh.allowedSignersFile。",
         "noSshKey": "没有指定密钥，Git 会通过 gpg.ssh.defaultKeyCommand 获取。",
@@ -72922,12 +72923,12 @@
         "changes_requested": "{names} 要求修改。",
         "changes_requested_unknown": "有人要求修改。",
         "checks_failed": "{count} 项检查失败。",
+        "checks_failed_required": "{count} 项检查失败，其中 {required} 项是必需的。",
         "checks_running": "{count} 项检查还在运行。",
         "conflicts": "与 {base} 有冲突。",
         "draft": "还是草稿。",
         "ready": "没有待办了，可以到 GitHub 上合并。",
         "readyForQueue": "没有待办了，可以加入合并队列。",
-        "required": "其中 {count} 项是必需的。",
         "review_required": "等待审阅。",
         "threads": "还有 {count} 个讨论没有解决。",
         "title": "待办"

@@ -444,7 +444,7 @@ describe("DiffViewer", () => {
           staged={false}
         />
       )
-      expect(screen.getByTestId("diff-large-banner")).toHaveTextContent(/too large/)
+      expect(screen.getByTestId("diff-large-banner")).toHaveTextContent(/whole file was not sent/)
       expect(screen.queryByTestId("diff-load-full")).toBeNull()
       // No host to rebuild the texts: no button promising it.
       expect(screen.queryByTestId("diff-load-omitted")).toBeNull()

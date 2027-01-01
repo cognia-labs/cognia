@@ -61,7 +61,7 @@ export function PullRequestView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="pull-request-view">
-      <div className="flex min-h-10 max-w-3xl shrink-0 items-center gap-2 pr-2 pl-4">
+      <div className="flex min-h-10 mx-auto w-full max-w-3xl shrink-0 items-center gap-2 pr-2 pl-4">
         <h2 className="min-w-0 flex-1 truncate text-sm font-medium">
           {pullRequest ? (
             <ExternalLink href={pullRequest.url} className="hover:underline">
@@ -87,7 +87,11 @@ export function PullRequestView({
         error ? (
           <ReadError variant="block" message={error} onRetry={() => void refresh()} />
         ) : (
-          <div role="status" aria-label={t("loading")} className="max-w-3xl space-y-2 px-4 py-2">
+          <div
+            role="status"
+            aria-label={t("loading")}
+            className="mx-auto w-full max-w-3xl space-y-2 px-4 py-2"
+          >
             {skeleton
               ? [88, 62, 74, 50].map((width) => (
                   <Skeleton key={width} className="h-5" style={{ width: `${width}%` }} />
@@ -97,7 +101,7 @@ export function PullRequestView({
         )
       ) : (
         <ScrollArea className="min-h-0 flex-1">
-          <div className="max-w-3xl px-2 pb-6">
+          <div className="mx-auto w-full max-w-3xl px-2 pb-6">
             {error ? <ReadError message={error} onRetry={() => void refresh()} /> : null}
             {view.kind === "found" ? (
               <FoundPullRequest

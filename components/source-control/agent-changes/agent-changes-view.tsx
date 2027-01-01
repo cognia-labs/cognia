@@ -81,7 +81,7 @@ function AgentChangesRepository({
   )
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-changes-view">
-      <div className="flex min-h-10 max-w-3xl shrink-0 items-center gap-1 pr-2 pl-4">
+      <div className="flex min-h-10 mx-auto w-full max-w-3xl shrink-0 items-center gap-1 pr-2 pl-4">
         <h2 className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
           <span className="truncate">{t("groups.open")}</span>
           {open.length > 0 && <span className="text-[11px] tabular-nums">{open.length}</span>}
@@ -112,7 +112,7 @@ function AgentChangesRepository({
         )}
       </div>
       <ScrollArea className="min-h-0 flex-1">
-        <div className="max-w-3xl space-y-4 px-2 pb-4">
+        <div className="mx-auto w-full max-w-3xl space-y-4 px-2 pb-4">
           {data.error && (
             <div
               role="alert"

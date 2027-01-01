@@ -320,7 +320,7 @@ export function SourceControlMobileBody({
             local case gets the button, and the remote case gets the sentence
             above instead of a control that would open nothing. */}
         {remote ? null : (
-          <EmptyContent className="flex-row gap-2">
+          <EmptyContent className="flex-row flex-wrap justify-center gap-2">
             <Button onClick={() => void openFolder()} data-testid="sc-mobile-open-folder">
               {t("emptyState.openFolder")}
             </Button>
@@ -427,17 +427,19 @@ export function SourceControlMobileBody({
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="source-control-mobile-body">
       <header className="safe-area-pt flex shrink-0 items-center gap-1 border-b px-2 py-2">
+        {/* Pull and push carry the counts, because on a phone the reason to
+            open this screen is usually "is there anything to pull". The branch
+            gives way to them, and does not say them twice. */}
         <BranchHeader
           branch={status?.branch ?? null}
-          ahead={ahead}
-          behind={behind}
+          ahead={0}
+          behind={0}
           branches={branches}
           actions={actions}
+          className="max-w-none min-w-20 shrink"
         />
         {rootSwitcher}
         <div className="flex-1" />
-        {/* Pull and push carry their counts, because on a phone the reason to
-            open this screen is usually "is there anything to pull". */}
         <Button
           size="sm"
           variant="ghost"

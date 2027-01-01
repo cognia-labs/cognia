@@ -333,7 +333,7 @@ export function SourceControlPanel({
               </EmptyMedia>
               <EmptyTitle>{t("emptyState.noFolder")}</EmptyTitle>
             </EmptyHeader>
-            <EmptyContent className="flex-row gap-2">
+            <EmptyContent className="flex-row flex-wrap justify-center gap-2">
               <Button onClick={() => void openFolder()} data-testid="open-folder-button">
                 {t("emptyState.openFolder")}
               </Button>
@@ -365,7 +365,7 @@ export function SourceControlPanel({
               </EmptyMedia>
               <EmptyDescription>{t("emptyState.notARepo")}</EmptyDescription>
             </EmptyHeader>
-            <EmptyContent className="flex-row gap-2">
+            <EmptyContent className="flex-row flex-wrap justify-center gap-2">
               <Button
                 // Through the action runner: a failed init toasts instead of
                 // vanishing, and a successful one refreshes the panel onto the
@@ -602,7 +602,16 @@ export function SourceControlPanel({
       />
 
       {/* With a list on screen the notices head that list: they are about it. */}
-      {listShown ? null : <div className="flex max-w-3xl shrink-0 flex-col">{notices}</div>}
+      {listShown ? null : (
+        <div
+          className={cn(
+            "flex w-full max-w-3xl shrink-0 flex-col",
+            (view === "agents" || view === "pullRequest") && "mx-auto"
+          )}
+        >
+          {notices}
+        </div>
+      )}
 
       {!status && loadingStatus ? (
         <div

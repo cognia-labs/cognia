@@ -194,7 +194,7 @@
     "large": {
       "banner": "差异较大，已用轻量视图显示以保持面板流畅。",
       "loadFull": "加载完整差异",
-      "omitted": "此文件过大，未完整传输，仅显示改动的片段。",
+      "omitted": "仅显示改动的片段，未传输完整文件。",
       "loadOmitted": "加载完整文件",
       "loadOmittedFailed": "无法加载完整文件，读取差异后它可能已被修改。仅显示改动的片段。",
       "truncated": "文件过大，无法完整发送，当前只显示前面一部分改动。"
@@ -366,6 +366,7 @@
       "title": "签名",
       "on": "提交会使用 {format} 签名",
       "off": "提交不签名",
+      "key": "密钥",
       "test": "试一下",
       "testDone": "签名正常：",
       "testFailed": "签名失败：{error}",
@@ -957,7 +958,7 @@
       "changes_requested_unknown": "有人要求修改。",
       "threads": "还有 {count} 个讨论没有解决。",
       "checks_failed": "{count} 项检查失败。",
-      "required": "其中 {count} 项是必需的。",
+      "checks_failed_required": "{count} 项检查失败，其中 {required} 项是必需的。",
       "checks_running": "{count} 项检查还在运行。",
       "draft": "还是草稿。",
       "review_required": "等待审阅。",
@@ -1135,18 +1136,18 @@
   },
   "capabilities": {
     "title": "这里能做什么",
-    "description": "取决于本设备连接的宿主、本设备在那里的权限，以及屏幕大小。",
+    "description": "取决于本设备连接的主机、本设备在那里的权限，以及屏幕大小。",
     "openOnComputer": "在电脑上打开{name}",
     "states": {
       "works": "这里可用",
       "viewOnly": "仅可查看",
       "computer": "在电脑上",
-      "terminal": "在宿主的终端中",
+      "terminal": "在主机的终端中",
       "blocked": "不可用"
     },
     "reasons": {
       "computer": "这些功能需要更大的屏幕。",
-      "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该宿主的终端中完成。"
+      "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该主机的终端中完成。"
     },
     "features": {
       "changes": "改动与差异",
@@ -1160,15 +1161,15 @@
       "stacks": "堆叠分支",
       "worktrees": "工作树",
       "history": "历史",
-      "stash": "储藏",
+      "stash": "贮藏",
       "recovery": "恢复",
       "pullRequest": "拉取请求",
       "agentChanges": "Agent 改动",
       "submodules": "子模块",
       "lfs": "大文件",
       "identity": "提交身份",
-      "review": "统一审阅",
-      "compare": "比较分支",
+      "review": "统一审查",
+      "compare": "对比引用",
       "blame": "追溯",
       "restore": "还原版本",
       "rebase": "交互式变基",

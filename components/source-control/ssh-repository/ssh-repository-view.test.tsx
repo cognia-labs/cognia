@@ -1,10 +1,9 @@
 jest.mock("./ssh-agent-changes", () => ({
   SshAgentChanges: () => <div data-testid="agent-changes" />,
 }))
-jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-trust-control", () => ({
-  SshWorkspaceTrustControl: ({ binding }: { binding: { remoteRoot: string } }) => (
-    <div data-testid="trust">{binding.remoteRoot}</div>
-  ),
+let mockTrust: string | null = "trusted"
+jest.mock("@/hooks/terminal/use-ssh-workspace-trust", () => ({
+  useSshWorkspaceTrust: () => ({ trust: mockTrust && { state: mockTrust }, profileProblem: null }),
 }))
 jest.mock("../capabilities/capability-list", () => ({
   CapabilityList: ({ surface }: { surface: { place: string } }) => (
@@ -28,6 +27,26 @@ const repository = {
   label: "box:/srv/app",
 } as SshRepository
 
+beforeEach(() => {
+  mockTrust = "trusted"
+})
+
+it("speaks of trust only while it keeps something from working", () => {
+  const repositories = { rows: [], failures: [], refresh: jest.fn() } as PluginRepositories
+  const view = <SshRepositoryView repository={repository} repositories={repositories} />
+  const trust = () => screen.queryByTestId("ssh-workspace-trust")
+  const { rerender } = render(view)
+  expect(trust()).not.toBeInTheDocument()
+  // Not answered yet: nothing to jump in and out of the page.
+  mockTrust = null
+  rerender(<SshRepositoryView repository={repository} repositories={repositories} />)
+  expect(trust()).not.toBeInTheDocument()
+  mockTrust = "restricted"
+  rerender(<SshRepositoryView repository={repository} repositories={repositories} />)
+  expect(trust()).toHaveAttribute("data-trust-state", "restricted")
+  expect(screen.getByTestId("ssh-workspace-trust-folder")).toBeInTheDocument()
+})
+
 it("reads the folder, says what is done elsewhere, and lands what agents did", () => {
   const refresh = jest.fn(async () => {})
   const rows = [{ snapshot: { groups: [{ changes: [1, 2] }, { changes: [3] }] } }]
@@ -38,7 +57,6 @@ it("reads the folder, says what is done elsewhere, and lands what agents did", (
     />
   )
   expect(screen.getByText("box:/srv/app")).toBeInTheDocument()
-  expect(screen.getByTestId("trust")).toHaveTextContent("/srv/app")
   expect(screen.getByTestId("repositories")).toContainElement(screen.getByTestId("capabilities"))
   expect(screen.getByTestId("capabilities")).toHaveTextContent("ssh")
   expect(screen.getByTestId("ssh-view-changes")).toHaveTextContent("3")
