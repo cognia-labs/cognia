@@ -36,6 +36,7 @@ const answer = (over: Partial<ServerAnswer<CollabMemberResources>>) => ({
   readAt: null,
   error: null,
   reload: jest.fn(),
+  revise: jest.fn(),
   ...over,
 })
 const lines = () => screen.getAllByRole("listitem").map((line) => line.textContent)

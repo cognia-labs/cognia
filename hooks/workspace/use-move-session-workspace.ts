@@ -184,6 +184,8 @@ export interface SessionWorkspaceMoveMenu {
   workspaceTargets: readonly { id: string; name: string }[]
   /** There is somewhere else to move it. */
   canMoveWorkspace: boolean
+  /** Why this conversation cannot be moved although there is somewhere to move it. */
+  workspaceMoveBlockedReason?: string
   movingWorkspace: boolean
   onMoveWorkspace: (workspaceId: string) => void
 }
@@ -200,17 +202,21 @@ export function useSessionWorkspaceMoveMenu(session: MovableSession): SessionWor
     () => projects.filter((workspace) => !workspace.isArchived),
     [projects]
   )
+  const t = useTranslations("chat.header.sheet.workspaceMove")
   const { move, busy } = useMoveSessionWorkspace()
   // A Host that refuses the move for this caller (an org member's partition)
   // gets no submenu: the move would only come back refused.
   const offered = useHostStateActionOffered("session.workspace")
+  // An archived row is frozen in place (ADR-0213), workspace included.
+  const offersMove =
+    offered &&
+    session.archivedAt == null &&
+    workspaceTargets.some((workspace) => workspace.id !== session.projectId)
+  const shared = Boolean(session.collaboration)
   return {
     workspaceTargets,
-    // An archived row is frozen in place (ADR-0213), workspace included.
-    canMoveWorkspace:
-      offered &&
-      session.archivedAt == null &&
-      workspaceTargets.some((workspace) => workspace.id !== session.projectId),
+    canMoveWorkspace: offersMove && !shared,
+    ...(offersMove && shared ? { workspaceMoveBlockedReason: t("refused.session-shared") } : {}),
     movingWorkspace: busy,
     onMoveWorkspace: (workspaceId) => void move(session, workspaceId),
   }

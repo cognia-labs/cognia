@@ -66,6 +66,7 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
             rows.map((rawRow) => {
               const {
                 hostBinding: _untrustedBinding,
+                sharingAttempt: _untrustedAttempt,
                 externalAgentModels: _hostAgentModels,
                 remoteExternalOwners: _hostInternalOwners,
                 remoteExternalRunOutcomes: _hostOutcomes,
@@ -132,6 +133,12 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                   ? { engineSession: local.engineSession }
                   : {}),
                 ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
+                // A Host conversation shared from this device is bound here only;
+                // losing that would offer to share it a second time.
+                ...(local?.collaboration && !rest.collaboration
+                  ? { collaboration: local.collaboration }
+                  : {}),
+                ...(local?.sharingAttempt ? { sharingAttempt: local.sharingAttempt } : {}),
                 ...(local?.externalAgentModels
                   ? { externalAgentModels: local.externalAgentModels }
                   : {}),

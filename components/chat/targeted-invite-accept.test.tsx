@@ -5,7 +5,9 @@ const mockAcceptTargeted = jest.fn()
 const mockOpen = jest.fn()
 const mockError = jest.fn()
 const mockSuccess = jest.fn()
+const mockWarning = jest.fn()
 const mockSwitchToDm = jest.fn()
+const mockActivate = jest.fn()
 let mockAvailability: Record<string, unknown> = { state: "available" }
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
@@ -13,6 +15,7 @@ jest.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => mockError(...args),
     success: (...args: unknown[]) => mockSuccess(...args),
+    warning: (...args: unknown[]) => mockWarning(...args),
   },
 }))
 jest.mock("@/components/shell/use-shell-nav", () => ({
@@ -21,8 +24,14 @@ jest.mock("@/components/shell/use-shell-nav", () => ({
 jest.mock("@/lib/collab/runtime-client", () => ({
   resolveCurrentCollabContext: () => mockResolve(),
 }))
-jest.mock("@/lib/collab/open-shared-session", () => ({
-  openAcceptedSharedSession: (...args: unknown[]) => mockOpen(...args),
+jest.mock("@/lib/collab/shared-chat-sync", () => ({
+  syncSharedSession: (...args: unknown[]) => mockOpen(...args),
+}))
+jest.mock("@/stores/chat", () => ({
+  useChatStore: { getState: () => ({ setActiveSession: mockActivate }) },
+}))
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: { getState: () => ({ setActiveProject: jest.fn() }) },
 }))
 jest.mock("@/lib/collab/shared-chat-availability", () => ({
   ...jest.requireActual("@/lib/collab/shared-chat-availability"),
@@ -31,7 +40,14 @@ jest.mock("@/lib/collab/shared-chat-availability", () => ({
 
 import userEvent from "@testing-library/user-event"
 import { render, screen, waitFor } from "@testing-library/react"
+import { noteCollabChatMembership } from "@/lib/db/collab-chat-mirror"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { TargetedInviteAccept } from "./targeted-invite-accept"
+
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+beforeEach(dbFixture.restore)
+afterAll(dbFixture.dispose)
 
 const client = { acceptTargetedSessionInvite: mockAcceptTargeted }
 
@@ -45,7 +61,10 @@ beforeEach(() => {
   mockAvailability = { state: "available" }
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
   mockResolve.mockResolvedValue({ orgId: "org_1", userId: "usr_me", client })
-  mockAcceptTargeted.mockResolvedValue({ invite: { sessionId: "ses_shared" }, membership: {} })
+  mockAcceptTargeted.mockResolvedValue({
+    invite: { id: "inv_1", sessionId: "ses_shared" },
+    membership: {},
+  })
   mockOpen.mockResolvedValue({ localSessionId: "local", session: { workspaceId: "ws" } })
 })
 
@@ -67,12 +86,9 @@ describe("TargetedInviteAccept", () => {
 
     await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1))
     expect(mockAcceptTargeted).toHaveBeenCalledWith("org_1", "inv_1")
-    expect(mockOpen).toHaveBeenCalledWith({
-      client,
-      orgId: "org_1",
-      sharedSessionId: "ses_shared",
-      switchToDm: mockSwitchToDm,
-    })
+    expect(mockOpen).toHaveBeenCalledWith(client, "org_1", "ses_shared")
+    expect(mockActivate).toHaveBeenCalledWith("local")
+    expect(mockSwitchToDm).toHaveBeenCalledTimes(1)
     expect(mockSuccess).toHaveBeenCalledWith("inviteAccepted")
     expect(mockError).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
@@ -128,15 +144,32 @@ describe("TargetedInviteAccept", () => {
     expect(onSettled).toHaveBeenCalledTimes(1)
   })
 
-  it("reports a failed pull after the accept as a failure too", async () => {
-    mockOpen.mockRejectedValue(new Error("sync failed"))
+  it("says the person joined when only the load failed, and loads it alone (C08)", async () => {
+    mockOpen.mockRejectedValueOnce(new Error("sync failed"))
     const user = userEvent.setup()
-    renderDialog()
+    const onSettled = renderDialog()
 
     await user.click(screen.getByRole("button", { name: "targetedInvite.accept" }))
+    await waitFor(() => expect(mockWarning).toHaveBeenCalledWith("joinedNotLoaded"))
+    expect(mockError).not.toHaveBeenCalled()
+    expect(onSettled).not.toHaveBeenCalled()
 
-    await waitFor(() => expect(mockError).toHaveBeenCalledWith("inviteAcceptFailed"))
-    expect(mockSuccess).not.toHaveBeenCalled()
+    await user.click(await screen.findByRole("button", { name: "loadJoined" }))
+    await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1))
+    expect(mockAcceptTargeted).toHaveBeenCalledTimes(1)
+    expect(mockSuccess).toHaveBeenCalledWith("inviteAccepted")
+  })
+
+  it("offers only the load when the link is opened again after such an accept (C08)", async () => {
+    await noteCollabChatMembership("ses_shared", "org_1", {
+      joined: { sharedSessionId: "ses_shared", inviteId: "inv_1" },
+    })
+    const user = userEvent.setup()
+    const onSettled = renderDialog()
+    await user.click(await screen.findByRole("button", { name: "loadJoined" }))
+    await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1))
+    expect(mockAcceptTargeted).not.toHaveBeenCalled()
+    expect(mockOpen).toHaveBeenCalledWith(client, "org_1", "ses_shared")
   })
 
   it("explains a missing collaboration setup", async () => {
@@ -214,7 +247,10 @@ describe("TargetedInviteAccept", () => {
     await user.keyboard("{Escape}")
     expect(onSettled).not.toHaveBeenCalled()
 
-    finish({ invite: { sessionId: "ses_shared" }, membership: {} })
+    finish({
+      invite: { id: "inv_1", sessionId: "ses_shared" },
+      membership: {},
+    })
     await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1))
   })
 })

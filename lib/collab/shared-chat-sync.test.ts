@@ -1,4 +1,5 @@
 import type { SessionEvent, SharedSession } from "@cognia/agent-config-types"
+import { noteCollabChatMembership } from "@/lib/db/collab-chat-mirror"
 import { replaceCollabWorkspaces } from "@/lib/db/collab-workspace-mirror"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -6,11 +7,14 @@ import { CollabError } from "./client"
 import {
   connectSharedSessionStream,
   listAndCacheSharedSessions,
+  purgeRevokedSharedSession,
   SHARED_SESSION_RECHECK_MS,
   sharedMessageLocalId,
   syncSharedSession,
   syncSharedSessionDirectory,
 } from "./shared-chat-sync"
+import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
+import { sharedAttachmentPassesForTesting } from "./shared-attachment-downloads"
 import type { PlatformWebSocketHandlers } from "@/lib/network/platform-websocket"
 import { subscribeSharedLive } from "./shared-live-frames"
 
@@ -162,7 +166,7 @@ describe("shared chat synchronization", () => {
       const result = await syncSharedSession(client, session.orgId, session.id)
       expect(result.cursor).toBe(260)
       expect(put).not.toHaveBeenCalled()
-      expect(bulkPut.mock.calls.map(([rows]) => rows.length)).toEqual([128, 128, 4])
+      expect(bulkPut.mock.calls.map(([rows]) => rows.length)).toEqual([128, 72, 60])
       expect(await db.collabChatEvents.count()).toBe(260)
       const messages = await db.messages.orderBy("syncRevision").toArray()
       expect(messages.map((row) => row.collaboration?.remoteMessageId)).toEqual(
@@ -593,86 +597,119 @@ describe("shared chat synchronization", () => {
     expect(mockApplySharedRunSteer).toHaveBeenCalledTimes(1)
   })
 
-  it("downloads scoped attachments before committing their message projection", async () => {
-    const event = {
+  describe("attachments (K06)", () => {
+    const file = {
+      type: "file",
+      mediaType: "text/plain",
+      filename: "notes.txt",
+      url: "cognia://shared-attachment/file",
+    }
+    const withFile: SessionEvent = {
       ...messageEvent,
+      payload: { ...messageEvent.payload, parts: [{ type: "text", text: "see attached" }, file] },
+    }
+    const later: SessionEvent = {
+      ...messageEvent,
+      id: "later",
+      sequence: 2,
       payload: {
         ...messageEvent.payload,
-        parts: [{ type: "file", mediaType: "text/plain", url: "cognia://shared-attachment/file" }],
+        messageId: "message_2",
+        parts: [{ type: "text", text: "after it" }],
       },
     }
-    const client = {
-      ...readerFor(event),
-      createSessionAttachmentDownloadTicket: jest.fn().mockResolvedValue({
-        attachment: {
-          id: "file",
-          sessionId: session.id,
-          status: "available",
-          mediaType: "text/plain",
-          byteLength: 5,
-          sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-        },
-        ticket: "ticket",
-      }),
-      downloadSessionAttachment: jest.fn().mockResolvedValue(new Blob(["hello"])),
+    const pending = {
+      type: "data-shared-attachment-pending",
+      data: { attachmentId: "file", file },
     }
-    await syncSharedSession(client, session.orgId, session.id)
-    expect((await getDb().messages.toArray())[0].parts).toEqual([
-      { type: "file", mediaType: "text/plain", url: "data:text/plain;base64,aGVsbG8=" },
-    ])
-  })
+    const fetched = { ...file, url: "data:text/plain;base64,aGVsbG8=" }
 
-  it("projects a placeholder for an attachment the server says is gone and moves on", async () => {
-    const event = {
-      ...messageEvent,
-      payload: {
-        ...messageEvent.payload,
-        parts: [
-          { type: "text", text: "see attached" },
-          {
-            type: "file",
+    function downloader(...events: SessionEvent[]) {
+      const client = readerFor()
+      client.listSessionEvents.mockImplementation(async (_org, _id, after: number) =>
+        events.filter((event) => event.sequence > after)
+      )
+      return {
+        ...client,
+        createSessionAttachmentDownloadTicket: jest.fn().mockResolvedValue({
+          attachment: {
+            id: "file",
+            sessionId: session.id,
+            status: "available",
             mediaType: "text/plain",
-            filename: "notes.txt",
-            url: "cognia://shared-attachment/lost",
+            byteLength: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
           },
-        ],
-      },
+          ticket: "ticket",
+        }),
+        downloadSessionAttachment: jest.fn().mockResolvedValue(new Blob(["hello"])),
+      }
     }
-    const client = {
-      ...readerFor(event),
-      createSessionAttachmentDownloadTicket: jest
-        .fn()
-        .mockRejectedValue(
-          new CollabError(410, "attachment unavailable", "attachment_unavailable")
-        ),
-      downloadSessionAttachment: jest.fn(),
-    }
-    const result = await syncSharedSession(client, session.orgId, session.id)
-    expect(result.cursor).toBe(event.sequence)
-    const [message] = await getDb().messages.toArray()
-    expect(message.parts).toEqual([
-      { type: "text", text: "see attached" },
-      {
-        type: "data-shared-attachment-unavailable",
-        data: { attachmentId: "lost", filename: "notes.txt", mediaType: "text/plain" },
-      },
-    ])
-    expect(client.downloadSessionAttachment).not.toHaveBeenCalled()
-    expect(await getDb().messageMediaRefs.count()).toBe(0)
-  })
+    const partsOf = async (remoteMessageId: string) =>
+      (await getDb().messages.get(sharedMessageLocalId("shared:shared_1", remoteMessageId)))?.parts
 
-  it("does not advance a cursor when an attachment cannot be downloaded", async () => {
-    const event = {
-      ...messageEvent,
-      payload: {
-        ...messageEvent.payload,
-        parts: [{ type: "file", mediaType: "text/plain", url: "cognia://shared-attachment/file" }],
-      },
-    }
-    await expect(syncSharedSession(readerFor(event), session.orgId, session.id)).rejects.toThrow(
-      "download is unavailable"
-    )
-    expect(await getDb().messages.count()).toBe(0)
+    it("shows later text while an attachment cannot be fetched, and fills it in when it can", async () => {
+      const client = downloader(withFile, later)
+      client.downloadSessionAttachment.mockRejectedValue(new TypeError("offline"))
+      const result = await syncSharedSession(client, session.orgId, session.id)
+      await sharedAttachmentPassesForTesting()
+      expect(result.cursor).toBe(2)
+      expect(await partsOf("message_1")).toEqual([{ type: "text", text: "see attached" }, pending])
+      expect(await partsOf("message_2")).toEqual([{ type: "text", text: "after it" }])
+
+      // Nothing new to pull: the download alone goes on.
+      client.downloadSessionAttachment.mockResolvedValue(new Blob(["hello"]))
+      await syncSharedSession(client, session.orgId, session.id)
+      await sharedAttachmentPassesForTesting()
+      expect(await partsOf("message_1")).toEqual([{ type: "text", text: "see attached" }, fetched])
+      expect(await getDb().collabChatAttachments.count()).toBe(0)
+    })
+
+    it("keeps the unavailable placeholder for an attachment the server says is gone", async () => {
+      const client = downloader(withFile)
+      client.createSessionAttachmentDownloadTicket.mockRejectedValue(
+        new CollabError(410, "attachment unavailable", "attachment_unavailable")
+      )
+      await syncSharedSession(client, session.orgId, session.id)
+      await sharedAttachmentPassesForTesting()
+      expect(await partsOf("message_1")).toEqual([
+        { type: "text", text: "see attached" },
+        {
+          type: "data-shared-attachment-unavailable",
+          data: { attachmentId: "file", filename: "notes.txt", mediaType: "text/plain" },
+        },
+      ])
+      expect(client.downloadSessionAttachment).not.toHaveBeenCalled()
+      expect(await getDb().messageMediaRefs.count()).toBe(0)
+      expect(await getDb().collabChatAttachments.count()).toBe(0)
+    })
+
+    it("stores the placeholder on a client that cannot download", async () => {
+      const result = await syncSharedSession(readerFor(withFile), session.orgId, session.id)
+      expect(result.cursor).toBe(1)
+      expect(await partsOf("message_1")).toEqual([{ type: "text", text: "see attached" }, pending])
+    })
+
+    it("forgets the download of a message that was redacted before it arrived", async () => {
+      const redacted: SessionEvent = {
+        ...messageEvent,
+        id: "redact",
+        sequence: 2,
+        kind: "message.redacted",
+        payload: { targetMessageId: "message_1" },
+      }
+      const client = downloader(withFile)
+      client.downloadSessionAttachment.mockRejectedValue(new TypeError("offline"))
+      await syncSharedSession(client, session.orgId, session.id)
+      await sharedAttachmentPassesForTesting()
+      expect(await getDb().collabChatAttachments.count()).toBe(1)
+      client.downloadSessionAttachment.mockResolvedValue(new Blob(["hello"]))
+      client.listSessionEvents.mockResolvedValue([redacted])
+      await syncSharedSession(client, session.orgId, session.id)
+      await sharedAttachmentPassesForTesting()
+      expect(await partsOf("message_1")).toEqual([])
+      expect(await getDb().collabChatAttachments.count()).toBe(0)
+    })
   })
 
   it("replays from the applied projection when the old cache cursor ran ahead", async () => {
@@ -714,7 +751,74 @@ describe("shared chat synchronization", () => {
     expect(await getDb().messages.count()).toBe(201)
   })
 
-  it("rejects a nonadvancing history page without persisting it", async () => {
+  it("keeps the pages before a failed one and goes on from there (K06)", async () => {
+    const events = Array.from({ length: 260 }, (_, i) => ({
+      ...messageEvent,
+      id: `page_${i}`,
+      sequence: i + 1,
+      payload: { ...messageEvent.payload, messageId: `m${i}` },
+    }))
+    const client = readerFor()
+    let online = false
+    client.listSessionEvents.mockImplementation(
+      async (_org: string, _id: string, after: number) => {
+        if (after > 0 && !online) throw new TypeError("offline")
+        return events.slice(after, after + 200)
+      }
+    )
+    const joined = { sharedSessionId: session.id, inviteId: "invite" }
+    await noteCollabChatMembership(session.id, session.orgId, { joined })
+    await expect(syncSharedSession(client, session.orgId, session.id)).rejects.toThrow("offline")
+    expect(await getDb().messages.count()).toBe(200)
+    expect((await getDb().sessions.toArray())[0].collaboration?.syncCursor).toBe(200)
+    expect(await getDb().collabChatSyncStates.get(session.id)).toMatchObject({
+      lastSequence: 200,
+      lastError: "offline",
+      // Half a history is not a loaded room (C08).
+      joined,
+    })
+
+    online = true
+    client.listSessionEvents.mockClear()
+    const result = await syncSharedSession(client, session.orgId, session.id)
+    expect(client.listSessionEvents.mock.calls.map(([, , after]) => after)).toEqual([200])
+    expect(result.cursor).toBe(260)
+    expect(await getDb().messages.count()).toBe(260)
+    expect(await getDb().collabChatSyncStates.get(session.id)).not.toHaveProperty("joined")
+  })
+
+  it("remembers over a pull that this person left the room (C08)", async () => {
+    const client = readerFor()
+    await noteCollabChatMembership(session.id, session.orgId, { ended: "left" })
+    await syncSharedSession(client, session.orgId, session.id)
+    client.listSessionEvents.mockRejectedValueOnce(new TypeError("offline"))
+    await expect(syncSharedSession(client, session.orgId, session.id)).rejects.toThrow("offline")
+    expect(await getDb().collabChatSyncStates.get(session.id)).toMatchObject({ ended: "left" })
+  })
+
+  it("does not bring a conversation back that was removed between two pages", async () => {
+    const events = Array.from({ length: 201 }, (_, i) => ({
+      ...messageEvent,
+      id: `page_${i}`,
+      sequence: i + 1,
+      payload: { ...messageEvent.payload, messageId: `m${i}` },
+    }))
+    const client = readerFor()
+    client.listSessionEvents.mockImplementation(
+      async (_org: string, _id: string, after: number) => {
+        if (after > 0) await purgeRevokedSharedSession(session.id, session.orgId)
+        return events.slice(after, after + 200)
+      }
+    )
+    await expect(syncSharedSession(client, session.orgId, session.id)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(await getDb().sessions.count()).toBe(0)
+    expect(await getDb().collabChatEvents.count()).toBe(0)
+    expect(await getDb().collabChatSyncStates.count()).toBe(0)
+  })
+
+  it("rejects a nonadvancing history page", async () => {
     const events = Array.from({ length: 200 }, (_, i) => ({
       ...messageEvent,
       id: `e${i}`,
@@ -723,7 +827,9 @@ describe("shared chat synchronization", () => {
     await expect(
       syncSharedSession(readerFor(...events), session.orgId, session.id)
     ).rejects.toThrow("did not advance")
-    expect(await getDb().messages.count()).toBe(0)
+    // All 200 events of the first page name one message; the repeated page added nothing.
+    expect(await getDb().messages.count()).toBe(1)
+    expect((await getDb().sessions.toArray())[0].collaboration?.syncCursor).toBe(200)
   })
 
   it("ignores duplicate events, applies correction/redaction, and preserves the author", async () => {
@@ -771,6 +877,7 @@ describe("shared chat synchronization", () => {
 
   it("checks workspace list scope and isolates endpoint caches", async () => {
     const client = {
+      ...readerFor(),
       baseUrl: "https://one.example",
       listSharedSessions: jest.fn().mockResolvedValue([session]),
     }
@@ -793,9 +900,95 @@ describe("shared chat synchronization", () => {
       listSharedSessions: jest.fn().mockResolvedValue([]),
     }
     await syncSharedSession(client, session.orgId, session.id)
+    client.getSharedSession.mockRejectedValue(new CollabError(404, "not found"))
     await listAndCacheSharedSessions(client, session.orgId, session.workspaceId)
     expect(await getDb().messages.count()).toBe(0)
     expect(await getDb().sessions.count()).toBe(0)
+  })
+
+  it("does not show an unfinished import as a conversation, and drops one shown before", async () => {
+    const draft = { ...session, status: "importing" as const }
+    const client = {
+      ...readerFor(messageEvent),
+      listSharedSessions: jest.fn().mockResolvedValue([draft]),
+    }
+    await syncSharedSession(client, session.orgId, session.id)
+    expect(await getDb().sessions.count()).toBe(1)
+    expect(await listAndCacheSharedSessions(client, session.orgId, session.workspaceId)).toEqual([])
+    expect(await getDb().sessions.count()).toBe(0)
+    expect(await getDb().collabChatSessions.count()).toBe(0)
+  })
+
+  it("does not list a room this device is still filling from a private conversation", async () => {
+    await getDb().sessions.put({
+      id: "private",
+      title: "Private",
+      createdAt: 1,
+      updatedAt: 1,
+      sharingAttempt: {
+        kind: "history",
+        operation: "op",
+        orgId: session.orgId,
+        workspaceId: session.workspaceId,
+        sharedSessionId: session.id,
+        digest: "d",
+      },
+    })
+    const client = {
+      ...readerFor(messageEvent),
+      listSharedSessions: jest.fn().mockResolvedValue([session]),
+    }
+    await syncSharedSessionDirectory(client, session.orgId, session.workspaceId)
+    expect((await getDb().sessions.toArray()).map((row) => row.id)).toEqual(["private"])
+    await getDb().sessions.update("private", { sharingAttempt: undefined })
+    await syncSharedSessionDirectory(client, session.orgId, session.workspaceId)
+    expect(await getDb().sessions.count()).toBe(2)
+  })
+
+  describe("a room the server moved to another workspace (W08)", () => {
+    const moved = { ...session, workspaceId: "workspace_2", revision: 2 }
+
+    it("takes the conversation's messages and execution context along", async () => {
+      const client = readerFor(messageEvent)
+      const { localSessionId } = await syncSharedSession(client, session.orgId, session.id)
+      await getDb().sessions.update(localSessionId, {
+        executionContext: {
+          ...createManagedWorkspaceContext(localSessionId, 1, undefined, session.workspaceId),
+        },
+      })
+      client.getSharedSession.mockResolvedValue(moved)
+      client.listSessionEvents.mockResolvedValue([
+        {
+          ...messageEvent,
+          id: "after_move",
+          sequence: 2,
+          payload: { ...messageEvent.payload, messageId: "message_2" },
+        },
+      ])
+      await syncSharedSession(client, session.orgId, session.id)
+
+      const row = (await getDb().sessions.get(localSessionId))!
+      expect(row.projectId).toBe("workspace_2")
+      expect(row.collaboration?.workspaceId).toBe("workspace_2")
+      expect(row.executionContext?.projectId ?? "workspace_2").toBe("workspace_2")
+      expect((await getDb().messages.toArray()).map((message) => message.projectId)).toEqual([
+        "workspace_2",
+        "workspace_2",
+      ])
+    })
+
+    it("is followed, not removed, when its old workspace stops listing it", async () => {
+      const client = {
+        ...readerFor(messageEvent),
+        listSharedSessions: jest.fn().mockResolvedValue([]),
+      }
+      const { localSessionId } = await syncSharedSession(client, session.orgId, session.id)
+      client.getSharedSession.mockResolvedValue(moved)
+      client.listSessionEvents.mockResolvedValue([])
+      await listAndCacheSharedSessions(client, session.orgId, session.workspaceId)
+      expect((await getDb().sessions.get(localSessionId))?.projectId).toBe("workspace_2")
+      expect(await getDb().messages.count()).toBe(1)
+    })
   })
 
   it("retains the last applied state when a transient request fails", async () => {

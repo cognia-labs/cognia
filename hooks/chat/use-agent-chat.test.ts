@@ -9783,6 +9783,39 @@ describe("useAgentChat — goal loop wiring (ADR-0019)", () => {
     )
   })
 
+  it("sends a message to the room its conversation became while the turn was prepared", async () => {
+    chatState.activeSessionId = "sess-becomes-shared"
+    chatState.openSessionIds = ["sess-becomes-shared"]
+    const session = { id: "sess-becomes-shared", title: "Private", model: "sonnet" }
+    getSessionMock.mockResolvedValue(session)
+    const shared = {
+      ...session,
+      collaboration: {
+        orgId: "org_1",
+        workspaceId: "ws_1",
+        sessionId: "shared_1",
+        policyRevision: 1,
+        syncCursor: 0,
+      },
+    }
+    // The build is the long part of preparing a turn; the share lands in it.
+    resolveSendOptionsMock.mockImplementationOnce(async () => {
+      getSessionMock.mockResolvedValue(shared)
+      return { model: "sonnet", systemPrompt: "sys" }
+    })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.send("for everyone")
+    })
+    expect(sendSharedSessionMessageMock).toHaveBeenCalledTimes(1)
+    expect(sendSharedSessionMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "sess-becomes-shared" }),
+      expect.objectContaining({ parts: [expect.objectContaining({ text: "for everyone" })] })
+    )
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
   it("sends the message a shared turn replies to with it", async () => {
     // Audit C12: the event carried the references but not the reply target.
     chatState.activeSessionId = "sess-shared-reply"

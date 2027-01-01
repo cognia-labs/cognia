@@ -99,23 +99,19 @@ describe("session-scoped mirror rows", () => {
     expect([membership.orgId, event.orgId, approval.orgId]).toEqual([ORG, ORG, ORG])
   })
 
-  it("mirrors attachment metadata only — the bytes never land in Dexie", () => {
+  it("names a waiting attachment by ids only — neither name nor bytes", () => {
     const attachment: CollabChatAttachmentMirrorRow = {
-      id: "att_1",
+      id: "message_1/att_1",
       sessionId: SESSION,
-      fileName: "report.pdf",
-      mediaType: "application/pdf",
-      byteLength: 4096,
-      sha256: "a".repeat(64),
-      status: "available",
-      createdByUserId: ADA,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_100_000,
       orgId: ORG,
-      fetchedAt: 1_700_000_200_000,
+      attachmentId: "att_1",
+      messageId: "message_1",
+      status: "pending",
+      updatedAt: 1_700_000_100_000,
     }
-    expect(attachment.sha256).toHaveLength(64)
-    expect(Object.keys(attachment)).not.toContain("data")
+    expect(Object.keys(attachment)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/name|data|sha256/i)])
+    )
   })
 })
 

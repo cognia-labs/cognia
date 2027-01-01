@@ -14,6 +14,11 @@ export const COLLAB_REFRESH_STALE_AFTER_MS = 5 * 60_000
 
 export interface CollabRefreshState {
   lastSuccessAt: number | null
+  /**
+   * Which success the answer is from, larger for every later one. Two pulls can
+   * finish in the same millisecond, so `lastSuccessAt` cannot tell them apart.
+   */
+  successSequence: number
   lastAttemptAt: number | null
   failures: number
   inFlight: boolean
@@ -40,6 +45,7 @@ const inFlight = new Map<string, Promise<RefreshCollabPlaneResult | null>>()
 const listeners = new Set<() => void>()
 const EMPTY_REFRESH_STATE: CollabRefreshState = {
   lastSuccessAt: null,
+  successSequence: 0,
   lastAttemptAt: null,
   failures: 0,
   inFlight: false,
@@ -72,6 +78,8 @@ export function getCollabRefreshState(
   return current.legs.get(scope.leg!) ?? EMPTY_REFRESH_STATE
 }
 
+let lastSuccessSequence = 0
+
 function completed(
   previous: CollabRefreshState | undefined,
   time: number,
@@ -79,6 +87,7 @@ function completed(
 ): CollabRefreshState {
   return {
     lastSuccessAt: failed ? (previous?.lastSuccessAt ?? null) : time,
+    successSequence: failed ? (previous?.successSequence ?? 0) : ++lastSuccessSequence,
     lastAttemptAt: time,
     inFlight: false,
     failures: failed ? (previous?.failures ?? 0) + 1 : 0,

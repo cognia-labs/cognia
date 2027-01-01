@@ -21,7 +21,10 @@ export interface ServerAnswer<T> {
   readAt: number | null
   /** What the last read was refused with. `value` is then from before it. */
   error: unknown
+  /** Ask again. An answer still on its way is dropped: it may be from before. */
   reload: () => void
+  /** Show what a write answered without waiting for the read that follows it. */
+  revise: (change: (value: T) => T) => void
 }
 
 /**
@@ -43,7 +46,22 @@ export function useServerAnswer<T>(
     error?: unknown
   } | null>(null)
   const [revision, setRevision] = useState(0)
-  const reload = useCallback(() => setRevision((value) => value + 1), [])
+  const asking = useRef<AbortController | null>(null)
+  const reload = useCallback(() => {
+    asking.current?.abort()
+    setRevision((value) => value + 1)
+  }, [])
+  const revise = useCallback(
+    (change: (value: T) => T) => {
+      reload()
+      setAnswer((previous) =>
+        previous?.read
+          ? { ...previous, read: { ...previous.read, value: change(previous.read.value) } }
+          : previous
+      )
+    },
+    [reload]
+  )
   useCollabAccessSignal((signals) => {
     if (signals.some((signal) => signal.reason === "gap" || changedBy.includes(signal.entity))) {
       reload()
@@ -58,6 +76,7 @@ export function useServerAnswer<T>(
     const { context: current, ask } = latest.current
     if (!key || !current) return
     const controller = new AbortController()
+    asking.current = controller
     ask(current, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) setAnswer({ key, read: { value, at: Date.now() } })
@@ -81,5 +100,6 @@ export function useServerAnswer<T>(
     readAt: current?.read?.at ?? null,
     error: current?.error ?? null,
     reload,
+    revise,
   }
 }

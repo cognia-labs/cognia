@@ -1,125 +1,80 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import type { ChatSession } from "@cognia/agent-config-types"
+/** @jest-environment jsdom */
 
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import type {
+  ChatSession,
+  SessionInvite,
+  SessionMembership,
+  SessionRole,
+} from "@cognia/agent-config-types"
+
+const mockToast = { error: jest.fn(), success: jest.fn(), warning: jest.fn() }
+jest.mock("sonner", () => ({
+  toast: {
+    error: (...args: unknown[]) => mockToast.error(...args),
+    success: (...args: unknown[]) => mockToast.success(...args),
+    warning: (...args: unknown[]) => mockToast.warning(...args),
+  },
+}))
 const resolveContext = jest.fn()
-let mockSyncObserver: (() => void) | undefined
-const mockDelete = jest.fn()
 const mockClose = jest.fn()
-const mockConvert = jest.fn()
-const mockSync = jest.fn()
 const mockActive = jest.fn()
+jest.mock("@/stores/chat", () => ({
+  useChatStore: { getState: () => ({ closeSession: mockClose, setActiveSession: mockActive }) },
+}))
+const mockSync = jest.fn()
+jest.mock("@/lib/collab/shared-chat-sync", () => ({
+  ...jest.requireActual("@/lib/collab/shared-chat-sync"),
+  syncSharedSession: (...args: unknown[]) => mockSync(...args),
+}))
+// Sharing a private conversation has its own suite (`shared-session-share.test.tsx`).
+const mockConvert = jest.fn()
 jest.mock("@/lib/collab/shared-chat-conversion", () => ({
+  ...jest.requireActual("@/lib/collab/shared-chat-conversion"),
   convertLocalSessionToShared: (...args: unknown[]) => mockConvert(...args),
 }))
 const mockShareFromNow = jest.fn()
 jest.mock("@/lib/collab/shared-chat-from-now", () => ({
   shareConversationFromNow: (...args: unknown[]) => mockShareFromNow(...args),
 }))
-const mockDraft = {
-  text: "",
-  setText: jest.fn(),
-  generating: false,
-  fallback: null,
-  generate: jest.fn(),
-  reset: jest.fn(),
-}
 jest.mock("@/hooks/chat/use-conversation-summary-draft", () => ({
-  useConversationSummaryDraft: () => mockDraft,
-  readVisibleSessionMessages: () => [{ id: "m1", role: "user", parts: [] }],
+  useConversationSummaryDraft: () => ({
+    text: "",
+    setText: jest.fn(),
+    generating: false,
+    fallback: null,
+    generate: jest.fn(),
+    reset: jest.fn(),
+  }),
+  readVisibleSessionMessages: () => [],
 }))
-const mockScan = jest.fn()
-jest.mock("@/lib/collab/shared-reference-scan", () => {
-  const actual = jest.requireActual("@/lib/collab/shared-reference-scan")
+const mockDeleteFails = jest.fn()
+jest.mock("@/lib/chat/session-deletion", () => {
+  const actual = jest.requireActual("@/lib/chat/session-deletion")
   return {
     ...actual,
-    scanSharedTranscriptReferences: (...args: unknown[]) => mockScan(...args),
+    deleteSessionsWithTeardown: async (...args: unknown[]) => {
+      mockDeleteFails()
+      return actual.deleteSessionsWithTeardown(...args)
+    },
   }
 })
-jest.mock("@/lib/collab/shared-chat-sync", () => ({
-  syncSharedSession: (...args: unknown[]) => mockSync(...args),
-  sharedChatCacheKey: () => "cache",
+const mockAnnounce = jest.fn()
+jest.mock("@/lib/filespace/lifecycle", () => ({
+  ...jest.requireActual("@/lib/filespace/lifecycle"),
+  announceFileSpaceSessionsChanged: (...args: unknown[]) => mockAnnounce(...args),
 }))
-jest.mock("@/lib/db/schema", () => {
-  const rows = [
-    {
-      id: "old",
-      role: "user",
-      parts: [{ type: "file" }],
-      collaboration: { eventSequence: 100 },
-      createdAt: 1,
-    },
-    {
-      id: "new",
-      role: "user",
-      parts: [],
-      collaboration: { eventSequence: 2 },
-      createdAt: 2,
-    },
-    {
-      id: "redacted",
-      role: "user",
-      parts: [],
-      collaboration: { redactedAt: 1, eventSequence: 101 },
-      createdAt: 3,
-    },
-    ...Array.from({ length: 50 }, (_, i) => ({
-      id: `later-${i}`,
-      role: "user",
-      parts: [],
-      collaboration: { eventSequence: i + 4 },
-      createdAt: i + 4,
-    })),
-  ]
-  const collection = (items: typeof rows) => ({
-    reverse: () => collection([...items].reverse()),
-    filter: (fn: (row: (typeof rows)[number]) => boolean) => collection(items.filter(fn)),
-    limit: (n: number) => collection(items.slice(0, n)),
-    each: async (visit: (row: (typeof rows)[number]) => void) => items.forEach(visit),
-    toArray: async () => items,
-  })
-  return {
-    getDb: () => ({
-      collabChatSyncStates: { get: async () => ({ connected: true }) },
-      messages: {
-        where: () => ({
-          equals: () => collection(rows),
-          between: () => collection(rows),
-        }),
-      },
-    }),
-  }
-})
-const mockMessage = { id: "durable-message" }
-let mockLatestUserMessage: unknown
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: (query: () => unknown, deps: unknown[]) => {
-    const result = query()
-    if (deps.length !== 2) return { connected: true }
-    mockLatestUserMessage = result
-    return mockMessage
-  },
+jest.mock("@/components/shell/use-shell-nav", () => ({
+  useShellNav: () => ({ switchToDm: jest.fn() }),
 }))
-jest.mock("dexie", () => ({
-  __esModule: true,
-  ...jest.requireActual("dexie"),
-  default: jest.requireActual("dexie").default ?? jest.requireActual("dexie"),
-  liveQuery: () => ({
-    subscribe: (observer: { next: () => void }) => {
-      mockSyncObserver = observer.next
-      return { unsubscribe: jest.fn() }
-    },
-  }),
-}))
-jest.mock("@/lib/chat/session-deletion", () => ({
-  deleteSessionsWithTeardown: (...args: unknown[]) => mockDelete(...args),
-}))
-jest.mock("@/stores/chat", () => ({
-  useChatStore: { getState: () => ({ closeSession: mockClose, setActiveSession: mockActive }) },
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: { getState: () => ({ setActiveProject: jest.fn() }) },
 }))
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
+  useNow: () => new Date(),
 }))
 // The rollout gates. Unknown by default, which is what an older server or
 // an unanswered request looks like: the panel's own gates decide alone.
@@ -166,7 +121,18 @@ jest.mock("./shared-session-files", () => ({
   ),
 }))
 
+import { CollabError } from "@/lib/collab/client"
+import { putCollabChatSyncState, sharedChatCacheKey } from "@/lib/db/collab-chat-mirror"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { SharedSessionPanel } from "./shared-session-panel"
+
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
+const ENDPOINT = "https://collab.test"
+const KEY = sharedChatCacheKey("org_1", "shared_1", ENDPOINT)
 
 function session(collaboration?: ChatSession["collaboration"]): ChatSession {
   return {
@@ -179,17 +145,128 @@ function session(collaboration?: ChatSession["collaboration"]): ChatSession {
     collaboration,
   }
 }
+const shared = session({
+  endpoint: ENDPOINT,
+  orgId: "org_1",
+  workspaceId: "workspace_1",
+  sessionId: "shared_1",
+  policyRevision: 1,
+  syncCursor: 0,
+})
 
-describe("SharedSessionPanel", () => {
-  beforeEach(() => {
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
-    jest.clearAllMocks()
-    resolveContext.mockReset().mockResolvedValue(null)
-    mockScan.mockResolvedValue([])
-    mockAvailability = { state: "available" }
-  })
+beforeEach(async () => {
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
+  jest.clearAllMocks()
+  mockDeleteFails.mockReset()
+  resolveContext.mockReset().mockResolvedValue(null)
+  mockAvailability = { state: "available" }
+  await dbFixture.restore()
+  await getDb().sessions.put(shared)
+  await getDb().messages.bulkPut([
+    {
+      id: "old",
+      sessionId: "local_1",
+      role: "user",
+      parts: [],
+      collaboration: {
+        remoteMessageId: "old",
+        author: { kind: "human", id: "me" },
+        sourceEventId: "e1",
+        eventSequence: 100,
+        version: 2,
+      },
+      createdAt: 1,
+    },
+    ...Array.from({ length: 50 }, (_, index) => ({
+      id: `later-${index}`,
+      sessionId: "local_1",
+      role: "user" as const,
+      parts: [],
+      collaboration: {
+        remoteMessageId: `later-${index}`,
+        author: { kind: "human" as const, id: "me" },
+        sourceEventId: `e-${index}`,
+        eventSequence: index + 4,
+        version: 1,
+      },
+      createdAt: index + 4,
+    })),
+  ])
+})
 
-  it("keeps the trigger, inert and naming why, when shared chat is not offered", () => {
+const member = (
+  userId: string,
+  role: SessionRole,
+  patch: Partial<SessionMembership> = {}
+): SessionMembership => ({
+  sessionId: "shared_1",
+  userId,
+  role,
+  approver: false,
+  guest: false,
+  createdAt: 1,
+  updatedAt: 1,
+  ...patch,
+})
+const invite = (id: string, expiresAt: number): SessionInvite => ({
+  id,
+  sessionId: "shared_1",
+  role: "member",
+  approver: false,
+  guest: false,
+  targetUserId: "invitee",
+  expiresAt,
+  status: "pending",
+  createdByUserId: "me",
+  createdAt: 1,
+})
+
+function configured(role: SessionRole = "owner") {
+  const client = {
+    baseUrl: ENDPOINT,
+    getSharedSession: jest.fn().mockResolvedValue({
+      id: "shared_1",
+      title: "Sprint room",
+      policyRevision: 1,
+      revision: 1,
+    }),
+    listSessionMembers: jest.fn().mockResolvedValue([member("me", role)]),
+    listSessionApprovals: jest.fn().mockResolvedValue([]),
+    getActiveSessionRunLease: jest.fn().mockResolvedValue(null),
+    listSessionRunQueue: jest
+      .fn()
+      .mockResolvedValue([
+        { id: "queued", status: "queued", requestedByUserId: "me", position: 1 },
+      ]),
+    myMemberships: jest.fn().mockResolvedValue({ orgRole: "member" }),
+    listSessionInvites: jest.fn().mockResolvedValue([invite("invite", 1)]),
+    listSessionAuthorizationAudit: jest.fn().mockResolvedValue([]),
+    revokeSessionInvite: jest.fn().mockResolvedValue({}),
+    removeSessionMember: jest.fn().mockResolvedValue(undefined),
+    createSessionInvite: jest.fn(),
+    acceptSessionInvite: jest
+      .fn()
+      .mockResolvedValue({ invite: { id: "invite", sessionId: "shared_1" } }),
+    resolveSessionApproval: jest.fn().mockResolvedValue({}),
+    cancelSessionRunQueueItem: jest.fn().mockResolvedValue({}),
+    createSessionBreakGlassGrant: jest.fn().mockResolvedValue({ id: "grant" }),
+    listSessionBreakGlassEvents: jest.fn().mockResolvedValue([{ id: "raw" }]),
+    listSessionBreakGlassGrants: jest.fn().mockResolvedValue([]),
+    revokeSessionBreakGlassGrant: jest.fn().mockResolvedValue({}),
+    deleteSharedSession: jest.fn().mockResolvedValue({}),
+    updateSessionMember: jest.fn(),
+    updateSharedSession: jest.fn(),
+  }
+  resolveContext.mockResolvedValue({ orgId: "org_1", userId: "me", client })
+  return client
+}
+
+const openShared = () => fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+const openPrivate = () =>
+  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
+
+describe("the trigger", () => {
+  it("stays, inert and naming why, when shared chat is not offered", () => {
     mockAvailability = { state: "unavailable", reason: "not_offered", accountId: "a", checkedAt: 0 }
     render(<SharedSessionPanel session={session()} />)
     const trigger = screen.getByRole("button", { name: "unavailable.not_offered" })
@@ -209,7 +286,7 @@ describe("SharedSessionPanel", () => {
     expect(screen.getByRole("button", { name: "openPrivateSession" })).toBeEnabled()
   })
 
-  it("marks legacy and local sessions private by default", () => {
+  it("marks local sessions private by default", () => {
     render(<SharedSessionPanel session={session()} />)
     // Icon-only in the header: the state word lives in `title`, not in the row.
     expect(screen.getByRole("button", { name: "openPrivateSession" })).toHaveAttribute(
@@ -218,97 +295,86 @@ describe("SharedSessionPanel", () => {
     )
   })
 
-  it("marks a server-bound session shared and exposes a configured-state explanation", async () => {
-    render(
-      <SharedSessionPanel
-        session={session({
-          orgId: "org_1",
-          workspaceId: "workspace_1",
-          sessionId: "shared_1",
-          policyRevision: 1,
-          syncCursor: 0,
-        })}
-      />
-    )
-    fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-    await waitFor(() => expect(screen.getByText("notConfigured")).toBeInTheDocument())
+  it("marks a server-bound session shared and explains a missing setup", async () => {
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    expect(await screen.findByText("notConfigured")).toBeInTheDocument()
   })
 })
 
-const shared = session({
-  orgId: "org_1",
-  workspaceId: "workspace_1",
-  sessionId: "shared_1",
-  policyRevision: 1,
-  syncCursor: 0,
-})
-function configured(role = "owner") {
-  const client = {
-    baseUrl: "https://collab.test",
-    getSharedSession: jest.fn().mockResolvedValue({ policyRevision: 1, revision: 1 }),
-    listSessionMembers: jest
-      .fn()
-      .mockResolvedValue([{ userId: "me", role, guest: false, approver: false }]),
-    listSessionApprovals: jest.fn().mockResolvedValue([]),
-    getActiveSessionRunLease: jest.fn().mockResolvedValue(null),
-    listSessionRunQueue: jest
-      .fn()
-      .mockResolvedValue([
-        { id: "queued", status: "queued", requestedByUserId: "me", position: 1 },
-      ]),
-    myMemberships: jest.fn().mockResolvedValue({ orgRole: "member" }),
-    listSessionInvites: jest
-      .fn()
-      .mockResolvedValue([
-        { id: "invite", status: "pending", expiresAt: 1, targetUserId: "invitee" },
-      ]),
-    listSessionAuthorizationAudit: jest.fn().mockResolvedValue([]),
-    revokeSessionInvite: jest.fn().mockResolvedValue({}),
-    removeSessionMember: jest.fn().mockResolvedValue(undefined),
-    createSessionInvite: jest.fn().mockResolvedValue({ token: "secret" }),
-    acceptSessionInvite: jest.fn().mockResolvedValue({ invite: { sessionId: "shared_1" } }),
-    resolveSessionApproval: jest.fn().mockResolvedValue({}),
-    cancelSessionRunQueueItem: jest.fn().mockResolvedValue({}),
-    createSessionBreakGlassGrant: jest.fn().mockResolvedValue({ id: "grant" }),
-    listSessionBreakGlassEvents: jest.fn().mockResolvedValue([{ id: "raw" }]),
-    listSessionBreakGlassGrants: jest.fn().mockResolvedValue([]),
-    revokeSessionBreakGlassGrant: jest.fn().mockResolvedValue({}),
-    deleteSharedSession: jest.fn().mockResolvedValue({}),
-    updateSessionMember: jest.fn().mockResolvedValue({}),
-  }
-  resolveContext.mockResolvedValue({ orgId: "org_1", userId: "me", client })
-  // Default: nothing embedded, so the share proceeds without the warning.
-  mockScan.mockResolvedValue([])
-  return client
-}
-it("targets the latest shared correction even after 50 newer messages were created", async () => {
-  render(<SharedSessionPanel session={shared} />)
-  await expect(mockLatestUserMessage).resolves.toMatchObject({ id: "old" })
-})
-it("requests AI for a durable message independently from Send", () => {
+describe("asking for an AI reply", () => {
   const listener = jest.fn()
-  window.addEventListener("cognia:shared-request-ai", listener)
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "requestAI" }))
-  expect(listener.mock.calls[0][0].detail).toEqual({
-    sessionId: "local_1",
-    messageId: "durable-message",
-    takeover: false,
+  beforeEach(() => window.addEventListener("cognia:shared-request-ai", listener))
+  afterEach(() => window.removeEventListener("cognia:shared-request-ai", listener))
+
+  it("targets the latest shared correction, independently from Send", async () => {
+    render(<SharedSessionPanel session={shared} />)
+    const request = screen.getByRole("button", { name: "requestAI" })
+    await waitFor(() => expect(request).toBeEnabled())
+    fireEvent.click(request)
+    // Corrected last, although 50 newer messages were created after it.
+    expect(listener.mock.calls[0][0].detail).toEqual({
+      sessionId: "local_1",
+      messageId: "old",
+      takeover: false,
+    })
   })
-  window.removeEventListener("cognia:shared-request-ai", listener)
+
+  it("is inert in an asleep room, and says why", async () => {
+    render(<SharedSessionPanel session={{ ...shared, roomSettings: { replyMode: "asleep" } }} />)
+    const request = screen.getByRole("button", { name: "requestAI" })
+    expect(request).toBeDisabled()
+    expect(request).toHaveAttribute("title", "roomAsleep")
+    expect(request).toHaveAttribute("data-unavailable", "room_asleep")
+    fireEvent.click(request)
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it("stays available while the browser says offline, and never asks on reconnect", async () => {
+    render(<SharedSessionPanel session={shared} />)
+    await waitFor(() => expect(screen.getByRole("button", { name: "requestAI" })).toBeEnabled())
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+    fireEvent(window, new Event("offline"))
+    expect(screen.getByRole("button", { name: "requestAI" })).toBeEnabled()
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
+    fireEvent(window, new Event("online"))
+    expect(listener).not.toHaveBeenCalled()
+  })
+
+  it("requires an explicit takeover action for the queued run", async () => {
+    configured()
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    const takeover = await screen.findByRole("button", { name: "takeoverExecution" })
+    await waitFor(() => expect(takeover).toBeEnabled())
+    fireEvent.click(takeover)
+    expect(listener.mock.calls[0][0].detail.takeover).toBe(true)
+  })
+
+  it("is blocked while shared runs are stopped, and says why", () => {
+    mockGates["shared-chat-execution"] = {
+      known: true,
+      decision: {
+        key: "shared-chat-execution",
+        state: "read-only",
+        reason: "feature_killed",
+        policyRevision: 9,
+      },
+      canStart: false,
+      canMutate: false,
+      canRead: true,
+    }
+    try {
+      render(<SharedSessionPanel session={shared} />)
+      const request = screen.getByRole("button", { name: "requestAI" })
+      expect(request).toBeDisabled()
+      expect(request).toHaveAttribute("title", "reason.feature_killed")
+    } finally {
+      delete mockGates["shared-chat-execution"]
+    }
+  })
 })
-it("keeps Request AI inert in an asleep room, and says why", () => {
-  const listener = jest.fn()
-  window.addEventListener("cognia:shared-request-ai", listener)
-  render(<SharedSessionPanel session={{ ...shared, roomSettings: { replyMode: "asleep" } }} />)
-  const request = screen.getByRole("button", { name: "requestAI" })
-  expect(request).toBeDisabled()
-  expect(request).toHaveAttribute("title", "roomAsleep")
-  expect(request).toHaveAttribute("data-unavailable", "room_asleep")
-  fireEvent.click(request)
-  expect(listener).not.toHaveBeenCalled()
-  window.removeEventListener("cognia:shared-request-ai", listener)
-})
+
 it("reads a silence verdict in the audit as the room staying quiet, not a decision", async () => {
   const client = configured()
   client.listSessionAuthorizationAudit.mockResolvedValue([
@@ -332,7 +398,7 @@ it("reads a silence verdict in the audit as the room staying quiet, not a decisi
     },
   ])
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const lines = await screen.findAllByTestId("shared-audit-silence")
   expect(lines.map((line) => line.textContent)).toEqual([
     'silenceVerdictMessage:{"user":"me"}',
@@ -341,278 +407,197 @@ it("reads a silence verdict in the audit as the room staying quiet, not a decisi
   expect(screen.getAllByText("silenceVerdict")).toHaveLength(2)
   expect(screen.queryByText("allowed")).not.toBeInTheDocument()
 })
-it("revokes pending invites and prevents the last owner from leaving", async () => {
+
+it("shows authorization audit metadata", async () => {
   const client = configured()
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  await screen.findByText("inviteExpired")
-  expect(screen.getByRole("button", { name: "leaveConversation" })).toBeDisabled()
-  expect(screen.getByText("transferBeforeLeaving")).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "revokeInvite" }))
-  await waitFor(() =>
-    expect(client.revokeSessionInvite).toHaveBeenCalledWith("org_1", "shared_1", "invite")
-  )
-})
-it("lets a regular member explicitly leave and closes its local projection", async () => {
-  const client = configured("member")
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
-  await waitFor(() =>
-    expect(client.removeSessionMember).toHaveBeenCalledWith("org_1", "shared_1", "me")
-  )
-  await waitFor(() => expect(mockClose).toHaveBeenCalledWith("local_1"))
-  // The full local teardown, which also ends its live file shares.
-  expect(mockDelete).toHaveBeenCalledWith(["local_1"])
-})
-
-it("creates a restricted invitation and cancels queued requests", async () => {
-  const client = configured()
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  fireEvent.change(await screen.findByLabelText("userId"), { target: { value: "invitee" } })
-  fireEvent.click(screen.getByRole("button", { name: "createInvite" }))
-  await screen.findByRole("button", { name: "copyInvite" })
-  expect(client.createSessionInvite).toHaveBeenCalledWith(
-    "org_1",
-    "shared_1",
-    expect.objectContaining({ targetUserId: "invitee", role: "member", guest: false })
-  )
-  fireEvent.click(screen.getByRole("button", { name: "cancelQueued" }))
-  await waitFor(() =>
-    expect(client.cancelSessionRunQueueItem).toHaveBeenCalledWith("org_1", "shared_1", "queued")
-  )
-})
-it("only converts a local conversation after the explicit share action", async () => {
-  configured()
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  await screen.findByRole("button", { name: "convertAndShare" })
-  expect(mockConvert).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole("button", { name: "convertAndShare" }))
-  await waitFor(() => expect(mockConvert).toHaveBeenCalled())
-})
-
-// The snapshot inside a `@chat:`/`@msg:` envelope was permission-checked for
-// the author, not the members it is about to be published to — the dialog
-// names the sources before the user commits.
-it("warns about embedded transcript snapshots before converting", async () => {
-  configured()
-  mockScan.mockResolvedValue([
-    { entityKind: "session", sessionId: "s-other", title: "Sprint planning" },
-    { entityKind: "message", sessionId: "s-third", title: "Broker postmortem" },
-  ])
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  fireEvent.click(await screen.findByRole("button", { name: "convertAndShare" }))
-
-  await screen.findByText("shareReferencesTitle")
-  expect(screen.getByText(/shareReferencesWarning/)).toHaveTextContent('"count":2')
-  expect(screen.getByText("Sprint planning")).toBeInTheDocument()
-  expect(screen.getByText("Broker postmortem")).toBeInTheDocument()
-  expect(mockConvert).not.toHaveBeenCalled()
-
-  fireEvent.click(screen.getByRole("button", { name: "shareReferencesConfirm" }))
-  await waitFor(() => expect(mockConvert).toHaveBeenCalled())
-})
-
-it("lets the user back out of a share that would publish snapshots", async () => {
-  configured()
-  mockScan.mockResolvedValue([
-    { entityKind: "session", sessionId: "s-other", title: "Sprint planning" },
-  ])
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  fireEvent.click(await screen.findByRole("button", { name: "convertAndShare" }))
-
-  await screen.findByText("shareReferencesTitle")
-  fireEvent.click(screen.getByRole("button", { name: "shareReferencesCancel" }))
-  await waitFor(() => expect(screen.queryByText("shareReferencesTitle")).not.toBeInTheDocument())
-  expect(mockConvert).not.toHaveBeenCalled()
-})
-
-// A failed scan must not claim "nothing embedded" — the unknown-state copy is
-// the honest one — and it must not gate the share either.
-it("warns of an uncertain scan instead of claiming zero references", async () => {
-  configured()
-  mockScan.mockRejectedValue(new Error("db closed"))
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  fireEvent.click(await screen.findByRole("button", { name: "convertAndShare" }))
-
-  await screen.findByText("shareReferencesWarningUnknown")
-  expect(screen.queryByText(/shareReferencesWarning:/)).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "shareReferencesConfirm" }))
-  await waitFor(() => expect(mockConvert).toHaveBeenCalled())
-})
-
-it("converts without a dialog when nothing references another transcript", async () => {
-  configured()
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  fireEvent.click(await screen.findByRole("button", { name: "convertAndShare" }))
-  await waitFor(() => expect(mockConvert).toHaveBeenCalled())
-  expect(mockScan).toHaveBeenCalledWith("local_1")
-  expect(screen.queryByText("shareReferencesTitle")).not.toBeInTheDocument()
-})
-it("offers no share for a team room, and says why rather than hiding the button", async () => {
-  // Converting a team room left it as both a team session and a shared one:
-  // `useTeamChat` kept writing replies locally while the sync pulled server
-  // events into the same list. A hidden button could not tell "not for this
-  // conversation" from "broken", so it stays visible and disabled.
-  configured()
-  render(<SharedSessionPanel session={{ ...session(), kind: "team", teamId: "team_1" }} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.click(await screen.findByRole("radio", { name: "shareModeHistory" }))
-  const share = await screen.findByRole("button", { name: "convertAndShare" })
-  expect(share).toBeDisabled()
-  expect(screen.getByText("teamRoomConversion")).toBeInTheDocument()
-  fireEvent.click(share)
-  expect(mockConvert).not.toHaveBeenCalled()
-})
-describe("share from now on (ADR-0241)", () => {
-  afterEach(() => {
-    mockDraft.text = ""
-    mockShareFromNow.mockReset()
-    mockDraft.generate.mockReset()
-  })
-
-  it("defaults to a fresh shared branch and never shows the full-history warning", async () => {
-    configured()
-    mockShareFromNow.mockResolvedValue({ session: { id: "shared_2" }, localSessionId: "shared:x" })
-    render(<SharedSessionPanel session={session()} />)
-    fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-    const start = await screen.findByRole("button", { name: "startShared" })
-    expect(screen.getByRole("radio", { name: "shareModeFromNow" })).toBeChecked()
-    expect(screen.queryByText("historyWarningTitle")).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "convertAndShare" })).not.toBeInTheDocument()
-
-    fireEvent.click(start)
-    await waitFor(() => expect(mockShareFromNow).toHaveBeenCalledTimes(1))
-    expect(mockShareFromNow.mock.calls[0][1]).toEqual({
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      attemptId: expect.any(String),
-      background: undefined,
-    })
-    expect(mockConvert).not.toHaveBeenCalled()
-    await waitFor(() => expect(mockActive).toHaveBeenCalledWith("shared:x"))
-  })
-
-  it("posts the edited background under its heading only when the owner starts", async () => {
-    configured()
-    mockDraft.text = "  We chose Postgres.  "
-    mockShareFromNow.mockResolvedValue({ session: { id: "shared_2" }, localSessionId: "shared:x" })
-    render(<SharedSessionPanel session={session()} />)
-    fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-    const start = await screen.findByRole("button", { name: "startShared" })
-    expect(mockShareFromNow).not.toHaveBeenCalled()
-    fireEvent.click(start)
-    await waitFor(() => expect(mockShareFromNow).toHaveBeenCalled())
-    expect(mockShareFromNow.mock.calls[0][1].background).toBe(
-      "backgroundHeading\n\nWe chose Postgres."
-    )
-  })
-
-  it("drafts the background from the conversation's visible thread", async () => {
-    configured()
-    render(<SharedSessionPanel session={session()} />)
-    fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-    fireEvent.click(await screen.findByRole("button", { name: "backgroundDraft" }))
-    expect(mockDraft.generate).toHaveBeenCalledWith([{ id: "m1", role: "user", parts: [] }])
-  })
-
-  it("keeps a team room unshareable from now on too", async () => {
-    configured()
-    render(<SharedSessionPanel session={{ ...session(), kind: "team", teamId: "team_1" }} />)
-    fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-    const start = await screen.findByRole("button", { name: "startShared" })
-    expect(start).toBeDisabled()
-    fireEvent.click(start)
-    expect(mockShareFromNow).not.toHaveBeenCalled()
-  })
-})
-
-it("explains and blocks a share the organization is not offered", async () => {
-  configured()
-  mockGates["shared-chat"] = {
-    known: true,
-    decision: {
-      key: "shared-chat",
-      state: "existing-only",
-      reason: "feature_paused",
-      policyRevision: 3,
+  client.listSessionAuthorizationAudit.mockResolvedValue([
+    { id: "audit", allowed: true, action: "session.read", actorUserId: "me", reason: "owner" },
+    {
+      id: "denied",
+      allowed: false,
+      action: "session.delete",
+      actorUserId: "other",
+      reason: "member",
     },
-    canStart: false,
-    canMutate: true,
-    canRead: true,
-  }
-  try {
-    render(<SharedSessionPanel session={session()} />)
-    fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-    const start = await screen.findByRole("button", { name: "startShared" })
-    expect(start).toBeDisabled()
-    expect(screen.getByTestId("shared-convert-unavailable")).toHaveTextContent(
-      "reason.feature_paused"
-    )
-    fireEvent.click(start)
-    expect(mockShareFromNow).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole("radio", { name: "shareModeHistory" }))
-    const share = await screen.findByRole("button", { name: "convertAndShare" })
-    expect(share).toBeDisabled()
-    fireEvent.click(share)
-    expect(mockConvert).not.toHaveBeenCalled()
-  } finally {
-    delete mockGates["shared-chat"]
-  }
+  ])
+  render(<SharedSessionPanel session={shared} />)
+  openShared()
+  expect(await screen.findByText("allowed")).toBeInTheDocument()
+  expect(screen.getByText("denied")).toBeInTheDocument()
 })
 
-it("blocks asking for an AI run while shared runs are stopped, and says why", () => {
-  mockGates["shared-chat-execution"] = {
-    known: true,
-    decision: {
-      key: "shared-chat-execution",
-      state: "read-only",
-      reason: "feature_killed",
-      policyRevision: 9,
-    },
-    canStart: false,
-    canMutate: false,
-    canRead: true,
-  }
-  try {
+describe("leaving and deleting (C08, C10)", () => {
+  const copyExists = async () => Boolean(await getDb().sessions.get("local_1"))
+
+  it("does not let the last owner leave", async () => {
+    configured()
     render(<SharedSessionPanel session={shared} />)
-    const request = screen.getByRole("button", { name: "requestAI" })
-    expect(request).toBeDisabled()
-    expect(request).toHaveAttribute("title", "reason.feature_killed")
-  } finally {
-    delete mockGates["shared-chat-execution"]
-  }
+    openShared()
+    expect(await screen.findByRole("button", { name: "leaveConversation" })).toBeDisabled()
+    expect(screen.getByText("transferBeforeLeaving")).toBeInTheDocument()
+  })
+
+  it("leaves only after saying what follows, and removes the local copy", async () => {
+    const client = configured("member")
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
+    const dialog = await screen.findByRole("alertdialog", {
+      name: 'leaveTitle:{"title":"Sprint room"}',
+    })
+    expect(dialog).toHaveTextContent("leaveWarning")
+    fireEvent.click(within(dialog).getByRole("button", { name: "cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+    expect(client.removeSessionMember).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "leaveConversation" }))
+    fireEvent.click(await screen.findByRole("button", { name: "confirmLeave" }))
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith("local_1"))
+    expect(client.removeSessionMember).toHaveBeenCalledWith("org_1", "shared_1", "me")
+    expect(await copyExists()).toBe(false)
+    // Its live file shares end with it.
+    expect(mockAnnounce).toHaveBeenCalledWith(["local_1"])
+    expect(mockToast.success).toHaveBeenCalledWith("leftConversation")
+  })
+
+  it("says the person left when only the copy is still there, and removes it alone", async () => {
+    const client = configured("member")
+    mockDeleteFails.mockImplementationOnce(() => {
+      throw new Error("disk full")
+    })
+    const { unmount } = render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
+    fireEvent.click(await screen.findByRole("button", { name: "confirmLeave" }))
+    await waitFor(() => expect(mockToast.warning).toHaveBeenCalledWith("endedLeft"))
+    expect(mockToast.error).not.toHaveBeenCalled()
+    unmount()
+
+    // Opened again without a server: what is left needs none.
+    resolveContext.mockResolvedValue(null)
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    expect(await screen.findByTestId("shared-copy-left")).toHaveTextContent("endedLeft")
+    fireEvent.click(screen.getByRole("button", { name: "removeCopy" }))
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith("local_1"))
+    expect(await copyExists()).toBe(false)
+    expect(client.removeSessionMember).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers the copy's removal even when leaving could not be noted here", async () => {
+    const client = configured("member")
+    client.removeSessionMember.mockImplementation(async () => {
+      client.getSharedSession.mockRejectedValue(new CollabError(404, "not found"))
+    })
+    jest.spyOn(getDb().collabChatSyncStates, "put").mockRejectedValueOnce(new Error("disk full"))
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
+    fireEvent.click(await screen.findByRole("button", { name: "confirmLeave" }))
+    expect(await screen.findByTestId("shared-copy-left")).toHaveTextContent("endedLost")
+    fireEvent.click(screen.getByRole("button", { name: "removeCopy" }))
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith("local_1"))
+    expect(await copyExists()).toBe(false)
+  })
+
+  it("keeps the conversation when the server did not let the person go", async () => {
+    const client = configured("member")
+    client.removeSessionMember.mockRejectedValue(new TypeError("Failed to fetch"))
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
+    fireEvent.click(await screen.findByRole("button", { name: "confirmLeave" }))
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith("leaveFailed"))
+    expect(await copyExists()).toBe(true)
+    expect(mockClose).not.toHaveBeenCalled()
+  })
+
+  it("offers to remove the copy of a room the server no longer shows", async () => {
+    const client = configured("member")
+    client.getSharedSession.mockRejectedValue(new CollabError(404, "not found"))
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    expect(await screen.findByTestId("shared-copy-left")).toHaveTextContent("endedLost")
+    expect(screen.queryByRole("button", { name: "leaveConversation" })).not.toBeInTheDocument()
+  })
+
+  it("deletes for everyone only after confirmation", async () => {
+    const client = configured()
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.click(await screen.findByRole("button", { name: "deleteConversation" }))
+    expect(client.deleteSharedSession).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: "confirmDelete" }))
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith("local_1"))
+    expect(client.deleteSharedSession).toHaveBeenCalledWith(
+      "org_1",
+      "shared_1",
+      expect.objectContaining({ baseRevision: 1 })
+    )
+    expect(await copyExists()).toBe(false)
+  })
 })
 
-it("accepts an invitation from private conversation controls", async () => {
-  const client = configured()
-  mockSync.mockResolvedValue({ localSessionId: "joined" })
-  render(<SharedSessionPanel session={session()} />)
-  fireEvent.click(screen.getByRole("button", { name: "openPrivateSession" }))
-  fireEvent.change(await screen.findByLabelText("inviteToken"), { target: { value: " token " } })
-  fireEvent.click(screen.getByRole("button", { name: "acceptInvite" }))
-  await waitFor(() => expect(client.acceptSessionInvite).toHaveBeenCalledWith("org_1", "token"))
-  await waitFor(() => expect(mockActive).toHaveBeenCalledWith("joined"))
+describe("inviting", () => {
+  it("keeps a new invite's token while the panel is closed, until it is revoked (C07)", async () => {
+    const client = configured()
+    const created = invite("new", Date.now() + 60_000)
+    client.createSessionInvite.mockImplementation(async () => {
+      client.listSessionInvites.mockResolvedValue([created])
+      return { invite: created, token: "secret" }
+    })
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    fireEvent.change(await screen.findByLabelText("userId"), { target: { value: "invitee" } })
+    fireEvent.click(screen.getByRole("button", { name: "createInvite" }))
+    await screen.findByRole("button", { name: "copyInvite" })
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByLabelText("userId")).not.toBeInTheDocument())
+
+    openShared()
+    expect(await screen.findByRole("button", { name: "copyInvite" })).toBeInTheDocument()
+    client.listSessionInvites.mockResolvedValue([])
+    fireEvent.click(screen.getByRole("button", { name: "revokeInvite" }))
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "copyInvite" })).not.toBeInTheDocument()
+    )
+    expect(client.revokeSessionInvite).toHaveBeenCalledWith("org_1", "shared_1", "new")
+  })
+
+  it("accepts an invitation from private conversation controls", async () => {
+    const client = configured()
+    mockSync.mockResolvedValue({
+      localSessionId: "joined",
+      session: { workspaceId: "workspace_2" },
+    })
+    render(<SharedSessionPanel session={session()} />)
+    openPrivate()
+    fireEvent.change(await screen.findByLabelText("inviteToken"), { target: { value: " token " } })
+    fireEvent.click(screen.getByRole("button", { name: "acceptInvite" }))
+    await waitFor(() => expect(mockActive).toHaveBeenCalledWith("joined"))
+    expect(client.acceptSessionInvite).toHaveBeenCalledWith("org_1", "token")
+  })
 })
-it("resolves high-risk approval and deletes only after confirmation", async () => {
+
+it("cancels a queued request and asks again for the queue alone (C09)", async () => {
+  const client = configured()
+  render(<SharedSessionPanel session={shared} />)
+  openShared()
+  fireEvent.click(await screen.findByRole("button", { name: "cancelQueued" }))
+  await waitFor(() => expect(client.listSessionRunQueue).toHaveBeenCalledTimes(2))
+  expect(client.cancelSessionRunQueueItem).toHaveBeenCalledWith("org_1", "shared_1", "queued")
+  expect(client.getSharedSession).toHaveBeenCalledTimes(1)
+  expect(client.listSessionMembers).toHaveBeenCalledTimes(1)
+  expect(client.listSessionInvites).toHaveBeenCalledTimes(1)
+})
+
+it("resolves a high-risk approval", async () => {
   const client = configured()
   client.listSessionApprovals.mockResolvedValue([
     { id: "approval", status: "pending", action: "shell", risk: "high", revision: 1 },
   ])
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   fireEvent.click(await screen.findByRole("button", { name: "approve" }))
   await waitFor(() =>
     expect(client.resolveSessionApproval).toHaveBeenCalledWith("org_1", "shared_1", "approval", {
@@ -620,17 +605,102 @@ it("resolves high-risk approval and deletes only after confirmation", async () =
       baseRevision: 1,
     })
   )
-  fireEvent.click(screen.getByRole("button", { name: "deleteConversation" }))
-  expect(client.deleteSharedSession).not.toHaveBeenCalled()
-  fireEvent.click(await screen.findByRole("button", { name: "confirmDelete" }))
-  await waitFor(() => expect(client.deleteSharedSession).toHaveBeenCalled())
-  await waitFor(() => expect(mockDelete).toHaveBeenCalledWith(["local_1"]))
 })
+
+it("says what could not be read, and reads only that again (C09)", async () => {
+  const client = configured()
+  client.listSessionRunQueue.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+  render(<SharedSessionPanel session={shared} />)
+  openShared()
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("loadFailed")
+  fireEvent.click(within(alert).getByRole("button", { name: "retry" }))
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+  expect(client.listSessionRunQueue).toHaveBeenCalledTimes(2)
+  expect(client.getSharedSession).toHaveBeenCalledTimes(1)
+})
+
+it("keeps what is being typed while a changed membership is read again", async () => {
+  const client = configured()
+  await putCollabChatSyncState({
+    sessionId: KEY,
+    orgId: "org_1",
+    lastSequence: 0,
+    policyRevision: 1,
+    connected: true,
+    updatedAt: 1,
+  })
+  render(<SharedSessionPanel session={shared} />)
+  openShared()
+  const input = await screen.findByLabelText("userId")
+  fireEvent.change(input, { target: { value: "unfinished invite" } })
+  client.getSharedSession.mockReturnValueOnce(new Promise(() => undefined))
+  await act(() => getDb().collabChatSyncStates.update(KEY, { policyRevision: 2 }))
+  await waitFor(() => expect(client.getSharedSession).toHaveBeenCalledTimes(2))
+  expect(input).toBeInTheDocument()
+  expect(input).toHaveValue("unfinished invite")
+})
+
+describe("sharing a private conversation", () => {
+  it("never converts or starts anything by opening", async () => {
+    configured()
+    render(<SharedSessionPanel session={session()} />)
+    openPrivate()
+    expect(await screen.findByRole("button", { name: "startShared" })).toBeEnabled()
+    fireEvent.click(screen.getByRole("radio", { name: "shareModeHistory" }))
+    expect(screen.getByRole("button", { name: "convertAndShare" })).toBeEnabled()
+    expect(mockShareFromNow).not.toHaveBeenCalled()
+    expect(mockConvert).not.toHaveBeenCalled()
+  })
+
+  it("offers none for a team room, and says why rather than hiding the button", async () => {
+    // Converting a team room left it as both a team session and a shared one:
+    // `useTeamChat` kept writing replies locally while the sync pulled server
+    // events into the same list. A hidden button could not tell "not for this
+    // conversation" from "broken", so it stays visible and disabled.
+    configured()
+    render(<SharedSessionPanel session={{ ...session(), kind: "team", teamId: "team_1" }} />)
+    openPrivate()
+    expect(await screen.findByRole("button", { name: "startShared" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("radio", { name: "shareModeHistory" }))
+    expect(screen.getByRole("button", { name: "convertAndShare" })).toBeDisabled()
+    expect(screen.getByText("teamRoomConversion")).toBeInTheDocument()
+  })
+
+  it("explains and blocks a share the organization is not offered", async () => {
+    configured()
+    mockGates["shared-chat"] = {
+      known: true,
+      decision: {
+        key: "shared-chat",
+        state: "existing-only",
+        reason: "feature_paused",
+        policyRevision: 3,
+      },
+      canStart: false,
+      canMutate: true,
+      canRead: true,
+    }
+    try {
+      render(<SharedSessionPanel session={session()} />)
+      openPrivate()
+      expect(await screen.findByRole("button", { name: "startShared" })).toBeDisabled()
+      expect(screen.getByTestId("shared-convert-unavailable")).toHaveTextContent(
+        "reason.feature_paused"
+      )
+      fireEvent.click(screen.getByRole("radio", { name: "shareModeHistory" }))
+      expect(screen.getByRole("button", { name: "convertAndShare" })).toBeDisabled()
+    } finally {
+      delete mockGates["shared-chat"]
+    }
+  })
+})
+
 it("requires a reason before an organization admin can expose audited raw events", async () => {
   const client = configured()
   client.myMemberships.mockResolvedValue({ orgRole: "admin" })
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   expect(await screen.findByRole("button", { name: "breakGlassAction" })).toBeDisabled()
   fireEvent.change(screen.getByLabelText("breakGlassReason"), {
     target: { value: "Investigating an incident" },
@@ -647,7 +717,7 @@ it("retries a failed emergency grant with the same operation id, and a new reaso
     .mockRejectedValueOnce(new Error("network"))
     .mockResolvedValueOnce({ id: "grant" })
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   await screen.findByRole("button", { name: "breakGlassAction" })
   fireEvent.change(screen.getByLabelText("breakGlassReason"), {
     target: { value: "Investigating an incident" },
@@ -681,7 +751,7 @@ it("lists open emergency grants and ends one early", async () => {
     { id: "bg_expired", grantedToUserId: "usr_admin", expiresAt: 1, revokedAt: null },
   ])
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const list = await screen.findByLabelText("breakGlassOpenGrants")
   // Only the grant that still reads is offered for ending.
   expect(list.querySelectorAll("li")).toHaveLength(1)
@@ -691,95 +761,28 @@ it("lists open emergency grants and ends one early", async () => {
   )
 })
 
-it("removes another member and updates their explicit approver flag", async () => {
+it("does not show one room's emergency records under another", async () => {
   const client = configured()
-  client.listSessionMembers.mockResolvedValue([
-    { userId: "me", role: "owner" },
-    { userId: "other", role: "member", guest: false, approver: false },
-  ])
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  fireEvent.click(await screen.findByRole("checkbox", { name: /toggleApprover.*other/ }))
-  await waitFor(() =>
-    expect(client.updateSessionMember).toHaveBeenCalledWith("org_1", "shared_1", "other", {
-      role: "member",
-      approver: true,
-      guest: false,
-    })
-  )
-  fireEvent.click(screen.getByRole("button", { name: "remove" }))
-  await waitFor(() =>
-    expect(client.removeSessionMember).toHaveBeenCalledWith("org_1", "shared_1", "other")
-  )
-})
-it("copies a new guest invitation and shows authorization audit metadata", async () => {
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: jest.fn().mockResolvedValue(undefined) },
+  client.myMemberships.mockResolvedValue({ orgRole: "admin" })
+  const { rerender } = render(<SharedSessionPanel session={shared} />)
+  openShared()
+  fireEvent.change(await screen.findByLabelText("breakGlassReason"), {
+    target: { value: "Investigating an incident" },
   })
-  const client = configured()
-  client.listSessionAuthorizationAudit.mockResolvedValue([
-    { id: "audit", allowed: true, action: "session.read", actorUserId: "me", reason: "owner" },
-    {
-      id: "denied",
-      allowed: false,
-      action: "session.delete",
-      actorUserId: "other",
-      reason: "member",
-    },
-  ])
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  fireEvent.click(await screen.findByRole("checkbox", { name: "guest" }))
-  fireEvent.click(screen.getByRole("button", { name: "createInvite" }))
-  fireEvent.click(await screen.findByRole("button", { name: "copyInvite" }))
-  await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("secret"))
-  expect(screen.getByText("allowed")).toBeInTheDocument()
-  expect(screen.getByText("denied")).toBeInTheDocument()
-})
-
-it("keeps AI actions available while the browser says offline, and never requests on reconnect", () => {
-  const listener = jest.fn()
-  window.addEventListener("cognia:shared-request-ai", listener)
-  render(<SharedSessionPanel session={shared} />)
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
-  fireEvent(window, new Event("offline"))
-  expect(screen.getByRole("button", { name: "requestAI" })).toBeEnabled()
-  Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
-  fireEvent(window, new Event("online"))
-  expect(listener).not.toHaveBeenCalled()
-  window.removeEventListener("cognia:shared-request-ai", listener)
-})
-it("requires an explicit takeover action for the queued run", async () => {
-  configured()
-  const listener = jest.fn()
-  window.addEventListener("cognia:shared-request-ai", listener)
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  fireEvent.click(await screen.findByRole("button", { name: "takeoverExecution" }))
-  expect(listener.mock.calls[0][0].detail.takeover).toBe(true)
-  window.removeEventListener("cognia:shared-request-ai", listener)
-})
-
-it("preserves editable controls while a background metadata refresh is pending", async () => {
-  const client = configured()
-  render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
-  const input = await screen.findByLabelText("userId")
-  fireEvent.change(input, { target: { value: "unfinished invite" } })
-  let finish!: (value: unknown) => void
-  client.getSharedSession.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
+  fireEvent.click(screen.getByRole("button", { name: "breakGlassAction" }))
+  expect(await screen.findByLabelText("rawEvents")).toBeInTheDocument()
+  // The phone keeps one panel mounted while the conversation under it changes.
+  rerender(
+    <SharedSessionPanel
+      session={{
+        ...shared,
+        id: "local_2",
+        collaboration: { ...shared.collaboration!, sessionId: "shared_2" },
+      }}
+    />
   )
-  await act(async () => {
-    mockSyncObserver?.()
-  })
-  expect(input).toBeInTheDocument()
-  expect(input).toHaveValue("unfinished invite")
-  await act(async () => finish({ policyRevision: 1, revision: 1 }))
+  await waitFor(() => expect(client.getSharedSession).toHaveBeenCalledWith("org_1", "shared_2"))
+  expect(screen.queryByLabelText("rawEvents")).not.toBeInTheDocument()
 })
 
 describe("opened from outside", () => {
@@ -820,7 +823,7 @@ describe("opened from outside", () => {
 it("shows a member the files shared with the conversation's members", async () => {
   configured("viewer")
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const files = await screen.findByTestId("shared-session-files")
   expect(files).toHaveTextContent("org_1/shared_1")
   expect(files).toHaveAttribute("data-role", "viewer")
@@ -830,7 +833,7 @@ it("shows a member the files shared with the conversation's members", async () =
 it("lets a member who may share the files remove the sharing device", async () => {
   configured("owner")
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const files = await screen.findByTestId("shared-session-files")
   expect(files).toHaveAttribute("data-can-remove-host", "true")
 })
@@ -838,13 +841,13 @@ it("lets a member who may share the files remove the sharing device", async () =
 it("lets an owner change what members see of a tool call, and a viewer only read it (ADR-0241)", async () => {
   configured("owner")
   const { unmount } = render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const owned = await screen.findByTestId("shared-tool-detail")
   expect(within(owned).getByRole("switch")).toBeEnabled()
   unmount()
   configured("viewer")
   render(<SharedSessionPanel session={shared} />)
-  fireEvent.click(screen.getByRole("button", { name: "openSharedSession" }))
+  openShared()
   const viewed = await screen.findByTestId("shared-tool-detail")
   expect(within(viewed).getByRole("switch")).toBeDisabled()
 })

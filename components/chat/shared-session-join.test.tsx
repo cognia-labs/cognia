@@ -5,6 +5,7 @@ const mockSync = jest.fn()
 const mockActivate = jest.fn()
 const mockWorkspace = jest.fn()
 const mockError = jest.fn()
+const mockWarning = jest.fn()
 const mockNavigate = jest.fn()
 const mockOpenChange = jest.fn()
 jest.mock("@/components/shell/use-shell-nav", () => ({
@@ -13,7 +14,11 @@ jest.mock("@/components/shell/use-shell-nav", () => ({
 let mockEnabled = true
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("sonner", () => ({
-  toast: { error: (...args: unknown[]) => mockError(...args), success: jest.fn() },
+  toast: {
+    error: (...args: unknown[]) => mockError(...args),
+    warning: (...args: unknown[]) => mockWarning(...args),
+    success: jest.fn(),
+  },
 }))
 jest.mock("@/lib/collab/runtime-client", () => ({
   resolveCurrentCollabContext: () => mockResolve(),
@@ -30,14 +35,20 @@ jest.mock("@/stores/chat", () => ({
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => ({ setActiveProject: mockWorkspace }) },
 }))
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { SharedSessionJoin } from "./shared-session-join"
+
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+beforeEach(dbFixture.restore)
+afterAll(dbFixture.dispose)
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockEnabled = true
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true })
   mockResolve.mockResolvedValue({ orgId: "org", client: { acceptSessionInvite: mockAccept } })
-  mockAccept.mockResolvedValue({ invite: { sessionId: "shared" } })
+  mockAccept.mockResolvedValue({ invite: { id: "invite", sessionId: "shared" } })
   mockSync.mockResolvedValue({ localSessionId: "local", session: { workspaceId: "workspace" } })
 })
 function fillInvite() {
@@ -67,6 +78,24 @@ it("retains input on expired or rejected invitations", async () => {
   await waitFor(() => expect(mockError).toHaveBeenCalledWith("inviteAcceptFailed"))
   expect(screen.getByLabelText("inviteToken")).toHaveValue(" token ")
   expect(mockActivate).not.toHaveBeenCalled()
+})
+it("loads a joined conversation again without accepting its spent invite twice (C08)", async () => {
+  mockSync.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+  const { unmount } = render(<SharedSessionJoin open onOpenChange={mockOpenChange} />)
+  fillInvite()
+  await waitFor(() => expect(mockWarning).toHaveBeenCalledWith("joinedNotLoaded"))
+  expect(mockError).not.toHaveBeenCalled()
+  expect(mockOpenChange).not.toHaveBeenCalled()
+  expect(screen.getByLabelText("inviteToken")).toHaveValue("")
+  unmount()
+
+  // Opened again later, only the missing half is left to do.
+  render(<SharedSessionJoin open onOpenChange={mockOpenChange} />)
+  fireEvent.click(await screen.findByRole("button", { name: "loadJoined" }))
+  await waitFor(() => expect(mockOpenChange).toHaveBeenCalledWith(false))
+  expect(mockAccept).toHaveBeenCalledTimes(1)
+  expect(mockSync).toHaveBeenCalledTimes(2)
+  expect(mockActivate).toHaveBeenCalledWith("local")
 })
 it("tries even when the browser says offline, and explains a failure that way", async () => {
   Object.defineProperty(navigator, "onLine", { configurable: true, value: false })

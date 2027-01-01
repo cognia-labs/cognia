@@ -187,7 +187,7 @@ async function seedGraph() {
 }
 
 it.each(["v3", "v4"])(
-  "keeps session Host bindings and source paths out of %s exports",
+  "keeps session Host bindings, source paths and unfinished shares out of %s exports",
   async (format) => {
     await seedGraph()
     const hostBinding = {
@@ -198,12 +198,23 @@ it.each(["v3", "v4"])(
       },
       workspaceRoot: "/host/private-workspace",
     }
-    await getDb().sessions.update("s", { hostBinding, importLocator: "/Users/me/a.jsonl" })
+    await getDb().sessions.update("s", {
+      hostBinding,
+      importLocator: "/Users/me/a.jsonl",
+      sharingAttempt: {
+        kind: "history",
+        operation: "op",
+        orgId: "o",
+        workspaceId: "w",
+        digest: "d",
+      },
+    })
     const backup = await exportGraph(format)
     const exported = backup.payload.sessions?.find((session) => session.id === "s")
     expect(exported).toBeDefined()
     expect(exported).not.toHaveProperty("hostBinding")
     expect(exported).not.toHaveProperty("importLocator")
+    expect(exported).not.toHaveProperty("sharingAttempt")
     expect((await getDb().sessions.get("s"))?.hostBinding).toEqual(hostBinding)
   }
 )

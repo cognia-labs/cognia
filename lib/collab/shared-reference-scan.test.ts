@@ -40,6 +40,13 @@ describe("isTranscriptEntityRefId", () => {
   })
 })
 
+/** Scan the messages of the conversation being shared, as its batch reads them. */
+const scanLocal = async () =>
+  scanSharedTranscriptReferences(
+    "local_1",
+    await getDb().messages.where("sessionId").equals("local_1").toArray()
+  )
+
 describe("scanSharedTranscriptReferences", () => {
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
@@ -67,12 +74,12 @@ describe("scanSharedTranscriptReferences", () => {
 
   it("returns nothing for a transcript with no references", async () => {
     await getDb().messages.put(message("m1", "local_1"))
-    await expect(scanSharedTranscriptReferences("local_1")).resolves.toEqual([])
+    await expect(scanLocal()).resolves.toEqual([])
   })
 
   it("names the source conversation for a @chat: mention", async () => {
     await getDb().messages.put(message("m1", "local_1", { mentions: [sessionMention("source_a")] }))
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([
       { entityKind: "session", sessionId: "source_a", title: "Sprint planning" },
     ])
@@ -84,7 +91,7 @@ describe("scanSharedTranscriptReferences", () => {
         mentions: [{ kind: "entity", id: "message:source_a#msg_9", label: "turn nine" }],
       })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([
       { entityKind: "message", sessionId: "source_a", title: "Sprint planning" },
     ])
@@ -98,7 +105,7 @@ describe("scanSharedTranscriptReferences", () => {
         mentions: [{ kind: "entity", id: "result:origin_msg:0", label: "tool output" }],
       })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([
       { entityKind: "result", sessionId: "source_a", title: "Sprint planning" },
     ])
@@ -110,7 +117,7 @@ describe("scanSharedTranscriptReferences", () => {
     await getDb().messages.put(
       message("m1", "local_1", { mentions: [sessionMention("gone_session", "Deleted chat")] })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([
       { entityKind: "session", sessionId: "gone_session", title: "Deleted chat" },
     ])
@@ -125,7 +132,7 @@ describe("scanSharedTranscriptReferences", () => {
         ],
       })
     )
-    await expect(scanSharedTranscriptReferences("local_1")).resolves.toEqual([])
+    await expect(scanLocal()).resolves.toEqual([])
   })
 
   it("ignores non-transcript entity kinds and malformed mentions", async () => {
@@ -140,7 +147,7 @@ describe("scanSharedTranscriptReferences", () => {
         ],
       })
     )
-    await expect(scanSharedTranscriptReferences("local_1")).resolves.toEqual([])
+    await expect(scanLocal()).resolves.toEqual([])
   })
 
   it("deduplicates two mentions of the same source conversation", async () => {
@@ -150,7 +157,7 @@ describe("scanSharedTranscriptReferences", () => {
         mentions: [{ kind: "entity", id: "message:source_a#msg_9", label: "turn nine" }],
       }),
     ])
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     // Same source conversation, but a session-ref and a message-ref are
     // distinct kinds of snapshot — both are listed, once each.
     expect(refs).toHaveLength(2)
@@ -166,7 +173,7 @@ describe("scanSharedTranscriptReferences", () => {
         },
       })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([{ entityKind: "session", title: "Retro notes" }])
   })
 
@@ -183,7 +190,7 @@ describe("scanSharedTranscriptReferences", () => {
         },
       })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     // "Sprint planning" is the mention's resolved title — the preamble entry
     // for it collapses into the named row; "Another chat" stands alone.
     expect(refs).toEqual([
@@ -204,7 +211,7 @@ describe("scanSharedTranscriptReferences", () => {
         },
       })
     )
-    const refs = await scanSharedTranscriptReferences("local_1")
+    const refs = await scanLocal()
     expect(refs).toEqual([
       { entityKind: "message", title: "first turn" },
       { entityKind: "message", title: "second turn" },

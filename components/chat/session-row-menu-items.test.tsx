@@ -406,3 +406,14 @@ describe("live band items", () => {
     }
   })
 })
+
+test("keeps the workspace submenu of a shared conversation, holding only the reason (W08)", async () => {
+  renderDropdown({
+    workspaceTargets: [{ id: "a", name: "Alpha" }],
+    workspaceMoveBlockedReason: "the server decides",
+  })
+  const trigger = screen.getByTestId("session-row-move-workspace-s-1")
+  fireEvent.keyDown(trigger, { key: "ArrowRight" })
+  expect(await screen.findByText("the server decides")).toBeInTheDocument()
+  expect(screen.queryByText("Alpha")).toBeNull()
+})

@@ -1976,6 +1976,7 @@
           "session-archived": "已归档的对话固定在原工作区，请先取消归档。",
           "session-locked": "该对话已移交给另一台主机，在此为只读。",
           "session-running": "请先停止正在进行的回合再迁移对话。",
+          "session-shared": "共享对话属于哪个工作区由组织的协作服务器决定，不能在这里移动。",
           "unknown-workspace": "该工作区已不存在。"
         },
         "bulk": {

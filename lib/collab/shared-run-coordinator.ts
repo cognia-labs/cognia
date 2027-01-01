@@ -530,11 +530,10 @@ export async function sendSharedSessionMessage(
       !pending.attachmentIds &&
       pending.parts.some((part) => (part as { type?: string }).type === "file")
     ) {
-      const remote = await context.client.getSharedSession(context.orgId, binding.sessionId)
       const uploaded = await uploadMessageAttachments(
         context.client,
-        { localSessionId: session.id, orgId: context.orgId, workspaceId: binding.workspaceId },
-        remote,
+        context.orgId,
+        binding.sessionId,
         {
           id: pending.messageId,
           sessionId: session.id,

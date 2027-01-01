@@ -211,6 +211,7 @@ const SESSION_FIELDS = {
   handoffLock: "local",
   codexHandoff: "local",
   collaboration: "local",
+  sharingAttempt: "local",
   // Connector conversations run where their connector runs (phase 4).
   platformBinding: "local",
   platformConversationKey: "local",

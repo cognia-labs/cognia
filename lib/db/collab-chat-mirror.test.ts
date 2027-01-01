@@ -8,8 +8,12 @@ import {
   replaceCollabChatMembers,
   replaceCollabChatSessions,
   scrubCollabChatEvents,
-  putCollabChatAttachment,
-  removeCollabChatAttachment,
+  listCollabChatAttachments,
+  listCollabChatSessionsAwaitingAttachments,
+  listUnloadedJoinedRooms,
+  noteCollabChatMembership,
+  putCollabChatSyncState,
+  replaceCollabChatAttachments,
 } from "./collab-chat-mirror"
 
 const dbFixture = createDbTestFixture()
@@ -32,24 +36,35 @@ describe("collab chat mirror", () => {
     expect(await getDb().collabChatSyncStates.count()).toBe(0)
   })
 
-  it("updates and removes attachment metadata", async () => {
-    await putCollabChatAttachment({
-      id: "a",
-      sessionId: "s",
-      orgId: "o",
-      fileName: "a.txt",
-      mediaType: "text/plain",
-      byteLength: 1,
-      sha256: "0".repeat(64),
-      status: "available",
-      createdByUserId: "u",
-      createdAt: 1,
-      updatedAt: 1,
-      fetchedAt: 1,
-    })
-    expect(await getDb().collabChatAttachments.get("a")).toBeDefined()
-    await removeCollabChatAttachment("a")
-    expect(await getDb().collabChatAttachments.get("a")).toBeUndefined()
+  it("replaces a message's waiting attachments and leaves other messages alone", async () => {
+    await replaceCollabChatAttachments(
+      "s",
+      "o",
+      new Map([
+        ["m1", ["a", "b"]],
+        ["m2", ["c"]],
+      ])
+    )
+    await replaceCollabChatAttachments("other", "o2", new Map([["m3", ["a"]]]))
+    await replaceCollabChatAttachments(
+      "s",
+      "o",
+      new Map([
+        ["m1", ["b"]],
+        ["m4", []],
+      ])
+    )
+    const waiting = (await listCollabChatAttachments("s")).map((row) => [
+      row.messageId,
+      row.attachmentId,
+      row.status,
+    ])
+    expect(waiting.sort()).toEqual([
+      ["m1", "b", "pending"],
+      ["m2", "c", "pending"],
+    ])
+    expect(await listCollabChatSessionsAwaitingAttachments("o")).toEqual(new Set(["s"]))
+    expect(await listCollabChatSessionsAwaitingAttachments("none")).toEqual(new Set())
   })
 
   it("replaces only one workspace slice", async () => {
@@ -174,6 +189,32 @@ describe("collab chat mirror", () => {
     })
   })
 
+  it("notes how far joining or leaving a room got, and nothing else about it", async () => {
+    const state = {
+      sessionId: "room",
+      orgId: "org",
+      lastSequence: 7,
+      policyRevision: 3,
+      connected: true,
+    }
+    await putCollabChatSyncState({ ...state, updatedAt: 1 })
+    const joined = { sharedSessionId: "s1", inviteId: "i1" }
+    await noteCollabChatMembership("room", "org", { joined })
+    expect(await listUnloadedJoinedRooms()).toMatchObject([{ ...state, joined }])
+    // Leaving is the later word.
+    await noteCollabChatMembership("room", "org", { ended: "left" })
+    expect(await listUnloadedJoinedRooms()).toEqual([])
+    expect(await getDb().collabChatSyncStates.get("room")).toMatchObject({
+      ...state,
+      ended: "left",
+    })
+    // A room this device never pulled has no state yet.
+    await noteCollabChatMembership("new", "org", { joined })
+    expect(await listUnloadedJoinedRooms()).toMatchObject([
+      { sessionId: "new", orgId: "org", lastSequence: 0, connected: false },
+    ])
+  })
+
   it("rewrites only the members that changed", async () => {
     const member = (userId: string, role: "member" | "viewer") => ({
       sessionId: "ses_1",
@@ -226,15 +267,10 @@ describe("collab chat mirror", () => {
       id: "attachment_1",
       sessionId: "ses_1",
       orgId: "org_1",
-      fileName: "secret.txt",
-      mediaType: "text/plain",
-      byteLength: 1,
-      sha256: "0".repeat(64),
-      status: "available",
-      createdByUserId: "usr_1",
-      createdAt: 1,
+      attachmentId: "attachment_1",
+      messageId: "msg_1",
+      status: "pending",
       updatedAt: 1,
-      fetchedAt: 1,
     })
     await purgeCollabChatSession("ses_1")
     expect(await getDb().collabChatSessions.get("ses_1")).toBeUndefined()

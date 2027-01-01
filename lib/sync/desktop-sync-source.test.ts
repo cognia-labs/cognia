@@ -78,7 +78,7 @@ import {
 } from "@/lib/signaling/provisioned-turn-state"
 
 describe("readDexieDelta", () => {
-  it("never sends a session's Host binding or source path in a companion delta", async () => {
+  it("never sends a session's Host binding, source path or unfinished share in a companion delta", async () => {
     const hostBinding = {
       origin: {
         kind: "remote" as const,
@@ -94,12 +94,20 @@ describe("readDexieDelta", () => {
       updatedAt: 2,
       hostBinding,
       importLocator: "/Users/me/.codex/sessions/a.jsonl",
+      sharingAttempt: {
+        kind: "history",
+        operation: "op",
+        orgId: "o",
+        workspaceId: "w",
+        digest: "d",
+      },
     })
     const delta = await readDexieDelta("sessions", 0)
     expect(delta.rows).toHaveLength(1)
     expect(delta.rows[0]).toMatchObject({ id: "bound-session" })
     expect(delta.rows[0]).not.toHaveProperty("hostBinding")
     expect(delta.rows[0]).not.toHaveProperty("importLocator")
+    expect(delta.rows[0]).not.toHaveProperty("sharingAttempt")
     expect((await getDb().sessions.get("bound-session"))?.hostBinding).toEqual(hostBinding)
   })
 

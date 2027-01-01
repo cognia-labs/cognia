@@ -36,6 +36,8 @@ export function SessionWorkspaceMove({ session }: SessionWorkspaceMoveProps) {
   // The paired Host refuses this caller the move (an org member's partition):
   // the workspace is still named, read-only, with the reason.
   const offered = useHostStateActionOffered("session.workspace")
+  // The collaboration server decides which workspace a shared room is in.
+  const shared = Boolean(session.collaboration)
 
   // Archived workspaces are not destinations, but the one this conversation is
   // in still has to name itself: Radix renders an EMPTY trigger for a value
@@ -54,7 +56,7 @@ export function SessionWorkspaceMove({ session }: SessionWorkspaceMoveProps) {
     <div className="flex flex-col gap-1" data-testid="session-workspace-move">
       <Select
         value={session.projectId ?? ""}
-        disabled={busy || !offered}
+        disabled={busy || !offered || shared}
         onValueChange={(next) => void move(session, next)}
       >
         <SelectTrigger aria-label={t("label")} size="sm">
@@ -70,7 +72,9 @@ export function SessionWorkspaceMove({ session }: SessionWorkspaceMoveProps) {
       </Select>
       {/* The old managed worktree is left on disk rather than removed: it may
           hold work that was never applied. */}
-      <p className="text-xs text-muted-foreground">{t(offered ? "hint" : "notOffered")}</p>
+      <p className="text-xs text-muted-foreground">
+        {t(shared ? "refused.session-shared" : offered ? "hint" : "notOffered")}
+      </p>
     </div>
   )
 }

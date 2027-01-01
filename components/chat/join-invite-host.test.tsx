@@ -5,7 +5,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { requestJoinInvite } from "@/lib/chat/join-invite-request"
-import { openAcceptedSharedSession } from "@/lib/collab/open-shared-session"
+import { joinSharedSession } from "@/lib/collab/open-shared-session"
 import { JoinInviteHost } from "./join-invite-host"
 
 let mockAvailability: Record<string, unknown> = { state: "available" }
@@ -26,7 +26,13 @@ jest.mock("@/lib/collab/runtime-client", () => ({
   }),
 }))
 jest.mock("@/lib/collab/open-shared-session", () => ({
-  openAcceptedSharedSession: jest.fn(async () => {}),
+  ...jest.requireActual("@/lib/collab/open-shared-session"),
+  joinSharedSession: jest.fn(async ({ accept }: { accept: () => Promise<unknown> }) => {
+    await accept()
+  }),
+}))
+jest.mock("@/hooks/collab/use-joined-shared-rooms", () => ({
+  useJoinedSharedRooms: () => ({ rooms: [], loading: null, load: jest.fn() }),
 }))
 jest.mock("sonner", () => ({
   toast: {
@@ -57,9 +63,7 @@ describe("JoinInviteHost", () => {
     await user.type(screen.getByRole("textbox", { name: "inviteToken" }), " cit_example ")
     await user.click(screen.getByRole("button", { name: "acceptInvite" }))
     await waitFor(() =>
-      expect(openAcceptedSharedSession).toHaveBeenCalledWith(
-        expect.objectContaining({ orgId: "org", sharedSessionId: "shared" })
-      )
+      expect(joinSharedSession).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org" }))
     )
     expect(mockAccept).toHaveBeenCalledWith("org", "cit_example")
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())

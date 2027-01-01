@@ -103,6 +103,7 @@ export async function parseCogniaJson(
   // machine's disk.
   const {
     hostBinding: _hostBinding,
+    sharingAttempt: _sharingAttempt,
     importLocator: _importLocator,
     ...safeSession
   } = rawSession as ChatSession

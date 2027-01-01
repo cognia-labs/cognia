@@ -23,6 +23,11 @@
  * a folder on another machine whichever workspace lists it: the move re-files
  * it and keeps its binding. Rebuilding the context would silently turn it into
  * a local conversation in the destination's checkout.
+ *
+ * A shared conversation is never moved from here: the collaboration server
+ * decides which workspace its room is in, and the next sync would take it back.
+ * When the server does move the room, the sync moves the conversation
+ * (`relocateSharedProjection`, `lib/collab/shared-chat-relocation.ts`).
  */
 
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
@@ -34,10 +39,18 @@ import { DEFAULT_EXECUTION_LOCATION } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
 export type MoveSessionRefusal =
-  "same-workspace" | "unknown-workspace" | "session-running" | "session-locked" | "session-archived"
+  | "same-workspace"
+  | "unknown-workspace"
+  | "session-running"
+  | "session-locked"
+  | "session-archived"
+  | "session-shared"
 
 export interface MoveSessionInput {
-  session: Pick<ChatSession, "id" | "projectId" | "executionContext" | "handoffLock" | "archivedAt">
+  session: Pick<
+    ChatSession,
+    "id" | "projectId" | "executionContext" | "handoffLock" | "archivedAt" | "collaboration"
+  >
   /**
    * The folder the conversation is filed in, if any. Folders belong to a
    * workspace; one that cannot hold the conversation in its new workspace is
@@ -61,39 +74,19 @@ export type MoveSessionPlan =
       clearFolder: boolean
     }
 
-/**
- * Decide the move. Pure: the caller performs the Dexie write and the store
- * link/unlink, so the refusal reasons are testable without a database.
- */
-export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
-  const { session, target, running, now } = input
-  if (!target) return { ok: false, reason: "unknown-workspace" }
-  if (session.projectId === target.id) return { ok: false, reason: "same-workspace" }
-  // A handed-off session is read-only by contract (ADR-0103); moving it would
-  // write to a row the owning host believes it controls.
-  if (session.handoffLock) return { ok: false, reason: "session-locked" }
-  // An archived conversation is frozen in place (ADR-0213): it keeps its
-  // workspace, pin and folder so a restore puts it back where it was.
-  if (session.archivedAt != null) return { ok: false, reason: "session-archived" }
-  if (running) return { ok: false, reason: "session-running" }
-
+/** The execution context a conversation runs in once it belongs to `target`. */
+export function sessionContextInWorkspace(
+  session: Pick<ChatSession, "id" | "executionContext">,
+  target: Pick<Project, "id" | "roots" | "defaultExecutionLocation">,
+  now: number
+): SessionExecutionContext {
   if (session.executionContext?.workspaceBinding?.kind === "ssh") {
-    return {
-      ok: true,
-      projectId: target.id,
-      ...(session.projectId ? { previousProjectId: session.projectId } : {}),
-      // Sync `executionContext.projectId` to the target project so subsequent
-      // environment / policy resolution never reads from the old project (FE04).
-      executionContext: {
-        ...session.executionContext,
-        projectId: target.id,
-      },
-      clearFolder: Boolean(input.folder?.projectId && input.folder.projectId !== target.id),
-    }
+    // Sync `projectId` to the target project so environment and policy
+    // resolution never reads from the old project (FE04).
+    return { ...session.executionContext, projectId: target.id }
   }
-
   const root = primaryRootOf(target)
-  const executionContext = root
+  return root
     ? createSessionExecutionContext({
         sessionId: session.id,
         projectId: target.id,
@@ -104,12 +97,30 @@ export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
         now,
       })
     : createManagedWorkspaceContext(session.id, now, undefined, target.id)
+}
+
+/**
+ * Decide the move. Pure: the caller performs the Dexie write and the store
+ * link/unlink, so the refusal reasons are testable without a database.
+ */
+export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
+  const { session, target, running, now } = input
+  if (!target) return { ok: false, reason: "unknown-workspace" }
+  if (session.projectId === target.id) return { ok: false, reason: "same-workspace" }
+  if (session.collaboration) return { ok: false, reason: "session-shared" }
+  // A handed-off session is read-only by contract (ADR-0103); moving it would
+  // write to a row the owning host believes it controls.
+  if (session.handoffLock) return { ok: false, reason: "session-locked" }
+  // An archived conversation is frozen in place (ADR-0213): it keeps its
+  // workspace, pin and folder so a restore puts it back where it was.
+  if (session.archivedAt != null) return { ok: false, reason: "session-archived" }
+  if (running) return { ok: false, reason: "session-running" }
 
   return {
     ok: true,
     projectId: target.id,
     ...(session.projectId ? { previousProjectId: session.projectId } : {}),
-    executionContext,
+    executionContext: sessionContextInWorkspace(session, target, now),
     // `folderAcceptsSession`'s rule: a folder with no workspace takes any
     // conversation, a scoped folder only its own workspace's.
     clearFolder: Boolean(input.folder?.projectId && input.folder.projectId !== target.id),

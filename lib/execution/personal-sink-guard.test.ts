@@ -43,6 +43,7 @@ const CONTENT_SINKS = new Set([
   "planBrowserSubmission",
   "runLarkCli",
   "appendSessionEvent",
+  "importSessionEvents",
   "appendSessionRunEvent",
   "postSessionRunLiveFrame",
   "uploadSessionAttachment",
@@ -388,10 +389,8 @@ const REQUIRED_BOUNDARIES: Record<string, string[]> = {
     "sharedPersonalReaders",
     "recordPersonalSinkReceipt",
   ],
-  "lib/collab/shared-chat-conversion.ts": [
-    "projectSharedPersonalMessages",
-    "recordPersonalSinkReceipt",
-  ],
+  "lib/collab/shared-chat-conversion.ts": ["withholdForSharedImport", "recordPersonalSinkReceipt"],
+  "lib/collab/shared-import-batch.ts": ["projectSharedPersonalMessages", "readHostPersonContext"],
   "lib/collab/shared-personal-projection.ts": ["withholdForReaders", "samePersonForHost"],
   "lib/share/chat-export.ts": [
     "withholdForReaders",

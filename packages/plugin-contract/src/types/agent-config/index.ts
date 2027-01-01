@@ -3234,6 +3234,8 @@ export interface ChatSession {
    * local and private; legacy rows therefore remain private by default.
    */
   collaboration?: import("./collaboration").ChatCollaborationBinding
+  /** An unfinished share of this conversation. Of this device only. */
+  sharingAttempt?: import("./collaboration").ChatSharingAttempt
   /** Per-session override for `--bare` (skip on-disk auto-discovery). */
   bareMode?: boolean
   /** Per-session override for `--debug` (verbose logging). */

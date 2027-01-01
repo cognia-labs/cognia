@@ -248,6 +248,34 @@ export interface ChatCollaborationBinding {
   syncCursor: number
 }
 
+/**
+ * A share of a private conversation that was started and has not finished. It
+ * is written before the server is asked for the room, so closing the panel, a
+ * lost answer or a restart goes on with the same room instead of a second one.
+ */
+export type ChatSharingAttempt = {
+  /** Prefix of every operation id of this attempt. */
+  operation: string
+  /** Collaboration service the attempt was made on. */
+  endpoint?: string
+  orgId: string
+  workspaceId: string
+  /** The room, once the server answered with one. */
+  sharedSessionId?: string
+} & (
+  | {
+      kind: "history"
+      /** Names the exact messages and target the owner confirmed. */
+      digest: string
+    }
+  | {
+      kind: "from-now"
+      /** What the owner wrote as background, without its heading. */
+      background?: string
+      backgroundRunId?: string
+    }
+)
+
 export interface MessageCollaborationMetadata {
   /** Server message identity, independent of the local projection key. */
   remoteMessageId?: string

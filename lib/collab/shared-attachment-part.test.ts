@@ -1,6 +1,9 @@
 import {
+  SHARED_ATTACHMENT_PENDING_PART_TYPE,
   SHARED_ATTACHMENT_UNAVAILABLE_PART_TYPE,
+  isSharedAttachmentPendingPart,
   isSharedAttachmentUnavailablePart,
+  pendingUntilFetched,
   sharedAttachmentId,
   sharedAttachmentUnavailablePart,
 } from "./shared-attachment-part"
@@ -45,5 +48,35 @@ describe("shared attachment parts", () => {
       false
     )
     expect(isSharedAttachmentUnavailablePart(undefined)).toBe(false)
+  })
+
+  it("keeps the published part inside the pending placeholder, other parts as they are", () => {
+    const file = { type: "file", url: "cognia://shared-attachment/att_1", filename: "notes.txt" }
+    const pending = pendingUntilFetched(file)
+    expect(pending).toEqual({
+      type: SHARED_ATTACHMENT_PENDING_PART_TYPE,
+      data: { attachmentId: "att_1", file },
+    })
+    expect(isSharedAttachmentPendingPart(pending)).toBe(true)
+    const text = { type: "text", text: "hi" }
+    expect(pendingUntilFetched(text)).toBe(text)
+  })
+
+  it("does not take a placeholder that names another file for its own", () => {
+    for (const part of [
+      null,
+      { type: SHARED_ATTACHMENT_PENDING_PART_TYPE },
+      { type: SHARED_ATTACHMENT_PENDING_PART_TYPE, data: { attachmentId: "att_1" } },
+      {
+        type: SHARED_ATTACHMENT_PENDING_PART_TYPE,
+        data: {
+          attachmentId: "att_1",
+          file: { type: "file", url: "cognia://shared-attachment/att_2" },
+        },
+      },
+      sharedAttachmentUnavailablePart("att_1", {}),
+    ]) {
+      expect(isSharedAttachmentPendingPart(part)).toBe(false)
+    }
   })
 })

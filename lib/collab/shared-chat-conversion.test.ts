@@ -1,14 +1,25 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import type { SessionEvent } from "@cognia/agent-config-types"
+import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
 import {
-  SharedChatTeamSessionUnsupportedError,
+  SharedImportChangedError,
+  SharedImportMessageTooLargeError,
   convertLocalSessionToShared,
   resolveSharedAttachmentParts,
   uploadMessageAttachments,
 } from "./shared-chat-conversion"
 import { CollabError } from "./client"
+import {
+  prepareSharedImportBatch,
+  SharedChatTeamSessionUnsupportedError,
+  SharedImportTurnRunningError,
+} from "./shared-import-batch"
+import {
+  createFakeSharedChatServer,
+  type FakeSharedChatServer,
+} from "./testing/fake-shared-chat-server"
 
 jest.mock("@/lib/export/resolve-session-messages", () => {
   const actual = jest.requireActual("@/lib/export/resolve-session-messages")
@@ -139,74 +150,67 @@ describe("shared attachment downloads", () => {
   })
 })
 
+const TARGET = { localSessionId: "local_1", orgId: "org_1", workspaceId: "workspace_1" }
+
+const text = (value: string) => [{ type: "text" as const, text: value }]
+
+async function putSession(patch: Partial<ChatSession> = {}) {
+  await getDb().sessions.put({
+    id: "local_1",
+    projectId: "workspace_1",
+    title: "Private history",
+    kind: "direct",
+    createdAt: 1,
+    updatedAt: 2,
+    ...patch,
+  })
+}
+
+async function putMessage(id: string, patch: Partial<StoredMessage> = {}) {
+  await getDb().messages.put({
+    id,
+    sessionId: "local_1",
+    projectId: "workspace_1",
+    role: "user",
+    parts: text(id),
+    createdAt: 3,
+    ...patch,
+  })
+}
+
+/** Review the conversation, then share what was reviewed. */
+async function share(server: FakeSharedChatServer, target = TARGET) {
+  const client = server.client as never
+  const batch = await prepareSharedImportBatch(client, target)
+  return convertLocalSessionToShared(client, { ...target, batchDigest: batch.digest })
+}
+
+const binding = async () => (await getDb().sessions.get("local_1"))?.collaboration
+const attemptOf = async () => (await getDb().sessions.get("local_1"))?.sharingAttempt
+/** [id, text] of the local conversation, oldest first. */
+async function localTranscript(): Promise<[string, string][]> {
+  const rows = await getDb().messages.where("sessionId").equals("local_1").sortBy("createdAt")
+  return rows.map((row) => [
+    row.id,
+    row.parts.map((part) => (part as { text?: string }).text).join(""),
+  ])
+}
+const importedPayloads = (server: FakeSharedChatServer) =>
+  server.client.importSessionEvents.mock.calls.flatMap(([, , events]) =>
+    events.map((event) => event.payload)
+  )
+
 describe("local-to-shared chat conversion", () => {
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
     await dbFixture.restore()
-    await getDb().sessions.put({
-      id: "local_1",
-      projectId: "workspace_1",
-      title: "Private history",
-      kind: "direct",
-      createdAt: 1,
-      updatedAt: 2,
-    })
-    await getDb().messages.bulkPut([
-      {
-        id: "message_1",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "user",
-        parts: [{ type: "text", text: "hello" }],
-        createdAt: 3,
-      },
-      {
-        id: "message_2",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "assistant",
-        parts: [{ type: "text", text: "hi" }],
-        createdAt: 4,
-      },
-    ])
+    await putSession()
+    await putMessage("message_1", { parts: text("hello") })
+    await putMessage("message_2", { role: "assistant", parts: text("hi"), createdAt: 4 })
   })
   afterAll(dbFixture.dispose)
 
-  function personalConversionClient(existing: SessionEvent[] = []) {
-    let sequence = existing.length
-    const remote = {
-      id: "shared_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      title: "Conversation",
-      status: "importing" as const,
-      createdBy: { kind: "human" as const, id: "user_1" },
-      createdAt: 10,
-      updatedAt: 10,
-      revision: 1,
-      policyRevision: 1,
-    }
-    return {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue(remote),
-      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
-        id: `event_${++sequence}`,
-        sessionId,
-        sequence,
-        kind: input.kind,
-        actor: { kind: "human" as const, id: "user_1" },
-        payload: input.payload,
-        createdAt: 10 + sequence,
-        operationId: input.operationId,
-      })),
-      updateSharedSession: jest
-        .fn()
-        .mockResolvedValue({ ...remote, status: "active", revision: 2 }),
-      listSessionEvents: jest.fn(async (_org, _session, cursor) => (cursor ? [] : existing)),
-    }
-  }
-
-  it("withholds personal import bytes before any attachment upload and protects later members", async () => {
+  it("withholds personal content before any upload and protects later members", async () => {
     const parts = [
       { type: "text" as const, text: "owner private summary" },
       { type: "file" as const, url: "cognia-media:private", mediaType: "image/png" },
@@ -217,23 +221,17 @@ describe("local-to-shared chat conversion", () => {
         personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
       },
     })
-    const client = personalConversionClient()
-    const result = await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
+    const server = createFakeSharedChatServer()
+    const result = await share(server)
     expect(result.importedAttachmentCount).toBe(0)
-    expect(JSON.stringify(client.appendSessionEvent.mock.calls)).not.toContain(
-      "owner private summary"
-    )
-    expect(JSON.stringify(client.appendSessionEvent.mock.calls)).not.toContain(
-      "cognia-media:private"
-    )
-    expect(client.appendSessionEvent.mock.calls[1][2].payload.parts).toEqual([
-      { type: "text", text: "[Withheld: personal content of Host owner]" },
+    expect(server.transcript(result.session.id)).toEqual([
+      ["message_1", "hello"],
+      ["message_2", "[Withheld: personal content of Host owner]"],
     ])
-    expect(client.createSharedSession).toHaveBeenCalledWith(
+    expect(JSON.stringify(server.events(result.session.id))).not.toMatch(
+      /owner private summary|cognia-media:private/
+    )
+    expect(server.client.createSharedSession).toHaveBeenCalledWith(
       "org_1",
       "workspace_1",
       expect.objectContaining({ title: expect.stringContaining("[Withheld:") })
@@ -248,194 +246,65 @@ describe("local-to-shared chat conversion", () => {
       [{ kind: "local-person" }],
       "withhold",
       JSON.stringify(parts),
-      { kind: "shared-session", orgId: "org_1", sessionId: "shared_1" }
+      { kind: "shared-session", orgId: "org_1", sessionId: result.session.id }
     )
   })
 
-  it("refuses to activate a retry whose append-only import already contains private originals", async () => {
+  it("deletes an unfinished room holding content that became personal since", async () => {
+    const server = createFakeSharedChatServer()
+    server.client.updateSharedSession.mockRejectedValueOnce(new TypeError("offline"))
+    await expect(share(server)).rejects.toThrow("offline")
+    const [old] = server.rooms()
     await getDb().messages.update("message_1", {
       metadata: {
         personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
       },
     })
-    const client = personalConversionClient([
-      {
-        id: "old",
-        sessionId: "shared_1",
-        sequence: 1,
-        kind: "message.created",
-        actor: { kind: "human", id: "user_1" },
-        operationId: "chat-import:local_1:message:message_1",
-        createdAt: 10,
-        payload: {
-          messageId: "message_1",
-          role: "user",
-          parts: [{ type: "text", text: "hello" }],
-          imported: true,
-        },
-      },
-    ])
-    await expect(
-      convertLocalSessionToShared(client, {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow("previously published personal content")
-    expect(client.updateSharedSession).not.toHaveBeenCalled()
-    expect((await getDb().sessions.get("local_1"))?.collaboration).toBeUndefined()
+    const { session } = await share(server)
+    expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+    expect(session.id).not.toBe(old.id)
+    expect(JSON.stringify(server.events(session.id))).not.toContain("hello")
   })
 
-  it("binds the local session only after every event and activation succeed", async () => {
+  it("binds the local session only after every message and the activation succeed", async () => {
     await getDb().sessions.update("local_1", { programmaticCreator: "plugin:example" })
-    let sequence = 0
-    const client = {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Private history",
-        status: "importing",
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 10,
-        revision: 1,
-        policyRevision: 1,
-      }),
-      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
-        id: `event_${++sequence}`,
-        sessionId,
-        sequence,
-        kind: input.kind,
-        actor: { kind: "human" as const, id: "user_1" },
-        payload: input.payload,
-        createdAt: 10 + sequence,
-        operationId: input.operationId,
-      })),
-      updateSharedSession: jest.fn().mockImplementation(async (_orgId, _sessionId, input) => ({
-        id: "shared_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Private history",
-        status: input.status,
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 20,
-        revision: 2,
-        policyRevision: 2,
-      })),
-    }
+    const server = createFakeSharedChatServer()
+    const result = await share(server)
 
-    const result = await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
+    const [room] = server.rooms()
+    expect(room).toMatchObject({ title: "Private history", status: "active" })
+    expect(server.transcript(room.id)).toEqual([
+      ["message_1", "hello"],
+      ["message_2", "hi"],
+    ])
+    expect(result).toMatchObject({ importedMessageCount: 2, refusedEditCount: 0 })
+    const local = (await getDb().sessions.get("local_1"))!
+    expect(local.programmaticCreator).toBe("plugin:example")
+    expect(local.collaboration).toEqual({
       orgId: "org_1",
       workspaceId: "workspace_1",
-    })
-
-    expect(client.createSharedSession).toHaveBeenCalledWith("org_1", "workspace_1", {
-      title: "Private history",
-      importing: true,
-      operationId: "chat-import:local_1:create",
-    })
-    expect(client.appendSessionEvent).toHaveBeenCalledTimes(2)
-    expect(client.updateSharedSession).toHaveBeenCalledWith("org_1", "shared_1", {
-      status: "active",
-      operationId: "chat-import:local_1:activate",
-      baseRevision: 1,
-    })
-    expect(result.importedMessageCount).toBe(2)
-    expect((await getDb().sessions.get("local_1"))?.programmaticCreator).toBe("plugin:example")
-    expect((await getDb().sessions.get("local_1"))?.collaboration).toEqual({
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      sessionId: "shared_1",
+      sessionId: room.id,
       policyRevision: 2,
       syncCursor: 2,
     })
+    expect(local.sharingAttempt).toBeUndefined()
     // The chat is now a room several people read: memory turns off.
-    expect(await getDb().sessions.get("local_1")).toMatchObject({
-      memoryUse: false,
-      memoryLearn: false,
-    })
+    expect(local).toMatchObject({ memoryUse: false, memoryLearn: false })
   })
 
   it("keeps the memory a room setting already chose when the chat becomes shared", async () => {
-    await getDb().sessions.update("local_1", {
-      roomSettings: { memory: true },
-      memoryUse: true,
-      memoryLearn: true,
-    })
-    let sequence = 0
-    const remote = (status: string, revision: number) => ({
-      id: "shared_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      title: "Private history",
-      status,
-      createdBy: { kind: "human", id: "user_1" },
-      createdAt: 10,
-      updatedAt: 10 + revision,
-      revision,
-      policyRevision: revision,
-    })
-    const client = {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue(remote("importing", 1)),
-      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
-        id: `event_${++sequence}`,
-        sessionId,
-        sequence,
-        kind: input.kind,
-        actor: { kind: "human" as const, id: "user_1" },
-        payload: input.payload,
-        createdAt: 10 + sequence,
-        operationId: input.operationId,
-      })),
-      updateSharedSession: jest
-        .fn()
-        .mockImplementation(async (_o, _s, input) => remote(input.status, 2)),
-    }
-    await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
-    expect(await getDb().sessions.get("local_1")).toMatchObject({
-      memoryUse: true,
-      memoryLearn: true,
-    })
+    const memory = { memoryUse: true, memoryLearn: true }
+    await getDb().sessions.update("local_1", { roomSettings: { memory: true }, ...memory })
+    await share(createFakeSharedChatServer())
+    expect(await getDb().sessions.get("local_1")).toMatchObject(memory)
   })
 
-  it("leaves the private session untouched when remote import fails", async () => {
-    const client = {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_draft",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Private history",
-        status: "importing",
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 10,
-        revision: 1,
-        policyRevision: 1,
-      }),
-      appendSessionEvent: jest.fn().mockRejectedValue(new Error("upload failed")),
-      updateSharedSession: jest.fn(),
-    }
-
-    await expect(
-      convertLocalSessionToShared(client, {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow("upload failed")
-
-    expect((await getDb().sessions.get("local_1"))?.collaboration).toBeUndefined()
-    expect(client.updateSharedSession).not.toHaveBeenCalled()
+  it("leaves the conversation private when the import fails", async () => {
+    const server = createFakeSharedChatServer()
+    server.client.importSessionEvents.mockRejectedValueOnce(new Error("import failed"))
+    await expect(share(server)).rejects.toThrow("import failed")
+    expect(await binding()).toBeUndefined()
+    expect(server.client.updateSharedSession).not.toHaveBeenCalled()
   })
 
   it("refuses a character-team room before it creates anything on the server", async () => {
@@ -445,101 +314,19 @@ describe("local-to-shared chat conversion", () => {
     // pulled the server's events into the same list, and nobody outside ever
     // saw the room answer. Refusing is the honest outcome until a shared
     // session can carry a team.
-    await getDb().sessions.put({
-      id: "local_team",
-      projectId: "workspace_1",
-      title: "Doc Polishers",
-      kind: "team",
-      teamId: "team_1",
-      createdAt: 1,
-      updatedAt: 2,
-    })
-    const client = {
-      identity: jest.fn(),
-      createSharedSession: jest.fn(),
-      appendSessionEvent: jest.fn(),
-      updateSharedSession: jest.fn(),
-    }
-
+    await putSession({ kind: "team", teamId: "team_1" })
+    const server = createFakeSharedChatServer()
     await expect(
-      convertLocalSessionToShared(client as never, {
-        localSessionId: "local_team",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
+      convertLocalSessionToShared(server.client as never, { ...TARGET, batchDigest: "any" })
     ).rejects.toThrow(SharedChatTeamSessionUnsupportedError)
-
-    expect(client.createSharedSession).not.toHaveBeenCalled()
-    expect((await getDb().sessions.get("local_team"))?.collaboration).toBeUndefined()
+    expect(server.client.createSharedSession).not.toHaveBeenCalled()
+    expect(await binding()).toBeUndefined()
   })
 
   it("publishes each message's reference metadata with its event", async () => {
     // The converted transcript's backlinks live in the payload: without the
     // field the shared copy of an `@chat:` turn has no `metadata.mentions`.
-    await getDb().messages.put({
-      id: "message_refs",
-      sessionId: "local_1",
-      projectId: "workspace_1",
-      role: "user",
-      parts: [{ type: "text", text: "see attached" }],
-      createdAt: 5,
-      metadata: {
-        mentions: [{ kind: "entity", id: "session:source_a", label: "Sprint planning" }],
-        continuationOf: "original-request",
-        continuationRuntime: { kind: "external", agentId: "ext-1" },
-        promptPreamble: {
-          sections: ["references"],
-          references: [{ kind: "entity", entityKind: "session", title: "Sprint planning" }],
-        },
-        // Not part of the reference subset — must NOT cross the boundary.
-        usage: { tokens: 12 },
-      },
-    })
-    const client = {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Private history",
-        status: "importing",
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 10,
-        revision: 1,
-        policyRevision: 1,
-      }),
-      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
-        id: `event_${input.operationId}`,
-        sessionId,
-        sequence: 1,
-        kind: input.kind,
-        actor: { kind: "human" as const, id: "user_1" },
-        payload: input.payload,
-        createdAt: 11,
-        operationId: input.operationId,
-      })),
-      updateSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_1",
-        status: "active",
-        revision: 2,
-        policyRevision: 2,
-      }),
-    }
-
-    await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
-
-    const imported = client.appendSessionEvent.mock.calls
-      .filter(([, , input]) => input.kind === "message.created")
-      .map(([, , input]) => input.payload)
-    const withRefs = imported.find(
-      (payload) => (payload as { messageId?: string }).messageId === "message_refs"
-    ) as Record<string, unknown>
-    expect(withRefs.metadata).toEqual({
+    const shared = {
       mentions: [{ kind: "entity", id: "session:source_a", label: "Sprint planning" }],
       continuationOf: "original-request",
       continuationRuntime: { kind: "external", agentId: "ext-1" },
@@ -547,191 +334,396 @@ describe("local-to-shared chat conversion", () => {
         sections: ["references"],
         references: [{ kind: "entity", entityKind: "session", title: "Sprint planning" }],
       },
-    })
+    }
+    await putMessage("message_refs", {
+      createdAt: 5,
+      // `usage` is not part of the reference subset — must NOT cross the boundary.
+      metadata: { ...shared, usage: { tokens: 12 } },
+    } as never)
+    const server = createFakeSharedChatServer()
+    await share(server)
+    const payloads = Object.fromEntries(
+      importedPayloads(server).map((payload) => [payload.messageId, payload])
+    )
+    expect(payloads.message_refs.metadata).toEqual(shared)
     // Plain messages carry no metadata field at all.
-    const plain = imported.find(
-      (payload) => (payload as { messageId?: string }).messageId === "message_1"
-    ) as Record<string, unknown>
-    expect(plain.metadata).toBeUndefined()
+    expect(payloads.message_1).not.toHaveProperty("metadata")
+  })
+
+  it("leaves out a message its author recalled", async () => {
+    await putMessage("recalled", { parts: [], metadata: { deletedAt: 9 }, createdAt: 5 } as never)
+    const server = createFakeSharedChatServer()
+    const { importedMessageCount, session } = await share(server)
+    expect(importedMessageCount).toBe(2)
+    expect(server.transcript(session.id).map(([id]) => id)).toEqual(["message_1", "message_2"])
+    expect((await getDb().messages.get("recalled"))?.collaboration).toBeUndefined()
+  })
+
+  describe("edits and deletions while the share runs (C01)", () => {
+    it("sends nothing when the conversation is no longer the reviewed one (C04)", async () => {
+      const server = createFakeSharedChatServer()
+      const batch = await prepareSharedImportBatch(server.client, TARGET)
+      await putMessage("message_3", { createdAt: 5 })
+      await expect(
+        convertLocalSessionToShared(server.client as never, {
+          ...TARGET,
+          batchDigest: batch.digest,
+        })
+      ).rejects.toThrow(SharedImportChangedError)
+      expect(server.requests()).toBe(0)
+    })
+
+    it("does not open the room when a message changed during the import", async () => {
+      const server = createFakeSharedChatServer()
+      const store = server.client.importSessionEvents.getMockImplementation()!
+      server.client.importSessionEvents.mockImplementationOnce(async (...args) => {
+        await getDb().messages.update("message_1", { parts: text("hello, edited") })
+        await getDb().messages.delete("message_2")
+        return store(...args)
+      })
+      await expect(share(server)).rejects.toThrow(SharedImportChangedError)
+      expect(server.rooms().map((room) => room.status)).toEqual(["importing"])
+      expect(await localTranscript()).toEqual([["message_1", "hello, edited"]])
+
+      // Reviewed again, the changed conversation replaces the unfinished room.
+      const { session } = await share(server)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+    })
+
+    it("keeps what was changed while the room opened, and tells the room", async () => {
+      await putMessage("message_3", { createdAt: 5 })
+      const server = createFakeSharedChatServer()
+      const open = server.client.updateSharedSession.getMockImplementation()!
+      server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+        await getDb().messages.update("message_1", { parts: text("hello, edited") })
+        await getDb().messages.delete("message_3")
+        return open(...args)
+      })
+      const { session, refusedEditCount } = await share(server)
+      expect(refusedEditCount).toBe(0)
+      const expected = [
+        ["message_1", "hello, edited"],
+        ["message_2", "hi"],
+      ]
+      expect(await localTranscript()).toEqual(expected)
+      expect(server.transcript(session.id)).toEqual(expected)
+      // The cursor stays at the import, so the next pull reads the two changes
+      // as events; the corrected row already carries the later one.
+      expect(await binding()).toMatchObject({ syncCursor: 3 })
+      expect((await getDb().messages.get("message_1"))?.collaboration).toMatchObject({
+        version: 2,
+        eventSequence: 4,
+      })
+    })
+
+    it("counts an edit the room refuses, and keeps it here", async () => {
+      const server = createFakeSharedChatServer()
+      const open = server.client.updateSharedSession.getMockImplementation()!
+      server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+        await getDb().messages.update("message_2", { parts: text("hi, edited") })
+        return open(...args)
+      })
+      const { session, refusedEditCount } = await share(server)
+      expect(refusedEditCount).toBe(1)
+      expect((await localTranscript())[1]).toEqual(["message_2", "hi, edited"])
+      expect(server.transcript(session.id)[1]).toEqual(["message_2", "hi"])
+      expect(await binding()).toBeDefined()
+    })
+  })
+
+  describe("messages added while the share runs (C01)", () => {
+    const RUNNING_TURN = { kind: "chat", label: "turn", sessionId: "local_1" } as const
+    /** Run `change` while the server opens the room. */
+    const whileOpening = (server: FakeSharedChatServer, change: () => Promise<unknown>) => {
+      const open = server.client.updateSharedSession.getMockImplementation()!
+      server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+        await change()
+        return open(...args)
+      })
+    }
+
+    it("does not bind while it holds a reply the room was never told of", async () => {
+      const server = createFakeSharedChatServer()
+      whileOpening(server, () => putMessage("late_reply", { role: "assistant", createdAt: 5 }))
+      await expect(share(server)).rejects.toThrow(SharedImportChangedError)
+      expect(await binding()).toBeUndefined()
+
+      // Nobody joined the opened room: reviewed again, one with everything replaces it.
+      const { session } = await share(server)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+      expect((await localTranscript()).map(([id]) => id)).toContain("late_reply")
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+    })
+
+    it("binds over a message that was recalled as soon as it was added", async () => {
+      const server = createFakeSharedChatServer()
+      whileOpening(server, () =>
+        putMessage("recalled_now", { createdAt: 5, metadata: { deletedAt: 6 } as never })
+      )
+      const { session } = await share(server)
+      expect(await binding()).toMatchObject({ sessionId: session.id })
+    })
+
+    it("asks the server for nothing while a turn is running", async () => {
+      const leg = await getExecutionBroker().acquire(RUNNING_TURN)
+      const server = createFakeSharedChatServer()
+      await expect(share(server)).rejects.toThrow(SharedImportTurnRunningError)
+      expect(server.requests()).toBe(0)
+      leg.release()
+      await share(server)
+    })
+
+    it("does not bind under a turn that started while the room opened", async () => {
+      const server = createFakeSharedChatServer()
+      let leg: Awaited<ReturnType<ReturnType<typeof getExecutionBroker>["acquire"]>> | undefined
+      whileOpening(server, async () => {
+        leg = await getExecutionBroker().acquire(RUNNING_TURN)
+      })
+      await expect(share(server)).rejects.toThrow(SharedImportTurnRunningError)
+      expect(await binding()).toBeUndefined()
+      leg?.release()
+      const { session } = await share(server)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+    })
+  })
+
+  describe("trying again (C02, C03)", () => {
+    const failActivation = (server: FakeSharedChatServer) =>
+      server.client.updateSharedSession.mockRejectedValueOnce(new TypeError("offline"))
+
+    it("goes on with the same room when nothing changed", async () => {
+      const server = createFakeSharedChatServer()
+      failActivation(server)
+      await expect(share(server)).rejects.toThrow("offline")
+      const [draft] = server.rooms()
+      expect(await attemptOf()).toMatchObject({ kind: "history", sharedSessionId: draft.id })
+      const { session } = await share(server)
+      expect(session.id).toBe(draft.id)
+      expect(server.client.importSessionEvents).toHaveBeenCalledTimes(1)
+      expect(server.client.deleteSharedSession).not.toHaveBeenCalled()
+      expect(await attemptOf()).toBeUndefined()
+    })
+
+    it("lands on the room whose opening answer was lost", async () => {
+      const server = createFakeSharedChatServer()
+      const open = server.client.updateSharedSession.getMockImplementation()!
+      server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+        await open(...args)
+        throw new TypeError("connection lost")
+      })
+      await expect(share(server)).rejects.toThrow("connection lost")
+      const { session } = await share(server)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+      expect(server.client.updateSharedSession).toHaveBeenCalledTimes(1)
+      expect(await binding()).toMatchObject({ sessionId: session.id, syncCursor: 2 })
+    })
+
+    it("replaces the unfinished room when the history changed, so both ends are equal", async () => {
+      const server = createFakeSharedChatServer()
+      failActivation(server)
+      await expect(share(server)).rejects.toThrow("offline")
+      await getDb().messages.delete("message_2")
+      await getDb().messages.update("message_1", { parts: text("hello, edited") })
+      const { session, importedMessageCount } = await share(server)
+      expect(importedMessageCount).toBe(1)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+      expect(await binding()).toMatchObject({ sessionId: session.id, syncCursor: 1 })
+    })
+
+    it("shares into the workspace chosen now, and deletes the room of the earlier one", async () => {
+      const server = createFakeSharedChatServer()
+      failActivation(server)
+      await expect(share(server)).rejects.toThrow("offline")
+      const { session } = await share(server, { ...TARGET, workspaceId: "workspace_2" })
+      expect(server.rooms()).toMatchObject([{ id: session.id, workspaceId: "workspace_2" }])
+      expect(await binding()).toMatchObject({ workspaceId: "workspace_2" })
+    })
+
+    it("does not reuse a room it deleted when the conversation is changed back", async () => {
+      const server = createFakeSharedChatServer()
+      const first = (await prepareSharedImportBatch(server.client, TARGET)).digest
+      failActivation(server)
+      await expect(share(server)).rejects.toThrow("offline")
+      await getDb().messages.update("message_1", { parts: text("other") })
+      failActivation(server)
+      await expect(share(server)).rejects.toThrow("offline")
+      await getDb().messages.update("message_1", { parts: text("hello") })
+      expect((await prepareSharedImportBatch(server.client, TARGET)).digest).toBe(first)
+      await share(server)
+      const operations = server.client.createSharedSession.mock.calls.map(
+        ([, , input]) => input.operationId
+      )
+      expect(new Set(operations).size).toBe(3)
+      expect(server.rooms()).toHaveLength(1)
+    })
+
+    it("starts over when the opened room was already told of a later edit", async () => {
+      const server = createFakeSharedChatServer()
+      const open = server.client.updateSharedSession.getMockImplementation()!
+      server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+        await getDb().messages.update("message_1", { parts: text("edited") })
+        return open(...args)
+      })
+      const append = server.client.appendSessionEvent.getMockImplementation()!
+      server.client.appendSessionEvent.mockImplementationOnce(async (...args) => {
+        await append(...args)
+        throw new TypeError("connection lost")
+      })
+      await expect(share(server)).rejects.toThrow("connection lost")
+      await getDb().messages.update("message_1", { parts: text("hello") })
+      const { session } = await share(server)
+      expect(server.rooms().map((room) => room.id)).toEqual([session.id])
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+    })
+
+    it("refuses a room the server answers from another workspace", async () => {
+      const server = createFakeSharedChatServer()
+      const create = server.client.createSharedSession.getMockImplementation()!
+      server.client.createSharedSession.mockImplementationOnce(async (...args) => ({
+        ...(await create(...args)),
+        workspaceId: "workspace_9",
+      }))
+      await expect(share(server)).rejects.toThrow("another workspace")
+      expect(server.client.importSessionEvents).not.toHaveBeenCalled()
+    })
+
+    it.each(["foreign-session", "gap", "message-id", "role", "parts"])(
+      "refuses an unfinished room whose history does not match: %s",
+      async (mismatch) => {
+        const server = createFakeSharedChatServer()
+        failActivation(server)
+        await expect(share(server)).rejects.toThrow("offline")
+        const list = server.client.listSessionEvents.getMockImplementation()!
+        server.client.listSessionEvents.mockImplementationOnce(async (...args) => {
+          const [first, ...rest] = await list(...args)
+          const payload = first.payload as Record<string, unknown>
+          if (mismatch === "foreign-session") first.sessionId = "other"
+          if (mismatch === "gap") first.sequence = 2
+          if (mismatch === "message-id") payload.messageId = "other"
+          if (mismatch === "role") payload.role = "assistant"
+          if (mismatch === "parts") payload.parts = null
+          return [first, ...rest]
+        })
+        await expect(share(server)).rejects.toThrow(/history/)
+        expect(await binding()).toBeUndefined()
+      }
+    )
+  })
+
+  describe("request count (K02)", () => {
+    it.each([
+      [200, 2],
+      [2_000, 20],
+    ])("imports %i messages in %i requests", async (count, imports) => {
+      await getDb().messages.clear()
+      await getDb().messages.bulkPut(
+        Array.from({ length: count }, (_, index) => ({
+          id: `m${String(index).padStart(4, "0")}`,
+          sessionId: "local_1",
+          role: "user" as const,
+          parts: text(`message ${index}`),
+          createdAt: index + 1,
+        }))
+      )
+      const server = createFakeSharedChatServer()
+      const { session } = await share(server)
+      expect(server.client.importSessionEvents).toHaveBeenCalledTimes(imports)
+      // Who I am, the room, and its opening: nothing else grows with the history.
+      expect(server.requests()).toBe(imports + 3)
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+    })
+
+    it("halves a batch that is too large for one request", async () => {
+      await getDb().messages.clear()
+      for (let index = 0; index < 8; index++)
+        await putMessage(`m${index}`, { parts: text("x".repeat(1_000)), createdAt: index })
+      const server = createFakeSharedChatServer({ bodyLimit: 4_000 })
+      const { session } = await share(server)
+      expect(server.transcript(session.id)).toEqual(await localTranscript())
+      const sizes = server.client.importSessionEvents.mock.calls.map(
+        ([, , events]) => events.length
+      )
+      expect(sizes).toEqual([8, 4, 2, 2, 4, 2, 2])
+    })
+
+    it("names the message that is too large by itself", async () => {
+      await putMessage("huge", { parts: text("x".repeat(9_000)), createdAt: 9 })
+      const server = createFakeSharedChatServer({ bodyLimit: 4_000 })
+      const failure = await share(server).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(SharedImportMessageTooLargeError)
+      expect(failure).toMatchObject({ messageId: "huge" })
+    })
   })
 })
 
-describe("attachment reads are guarded", () => {
-  const dbFixture = createDbTestFixture()
-
+describe("attachments of a converted conversation", () => {
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
     await dbFixture.restore()
-    await getDb().sessions.put({
-      id: "local_1",
-      projectId: "workspace_1",
-      title: "Imported history",
-      kind: "direct",
-      createdAt: 1,
-      updatedAt: 2,
-    })
+    await putSession({ title: "Imported history" })
   })
   afterAll(dbFixture.dispose)
 
-  function clientWithAttachments() {
-    return {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Imported history",
-        status: "importing",
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 10,
-        revision: 1,
-        policyRevision: 1,
-      }),
-      appendSessionEvent: jest
-        .fn()
-        .mockResolvedValue({ id: "event_1", sequence: 1, createdAt: 11 }),
-      updateSharedSession: jest.fn().mockResolvedValue({
-        id: "shared_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        title: "Imported history",
-        status: "active",
-        createdBy: { kind: "human", id: "user_1" },
-        createdAt: 10,
-        updatedAt: 20,
-        revision: 2,
-        policyRevision: 2,
-      }),
-      initializeSessionAttachment: jest
-        .fn()
-        .mockResolvedValue({ attachment: { id: "att_1" }, ticket: "ticket" }),
-      uploadSessionAttachment: jest.fn().mockResolvedValue(undefined),
-      commitSessionAttachment: jest.fn().mockResolvedValue(undefined),
-      listSessionEvents: jest.fn().mockResolvedValue([]),
-    }
-  }
-
-  async function putFileMessage(url: string) {
-    await getDb().messages.put({
-      id: "message_1",
-      sessionId: "local_1",
-      projectId: "workspace_1",
-      role: "user",
+  const putFileMessage = (url: string) =>
+    putMessage("message_1", {
       parts: [{ type: "file", url, mediaType: "image/png", filename: "shot.png" }],
-      createdAt: 3,
     })
-  }
+  const PNG = "data:image/png;base64,AQID"
+  const sharedUrls = (server: FakeSharedChatServer, sessionId: string) =>
+    server
+      .events(sessionId)
+      .flatMap((event) => event.payload.parts as { url?: string }[])
+      .map((part) => part.url)
 
   it.each(["activation", "attachment-commit"])(
-    "reuses durable attachment references after an uncertain %s response",
+    "reuses uploaded files after an uncertain %s response",
     async (failure) => {
-      await putFileMessage("data:image/png;base64,AQID")
-      const client = clientWithAttachments()
-      const draft = await client.createSharedSession()
-      const active = await client.updateSharedSession()
-      client.createSharedSession.mockClear()
-      client.updateSharedSession.mockClear()
-      let published: import("@cognia/agent-config-types").SessionEvent | undefined
-      client.appendSessionEvent.mockImplementation(async (_org, sessionId, input) => {
-        published = {
-          id: "event_1",
-          sessionId,
-          sequence: 1,
-          kind: input.kind,
-          actor: { kind: "human", id: "user_1" },
-          payload: input.payload,
-          createdAt: 11,
-          operationId: input.operationId,
-        }
-        return published
+      await putFileMessage(PNG)
+      const server = createFakeSharedChatServer()
+      const method =
+        failure === "activation"
+          ? server.client.updateSharedSession
+          : server.client.commitSessionAttachment
+      const answer = method.getMockImplementation()! as (...args: unknown[]) => Promise<never>
+      ;(method as jest.Mock).mockImplementationOnce(async (...args: unknown[]) => {
+        await answer(...args)
+        throw new Error("response lost")
       })
-      client.listSessionEvents.mockImplementation(async (_org, _session, cursor) =>
-        published && cursor === 0 ? [published] : []
-      )
-      if (failure === "activation") {
-        client.updateSharedSession.mockImplementationOnce(async () => {
-          client.createSharedSession.mockResolvedValue(active)
-          throw new Error("activation response lost")
-        })
-      } else {
-        client.commitSessionAttachment.mockRejectedValueOnce(new Error("commit response lost"))
-      }
-      const input = {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        readAttachment: async () => new Uint8Array([1, 2, 3]),
-      }
-      await expect(convertLocalSessionToShared(client, input)).rejects.toThrow("response lost")
-      expect((await getDb().sessions.get("local_1"))?.collaboration).toBeUndefined()
-      await expect(convertLocalSessionToShared(client, input)).resolves.toMatchObject({
-        session: active,
-      })
-      expect(client.initializeSessionAttachment).toHaveBeenCalledTimes(1)
-      expect(client.uploadSessionAttachment).toHaveBeenCalledTimes(1)
-      expect(client.appendSessionEvent).toHaveBeenCalledTimes(1)
-      expect(published?.payload.parts).toEqual([
-        expect.objectContaining({ url: "cognia://shared-attachment/att_1" }),
-      ])
-      expect(client.commitSessionAttachment).toHaveBeenLastCalledWith(
+      await expect(share(server)).rejects.toThrow("response lost")
+      expect(await binding()).toBeUndefined()
+      const { session } = await share(server)
+      expect(server.client.initializeSessionAttachment).toHaveBeenCalledTimes(1)
+      expect(server.client.uploadSessionAttachment).toHaveBeenCalledTimes(1)
+      expect(server.client.importSessionEvents).toHaveBeenCalledTimes(1)
+      const [attachment] = server.client.uploadSessionAttachment.mock.calls[0].slice(1)
+      expect(sharedUrls(server, session.id)).toEqual([`cognia://shared-attachment/${attachment}`])
+      expect(server.client.commitSessionAttachment).toHaveBeenLastCalledWith(
         "org_1",
-        draft.id,
-        "att_1",
-        "event_1"
+        session.id,
+        attachment,
+        server.events(session.id)[0].id
       )
-      expect(client.updateSharedSession).toHaveBeenCalledTimes(1)
-      expect((await getDb().sessions.get("local_1"))?.collaboration?.sessionId).toBe(draft.id)
+      expect((await binding())?.sessionId).toBe(session.id)
     }
   )
 
-  it.each(["foreign-session", "gap", "message-id", "role", "parts"])(
-    "refuses incompatible durable import history: %s",
-    async (mismatch) => {
-      await putFileMessage("data:image/png;base64,AQID")
-      const client = clientWithAttachments()
-      client.listSessionEvents.mockResolvedValueOnce([
-        {
-          id: "event_1",
-          sessionId: mismatch === "foreign-session" ? "other" : "shared_1",
-          sequence: mismatch === "gap" ? 2 : 1,
-          kind: "message.created",
-          actor: { kind: "human", id: "user_1" },
-          operationId: "chat-import:local_1:message:message_1",
-          createdAt: 11,
-          payload: {
-            imported: true,
-            messageId: mismatch === "message-id" ? "other" : "message_1",
-            role: mismatch === "role" ? "assistant" : "user",
-            parts: mismatch === "parts" ? null : [],
-          },
-        },
-      ])
-      await expect(
-        convertLocalSessionToShared(client, {
-          localSessionId: "local_1",
-          orgId: "org_1",
-          workspaceId: "workspace_1",
-        })
-      ).rejects.toThrow(/history/)
-      expect(client.initializeSessionAttachment).not.toHaveBeenCalled()
-      expect((await getDb().sessions.get("local_1"))?.collaboration).toBeUndefined()
-    }
-  )
-
-  it("requires durable history before recovering an already activated import", async () => {
-    await putFileMessage("data:image/png;base64,AQID")
-    const client = clientWithAttachments()
-    client.createSharedSession.mockResolvedValue(await client.updateSharedSession())
-    const { listSessionEvents: _history, ...legacyClient } = client
-    await expect(
-      convertLocalSessionToShared(legacyClient, {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow("recovery requires event history")
-    expect(client.initializeSessionAttachment).not.toHaveBeenCalled()
+  it("stores a message with files before the ones after it, in the order of the history", async () => {
+    await putMessage("before", { createdAt: 1 })
+    await putFileMessage(PNG)
+    await putMessage("after", { createdAt: 9 })
+    const server = createFakeSharedChatServer()
+    const { session } = await share(server)
+    const batches = server.client.importSessionEvents.mock.calls.map(([, , events]) =>
+      events.map((event) => event.payload.messageId)
+    )
+    expect(batches).toEqual([["before", "message_1"], ["after"]])
+    expect(server.events(session.id).map((event) => event.payload.messageId)).toEqual([
+      "before",
+      "message_1",
+      "after",
+    ])
   })
 
   // `part.url` comes from whatever a foreign transcript carried — the external
@@ -740,60 +732,26 @@ describe("attachment reads are guarded", () => {
   it("refuses to fetch a loopback attachment URL", async () => {
     await putFileMessage("http://127.0.0.1:9999/secret")
     const fetchSpy = jest.spyOn(globalThis, "fetch")
-
-    await expect(
-      convertLocalSessionToShared(clientWithAttachments(), {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow(/private\/loopback/)
-
+    await expect(share(createFakeSharedChatServer())).rejects.toThrow(/private\/loopback/)
     expect(fetchSpy).not.toHaveBeenCalled()
     fetchSpy.mockRestore()
   })
 
-  // `data:`/`blob:` resolve in-process and reach no network, so the guard must
-  // not stand in their way — they are what a locally-attached file actually is.
-  it("lets a data: attachment through to the reader", async () => {
-    await putFileMessage("data:image/png;base64,AAAA")
-    const readAttachment = jest.fn().mockResolvedValue(new Uint8Array([1, 2, 3]))
-
-    await convertLocalSessionToShared(clientWithAttachments(), {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      readAttachment,
-    }).catch(() => undefined)
-
-    expect(readAttachment).toHaveBeenCalled()
-  })
-
   it("keeps local media renderable and atomically caches namespaced server events", async () => {
-    const url = "data:image/png;base64,AQID"
-    await putFileMessage(url)
-    const client = { ...clientWithAttachments(), baseUrl: "https://collab.example/" }
-    const result = await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      readAttachment: async () => new Uint8Array([1, 2, 3]),
-    })
-    expect(result.importedAttachmentCount).toBe(1)
-    expect(client.appendSessionEvent.mock.calls[0][2].payload.parts[0].url).toBe(
-      "cognia://shared-attachment/att_1"
+    // `data:` resolves in-process and reaches no network, so the guard lets it through.
+    await putFileMessage(PNG)
+    const server = createFakeSharedChatServer({ baseUrl: "https://collab.example/" })
+    const { importedAttachmentCount, session } = await share(server)
+    expect(importedAttachmentCount).toBe(1)
+    expect(server.client.uploadSessionAttachment.mock.calls[0][3]).toEqual(
+      new Uint8Array([1, 2, 3])
     )
-    expect((await getDb().messages.get("message_1"))?.parts[0]).toMatchObject({ url })
-    expect(client.commitSessionAttachment).toHaveBeenCalledWith(
-      "org_1",
-      "shared_1",
-      "att_1",
-      "event_1"
-    )
+    expect((await getDb().messages.get("message_1"))?.parts[0]).toMatchObject({ url: PNG })
+    const key = JSON.stringify(["https://collab.example", "org_1", session.id])
     expect(await getDb().collabChatEvents.toArray()).toEqual([
       expect.objectContaining({
-        id: '["https://collab.example","org_1","shared_1"]:event:event_1',
-        sessionId: '["https://collab.example","org_1","shared_1"]',
+        id: `${key}:event:${server.events(session.id)[0].id}`,
+        sessionId: key,
       }),
     ])
   })
@@ -802,43 +760,22 @@ describe("attachment reads are guarded", () => {
     const parts = [
       { type: "file", filename: "notes.txt", mediaType: "text/plain", text: "extracted text" },
       { type: "file", mediaType: "image/png", url: "cognia://shared-attachment/existing" },
-    ] as unknown as import("@cognia/agent-config-types").StoredMessage["parts"]
-    await getDb().messages.put({
-      id: "message_1",
-      sessionId: "local_1",
-      projectId: "workspace_1",
-      role: "user",
-      parts,
-      createdAt: 3,
-    })
-    const client = clientWithAttachments()
-    const readAttachment = jest.fn()
-    await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      readAttachment,
-    })
-    expect(readAttachment).not.toHaveBeenCalled()
-    expect(client.initializeSessionAttachment).not.toHaveBeenCalled()
-    expect(client.appendSessionEvent.mock.calls[0][2].payload.parts).toEqual(parts)
+    ] as unknown as StoredMessage["parts"]
+    await putMessage("message_1", { parts })
+    const server = createFakeSharedChatServer()
+    await share(server)
+    expect(server.client.initializeSessionAttachment).not.toHaveBeenCalled()
+    expect(importedPayloads(server)[0].parts).toEqual(parts)
   })
 
-  it("does not bind or cache events when attachment commit is uncertain", async () => {
-    await putFileMessage("data:image/png;base64,AQID")
-    const client = clientWithAttachments()
-    client.commitSessionAttachment.mockRejectedValue(new Error("connection lost"))
-    await expect(
-      convertLocalSessionToShared(client, {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-        readAttachment: async () => new Uint8Array([1, 2, 3]),
-      })
-    ).rejects.toThrow("connection lost")
-    expect((await getDb().sessions.get("local_1"))?.collaboration).toBeUndefined()
+  it("does not bind or cache events while binding a file is uncertain", async () => {
+    await putFileMessage(PNG)
+    const server = createFakeSharedChatServer()
+    server.client.commitSessionAttachment.mockRejectedValue(new Error("connection lost"))
+    await expect(share(server)).rejects.toThrow("connection lost")
+    expect(await binding()).toBeUndefined()
     expect(await getDb().collabChatEvents.count()).toBe(0)
-    expect(client.updateSharedSession).not.toHaveBeenCalled()
+    expect(server.client.updateSharedSession).not.toHaveBeenCalled()
   })
 
   it.each(["missing", "shared"])(
@@ -855,44 +792,13 @@ describe("attachment reads are guarded", () => {
             syncCursor: 0,
           },
         })
-      const client = clientWithAttachments()
-      await expect(
-        convertLocalSessionToShared(client, {
-          localSessionId: "local_1",
-          orgId: "org_1",
-          workspaceId: "workspace_1",
-        })
-      ).rejects.toThrow(state === "missing" ? "does not exist" : "already shared")
-      expect(client.createSharedSession).not.toHaveBeenCalled()
+      const server = createFakeSharedChatServer()
+      await expect(share(server)).rejects.toThrow(
+        state === "missing" ? "does not exist" : "already shared"
+      )
+      expect(server.client.createSharedSession).not.toHaveBeenCalled()
     }
   )
-
-  it("requires an attachment transport before creating an import", async () => {
-    await putFileMessage("data:image/png;base64,AQID")
-    const client = { ...clientWithAttachments(), initializeSessionAttachment: undefined }
-    await expect(
-      convertLocalSessionToShared(client, {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow("attachment importer")
-    expect(client.createSharedSession).not.toHaveBeenCalled()
-  })
-
-  it("supports an explicit attachment importer", async () => {
-    await putFileMessage("data:image/png;base64,AQID")
-    const client = clientWithAttachments()
-    const parts = [{ type: "text" as const, text: "verified extracted attachment" }]
-    await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      prepareAttachmentParts: async () => parts,
-    })
-    expect(client.appendSessionEvent.mock.calls[0][2].payload.parts).toEqual(parts)
-    expect(client.initializeSessionAttachment).not.toHaveBeenCalled()
-  })
 
   it.each([true, false])("resolves local media only when its bytes exist: %s", async (exists) => {
     await putFileMessage("cognia-media:hash")
@@ -907,17 +813,13 @@ describe("attachment reads are guarded", () => {
         createdAt: 1,
         lastUsedAt: 1,
       })
-    const client = clientWithAttachments()
-    const result = convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
+    const server = createFakeSharedChatServer()
+    const result = share(server)
     if (exists) {
       await expect(result).resolves.toMatchObject({ importedAttachmentCount: 1 })
-      expect(client.uploadSessionAttachment).toHaveBeenCalledWith(
+      expect(server.client.uploadSessionAttachment).toHaveBeenCalledWith(
         "org_1",
-        "att_1",
+        expect.any(String),
         "ticket",
         new Uint8Array([1, 2, 3])
       )
@@ -930,11 +832,7 @@ describe("attachment reads are guarded", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: ok ? 200 : 404 }))
     try {
-      const result = convertLocalSessionToShared(clientWithAttachments(), {
-        localSessionId: "local_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
+      const result = share(createFakeSharedChatServer())
       if (ok) await expect(result).resolves.toMatchObject({ importedAttachmentCount: 1 })
       else await expect(result).rejects.toThrow("could not be read")
     } finally {
@@ -943,102 +841,59 @@ describe("attachment reads are guarded", () => {
   })
 
   it("preserves existing author identity and system provenance", async () => {
-    await getDb().messages.bulkPut([
-      {
-        id: "system",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "system",
-        parts: [],
-        createdAt: 1,
+    await putMessage("system", { role: "system", parts: [], createdAt: 1 })
+    await putMessage("agent", { role: "assistant", senderId: "named-agent", createdAt: 2 })
+    await putMessage("human", { senderId: "named-human", createdAt: 3 })
+    await putMessage("attributed", {
+      createdAt: 4,
+      collaboration: {
+        author: { kind: "human", id: "original", displayName: "Original" },
+        sourceEventId: "old",
+        eventSequence: 1,
+        version: 1,
       },
-      {
-        id: "agent",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "assistant",
-        senderId: "named-agent",
-        parts: [],
-        createdAt: 2,
-      },
-      {
-        id: "human",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "user",
-        senderId: "named-human",
-        parts: [],
-        createdAt: 3,
-      },
-      {
-        id: "attributed",
-        sessionId: "local_1",
-        projectId: "workspace_1",
-        role: "user",
-        parts: [],
-        createdAt: 4,
-        collaboration: {
-          author: { kind: "human", id: "original", displayName: "Original" },
-          sourceEventId: "old",
-          eventSequence: 1,
-          version: 1,
-        },
-      },
-    ])
-    const client = clientWithAttachments()
-    await convertLocalSessionToShared(client, {
-      localSessionId: "local_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
     })
-    expect(client.appendSessionEvent.mock.calls.map((call) => call[2].payload.author.id)).toEqual([
-      "system",
-      "named-agent",
-      "named-human",
-      "original",
-    ])
+    const server = createFakeSharedChatServer()
+    await share(server)
+    expect(
+      importedPayloads(server).map((payload) => (payload.author as { id: string }).id)
+    ).toEqual(["system", "named-agent", "named-human", "original"])
   })
 
-  it.each(["identity", "attachment", "upload", "event"])(
+  it.each(["identity", "attachment", "upload", "event"] as const)(
     "fences account changes during %s before the next remote write",
     async (stage) => {
-      await putFileMessage("data:image/png;base64,AQID")
+      await putFileMessage("https://example.com/image.png")
+      const server = createFakeSharedChatServer()
+      const { digest } = await prepareSharedImportBatch(server.client, TARGET)
       const sourceDb = getDb()
       const switchAccount = () => jest.mocked(getDb).mockReturnValue({} as typeof sourceDb)
-      const client = clientWithAttachments()
-      const readAttachment = async () => {
+      const fetchSpy = jest.spyOn(globalThis, "fetch").mockImplementation(async () => {
         if (stage === "attachment") switchAccount()
-        return new Uint8Array([1, 2, 3])
+        return new Response(new Uint8Array([1, 2, 3]))
+      })
+      const during = (method: jest.Mock) => {
+        const answer = method.getMockImplementation()!
+        method.mockImplementation(async (...args: unknown[]) => {
+          const result = await answer(...args)
+          switchAccount()
+          return result
+        })
       }
-      if (stage === "identity")
-        client.identity.mockImplementation(async () => {
-          switchAccount()
-          return { userId: "user_1", orgId: "org_1" }
-        })
-      if (stage === "upload")
-        client.uploadSessionAttachment.mockImplementation(async () => {
-          switchAccount()
-        })
-      if (stage === "event")
-        client.appendSessionEvent.mockImplementation(async () => {
-          switchAccount()
-          return { id: "event_1", sequence: 1, createdAt: 11 }
-        })
+      if (stage === "identity") during(server.client.identity)
+      if (stage === "upload") during(server.client.uploadSessionAttachment as jest.Mock)
+      if (stage === "event") during(server.client.importSessionEvents as jest.Mock)
       try {
         await expect(
-          convertLocalSessionToShared(client, {
-            localSessionId: "local_1",
-            orgId: "org_1",
-            workspaceId: "workspace_1",
-            readAttachment,
-          })
+          convertLocalSessionToShared(server.client as never, { ...TARGET, batchDigest: digest })
         ).rejects.toMatchObject({ name: "AbortError" })
-        expect(client.updateSharedSession).not.toHaveBeenCalled()
-        expect(client.commitSessionAttachment).not.toHaveBeenCalled()
-        if (stage === "identity") expect(client.createSharedSession).not.toHaveBeenCalled()
+        expect(server.client.updateSharedSession).not.toHaveBeenCalled()
+        expect(server.client.commitSessionAttachment).not.toHaveBeenCalled()
+        if (stage === "identity") expect(server.client.createSharedSession).not.toHaveBeenCalled()
         if (stage === "attachment")
-          expect(client.initializeSessionAttachment).not.toHaveBeenCalled()
+          expect(server.client.initializeSessionAttachment).not.toHaveBeenCalled()
       } finally {
+        fetchSpy.mockRestore()
         jest.mocked(getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
       }
       expect((await sourceDb.sessions.get("local_1"))?.collaboration).toBeUndefined()
@@ -1056,170 +911,126 @@ const cloudProvenance = {
   fetchedAt: 1,
   completeness: { status: "complete" as const },
 }
-const injectedCloudProvenance = {
-  ...cloudProvenance,
-  accountId: "private-account",
-  authorizationEpoch: "private-epoch",
-  accountBinding: { accountId: "private-account" },
-}
 
-it.each([true, false])(
-  "re-parses shared attachment parts from default and prepared conversions (prepared=%s)",
-  async (prepared) => {
-    const dbIdentity = {} as ReturnType<typeof getDb>
-    jest.mocked(getDb).mockReturnValue(dbIdentity)
-    const parts = [
-      {
-        type: "file",
-        mediaType: "text/markdown",
-        text: "body",
-        remoteDocument: injectedCloudProvenance,
+it("re-parses a document's provenance before its message is uploaded", async () => {
+  jest.mocked(getDb).mockReturnValue({} as ReturnType<typeof getDb>)
+  const parts = [
+    {
+      type: "file",
+      mediaType: "text/markdown",
+      text: "body",
+      remoteDocument: {
+        ...cloudProvenance,
+        accountId: "private-account",
+        authorizationEpoch: "private-epoch",
+        accountBinding: { accountId: "private-account" },
       },
-    ]
-    const client = {
-      initializeSessionAttachment: jest.fn(),
-      uploadSessionAttachment: jest.fn(),
-      commitSessionAttachment: jest.fn(),
-    }
-    const result = await uploadMessageAttachments(
-      client as never,
-      {
-        orgId: "o",
-        localSessionId: "s",
-        workspaceId: "w",
-        ...(prepared ? { prepareAttachmentParts: async () => parts as never } : {}),
-      },
-      { id: "remote" } as never,
-      { id: "m", sessionId: "s", role: "user", parts, createdAt: 1 } as never
-    )
-    expect(result.parts[0]).toHaveProperty("remoteDocument", cloudProvenance)
-    expect(JSON.stringify(result)).not.toMatch(/private-account|authorizationEpoch|accountBinding/)
-    jest.mocked(getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
-  }
-)
+    },
+  ]
+  const { client } = createFakeSharedChatServer()
+  const result = await uploadMessageAttachments(client as never, "o", "remote", {
+    id: "m",
+    sessionId: "s",
+    role: "user",
+    parts,
+    createdAt: 1,
+  } as never)
+  expect(result.parts[0]).toHaveProperty("remoteDocument", cloudProvenance)
+  expect(JSON.stringify(result)).not.toMatch(/private-account|authorizationEpoch|accountBinding/)
+  jest.mocked(getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
+})
 
-describe("authoritative host history & assistant projection during conversion (#10, #12)", () => {
+describe("a conversation the paired Host holds (#10)", () => {
+  const row = (id: string, role: "user" | "assistant", value: string, createdAt: number) => ({
+    id,
+    sessionId: "local_1",
+    role,
+    parts: text(value),
+    createdAt,
+  })
+  let host: StoredMessage[]
+
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
     await dbFixture.restore()
-    await getDb().sessions.put({
-      id: "paired_1",
-      title: "Paired chat",
-      kind: "direct",
-      workingDir: "/Users/alice/work/repo",
-      createdAt: 1,
-      updatedAt: 2,
-    } as never)
+    await putSession({ title: "Paired chat" })
+    host = [
+      row("host_m1", "user", "First question", 100),
+      row("host_m2", "assistant", "Host answer", 200),
+    ]
+    jest.mocked(resolveAuthoritativeSessionMessages).mockImplementation(async (session) => ({
+      session,
+      messages: JSON.parse(JSON.stringify(host)) as StoredMessage[],
+      source: "host",
+    }))
   })
   afterEach(() => {
-    jest.restoreAllMocks()
+    const actual = jest.requireActual("@/lib/export/resolve-session-messages")
+    jest
+      .mocked(resolveAuthoritativeSessionMessages)
+      .mockImplementation(actual.resolveAuthoritativeSessionMessages)
   })
   afterAll(dbFixture.dispose)
 
-  function makeClient() {
-    let sequence = 0
-    const remote = {
-      id: "shared_paired",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      title: "Paired chat",
-      status: "importing" as const,
-      toolDetail: "summary" as const,
-      createdBy: { kind: "human" as const, id: "user_1" },
-      createdAt: 10,
-      updatedAt: 10,
-      revision: 1,
-      policyRevision: 1,
-    }
-    return {
-      identity: jest.fn().mockResolvedValue({ userId: "user_1", orgId: "org_1" }),
-      createSharedSession: jest.fn().mockResolvedValue(remote),
-      appendSessionEvent: jest.fn(async (_orgId, sessionId, input) => ({
-        id: `event_${++sequence}`,
-        sessionId,
-        sequence,
-        kind: input.kind,
-        actor: { kind: "human" as const, id: "user_1" },
-        payload: input.payload,
-        createdAt: 10 + sequence,
-        operationId: input.operationId,
-      })),
-      updateSharedSession: jest
-        .fn()
-        .mockResolvedValue({ ...remote, status: "active", revision: 2 }),
-      listSessionEvents: jest.fn(
-        async (_org: string, _sid: string, _cursor: number): Promise<unknown[]> => []
-      ),
-      initializeSessionAttachment: jest.fn(async () => ({
-        attachment: { id: "att_1" },
-        ticket: "tick_1",
-      })),
-      uploadSessionAttachment: jest.fn(async () => undefined),
-      commitSessionAttachment: jest.fn(async () => undefined),
-    }
-  }
-
-  it("pulls complete Host history on paired clients when local Dexie cache is empty (#10)", async () => {
-    // Local Dexie has 0 cached messages, while the Host holds 2 authoritative rows.
-    const hostMessages = [
-      {
-        id: "host_m1",
-        sessionId: "paired_1",
-        role: "user" as const,
-        parts: [{ type: "text" as const, text: "First question" }],
-        createdAt: 100,
-      },
-      {
-        id: "host_m2",
-        sessionId: "paired_1",
-        role: "assistant" as const,
-        parts: [{ type: "text" as const, text: "Host answer" }],
-        createdAt: 200,
-      },
-    ]
-    jest.mocked(resolveAuthoritativeSessionMessages).mockResolvedValueOnce({
-      session: (await getDb().sessions.get("paired_1"))!,
-      messages: hostMessages as never,
-      source: "host",
-    })
-    const client = makeClient()
-
-    const result = await convertLocalSessionToShared(client as never, {
-      localSessionId: "paired_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
-
-    expect(result.importedMessageCount).toBe(2)
-    expect(client.appendSessionEvent).toHaveBeenCalledTimes(2)
-    // Authoritative Host rows missing locally were also persisted with collaboration refs.
+  it("shares the whole history and stores what this device never cached", async () => {
+    await getDb().messages.put(host[1])
+    const server = createFakeSharedChatServer()
+    const { importedMessageCount, session } = await share(server)
+    expect(importedMessageCount).toBe(2)
+    expect(server.transcript(session.id)).toEqual([
+      ["host_m1", "First question"],
+      ["host_m2", "Host answer"],
+    ])
     expect((await getDb().messages.get("host_m1"))?.collaboration?.remoteMessageId).toBe("host_m1")
     expect((await getDb().messages.get("host_m2"))?.collaboration?.remoteMessageId).toBe("host_m2")
   })
 
-  it("fails conversion explicitly instead of activating an empty room when Host history is unreachable (#10)", async () => {
+  it("does not bring back a cached message deleted while the room opened (C01)", async () => {
+    await getDb().messages.put(host[0])
+    const server = createFakeSharedChatServer()
+    const open = server.client.updateSharedSession.getMockImplementation()!
+    server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+      await getDb().messages.delete("host_m1")
+      return open(...args)
+    })
+    const { session } = await share(server)
+    expect(await localTranscript()).toEqual([["host_m2", "Host answer"]])
+    expect(server.transcript(session.id)).toEqual([["host_m2", "Host answer"]])
+  })
+
+  it("follows a change the Host made while the room opened", async () => {
+    const server = createFakeSharedChatServer()
+    const open = server.client.updateSharedSession.getMockImplementation()!
+    server.client.updateSharedSession.mockImplementationOnce(async (...args) => {
+      host = [row("host_m1", "user", "First question, edited", 100)]
+      return open(...args)
+    })
+    const { session } = await share(server)
+    expect(server.transcript(session.id)).toEqual([["host_m1", "First question, edited"]])
+    expect(await localTranscript()).toEqual([["host_m1", "First question, edited"]])
+  })
+
+  it("fails instead of opening an empty room when the Host is unreachable", async () => {
     jest
       .mocked(resolveAuthoritativeSessionMessages)
       .mockRejectedValueOnce(new Error("host offline"))
-    const client = makeClient()
-
-    await expect(
-      convertLocalSessionToShared(client as never, {
-        localSessionId: "paired_1",
-        orgId: "org_1",
-        workspaceId: "workspace_1",
-      })
-    ).rejects.toThrow("host offline")
-    expect(client.createSharedSession).not.toHaveBeenCalled()
-    expect(client.updateSharedSession).not.toHaveBeenCalled()
+    const server = createFakeSharedChatServer()
+    await expect(share(server)).rejects.toThrow("host offline")
+    expect(server.requests()).toBe(0)
   })
+})
 
-  it("projects assistant reasoning, raw tool args/outputs, and PII on full-history import while keeping uploaded attachments (#12)", async () => {
-    await getDb().messages.put({
-      id: "asst_1",
-      sessionId: "paired_1",
+describe("what an assistant's message shows in the room (#12)", () => {
+  beforeAll(dbFixture.initialize)
+  beforeEach(async () => {
+    await dbFixture.restore()
+    await putSession({ workingDir: "/Users/alice/work/repo" })
+  })
+  afterAll(dbFixture.dispose)
+
+  it("leaves out reasoning, raw tool data and PII, and keeps uploaded attachments", async () => {
+    await putMessage("asst_1", {
       role: "assistant",
-      createdAt: 100,
       parts: [
         { type: "reasoning", text: "HIDDEN_REASONING_THOUGHT" },
         {
@@ -1249,36 +1060,20 @@ describe("authoritative host history & assistant projection during conversion (#
         },
       ],
     } as never)
-
-    const client = makeClient()
-    await convertLocalSessionToShared(client as never, {
-      localSessionId: "paired_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-      readAttachment: async () => new Uint8Array([104, 101, 108, 108, 111]),
-    })
-
-    const importedParts = client.appendSessionEvent.mock.calls[0][2].payload.parts as Array<
-      Record<string, unknown>
-    >
-    const serialized = JSON.stringify(importedParts)
-    expect(serialized).not.toContain("HIDDEN_REASONING_THOUGHT")
-    expect(serialized).not.toContain("cat /etc/passwd")
-    expect(serialized).not.toContain("RAW_TOOL_STDOUT_SHOULD_NOT_LEAK")
-    expect(serialized).not.toContain("SECRET_OLD_CODE")
-    expect(serialized).not.toContain("SECRET_NEW_CODE")
-    expect(serialized).not.toContain("alice@example.com")
+    const server = createFakeSharedChatServer()
+    await share(server)
+    const serialized = JSON.stringify(importedPayloads(server)[0].parts)
+    expect(serialized).not.toMatch(
+      /HIDDEN_REASONING_THOUGHT|cat \/etc\/passwd|RAW_TOOL_STDOUT|SECRET_OLD_CODE|SECRET_NEW_CODE|alice@example\.com/
+    )
     // Summary projection keeps safe workspace-relative edit stats & uploaded attachment ref.
     expect(serialized).toContain("src/index.ts")
-    expect(serialized).toContain("cognia://shared-attachment/att_1")
+    expect(serialized).toContain("cognia://shared-attachment/")
   })
 
-  it("commits uploaded shared attachments on retry even when projection removed earlier reasoning parts (#12)", async () => {
-    await getDb().messages.put({
-      id: "asst_retry",
-      sessionId: "paired_1",
+  it("binds an uploaded file on a retry although the projection moved its part", async () => {
+    await putMessage("asst_retry", {
       role: "assistant",
-      createdAt: 100,
       parts: [
         { type: "reasoning", text: "HIDDEN_REASONING" },
         { type: "text", text: "Here is the file" },
@@ -1290,52 +1085,13 @@ describe("authoritative host history & assistant projection during conversion (#
         },
       ],
     } as never)
-
-    const client = makeClient()
-    // Prior attempt persisted projected parts [text, file(cognia://shared-attachment/att_prev)]
-    // (indices shifted because reasoning was removed) and failed before commit.
-    client.listSessionEvents.mockImplementation(
-      async (_org: string, _sid: string, cursor: number) =>
-        cursor === 0
-          ? [
-              {
-                id: "event_prev",
-                sessionId: "shared_paired",
-                sequence: 1,
-                kind: "message.created",
-                actor: { kind: "human", id: "user_1" },
-                operationId: "chat-import:paired_1:message:asst_retry",
-                createdAt: 11,
-                payload: {
-                  messageId: "asst_retry",
-                  role: "assistant",
-                  imported: true,
-                  parts: [
-                    { type: "text", text: "Here is the file" },
-                    {
-                      type: "file",
-                      mediaType: "text/plain",
-                      filename: "notes.txt",
-                      url: "cognia://shared-attachment/att_prev",
-                    },
-                  ],
-                },
-              },
-            ]
-          : []
-    )
-
-    await convertLocalSessionToShared(client as never, {
-      localSessionId: "paired_1",
-      orgId: "org_1",
-      workspaceId: "workspace_1",
-    })
-
-    expect(client.commitSessionAttachment).toHaveBeenCalledWith(
-      "org_1",
-      "shared_paired",
-      "att_prev",
-      "event_prev"
-    )
+    const server = createFakeSharedChatServer()
+    server.client.commitSessionAttachment.mockRejectedValueOnce(new Error("connection lost"))
+    await expect(share(server)).rejects.toThrow("connection lost")
+    const { session } = await share(server)
+    const [first, second] = server.client.commitSessionAttachment.mock.calls
+    expect(second).toEqual(first)
+    expect(second[1]).toBe(session.id)
+    expect(server.client.uploadSessionAttachment).toHaveBeenCalledTimes(1)
   })
 })

@@ -113,6 +113,19 @@ describe("planHostSessionMove", () => {
     }
   })
 
+  it("leaves a shared conversation where the collaboration server put it (W08)", async () => {
+    const collaboration = {
+      orgId: "org",
+      workspaceId: "p-a",
+      sessionId: "room",
+      policyRevision: 1,
+      syncCursor: 0,
+    }
+    await expect(
+      planHostSessionMove(db, input({ session: { id: "s1", projectId: "p-a", collaboration } }))
+    ).resolves.toEqual({ ok: false, reason: "session-shared" })
+  })
+
   it("refuses what the shared planner refuses", async () => {
     await expect(planHostSessionMove(db, input({ projectId: "p-a" }))).resolves.toEqual({
       ok: false,
@@ -168,6 +181,7 @@ describe("hostSessionMoveRejection", () => {
       "session-running",
       "session-locked",
       "session-archived",
+      "session-shared",
     ]
     const codes = reasons.map((reason) => hostSessionMoveRejection(reason))
     expect(codes.map((rejection) => rejection.code)).toEqual([
@@ -176,6 +190,7 @@ describe("hostSessionMoveRejection", () => {
       "host_state_move_session_running",
       "host_state_move_session_locked",
       "host_state_move_session_archived",
+      "host_state_move_session_shared",
     ])
     for (const rejection of codes) expect(rejection.message.length).toBeGreaterThan(0)
   })

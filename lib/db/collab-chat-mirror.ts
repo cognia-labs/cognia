@@ -206,12 +206,82 @@ export async function putCollabChatSyncState(row: CollabChatSyncStateRow): Promi
   await getDb().collabChatSyncStates.put(row)
 }
 
-export async function putCollabChatAttachment(row: CollabChatAttachmentMirrorRow): Promise<void> {
-  await getDb().collabChatAttachments.put(row)
+/** Note on a room's sync state how far this person got in joining or leaving it. */
+export async function noteCollabChatMembership(
+  sessionId: string,
+  orgId: string,
+  note: Pick<CollabChatSyncStateRow, "joined" | "ended">
+): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.collabChatSyncStates, async () => {
+    const held = await db.collabChatSyncStates.get(sessionId)
+    const {
+      joined: _joined,
+      ended: _ended,
+      ...state
+    } = held ?? {
+      sessionId,
+      orgId,
+      lastSequence: 0,
+      policyRevision: 0,
+      connected: false,
+    }
+    await db.collabChatSyncStates.put({ ...state, ...note, updatedAt: Date.now() })
+  })
 }
 
-export async function removeCollabChatAttachment(attachmentId: string): Promise<void> {
-  await getDb().collabChatAttachments.delete(attachmentId)
+/** Rooms this person joined that have not loaded on this device yet. */
+export async function listUnloadedJoinedRooms(): Promise<CollabChatSyncStateRow[]> {
+  return getDb()
+    .collabChatSyncStates.filter((state) => state.joined !== undefined)
+    .toArray()
+}
+
+/**
+ * Record which attachments each of these messages still waits for. A message's
+ * earlier rows are replaced: a correction or redaction may name others, or none.
+ */
+export async function replaceCollabChatAttachments(
+  sessionId: string,
+  orgId: string,
+  attachmentsByMessage: ReadonlyMap<string, readonly string[]>
+): Promise<void> {
+  if (!attachmentsByMessage.size) return
+  const db = getDb()
+  const updatedAt = Date.now()
+  await db.transaction("rw", db.collabChatAttachments, async () => {
+    await db.collabChatAttachments
+      .where("sessionId")
+      .equals(sessionId)
+      .and((row) => attachmentsByMessage.has(row.messageId))
+      .delete()
+    const rows = [...attachmentsByMessage].flatMap(([messageId, attachmentIds]) =>
+      attachmentIds.map((attachmentId): CollabChatAttachmentMirrorRow => ({
+        id: JSON.stringify([messageId, attachmentId]),
+        sessionId,
+        orgId,
+        attachmentId,
+        messageId,
+        status: "pending",
+        updatedAt,
+      }))
+    )
+    if (rows.length) await db.collabChatAttachments.bulkPut(rows)
+  })
+}
+
+export async function listCollabChatAttachments(
+  sessionId: string
+): Promise<CollabChatAttachmentMirrorRow[]> {
+  return getDb().collabChatAttachments.where("sessionId").equals(sessionId).toArray()
+}
+
+/** The cache keys of an org's rooms with an attachment still to fetch. */
+export async function listCollabChatSessionsAwaitingAttachments(
+  orgId: string
+): Promise<Set<string>> {
+  const rows = await getDb().collabChatAttachments.where("orgId").equals(orgId).toArray()
+  return new Set(rows.map((row) => row.sessionId))
 }
 
 export type {

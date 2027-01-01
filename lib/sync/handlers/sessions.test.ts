@@ -372,6 +372,45 @@ describe("syncSessions managed workspace boundary", () => {
     })
   })
 
+  it("keeps what this device shared, and a share it has not finished", async () => {
+    const collaboration = {
+      orgId: "org",
+      workspaceId: "w",
+      sessionId: "room",
+      policyRevision: 1,
+      syncCursor: 4,
+    }
+    const sharingAttempt = {
+      kind: "history" as const,
+      operation: "op",
+      orgId: "org",
+      workspaceId: "w",
+      digest: "d",
+    }
+    await getDb().sessions.bulkPut([
+      { id: "shared", title: "Local", createdAt: 1, updatedAt: 10, collaboration },
+      { id: "sharing", title: "Local", createdAt: 1, updatedAt: 10, sharingAttempt },
+    ])
+    await syncSessions(
+      transportFor(
+        ["shared", "sharing", "new"].map((id) => ({
+          id,
+          title: "Updated",
+          createdAt: 1,
+          updatedAt: 20,
+          ...(id === "new" ? { sharingAttempt } : {}),
+        }))
+      ),
+      { since: 0 }
+    )
+    expect(await getDb().sessions.get("shared")).toMatchObject({ title: "Updated", collaboration })
+    expect(await getDb().sessions.get("sharing")).toMatchObject({
+      title: "Updated",
+      sharingAttempt,
+    })
+    expect(await getDb().sessions.get("new")).not.toHaveProperty("sharingAttempt")
+  })
+
   it("takes the source Host's builtin engine but keeps this device's own agent lane", async () => {
     await getDb().sessions.bulkPut([
       {

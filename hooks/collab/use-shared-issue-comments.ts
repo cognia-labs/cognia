@@ -67,12 +67,12 @@ export function useSharedIssueComments(
     })
 
     const account = getActiveAccountId()
-    const pulledAt = () => getCollabRefreshState(account, { orgId, leg: "issues" }).lastSuccessAt
-    let seen = pulledAt()
+    const lastPull = () => getCollabRefreshState(account, { orgId, leg: "issues" }).successSequence
+    let seen = lastPull()
     const stopPulls = subscribeCollabRefreshState(() => {
-      const at = pulledAt()
-      if (at === seen) return
-      seen = at
+      const pull = lastPull()
+      if (pull === seen) return
+      seen = pull
       if (failed || !isCollabFeedLive(account)) reload()
     })
     const stopSignals = subscribeCollabIssueCommentSignals(account, (signal) => {

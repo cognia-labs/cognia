@@ -241,3 +241,28 @@ it("tracks failed and recovered roster timestamps independently of issues and ot
   ).toBeNull()
   expect(getCollabRefreshState(account, { leg: "issues" }).lastSuccessAt).toBe(25)
 })
+
+it("numbers successes so two in the same millisecond still differ, and a failure keeps the last (V04)", async () => {
+  const account = "sequence"
+  const issues = { orgId: "org", leg: "issues" } as const
+  const pull = (failed = false) =>
+    requestCollabRefresh(
+      account,
+      async () =>
+        ({
+          status: failed ? "partial" : "refreshed",
+          orgId: "org",
+          legs: ["issues"],
+          failedLegs: failed ? ["issues"] : [],
+        }) as never,
+      () => 7
+    )
+  await pull()
+  const first = getCollabRefreshState(account, issues)
+  await pull()
+  const second = getCollabRefreshState(account, issues)
+  expect(second.lastSuccessAt).toBe(first.lastSuccessAt)
+  expect(second.successSequence).toBeGreaterThan(first.successSequence)
+  await pull(true)
+  expect(getCollabRefreshState(account, issues).successSequence).toBe(second.successSequence)
+})

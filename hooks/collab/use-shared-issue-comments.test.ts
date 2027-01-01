@@ -37,8 +37,6 @@ const issuesPulled = () =>
       runs: 0,
       legs: ["issues"],
     }))
-    // The pull is told apart by its time.
-    jest.advanceTimersByTime(1)
   })
 
 async function open() {
@@ -84,6 +82,15 @@ it("without the feed, a pull of the issues is the news", async () => {
   await open()
   await issuesPulled()
   expect(mockListEvents).toHaveBeenCalledTimes(2)
+})
+
+it("reads again for every pull, also for two that end in the same millisecond", async () => {
+  await open()
+  jest.setSystemTime(1_800_000_000_000)
+  await issuesPulled()
+  await issuesPulled()
+  expect(Date.now()).toBe(1_800_000_000_000)
+  expect(mockListEvents).toHaveBeenCalledTimes(3)
 })
 
 it("keeps the last answer through a failure and asks again after the next pull", async () => {

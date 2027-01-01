@@ -125,12 +125,20 @@ describe("exportToRichJSON", () => {
           ...session,
           hostBinding: { origin: { kind: "remote", hostId: "a" }, workspaceRoot: "/a/repo" },
           importLocator: "/Users/me/.codex/sessions/a.jsonl",
+          sharingAttempt: {
+            kind: "from-now",
+            operation: "op",
+            orgId: "o",
+            workspaceId: "w",
+            background: "x",
+          },
         },
       })
     )
     expect(parsed.session.id).toBe("s1")
     expect(parsed.session).not.toHaveProperty("hostBinding")
     expect(parsed.session).not.toHaveProperty("importLocator")
+    expect(parsed.session).not.toHaveProperty("sharingAttempt")
   })
 })
 

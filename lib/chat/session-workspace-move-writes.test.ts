@@ -1,39 +1,31 @@
 /**
  * @jest-environment jsdom
+ *
+ * Which moves are refused, which carrier takes one, and what it writes, on a
+ * real database. What commits together is pinned in
+ * `session-workspace-move-writes.persist.test.ts`.
  */
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
-jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => updateSession(...a) }))
-
-const restamp = jest.fn(async (..._a: unknown[]) => undefined)
-jest.mock("@/lib/db/project-scope", () => ({
-  restampSessionOwnedRows: (...a: unknown[]) => restamp(...a),
-  // The write's atomicity is pinned on a real database, in
-  // `session-workspace-move-writes.persist.test.ts`.
-  sessionOwnedRowTables: () => [],
+jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
+  getPluginEventHooks: () => ({
+    dispatchProjectSwitch: jest.fn(),
+    dispatchSessionLinked: jest.fn(),
+    dispatchSessionUnlinked: jest.fn(),
+  }),
 }))
-
 // null = no Host takes the session (unpaired, or the Host has no snapshot yet).
 const enqueue = jest.fn(async (..._a: unknown[]): Promise<unknown> => null)
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: (...a: unknown[]) => enqueue(...a),
 }))
 
-const sessionRows = new Map<string, Record<string, unknown>>()
-const folderRows = new Map<string, { id: string; projectId?: string }>()
-let projectRows: Map<string, Project> | null = null
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({
-    transaction: async (...args: unknown[]) => (args.at(-1) as () => Promise<unknown>)(),
-    sessions: { get: async (id: string) => sessionRows.get(id) },
-    sessionFolders: { get: async (id: string) => folderRows.get(id) },
-    ...(projectRows ? { projects: { get: async (id: string) => projectRows?.get(id) } } : {}),
-  }),
-}))
-
+import { putProject } from "@/lib/db/projects"
+import { getDb } from "@/lib/db/schema"
 import { getExecutionBroker } from "@/lib/execution/broker"
+import { metadataWithRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import { useProjectStore } from "@/stores/project/project-store"
 import {
@@ -41,282 +33,282 @@ import {
   moveSessionWorkspaceRouted,
 } from "./session-workspace-move-writes"
 
-const session: Partial<ChatSession> & { id: string } = { id: "s1", projectId: "project-a" }
+const project = (id: string, sessionIds: string[], patch: Partial<Project> = {}) =>
+  ({
+    id,
+    name: id,
+    roots: [{ id: `root-${id}`, path: `/repos/${id}`, isPrimary: true }],
+    knowledgeBase: [],
+    sessionIds,
+    createdAt: new Date(1),
+    updatedAt: new Date(1),
+    lastAccessedAt: new Date(1),
+    ...patch,
+  }) as unknown as Project
 
-/** Put the conversation's own row in the table, then move it by id as every caller does. */
-function moveStored(row: Partial<ChatSession> & { id: string }, targetId: string) {
-  sessionRows.set(row.id, row as unknown as Record<string, unknown>)
-  return moveSessionWorkspaceRouted(row.id, targetId)
+const collaboration = {
+  orgId: "org",
+  workspaceId: "project-a",
+  sessionId: "room",
+  policyRevision: 1,
+  syncCursor: 0,
 }
 
-function seed(running = false) {
-  jest.spyOn(getExecutionBroker(), "hasActiveSession").mockReturnValue(running)
-  useProjectStore.setState({
-    loaded: true,
-    projects: [
-      {
-        id: "project-a",
-        name: "Alpha",
-        roots: [{ id: "ra", path: "/repos/a", isPrimary: true }],
-        sessionIds: ["s1"],
-      },
-      {
-        id: "project-b",
-        name: "Beta",
-        roots: [{ id: "rb", path: "/repos/b", isPrimary: true }],
-        sessionIds: [],
-      },
-    ] as unknown as Project[],
+const restoreDb = setupDbTestFixture()
+beforeEach(async () => {
+  await restoreDb()
+  enqueue.mockReset().mockResolvedValue(null)
+  jest.spyOn(getExecutionBroker(), "hasActiveSession").mockReturnValue(false)
+  useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
+  await putProject(project("project-a", ["s1"]))
+  await putProject(project("project-b", []))
+  await putSession()
+  await getDb().messages.put({
+    id: "m1",
+    sessionId: "s1",
+    projectId: "project-a",
+    role: "user",
+    parts: [],
+    createdAt: 1,
+  })
+})
+afterEach(() => jest.restoreAllMocks())
+
+async function putSession(patch: Partial<ChatSession> = {}) {
+  await getDb().sessions.put({
+    id: "s1",
+    title: "S",
+    kind: "direct",
+    projectId: "project-a",
+    createdAt: 1,
+    updatedAt: 1,
+    ...patch,
   })
 }
 
-function rosters(): Record<string, string[]> {
-  return Object.fromEntries(
-    useProjectStore.getState().projects.map((project) => [project.id, project.sessionIds])
-  )
+const row = async () => (await getDb().sessions.get("s1"))!
+const rosters = () =>
+  Object.fromEntries(useProjectStore.getState().projects.map((p) => [p.id, p.sessionIds]))
+
+/** Neither the conversation, its messages nor a Host heard of the move. */
+async function expectNothingMoved() {
+  expect((await row()).projectId).toBe("project-a")
+  expect((await getDb().messages.get("m1"))?.projectId).toBe("project-a")
+  expect((await getDb().projects.get("project-a"))?.sessionIds).toEqual(["s1"])
+  expect((await getDb().projects.get("project-b"))?.sessionIds).toEqual([])
 }
-
-beforeEach(() => {
-  sessionRows.clear()
-  folderRows.clear()
-  projectRows = null
-  updateSession.mockReset().mockResolvedValue(undefined)
-  restamp.mockReset().mockResolvedValue(undefined)
-  enqueue.mockReset().mockResolvedValue(null)
-})
-
-afterEach(() => jest.restoreAllMocks())
 
 describe("moveSessionWorkspaceRouted", () => {
   it("writes the move here when no Host takes the session", async () => {
-    seed()
-    folderRows.set("f-a", { id: "f-a", projectId: "project-a" })
+    await getDb().sessionFolders.put({
+      id: "f-a",
+      projectId: "project-a",
+      name: "F",
+      order: 0,
+    } as never)
+    await putSession({ folderId: "f-a" })
 
-    const result = await moveStored({ ...session, folderId: "f-a" }, "project-b")
+    await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
+      status: "moved",
+    })
 
-    expect(result).toEqual({ status: "moved" })
     expect(enqueue).toHaveBeenCalledTimes(1)
-    const [id, patch] = updateSession.mock.calls[0] as [
-      string,
-      { projectId: string; executionContext?: { projectRoot?: string }; folderId?: string },
-    ]
-    expect(id).toBe("s1")
-    expect(patch.projectId).toBe("project-b")
-    expect(patch.executionContext?.projectRoot).toBe("/repos/b")
+    const moved = await row()
+    expect(moved.projectId).toBe("project-b")
+    expect(moved.executionContext).toMatchObject({
+      projectId: "project-b",
+      projectRoot: "/repos/project-b",
+    })
     // A folder of the old workspace cannot hold it in the new one.
-    expect("folderId" in patch).toBe(true)
-    expect(patch.folderId).toBeUndefined()
-    expect(rosters()).toEqual({ "project-a": [], "project-b": ["s1"] })
+    expect(moved.folderId).toBeUndefined()
+    expect(rosters()).toMatchObject({ "project-a": [], "project-b": ["s1"] })
     // The conversation's own rows follow it, so deleting the workspace it
     // left keeps its history (F10).
-    expect(restamp.mock.calls[0]?.slice(0, 2)).toEqual(["s1", "project-b"])
+    expect((await getDb().messages.get("m1"))?.projectId).toBe("project-b")
   })
 
   it("re-files an SSH conversation without re-pointing it, from the row and not the caller's copy (W02)", async () => {
-    seed()
     const workspaceBinding = { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" } as const
-    await moveStored(
-      {
-        ...session,
-        executionContext: {
-          location: "local",
-          projectId: "project-a",
-          projectRoot: "",
-          workspaceBinding,
-          taskWorkspace: { taskId: "t", workspaceKey: "w" },
-        },
+    await putSession({
+      executionContext: {
+        location: "local",
+        projectId: "project-a",
+        projectRoot: "",
+        workspaceBinding,
+        taskWorkspace: { taskId: "t", workspaceKey: "w" },
       },
-      "project-b"
-    )
-    expect(updateSession).toHaveBeenCalledWith(
-      "s1",
-      expect.objectContaining({
-        projectId: "project-b",
-        executionContext: expect.objectContaining({ workspaceBinding, projectRoot: "" }),
-      })
-    )
+    })
+    await moveSessionWorkspaceRouted("s1", "project-b")
+    expect((await row()).executionContext).toMatchObject({
+      workspaceBinding,
+      projectRoot: "",
+      projectId: "project-b",
+    })
   })
 
   it("refuses to move a conversation whose row is gone", async () => {
-    seed()
     await expect(moveSessionWorkspaceRouted("gone", "project-b")).rejects.toThrow("not found")
     expect(enqueue).not.toHaveBeenCalled()
   })
 
   it("does not move into a partially removed workspace after the lease is released", async () => {
-    seed()
-    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
-    projectRows = new Map(useProjectStore.getState().projects.map((p) => [p.id, p]))
-    const row = projectRows.get("project-b")!
-    row.metadata = metadataWithRemovalMarker(row.metadata, {
-      mode: "detach",
-      done: ["contents"],
-      schedules: [],
-      startedAt: 1,
-      residue: [],
-    })
-    expect(await moveStored(session, "project-b")).toEqual({
+    await putProject(
+      project("project-b", [], {
+        metadata: metadataWithRemovalMarker(undefined, {
+          mode: "detach",
+          done: ["contents"],
+          schedules: [],
+          startedAt: 1,
+          residue: [],
+        }),
+      })
+    )
+    await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
-    expect(updateSession).not.toHaveBeenCalled()
+    await expectNothingMoved()
   })
 
   it("refuses a destination whose removal is running (F27)", async () => {
-    seed()
     const release = fenceWorkspaceForRemoval("project-b")
     try {
-      const result = await moveStored(session, "project-b")
-      expect(result).toEqual({ status: "refused", reason: "unknown-workspace" })
-      expect(updateSession).not.toHaveBeenCalled()
+      await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
+        status: "refused",
+        reason: "unknown-workspace",
+      })
     } finally {
       release()
     }
+    await expectNothingMoved()
   })
 
-  it("checks Dexie projects as cross-process truth for target lease, source lease, and deleted target (F27 / X11)", async () => {
-    const { metadataWithRemovalMarker } = await import("@/lib/workspace/workspace-removal")
-    seed()
-    const [projA, projB] = useProjectStore.getState().projects
-    const activeLease = metadataWithRemovalMarker(undefined, {
-      mode: "detach",
-      startedAt: Date.now() - 1_000,
-      done: [],
-      schedules: [],
-      residue: [],
-      lease: { ownerId: "other-process", expiresAt: Date.now() + 60_000 },
-    })
+  it.each(["project-a", "project-b"])(
+    "refuses while another process is removing %s (F27 / X11)",
+    async (removing) => {
+      await putProject(
+        project(removing, removing === "project-a" ? ["s1"] : [], {
+          metadata: metadataWithRemovalMarker(undefined, {
+            mode: "detach",
+            startedAt: Date.now() - 1_000,
+            done: [],
+            schedules: [],
+            residue: [],
+            lease: { ownerId: "other-process", expiresAt: Date.now() + 60_000 },
+          }),
+        })
+      )
+      await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
+        status: "refused",
+        reason: "unknown-workspace",
+      })
+      await expectNothingMoved()
+    }
+  )
 
-    // 1) Deleted targetRow in Dexie does NOT fall back to stale storeTarget.
-    projectRows = new Map([["project-a", projA]])
-    await expect(moveStored(session, "project-b")).resolves.toEqual({
+  it("does not fall back to a workspace another process already deleted (F27 / X11)", async () => {
+    await useProjectStore.getState().load()
+    await getDb().projects.delete("project-b")
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toContain("project-b")
+    await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
       status: "refused",
       reason: "unknown-workspace",
     })
-
-    // 2) Active cross-process lease on target refuses the move.
-    projectRows = new Map([
-      ["project-a", projA],
-      ["project-b", { ...projB, metadata: activeLease }],
-    ])
-    await expect(moveStored(session, "project-b")).resolves.toEqual({
-      status: "refused",
-      reason: "unknown-workspace",
-    })
-
-    // 3) Active cross-process lease on source workspace refuses moving out mid-removal.
-    projectRows = new Map([
-      ["project-a", { ...projA, metadata: activeLease }],
-      ["project-b", projB],
-    ])
-    await expect(moveStored(session, "project-b")).resolves.toEqual({
-      status: "refused",
-      reason: "unknown-workspace",
-    })
-    expect(updateSession).not.toHaveBeenCalled()
   })
 
   it("hands the move to the Host and writes nothing on a paired client", async () => {
-    seed()
     enqueue.mockResolvedValueOnce({ id: "job-1" })
 
-    const result = await moveStored(session, "project-b")
-
-    expect(result).toEqual({ status: "sent-to-host" })
+    await expect(moveSessionWorkspaceRouted("s1", "project-b")).resolves.toEqual({
+      status: "sent-to-host",
+    })
     // The client's plan is never sent: only the destination travels.
     expect(enqueue).toHaveBeenCalledWith({
       sessionId: "s1",
       action: { kind: "session.workspace", projectId: "project-b" },
     })
-    expect(updateSession).not.toHaveBeenCalled()
-    expect(restamp).not.toHaveBeenCalled()
-    expect(rosters()).toEqual({ "project-a": ["s1"], "project-b": [] })
+    await expectNothingMoved()
   })
 
   it.each([
-    ["same-workspace", session, "project-a", false],
-    ["unknown-workspace", session, "project-missing", false],
-    ["session-archived", { ...session, archivedAt: 5 }, "project-b", false],
+    ["same-workspace", {}, "project-a", false],
+    ["unknown-workspace", {}, "project-missing", false],
+    ["session-archived", { archivedAt: 5 }, "project-b", false],
     [
       "session-locked",
-      { ...session, handoffLock: { ticketId: "t", state: "frozen", at: 1 } },
+      { handoffLock: { ticketId: "t", state: "frozen", at: 1 } },
       "project-b",
       false,
     ],
-    ["session-running", session, "project-b", true],
+    ["session-running", {}, "project-b", true],
+    // The collaboration server decides where a shared room is (W08).
+    ["session-shared", { collaboration }, "project-b", false],
   ] as const)(
     "refuses %s before anything is written or sent",
-    async (reason, input, target, running) => {
-      seed(running)
-      const result = await moveStored(input as typeof session, target)
-      expect(result).toEqual({ status: "refused", reason })
+    async (reason, patch, target, running) => {
+      await putSession(patch as Partial<ChatSession>)
+      jest.mocked(getExecutionBroker().hasActiveSession).mockReturnValue(running)
+      await expect(moveSessionWorkspaceRouted("s1", target)).resolves.toEqual({
+        status: "refused",
+        reason,
+      })
       expect(enqueue).not.toHaveBeenCalled()
-      expect(updateSession).not.toHaveBeenCalled()
+      await expectNothingMoved()
     }
   )
 
   it("hydrates the workspace store before it plans", async () => {
-    seed()
-    const hydrated = useProjectStore.getState()
-    const load = jest.fn(async () => {
-      useProjectStore.setState({ loaded: true, load: hydrated.load })
-    })
-    useProjectStore.setState({ loaded: false, load })
-
-    await moveStored(session, "project-b")
-
-    expect(load).toHaveBeenCalledTimes(1)
+    expect(useProjectStore.getState().loaded).toBe(false)
+    await moveSessionWorkspaceRouted("s1", "project-b")
+    expect(useProjectStore.getState().loaded).toBe(true)
     expect(rosters()["project-b"]).toEqual(["s1"])
   })
 
   it("throws a failed local write and leaves the rosters alone", async () => {
-    seed()
-    updateSession.mockRejectedValueOnce(new Error("db closed"))
-    await expect(moveStored(session, "project-b")).rejects.toThrow("db closed")
-    expect(rosters()).toEqual({ "project-a": ["s1"], "project-b": [] })
+    const fail = () => {
+      throw new Error("db closed")
+    }
+    getDb().sessions.hook("updating", fail)
+    try {
+      await expect(moveSessionWorkspaceRouted("s1", "project-b")).rejects.toThrow("db closed")
+    } finally {
+      getDb().sessions.hook("updating").unsubscribe(fail)
+    }
+    expect(rosters()).toMatchObject({ "project-a": ["s1"], "project-b": [] })
+    await expectNothingMoved()
   })
 
   it("propagates a full outbox rather than silently writing locally", async () => {
-    seed()
     enqueue.mockRejectedValueOnce(new Error("mobile_outbound_queue_full"))
-    await expect(moveStored(session, "project-b")).rejects.toThrow("mobile_outbound_queue_full")
-    expect(updateSession).not.toHaveBeenCalled()
+    await expect(moveSessionWorkspaceRouted("s1", "project-b")).rejects.toThrow(
+      "mobile_outbound_queue_full"
+    )
+    await expectNothingMoved()
   })
 })
 
 describe("moveSessionWorkspaceLocally", () => {
   it("reads the row from Dexie and moves it here without routing", async () => {
-    seed()
-    sessionRows.set("s1", { id: "s1", projectId: "project-a" })
-
     await expect(moveSessionWorkspaceLocally("s1", "project-b")).resolves.toEqual({
       status: "moved",
     })
-
     expect(enqueue).not.toHaveBeenCalled()
-    expect(updateSession).toHaveBeenCalledWith(
-      "s1",
-      expect.objectContaining({ projectId: "project-b" })
-    )
-    expect(rosters()).toEqual({ "project-a": [], "project-b": ["s1"] })
+    expect((await row()).projectId).toBe("project-b")
+    expect(rosters()).toMatchObject({ "project-a": [], "project-b": ["s1"] })
   })
 
   it("re-plans against the current row and drops a move that is no longer valid", async () => {
-    seed(true)
-    sessionRows.set("s1", { id: "s1", projectId: "project-a" })
-
+    jest.mocked(getExecutionBroker().hasActiveSession).mockReturnValue(true)
     await expect(moveSessionWorkspaceLocally("s1", "project-b")).resolves.toEqual({
       status: "refused",
       reason: "session-running",
     })
-    expect(updateSession).not.toHaveBeenCalled()
+    await expectNothingMoved()
   })
 
   it("throws when the row is gone", async () => {
-    seed()
     await expect(moveSessionWorkspaceLocally("s-missing", "project-b")).rejects.toThrow(
       "session s-missing not found"
     )
-    expect(updateSession).not.toHaveBeenCalled()
   })
 })

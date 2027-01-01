@@ -11,10 +11,12 @@
  * dialog asks first and "Not now" leaves the invite pending.
  *
  * After an accept it does exactly what a token accept does
- * (`openAcceptedSharedSession`), so the two entry points cannot drift.
+ * (`joinSharedSession`), so the two entry points cannot drift.
  * Whatever the outcome, the dialog closes and `onSettled` lets the page drop
- * the link's params, with one exception: offline keeps it open, because the
- * person can reconnect and press Accept again.
+ * the link's params, with two exceptions: offline keeps it open, because the
+ * person can reconnect and press Accept again, and so does a conversation that
+ * was joined but did not load, because loading it is still to do. Opened again
+ * on such an invite, the dialog offers only that.
  */
 
 import { useState } from "react"
@@ -32,13 +34,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useShellNav } from "@/components/shell/use-shell-nav"
-import { openAcceptedSharedSession } from "@/lib/collab/open-shared-session"
+import { useJoinedSharedRooms } from "@/hooks/collab/use-joined-shared-rooms"
+import {
+  joinSharedSession,
+  SharedSessionNotLoadedError,
+  type JoinedSharedRoom,
+} from "@/lib/collab/open-shared-session"
 import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
 import {
   refreshSharedChatAvailability,
   sharedChatInertMessageKey,
 } from "@/lib/collab/shared-chat-availability"
 import type { TargetedInviteLink } from "@/lib/collab/targeted-invite-link"
+import { JOINED_ROOM_NOT_OPENED_KEYS } from "./shared-joined-rooms"
 
 export interface TargetedInviteAcceptProps extends TargetedInviteLink {
   /** Called once the link is spent: accepted, refused, or dismissed. */
@@ -49,7 +57,13 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
   const t = useTranslations("chatCollaboration")
   const { switchToDm } = useShellNav()
   const [open, setOpen] = useState(true)
-  const [busy, setBusy] = useState(false)
+  const [accepting, setAccepting] = useState(false)
+  const [notLoaded, setNotLoaded] = useState<JoinedSharedRoom | null>(null)
+  const { rooms, loading, load } = useJoinedSharedRooms(switchToDm)
+  const joined = accepting
+    ? undefined
+    : (notLoaded ?? rooms.find((room) => room.inviteId === inviteId))
+  const busy = accepting || loading !== null
 
   const settle = () => {
     setOpen(false)
@@ -58,7 +72,7 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
 
   const accept = async () => {
     if (busy) return
-    setBusy(true)
+    setAccepting(true)
     let keepOpen = false
     try {
       // Asked here rather than read from a hook: the link opens the dialog at
@@ -84,15 +98,20 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
         toast.error(t("inviteAcceptFailed"), { description: t("targetedInvite.wrongOrg") })
         return
       }
-      const accepted = await context.client.acceptTargetedSessionInvite(orgId, inviteId)
-      await openAcceptedSharedSession({
+      await joinSharedSession({
         client: context.client,
         orgId,
-        sharedSessionId: accepted.invite.sessionId,
+        accept: () => context.client.acceptTargetedSessionInvite(orgId, inviteId),
         switchToDm,
       })
       toast.success(t("inviteAccepted"))
-    } catch {
+    } catch (error) {
+      if (error instanceof SharedSessionNotLoadedError) {
+        keepOpen = true
+        setNotLoaded(error.room)
+        toast.warning(t("joinedNotLoaded"))
+        return
+      }
       // The accept is never queued silently: offline, the dialog stays for
       // another press of Accept.
       keepOpen = !navigator.onLine
@@ -100,9 +119,17 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
     } finally {
       // Every outcome past this point spends the link, including the early
       // returns above, except a server that is only out of reach.
-      setBusy(false)
+      setAccepting(false)
       if (!keepOpen) settle()
     }
+  }
+
+  const loadJoined = async () => {
+    if (busy || !joined) return
+    const result = await load(joined)
+    if (result === "opened") toast.success(t("inviteAccepted"))
+    else toast.error(t(JOINED_ROOM_NOT_OPENED_KEYS[result]))
+    if (result === "opened" || result === "lost") settle()
   }
 
   return (
@@ -120,14 +147,18 @@ export function TargetedInviteAccept({ inviteId, orgId, onSettled }: TargetedInv
             <UsersIcon className="size-4" aria-hidden="true" />
             {t("targetedInvite.title")}
           </DialogTitle>
-          <DialogDescription>{t("targetedInvite.description")}</DialogDescription>
+          <DialogDescription>
+            {t(joined ? "joinedNotLoaded" : "targetedInvite.description")}
+          </DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={settle}>
             {t("targetedInvite.dismiss")}
           </Button>
-          <Button disabled={busy} onClick={() => void accept()}>
-            {busy ? t("targetedInvite.accepting") : t("targetedInvite.accept")}
+          <Button disabled={busy} onClick={() => void (joined ? loadJoined() : accept())}>
+            {busy
+              ? t("targetedInvite.accepting")
+              : t(joined ? "loadJoined" : "targetedInvite.accept")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -16,9 +16,11 @@ import type {
 import { getDb } from "@/lib/db/schema"
 import {
   appendCollabChatEvents,
+  listCollabChatSessionsAwaitingAttachments,
   purgeCollabChatSession,
   putCollabChatSession,
   putCollabChatSyncState,
+  replaceCollabChatAttachments,
   replaceCollabChatMembers,
   replaceCollabChatSessions,
   scrubCollabChatEvents,
@@ -34,9 +36,10 @@ import {
 } from "./client"
 import { isAccessRefusal } from "./sync"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
-import { resolveSharedAttachmentParts } from "./shared-chat-conversion"
-import { sharedAttachmentId } from "./shared-attachment-part"
-import { normalizeStoredMessageMedia } from "@/lib/chat/media/normalize-message-media"
+import { isSharedAttachmentPendingPart, pendingUntilFetched } from "./shared-attachment-part"
+import { fetchSharedAttachments, type SharedAttachmentReader } from "./shared-attachment-downloads"
+import { relocateSharedProjection } from "./shared-chat-relocation"
+import { listUnfinishedSharedRooms } from "./shared-sharing-attempt"
 import { messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { removeSessionProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
 import { recordTombstones } from "@/lib/db/tombstones"
@@ -142,7 +145,15 @@ function payloadString(payload: Record<string, unknown>, key: string): string | 
 }
 
 function payloadParts(payload: Record<string, unknown>): StoredMessage["parts"] | undefined {
-  return Array.isArray(payload.parts) ? (payload.parts as StoredMessage["parts"]) : undefined
+  if (!Array.isArray(payload.parts)) return undefined
+  return payload.parts.map(pendingUntilFetched) as StoredMessage["parts"]
+}
+
+function pendingAttachmentIds(message: StoredMessage): string[] {
+  const ids = new Set<string>()
+  for (const part of message.parts as unknown[])
+    if (isSharedAttachmentPendingPart(part)) ids.add(part.data.attachmentId)
+  return [...ids]
 }
 
 function payloadRole(payload: Record<string, unknown>): StoredMessage["role"] | undefined {
@@ -209,6 +220,10 @@ function payloadAuthor(payload: Record<string, unknown>, actor: AuthorRef): Auth
   return claimed
 }
 
+/**
+ * The local row of a room. Its workspace is not written here for a row that
+ * exists: `relocateSharedProjection` moves it together with what it owns.
+ */
 async function ensureLocalProjection(
   remote: SharedSession,
   endpoint?: string
@@ -217,7 +232,6 @@ async function ensureLocalProjection(
   if (existing) {
     await getDb().sessions.update(existing.id, {
       title: remote.title,
-      projectId: remote.workspaceId,
       // The server's reply mode and instructions over this machine's own
       // memory switch (ADR-0177).
       roomSettings: sharedRoomSettingsFromRemote(remote, existing.roomSettings),
@@ -225,7 +239,8 @@ async function ensureLocalProjection(
         ...existing.collaboration!,
         policyRevision: remote.policyRevision,
       },
-      updatedAt: remote.updatedAt,
+      // Paired devices pull rows past their `updatedAt` watermark.
+      updatedAt: Math.max(existing.updatedAt, remote.updatedAt),
     })
     return (await getDb().sessions.get(existing.id))!
   }
@@ -257,12 +272,15 @@ async function ensureLocalProjection(
 async function projectEvents(
   localSession: ChatSession,
   remote: SharedSession,
-  events: readonly SessionEvent[]
+  events: readonly SessionEvent[],
+  cacheKey: string
 ): Promise<number> {
   const db = getDb()
+  const projectId = localSession.projectId ?? remote.workspaceId
   let cursor = localSession.collaboration?.syncCursor ?? 0
 
-  await db.transaction("rw", db.sessions, db.messages, db.messageMediaRefs, async () => {
+  const tables = [db.sessions, db.messages, db.messageMediaRefs, db.collabChatAttachments]
+  await db.transaction("rw", tables, async () => {
     const orderedEvents = [...events].sort((a, b) => a.sequence - b.sequence)
     const pendingRemoteIds = new Set<string>()
     let hasMutationTarget = false
@@ -392,7 +410,7 @@ async function projectEvents(
             const projected: StoredMessage = {
               id: messageId,
               sessionId: localSession.id,
-              projectId: remote.workspaceId,
+              projectId,
               role,
               parts,
               senderId: author.id,
@@ -482,8 +500,20 @@ async function projectEvents(
         policyRevision: remote.policyRevision,
         syncCursor: cursor,
       },
-      updatedAt: events.reduce((at, event) => Math.max(at, event.createdAt), remote.updatedAt),
+      updatedAt: events.reduce(
+        (at, event) => Math.max(at, event.createdAt),
+        Math.max(localSession.updatedAt, remote.updatedAt)
+      ),
     })
+    // Same transaction as the placeholders: a message never waits for bytes
+    // nothing remembers to fetch.
+    const attachmentsByMessage = new Map<string, string[]>()
+    for (const message of changedMessages.values()) {
+      const attachmentIds = pendingAttachmentIds(message)
+      if (attachmentIds.length || staleReferenceIds.has(message.id))
+        attachmentsByMessage.set(message.id, attachmentIds)
+    }
+    await replaceCollabChatAttachments(cacheKey, remote.orgId, attachmentsByMessage)
     for (const messageId of staleReferenceIds) {
       await db.messageMediaRefs
         .where("messageId")
@@ -550,19 +580,34 @@ export async function purgeRevokedSharedSession(
   )
 }
 
+/**
+ * List a workspace's rooms and cache the listing.
+ *
+ * A room this device holds that the listing no longer names is asked about by
+ * itself: refused, it is removed; answered, the server moved it to another
+ * workspace and it follows.
+ */
 export async function listAndCacheSharedSessions(
-  client: Pick<CollabClient, "listSharedSessions"> & { readonly baseUrl?: string },
+  client: SharedChatReader & Pick<CollabClient, "listSharedSessions">,
   orgId: string,
   workspaceId: string,
   options: SharedChatSyncOptions = {}
 ): Promise<ListedSharedSession[]> {
   assertSharedChatClientEnabled()
   const db = getDb()
-  const sessions = await client.listSharedSessions(orgId, workspaceId)
+  const answered = await client.listSharedSessions(orgId, workspaceId)
   assertCurrent(db, options.signal)
-  if (sessions.some((row) => row.orgId !== orgId || row.workspaceId !== workspaceId)) {
+  if (answered.some((row) => row.orgId !== orgId || row.workspaceId !== workspaceId)) {
     throw new Error("Shared session list scope mismatch")
   }
+  // The server shows an unfinished import to the person who started it, and a
+  // room this device is still filling is open before its conversation is bound
+  // to it. Neither is a conversation yet: the one it is made from still is.
+  const filling = await listUnfinishedSharedRooms(orgId, client.baseUrl)
+  const isUnfinished = (session: ListedSharedSession) =>
+    session.status === "importing" || filling.has(session.id)
+  const sessions = answered.filter((session) => !isUnfinished(session))
+  const unfinished = new Set(answered.filter(isUnfinished).map((session) => session.id))
   const fetchedAt = Date.now()
   // Workspace slices from distinct endpoints must not replace each other.
   const scopeOrg = client.baseUrl ? sharedChatCacheKey(orgId, "", client.baseUrl) : orgId
@@ -591,7 +636,17 @@ export async function listAndCacheSharedSessions(
     .toArray()
   for (const projection of projections) {
     assertCurrent(db, options.signal)
-    await purgeRevokedSharedSession(projection.collaboration!.sessionId, orgId, client.baseUrl)
+    const { sessionId } = projection.collaboration!
+    if (unfinished.has(sessionId)) {
+      await purgeRevokedSharedSession(sessionId, orgId, client.baseUrl)
+      continue
+    }
+    try {
+      await syncSharedSession(client, orgId, sessionId, options)
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      if (!isAccessRefusal(error)) console.warn("unlisted shared conversation unavailable", error)
+    }
   }
   return sessions
 }
@@ -703,6 +758,7 @@ export async function syncSharedSessionDirectory(
   const checkedAt = (sessionId: string) =>
     checkedSessions.get(`${db.name}:${sharedChatCacheKey(orgId, sessionId, client.baseUrl)}`)
   const due: string[] = []
+  const awaitingAttachments = await listCollabChatSessionsAwaitingAttachments(orgId)
   for (const session of listed) {
     const checked = checkedAt(session.id)
     const applied = projections.get(session.id)?.collaboration?.syncCursor
@@ -714,6 +770,8 @@ export async function syncSharedSessionDirectory(
       checked.settings === settingsOf(session) &&
       Date.now() - checked.at < SHARED_SESSION_RECHECK_MS
     if (!current) due.push(session.id)
+    else if (awaitingAttachments.has(sharedChatCacheKey(orgId, session.id, client.baseUrl)))
+      startAttachmentDownloads(client, orgId, session.id)
   }
   const visible = new Set((await listCollabWorkspaces(orgId)).map((row) => row.id))
   const answered = new Set(listed.map((session) => session.id))
@@ -760,6 +818,135 @@ export function syncSharedSession(
   return next
 }
 
+/** What the service returns at most for one history request. */
+const EVENT_PAGE_SIZE = 200
+
+interface RoomPull {
+  db: ReturnType<typeof getDb>
+  key: string
+  orgId: string
+  endpoint?: string
+  remote: SharedSession
+  members: SessionMembership[]
+  signal?: AbortSignal
+}
+
+/**
+ * Store one page of events together with what it projects to and its cursor.
+ * The first page also stores the room and its members, and makes the local row;
+ * a later one answers null when that row was removed since.
+ */
+async function commitPage(
+  pull: RoomPull,
+  page: readonly SessionEvent[],
+  localSessionId: string | undefined
+): Promise<{ localSessionId: string; cursor: number } | null> {
+  const { db, key, orgId, endpoint, remote } = pull
+  const fetchedAt = Date.now()
+  return db.transaction(
+    "rw",
+    [
+      db.sessions,
+      db.messages,
+      db.messageMediaRefs,
+      db.collabChatSessions,
+      db.collabChatMemberships,
+      db.collabChatEvents,
+      db.collabChatAttachments,
+      db.collabChatSyncStates,
+    ],
+    async () => {
+      assertCurrent(db, pull.signal)
+      const known = localSessionId === undefined ? undefined : await db.sessions.get(localSessionId)
+      if (localSessionId !== undefined && !known) return null
+      if (!known) {
+        await putCollabChatSession({
+          ...remote,
+          id: key,
+          orgId: endpoint ? sharedChatCacheKey(orgId, "", endpoint) : orgId,
+          fetchedAt,
+        })
+        await replaceCollabChatMembers(
+          orgId,
+          key,
+          pull.members.map((row) => ({ ...row, sessionId: key, orgId, fetchedAt }))
+        )
+      }
+      await appendCollabChatEvents(
+        page.map((event) => ({
+          ...event,
+          id: `${key}:event:${event.id}`,
+          sessionId: key,
+          orgId,
+          fetchedAt,
+        }))
+      )
+      const state = await db.collabChatSyncStates.get(key)
+      if (!state?.redactionsScrubbed) await scrubCollabChatEvents(key)
+      const local = known ?? (await ensureLocalProjection(remote, endpoint))
+      const cursor = await projectEvents(local, remote, page, key)
+      await putCollabChatSyncState({
+        sessionId: key,
+        orgId,
+        lastSequence: cursor,
+        policyRevision: remote.policyRevision,
+        // The socket may have connected while the network pull was pending.
+        connected: state?.connected ?? false,
+        redactionsScrubbed: true,
+        // A full page has more behind it: the room is not loaded yet.
+        ...(state?.joined && page.length === EVENT_PAGE_SIZE ? { joined: state.joined } : {}),
+        ...(state?.ended ? { ended: state.ended } : {}),
+        updatedAt: fetchedAt,
+      })
+      assertCurrent(db, pull.signal)
+      return { localSessionId: local.id, cursor }
+    }
+  )
+}
+
+/** Tell the rest of the app what a committed page brought. */
+async function announceEvents(
+  localSessionId: string,
+  events: readonly SessionEvent[]
+): Promise<void> {
+  // Synced rows carry `metadata.mentions` now — reproject so the shared
+  // transcript's citations reach the search text and mention-link indexes
+  // like a locally written row's would.
+  if (
+    events.some(
+      (event) =>
+        event.kind === "message.created" ||
+        event.kind === "message.corrected" ||
+        event.kind === "message.redacted"
+    )
+  ) {
+    markSessionDirty(localSessionId)
+  }
+  // The holder's side of a member's steer (ADR-0252 §5): a `run.steered`
+  // for the run this device holds goes into its live turn, or queues its
+  // message for the next run when that turn has closed its input.
+  const steers = events.filter((event) => event.kind === "run.steered")
+  if (steers.length > 0) {
+    const { applySharedRunSteer } = await import("./shared-run-steer")
+    for (const event of steers) {
+      void applySharedRunSteer(localSessionId, event).catch(() => undefined)
+    }
+  }
+  if (
+    typeof window !== "undefined" &&
+    events.some((event) => event.kind === "run.queued" || event.kind === "run.completed")
+  ) {
+    window.dispatchEvent(
+      new CustomEvent("cognia:shared-queue-updated", { detail: { sessionId: localSessionId } })
+    )
+  }
+}
+
+/**
+ * Pull a room, committing each page of events as it arrives: a long history is
+ * readable from its first page, and a page that fails leaves the ones before it
+ * applied for the next pull to go on from.
+ */
 async function synchronize(
   client: SharedChatReader,
   orgId: string,
@@ -772,159 +959,63 @@ async function synchronize(
   const key = sharedChatCacheKey(orgId, sharedSessionId, endpoint)
   // Until this pull succeeds the room is not known to be current.
   checkedSessions.delete(`${db.name}:${key}`)
-  const previous = await db.collabChatSyncStates.get(key)
   // The projection is the authority for the applied cursor, including recovery
   // from older versions that advanced the event cache before projecting it.
   const projection = await findLocalProjection(sharedSessionId, orgId, endpoint)
-  const applied = projection?.collaboration?.syncCursor ?? 0
+  let applied = projection?.collaboration?.syncCursor ?? 0
   try {
     const remote = await client.getSharedSession(orgId, sharedSessionId)
     if (remote.id !== sharedSessionId || remote.orgId !== orgId)
       throw new Error("Shared session scope mismatch")
-    const [members, events] = await Promise.all([
+    const [members, firstPage] = await Promise.all([
       client.listSessionMembers(orgId, sharedSessionId),
       client.listSessionEvents(orgId, sharedSessionId, applied),
     ])
-    // The service returns at most 200 events by default. Drain every page;
-    // opening a stream is not proof that historical events were delivered.
-    let page = events
-    for (let count = 1; page.length === 200; count++) {
-      assertCurrent(db, options.signal)
-      if (count >= 10_000) throw new Error("Shared session history page limit exceeded")
-      const after = page.at(-1)!.sequence
-      page = await client.listSessionEvents(orgId, sharedSessionId, after)
-      if (page.length && page[0].sequence <= after)
-        throw new Error("Shared session history cursor did not advance")
-      events.push(...page)
-    }
     assertCurrent(db, options.signal)
     if (members.some((member) => member.sessionId !== sharedSessionId))
       throw new Error("Shared member scope mismatch")
-    const projectedEvents: SessionEvent[] = []
-    for (const event of events) {
-      const parts = payloadParts(eventPayload(event))
-      if (!parts?.some((part) => sharedAttachmentId(part) !== null)) {
-        projectedEvents.push(event)
-        continue
-      }
-      if (!client.createSessionAttachmentDownloadTicket || !client.downloadSessionAttachment) {
-        throw new Error("Shared attachment download is unavailable")
-      }
+    // Before the first page, so what it brings is filed where the room is now.
+    const relocation = projection
+      ? await relocateSharedProjection(projection.id, remote.workspaceId)
+      : "in-place"
+
+    const pull: RoomPull = { db, key, orgId, endpoint, remote, members, signal: options.signal }
+    const events: SessionEvent[] = []
+    let localSessionId: string | undefined
+    let page = firstPage
+    for (let count = 1; ; count++) {
+      const alreadyApplied = applied
+      const committed = await commitPage(pull, page, localSessionId)
+      // The person left the room, or its access ended, between two pages.
+      if (!committed) throw new DOMException("Shared conversation was removed", "AbortError")
+      localSessionId = committed.localSessionId
+      applied = committed.cursor
+      events.push(...page)
+      startAttachmentDownloads(client, orgId, sharedSessionId)
+      await announceEvents(
+        localSessionId,
+        page.filter((event) => event.sequence > alreadyApplied)
+      )
+      // Opening a stream is not proof that historical events were delivered, so
+      // every page is drained here.
+      if (page.length < EVENT_PAGE_SIZE) break
+      if (count >= 10_000) throw new Error("Shared session history page limit exceeded")
+      const after = page.at(-1)!.sequence
+      page = await client.listSessionEvents(orgId, sharedSessionId, after)
       assertCurrent(db, options.signal)
-      const resolved = await resolveSharedAttachmentParts(
-        client as CollabClient,
-        orgId,
-        sharedSessionId,
-        parts
-      )
-      assertCurrent(db, options.signal)
-      const normalized = await normalizeStoredMessageMedia({
-        id: event.id,
-        sessionId: sharedSessionId,
-        role: payloadRole(eventPayload(event)) ?? "assistant",
-        parts: resolved,
-        createdAt: event.createdAt,
-      })
-      projectedEvents.push({ ...event, payload: { ...event.payload, parts: normalized.parts } })
+      if (page.length && page[0].sequence <= after)
+        throw new Error("Shared session history cursor did not advance")
     }
-    const fetchedAt = Date.now()
-    const result = await db.transaction(
-      "rw",
-      [
-        db.sessions,
-        db.messages,
-        db.messageMediaRefs,
-        db.collabChatSessions,
-        db.collabChatMemberships,
-        db.collabChatEvents,
-        db.collabChatSyncStates,
-      ],
-      async () => {
-        assertCurrent(db, options.signal)
-        await putCollabChatSession({
-          ...remote,
-          id: key,
-          orgId: endpoint ? sharedChatCacheKey(orgId, "", endpoint) : orgId,
-          fetchedAt,
-        })
-        await replaceCollabChatMembers(
-          orgId,
-          key,
-          members.map((row) => ({ ...row, sessionId: key, orgId, fetchedAt }))
-        )
-        await appendCollabChatEvents(
-          events.map((event) => ({
-            ...event,
-            id: `${key}:event:${event.id}`,
-            sessionId: key,
-            orgId,
-            fetchedAt,
-          }))
-        )
-        if (!previous?.redactionsScrubbed) await scrubCollabChatEvents(key)
-        const local = await ensureLocalProjection(remote, endpoint)
-        const cursor = await projectEvents(local, remote, projectedEvents)
-        await putCollabChatSyncState({
-          sessionId: key,
-          orgId,
-          lastSequence: cursor,
-          policyRevision: remote.policyRevision,
-          // The socket may have connected while the network pull was pending.
-          connected: (await db.collabChatSyncStates.get(key))?.connected ?? false,
-          redactionsScrubbed: true,
-          updatedAt: fetchedAt,
-        })
-        assertCurrent(db, options.signal)
-        return { session: remote, members, events, localSessionId: local.id, cursor }
-      }
-    )
-    checkedSessions.set(`${db.name}:${key}`, { settings: settingsOf(remote), at: fetchedAt })
-    // Synced rows carry `metadata.mentions` now — reproject so the shared
-    // transcript's citations reach the search text and mention-link indexes
-    // like a locally written row's would.
-    if (
-      result.events.some(
-        (event) =>
-          event.sequence > applied &&
-          (event.kind === "message.created" ||
-            event.kind === "message.corrected" ||
-            event.kind === "message.redacted")
-      )
-    ) {
-      markSessionDirty(result.localSessionId)
-    }
-    // The holder's side of a member's steer (ADR-0252 §5): a `run.steered`
-    // for the run this device holds goes into its live turn, or queues its
-    // message for the next run when that turn has closed its input.
-    const steers = result.events.filter(
-      (event) => event.sequence > applied && event.kind === "run.steered"
-    )
-    if (steers.length > 0) {
-      const { applySharedRunSteer } = await import("./shared-run-steer")
-      for (const event of steers) {
-        void applySharedRunSteer(result.localSessionId, event).catch(() => undefined)
-      }
-    }
-    if (
-      typeof window !== "undefined" &&
-      events.some(
-        (event) =>
-          event.sequence > applied &&
-          (event.kind === "run.queued" || event.kind === "run.completed")
-      )
-    ) {
-      window.dispatchEvent(
-        new CustomEvent("cognia:shared-queue-updated", {
-          detail: { sessionId: result.localSessionId },
-        })
-      )
-    }
-    return result
+    if (relocation !== "postponed")
+      checkedSessions.set(`${db.name}:${key}`, { settings: settingsOf(remote), at: Date.now() })
+    return { session: remote, members, events, localSessionId, cursor: applied }
   } catch (error) {
     assertCurrent(db, options.signal)
+    if (error instanceof DOMException && error.name === "AbortError") throw error
     if (error instanceof CollabError && error.isAccessLost) {
       await purgeRevokedSharedSession(sharedSessionId, orgId, endpoint)
     } else {
+      const previous = await db.collabChatSyncStates.get(key)
       await putCollabChatSyncState({
         sessionId: key,
         orgId,
@@ -933,11 +1024,24 @@ async function synchronize(
         connected: false,
         lastError: error instanceof Error ? error.message : String(error),
         ...(previous?.redactionsScrubbed ? { redactionsScrubbed: true } : {}),
+        ...(previous?.joined ? { joined: previous.joined } : {}),
+        ...(previous?.ended ? { ended: previous.ended } : {}),
         updatedAt: Date.now(),
       })
     }
     throw error
   }
+}
+
+/** Fetch what the applied messages still wait for, apart from the pull. */
+function startAttachmentDownloads(
+  client: SharedChatReader,
+  orgId: string,
+  sharedSessionId: string
+): void {
+  const { createSessionAttachmentDownloadTicket, downloadSessionAttachment } = client
+  if (!createSessionAttachmentDownloadTicket || !downloadSessionAttachment) return
+  fetchSharedAttachments(client as SharedAttachmentReader, orgId, sharedSessionId)
 }
 
 export interface SharedChatStreamController {
@@ -995,6 +1099,8 @@ export async function connectSharedSessionStream(
       ++generation
       void socket.close()
       socket = null
+      // This close is ours, so `onClose` does not see it.
+      endSharedLive(sharedSessionId)
     }
     await updateConnection(false, error instanceof Error ? error.message : String(error))
     schedule()
@@ -1069,11 +1175,6 @@ export async function connectSharedSessionStream(
       attempt = 0
       await updateConnection(true)
     } catch (error) {
-      if (socket) {
-        ++generation
-        void socket.close()
-        socket = null
-      }
       await fail(error)
     } finally {
       connecting = false

@@ -14,20 +14,26 @@
  * conversation exists.
  */
 
-import type { ChatSession, SharedSession } from "@cognia/agent-config-types"
-import { sha256Hex } from "@/lib/data/crypto"
+import type {
+  ChatSession,
+  ChatSharingAttempt,
+  SessionEvent,
+  SharedSession,
+} from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
 import type { CollabClient } from "./client"
-import { SharedChatTeamSessionUnsupportedError } from "./shared-chat-conversion"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { syncSharedSession } from "./shared-chat-sync"
+import { SharedChatTeamSessionUnsupportedError } from "./shared-import-batch"
 import { projectSharedDerivedText } from "./shared-personal-projection"
+import { discardSharingAttempt, writeSharingAttempt } from "./shared-sharing-attempt"
 
 type ShareFromNowClient = { readonly baseUrl?: string } & Pick<
   CollabClient,
   | "createSharedSession"
   | "appendSessionEvent"
   | "getSharedSession"
+  | "deleteSharedSession"
   | "listSessionMembers"
   | "listSessionEvents"
 >
@@ -36,13 +42,10 @@ export interface ShareFromNowInput {
   localSessionId: string
   orgId: string
   workspaceId: string
-  /**
-   * Identifies one share attempt. A retry after a lost response passes the same
-   * id, so the server replays the same session instead of creating another.
-   */
-  attemptId: string
-  /** The owner-confirmed background, already prefixed with its heading. Empty posts nothing. */
+  /** What the owner wrote as background. Empty posts nothing. */
   background?: string
+  /** Put above a posted background, in the owner's language. */
+  backgroundHeading: string
   /** Host-held summary producer, retained when its draft is edited. */
   backgroundRunId?: string
 }
@@ -53,6 +56,8 @@ export interface ShareFromNowResult {
   localSessionId: string
 }
 
+type FromNowAttempt = Extract<ChatSharingAttempt, { kind: "from-now" }>
+
 async function readPrivateSource(localSessionId: string): Promise<ChatSession> {
   const session = await getDb().sessions.get(localSessionId)
   if (!session) throw new Error(`Local session ${localSessionId} does not exist`)
@@ -61,48 +66,166 @@ async function readPrivateSource(localSessionId: string): Promise<ChatSession> {
   return session
 }
 
+/** The unfinished share this one goes on with, or null for a new one. */
+function unfinishedAttempt(
+  session: ChatSession,
+  input: ShareFromNowInput,
+  endpoint: string | undefined
+): FromNowAttempt | null {
+  const attempt = session.sharingAttempt
+  return attempt?.kind === "from-now" &&
+    attempt.orgId === input.orgId &&
+    attempt.workspaceId === input.workspaceId &&
+    (attempt.endpoint ?? "") === (endpoint ?? "")
+    ? attempt
+    : null
+}
+
 export async function shareConversationFromNow(
   client: ShareFromNowClient,
   input: ShareFromNowInput
 ): Promise<ShareFromNowResult> {
   assertSharedChatClientEnabled()
   const db = getDb()
-  const source = await readPrivateSource(input.localSessionId)
-  const prefix = `chat-share-from-now:${source.id}:${input.attemptId}`
-  const created = await client.createSharedSession(input.orgId, input.workspaceId, {
-    title: await projectSharedDerivedText(source.title, source.id, undefined, {
-      kind: "shared-title",
-      orgId: input.orgId,
-      workspaceId: input.workspaceId,
-    }),
-    importing: false,
-    operationId: `${prefix}:create`,
-  })
-  if (getDb() !== db) throw new DOMException("Shared conversation cancelled", "AbortError")
-  if (created.status !== "active")
-    throw new Error("The server did not open the shared conversation")
-
-  const background = input.background?.trim()
-    ? await projectSharedDerivedText(input.background.trim(), source.id, input.backgroundRunId, {
-        kind: "shared-background",
-        sharedSessionId: created.id,
-      })
-    : undefined
-  if (background) {
-    // Content-addressed, and timed by the server (no `createdAt`): a retry
-    // after a lost response replays the same payload instead of conflicting,
-    // and a background edited before the retry is a new message, not a clash.
-    const id = `${prefix}:background:${await sha256Hex(background)}`
-    await client.appendSessionEvent(input.orgId, created.id, {
-      kind: "message.created",
-      operationId: id,
-      payload: { messageId: id, role: "user", parts: [{ type: "text", text: background }] },
-    })
+  const assertSameAccount = () => {
     if (getDb() !== db) throw new DOMException("Shared conversation cancelled", "AbortError")
   }
+  const { orgId, workspaceId } = input
+  const source = await readPrivateSource(input.localSessionId)
+  const unfinished = unfinishedAttempt(source, input, client.baseUrl)
+  if (source.sharingAttempt && !unfinished) {
+    await discardSharingAttempt(client, source.id, source.sharingAttempt)
+    assertSameAccount()
+  }
+  const background = input.background?.trim() || undefined
+  const { backgroundRunId } = input
+  const attempt: FromNowAttempt = {
+    kind: "from-now",
+    operation: unfinished?.operation ?? `chat-share-from-now:${source.id}:${crypto.randomUUID()}`,
+    ...(client.baseUrl ? { endpoint: client.baseUrl } : {}),
+    orgId,
+    workspaceId,
+    ...(unfinished?.sharedSessionId ? { sharedSessionId: unfinished.sharedSessionId } : {}),
+    ...(background ? { background } : {}),
+    ...(background && backgroundRunId ? { backgroundRunId } : {}),
+  }
+  await writeSharingAttempt(source.id, attempt)
 
-  const synced = await syncSharedSession(client, input.orgId, created.id)
-  if (getDb() !== db) throw new DOMException("Shared conversation cancelled", "AbortError")
-  await db.sessions.update(synced.localSessionId, { parentSessionId: source.id })
+  const created = await client.createSharedSession(orgId, workspaceId, {
+    title: await projectSharedDerivedText(source.title, source.id, undefined, {
+      kind: "shared-title",
+      orgId,
+      workspaceId,
+    }),
+    importing: false,
+    operationId: `${attempt.operation}:create`,
+  })
+  assertSameAccount()
+  if (created.status !== "active") {
+    // An archived or deleted room takes nothing: the next try makes another.
+    await writeSharingAttempt(source.id, null)
+    throw new Error("The server did not open the shared conversation")
+  }
+  if (created.orgId !== orgId || created.workspaceId !== workspaceId)
+    throw new Error("The server answered with a conversation of another workspace")
+  await writeSharingAttempt(source.id, { ...attempt, sharedSessionId: created.id })
+
+  const posted = background
+    ? await projectSharedDerivedText(
+        `${input.backgroundHeading}\n\n${background}`,
+        source.id,
+        backgroundRunId,
+        { kind: "shared-background", sharedSessionId: created.id }
+      )
+    : null
+  const held = unfinished
+    ? await readPostedBackground(client, orgId, created.id, attempt.operation)
+    : NO_BACKGROUND
+  assertSameAccount()
+  await settleBackground(client, orgId, created.id, attempt.operation, held, posted)
+  assertSameAccount()
+
+  const synced = await syncSharedSession(client, orgId, created.id)
+  assertSameAccount()
+  await db.transaction("rw", db.sessions, async () => {
+    await db.sessions.update(synced.localSessionId, { parentSessionId: source.id })
+    await writeSharingAttempt(source.id, null)
+  })
   return { session: synced.session, localSessionId: synced.localSessionId }
+}
+
+/** The background an unfinished share already posted. */
+interface PostedBackground {
+  messageId: string | null
+  text: string | null
+  /** Sequence of the event that last touched it; names the next change once. */
+  sequence: number
+}
+
+const NO_BACKGROUND: PostedBackground = { messageId: null, text: null, sequence: 0 }
+
+const backgroundPrefix = (operation: string) => `${operation}:background:`
+
+/** Read what the room holds of this attempt's background, after any of its changes. */
+async function readPostedBackground(
+  client: ShareFromNowClient,
+  orgId: string,
+  sharedSessionId: string,
+  operation: string
+): Promise<PostedBackground> {
+  let posted = NO_BACKGROUND
+  let cursor = 0
+  for (;;) {
+    const page: SessionEvent[] = await client.listSessionEvents(orgId, sharedSessionId, cursor)
+    for (const event of page) {
+      cursor = event.sequence
+      if (!event.operationId.startsWith(backgroundPrefix(operation))) continue
+      const { messageId, parts } = event.payload as { messageId?: string; parts?: unknown[] }
+      const text = (parts?.[0] as { text?: string } | undefined)?.text ?? null
+      posted =
+        event.kind === "message.redacted"
+          ? { messageId: null, text: null, sequence: event.sequence }
+          : { messageId: messageId ?? posted.messageId, text, sequence: event.sequence }
+    }
+    if (page.length < 200) return posted
+  }
+}
+
+/**
+ * Make the owner's first message say what they confirmed: post it, correct what
+ * an interrupted try posted, or take it back. The same text is never posted twice.
+ */
+async function settleBackground(
+  client: ShareFromNowClient,
+  orgId: string,
+  sharedSessionId: string,
+  operation: string,
+  held: PostedBackground,
+  text: string | null
+): Promise<void> {
+  if (held.text === text) return
+  const operationId = `${backgroundPrefix(operation)}${held.sequence}`
+  const parts = text === null ? [] : [{ type: "text", text }]
+  await client.appendSessionEvent(
+    orgId,
+    sharedSessionId,
+    held.messageId === null
+      ? // Timed by the server: a repeat after a lost answer is the same message.
+        {
+          kind: "message.created",
+          operationId,
+          payload: { messageId: operationId, role: "user", parts },
+        }
+      : text === null
+        ? {
+            kind: "message.redacted",
+            operationId,
+            payload: { targetMessageId: held.messageId },
+          }
+        : {
+            kind: "message.corrected",
+            operationId,
+            payload: { targetMessageId: held.messageId, parts },
+          }
+  )
 }

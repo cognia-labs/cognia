@@ -91,10 +91,12 @@ describe("cognia-import (F4)", () => {
     // An export made before those fields were left out of it.
     exported.session.hostBinding = { origin: { kind: "remote", hostId: "a" }, workspaceRoot: "/a" }
     exported.session.importLocator = "/Users/other/.codex/sessions/a.jsonl"
+    exported.session.sharingAttempt = { kind: "history", sharedSessionId: "room" }
     const { session } = (await parseCogniaJson(exported))[0]!
     expect(session.title).toBe(SESSION.title)
     expect(session).not.toHaveProperty("hostBinding")
     expect(session).not.toHaveProperty("importLocator")
+    expect(session).not.toHaveProperty("sharingAttempt")
   })
 
   it("detects and round-trips per-message archival JSONL preserving branchOwnerId", async () => {

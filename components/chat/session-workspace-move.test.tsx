@@ -1,24 +1,19 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
-jest.mock("@/lib/db/project-scope", () => ({
-  restampSessionOwnedRows: jest.fn(async () => undefined),
-  sessionOwnedRowTables: () => [],
-}))
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({
-    sessions: { get: async () => ({ id: "s1", projectId: "project-a" }) },
-    transaction: async (_mode: string, _tables: unknown[], write: () => Promise<unknown>) =>
-      write(),
-  }),
-}))
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({
   enqueueHostStateIntentIfAvailable: async () => null,
 }))
-const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
-jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => updateSession(...a) }))
+jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
+  getPluginEventHooks: () => ({
+    dispatchProjectSwitch: jest.fn(),
+    dispatchSessionLinked: jest.fn(),
+    dispatchSessionUnlinked: jest.fn(),
+  }),
+}))
 const toastError = jest.fn()
 const toastSuccess = jest.fn()
 jest.mock("sonner", () => ({
@@ -35,12 +30,18 @@ jest.mock("@/hooks/data/use-host-state-action-offered", () => ({
   useHostStateActionOffered: () => mockMoveOffered(),
 }))
 
+import { putProject } from "@/lib/db/projects"
+import { getDb } from "@/lib/db/schema"
 import { useProjectStore } from "@/stores/project/project-store"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { SessionWorkspaceMove } from "./session-workspace-move"
 
 const session = {
   id: "s1",
+  title: "S",
+  kind: "direct",
+  createdAt: 1,
+  updatedAt: 1,
   projectId: "project-a",
   executionContext: {
     location: "local",
@@ -50,51 +51,50 @@ const session = {
   },
 } as unknown as ChatSession
 
-function seed(running = false) {
+async function seed(running = false) {
   jest.spyOn(getExecutionBroker(), "hasActiveSession").mockReturnValue(running)
-  useProjectStore.setState({
-    loaded: true,
-    activeProjectId: "project-a",
-    projects: [
-      {
-        id: "project-a",
-        name: "Alpha",
-        roots: [{ id: "ra", path: "/repos/a", isPrimary: true }],
-        sessionIds: ["s1"],
-      },
-      {
-        id: "project-b",
-        name: "Beta",
-        roots: [{ id: "rb", path: "/repos/b", isPrimary: true }],
-        sessionIds: [],
-      },
-    ] as unknown as Project[],
-  })
+  const project = (id: string, name: string, path: string, sessionIds: string[]) =>
+    ({
+      id,
+      name,
+      roots: [{ id: `root-${id}`, path, isPrimary: true }],
+      knowledgeBase: [],
+      sessionIds,
+      createdAt: new Date(1),
+      updatedAt: new Date(1),
+      lastAccessedAt: new Date(1),
+    }) as unknown as Project
+  await putProject(project("project-a", "Alpha", "/repos/a", ["s1"]))
+  await putProject(project("project-b", "Beta", "/repos/b", []))
+  await getDb().sessions.put(session)
+  useProjectStore.setState({ projects: [], activeProjectId: "project-a", loaded: false })
+  await useProjectStore.getState().load()
 }
 
-beforeEach(() => {
+const restoreDb = setupDbTestFixture()
+beforeEach(async () => {
+  await restoreDb()
   mockMoveOffered.mockReturnValue(true)
-  updateSession.mockClear()
   toastError.mockClear()
   toastSuccess.mockClear()
 })
+afterEach(() => jest.restoreAllMocks())
 
 describe("SessionWorkspaceMove", () => {
   it("rebinds the conversation and both workspace links", async () => {
-    seed()
+    await seed()
     render(<SessionWorkspaceMove session={session} />)
 
     fireEvent.click(screen.getByLabelText("label"))
     fireEvent.click(await screen.findByText("Beta"))
 
-    await waitFor(() => expect(updateSession).toHaveBeenCalled())
-    const [, patch] = updateSession.mock.calls[0] as unknown as [
-      string,
-      { projectId: string; executionContext: { projectRoot: string } },
-    ]
-    expect(patch.projectId).toBe("project-b")
     // Attribution alone would leave it running in the old project's directory.
-    expect(patch.executionContext.projectRoot).toBe("/repos/b")
+    await waitFor(async () =>
+      expect(await getDb().sessions.get("s1")).toMatchObject({
+        projectId: "project-b",
+        executionContext: { projectRoot: "/repos/b" },
+      })
+    )
 
     // Both halves of the reverse link move, so neither workspace's session
     // list disagrees with the row.
@@ -107,8 +107,8 @@ describe("SessionWorkspaceMove", () => {
     })
   })
 
-  it("names the workspace read-only, with the reason, where the Host refuses members the move", () => {
-    seed()
+  it("names the workspace read-only, with the reason, where the Host refuses members the move", async () => {
+    await seed()
     mockMoveOffered.mockReturnValue(false)
     render(<SessionWorkspaceMove session={session} />)
     expect(screen.getByLabelText("label")).toHaveTextContent("Alpha")
@@ -117,18 +117,33 @@ describe("SessionWorkspaceMove", () => {
     expect(screen.queryByText("hint")).toBeNull()
   })
 
+  it("names a shared conversation's workspace read-only and says who decides it (W08)", async () => {
+    await seed()
+    const collaboration = {
+      orgId: "org",
+      workspaceId: "project-a",
+      sessionId: "room",
+      policyRevision: 1,
+      syncCursor: 0,
+    }
+    render(<SessionWorkspaceMove session={{ ...session, collaboration }} />)
+    expect(screen.getByLabelText("label")).toHaveTextContent("Alpha")
+    expect(screen.getByLabelText("label")).toBeDisabled()
+    expect(screen.getByText("refused.session-shared")).toBeInTheDocument()
+  })
+
   it("refuses while a turn is in flight and writes nothing", async () => {
-    seed(true)
+    await seed(true)
     render(<SessionWorkspaceMove session={session} />)
     fireEvent.click(screen.getByLabelText("label"))
     fireEvent.click(await screen.findByText("Beta"))
 
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("refused.session-running"))
-    expect(updateSession).not.toHaveBeenCalled()
+    expect((await getDb().sessions.get("s1"))?.projectId).toBe("project-a")
   })
 
   it("still names an archived workspace the conversation is in, without offering it", async () => {
-    seed()
+    await seed()
     useProjectStore.setState((state) => ({
       projects: state.projects.map((project) =>
         project.id === "project-a" ? { ...project, isArchived: true } : project
@@ -144,8 +159,8 @@ describe("SessionWorkspaceMove", () => {
     )
   })
 
-  it("excludes a workspace awaiting final removal", () => {
-    seed()
+  it("excludes a workspace awaiting final removal", async () => {
+    await seed()
     useProjectStore.setState((s) => ({
       projects: s.projects.map((p) =>
         p.id === "project-a"

@@ -1,8 +1,17 @@
+/**
+ * Turn a private conversation into a shared one (ADR-0177).
+ *
+ * What is sent is one confirmed batch (`shared-import-batch.ts`): the room is
+ * filled while it is still closed, opened only if the conversation is still the
+ * one confirmed, and bound to the local conversation only once both hold the
+ * same messages.
+ */
+
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import type {
   AuthorRef,
-  ChatSession,
+  ChatSharingAttempt,
   SessionEvent,
   SharedSession,
   SharedToolDetail,
@@ -14,32 +23,47 @@ import { getDb } from "@/lib/db/schema"
 import { assertFetchTargetAllowed } from "@/lib/web/fetch-guard"
 import { bytesToBase64 } from "@/lib/utils/image-bytes"
 import { getMessageMedia, parseMediaRef } from "@/lib/db/message-media"
-import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
-import { pickChatContinuationMetadata } from "@/lib/chat/continuation"
 import { initialRoomMemoryFields } from "@/lib/chat/room/settings"
-import { CollabError, type CollabClient } from "./client"
+import {
+  CollabError,
+  SESSION_IMPORT_BATCH_LIMIT,
+  type CollabClient,
+  type SessionImportEvent,
+} from "./client"
 import { sharedAttachmentId, sharedAttachmentUnavailablePart } from "./shared-attachment-part"
 import { assertSharedChatClientEnabled } from "./shared-chat-feature"
 import { personalMarkContextForSession } from "@/lib/execution/personal-marks"
-import { readHostPersonContext, recordPersonalSinkReceipt } from "@/lib/execution/personal-sink"
+import { recordPersonalSinkReceipt } from "@/lib/execution/personal-sink"
 import { effectivePersonalMarks } from "@cognia/plugin-contract/types/execution/personal-visibility"
 import { resolveAuthoritativeSessionMessages } from "@/lib/export/resolve-session-messages"
 import { createSharedAssistantProjector } from "./shared-assistant-projection"
-import { projectSharedPersonalMessages } from "./shared-personal-projection"
+import {
+  assertNoTurnRunning,
+  isRecalledMessage,
+  prepareSharedImportBatch,
+  sharedImportMetadata,
+  withholdForSharedImport,
+  type SharedImportBatch,
+  type SharedImportTarget,
+} from "./shared-import-batch"
+import { projectSharedDerivedText } from "./shared-personal-projection"
+import { discardSharingAttempt, writeSharingAttempt } from "./shared-sharing-attempt"
 
 type SharedChatConversionClient = { readonly baseUrl?: string } & Pick<
   CollabClient,
-  "identity" | "createSharedSession" | "appendSessionEvent" | "updateSharedSession"
-> &
-  Partial<
-    Pick<
-      CollabClient,
-      | "initializeSessionAttachment"
-      | "uploadSessionAttachment"
-      | "commitSessionAttachment"
-      | "listSessionEvents"
-    >
-  >
+  | "identity"
+  | "createSharedSession"
+  | "getSharedSession"
+  | "listSessionMembers"
+  | "deleteSharedSession"
+  | "importSessionEvents"
+  | "appendSessionEvent"
+  | "listSessionEvents"
+  | "updateSharedSession"
+  | "initializeSessionAttachment"
+  | "uploadSessionAttachment"
+  | "commitSessionAttachment"
+>
 
 export async function resolveSharedAttachmentParts(
   client: Pick<CollabClient, "createSessionAttachmentDownloadTicket" | "downloadSessionAttachment">,
@@ -102,62 +126,41 @@ export async function resolveSharedAttachmentParts(
   )
 }
 
-export interface SharedChatConversionInput {
-  localSessionId: string
-  orgId: string
-  workspaceId: string
-  /** Uploads local file parts and returns parts containing server-safe references. */
-  prepareAttachmentParts?: (
-    message: StoredMessage,
-    sharedSession: SharedSession
-  ) => Promise<StoredMessage["parts"]>
-  readAttachment?: (part: StoredMessage["parts"][number]) => Promise<Uint8Array>
+export interface SharedChatConversionInput extends SharedImportTarget {
+  /** Digest of the batch the owner confirmed (`prepareSharedImportBatch`). */
+  batchDigest: string
 }
 
 export interface SharedChatConversionResult {
   session: SharedSession
   importedMessageCount: number
   importedAttachmentCount: number
+  /**
+   * Messages edited here while the room was opening whose new text the room
+   * refused: it takes a correction only from a message's author, and an
+   * assistant's reply has none. This device keeps the edit, the room does not.
+   */
+  refusedEditCount: number
 }
 
-/**
- * A character-team room cannot be converted, yet.
- *
- * Conversion leaves `kind: "team"` and `teamId` on the local row and adds
- * `collaboration` beside them, which makes the session two things at once:
- * `desktop-chat-workspace` still routes its sends to `useTeamChat`, which
- * writes messages straight to Dexie, while `shared-chat-sync` pulls the
- * server's events into the same list. Nothing reconciles the two, so the local
- * members keep answering and no one else in the shared session ever sees it.
- *
- * Failing here is the honest outcome until a shared session can carry a team
- * (which needs `shared-run-coordinator` to accept that one turn produces N
- * agent messages rather than one). Silently half-working is worse than a
- * refusal that says what is missing.
- */
-export class SharedChatTeamSessionUnsupportedError extends Error {
+/** The conversation is no longer what its owner confirmed. Nothing was opened. */
+export class SharedImportChangedError extends Error {
   constructor() {
-    super("A team conversation cannot be shared yet")
-    this.name = "SharedChatTeamSessionUnsupportedError"
+    super("The conversation changed since it was reviewed")
+    this.name = "SharedImportChangedError"
   }
 }
 
-export class SharedChatAttachmentImportRequiredError extends Error {
-  constructor(readonly attachmentCount: number) {
-    super("Shared chat conversion requires an attachment importer")
-    this.name = "SharedChatAttachmentImportRequiredError"
+/** One message alone is more than the service takes. */
+export class SharedImportMessageTooLargeError extends Error {
+  constructor(readonly messageId: string) {
+    super("A message is too large to share")
+    this.name = "SharedImportMessageTooLargeError"
   }
 }
 
 function hasFilePart(message: StoredMessage): boolean {
   return message.parts.some((part) => part.type === "file")
-}
-
-function attachmentCount(messages: readonly StoredMessage[]): number {
-  return messages.reduce(
-    (count, message) => count + message.parts.filter((part) => part.type === "file").length,
-    0
-  )
 }
 
 function authorFor(message: StoredMessage, importerUserId: string): AuthorRef {
@@ -167,10 +170,6 @@ function authorFor(message: StoredMessage, importerUserId: string): AuthorRef {
   }
   if (message.role === "system") return { kind: "system", id: "system", source: "local-import" }
   return { kind: "human", id: message.senderId ?? importerUserId, source: "local-import" }
-}
-
-function operationPrefix(localSessionId: string): string {
-  return `chat-import:${localSessionId}`
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -198,8 +197,7 @@ const LOCAL_ATTACHMENT_SCHEMES = ["data:", "blob:"]
  * shared SSRF floor (`@cognia/network-guard` via `lib/web/fetch-guard`), which
  * permits only public http(s) — no loopback, LAN, or cloud metadata.
  */
-async function defaultReadAttachment(part: StoredMessage["parts"][number]): Promise<Uint8Array> {
-  if (part.type !== "file") throw new Error("Only file parts can be uploaded")
+async function readLocalAttachment(part: FilePart): Promise<Uint8Array> {
   if (parseMediaRef(part.url)) {
     const media = await getMessageMedia(part.url)
     if (!media) throw new Error("Local attachment could not be read")
@@ -214,9 +212,12 @@ async function defaultReadAttachment(part: StoredMessage["parts"][number]): Prom
 }
 
 export async function uploadMessageAttachments(
-  client: SharedChatConversionClient,
-  input: SharedChatConversionInput,
-  remote: SharedSession,
+  client: Pick<
+    CollabClient,
+    "initializeSessionAttachment" | "uploadSessionAttachment" | "commitSessionAttachment"
+  >,
+  orgId: string,
+  sharedSessionId: string,
   message: StoredMessage
 ): Promise<{ parts: StoredMessage["parts"]; attachmentIds: string[] }> {
   const sourceDb = getDb()
@@ -224,37 +225,17 @@ export async function uploadMessageAttachments(
     if (getDb() !== sourceDb)
       throw new DOMException("Shared attachment upload cancelled", "AbortError")
   }
-  if (input.prepareAttachmentParts) {
-    const parts = await input.prepareAttachmentParts(message, remote)
-    assertCurrentAccount()
-    return {
-      parts: projectRemoteDocumentData(parts, true),
-      attachmentIds: [],
-    }
-  }
-  if (
-    !client.initializeSessionAttachment ||
-    !client.uploadSessionAttachment ||
-    !client.commitSessionAttachment
-  ) {
-    throw new SharedChatAttachmentImportRequiredError(attachmentCount([message]))
-  }
-  const readAttachment = input.readAttachment ?? defaultReadAttachment
   const attachmentIds: string[] = []
   const parts: StoredMessage["parts"] = []
   for (const part of message.parts) {
     assertCurrentAccount()
-    if (
-      part.type !== "file" ||
-      typeof (part as { text?: unknown }).text === "string" ||
-      part.url?.startsWith("cognia://shared-attachment/")
-    ) {
+    if (!isUploadable(part)) {
       parts.push(part)
       continue
     }
-    const bytes = await readAttachment(part)
+    const bytes = await readLocalAttachment(part)
     assertCurrentAccount()
-    const initialized = await client.initializeSessionAttachment(input.orgId, remote.id, {
+    const initialized = await client.initializeSessionAttachment(orgId, sharedSessionId, {
       fileName: part.filename ?? "attachment",
       mediaType: part.mediaType,
       byteLength: bytes.byteLength,
@@ -262,7 +243,7 @@ export async function uploadMessageAttachments(
     })
     assertCurrentAccount()
     await client.uploadSessionAttachment(
-      input.orgId,
+      orgId,
       initialized.attachment.id,
       initialized.ticket,
       bytes
@@ -274,20 +255,15 @@ export async function uploadMessageAttachments(
   return { parts: projectRemoteDocumentData(parts, true), attachmentIds }
 }
 
-async function readSource(localSessionId: string): Promise<{
-  session: ChatSession
-  messages: StoredMessage[]
-}> {
-  const db = getDb()
-  const session = await db.sessions.get(localSessionId)
-  if (!session) throw new Error(`Local session ${localSessionId} does not exist`)
-  assertSessionWritable(session, "metadata")
-  if (session.collaboration) throw new Error("Session is already shared")
-  // On paired companion devices local Dexie only holds a bounded recent window;
-  // pull complete authoritative history from the Host and fail explicitly if
-  // unreachable rather than silently importing 0 or partial messages (#10).
-  const resolved = await resolveAuthoritativeSessionMessages(session, { database: db })
-  return { session: resolved.session, messages: resolved.messages }
+type FilePart = Extract<StoredMessage["parts"][number], { type: "file" }>
+
+/** A file whose bytes are still only here. A document sent as text has none. */
+function isUploadable(part: StoredMessage["parts"][number]): part is FilePart {
+  return (
+    part.type === "file" &&
+    typeof (part as { text?: unknown }).text !== "string" &&
+    sharedAttachmentId(part) === null
+  )
 }
 
 function isToolLikePart(part: unknown): boolean {
@@ -360,253 +336,461 @@ function projectImportedMessageParts(
     .map(stripProviderFields)
 }
 
+/** One conversion under way: what is shared, and the room it goes into. */
+interface ImportRun {
+  client: SharedChatConversionClient
+  db: ReturnType<typeof getDb>
+  batch: SharedImportBatch
+  attempt: ChatSharingAttempt
+  room: SharedSession
+  importerUserId: string
+}
+
+/** What the room holds for one message of the batch. */
+interface RoomMessage {
+  source: StoredMessage
+  /** The event that last shaped it. */
+  event: SessionEvent
+  version: number
+  /** The local content the room was last told of; null once it was redacted. */
+  content: string | null
+}
+
+const EVENT_PAGE_SIZE = 200
+/** Rounds of edits followed while landing. More means the conversation is in use. */
+const LANDING_ROUNDS = 10
+
+function assertSameAccount(db: ReturnType<typeof getDb>): void {
+  if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
+}
+
+function contentOf(message: StoredMessage): string {
+  return JSON.stringify([message.role, message.parts])
+}
+
+/**
+ * Share the whole history of a private conversation.
+ *
+ * Until the room opens nothing is shared: a conversation that changed since it
+ * was confirmed stops here with {@link SharedImportChangedError}, and the next
+ * try replaces the unfinished room. Once it is open the room follows this
+ * device: what was edited or deleted meanwhile is corrected or redacted there
+ * before the conversation is bound to it.
+ */
 export async function convertLocalSessionToShared(
   client: SharedChatConversionClient,
   input: SharedChatConversionInput
 ): Promise<SharedChatConversionResult> {
   assertSharedChatClientEnabled()
   const db = getDb()
-  const { session: local, messages: sourceMessages } = await readSource(input.localSessionId)
-  if (local.kind === "team") throw new SharedChatTeamSessionUnsupportedError()
-  // Importing creates a session that can gain new readers. Withhold personal
-  // source rows before even preparing attachment bytes or the initial title.
-  const [host, markContext] = await Promise.all([
-    readHostPersonContext(),
-    personalMarkContextForSession(db, local),
-  ])
-  const initial = projectSharedPersonalMessages(sourceMessages, [], host, {
-    session: local,
-    ...markContext,
-  })
-  const files = attachmentCount(initial.messages)
+  const batch = await prepareSharedImportBatch(client, input)
+  if (batch.digest !== input.batchDigest) throw new SharedImportChangedError()
+  const identity = await client.identity(batch.orgId)
+  assertSameAccount(db)
+
+  const base = { client, db, batch, importerUserId: identity.userId }
+  const resumed = await resumeImport(base)
+  const run = resumed?.run ?? (await startImport(base))
+  await recordWithheldContent(run)
+  const events = await importMessages(run, resumed?.events ?? new Map())
+
+  let room = run.room
   if (
-    files > 0 &&
-    !input.prepareAttachmentParts &&
-    (!client.initializeSessionAttachment ||
-      !client.uploadSessionAttachment ||
-      !client.commitSessionAttachment)
-  ) {
-    throw new SharedChatAttachmentImportRequiredError(files)
+    room.status === "importing" &&
+    (await prepareSharedImportBatch(client, input)).digest !== batch.digest
+  )
+    throw new SharedImportChangedError()
+  // A paired device may hold only part of the history. What it held when the
+  // room opened tells a row it never cached from one deleted since.
+  const heldBefore = batch.origin === "host" ? await readHeldContent(run) : null
+  if (room.status === "importing") {
+    room = await client.updateSharedSession(batch.orgId, room.id, {
+      status: "active",
+      operationId: `${run.attempt.operation}:activate`,
+      baseRevision: room.revision,
+    })
+    assertSameAccount(db)
   }
 
-  const identity = await client.identity(input.orgId)
-  if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-  const prefix = operationPrefix(local.id)
-  const remoteDraft = await client.createSharedSession(input.orgId, input.workspaceId, {
-    title: await (
-      await import("./shared-personal-projection")
-    ).projectSharedDerivedText(local.title, local.id, undefined, {
+  const refusedEditCount = await landImport({ ...run, room }, events, heldBefore)
+  return {
+    session: room,
+    importedMessageCount: batch.messages.length,
+    importedAttachmentCount: batch.attachmentCount,
+    refusedEditCount,
+  }
+}
+
+type ImportBase = Omit<ImportRun, "attempt" | "room">
+
+/**
+ * Go on with the room an earlier try of this same batch left. Any other
+ * unfinished share of the conversation is given up, and its room with it.
+ */
+async function resumeImport(
+  base: ImportBase
+): Promise<{ run: ImportRun; events: Map<string, SessionEvent> } | null> {
+  const { client, db, batch } = base
+  const attempt = (await db.sessions.get(batch.localSessionId))?.sharingAttempt
+  if (!attempt) return null
+  if (attempt.kind === "history" && attempt.digest === batch.digest) {
+    const run = { ...base, attempt, room: await openRoom(base, attempt) }
+    if (run.room.status === "importing" || run.room.status === "active") {
+      const events = await readImportedEvents(run)
+      if (events) return { run, events }
+    }
+  }
+  await discardSharingAttempt(client, batch.localSessionId, attempt)
+  assertSameAccount(db)
+  return null
+}
+
+async function startImport(base: ImportBase): Promise<ImportRun> {
+  const { batch } = base
+  const attempt: ChatSharingAttempt = {
+    kind: "history",
+    // The digest ties the room to the confirmed batch; the random part keeps a
+    // batch shared again after its room was deleted from naming the deleted one.
+    operation: `chat-import:${batch.localSessionId}:${batch.digest.slice(0, 32)}:${crypto.randomUUID()}`,
+    ...(batch.endpoint ? { endpoint: batch.endpoint } : {}),
+    orgId: batch.orgId,
+    workspaceId: batch.workspaceId,
+    digest: batch.digest,
+  }
+  await writeSharingAttempt(batch.localSessionId, attempt)
+  return { ...base, attempt, room: await openRoom(base, attempt) }
+}
+
+/** Create the attempt's room, or have the server name the one it made before. */
+async function openRoom(
+  { client, db, batch }: ImportBase,
+  attempt: ChatSharingAttempt
+): Promise<SharedSession> {
+  const { orgId, workspaceId } = batch
+  const room = await client.createSharedSession(orgId, workspaceId, {
+    title: await projectSharedDerivedText(batch.session.title, batch.localSessionId, undefined, {
       kind: "shared-title",
-      orgId: input.orgId,
-      workspaceId: input.workspaceId,
+      orgId,
+      workspaceId,
     }),
     importing: true,
-    operationId: `${prefix}:create`,
+    operationId: `${attempt.operation}:create`,
   })
-  // Persistent events can be read by members who join after this import.
-  // Even a sole current owner does not prove that eventual group audience.
-  const projection = initial
-  const messages = projection.messages
-  for (const message of sourceMessages) {
-    if (!projection.withheldMessageIds.includes(message.id)) continue
-    await recordPersonalSinkReceipt(
-      personalSinkHost.sessionPersonalSinkContext(local.id),
-      effectivePersonalMarks(message, local, markContext).map((mark) => mark.person),
-      "withhold",
-      JSON.stringify(message.parts),
-      { kind: "shared-session", orgId: input.orgId, sessionId: remoteDraft.id }
-    )
-  }
+  assertSameAccount(db)
+  if (room.orgId !== orgId || room.workspaceId !== workspaceId)
+    throw new Error("The server answered with a conversation of another workspace")
+  if (attempt.sharedSessionId !== room.id)
+    await writeSharingAttempt(batch.localSessionId, { ...attempt, sharedSessionId: room.id })
+  return room
+}
 
-  // A prior attempt may have published messages or even activated the session
-  // before losing its response. Reuse authoritative attachment references before
-  // uploading, so retrying never creates different payloads for the same import.
-  const existingImports = new Map<string, SessionEvent>()
-  if (client.listSessionEvents) {
-    let cursor = 0
-    while (true) {
-      const events = await client.listSessionEvents(input.orgId, remoteDraft.id, cursor)
-      if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-      if (!events.length) break
-      for (const event of events) {
-        if (event.sessionId !== remoteDraft.id || event.sequence !== cursor + 1)
-          throw new Error("Shared import history is incomplete")
-        cursor = event.sequence
-        if (
-          event.kind === "message.created" &&
-          event.actor.id === identity.userId &&
-          event.operationId.startsWith(`${prefix}:message:`) &&
-          event.payload.imported === true
-        )
-          existingImports.set(event.operationId, event)
+const messageOperation = ({ attempt }: ImportRun, messageId: string) =>
+  `${attempt.operation}:message:${messageId}`
+
+/**
+ * The messages the room already holds, by operation id. Null when it was also
+ * told of later edits: then it no longer holds the batch as confirmed.
+ */
+async function readImportedEvents(run: ImportRun): Promise<Map<string, SessionEvent> | null> {
+  const { client, db, batch, attempt, room } = run
+  const events = new Map<string, SessionEvent>()
+  const messages = new Map(
+    batch.messages.map((message) => [messageOperation(run, message.id), message])
+  )
+  let edited = false
+  let cursor = 0
+  for (;;) {
+    const page = await client.listSessionEvents(batch.orgId, room.id, cursor)
+    assertSameAccount(db)
+    for (const event of page) {
+      if (event.sessionId !== room.id || event.sequence !== cursor + 1)
+        throw new Error("Shared import history is incomplete")
+      cursor = event.sequence
+      if (!event.operationId.startsWith(`${attempt.operation}:`)) continue
+      const message = messages.get(event.operationId)
+      if (!message) {
+        edited ||= event.kind === "message.corrected" || event.kind === "message.redacted"
+        continue
       }
-    }
-  } else if (remoteDraft.status !== "importing") {
-    throw new Error("Shared import recovery requires event history")
-  }
-
-  const roomToolDetail: SharedToolDetail =
-    (remoteDraft as SharedSession & { toolDetail?: SharedToolDetail }).toolDetail ?? "summary"
-  const assistantProjector = createSharedAssistantProjector({
-    tier: roomToolDetail,
-    workspaceRoot: local.workingDir,
-  })
-
-  const imported: Array<{
-    source: StoredMessage
-    event: SessionEvent
-    parts: StoredMessage["parts"]
-  }> = []
-  for (const message of messages) {
-    if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-    const wasWithheldPersonal = projection.withheldMessageIds.includes(message.id)
-    const existing = existingImports.get(`${prefix}:message:${message.id}`)
-    if (existing) {
       if (
-        existing.payload.messageId !== message.id ||
-        existing.payload.role !== message.role ||
-        !Array.isArray(existing.payload.parts)
+        event.payload.messageId !== message.id ||
+        event.payload.role !== message.role ||
+        !Array.isArray(event.payload.parts)
       )
         throw new Error("Shared import history does not match the local message")
-      const parts = existing.payload.parts as StoredMessage["parts"]
-      if (wasWithheldPersonal && JSON.stringify(parts) !== JSON.stringify(message.parts)) {
-        // A correction cannot erase the original bytes in append-only history.
-        // Never activate or adopt an old draft that already contains them.
-        throw new Error("Shared import contains previously published personal content")
-      }
-      if (remoteDraft.status === "importing" && !input.prepareAttachmentParts) {
-        // Projection may filter or reorder parts, so match newly-uploaded
-        // shared attachment ids against ids already present on the source
-        // message rather than zipping by array index (#12).
-        const preExistingIds = new Set(
-          message.parts
-            .map((sourcePart) => sharedAttachmentId(sourcePart))
-            .filter((id): id is string => id !== null)
-        )
-        const hasUploadableFileSource = message.parts.some(
-          (sourcePart) =>
-            sourcePart.type === "file" &&
-            !sourcePart.url?.startsWith("cognia://shared-attachment/") &&
-            typeof (sourcePart as { text?: unknown }).text !== "string"
-        )
-        if (hasUploadableFileSource) {
-          for (const part of parts) {
-            const attachmentId = sharedAttachmentId(part)
-            if (attachmentId && !preExistingIds.has(attachmentId)) {
-              await client.commitSessionAttachment!(
-                input.orgId,
-                remoteDraft.id,
-                attachmentId,
-                existing.id
-              )
-              if (getDb() !== db)
-                throw new DOMException("Shared conversion cancelled", "AbortError")
-            }
-          }
-        }
-      }
-      imported.push({
-        source: sourceMessages.find((source) => source.id === message.id)!,
-        event: existing,
-        parts,
-      })
+      events.set(event.operationId, event)
+    }
+    if (page.length < EVENT_PAGE_SIZE) return edited ? null : events
+  }
+}
+
+/** Later readers of the room are not known, so personal content never goes in. */
+async function recordWithheldContent({ db, batch, room }: ImportRun): Promise<void> {
+  if (!batch.withheldMessageIds.length) return
+  const withheld = new Set(batch.withheldMessageIds)
+  const markContext = await personalMarkContextForSession(db, batch.session)
+  for (const message of batch.source) {
+    if (!withheld.has(message.id)) continue
+    await recordPersonalSinkReceipt(
+      personalSinkHost.sessionPersonalSinkContext(batch.localSessionId),
+      effectivePersonalMarks(message, batch.session, markContext).map((mark) => mark.person),
+      "withhold",
+      JSON.stringify(message.parts),
+      { kind: "shared-session", orgId: batch.orgId, sessionId: room.id }
+    )
+  }
+}
+
+function roomProjector({ batch, room }: ImportRun) {
+  const tier: SharedToolDetail = room.toolDetail ?? "summary"
+  const projector = createSharedAssistantProjector({
+    tier,
+    workspaceRoot: batch.session.workingDir,
+  })
+  return (message: StoredMessage, parts: StoredMessage["parts"], withheld: boolean) =>
+    projectImportedMessageParts(message, parts, projector, tier, withheld)
+}
+
+/** Put the whole batch into the room, and answer its events by operation id. */
+async function importMessages(
+  run: ImportRun,
+  held: ReadonlyMap<string, SessionEvent>
+): Promise<Map<string, SessionEvent>> {
+  const { client, db, batch, room } = run
+  const withheld = new Set(batch.withheldMessageIds)
+  const project = roomProjector(run)
+  const events = new Map(held)
+  let waiting: SessionImportEvent[] = []
+  const flush = async () => {
+    const next = waiting
+    waiting = []
+    for (const event of await importEvents(run, next)) events.set(event.operationId, event)
+  }
+  for (const message of batch.messages) {
+    assertSameAccount(db)
+    const operationId = messageOperation(run, message.id)
+    const stored = held.get(operationId)
+    if (stored) {
+      // The answer to this message arrived nowhere: its files may still be unbound.
+      if (room.status === "importing") await bindImportedAttachments(run, message, stored)
       continue
     }
     const uploaded = hasFilePart(message)
-      ? await uploadMessageAttachments(client, input, remoteDraft, message)
+      ? await uploadMessageAttachments(client, batch.orgId, room.id, message)
       : { parts: message.parts, attachmentIds: [] }
-    const parts = projectImportedMessageParts(
-      message,
-      uploaded.parts,
-      assistantProjector,
-      roomToolDetail,
-      wasWithheldPersonal
-    )
-    if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-    const author = authorFor(message, identity.userId)
-    // Whitelist the reference subset of the row's metadata: imported messages
-    // keep the citations their send recorded, so a converted transcript's
-    // backlinks survive the move to shared storage.
-    const references = pickReferenceMetadata(message.metadata)
-    const continuation = pickChatContinuationMetadata(message.metadata)
-    const referenceMetadata =
-      references || continuation ? { ...references, ...continuation } : undefined
-    const event = await client.appendSessionEvent(input.orgId, remoteDraft.id, {
+    const author = authorFor(message, run.importerUserId)
+    const metadata = sharedImportMetadata(message)
+    waiting.push({
       kind: "message.created",
-      operationId: `${prefix}:message:${message.id}`,
+      operationId,
       actorLabel: author.displayName,
       payload: {
         messageId: message.id,
         role: message.role,
-        parts,
+        parts: project(message, uploaded.parts, withheld.has(message.id)),
         createdAt: message.createdAt,
         author,
         imported: true,
-        ...(referenceMetadata ? { metadata: referenceMetadata } : {}),
+        ...(metadata ? { metadata } : {}),
       },
     })
-    if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-    await Promise.all(
-      uploaded.attachmentIds.map((attachmentId) =>
-        client.commitSessionAttachment!(input.orgId, remoteDraft.id, attachmentId, event.id)
-      )
-    )
-    imported.push({
-      source: sourceMessages.find((source) => source.id === message.id)!,
-      event,
-      parts,
-    })
+    if (uploaded.attachmentIds.length) {
+      // Stored at once, so an interrupted import finds these files again
+      // instead of uploading them a second time.
+      await flush()
+      await bindAttachments(run, uploaded.attachmentIds, events.get(operationId)!)
+    } else if (waiting.length >= SESSION_IMPORT_BATCH_LIMIT) await flush()
   }
+  await flush()
+  return events
+}
 
-  if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-  const active =
-    remoteDraft.status === "active"
-      ? remoteDraft
-      : await client.updateSharedSession(input.orgId, remoteDraft.id, {
-          status: "active",
-          operationId: `${prefix}:activate`,
-          baseRevision: remoteDraft.revision,
-        })
-  const cursor = imported.at(-1)?.event.sequence ?? 0
+/** Import events in order, in halves when they are too much for one request. */
+async function importEvents(
+  run: ImportRun,
+  events: readonly SessionImportEvent[]
+): Promise<SessionEvent[]> {
+  if (!events.length) return []
+  let stored: SessionEvent[]
+  try {
+    stored = await run.client.importSessionEvents(run.batch.orgId, run.room.id, events)
+  } catch (error) {
+    if (!(error instanceof CollabError) || error.status !== 413) throw error
+    if (events.length === 1)
+      throw new SharedImportMessageTooLargeError(String(events[0].payload.messageId))
+    const half = Math.ceil(events.length / 2)
+    return [
+      ...(await importEvents(run, events.slice(0, half))),
+      ...(await importEvents(run, events.slice(half))),
+    ]
+  }
+  assertSameAccount(run.db)
+  if (
+    stored.length !== events.length ||
+    stored.some((event, index) => event.operationId !== events[index].operationId)
+  )
+    throw new Error("The server did not store the import as it was sent")
+  return stored
+}
 
-  if (getDb() !== db) throw new DOMException("Shared conversion cancelled", "AbortError")
-  await db.transaction("rw", db.sessions, db.messages, db.collabChatEvents, async () => {
-    const current = await db.sessions.get(local.id)
-    if (!current) throw new Error(`Local session ${local.id} disappeared during conversion`)
+async function bindAttachments(
+  { client, db, batch, room }: ImportRun,
+  attachmentIds: readonly string[],
+  event: SessionEvent
+): Promise<void> {
+  await Promise.all(
+    attachmentIds.map((attachmentId) =>
+      client.commitSessionAttachment(batch.orgId, room.id, attachmentId, event.id)
+    )
+  )
+  assertSameAccount(db)
+}
+
+async function bindImportedAttachments(
+  run: ImportRun,
+  message: StoredMessage,
+  stored: SessionEvent
+): Promise<void> {
+  if (!message.parts.some(isUploadable)) return
+  // The projection may reorder parts, so ids tell which ones this import made.
+  const named = new Set(message.parts.map(sharedAttachmentId))
+  const uploaded = (stored.payload.parts as unknown[])
+    .map(sharedAttachmentId)
+    .filter((id): id is string => id !== null && !named.has(id))
+  await bindAttachments(run, uploaded, stored)
+}
+
+/** The content of the batch's messages as this device holds them, by id. */
+async function readHeldContent({ db, batch }: ImportRun): Promise<Map<string, string>> {
+  const rows = await db.messages.bulkGet(batch.source.map((message) => message.id))
+  return new Map(
+    rows.filter((row): row is StoredMessage => !!row).map((row) => [row.id, contentOf(row)])
+  )
+}
+
+/**
+ * Bind the local conversation to its open room, once both hold the same
+ * messages. Answers how many local edits the room refused.
+ */
+async function landImport(
+  run: ImportRun,
+  events: ReadonlyMap<string, SessionEvent>,
+  heldBefore: ReadonlyMap<string, string> | null
+): Promise<number> {
+  const messages = run.batch.source.map((source): RoomMessage => {
+    const event = events.get(messageOperation(run, source.id))
+    if (!event) throw new Error("The shared conversation does not hold every message")
+    return { source, event, version: 1, content: contentOf(source) }
+  })
+  const syncCursor = Math.max(0, ...messages.map(({ event }) => event.sequence))
+  const imported = messages.map(({ event }) => event)
+  const refused = new Set<string>()
+  for (let round = 0; round < LANDING_ROUNDS; round++) {
+    const host = heldBefore && { heldBefore, messages: await readHostMessages(run) }
+    const changed = await bindLocalSession(run, messages, syncCursor, imported, host)
+    if (!changed.length) return refused.size
+    for (const { message, latest } of changed) {
+      if (await tellRoom(run, message, latest)) refused.delete(message.source.id)
+      else refused.add(message.source.id)
+    }
+  }
+  throw new SharedImportChangedError()
+}
+
+async function readHostMessages({ db, batch }: ImportRun): Promise<Map<string, StoredMessage>> {
+  const row = await db.sessions.get(batch.localSessionId)
+  if (!row) throw new Error(`Local session ${batch.localSessionId} disappeared during conversion`)
+  const { messages } = await resolveAuthoritativeSessionMessages(row, { database: db })
+  assertSameAccount(db)
+  return new Map(messages.map((message) => [message.id, message]))
+}
+
+interface ChangedMessage {
+  message: RoomMessage
+  /** As it is now; absent when it was deleted or recalled. */
+  latest: StoredMessage | undefined
+}
+
+/**
+ * Compare every message with what the room was told, and bind the conversation
+ * in the same transaction if nothing differs. Otherwise write nothing and
+ * answer what the room still has to hear.
+ *
+ * A message added since, or a turn that will still add one, stops the share:
+ * an open room takes no assistant's reply from a person, so it could not be
+ * told. Nobody else is in the room yet, and the next try replaces it.
+ */
+async function bindLocalSession(
+  { client, db, batch, room, importerUserId }: ImportRun,
+  messages: readonly RoomMessage[],
+  syncCursor: number,
+  imported: readonly SessionEvent[],
+  host: {
+    heldBefore: ReadonlyMap<string, string>
+    messages: ReadonlyMap<string, StoredMessage>
+  } | null
+): Promise<ChangedMessage[]> {
+  assertSameAccount(db)
+  const localSessionId = batch.localSessionId
+  return db.transaction("rw", db.sessions, db.messages, db.collabChatEvents, async () => {
+    const current = await db.sessions.get(localSessionId)
+    if (!current) throw new Error(`Local session ${localSessionId} disappeared during conversion`)
     assertSessionWritable(current, "metadata")
     if (current.collaboration) throw new Error("Session became shared during conversion")
 
-    for (const row of imported) {
-      const collaboration = {
-        remoteMessageId: row.source.id,
-        author: authorFor(row.source, identity.userId),
-        sourceEventId: row.event.id,
-        eventSequence: row.event.sequence,
-        version: 1,
-      }
-      const updated = await db.messages.update(row.source.id, {
-        // Keep the importing device's verified local media references renderable.
-        // Other participants resolve the server references when projecting events.
-        parts: row.source.parts,
-        collaboration,
-      })
-      if (updated === 0) {
-        await db.messages.put({
-          ...row.source,
-          sessionId: local.id,
-          collaboration,
-        })
-      }
+    assertNoTurnRunning(localSessionId)
+
+    const rows = new Map(
+      (await db.messages.where("sessionId").equals(localSessionId).toArray()).map((row) => [
+        row.id,
+        row,
+      ])
+    )
+    const told = new Set(messages.map(({ source }) => source.id))
+    for (const row of (host?.messages ?? rows).values())
+      if (!told.has(row.id) && !isRecalledMessage(row)) throw new SharedImportChangedError()
+
+    const latestOf = (id: string): StoredMessage | undefined => {
+      const row = rows.get(id)
+      if (!host) return row
+      const before = host.heldBefore.get(id)
+      const changedHere = before !== undefined && (!row || contentOf(row) !== before)
+      return changedHere ? row : host.messages.get(id)
     }
-    await db.sessions.update(local.id, {
+    const compared = messages.map((message) => {
+      const row = latestOf(message.source.id)
+      const latest = row && !isRecalledMessage(row) ? row : undefined
+      return { message, latest, row: rows.get(message.source.id) }
+    })
+    const changed = compared.filter(
+      ({ message, latest }) => message.content !== (latest ? contentOf(latest) : null)
+    )
+    if (changed.length) return changed
+
+    for (const { message, latest, row } of compared) {
+      if (!latest) continue
+      const collaboration = {
+        remoteMessageId: message.source.id,
+        author: authorFor(message.source, importerUserId),
+        sourceEventId: message.event.id,
+        eventSequence: message.event.sequence,
+        version: message.version,
+      }
+      // This device keeps its own media references, which stay readable here;
+      // other members resolve the room's when they project its events.
+      if (row) await db.messages.update(row.id, { parts: latest.parts, collaboration })
+      else await db.messages.put({ ...latest, sessionId: localSessionId, collaboration })
+    }
+    await db.sessions.update(localSessionId, {
       collaboration: {
         ...(client.baseUrl ? { endpoint: client.baseUrl } : {}),
-        orgId: active.orgId,
-        workspaceId: active.workspaceId,
-        sessionId: active.id,
-        policyRevision: active.policyRevision,
-        syncCursor: cursor,
+        orgId: room.orgId,
+        workspaceId: room.workspaceId,
+        sessionId: room.id,
+        policyRevision: room.policyRevision,
+        syncCursor,
       },
+      sharingAttempt: undefined,
       // The chat becomes a room several people read: memory turns off unless
       // its room settings already said otherwise (ADR-0177, ADR-0252 §6).
       ...(typeof current.roomSettings?.memory === "boolean"
@@ -614,21 +798,62 @@ export async function convertLocalSessionToShared(
         : initialRoomMemoryFields("shared")),
       updatedAt: Date.now(),
     })
-    const cacheKey = sharedChatCacheKey(input.orgId, active.id, client.baseUrl)
+    const cacheKey = sharedChatCacheKey(batch.orgId, room.id, client.baseUrl)
     await appendCollabChatEvents(
-      imported.map(({ event }) => ({
+      imported.map((event) => ({
         ...event,
         id: `${cacheKey}:event:${event.id}`,
         sessionId: cacheKey,
-        orgId: input.orgId,
+        orgId: batch.orgId,
         fetchedAt: Date.now(),
       }))
     )
+    return []
   })
+}
 
-  return {
-    session: active,
-    importedMessageCount: imported.length,
-    importedAttachmentCount: files,
+/** Correct or redact one message in the open room. False when it refused the edit. */
+async function tellRoom(
+  run: ImportRun,
+  message: RoomMessage,
+  latest: StoredMessage | undefined
+): Promise<boolean> {
+  const { client, db, batch, attempt, room } = run
+  const targetMessageId = message.source.id
+  const append = async (
+    kind: "message.corrected" | "message.redacted",
+    payload: Record<string, unknown>
+  ) => {
+    message.event = await client.appendSessionEvent(batch.orgId, room.id, {
+      kind,
+      operationId: `${attempt.operation}:change:${targetMessageId}:${message.version + 1}`,
+      payload: { targetMessageId, ...payload },
+    })
+    assertSameAccount(db)
+    message.version += 1
   }
+  if (!latest) {
+    await append("message.redacted", {})
+    message.content = null
+    return true
+  }
+  const withheld = await withholdForSharedImport(batch.session, [latest])
+  const [shared] = withheld.messages
+  const uploaded = hasFilePart(shared)
+    ? await uploadMessageAttachments(client, batch.orgId, room.id, shared)
+    : { parts: shared.parts, attachmentIds: [] }
+  const metadata = sharedImportMetadata(shared)
+  message.content = contentOf(latest)
+  try {
+    await append("message.corrected", {
+      parts: roomProjector(run)(shared, uploaded.parts, withheld.withheldMessageIds.length > 0),
+      ...(metadata ? { metadata } : {}),
+    })
+  } catch (error) {
+    // Only a message's author may correct it, and nobody a redacted one.
+    if (error instanceof CollabError && (error.status === 403 || error.status === 409)) return false
+    throw error
+  }
+  await bindAttachments({ ...run, room }, uploaded.attachmentIds, message.event)
+  return true
 }

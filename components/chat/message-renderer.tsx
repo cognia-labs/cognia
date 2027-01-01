@@ -76,7 +76,11 @@ import { MessageImageCollectionProvider } from "@/components/chat/renderers/mess
 import { PluginSurface } from "@/components/plugins/plugin-surface"
 import { UnknownPartCard } from "@/components/chat/message-parts/unknown-part-card"
 import { SHARED_WITHHELD_PART_TYPE } from "@/lib/collab/shared-withheld-part"
-import { isSharedAttachmentUnavailablePart } from "@/lib/collab/shared-attachment-part"
+import {
+  isSharedAttachmentPendingPart,
+  isSharedAttachmentUnavailablePart,
+} from "@/lib/collab/shared-attachment-part"
+import { SharedAttachmentPendingRow } from "@/components/chat/message-parts/shared-attachment-pending-row"
 import { SharedAttachmentUnavailableRow } from "@/components/chat/message-parts/shared-attachment-unavailable-row"
 import {
   HookNoticeRow,
@@ -2611,6 +2615,10 @@ function renderPart(
     // Non-blocking agent questions (opt-in: settings.inlineQuestions). The
     // card answers with ordinary user messages via the chat-send bridge.
     return <AsyncQuestionsCard key={key} part={part} sessionId={sessionId} messageId={messageId} />
+  }
+
+  if (isSharedAttachmentPendingPart(part)) {
+    return <SharedAttachmentPendingRow key={key} filename={part.data.file.filename} />
   }
 
   if (isSharedAttachmentUnavailablePart(part)) {

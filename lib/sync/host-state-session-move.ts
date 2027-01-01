@@ -49,7 +49,13 @@ const TURN_IN_FLIGHT: ReadonlySet<HostStateTurnStatus> = new Set<HostStateTurnSt
 export interface PlanHostSessionMoveInput {
   session: Pick<
     ChatSession,
-    "id" | "projectId" | "executionContext" | "handoffLock" | "archivedAt" | "folderId"
+    | "id"
+    | "projectId"
+    | "executionContext"
+    | "handoffLock"
+    | "archivedAt"
+    | "collaboration"
+    | "folderId"
   >
   /** The destination the client named. */
   projectId: string
@@ -102,6 +108,7 @@ const REFUSAL_MESSAGES: Record<MoveSessionRefusal, string> = {
   "session-running": "The conversation has a turn in flight.",
   "session-locked": "The session is read-only during a handoff.",
   "session-archived": "An archived conversation stays in its workspace.",
+  "session-shared": "The collaboration server decides which workspace a shared conversation is in.",
 }
 
 /**

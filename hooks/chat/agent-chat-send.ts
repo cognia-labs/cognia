@@ -2760,6 +2760,16 @@ async function sendChatTurn(
     )
     return rejectSend("team_file_inputs_unsupported")
   }
+  // Sharing finished while this turn was prepared as a private one. Nothing is
+  // written yet: the message goes to the room, where its members can see it.
+  if (
+    !sharedTarget?.collaboration &&
+    !callOptions?.skipUserAppend &&
+    !callOptions?.steerDrain &&
+    (await getSession(sessionId))?.collaboration
+  ) {
+    return sendChatTurn(hold, ctx, content, opts, callOptions)
+  }
   // ADR-0253 §9: on a member's person partition the HostState intent is
   // the only write path. A turn it cannot carry is refused before any
   // row is written; it never falls through to a direct send the Host

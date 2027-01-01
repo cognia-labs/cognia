@@ -372,12 +372,13 @@ async function projectSessionsForCompanion(
   rawRows: ChatSession[],
   pairedReader?: unknown
 ): Promise<ChatSession[]> {
-  // Device bindings, source paths, model selections and cached run results
-  // belong to the Host. A phone requests its own results via the device-scoped
+  // Device bindings, unfinished shares, source paths, model selections and
+  // cached run results belong to the Host. A phone requests its own results via the device-scoped
   // status RPC.
   const projected = rawRows.map((raw) => {
     const {
       hostBinding: _hostBinding,
+      sharingAttempt: _sharingAttempt,
       importLocator: _importLocator,
       externalAgentModels: _externalAgentModels,
       remoteExternalOwners: _remoteExternalOwners,

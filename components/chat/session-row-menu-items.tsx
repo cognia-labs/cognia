@@ -133,6 +133,8 @@ export interface SessionRowMenuItemsProps {
   /** Non-archived workspaces; the current one is shown checked and inert. */
   workspaceTargets: readonly { id: string; name: string }[]
   canMoveWorkspace: boolean
+  /** Shown in place of the destinations: why this conversation stays where it is. */
+  workspaceMoveBlockedReason?: string
   movingWorkspace: boolean
   onMoveWorkspace: (workspaceId: string) => void
   onHandoff: () => void
@@ -183,6 +185,7 @@ export function SessionRowMenuItems({
   onNewFolder,
   workspaceTargets,
   canMoveWorkspace,
+  workspaceMoveBlockedReason,
   movingWorkspace,
   onMoveWorkspace,
   onHandoff,
@@ -420,6 +423,18 @@ export function SessionRowMenuItems({
                 </Item>
               )
             })}
+          </SubContent>
+        </Sub>
+      ) : workspaceMoveBlockedReason ? (
+        <Sub>
+          <SubTrigger data-testid={`session-row-move-workspace-${session.id}`}>
+            <FolderKanbanIcon className="mr-2 size-4" />
+            {t("moveToWorkspace")}
+          </SubTrigger>
+          <SubContent className="max-w-72">
+            <Label className="text-xs font-normal text-muted-foreground">
+              {workspaceMoveBlockedReason}
+            </Label>
           </SubContent>
         </Sub>
       ) : null}

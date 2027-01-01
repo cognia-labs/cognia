@@ -1,31 +1,20 @@
 "use client"
 
 /**
- * Side-sheet panel for converting a local chat session into a shared
- * collaborative room, managing invites, member roles, room silence settings,
- * summary drafts, and shared-transcript reference scans.
+ * Side sheet of a conversation's sharing: starting it from a private one
+ * (`shared-session-share.tsx`), and for a shared one its run, members,
+ * invitations, files, approvals, audit and the way out. The server holds all of
+ * the latter (`useSharedRoomControls`); each action asks again only for what it
+ * changed.
  */
 
-import { copyTextToClipboard } from "@/hooks/ui/use-copy"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import Dexie, { liveQuery } from "dexie"
+import { useCallback, useEffect, useRef, useState } from "react"
+import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
-import { CheckIcon, CopyIcon, LockIcon, Share2Icon, UsersIcon } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { CheckIcon, LockIcon, UsersIcon } from "lucide-react"
+import { useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
-import type {
-  ApprovalRequest,
-  AuthorizationAuditEvent,
-  BreakGlassGrant,
-  ChatSession,
-  RunLease,
-  RunQueueItem,
-  SessionInvite,
-  SessionEvent,
-  SessionMembership,
-  SessionRole,
-  SharedSession,
-} from "@cognia/agent-config-types"
+import type { ApprovalRequest, ChatSession, SessionEvent } from "@cognia/agent-config-types"
 import { Badge } from "@/components/ui/badge"
 import {
   AlertDialog,
@@ -36,20 +25,11 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import {
   Sheet,
   SheetContent,
@@ -60,21 +40,9 @@ import {
 } from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { Surface } from "@/components/surface/surface"
-import { authorizeSessionAction } from "@/lib/collab/session-permissions"
-import { convertLocalSessionToShared } from "@/lib/collab/shared-chat-conversion"
-import { shareConversationFromNow } from "@/lib/collab/shared-chat-from-now"
-import {
-  readVisibleSessionMessages,
-  useConversationSummaryDraft,
-} from "@/hooks/chat/use-conversation-summary-draft"
-import { ConversationSummaryEditor } from "@/components/chat/conversation-summary-editor"
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import {
-  scanSharedTranscriptReferences,
-  type SharedTranscriptReference,
-} from "@/lib/collab/shared-reference-scan"
 import { useCollabFeature } from "@/hooks/collab/use-collab-feature"
 import { useSharedChatAvailability } from "@/hooks/collab/use-shared-chat-enabled"
+import { useSharedRoomControls } from "@/hooks/collab/use-shared-room-controls"
 import {
   keepsSharedChatRunning,
   sharedChatInertMessageKey,
@@ -82,15 +50,30 @@ import {
 import { ROOM_SILENCE_AUDIT_ACTION } from "@/lib/collab/shared-room-settings"
 import { resolveRoomSettings } from "@/lib/chat/room/settings"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
-import { syncSharedSession, sharedChatCacheKey } from "@/lib/collab/shared-chat-sync"
-import { deleteSessionsWithTeardown } from "@/lib/chat/session-deletion"
+import { sharedChatCacheKey } from "@/lib/collab/shared-chat-sync"
+import {
+  deleteSharedRoom,
+  leaveSharedRoom,
+  removeSharedRoomCopy,
+  type SharedRoomExit,
+  type SharedRoomRef,
+} from "@/lib/collab/shared-room-exit"
 import { getDb } from "@/lib/db/schema"
 import { useChatStore } from "@/stores/chat"
 
+import { SharedRoomInvites, type CreatedInvite } from "./shared-room-invites"
+import { SharedRoomMembers } from "./shared-room-members"
 import { SharedSessionFiles } from "./shared-session-files"
+import { SharedInviteTokenForm } from "./shared-session-join"
+import {
+  SharedSessionShareForm,
+  SharedSessionShareReview,
+  useSharedSessionShare,
+} from "./shared-session-share"
 import { SharedToolDetailSetting } from "./shared-tool-detail-setting"
 
-const ROLES: SessionRole[] = ["viewer", "member", "maintainer", "owner"]
+/** What to say about a copy that outlived its person's place in the room. */
+const ENDED_KEYS = { left: "endedLeft", deleted: "endedDeleted", lost: "endedLost" } as const
 
 interface Props {
   session: ChatSession
@@ -110,11 +93,6 @@ interface Props {
   trigger?: "inline" | "none"
 }
 
-interface HistorySummary {
-  messages: number
-  attachments: number
-}
-
 export function SharedSessionPanel({
   session,
   open: openProp,
@@ -122,7 +100,7 @@ export function SharedSessionPanel({
   trigger = "inline",
 }: Props) {
   const t = useTranslations("chatCollaboration")
-  const [loadedAt, setLoadedAt] = useState(0)
+  const now = useNow({ updateInterval: 60_000 }).getTime()
   const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine)
   const [innerOpen, setInnerOpen] = useState(false)
   const open = openProp ?? innerOpen
@@ -134,30 +112,20 @@ export function SharedSessionPanel({
     setInnerOpen(next)
     onOpenChangeRef.current?.(next)
   }, [])
-  const [loading, setLoading] = useState(false)
-  const [context, setContext] = useState<CurrentCollabContext | null>(null)
-  const [remote, setRemote] = useState<SharedSession | null>(null)
-  const [members, setMembers] = useState<SessionMembership[]>([])
-  const [invites, setInvites] = useState<SessionInvite[]>([])
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([])
-  const [activeLease, setActiveLease] = useState<RunLease | null>(null)
-  const [queue, setQueue] = useState<RunQueueItem[]>([])
-  const [audit, setAudit] = useState<AuthorizationAuditEvent[]>([])
-  const [isOrgAdmin, setIsOrgAdmin] = useState(false)
+  const [opened, setOpened] = useState<{ context: CurrentCollabContext | null } | null>(null)
   const [breakGlassReason, setBreakGlassReason] = useState("")
-  const [breakGlassEvents, setBreakGlassEvents] = useState<SessionEvent[]>([])
-  const [breakGlassGrants, setBreakGlassGrants] = useState<BreakGlassGrant[]>([])
-  const [breakGlassEventsGrantId, setBreakGlassEventsGrantId] = useState<string | null>(null)
+  const [rawEvents, setRawEvents] = useState<{
+    sharedSessionId: string
+    grantId: string
+    events: SessionEvent[]
+  } | null>(null)
   // One request, one operation id: a retry after a lost response reuses it,
   // so the server answers with the grant it already made instead of opening
   // a second one. A different reason is a different request.
   const breakGlassOperationRef = useRef<{ reason: string; id: string } | null>(null)
-  const [summary, setSummary] = useState<HistorySummary>({ messages: 0, attachments: 0 })
-  const [inviteUserId, setInviteUserId] = useState("")
-  const [inviteRole, setInviteRole] = useState<Exclude<SessionRole, "owner">>("member")
-  const [inviteGuest, setInviteGuest] = useState(false)
-  const [lastInviteToken, setLastInviteToken] = useState<string | null>(null)
-  const [receivedInviteToken, setReceivedInviteToken] = useState("")
+  const [createdInvite, setCreatedInvite] = useState<CreatedInvite | null>(null)
+  const [confirming, setConfirming] = useState<"leave" | "delete" | null>(null)
+  const [exiting, setExiting] = useState(false)
   const syncKey = session.collaboration
     ? sharedChatCacheKey(
         session.collaboration.orgId,
@@ -198,127 +166,6 @@ export function SharedSessionPanel({
     )
   }
 
-  const myMembership = useMemo(
-    () => members.find((member) => member.userId === context?.userId) ?? null,
-    [context?.userId, members]
-  )
-  const canManage = authorizeSessionAction(
-    myMembership,
-    "session.manageMembers",
-    remote?.policyRevision ?? 0
-  ).allowed
-  const canManageSettings = authorizeSessionAction(
-    myMembership,
-    "session.manageSettings",
-    remote?.policyRevision ?? 0
-  ).allowed
-  const canDelete = authorizeSessionAction(
-    myMembership,
-    "session.delete",
-    remote?.policyRevision ?? 0
-  ).allowed
-  // ADR-0222 §6: the files a host shares with this conversation's members.
-  const canReadFiles = authorizeSessionAction(
-    myMembership,
-    "files.readLive",
-    remote?.policyRevision ?? 0
-  ).allowed
-  const canShareFiles = authorizeSessionAction(
-    myMembership,
-    "files.share",
-    remote?.policyRevision ?? 0
-  ).allowed
-
-  const load = useCallback(
-    async (background = false) => {
-      if (!background) setLoading(true)
-      try {
-        const resolved = await resolveCurrentCollabContext()
-        setLoadedAt(Date.now())
-        if (
-          !resolved ||
-          (session.collaboration &&
-            (resolved.orgId !== session.collaboration.orgId ||
-              (session.collaboration.endpoint &&
-                resolved.client.baseUrl !== session.collaboration.endpoint)))
-        ) {
-          setContext(null)
-          return
-        }
-        setContext(resolved)
-        if (!session.collaboration) {
-          const rows = await getDb().messages.where("sessionId").equals(session.id).toArray()
-          setSummary({
-            messages: rows.length,
-            attachments: rows.reduce(
-              (count, message) =>
-                count + message.parts.filter((part) => part.type === "file").length,
-              0
-            ),
-          })
-          return
-        }
-        const { orgId, sessionId } = session.collaboration
-        const [nextRemote, nextMembers, nextApprovals, nextLease, nextQueue, standing] =
-          await Promise.all([
-            resolved.client.getSharedSession(orgId, sessionId),
-            resolved.client.listSessionMembers(orgId, sessionId),
-            resolved.client.listSessionApprovals(orgId, sessionId),
-            resolved.client.getActiveSessionRunLease(orgId, sessionId),
-            resolved.client.listSessionRunQueue(orgId, sessionId),
-            resolved.client.myMemberships(orgId),
-          ])
-        setRemote(nextRemote)
-        setMembers(nextMembers)
-        const mine = nextMembers.find((member) => member.userId === resolved.userId) ?? null
-        const mayManage = authorizeSessionAction(
-          mine,
-          "session.manageMembers",
-          nextRemote.policyRevision
-        ).allowed
-        const mayAudit = authorizeSessionAction(
-          mine,
-          "session.auditMetadata",
-          nextRemote.policyRevision
-        ).allowed
-        setInvites(mayManage ? await resolved.client.listSessionInvites(orgId, sessionId) : [])
-        setApprovals(nextApprovals)
-        setActiveLease(nextLease)
-        setQueue(nextQueue)
-        setAudit(
-          mayAudit ? await resolved.client.listSessionAuthorizationAudit(orgId, sessionId) : []
-        )
-        const orgAdmin = standing.orgRole === "owner" || standing.orgRole === "admin"
-        setIsOrgAdmin(orgAdmin)
-        // Refused for an admin who may not open break-glass here: nothing to end.
-        setBreakGlassGrants(
-          orgAdmin
-            ? await resolved.client
-                .listSessionBreakGlassGrants(orgId, sessionId)
-                .catch(() => [] as BreakGlassGrant[])
-            : []
-        )
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : t("loadFailed"))
-      } finally {
-        if (!background) setLoading(false)
-      }
-    },
-    [session, t]
-  )
-  const loadRef = useRef(load)
-  useEffect(() => {
-    loadRef.current = load
-  }, [load])
-
-  const cacheKey =
-    session.collaboration && context
-      ? sharedChatCacheKey(
-          session.collaboration.orgId,
-          session.collaboration.sessionId,
-          context.client.baseUrl
-        )
-      : null
   useEffect(() => {
     const updateOnline = () => setOnline(navigator.onLine)
     window.addEventListener("online", updateOnline)
@@ -329,47 +176,117 @@ export function SharedSessionPanel({
     }
   }, [])
 
+  // Usable while shared chat is offered, and while the server is only out of
+  // reach: the panel already says "offline" and gates its own writes on it.
+  // Otherwise the trigger stays, inert, and names the reason.
+  const availability = useSharedChatAvailability()
+  const featureEnabled = keepsSharedChatRunning(availability)
+  const inertKey = sharedChatInertMessageKey(availability)
+  const inertLabel = inertKey ? t(inertKey) : ""
+  // Every opening asks who is signed in, whoever opened it: the inline trigger,
+  // or a caller holding `open` (the phone's menu).
+  const visible = open && featureEnabled
   useEffect(() => {
-    if (!open || !cacheKey) return
-    const sessionId = cacheKey
-    const subscription = liveQuery(() => getDb().collabChatSyncStates.get(sessionId)).subscribe({
-      next: () => {
-        void loadRef.current(true)
-      },
-      error: (error) => console.warn("shared controls refresh unavailable", error),
-    })
-    return () => subscription.unsubscribe()
-  }, [open, cacheKey])
+    if (!visible) return
+    let cancelled = false
+    void resolveCurrentCollabContext()
+      .catch(() => null)
+      .then((context) => {
+        if (!cancelled) setOpened({ context })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [visible])
 
-  const revokeInvite = async (inviteId: string) => {
-    if (!context || !session.collaboration) return
+  const binding = session.collaboration
+  const signedIn = opened?.context ?? null
+  const context =
+    signedIn &&
+    (!binding ||
+      (binding.orgId === signedIn.orgId &&
+        (!binding.endpoint || binding.endpoint === signedIn.client.baseUrl)))
+      ? signedIn
+      : null
+  const ended = syncState?.ended
+  const room = useSharedRoomControls(
+    visible && !ended ? context : null,
+    binding?.sessionId ?? null,
+    roomAsleep
+  )
+  // Refused by the server, and the sync that removes such a copy has not run.
+  const copyLeft = ended ?? (room.accessLost ? "lost" : null)
+  const remote = room.session.value
+  const title = remote?.title || session.title
+  const members = room.members.value ?? []
+  const queue = room.queue.value ?? []
+  const pendingApprovals = (room.approvals.value ?? []).filter(
+    (approval) => approval.status === "pending"
+  )
+  const audit = room.audit.value ?? []
+  const canManage = room.may("session.manageMembers")
+  const isLastOwner =
+    room.me?.role === "owner" && members.filter((member) => member.role === "owner").length === 1
+
+  const roomRef: SharedRoomRef | null = binding
+    ? { localSessionId: session.id, orgId: binding.orgId, sharedSessionId: binding.sessionId }
+    : null
+
+  const closeCopy = () => {
+    useChatStore.getState().closeSession(session.id)
+    setOpen(false)
+  }
+
+  /** Run the server's half of an exit, and say how far the whole of it got. */
+  const exit = async (
+    reason: "left" | "deleted",
+    step: () => Promise<SharedRoomExit>,
+    messages: { done: string; failed: string }
+  ) => {
+    setExiting(true)
     try {
-      await context.client.revokeSessionInvite(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        inviteId
-      )
-      await load()
+      if ((await step()) === "gone") {
+        toast.success(messages.done)
+        closeCopy()
+        return
+      }
+      // Shows the copy as left behind even when that could not be noted here.
+      room.session.reload()
+      toast.warning(t(ENDED_KEYS[reason]))
     } catch {
-      toast.error(t("inviteFailed"))
+      toast.error(messages.failed)
+    } finally {
+      setExiting(false)
     }
   }
 
-  const leaveConversation = async () => {
-    if (!context || !session.collaboration) return
+  const leaveConversation = () => {
+    if (!context || !roomRef) return
+    void exit("left", () => leaveSharedRoom(context.client, roomRef, context.userId), {
+      done: t("leftConversation"),
+      failed: t("leaveFailed"),
+    })
+  }
+
+  const deleteSharedConversation = () => {
+    if (!context || !roomRef || !remote) return
+    void exit("deleted", () => deleteSharedRoom(context.client, roomRef, remote.revision), {
+      done: t("deleteAccepted"),
+      failed: t("deleteFailed"),
+    })
+  }
+
+  const removeCopy = async () => {
+    if (!roomRef) return
+    setExiting(true)
     try {
-      await context.client.removeSessionMember(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        context.userId
-      )
-      // The full local teardown, so its live file shares end at once too.
-      await deleteSessionsWithTeardown([session.id])
-      useChatStore.getState().closeSession(session.id)
-      setOpen(false)
-      toast.success(t("leftConversation"))
+      await removeSharedRoomCopy(roomRef, binding?.endpoint)
+      toast.success(t("copyRemoved"))
+      closeCopy()
     } catch {
-      toast.error(t("leaveFailed"))
+      toast.error(t("removeCopyFailed"))
+    } finally {
+      setExiting(false)
     }
   }
 
@@ -377,165 +294,7 @@ export function SharedSessionPanel({
   // a shared session's turns come from the server. Converting one leaves the
   // row as both, with nothing reconciling the two writers.
   const isTeamRoom = session.kind === "team"
-  // Non-null while the embedded-references warning is showing. The refs were
-  // scanned at click time; confirming runs the conversion they warned about.
-  const [shareWarningRefs, setShareWarningRefs] = useState<SharedTranscriptReference[] | null>(null)
-  // ADR-0241: sharing defaults to a fresh shared branch; the private history
-  // stays private unless the owner explicitly picks "full history".
-  const [shareMode, setShareMode] = useState<"from-now" | "history">("from-now")
-  const [shareAttemptId, setShareAttemptId] = useState(() => crypto.randomUUID())
-  const background = useConversationSummaryDraft({
-    sessionId: session.id,
-    turnLabel: "Shared conversation background",
-    onError: () => toast.error(t("backgroundDraftFailed")),
-  })
-
-  const shareFromNow = async () => {
-    if (!context || !session.projectId) return
-    setLoading(true)
-    try {
-      const text = background.text.trim()
-      const result = await shareConversationFromNow(context.client, {
-        localSessionId: session.id,
-        orgId: context.orgId,
-        workspaceId: session.projectId,
-        attemptId: shareAttemptId,
-        // Nothing is posted unless the owner left text here and pressed start.
-        background: text ? `${t("backgroundHeading")}\n\n${text}` : undefined,
-        backgroundRunId: background.executionRunId,
-      })
-      toast.success(t("shareFromNowComplete"))
-      setShareAttemptId(crypto.randomUUID())
-      background.reset()
-      setOpen(false)
-      useChatStore.getState().setActiveSession(result.localSessionId)
-    } catch {
-      toast.error(t("shareFromNowFailed"))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const shareHistory = async () => {
-    if (!context || !session.projectId) return
-    setLoading(true)
-    try {
-      await convertLocalSessionToShared(context.client, {
-        localSessionId: session.id,
-        orgId: context.orgId,
-        workspaceId: session.projectId,
-      })
-      toast.success(t("conversionComplete"))
-      setOpen(false)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("conversionFailed"))
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // The snapshot inside a `@chat:`/`@msg:` envelope was read under THIS user's
-  // permissions; publishing it hands the text to every member of the shared
-  // session, including ones who could not open the source. Name what is about
-  // to leak and let the user decide — the check is informational, not a block.
-  const requestShareHistory = async () => {
-    if (!context || !session.projectId) return
-    setLoading(true)
-    try {
-      const refs = await scanSharedTranscriptReferences(session.id)
-      if (refs.length === 0) {
-        await shareHistory()
-        return
-      }
-      setShareWarningRefs(refs)
-    } catch {
-      // A scan failure must not gate the share: the warning is a courtesy, the
-      // conversion is the action. Show the dialog with no list rather than
-      // silently skipping the heads-up.
-      setShareWarningRefs([])
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const updateMember = async (
-    member: SessionMembership,
-    patch: { role?: SessionRole; approver?: boolean }
-  ) => {
-    if (!context || !session.collaboration) return
-    try {
-      await context.client.updateSessionMember(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        member.userId,
-        {
-          role: patch.role ?? member.role,
-          approver: patch.approver ?? member.approver,
-          guest: member.guest,
-        }
-      )
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("updateFailed"))
-    }
-  }
-
-  const removeMember = async (userId: string) => {
-    if (!context || !session.collaboration) return
-    try {
-      await context.client.removeSessionMember(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        userId
-      )
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("updateFailed"))
-    }
-  }
-
-  const createInvite = async () => {
-    if (!context || !session.collaboration) return
-    try {
-      const created = await context.client.createSessionInvite(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        {
-          ...(inviteUserId.trim() ? { targetUserId: inviteUserId.trim() } : {}),
-          role: inviteRole,
-          guest: inviteGuest,
-          expiresAt: Date.now() + 7 * 24 * 60 * 60_000,
-        }
-      )
-      setLastInviteToken(created.token)
-      setInviteUserId("")
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("inviteFailed"))
-    }
-  }
-
-  const acceptInvite = async () => {
-    const token = receivedInviteToken.trim()
-    if (!context || !token) return
-    setLoading(true)
-    try {
-      const accepted = await context.client.acceptSessionInvite(context.orgId, token)
-      const synced = await syncSharedSession(
-        context.client,
-        context.orgId,
-        accepted.invite.sessionId
-      )
-      setReceivedInviteToken("")
-      useChatStore.getState().setActiveSession(synced.localSessionId)
-      toast.success(t("inviteAccepted"))
-      setOpen(false)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("inviteAcceptFailed"))
-    } finally {
-      setLoading(false)
-    }
-  }
+  const share = useSharedSessionShare({ session, context, onShared: () => setOpen(false) })
 
   const resolveApproval = async (approval: ApprovalRequest, status: "approved" | "denied") => {
     if (!context || !session.collaboration) return
@@ -546,9 +305,11 @@ export function SharedSessionPanel({
         approval.id,
         { status, baseRevision: approval.revision }
       )
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("approvalFailed"))
+      room.approvals.reload()
+      room.audit.reload()
+    } catch {
+      room.approvals.reload()
+      toast.error(t("approvalFailed"))
     }
   }
 
@@ -560,10 +321,10 @@ export function SharedSessionPanel({
         session.collaboration.sessionId,
         itemId
       )
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("queueUpdateFailed"))
+    } catch {
+      toast.error(t("queueUpdateFailed"))
     }
+    room.queue.reload()
   }
 
   const handleBreakGlass = async () => {
@@ -583,13 +344,15 @@ export function SharedSessionPanel({
       breakGlassOperationRef.current = null
       setBreakGlassReason("")
       toast.success(t("breakGlassGranted"))
-      setBreakGlassEvents(
-        await context.client.listSessionBreakGlassEvents(orgId, sessionId, grant.id)
-      )
-      setBreakGlassEventsGrantId(grant.id)
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("breakGlassFailed"))
+      room.grants.reload()
+      room.audit.reload()
+      setRawEvents({
+        sharedSessionId: sessionId,
+        grantId: grant.id,
+        events: await context.client.listSessionBreakGlassEvents(orgId, sessionId, grant.id),
+      })
+    } catch {
+      toast.error(t("breakGlassFailed"))
     }
   }
 
@@ -598,50 +361,22 @@ export function SharedSessionPanel({
     try {
       const { orgId, sessionId } = session.collaboration
       await context.client.revokeSessionBreakGlassGrant(orgId, sessionId, grantId)
-      if (breakGlassEventsGrantId === grantId) {
-        setBreakGlassEvents([])
-        setBreakGlassEventsGrantId(null)
-      }
+      setRawEvents((held) => (held?.grantId === grantId ? null : held))
       toast.success(t("breakGlassEnded"))
-      await load()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("breakGlassEndFailed"))
+      room.audit.reload()
+    } catch {
+      toast.error(t("breakGlassEndFailed"))
     }
+    room.grants.reload()
   }
 
-  const openBreakGlassGrants = breakGlassGrants.filter(
-    (grant) => grant.revokedAt == null && grant.expiresAt > loadedAt
+  const openBreakGlassGrants = (room.grants.value ?? []).filter(
+    (grant) => grant.revokedAt == null && grant.expiresAt > now
   )
-
-  const deleteSharedConversation = async () => {
-    if (!context || !session.collaboration || !remote) return
-    try {
-      await context.client.deleteSharedSession(
-        session.collaboration.orgId,
-        session.collaboration.sessionId,
-        {
-          operationId: `delete-session:${crypto.randomUUID()}`,
-          baseRevision: remote.revision,
-        }
-      )
-      // The full local teardown, so its live file shares end at once too.
-      await deleteSessionsWithTeardown([session.id])
-      useChatStore.getState().closeSession(session.id)
-      toast.success(t("deleteAccepted"))
-      setOpen(false)
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("deleteFailed"))
-    }
-  }
+  const breakGlassEvents =
+    rawEvents && rawEvents.sharedSessionId === binding?.sessionId ? rawEvents.events : []
 
   const isShared = Boolean(session.collaboration)
-  // Usable while shared chat is offered, and while the server is only out of
-  // reach: the panel already says "offline" and gates its own writes on it.
-  // Otherwise the trigger stays, inert, and names the reason.
-  const availability = useSharedChatAvailability()
-  const featureEnabled = keepsSharedChatRunning(availability)
-  const inertKey = sharedChatInertMessageKey(availability)
-  const inertLabel = inertKey ? t(inertKey) : ""
   // The server's rollout decision for this org and workspace. It can only
   // narrow what detection and the preference allow, and the server re-checks
   // every write regardless; these gates say why before the click, not after.
@@ -651,18 +386,9 @@ export function SharedSessionPanel({
   const tCaps = useTranslations("collabCapabilities")
   const gateReason = (gate: typeof chatGate) =>
     gate.decision?.reason ? tCaps(`reason.${gate.decision.reason}`) : undefined
-  // Every opening loads, whoever opened it — the inline trigger, or a caller
-  // holding `open` (the phone's ⋮ menu), whose change never passes through the
-  // Sheet's own `onOpenChange`.
-  const wasOpenRef = useRef(false)
-  useEffect(() => {
-    const opened = open && featureEnabled && !wasOpenRef.current
-    wasOpenRef.current = open && featureEnabled
-    if (opened) void loadRef.current()
-  }, [open, featureEnabled])
   return (
     <Sheet
-      open={open && featureEnabled}
+      open={visible}
       onOpenChange={(nextOpen) => {
         if (!featureEnabled) return
         setOpen(nextOpen)
@@ -733,7 +459,19 @@ export function SharedSessionPanel({
           </SheetDescription>
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1 px-4 pb-6">
-          {loading ? (
+          {roomRef && copyLeft ? (
+            <div className="space-y-4 py-4" data-testid="shared-copy-left">
+              <p className="text-sm">{t(ENDED_KEYS[copyLeft])}</p>
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={exiting}
+                onClick={() => void removeCopy()}
+              >
+                {t("removeCopy")}
+              </Button>
+            </div>
+          ) : !opened || room.loading ? (
             <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
               <Spinner className="size-4" /> {t("loading")}
             </div>
@@ -741,85 +479,9 @@ export function SharedSessionPanel({
             <p className="py-6 text-sm text-muted-foreground">{t("notConfigured")}</p>
           ) : !isShared ? (
             <div className="space-y-4 py-4">
-              <RadioGroup
-                value={shareMode}
-                onValueChange={(next) => setShareMode(next as "from-now" | "history")}
-                aria-label={t("shareModeLabel")}
-                className="gap-2"
-              >
-                <label className="flex cursor-pointer items-start gap-3 rounded-md border p-2.5 text-sm">
-                  <RadioGroupItem
-                    value="from-now"
-                    className="mt-0.5"
-                    aria-label={t("shareModeFromNow")}
-                  />
-                  <span>
-                    <span className="font-medium">{t("shareModeFromNow")}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {t("shareModeFromNowDescription")}
-                    </span>
-                  </span>
-                </label>
-                <label className="flex cursor-pointer items-start gap-3 rounded-md border p-2.5 text-sm">
-                  <RadioGroupItem
-                    value="history"
-                    className="mt-0.5"
-                    aria-label={t("shareModeHistory")}
-                  />
-                  <span>
-                    <span className="font-medium">{t("shareModeHistory")}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {t("shareModeHistoryDescription")}
-                    </span>
-                  </span>
-                </label>
-              </RadioGroup>
-              {shareMode === "history" ? (
-                <Surface
-                  layer="raised"
-                  className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
-                >
-                  <p className="font-medium">{t("historyWarningTitle")}</p>
-                  <p className="mt-1 text-muted-foreground">
-                    {t("historyWarning", {
-                      messages: summary.messages,
-                      attachments: summary.attachments,
-                    })}
-                  </p>
-                </Surface>
-              ) : (
-                <Surface className="space-y-1 rounded-lg border border-transparent bg-muted/50 p-3">
-                  <ConversationSummaryEditor
-                    label={t("backgroundLabel")}
-                    text={background.text}
-                    onTextChange={background.setText}
-                    generating={background.generating}
-                    fallback={background.fallback}
-                    regenerateLabel={background.text ? undefined : t("backgroundDraft")}
-                    onRegenerate={() =>
-                      void background.generate(readVisibleSessionMessages(session.id))
-                    }
-                    rows={5}
-                  />
-                  <p className="text-xs text-muted-foreground">{t("backgroundHint")}</p>
-                </Surface>
-              )}
-              <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
-                <Label htmlFor="shared-invite-token">{t("inviteToken")}</Label>
-                <Input
-                  id="shared-invite-token"
-                  value={receivedInviteToken}
-                  placeholder={t("inviteTokenPlaceholder")}
-                  onChange={(event) => setReceivedInviteToken(event.target.value)}
-                />
-                <Button
-                  variant="outline"
-                  className="w-full"
-                  disabled={!receivedInviteToken.trim()}
-                  onClick={() => void acceptInvite()}
-                >
-                  {t("acceptInvite")}
-                </Button>
+              <SharedSessionShareForm share={share} disabled={isTeamRoom || !chatGate.canStart} />
+              <Surface className="rounded-lg border border-transparent bg-muted/50 p-3">
+                <SharedInviteTokenForm variant="outline" onJoined={() => setOpen(false)} />
               </Surface>
               {!online ? <p className="text-sm text-muted-foreground">{t("offlineHint")}</p> : null}
               {isTeamRoom ? (
@@ -835,38 +497,27 @@ export function SharedSessionPanel({
                   {gateReason(chatGate)}
                 </p>
               ) : null}
-              {shareMode === "history" ? (
-                <Button
-                  className="w-full gap-2"
-                  disabled={loading || isTeamRoom || !chatGate.canStart}
-                  onClick={() => void requestShareHistory()}
-                  data-testid="shared-convert-and-share"
-                >
-                  <Share2Icon className="size-4" /> {t("convertAndShare")}
-                </Button>
-              ) : (
-                <Button
-                  className="w-full gap-2"
-                  disabled={loading || background.generating || isTeamRoom || !chatGate.canStart}
-                  onClick={() => void shareFromNow()}
-                  data-testid="shared-start-from-now"
-                >
-                  <Share2Icon className="size-4" /> {t("startShared")}
-                </Button>
-              )}
             </div>
           ) : (
             <div className="space-y-6 py-4">
+              {room.failed ? (
+                <div className="flex items-center gap-2 text-sm" role="alert">
+                  <span className="min-w-0 flex-1">{t("loadFailed")}</span>
+                  <Button size="sm" variant="outline" onClick={room.retry}>
+                    {t("retry")}
+                  </Button>
+                </div>
+              ) : null}
               <section className="space-y-3" aria-labelledby="shared-run-heading">
                 <h3 id="shared-run-heading" className="text-sm font-semibold">
                   {t("runCoordination")}
                 </h3>
-                {activeLease ? (
+                {room.lease.value ? (
                   <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
                     <div className="flex items-center gap-2">
                       <Badge>{t("running")}</Badge>
                       <span className="truncate">
-                        {t("runHost", { user: activeLease.holderUserId })}
+                        {t("runHost", { user: room.lease.value.holderUserId })}
                       </span>
                     </div>
                   </Surface>
@@ -900,8 +551,8 @@ export function SharedSessionPanel({
                     ))}
                   </div>
                 ) : null}
-                {myMembership &&
-                myMembership.role !== "viewer" &&
+                {room.me &&
+                room.me.role !== "viewer" &&
                 queue.some((item) => item.status === "queued") ? (
                   <Button
                     variant="outline"
@@ -915,242 +566,96 @@ export function SharedSessionPanel({
               </section>
 
               <section className="space-y-3" aria-labelledby="shared-members-heading">
-                <h3 id="shared-members-heading" className="text-sm font-semibold">
-                  {t("members", { count: members.length })}
-                </h3>
-                {members.map((member) => (
-                  <Surface
-                    key={member.userId}
-                    className="flex items-center gap-2 rounded-lg border border-transparent bg-muted/50 p-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-sm font-medium">
-                        <span className="truncate">{member.displayName || member.userId}</span>
-                        {member.guest ? <Badge variant="outline">{t("guest")}</Badge> : null}
-                        {member.approver ? (
-                          <Badge variant="secondary">{t("approver")}</Badge>
-                        ) : null}
-                      </div>
-                    </div>
-                    {canManage ? (
-                      <>
-                        <Select
-                          value={member.role}
-                          disabled={member.role === "owner" && myMembership?.role !== "owner"}
-                          onValueChange={(value) =>
-                            void updateMember(member, { role: value as SessionRole })
-                          }
-                        >
-                          <SelectTrigger
-                            size="sm"
-                            aria-label={t("roleFor", { user: member.userId })}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ROLES.filter(
-                              (role) =>
-                                (myMembership?.role === "owner" || role !== "owner") &&
-                                (!member.guest || role === "viewer" || role === "member")
-                            ).map((role) => (
-                              <SelectItem key={role} value={role}>
-                                {t(`roles.${role}`)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <Checkbox
-                          checked={member.approver}
-                          disabled={
-                            member.guest || member.role === "owner" || member.role === "maintainer"
-                          }
-                          aria-label={t("toggleApprover", { user: member.userId })}
-                          onCheckedChange={(checked) =>
-                            void updateMember(member, { approver: checked === true })
-                          }
-                        />
-                        {member.userId !== context.userId &&
-                        (member.role !== "owner" || myMembership?.role === "owner") ? (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void removeMember(member.userId)}
-                          >
-                            {t("remove")}
-                          </Button>
-                        ) : null}
-                      </>
-                    ) : (
-                      <Badge variant="outline">{t(`roles.${member.role}`)}</Badge>
-                    )}
-                  </Surface>
-                ))}
+                {binding ? (
+                  <SharedRoomMembers
+                    client={context.client}
+                    orgId={binding.orgId}
+                    sessionId={binding.sessionId}
+                    title={title}
+                    members={room.members}
+                    me={room.me}
+                    canManage={canManage}
+                  />
+                ) : null}
                 {remote && session.collaboration ? (
                   <SharedToolDetailSetting
                     client={context.client}
                     orgId={session.collaboration.orgId}
                     session={remote}
-                    canChange={canManageSettings}
-                    onChanged={setRemote}
+                    canChange={room.may("session.manageSettings")}
+                    onChanged={(next) => room.session.revise(() => next)}
                   />
                 ) : null}
               </section>
 
-              {canReadFiles && session.collaboration ? (
+              {room.may("files.readLive") && session.collaboration ? (
                 <SharedSessionFiles
                   key={`${session.collaboration.orgId}/${session.collaboration.sessionId}`}
                   client={context.client}
                   orgId={session.collaboration.orgId}
                   sessionId={session.collaboration.sessionId}
-                  role={myMembership?.role ?? null}
-                  canRemoveHost={canShareFiles}
+                  role={room.me?.role ?? null}
+                  canRemoveHost={room.may("files.share")}
                 />
               ) : null}
 
-              {canManage ? (
-                <section className="space-y-3" aria-labelledby="shared-invite-heading">
-                  <h3 id="shared-invite-heading" className="text-sm font-semibold">
-                    {t("invite")}
-                  </h3>
-                  <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
-                    <Label htmlFor="shared-invite-user">{t("userId")}</Label>
-                    <Input
-                      id="shared-invite-user"
-                      value={inviteUserId}
-                      placeholder={inviteGuest ? t("guestLinkPlaceholder") : t("userIdPlaceholder")}
-                      onChange={(event) => setInviteUserId(event.target.value)}
-                    />
-                    <div className="flex items-center gap-2">
-                      <Select
-                        value={inviteRole}
-                        onValueChange={(value) => setInviteRole(value as typeof inviteRole)}
-                      >
-                        <SelectTrigger className="flex-1">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {(["viewer", "member", "maintainer"] as const)
-                            .filter((role) => !inviteGuest || role !== "maintainer")
-                            .map((role) => (
-                              <SelectItem key={role} value={role}>
-                                {t(`roles.${role}`)}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                      <Label className="flex items-center gap-2 text-sm">
-                        <Checkbox
-                          checked={inviteGuest}
-                          onCheckedChange={(value) => {
-                            setInviteGuest(value === true)
-                            if (value === true && inviteRole === "maintainer")
-                              setInviteRole("member")
-                          }}
-                        />
-                        {t("guest")}
-                      </Label>
-                    </div>
-                    <Button
-                      className="w-full"
-                      disabled={(!inviteGuest && !inviteUserId.trim()) || !chatGate.canStart}
-                      title={chatGate.canStart ? undefined : gateReason(chatGate)}
-                      onClick={() => void createInvite()}
-                    >
-                      {t("createInvite")}
-                    </Button>
-                    {lastInviteToken ? (
-                      <Button
-                        variant="outline"
-                        className="w-full gap-2"
-                        onClick={() => {
-                          void copyTextToClipboard(lastInviteToken)
-                          toast.success(t("inviteCopied"))
-                        }}
-                      >
-                        <CopyIcon className="size-4" /> {t("copyInvite")}
-                      </Button>
-                    ) : null}
-                    {invites
-                      .filter((invite) => invite.status === "pending")
-                      .map((invite) => (
-                        <div key={invite.id} className="flex items-center gap-2 text-xs">
-                          <span className="flex-1">{invite.targetUserId || t("guest")}</span>
-                          <span>
-                            {invite.expiresAt <= loadedAt
-                              ? t("inviteExpired")
-                              : t("inviteExpires", {
-                                  date: new Date(invite.expiresAt).toLocaleString(),
-                                })}
-                          </span>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void revokeInvite(invite.id)}
-                          >
-                            {t("revokeInvite")}
-                          </Button>
-                        </div>
-                      ))}
-                    {invites.length ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t("pendingInvites", {
-                          count: invites.filter((invite) => invite.status === "pending").length,
-                        })}
-                      </p>
-                    ) : null}
-                  </Surface>
-                </section>
+              {canManage && binding ? (
+                <SharedRoomInvites
+                  client={context.client}
+                  orgId={binding.orgId}
+                  sessionId={binding.sessionId}
+                  invites={room.invites}
+                  created={createdInvite}
+                  onCreated={setCreatedInvite}
+                  blocked={chatGate.canStart ? undefined : { reason: gateReason(chatGate) }}
+                />
               ) : null}
 
               <section className="space-y-3" aria-labelledby="shared-approvals-heading">
                 <h3 id="shared-approvals-heading" className="text-sm font-semibold">
                   {t("approvals")}
                 </h3>
-                {approvals.filter((approval) => approval.status === "pending").length === 0 ? (
+                {pendingApprovals.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{t("noPendingApprovals")}</p>
                 ) : (
-                  approvals
-                    .filter((approval) => approval.status === "pending")
-                    .map((approval) => {
-                      const allowed = authorizeSessionAction(
-                        myMembership,
-                        approval.risk === "high" ? "run.approveHighRisk" : "run.approveOrdinary",
-                        remote?.policyRevision ?? 0
-                      ).allowed
-                      return (
-                        <Surface
-                          key={approval.id}
-                          className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="min-w-0 flex-1 truncate font-medium">
-                              {approval.action}
-                            </span>
-                            <Badge variant={approval.risk === "high" ? "destructive" : "secondary"}>
-                              {t(`risk.${approval.risk}`)}
-                            </Badge>
+                  pendingApprovals.map((approval) => {
+                    const allowed = room.may(
+                      approval.risk === "high" ? "run.approveHighRisk" : "run.approveOrdinary"
+                    )
+                    return (
+                      <Surface
+                        key={approval.id}
+                        className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate font-medium">
+                            {approval.action}
+                          </span>
+                          <Badge variant={approval.risk === "high" ? "destructive" : "secondary"}>
+                            {t(`risk.${approval.risk}`)}
+                          </Badge>
+                        </div>
+                        {allowed ? (
+                          <div className="mt-3 flex gap-2">
+                            <Button
+                              size="sm"
+                              className="gap-1"
+                              onClick={() => void resolveApproval(approval, "approved")}
+                            >
+                              <CheckIcon className="size-3.5" /> {t("approve")}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void resolveApproval(approval, "denied")}
+                            >
+                              {t("deny")}
+                            </Button>
                           </div>
-                          {allowed ? (
-                            <div className="mt-3 flex gap-2">
-                              <Button
-                                size="sm"
-                                className="gap-1"
-                                onClick={() => void resolveApproval(approval, "approved")}
-                              >
-                                <CheckIcon className="size-3.5" /> {t("approve")}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => void resolveApproval(approval, "denied")}
-                              >
-                                {t("deny")}
-                              </Button>
-                            </div>
-                          ) : null}
-                        </Surface>
-                      )
-                    })
+                        ) : null}
+                      </Surface>
+                    )
+                  })
                 )}
               </section>
 
@@ -1204,7 +709,7 @@ export function SharedSessionPanel({
                 </section>
               ) : null}
 
-              {isOrgAdmin ? (
+              {room.isOrgAdmin ? (
                 <section className="space-y-3" aria-labelledby="shared-break-glass-heading">
                   <h3 id="shared-break-glass-heading" className="text-sm font-semibold">
                     {t("breakGlass")}
@@ -1263,92 +768,64 @@ export function SharedSessionPanel({
                 </section>
               ) : null}
 
-              {myMembership ? (
+              {room.me ? (
                 <div className="space-y-2">
-                  {myMembership.role === "owner" &&
-                  members.filter((member) => member.role === "owner").length === 1 ? (
+                  {isLastOwner ? (
                     <p className="text-sm text-muted-foreground">{t("transferBeforeLeaving")}</p>
                   ) : null}
                   <Button
                     variant="outline"
                     className="w-full"
-                    disabled={
-                      myMembership.role === "owner" &&
-                      members.filter((member) => member.role === "owner").length === 1
-                    }
-                    onClick={() => void leaveConversation()}
+                    disabled={isLastOwner || exiting}
+                    onClick={() => setConfirming("leave")}
                   >
                     {t("leaveConversation")}
                   </Button>
                 </div>
               ) : null}
-              {canDelete ? (
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
-                    <Button variant="destructive" className="w-full">
-                      {t("deleteConversation")}
-                    </Button>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent>
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>{t("deleteTitle")}</AlertDialogTitle>
-                      <AlertDialogDescription>{t("deleteWarning")}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>{t("cancelDelete")}</AlertDialogCancel>
-                      <AlertDialogAction onClick={() => void deleteSharedConversation()}>
-                        {t("confirmDelete")}
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
+              {room.may("session.delete") ? (
+                <Button
+                  variant="destructive"
+                  className="w-full"
+                  disabled={exiting}
+                  onClick={() => setConfirming("delete")}
+                >
+                  {t("deleteConversation")}
+                </Button>
               ) : null}
             </div>
           )}
         </ScrollArea>
       </SheetContent>
-      {/* Controlled rather than triggered: the scan runs async after the click,
-          so the dialog cannot be a child of the button that asks for it. */}
       <AlertDialog
-        open={shareWarningRefs !== null}
+        open={confirming !== null}
         onOpenChange={(next) => {
-          if (!next) setShareWarningRefs(null)
+          if (!next) setConfirming(null)
         }}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("shareReferencesTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {/* An empty list is only reached when the scan itself failed —
-                  claiming "0 embedded snapshots" would state the one thing we
-                  do not know. */}
-              {shareWarningRefs && shareWarningRefs.length > 0
-                ? t("shareReferencesWarning", { count: shareWarningRefs.length })
-                : t("shareReferencesWarningUnknown")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {shareWarningRefs && shareWarningRefs.length > 0 ? (
-            <ul className="max-h-48 space-y-1 overflow-auto text-sm">
-              {shareWarningRefs.map((ref, index) => (
-                <li key={`${ref.entityKind}:${ref.sessionId ?? index}`} className="truncate">
-                  {ref.title}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("shareReferencesCancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setShareWarningRefs(null)
-                void shareHistory()
-              }}
-            >
-              {t("shareReferencesConfirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
+        {confirming ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {confirming === "leave" ? t("leaveTitle", { title }) : t("deleteTitle")}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t(confirming === "leave" ? "leaveWarning" : "deleteWarning")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={confirming === "leave" ? leaveConversation : deleteSharedConversation}
+              >
+                {t(confirming === "leave" ? "confirmLeave" : "confirmDelete")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
       </AlertDialog>
+      <SharedSessionShareReview share={share} />
     </Sheet>
   )
 }

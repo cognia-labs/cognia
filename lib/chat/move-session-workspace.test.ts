@@ -66,6 +66,20 @@ describe("planSessionMove", () => {
     expect(plan.executionContext.location).toBe("local")
   })
 
+  it("refuses a shared conversation, whose room's workspace the server decides (W08)", () => {
+    const collaboration = {
+      orgId: "org",
+      workspaceId: "project-a",
+      sessionId: "room",
+      policyRevision: 1,
+      syncCursor: 0,
+    }
+    expect(planSessionMove({ ...base, session: { ...session, collaboration } })).toEqual({
+      ok: false,
+      reason: "session-shared",
+    })
+  })
+
   it("refuses while a turn is in flight", () => {
     // The running turn holds a bundle turn lease against the old workspace;
     // re-pointing underneath it settles its patches into a directory nobody is

@@ -1090,6 +1090,32 @@ describe("shared withheld parts", () => {
     expect(note.textContent).toContain("sharedAttachmentUnavailableNamed")
     expect(note.querySelector("button, a, input")).toBeNull()
   })
+
+  it("says a shared attachment is still on its way", () => {
+    const msg = {
+      id: "shared-attachment-2",
+      role: "user",
+      parts: [
+        {
+          type: "data-shared-attachment-pending",
+          data: {
+            attachmentId: "att_1",
+            file: {
+              type: "file",
+              filename: "notes.txt",
+              url: "cognia://shared-attachment/att_1",
+            },
+          },
+        },
+      ],
+    } as unknown as UIMessage
+
+    render(<MessageRenderer message={msg} />)
+
+    const note = screen.getByRole("note")
+    expect(note.getAttribute("data-inert")).toBe("shared-attachment-pending")
+    expect(note.textContent).toContain("sharedAttachmentPendingNamed")
+  })
 })
 
 describe("memory transparency chips", () => {

@@ -36,7 +36,10 @@ import { hasActiveRemovalLease, readRemovalMarker } from "@/lib/workspace/worksp
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
 
 /** What a surface needs to offer a move. The writer takes only the id. */
-export type MovableSession = Pick<ChatSession, "id" | "projectId" | "handoffLock" | "archivedAt">
+export type MovableSession = Pick<
+  ChatSession,
+  "id" | "projectId" | "handoffLock" | "archivedAt" | "collaboration"
+>
 
 /**
  * The conversation's own row. A list row is a projection without

@@ -63,3 +63,18 @@ it("keeps what was read, and when, over a failed read until one succeeds", async
     now.mockRestore()
   }
 })
+
+it("never lets an answer asked for before a write replace what the write answered", async () => {
+  const answers: ((value: string) => void)[] = []
+  const ask = jest.fn(() => new Promise<string>((resolve) => answers.push(resolve)))
+  const { result } = renderHook(() => useServerAnswer(context, "q", [], ask))
+  await act(async () => answers[0]("viewer"))
+  act(() => result.current.reload())
+  act(() => result.current.revise(() => "member"))
+  expect(result.current.value).toBe("member")
+  expect(ask).toHaveBeenCalledTimes(3)
+  await act(async () => answers[1]("viewer"))
+  expect(result.current.value).toBe("member")
+  await act(async () => answers[2]("member, as listed"))
+  expect(result.current.value).toBe("member, as listed")
+})

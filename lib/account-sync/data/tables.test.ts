@@ -139,6 +139,8 @@ describe("account sync table policies", () => {
     expect(TABLE_POLICIES.sessions.fields.engineSession).toBe("local")
     expect(TABLE_POLICIES.sessions.fields.hostBinding).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("hostBinding")
+    expect(TABLE_POLICIES.sessions.fields.sharingAttempt).toBe("local")
+    expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("sharingAttempt")
     expect(TABLE_POLICIES.sessions.fields.importLocator).toBe("local")
     expect(syncedFields(TABLE_POLICIES.sessions)).not.toContain("importLocator")
     expect(TABLE_POLICIES.sessions.fields.platformBinding).toBe("local")

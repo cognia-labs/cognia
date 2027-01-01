@@ -1,67 +1,31 @@
 import { startToolExecutionRun, LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { SharedChatTeamSessionUnsupportedError } from "./shared-chat-conversion"
 import { shareConversationFromNow } from "./shared-chat-from-now"
+import { SharedChatTeamSessionUnsupportedError } from "./shared-import-batch"
+import {
+  createFakeSharedChatServer,
+  type FakeSharedChatServer,
+} from "./testing/fake-shared-chat-server"
 
 jest.mock("./shared-chat-feature", () => ({ assertSharedChatClientEnabled: jest.fn() }))
-jest.mock("./shared-chat-sync", () => ({
-  syncSharedSession: jest.fn(async (_client, orgId: string, sessionId: string) => {
-    const { getDb: db } = jest.requireActual("@/lib/db/schema")
-    const id = `shared:${orgId}:${sessionId}`
-    await db().sessions.put({
-      id,
-      projectId: "workspace_1",
-      title: "Private history",
-      kind: "direct",
-      createdAt: 10,
-      updatedAt: 10,
-      collaboration: {
-        orgId,
-        workspaceId: "workspace_1",
-        sessionId,
-        policyRevision: 1,
-        syncCursor: 0,
-      },
-    })
-    return { session: { id: sessionId }, members: [], events: [], localSessionId: id, cursor: 0 }
-  }),
-}))
 
 const dbFixture = createDbTestFixture()
-
-function activeSession(patch = {}) {
-  return {
-    id: "shared_1",
-    orgId: "org_1",
-    workspaceId: "workspace_1",
-    title: "Private history",
-    status: "active",
-    createdBy: { kind: "human", id: "user_1" },
-    createdAt: 10,
-    updatedAt: 10,
-    revision: 1,
-    policyRevision: 1,
-    ...patch,
-  }
-}
-
-function fakeClient(session = activeSession()) {
-  return {
-    createSharedSession: jest.fn().mockResolvedValue(session),
-    appendSessionEvent: jest.fn().mockResolvedValue({ id: "event_1", sequence: 1 }),
-    getSharedSession: jest.fn(),
-    listSessionMembers: jest.fn(),
-    listSessionEvents: jest.fn(),
-  }
-}
 
 const input = {
   localSessionId: "local_1",
   orgId: "org_1",
   workspaceId: "workspace_1",
-  attemptId: "attempt_1",
+  backgroundHeading: "Background",
 }
+const share = (
+  server: FakeSharedChatServer,
+  patch: Partial<typeof input & { background: string }> = {}
+) => shareConversationFromNow(server.client as never, { ...input, ...patch })
+const attemptOf = async () => (await getDb().sessions.get("local_1"))?.sharingAttempt
+/** What the room's messages say now. */
+const said = (server: FakeSharedChatServer) =>
+  server.rooms().flatMap((room) => server.transcript(room.id).map(([, text]) => text))
 
 describe("share a conversation from now on", () => {
   beforeAll(dbFixture.initialize)
@@ -88,72 +52,115 @@ describe("share a conversation from now on", () => {
   afterAll(dbFixture.dispose)
 
   it("creates an empty active session and uploads nothing from the private history", async () => {
-    const client = fakeClient()
-    const result = await shareConversationFromNow(client as never, input)
-
-    expect(client.createSharedSession).toHaveBeenCalledWith("org_1", "workspace_1", {
-      title: "Private history",
-      importing: false,
-      operationId: "chat-share-from-now:local_1:attempt_1:create",
-    })
-    expect(client.appendSessionEvent).not.toHaveBeenCalled()
-    expect(JSON.stringify(client.createSharedSession.mock.calls)).not.toContain("private earlier")
-    expect(result.localSessionId).toBe("shared:org_1:shared_1")
+    const server = createFakeSharedChatServer()
+    const result = await share(server)
+    const [room] = server.rooms()
+    expect(room).toMatchObject({ title: "Private history", status: "active" })
+    expect(server.events(room.id)).toEqual([])
+    expect(result).toMatchObject({ localSessionId: `shared:${room.id}`, session: { id: room.id } })
   })
 
   it("leaves the private conversation untouched and links the branch to it", async () => {
     const before = await getDb().sessions.get("local_1")
-    const result = await shareConversationFromNow(fakeClient() as never, input)
-
+    const result = await share(createFakeSharedChatServer())
     expect(await getDb().sessions.get("local_1")).toEqual(before)
     expect(await getDb().messages.where("sessionId").equals("local_1").count()).toBe(1)
     expect((await getDb().sessions.get(result.localSessionId))?.parentSessionId).toBe("local_1")
   })
 
-  it("posts the confirmed background as the owner's first message, content-addressed", async () => {
-    const client = fakeClient()
-    await shareConversationFromNow(client as never, {
-      ...input,
-      background: "  Background\n\nWe chose Postgres.  ",
-    })
-
-    expect(client.appendSessionEvent).toHaveBeenCalledTimes(1)
-    const event = client.appendSessionEvent.mock.calls[0][2]
-    expect(event.operationId).toMatch(
-      /^chat-share-from-now:local_1:attempt_1:background:[0-9a-f]{64}$/
-    )
-    expect(event.payload).toEqual({
-      messageId: event.operationId,
-      role: "user",
-      parts: [{ type: "text", text: "Background\n\nWe chose Postgres." }],
-    })
-  })
-
-  it("replays the identical background on a retry after a lost response", async () => {
-    const client = fakeClient()
-    client.appendSessionEvent.mockRejectedValueOnce(new Error("socket hang up"))
-    const retryInput = { ...input, background: "We chose Postgres." }
-    await expect(shareConversationFromNow(client as never, retryInput)).rejects.toThrow()
-    await shareConversationFromNow(client as never, retryInput)
-
-    const [first, second] = client.appendSessionEvent.mock.calls.map((call) => call[2])
-    expect(second).toEqual(first)
-    expect(client.createSharedSession.mock.calls[1]).toEqual(
-      client.createSharedSession.mock.calls[0]
-    )
+  it("posts the confirmed background under its heading as the owner's first message", async () => {
+    const server = createFakeSharedChatServer()
+    const { localSessionId } = await share(server, { background: "  We chose Postgres.  " })
+    expect(said(server)).toEqual(["Background\n\nWe chose Postgres."])
+    const [message] = await getDb().messages.where("sessionId").equals(localSessionId).toArray()
+    expect(message).toMatchObject({ role: "user", senderId: "user_1" })
   })
 
   it("posts nothing for a blank background", async () => {
-    const client = fakeClient()
-    await shareConversationFromNow(client as never, { ...input, background: "   " })
-    expect(client.appendSessionEvent).not.toHaveBeenCalled()
+    const server = createFakeSharedChatServer()
+    await share(server, { background: "   " })
+    expect(server.client.appendSessionEvent).not.toHaveBeenCalled()
+  })
+
+  describe("a share that was interrupted (C05)", () => {
+    /** Lose the answer of the next call, after the server did the work. */
+    function loseAnswer(method: jest.Mock) {
+      const answer = method.getMockImplementation()!
+      method.mockImplementationOnce(async (...args: unknown[]) => {
+        await answer(...args)
+        throw new TypeError("connection lost")
+      })
+    }
+
+    it.each([
+      ["the room", "createSharedSession"],
+      ["the background", "appendSessionEvent"],
+      ["the first pull", "getSharedSession"],
+    ] as const)(
+      "goes on with one room and one background when %s's answer is lost",
+      async (_step, method) => {
+        const server = createFakeSharedChatServer()
+        loseAnswer(server.client[method] as jest.Mock)
+        await expect(share(server, { background: "We chose Postgres." })).rejects.toThrow(
+          "connection lost"
+        )
+        // Nothing but the row survives a restart; it names the attempt and the text.
+        expect(await attemptOf()).toMatchObject({
+          kind: "from-now",
+          background: "We chose Postgres.",
+        })
+        const result = await share(server, { background: "We chose Postgres." })
+        expect(server.rooms()).toHaveLength(1)
+        expect(said(server)).toEqual(["Background\n\nWe chose Postgres."])
+        expect(result.session.id).toBe(server.rooms()[0].id)
+        expect(await attemptOf()).toBeUndefined()
+      }
+    )
+
+    it("corrects a background edited before the retry instead of posting a second one", async () => {
+      const server = createFakeSharedChatServer()
+      for (const [background, method] of [
+        ["A", "appendSessionEvent"],
+        ["B", "appendSessionEvent"],
+      ] as const) {
+        loseAnswer(server.client[method] as jest.Mock)
+        await expect(share(server, { background })).rejects.toThrow("connection lost")
+      }
+      await share(server, { background: "A" })
+      expect(said(server)).toEqual(["Background\n\nA"])
+    })
+
+    it("takes the background back when it was cleared, and can post one again", async () => {
+      const server = createFakeSharedChatServer()
+      loseAnswer(server.client.appendSessionEvent as jest.Mock)
+      await expect(share(server, { background: "A" })).rejects.toThrow("connection lost")
+      loseAnswer(server.client.getSharedSession as jest.Mock)
+      await expect(share(server)).rejects.toThrow("connection lost")
+      expect(said(server)).toEqual([])
+      await share(server, { background: "B" })
+      expect(said(server)).toEqual(["Background\n\nB"])
+    })
+
+    it("gives up the room of another workspace", async () => {
+      const server = createFakeSharedChatServer()
+      loseAnswer(server.client.getSharedSession as jest.Mock)
+      await expect(share(server)).rejects.toThrow("connection lost")
+      await share(server, { workspaceId: "workspace_2" })
+      expect(server.rooms()).toMatchObject([{ workspaceId: "workspace_2" }])
+    })
+
+    it("starts a new room for the next share once this one is done", async () => {
+      const server = createFakeSharedChatServer()
+      await share(server)
+      await share(server)
+      expect(server.rooms()).toHaveLength(2)
+    })
   })
 
   it("refuses a team conversation and an already shared one", async () => {
     await getDb().sessions.update("local_1", { kind: "team" })
-    await expect(shareConversationFromNow(fakeClient() as never, input)).rejects.toBeInstanceOf(
-      SharedChatTeamSessionUnsupportedError
-    )
+    const server = createFakeSharedChatServer()
+    await expect(share(server)).rejects.toBeInstanceOf(SharedChatTeamSessionUnsupportedError)
     await getDb().sessions.update("local_1", {
       kind: "direct",
       collaboration: {
@@ -164,14 +171,19 @@ describe("share a conversation from now on", () => {
         syncCursor: 0,
       },
     })
-    await expect(shareConversationFromNow(fakeClient() as never, input)).rejects.toThrow(
-      "already shared"
-    )
+    await expect(share(server)).rejects.toThrow("already shared")
+    expect(server.requests()).toBe(0)
   })
 
-  it("stops when the server did not open an active session", async () => {
-    const client = fakeClient(activeSession({ status: "importing" }))
-    await expect(shareConversationFromNow(client as never, input)).rejects.toThrow("did not open")
-    expect(client.appendSessionEvent).not.toHaveBeenCalled()
+  it("forgets a room the server no longer opens, so the next try makes another", async () => {
+    const server = createFakeSharedChatServer()
+    const create = server.client.createSharedSession.getMockImplementation()!
+    server.client.createSharedSession.mockImplementationOnce(async (...args) => ({
+      ...(await create(...args)),
+      status: "archived",
+    }))
+    await expect(share(server, { background: "A" })).rejects.toThrow("did not open")
+    expect(server.client.appendSessionEvent).not.toHaveBeenCalled()
+    expect(await attemptOf()).toBeUndefined()
   })
 })
