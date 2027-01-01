@@ -2017,6 +2017,8 @@
     "provenanceCitedMessages": "Cited messages",
     "sessionActions": "Conversation actions",
     "findInConversation": "Find in conversation",
+    "enterFocus": "Focus mode",
+    "exitFocus": "Leave focus mode",
     "workingDirLabel": "Working directory",
     "workingDirPlaceholder": "/path/to/project",
     "workingDirSsh": "Works in {path} on the SSH machine. This conversation has no working directory on this computer.",

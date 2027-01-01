@@ -24,6 +24,8 @@
     "switchToLight": "Switch to light theme",
     "toggleDesktopPet": "Toggle desktop pet",
     "toggleSidebar": "Toggle sidebar",
+    "toggleFocusMode": "Toggle focus mode",
+    "toggleFocusModeHint": "Hide the navigation rail and the conversation list",
     "openFolderNeedsHost": "Pair with a host to browse folders. This device has no filesystem to open.",
     "newWorkspace": "New workspace",
     "adoptWorkspaces": "Adopt detected folders",

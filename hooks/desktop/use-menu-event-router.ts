@@ -45,6 +45,7 @@ import {
   setLanguageAction,
   setThemeAction,
   toggleFullscreenAction,
+  toggleFocusModeAction,
   toggleGuildRailAction,
   toggleReduceMotionAction,
   toggleSidebarAction,
@@ -156,6 +157,9 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions): void {
             break
           case "toggle-guild-rail":
             toggleGuildRailAction()
+            break
+          case "toggle-focus-mode":
+            toggleFocusModeAction(router)
             break
           case "toggle-status-bar":
             toggleStatusBarAction()

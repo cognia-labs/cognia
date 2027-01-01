@@ -11,6 +11,7 @@
 import { useCallback, type ReactNode, type Ref } from "react"
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@/components/ui/resizable"
 import { ChatPane, type ChatPaneProps } from "./chat-view"
+import { PanePositionContext } from "./pane-position"
 import type { ComposerHandle } from "./composer"
 import type { ComposerTurnMetadata } from "../../lib/chat/turn-metadata"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
@@ -257,11 +258,15 @@ export function ChatPaneGroup({
       {effectiveSplitId ? (
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           <ResizablePanel defaultSize="50%" minSize="25%" className="flex min-h-0 flex-col">
-            {renderPane(activeSessionId, true)}
+            <PanePositionContext value="first">
+              {renderPane(activeSessionId, true)}
+            </PanePositionContext>
           </ResizablePanel>
           <ResizableHandle withHandle />
           <ResizablePanel defaultSize="50%" minSize="25%" className="flex min-h-0 flex-col">
-            {renderPane(effectiveSplitId, false, undefined, () => setSplitSessionId(null))}
+            <PanePositionContext value="last">
+              {renderPane(effectiveSplitId, false, undefined, () => setSplitSessionId(null))}
+            </PanePositionContext>
           </ResizablePanel>
         </ResizablePanelGroup>
       ) : (

@@ -46,6 +46,10 @@ import {
   ConversationNarrowedEmptyState,
   type SearchWidening,
 } from "@/components/chat/conversation-list-empty-state"
+import {
+  ConversationListToggle,
+  LIST_CONTROL_CLASS,
+} from "@/components/shell/conversation-list-toggle"
 import { EmptyArchiveDialog } from "@/components/chat/empty-archive-dialog"
 import {
   collapseKeyForView,
@@ -69,8 +73,10 @@ import {
   useConversationListModel,
 } from "@/hooks/chat/use-conversation-list-model"
 import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
+import { useNeedsYouLines } from "@/hooks/chat/use-needs-you-lines"
 import {
   conversationRowAttention,
+  type ConversationAttention,
   type ConversationRowAttention,
 } from "@/lib/chat/conversation-attention"
 import { useConversationOrderFreeze } from "@/hooks/chat/use-conversation-order-freeze"
@@ -106,15 +112,15 @@ import {
 } from "@/components/shell/title-bar-outlets"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { usePlatform } from "@/hooks/use-platform"
+import { useSidebarPeekStore } from "@/stores/ui/sidebar-peek-store"
 import { formatKeybinding, toAriaKeyShortcuts } from "@/lib/shortcuts/utils"
 import type { Chord } from "@/lib/shortcuts/types"
+import { useShellHasTitleBar } from "@/hooks/shell/use-shell-has-title-bar"
 import { useSidebarPeek } from "@/hooks/shell/use-sidebar-peek"
 import { SidebarPeekEdge, SidebarPeekFrame } from "@/components/shell/sidebar-peek-panel"
 import { useReportShellColumn } from "@/hooks/shell/use-report-shell-column"
 import { useMutedTeamIds } from "@/hooks/shell/use-team-mute"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
-import { SidebarRow } from "@/components/shell/sidebar-row"
 import { SidebarRowsScope } from "@/components/shell/sidebar-row-roving"
 import {
   GuildMutedGlyph,
@@ -130,7 +136,7 @@ import {
   browsedUnreadScope,
   type GuildUnreadScope,
 } from "@/hooks/shell/use-guild-unread"
-import { NavigationIcon, TeamNavigationIcon } from "@/components/shell/navigation-icon"
+import { AvatarBadge } from "@/components/shared/avatar-badge"
 import { WorkspaceContextBar } from "@/components/workspace/workspace-context-bar"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { densitySurfaceProps } from "@/lib/appearance/density-applier"
@@ -262,7 +268,6 @@ import {
   MenuIcon,
   MessagesSquareIcon,
   MoreHorizontalIcon,
-  PanelLeftCloseIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
@@ -377,9 +382,8 @@ const STICKY_SECTION_HEADER = "sticky top-0 z-10 bg-background/95"
  */
 const SECTION_TRIGGER_CLASS =
   "h-6 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-1.5 text-left font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground data-[state=open]:text-foreground/80"
-const SECTION_LABEL_CLASS = "truncate text-[11px] font-semibold tracking-wider uppercase"
-const SECTION_COUNT_CLASS =
-  "shrink-0 rounded-pill bg-muted-foreground/10 px-1.5 py-px text-[10px] leading-4 font-medium text-muted-foreground/80 tabular-nums"
+const SECTION_LABEL_CLASS = "truncate text-xs font-normal"
+const SECTION_COUNT_CLASS = "shrink-0 text-xs font-normal tabular-nums"
 
 /** Chevron for a collapsible section: points right when folded, down when open. */
 function SectionChevron({ collapsed }: { collapsed: boolean }) {
@@ -407,8 +411,8 @@ function estimateRowHeight(
   showPreview: boolean,
   hasMetadata: boolean
 ): number {
-  const line = 18 // one 16px secondary line + the 2px column gap
-  return (density === "compact" ? 28 : 36) + (showPreview ? line : 0) + (hasMetadata ? line : 0)
+  const line = 16
+  return (density === "compact" ? 24 : 30) + (showPreview ? line : 0) + (hasMetadata ? line : 0)
 }
 
 /** A row with no hand order to step through offers no Move up / Move down. */
@@ -651,41 +655,35 @@ export function ChannelList(props: Props) {
   // same reason — including the part where the flag has to be raised during
   // render so the class and the new width reach the DOM in one commit.
   const animatingCollapse = useEdgePanelTransition(sidebarCollapsed, { element: asideRef })
-  // "Expanded desktop workspace rail": the left-edge rail while open (or
-  // riding its collapse animation). This is what `merged` used to read off the
-  // projection outlet — but the web shell can run with no title bar at all
-  // (`webTitleBarEnabled`, default off), and the rail's merged layout is a
-  // property of the *column*, not of whether a bar sits above it.
-  const railExpanded =
-    (!sidebarCollapsed || animatingCollapse) && !isNarrow && sidebarSide === "left"
-  // The rail's header renders into the title bar's *start* outlet — the
-  // leading column's zone; on the right edge there is no such zone to take
-  // (the end zone belongs to the artifact dock's header), so the sidebar keeps
-  // its own 40px header there and the icon column stays beside it, unfolded.
-  // The bar sizes that outlet from the width reported below. With no bar the
-  // outlet stays `null` and the header draws inline — the same content, in the
-  // rail's own top row.
+  // The expanded rail's branch chip renders into the title bar's *start*
+  // outlet, the leading column's zone. On the right edge there is no such zone
+  // to take (the end zone belongs to the artifact dock's header), and with no
+  // bar the outlet stays `null`: the rail then draws no header of its own
+  // above the row of controls every placement starts with. The bar sizes the
+  // outlet from the width reported below.
   const headerOutlet = useTitleBarProjection("start", {
     // Keep the header projected for the length of the collapse animation, not
     // just while the rail is open: the bar's start outlet clips it
     // progressively as the column beneath shrinks, which is what lets the
     // workspace bar ride the gesture instead of vanishing on its first frame.
-    active: railExpanded,
+    active: (!sidebarCollapsed || animatingCollapse) && !isNarrow && sidebarSide === "left",
   })
-  const platform = usePlatform()
-  const webTitleBarEnabled = useUIStore((s) => s.webTitleBarEnabled)
-  // Mirrors the app shell's mount decision (`desktop-app-shell.tsx`): the bar
-  // exists on Tauri unconditionally and on the web only when enabled.
-  const shellHasTitleBar = platform === "tauri" || (platform === "web" && webTitleBarEnabled)
-  // The expanded desktop rail is the workspace sidebar: it draws every chat
-  // scope as one tree, beside the 56px icon column that carries the shell
-  // navigation on every route (ADR-0270 §2). Its title projects into the bar
-  // when there is one; on the bar-less web shell it draws no header row.
-  // The scope check keeps the invariant the outlet used to imply: a rail
-  // mounted outside the chat workspace (or with the scope turned off, like
-  // the mobile Sheet) keeps the compact reading on every platform.
-  const inScope = useTitleBarProjectionScope()
-  const merged = railExpanded && inScope && (headerOutlet !== null || !shellHasTitleBar)
+  const shellHasTitleBar = useShellHasTitleBar()
+  // In the chat workspace the rail is one list wherever it stands: open on
+  // either edge, or floating as the collapsed rail's peek. It draws every chat
+  // scope as one tree, beside the icon column that carries the shell
+  // navigation on every route (ADR-0270 §2). A list mounted outside the
+  // workspace (or with the scope turned off, like the mobile Sheet) keeps the
+  // compact reading.
+  const merged = useTitleBarProjectionScope()
+  // The title bar has the toggle when there is one. Without it the rail's own
+  // first row carries it, in the place the chat header's toggle takes once the
+  // rail is gone; in the peek that control is how the float is kept.
+  const toggle: RailToggle | null = sidebarCollapsed
+    ? "expand"
+    : shellHasTitleBar
+      ? null
+      : "collapse"
   useReportShellColumn(
     "sidebar",
     asideRef,
@@ -699,11 +697,18 @@ export function ChannelList(props: Props) {
   const peekArmed =
     sidebarCollapsed && !animatingCollapse && peekPreference && hasHover && !isNarrow
   const peek = useSidebarPeek({ enabled: peekArmed })
-  const { close: closePeek } = peek
-  const pinSidebar = useCallback(() => {
+  const { close: closePeek, edgeHandlers: peekHandle } = peek
+  // The rail's conversations button floats the list as its edge does.
+  const setPeekHandle = useSidebarPeekStore((s) => s.setHandle)
+  useEffect(() => {
+    if (!peekArmed) return
+    setPeekHandle(peekHandle)
+    return () => setPeekHandle(null)
+  }, [peekArmed, peekHandle, setPeekHandle])
+  const toggleRail = useCallback(() => {
     closePeek()
-    setSidebarCollapsed(false)
-  }, [closePeek, setSidebarCollapsed])
+    setSidebarCollapsed(!sidebarCollapsed)
+  }, [closePeek, setSidebarCollapsed, sidebarCollapsed])
 
   // Passed down as `onSelect`, this feeds `handleSessionSelect` and from there
   // every memoized <SessionRow>, so its identity is the rows' identity. It is
@@ -785,6 +790,9 @@ export function ChannelList(props: Props) {
           : sidebarSide === "right"
             ? "border-l"
             : "border-r",
+        // The chat pane beside it is a stacking context of its own (wallpaper,
+        // `globals.css`) and comes later, so the flyout has to outrank it.
+        peekArmed && "z-20",
         // Clip during collapse (and while animating) so the fixed-width inner
         // layer is hidden rather than spilling; leave it un-clipped when idle
         // so the resize handle can protrude past the right edge. Armed for a
@@ -831,7 +839,6 @@ export function ChannelList(props: Props) {
         open={peek.open}
         side={sidebarSide}
         width={width}
-        onPin={pinSidebar}
         onMouseEnter={peek.panelHandlers.onMouseEnter}
         onMouseLeave={peek.panelHandlers.onMouseLeave}
       >
@@ -840,6 +847,9 @@ export function ChannelList(props: Props) {
           onSelect={handleSelect}
           headerOutlet={headerOutlet}
           merged={merged}
+          side={sidebarSide}
+          toggle={toggle}
+          onToggle={toggleRail}
         />
       </SidebarPeekFrame>
       {!sidebarCollapsed && (
@@ -936,9 +946,18 @@ function SidebarResizeHandle({
  */
 const ChannelListBody = memo(ChannelListBodyImpl)
 
+/**
+ * What the toggle in the rail's first row does: fold the open rail away, or
+ * keep the one that is only floating as the collapsed rail's peek.
+ */
+type RailToggle = "collapse" | "expand"
+
 function ChannelListBodyImpl({
   headerOutlet = null,
   merged = false,
+  side = "left",
+  toggle = null,
+  onToggle,
   surface = "rail",
   sessions,
   loading,
@@ -983,13 +1002,17 @@ function ChannelListBodyImpl({
    */
   headerOutlet?: HTMLElement | null
   /**
-   * "This rail is the expanded desktop workspace sidebar" — it draws every
-   * chat scope as one tree, and its header is the branch row (projected into
-   * the bar when one exists, absent on the bar-less web shell). Computed by
-   * the outer `ChannelList`, which owns the collapse animation and the
-   * platform read; the Sheet never passes it.
+   * "This is the desktop workspace's rail" — it draws every chat scope as one
+   * tree under its own row of controls, and its header is the branch row
+   * (projected into the bar when one exists, absent otherwise). Computed by
+   * the outer `ChannelList`; the Sheet never passes it.
    */
   merged?: boolean
+  /** The window edge the rail stands on: its toggle sits at that end of the row. */
+  side?: SidebarSide
+  /** The toggle the merged rail's first row carries; `null` when the title bar has it. */
+  toggle?: RailToggle | null
+  onToggle?: () => void
   /**
    * `rail` (default) — the desktop aside, which can be collapsed to a 0-width
    * column and is what the app-wide focus-search shortcut expands. `sheet` —
@@ -1343,6 +1366,7 @@ function ChannelListBodyImpl({
   // What needs you and what is working, lifted above Pinned (ADR-0270 §4).
   const attention = useConversationAttention()
   const rowAttention = useMemo(() => conversationRowAttention(attention), [attention])
+  const waitingFor = useNeedsYouLines(attention.needsYou)
   const resetConversationFilters = filterController.actions.reset
 
   // One clock for the whole list, in the zone the rows print their times in:
@@ -2671,49 +2695,65 @@ function ChannelListBodyImpl({
       onQueryChange={setQuery}
       onExpandedChange={setSearchExpanded}
       compact={merged}
+      resting={merged && searchCollapsible && !searchExpanded}
       multipleWorkspaces={projects.length > 1}
       onResultsKey={handleSearchResultsKey}
       onRequestClose={merged ? closeSearch : undefined}
     />
   )
-  // The merged rail's search row heads the conversation list — the thing the
-  // field narrows — instead of living in the window chrome. The field is
-  // always drawn, sharing the row with the scope and filter controls at
-  // rest; the moment it wakes (a click, `/`, text already in it) its right
-  // edge slides over them as they fold to zero width on the shared shell
-  // clock, and they slide back out when it rests. One gesture in two
-  // directions — nothing pops, nothing reflows — and the ⋯ menu keeps the
-  // end slot throughout.
-  const railSearchRow = merged ? (
-    <div className="flex items-center gap-1 px-2 pt-1 pb-1" data-testid="channel-list-search-row">
-      {/* One shell for the field and the controls that tune it, drawn as one
-          more row of the rail: the nav rows' 8px inset and icon column, no
-          border, only a faint fill to say "type here". A boxed field with
-          three loose buttons beside it read as a form dropped into the list.
-          The shell, not the input, owns hover and focus, so the controls
-          inside light up with it. */}
+  // The rail's first row: the toggle (or, where the title bar has that, the
+  // list's name) at the window edge, then search, filter and the list's own
+  // menu. Search rests as an icon; the moment it wakes (a click, `/`, text
+  // already in it) the field takes the row from the name and the filter, on
+  // the shared shell clock, and gives it back when it rests. Nothing below
+  // moves. Pinned open by preference, the field and the controls that tune it
+  // are always out.
+  const searchAwake = searchExpanded || !searchCollapsible
+  const railTopRow = merged ? (
+    <div
+      className={cn(
+        "flex h-[var(--chrome-h)] shrink-0 items-center gap-0.5 px-2",
+        side === "right" && "flex-row-reverse"
+      )}
+      data-testid="channel-list-top-row"
+    >
+      {toggle && onToggle ? (
+        <ConversationListToggle
+          action={toggle}
+          side={side}
+          onToggle={onToggle}
+          testId={toggle === "collapse" ? "sidebar-collapse" : "sidebar-peek-pin"}
+        />
+      ) : null}
+      <div
+        className={cn(
+          "flex min-w-0 items-center overflow-hidden",
+          `transition-[flex-grow,opacity] ${SHELL_DOCK_TIMING_CLASS}`,
+          searchAwake ? "flex-[0_1_0px] opacity-0" : "flex-[1_1_0px] opacity-100"
+        )}
+      >
+        {toggle ? null : (
+          <h2 className="truncate px-2.5 text-[13px] font-semibold">{t("conversationsTitle")}</h2>
+        )}
+      </div>
       <div
         data-testid="channel-list-search-shell"
+        data-awake={searchAwake || undefined}
+        title={searchAwake ? undefined : t("searchShortcutHint")}
         className={cn(
-          "flex h-8 min-w-0 flex-1 items-center rounded-md bg-foreground/[0.045] transition-[background-color,box-shadow] duration-150",
-          "hover:bg-foreground/[0.07]",
-          "has-[input:focus-visible]:bg-background has-[input:focus-visible]:shadow-[inset_0_0_0_1px_var(--border)]"
+          "flex h-7 min-w-7 items-center overflow-hidden rounded-md",
+          `transition-[flex-grow,background-color] ${SHELL_DOCK_TIMING_CLASS}`,
+          searchAwake
+            ? "flex-[1_1_1.75rem] bg-foreground/[0.045] hover:bg-foreground/[0.07] has-[input:focus-visible]:bg-background has-[input:focus-visible]:shadow-[inset_0_0_0_1px_var(--border)]"
+            : "flex-[0_0_1.75rem] hover:bg-foreground/[0.07]"
         )}
       >
         {searchField}
-        <div
-          data-testid="channel-list-search-controls"
-          className={cn(
-            "flex shrink-0 items-center gap-px overflow-hidden",
-            `transition-[max-width,opacity,padding] ${SHELL_DOCK_TIMING_CLASS}`,
-            searchControlsFolded ? "max-w-0 pr-0 opacity-0" : "max-w-[3.5rem] pr-1 opacity-100"
-          )}
-          inert={searchControlsFolded || undefined}
-          aria-hidden={searchControlsFolded || undefined}
-        >
-          {/* Inside the field they govern: how far a query looks is not a
-              display preference and does not belong in a settings page.
-              `right` because there is a whole chat pane to open into. */}
+        {searchCollapsible ? null : (
+          // Inside the field it governs: how far a query looks is not a
+          // display preference and does not belong in a settings page. A
+          // resting field shows it once there is a query to reach with
+          // (`searchReachVisible`).
           <ConversationSearchScopeControl
             model={filterController}
             side="right"
@@ -2721,15 +2761,26 @@ function ChannelListBodyImpl({
             testId="channel-list-search-scope"
             view={view}
           />
-          <ConversationFilterMenu
-            model={filterController}
-            side="right"
-            triggerClassName={SEARCH_SHELL_CONTROL_CLASS}
-            testId="channel-list-filter-trigger"
-          />
-        </div>
+        )}
       </div>
-      {/* The list's own actions sit at the row's end whatever state the field
+      <div
+        data-testid="channel-list-search-controls"
+        className={cn(
+          "flex shrink-0 items-center overflow-hidden",
+          `transition-[max-width,opacity] ${SHELL_DOCK_TIMING_CLASS}`,
+          searchControlsFolded ? "max-w-0 opacity-0" : "max-w-7 opacity-100"
+        )}
+        inert={searchControlsFolded || undefined}
+        aria-hidden={searchControlsFolded || undefined}
+      >
+        <ConversationFilterMenu
+          model={filterController}
+          side="right"
+          triggerClassName={LIST_CONTROL_CLASS}
+          testId="channel-list-filter-trigger"
+        />
+      </div>
+      {/* The list's own actions keep the row's end whatever state the field
           is in — reachable while it is awake and while it rests. */}
       <HeaderActions
         layout="compact"
@@ -2739,7 +2790,7 @@ function ChannelListBodyImpl({
     </div>
   ) : null
   // The field as a row of its own — the Sheet only; the merged rail draws it
-  // inside `railSearchRow` at the head of the list instead.
+  // inside `railTopRow` instead.
   const searchFieldRow = (
     <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2.5">
       {searchField}
@@ -2925,8 +2976,8 @@ function ChannelListBodyImpl({
           {...headerActionProps}
         />
         {merged ? (
-          // Fixed upper chrome above the conversation list: New conversation
-          // and the search/filter bar stay outside the list viewport so
+          // Fixed upper chrome above the conversation list: the row of
+          // controls and New conversation stay outside the list viewport so
           // scrolling moves only the conversation / team list below. The
           // shell navigation is never here (ADR-0270 §2): the icon rail
           // carries it on every route. Once the list is off the top, a
@@ -2934,28 +2985,18 @@ function ChannelListBodyImpl({
           <div
             className={cn(
               "relative z-20 flex max-h-[55%] min-h-0 shrink-0 flex-col transition-shadow duration-150",
-              // With no header row above (the bar-less web shell) the strip
-              // is the rail's top edge, so it keeps a little air from it.
-              !headerOutlet && "pt-1.5",
               listScrolled && "shadow-[0_1px_0_0_var(--border)]"
             )}
             data-testid="channel-list-pinned-strip"
             data-scrolled={listScrolled || undefined}
           >
-            <SidebarNewConversationButton
-              onNewDirect={handleNewDirect}
-              // No title bar above the rail (the web shell's default): nothing
-              // else on screen folds it, so the row it heads carries the
-              // collapse button. With a bar, its own toggle segment does it.
-              collapseToggle={headerOutlet === null}
-            />
+            {railTopRow}
+            <SidebarNewConversationButton onNewDirect={handleNewDirect} />
             <ChannelListPinnedViews model={filterController} />
-            {/* The search row heads the conversation list it narrows; the
-                secondary chrome it can surface (archived chip, filter chips,
-                the bulk bar, status hints) slides open right under it instead
-                of shoving rows down in a single frame. */}
+            {/* What the search and the filters surface (archived chip, filter
+                chips, the bulk bar, status hints) slides open right above the
+                rows it is about instead of shoving them down in one frame. */}
             <div className="shrink-0" data-testid="channel-list-sticky-chrome">
-              {railSearchRow}
               <Collapsible open={secondaryChromeVisible}>
                 <CollapsibleContent className="overflow-hidden data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up motion-reduce:animate-none">
                   {secondaryChrome}
@@ -3115,6 +3156,8 @@ function ChannelListBodyImpl({
                 extraActions={extraActions}
                 runStatusById={runStatusById}
                 rowAttention={rowAttention}
+                needsYou={attention.needsYou}
+                waitingFor={waitingFor}
                 unreadIds={unreadIds}
                 tabStopId={tabStopId}
                 onRowFocus={handleRowFocus}
@@ -3208,6 +3251,7 @@ function ChannelListSearch({
   onExpandedChange,
   onRequestClose,
   compact = false,
+  resting = false,
   multipleWorkspaces = false,
   onResultsKey,
 }: {
@@ -3228,13 +3272,17 @@ function ChannelListSearch({
    */
   onRequestClose?: () => void
   /**
-   * The merged sidebar's row: the field sits directly under the navigation
-   * rows, so it takes their 32px `rounded-md` box and their 13px type instead
-   * of a form control's own proportions. The mobile Sheet (`compact: false`)
+   * The merged sidebar's row: the field is one of its 28px controls, in the
+   * rows' 13px type, instead of a form control's own proportions. The mobile Sheet (`compact: false`)
    * keeps the roomier field — nothing is stacked above it there to match, and
    * shrinking its text would walk into the iOS auto-zoom rule below.
    */
   compact?: boolean
+  /**
+   * The field is down to its icon: 28px that still take the click, the Tab
+   * stop and `/`, with no room for the words it would show.
+   */
+  resting?: boolean
   /**
    * More than one workspace exists: "Search everywhere" then names every one
    * of them in the query it hands on (`everywhereSearchQuery`).
@@ -3291,16 +3339,22 @@ function ChannelListSearch({
       className="relative min-w-0 flex-1"
       data-testid="channel-list-search"
       data-expanded={expanded || undefined}
+      // The field is in use until focus leaves it altogether. Ending it when
+      // the input alone blurs took the button a Tab was moving to off screen,
+      // and the focus with it.
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+      }}
     >
       <InputGroup
-        // Compact: the merged rail's search shell (`railSearchRow`) draws the
+        // Compact: the merged rail's search shell (`railTopRow`) draws the
         // fill, hover and focus around the field AND the controls inside it,
         // so the group itself is bare — no border, no fill, no halo of its
         // own. The Sheet's field keeps the muted fill and hairline that say
         // "type here" on their own.
         className={cn(
           compact
-            ? "h-8 rounded-md border-0 bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0"
+            ? "h-7 rounded-md border-0 bg-transparent shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0"
             : cn(
                 "h-9 rounded-lg border-border/40 bg-muted/40 shadow-none transition-colors hover:bg-muted/60",
                 // Softer focus treatment than the form default — this sits in
@@ -3310,17 +3364,17 @@ function ChannelListSearch({
               )
         )}
       >
-        {/* Compact: 8px in, then 16px of icon and 10px to the text — the
-            `SidebarRow` rhythm, which puts the glyph on the nav rows' icon
-            column and the placeholder on their label column. Two of those ten
-            are the addon's own `pr-0.5`, because the group's
-            `[&>input]:pl-2` outranks any padding set on the input itself. */}
-        <InputGroupAddon align="inline-start" className={cn("pr-0.5", compact ? "pl-2" : "pl-2.5")}>
+        {/* Compact: 6px either side of a 16px glyph, which is the whole 28px
+            control while the field rests. */}
+        <InputGroupAddon
+          align="inline-start"
+          className={cn(compact ? "pr-0 pl-1.5" : "pr-0.5 pl-2.5")}
+        >
           <SearchIcon
             className={cn(
               compact ? "size-4" : "size-3.5",
               "transition-colors",
-              focused ? "text-foreground/80" : "text-muted-foreground/70"
+              focused ? "text-foreground/80" : "text-muted-foreground"
             )}
             aria-hidden
           />
@@ -3331,7 +3385,6 @@ function ChannelListSearch({
           value={value}
           onChange={(event) => updateValue(event.target.value)}
           onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
           onKeyDown={(event) => {
             // Escape, Enter and the arrows all belong to the input method while
             // it is composing: Escape drops the candidate, not the whole query.
@@ -3377,11 +3430,15 @@ function ChannelListSearch({
           // other input in the app. Overriding it is safe only because the
           // merged rail is desktop-only; the Sheet keeps the 16px.
           className={cn(
-            compact ? "h-8 pr-2 text-[13px]!" : "h-9 px-2 text-sm",
+            compact ? "h-7 pr-2 text-[13px]!" : "h-9 px-2 text-sm",
+            resting && "cursor-pointer placeholder:text-transparent",
             "[&::-webkit-search-cancel-button]:hidden"
           )}
         />
-        <InputGroupAddon align="inline-end" className="gap-0.5 pr-1.5 pl-0">
+        <InputGroupAddon
+          align="inline-end"
+          className={cn("gap-0.5 pl-0", resting ? "pr-0" : "pr-1.5")}
+        >
           {expanded ? (
             // The escape hatch out of "narrow this list": the same words, but
             // across every conversation. Sits at the field's end so it reads
@@ -3410,7 +3467,7 @@ function ChannelListSearch({
             >
               <XIcon className="size-3.5" />
             </InputGroupButton>
-          ) : focused ? null : (
+          ) : focused || resting ? null : (
             // Decorative shortcut hint (the input carries `aria-keyshortcuts`),
             // drawn as a keycap outline so it doesn't read as a badge or a
             // literal slash inside the field.
@@ -3432,7 +3489,7 @@ function ChannelListSearch({
  * read as part of the field rather than as buttons parked beside it.
  */
 const SEARCH_SHELL_CONTROL_CLASS =
-  "size-6 rounded-[5px] text-muted-foreground/80 hover:bg-foreground/[0.06] hover:text-foreground [&_svg]:size-3.5"
+  "size-6 rounded-[5px] text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground [&_svg]:size-3.5"
 
 /**
  * The sidebar's keycap hint: an outline keycap, so a chord never reads as a
@@ -3455,89 +3512,46 @@ const SIDEBAR_KEYCAP_CLASS =
 const NEW_CHAT_ACCELERATOR: Chord = "ctrl+n"
 
 /**
- * "New conversation" — the sidebar's first control, above the navigation,
- * where every conventional chat app puts it. It creates in whichever section
- * is selected (Chats, or the open team), so it is *one* fixed affordance
- * rather than a "+" that travels with the open accordion row — and the label
- * names the target, which is what the row it replaced used to say.
- *
- * Drawn with `SidebarRow` itself — a hand-rolled copy once drifted 4px
- * right, because `Button`'s `has-[>svg]:px-3` fires on a bare icon child
- * that `SidebarRow`'s icon span shields it from.
- *
- * The trailing keycap names the desktop accelerator.
+ * "New conversation" — a plain row under the controls, set apart by its plus
+ * and its weight. Not a filled one: a solid button outshouts the live band,
+ * and a soft fill is what the open conversation's row looks like.
  *
  * Always a direct conversation (ADR-0270 §5): the scope tree shows every
  * group chat at once, so there is no selected scope for the button to
  * inherit — a group chat's conversation starts from the "+" on its header.
  * Joining through an invitation is a ⌘K action and a File menu item.
+ *
+ * The trailing chord names the desktop accelerator.
  */
-function SidebarNewConversationButton({
-  onNewDirect,
-  collapseToggle = false,
-}: {
-  onNewDirect: () => void
-  /**
-   * Carry the sidebar's collapse button at the row's end (the bar-less web
-   * shell). Only the left-docked expanded sidebar draws this row, so the
-   * glyph always folds leftward.
-   */
-  collapseToggle?: boolean
-}) {
+function SidebarNewConversationButton({ onNewDirect }: { onNewDirect: () => void }) {
   const t = useTranslations("desktop.channelList")
   const tRail = useTranslations("desktop.guildRail")
   const desktop = usePlatform() === "tauri"
   const label = t("newChat")
   const shortcut = desktop ? formatKeybinding(NEW_CHAT_ACCELERATOR) : ""
-  const setSidebarCollapsed = useUIStore((s) => s.setSidebarCollapsed)
-  const sidebarShortcut = useAppShortcutLabel("shell.sidebar.toggle")
-  const collapseLabel = t("collapseSidebar")
   return (
-    <div className="flex shrink-0 items-center gap-0.5 px-2 pt-1.5 pb-0.5">
-      <SidebarRow
+    <div className="shrink-0 px-2 pb-1">
+      <Button
+        type="button"
+        variant="ghost"
         onClick={onNewDirect}
-        title={shortcut ? tRail("shortcutHint", { label, shortcut }) : label}
+        title={shortcut ? tRail("shortcutHint", { label, shortcut }) : undefined}
         aria-keyshortcuts={desktop ? toAriaKeyShortcuts(NEW_CHAT_ACCELERATOR) : undefined}
-        icon={<NavigationIcon id="chat" fallback={MessagesSquareIcon} />}
-        label={label}
-        trailing={
-          shortcut ? (
-            <Kbd
-              aria-hidden
-              className={cn(
-                SIDEBAR_KEYCAP_CLASS,
-                "tracking-[0.04em] transition-colors group-hover/new-chat:text-foreground/80"
-              )}
-              data-testid="sidebar-new-conversation-shortcut"
-            >
-              {shortcut}
-            </Kbd>
-          ) : null
-        }
-        className="group/new-chat min-w-0 flex-1"
-        testId="sidebar-new-conversation"
-      />
-      {collapseToggle ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
-          onClick={() => setSidebarCollapsed(true)}
-          aria-label={collapseLabel}
-          aria-controls="conversation-sidebar"
-          aria-expanded
-          title={
-            sidebarShortcut.label
-              ? tRail("shortcutHint", { label: collapseLabel, shortcut: sidebarShortcut.label })
-              : collapseLabel
-          }
-          aria-keyshortcuts={sidebarShortcut.aria}
-          data-testid="sidebar-collapse"
-        >
-          <PanelLeftCloseIcon className="size-4" aria-hidden />
-        </Button>
-      ) : null}
+        className="h-8 w-full justify-start gap-2 rounded-md px-2.5 text-[13px] font-medium hover:bg-accent/60 has-[>svg]:px-2.5"
+        data-testid="sidebar-new-conversation"
+      >
+        <PlusIcon className="size-4" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+        {shortcut ? (
+          <span
+            aria-hidden
+            className="shrink-0 text-[11px] font-normal tracking-wide opacity-70"
+            data-testid="sidebar-new-conversation-shortcut"
+          >
+            {shortcut}
+          </span>
+        ) : null}
+      </Button>
     </div>
   )
 }
@@ -3797,9 +3811,7 @@ function HeaderActions({
         <Button
           size="icon"
           variant="ghost"
-          // Compact sits beside the rail's other 32px icon controls; inline
-          // it is one of three 28px buttons on a 40px title row.
-          className={cn(compact ? "size-8 rounded-md" : "size-7", className)}
+          className={cn(compact ? LIST_CONTROL_CLASS : "size-7", className)}
           aria-label={compact ? t("listActions") : t("displayOptions")}
           title={compact ? t("listActions") : t("displayOptions")}
           data-testid="channel-list-actions-menu"
@@ -4172,6 +4184,8 @@ function ConversationSectionsImpl({
   extraActions,
   runStatusById,
   rowAttention,
+  needsYou,
+  waitingFor,
   unreadIds,
   tabStopId,
   onRowFocus,
@@ -4266,6 +4280,10 @@ function ConversationSectionsImpl({
   runStatusById?: ReadonlyMap<string, ChatStatus>
   /** Each band (or snoozed) row's part in the live band, for its menu. */
   rowAttention: ReadonlyMap<string, ConversationRowAttention>
+  /** Why each Needs-you row is there: an error alone reads as failed. */
+  needsYou: ConversationAttention["needsYou"]
+  /** The line each of those rows says it with (`useNeedsYouLines`). */
+  waitingFor: ReadonlyMap<string, string>
   /** Conversations with unread messages, badges on or off. */
   unreadIds: ReadonlySet<string>
   /**
@@ -4346,7 +4364,8 @@ function ConversationSectionsImpl({
     contentSnippet: contentOnlyIds.has(s.id) ? contentHits.get(s.id)?.snippet : undefined,
     metadata: metadataFor(s),
     titleMotion,
-    accentColor: accentFor(s),
+    // The group chat's header above these rows already wears its identity.
+    accentColor: s.kind === "team" && squadScopedIds?.has(s.id) ? undefined : accentFor(s),
     iconSubject: s.kind === "team" && squadScopedIds?.has(s.id) ? undefined : iconFor(s),
     // An archived row carries no unread state (`isBadgeableUnread`): the
     // archive is where things go to stop asking for attention.
@@ -4374,6 +4393,18 @@ function ConversationSectionsImpl({
   })
   const renderStaticRow: RenderRow = (s, placement) => (
     <SessionRow key={s.id} {...rowProps(s)} {...placement} />
+  )
+  const renderWorkingRow: RenderRow = (s, placement) => (
+    <SessionRow key={s.id} {...rowProps(s)} band="running" {...placement} />
+  )
+  const renderNeedsYouRow: RenderRow = (s, placement) => (
+    <SessionRow
+      key={s.id}
+      {...rowProps(s)}
+      band={needsYou.get(s.id)?.[0] === "error" ? "failed" : "waiting"}
+      waitingFor={waitingFor.get(s.id)}
+      {...placement}
+    />
   )
   const renderSortableRow: RenderRow = (s, placement) =>
     reorderable && s.id !== petConversationId ? (
@@ -4577,6 +4608,14 @@ function ConversationSectionsImpl({
         // Search results are ranked by relevance and the live band's rows are
         // only passing through: neither holds an order a drag could keep.
         const staticRows = searchSection || isLiveBandSection(section)
+        const renderRow =
+          section.kind === "needs-you"
+            ? renderNeedsYouRow
+            : section.kind === "working"
+              ? renderWorkingRow
+              : staticRows
+                ? renderStaticRow
+                : renderSortableRow
         return (
           <section
             key={key}
@@ -4592,7 +4631,7 @@ function ConversationSectionsImpl({
               sectionKey={key}
               sessions={section.sessions}
               sortable={!staticRows && reorderable}
-              renderRow={staticRows ? renderStaticRow : renderSortableRow}
+              renderRow={renderRow}
             />
           </section>
         )
@@ -4601,7 +4640,7 @@ function ConversationSectionsImpl({
         <>
           {/* No named team groups → the label still heads "Create team". */}
           {teamsStartIndex === -1 ? <TeamsGroupLabel count={scopeTree.teamCount} /> : null}
-          <SidebarCreateTeamRow />
+          <SidebarCreateTeamRow className="px-0" />
         </>
       ) : null}
       <ConversationDragOverlay
@@ -4617,7 +4656,9 @@ function ConversationSectionsImpl({
       enabled={windowed}
       pinnedIds={pinnedIds}
       estimateRowSize={rowEstimate}
-      className="flex flex-col gap-2 p-2"
+      // 8px parts two sections; a one-line entry (a group chat with nothing
+      // shown under it, the label over the group chats) stacks like rows do.
+      className="flex flex-col gap-2 p-2 [&>[data-one-line]+*]:-mt-1.5"
     >
       {/* The squad headers share one sortable list inside the session DnD
           context — a different draggable `type`, so a header drag reorders
@@ -4693,9 +4734,11 @@ function ConversationDragOverlay({
  * One date run of a scope-tree group: a quiet "Today" / "Yesterday" label
  * over the rows it holds, indented with them.
  *
- * The label is deliberately *not* sticky: the group header above it already
- * sticks at the same offset, and a second stuck strip would cover the one that
- * says which squad the rows belong to. The run is its own sortable block
+ * Inside a group chat the label is deliberately *not* sticky: the group header
+ * above it already sticks at the same offset, and a second stuck strip would
+ * cover the one that says which group the rows belong to. The direct
+ * conversations have no header of their own, so their date labels are the
+ * section headings and do stick (`heading`). The run is its own sortable block
  * under its own section key, so a drag reorders inside it and a manual order
  * made here stays here when a row ages into the next run.
  */
@@ -4704,26 +4747,33 @@ function DateRunRows({
   nested,
   sortable,
   renderRow,
+  heading,
 }: {
   run: ConversationDateSection
   nested: boolean
   sortable: boolean
   renderRow: RenderRow
+  /** Draws the run's label; the quiet in-group label when omitted. */
+  heading?: (label: string) => ReactNode
 }) {
   const t = useTranslations("desktop.channelList")
   const runKey = conversationSectionKey(run)
   const label = t(BUCKET_LABEL_KEY[run.bucket])
   return (
     <div role="group" aria-label={label} data-testid={`sidebar-date-run-${runKey}`}>
-      <div
-        className={cn(
-          "flex h-5 items-center pt-1 text-[10px] font-medium text-muted-foreground/70",
-          nested ? "pl-6" : "pl-2.5"
-        )}
-        aria-hidden
-      >
-        <span className="truncate">{label}</span>
-      </div>
+      {heading ? (
+        heading(label)
+      ) : (
+        <div
+          className={cn(
+            "flex h-5 items-center text-[11px] text-muted-foreground",
+            nested ? "pl-6.5" : "pl-2.5"
+          )}
+          aria-hidden
+        >
+          <span className="truncate">{label}</span>
+        </div>
+      )}
       <SectionRows
         sectionKey={runKey}
         sessions={run.sessions}
@@ -4744,7 +4794,7 @@ function SectionHeading({ label, count }: { label: string; count: number }) {
   return (
     <div
       className={cn(
-        "flex h-7 items-center gap-1.5 px-2.5 pb-0.5 text-muted-foreground",
+        "flex h-7 items-center gap-1.5 px-2.5 text-muted-foreground",
         STICKY_SECTION_HEADER
       )}
     >
@@ -4929,10 +4979,7 @@ function GroupSection({
   const Icon = CONVERSATION_GROUP_AXIS_ICON[axis]
   return (
     <Collapsible asChild open={!collapsed} onOpenChange={onToggle}>
-      <section
-        aria-label={name}
-        className="rounded-md transition-colors duration-200 data-[state=open]:bg-muted/10"
-      >
+      <section aria-label={name} className="rounded-md">
         <div className={cn("flex h-7 items-center px-1 pb-0.5", STICKY_SECTION_HEADER)}>
           <CollapsibleTrigger asChild>
             <Button
@@ -4980,7 +5027,8 @@ function TeamsGroupLabel({ count }: { count: number }) {
   const router = useRouter()
   return (
     <div
-      className="group/teams-label flex h-6 items-center gap-1.5 px-2.5 pt-1 text-muted-foreground"
+      className="group/teams-label flex h-7 items-center gap-1.5 px-2.5 text-muted-foreground"
+      data-one-line
       data-testid="sidebar-teams-label"
     >
       <span className={SECTION_LABEL_CLASS}>{railT("teamsGroup")}</span>
@@ -5108,16 +5156,19 @@ function ScopeTreeGroupSection({
   const nested = scopeTeamId !== null
   const total = sessions.length + previewHidden
   const newLabel = scopeTeamId ? t("newConversationIn", { name }) : t("newChat")
+  // A group chat with nothing in it has nothing to fold: its header is the
+  // whole section, and pressing it starts the group's first conversation.
+  const startsFirst = nested && total === 0 && !archived
 
   const rowsList =
     sessions.length === 0 ? (
-      // A quiet line, not a door: New conversation heads the sidebar and a
-      // group chat has its "+" (ADR-0270 §5).
+      // A quiet line, not a door: New conversation heads the sidebar. An empty
+      // group chat never gets here: it is its header alone.
       <p
-        className={cn("py-1 text-[11px] text-muted-foreground/70", scopeTeamId ? "pl-7" : "pl-6")}
+        className="px-2.5 py-1 text-[11px] text-muted-foreground"
         data-testid={`sidebar-scope-empty-${scopeKey}`}
       >
-        {scopeTeamId ? t("groupEmpty") : t("chatsEmpty")}
+        {t("chatsEmpty")}
       </p>
     ) : dateRuns ? (
       dateRuns.map((run) => (
@@ -5147,8 +5198,10 @@ function ScopeTreeGroupSection({
         onClick={onTogglePreview}
         data-testid={`sidebar-scope-more-${scopeKey}`}
         className={cn(
-          "mt-0.5 h-6 w-full justify-start rounded-md text-[11px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-          nested ? "pl-4" : "px-2.5"
+          "h-7 w-full justify-start rounded-md text-xs font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+          nested ? "pl-6.5" : "px-2.5",
+          // The way back from a long history stays on screen while it is open.
+          !nested && previewExpanded && "sticky bottom-0 z-10 bg-background/95 hover:bg-accent"
         )}
       >
         {previewExpanded
@@ -5159,65 +5212,94 @@ function ScopeTreeGroupSection({
       </Button>
     ) : null
 
-  // The Chats bucket is the tree's fixed first section: a label, not a group
-  // header — there is nothing to fold into (the rail's own chrome is the
-  // fold). It still carries the scope menu the squad headers do: "Mark all
-  // read" acts on the direct conversations just as it acts on a squad's
-  // (`GuildScopeMenuItems` with a `null` team).
-  //
-  // It still sticks, like every other section label: "Show all" opens the
-  // whole direct-message history under it, and a few screens into that the
-  // label was the only thing saying which group the rows belong to — gone
-  // with the first scroll. And while it is expanded, "Show less" rides in the
-  // label instead of waiting at the bottom of a list that may be hundreds of
-  // rows long.
+  // The Chats bucket is the tree's fixed first section, and the list is a list
+  // of conversations: with date headings on, those are its headings and no
+  // second label says "Conversations" above them. Each one sticks in its turn
+  // and carries the scope menu the group chats' headers do, so "Mark all read"
+  // stays one right-click away ("Show less" rides the section's foot instead,
+  // in reach however long the opened history is). Without dates the bucket
+  // keeps one label for its name.
   if (!nested) {
+    const heading = (text: string, testId: string, count: number) => (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div
+            className={cn(
+              "flex h-7 items-center gap-1.5 px-2.5 text-muted-foreground",
+              STICKY_SECTION_HEADER
+            )}
+            data-testid={testId}
+          >
+            <span className={SECTION_LABEL_CLASS}>{text}</span>
+            {count > 0 ? <span className={SECTION_COUNT_CLASS}>{count}</span> : null}
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent data-testid={`sidebar-scope-menu-${scopeKey}`}>
+          <GuildScopeMenuItems
+            teamId={null}
+            unreadCount={unreadCount}
+            showMarkRead={!archived}
+            unreadScope={unreadScope}
+            onSelectConversations={onSelectConversations}
+            selectConversationsDisabled={total === 0}
+          />
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+    const labelTestId = `sidebar-scope-label-${scopeKey}`
+    const dated = sessions.length > 0 && dateRuns ? dateRuns : null
     return (
       <section aria-label={name} data-testid={`sidebar-scope-${scopeKey}`}>
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <div
-              className={cn(
-                "flex h-7 items-center gap-1.5 px-2.5 pt-1 text-muted-foreground",
-                STICKY_SECTION_HEADER
-              )}
-              data-testid={`sidebar-scope-label-${scopeKey}`}
-            >
-              <span className={SECTION_LABEL_CLASS}>{name}</span>
-              {total > 0 ? <span className={SECTION_COUNT_CLASS}>{total}</span> : null}
-              {previewExpanded ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={onTogglePreview}
-                  data-testid={`sidebar-scope-more-${scopeKey}`}
-                  className="ms-auto h-6 px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                >
-                  {t("groupShowLess")}
-                </Button>
-              ) : null}
-            </div>
-          </ContextMenuTrigger>
-          <ContextMenuContent data-testid={`sidebar-scope-menu-${scopeKey}`}>
-            <GuildScopeMenuItems
-              teamId={null}
-              unreadCount={unreadCount}
-              showMarkRead={!archived}
-              unreadScope={unreadScope}
-              onSelectConversations={onSelectConversations}
-              selectConversationsDisabled={total === 0}
-            />
-          </ContextMenuContent>
-        </ContextMenu>
-        {rowsList}
-        {previewExpanded ? null : moreRow}
+        {dated ? (
+          <div className="flex flex-col gap-2">
+            {dated.map((run, index) => (
+              <DateRunRows
+                key={run.bucket}
+                run={run}
+                nested={false}
+                sortable={sortable}
+                renderRow={renderRow}
+                heading={(label) =>
+                  heading(label, index === 0 ? labelTestId : `${labelTestId}-${run.bucket}`, 0)
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <>
+            {heading(name, labelTestId, total)}
+            {rowsList}
+          </>
+        )}
+        {moreRow}
       </section>
     )
   }
 
+  const headButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      className="h-7 min-w-0 flex-1 justify-start gap-2 rounded-md px-1.5 hover:bg-transparent"
+      aria-label={muted ? railT("teamMuted", { name }) : name}
+      title={startsFirst ? newLabel : undefined}
+      onClick={startsFirst ? () => onNewConversation(scopeTeamId) : undefined}
+      data-testid={`sidebar-scope-toggle-${scopeKey}`}
+    >
+      {team ? (
+        <AvatarBadge subject={team} size={16} textClassName="text-[9px]" />
+      ) : (
+        <UsersIcon className="size-4 shrink-0 opacity-70" aria-hidden />
+      )}
+      <span className="min-w-0 flex-1 truncate text-left text-[13px] font-normal text-foreground">
+        {name}
+      </span>
+    </Button>
+  )
+
   return (
-    <Collapsible asChild open={!collapsed} onOpenChange={onToggle}>
+    <Collapsible asChild open={!collapsed && !startsFirst} onOpenChange={onToggle}>
       <section
         ref={setScopeNodeRef}
         style={{
@@ -5226,40 +5308,24 @@ function ScopeTreeGroupSection({
         }}
         aria-label={name}
         data-testid={`sidebar-scope-${scopeKey}`}
-        className={cn(
-          "rounded-md transition-colors duration-200 data-[state=open]:bg-muted/10",
-          scopeDragging && "z-10 opacity-50"
-        )}
+        data-one-line={collapsed || startsFirst || undefined}
+        className={cn("rounded-md", scopeDragging && "z-10 opacity-50")}
       >
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <div
               className={cn(
-                "group/scope-head flex h-7 items-center gap-0.5 px-1 pb-0.5 has-[[data-navigation-artwork]]:h-9",
+                "group/scope-head flex h-7.5 items-center gap-0.5 rounded-md pr-1 pl-1 hover:bg-accent",
                 STICKY_SECTION_HEADER,
                 "cursor-grab active:cursor-grabbing"
               )}
               {...headerDragListeners}
             >
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="min-w-0 flex-1 justify-start gap-1.5 px-1 has-[[data-navigation-artwork]]:h-9"
-                  aria-label={muted ? railT("teamMuted", { name }) : name}
-                  data-testid={`sidebar-scope-toggle-${scopeKey}`}
-                >
-                  {team ? (
-                    <TeamNavigationIcon team={team} size={14} textClassName="text-[8px]" />
-                  ) : (
-                    <UsersIcon className="size-3.5 shrink-0 opacity-70" aria-hidden />
-                  )}
-                  <span className="min-w-0 flex-1 truncate text-left text-[13px] font-normal text-muted-foreground transition-colors group-hover/scope-head:text-foreground">
-                    {name}
-                  </span>
-                </Button>
-              </CollapsibleTrigger>
+              {startsFirst ? (
+                headButton
+              ) : (
+                <CollapsibleTrigger asChild>{headButton}</CollapsibleTrigger>
+              )}
               {archived ? null : (
                 <Button
                   type="button"
@@ -5293,22 +5359,24 @@ function ScopeTreeGroupSection({
                   second trigger on the same disclosure — pointer-only: the
                   main header button already owns Enter/Space, so this one
                   stays out of the tab order and the a11y tree. */}
-              <CollapsibleTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  tabIndex={-1}
-                  aria-hidden
-                  // Same drag-handle guard as the "+": a press here must not
-                  // arm a group drag.
-                  onPointerDown={(event) => event.stopPropagation()}
-                  data-testid={`sidebar-scope-chevron-${scopeKey}`}
-                  className="size-5 shrink-0 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <SectionChevron collapsed={collapsed} />
-                </Button>
-              </CollapsibleTrigger>
+              {startsFirst ? null : (
+                <CollapsibleTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    tabIndex={-1}
+                    aria-hidden
+                    // Same drag-handle guard as the "+": a press here must not
+                    // arm a group drag.
+                    onPointerDown={(event) => event.stopPropagation()}
+                    data-testid={`sidebar-scope-chevron-${scopeKey}`}
+                    className="size-5 shrink-0 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <SectionChevron collapsed={collapsed} />
+                  </Button>
+                </CollapsibleTrigger>
+              )}
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent data-testid={`sidebar-scope-menu-${scopeKey}`}>
@@ -5378,10 +5446,7 @@ function FolderSection({
   })
   return (
     <Collapsible asChild open={!collapsed} onOpenChange={onToggle}>
-      <section
-        aria-label={folder.name}
-        className="rounded-md transition-colors duration-200 data-[state=open]:bg-muted/10"
-      >
+      <section aria-label={folder.name} className="rounded-md">
         {/* The header is the drop target itself, not a wrapper around it: a
             sticky element sticks only within its parent, and a wrapper exactly
             the header's height left it nowhere to stick — folder headers were

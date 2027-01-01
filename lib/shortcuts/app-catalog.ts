@@ -57,6 +57,17 @@ export const APP_SHORTCUT_CATALOG: ShortcutDescriptor[] = [
     defaultChord: "ctrl+b",
     when: "!view.canvas && !platform.tauri",
   },
+  // Focus mode hides the navigation rail and the conversation list together.
+  // No native accelerator carries it: the OS would take ⌘. before the webview,
+  // and a terminal or a code editor uses the chord for its quick fixes.
+  {
+    id: "shell.focusMode.toggle",
+    scope: "app",
+    labelKey: "settings.shortcuts.catalog.focusModeToggle",
+    category: "app.panels",
+    defaultChord: "ctrl+.",
+    when: "!view.canvas && !view.pluginView",
+  },
   // Open Settings. The desktop shell has always advertised ⌘, for it — the
   // account menu and the sidebar footer both print it — but the only binding
   // was the native menu accelerator (`src-tauri/src/menu.rs`, `open-settings`),

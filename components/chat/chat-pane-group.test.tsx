@@ -1,3 +1,4 @@
+import { useContext } from "react"
 import { render, screen } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -9,7 +10,12 @@ const paneRenders: Array<Record<string, unknown>> = []
 jest.mock("./chat-view", () => ({
   ChatPane: (props: Record<string, unknown>) => {
     paneRenders.push(props)
-    return <div data-testid={`pane-${(props.sessionId as string) ?? "none"}`} />
+    return (
+      <div
+        data-testid={`pane-${(props.sessionId as string) ?? "none"}`}
+        data-position={useContext(PanePositionContext)}
+      />
+    )
   },
 }))
 
@@ -35,6 +41,7 @@ jest.mock("@/stores/chat", () => ({
 }))
 
 import { ChatPaneGroup } from "./chat-pane-group"
+import { PanePositionContext } from "./pane-position"
 
 const sessions = [
   { id: "a", title: "Alpha" },
@@ -140,6 +147,16 @@ describe("ChatPaneGroup", () => {
     expect(getByTestId("rpg")).toBeTruthy()
     expect(getByTestId("pane-a")).toBeTruthy()
     expect(getByTestId("pane-b")).toBeTruthy()
+  })
+
+  it("tells each pane which edge is its own, so one of two draws the folded list's controls", () => {
+    const { getByTestId, unmount } = render(<ChatPaneGroup {...makeProps()} />)
+    expect(getByTestId("pane-a")).toHaveAttribute("data-position", "only")
+    unmount()
+    chatState.splitSessionId = "b"
+    render(<ChatPaneGroup {...makeProps()} />)
+    expect(screen.getByTestId("pane-a")).toHaveAttribute("data-position", "first")
+    expect(screen.getByTestId("pane-b")).toHaveAttribute("data-position", "last")
   })
 
   it("collapses the split when the split session is no longer open", () => {

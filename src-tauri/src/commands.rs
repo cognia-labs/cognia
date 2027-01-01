@@ -320,6 +320,7 @@ pub const MENU_IDS: &[&str] = &[
     "toggle-sidebar",
     "toggle-right-sidebar",
     "toggle-guild-rail",
+    "toggle-focus-mode",
     "toggle-status-bar",
     "toggle-terminal",
     "reload",

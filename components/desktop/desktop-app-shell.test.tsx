@@ -160,9 +160,14 @@ const uiStateRef = {
   guildRailCollapsed: false,
   statusBarCollapsed: false,
   webTitleBarEnabled: false,
+  focusMode: null as object | null,
+  toggleFocusMode: jest.fn(),
+  selectedGuild: { kind: "dm" } as { kind: string },
 }
 jest.mock("@/stores/ui/ui-store", () => ({
-  useUIStore: (selector: (s: typeof uiStateRef) => unknown) => selector(uiStateRef),
+  useUIStore: Object.assign((selector: (s: typeof uiStateRef) => unknown) => selector(uiStateRef), {
+    getState: () => uiStateRef,
+  }),
 }))
 
 const settingsStateRef: { settings: { sidebarSide?: "left" | "right" } | undefined } = {
@@ -175,8 +180,10 @@ jest.mock("@/stores/settings/settings-store", () => ({
 
 const toggleSidebarAction = jest.fn()
 const toggleFullscreenAction = jest.fn()
+const toggleFocusModeAction = jest.fn()
 jest.mock("@/lib/desktop/menu-actions", () => ({
   toggleFullscreenAction: () => toggleFullscreenAction(),
+  toggleFocusModeAction: (router: unknown) => toggleFocusModeAction(router),
   toggleSidebarAction: () => toggleSidebarAction(),
 }))
 
@@ -202,6 +209,9 @@ beforeEach(() => {
   uiStateRef.guildRailCollapsed = false
   uiStateRef.statusBarCollapsed = false
   uiStateRef.webTitleBarEnabled = false
+  uiStateRef.focusMode = null
+  uiStateRef.toggleFocusMode.mockReset()
+  toggleFocusModeAction.mockReset()
   settingsStateRef.settings = undefined
   toggleSidebarAction.mockReset()
   toggleFullscreenAction.mockReset()
@@ -332,6 +342,27 @@ test("registers the ⌘B sidebar toggle as an app shortcut that fires the menu a
   expect(registration?.when).toBe("!view.canvas && !platform.tauri")
   registration?.handler(new KeyboardEvent("keydown", { key: "b", ctrlKey: true }))
   expect(toggleSidebarAction).toHaveBeenCalledTimes(1)
+})
+
+test("registers focus mode's chord on the chat workspace, and leaves it to a terminal and an editor", () => {
+  const { unmount } = render(
+    <DesktopAppShell>
+      <div />
+    </DesktopAppShell>
+  )
+  const registration = getAppRegistration("shell.focusMode.toggle")
+  expect(registration?.allowInEditable).toBe(true)
+  expect(registration?.editorSelectors).toEqual([".xterm", ".monaco-editor"])
+  registration?.handler(new KeyboardEvent("keydown", { key: ".", metaKey: true }))
+  expect(toggleFocusModeAction).toHaveBeenCalledTimes(1)
+  unmount()
+  pathname = "/inbox"
+  render(
+    <DesktopAppShell>
+      <div />
+    </DesktopAppShell>
+  )
+  expect(getAppRegistration("shell.focusMode.toggle")).toBeUndefined()
 })
 
 test("does not register the sidebar toggle on mobile or on bypass routes", () => {
@@ -529,7 +560,7 @@ describe("sidebar gestures", () => {
   it("animates them with the desktop View Transition runner once the shell loads", () => {
     const apply = jest.fn()
     runSidebarGesture(apply, 256)
-    expect(runSidebarTransition).toHaveBeenCalledWith(apply, 256)
+    expect(runSidebarTransition).toHaveBeenCalledWith(apply, 256, undefined)
     expect(apply).toHaveBeenCalledTimes(1)
   })
 })
@@ -570,7 +601,7 @@ describe("isShellBypassRoute", () => {
 
 describe("collapse toggles from ui-store", () => {
   test("collapses — rather than unmounts — the guild rail when guildRailCollapsed is true", () => {
-    // Unmounting dropped 56px out of the window in one frame. The rail stays in
+    // Unmounting dropped the rail's width out of the window in one frame. The rail stays in
     // the DOM and animates its own width to zero; a CSS transition needs the
     // element on both sides of the change.
     uiStateRef.guildRailCollapsed = true
@@ -593,6 +624,25 @@ describe("collapse toggles from ui-store", () => {
       </DesktopAppShell>
     )
     expect(screen.getByTestId("guild-rail-stub")).toHaveAttribute("data-collapsed", "false")
+  })
+
+  test("focus mode takes the rail away on the chat workspace, and ends on any other page", () => {
+    uiStateRef.focusMode = {}
+    const { unmount } = render(
+      <DesktopAppShell>
+        <div />
+      </DesktopAppShell>
+    )
+    expect(screen.getByTestId("guild-rail-stub")).toHaveAttribute("data-collapsed", "true")
+    expect(uiStateRef.toggleFocusMode).not.toHaveBeenCalled()
+    unmount()
+    pathname = "/inbox"
+    render(
+      <DesktopAppShell>
+        <div />
+      </DesktopAppShell>
+    )
+    expect(uiStateRef.toggleFocusMode).toHaveBeenCalledTimes(1)
   })
 
   test("collapses — rather than unmounts — the status bar when statusBarCollapsed is true", () => {

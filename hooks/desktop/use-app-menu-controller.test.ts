@@ -37,6 +37,7 @@ jest.mock("@/lib/desktop/menu-actions", () => ({
   setLanguageAction: jest.fn().mockResolvedValue(undefined),
   setThemeAction: jest.fn().mockResolvedValue(undefined),
   toggleGuildRailAction: jest.fn(),
+  toggleFocusModeAction: jest.fn(),
   toggleReduceMotionAction: jest.fn().mockResolvedValue(undefined),
   toggleStatusBarAction: jest.fn(),
 }))
@@ -89,6 +90,7 @@ const ui = {
   sidebarCollapsed: false,
   guildRailCollapsed: true,
   statusBarCollapsed: false,
+  focusMode: null as object | null,
 }
 jest.mock("@/stores/ui/ui-store", () => ({ useUIStore: selectorStore(() => ui) }))
 
@@ -217,6 +219,20 @@ test("reports checkbox state from the stores", () => {
   expect(result.current.state("toggle-terminal")).toEqual({ checked: true })
   expect(result.current.state("toggle-always-on-top")).toEqual({ checked: true })
   expect(result.current.state("about")).toEqual({})
+})
+
+test("shows focus mode on, and the rail it hides off", () => {
+  ui.guildRailCollapsed = false
+  ui.focusMode = {}
+  const { result } = setup()
+  expect(result.current.state("toggle-focus-mode")).toEqual({ checked: true })
+  expect(result.current.state("toggle-guild-rail")).toEqual({ checked: false })
+  act(() => result.current.run("toggle-focus-mode"))
+  expect(actions.toggleFocusModeAction).toHaveBeenCalledWith(
+    expect.objectContaining({ push: expect.any(Function) })
+  )
+  ui.guildRailCollapsed = true
+  ui.focusMode = null
 })
 
 test("Maximize reads Restore while the window is maximized", () => {

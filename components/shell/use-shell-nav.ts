@@ -9,7 +9,7 @@
  * handlers each item's context menu offers, and the "More" / customizer
  * open state. `GuildRail` renders from `useShellNavModel`.
  *
- * The 56px icon column is the one rendering of the navigation, on every route
+ * The navigation rail is the one rendering of the navigation, on every route
  * (ADR-0270 §2): Conversations · Canvas · plugin view containers, the pinned
  * feature routes, the "More" overflow, and the customization actions. Other
  * surfaces that switch the chat scope (the sidebar's guild accordion, the

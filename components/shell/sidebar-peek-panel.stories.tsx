@@ -21,7 +21,7 @@ function Stage({ side }: { side: "left" | "right" }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="relative flex h-[420px] w-full overflow-hidden rounded-panel border bg-muted/30">
-      {side === "left" ? <div className="w-14 shrink-0 border-r bg-muted/60" /> : null}
+      {side === "left" ? <div className="w-16 shrink-0 border-r bg-muted/60" /> : null}
       {/* The conversation leads on the right-docked edge, the way the shell
           orders the row: the rail is always the outermost column. */}
       {side === "right" ? <Conversation /> : null}
@@ -37,7 +37,6 @@ function Stage({ side }: { side: "left" | "right" }) {
           open={open}
           side={side}
           width={260}
-          onPin={() => setOpen(false)}
           onMouseEnter={() => setOpen(true)}
           onMouseLeave={() => setOpen(false)}
         >
@@ -52,7 +51,7 @@ function Stage({ side }: { side: "left" | "right" }) {
         </SidebarPeekFrame>
       </div>
       {side === "left" ? <Conversation /> : null}
-      {side === "right" ? <div className="w-14 shrink-0 border-l bg-muted/60" /> : null}
+      {side === "right" ? <div className="w-16 shrink-0 border-l bg-muted/60" /> : null}
     </div>
   )
 }

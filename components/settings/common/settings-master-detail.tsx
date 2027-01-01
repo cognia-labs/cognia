@@ -10,7 +10,7 @@
  * `grid grid-cols-1 gap-4 md:grid-cols-[NNNpx_1fr]`, a `hidden md:flex` rail,
  * and a `md:hidden` Sheet trigger. Every one of them was wrong in the same
  * way — `md` is a **viewport** media query, but this pane never gets the
- * viewport. It gets what is left after the app rail (~56px), the settings
+ * viewport. It gets what is left after the app rail (64px), the settings
  * sidebar (15rem), and the shell padding. In an 835px window the pane is
  * 491px wide, so a 320px rail left the detail column 171px: wide enough to
  * paint a border, not wide enough to hold the form the user came for. The

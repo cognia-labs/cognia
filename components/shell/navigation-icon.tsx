@@ -2,9 +2,7 @@
 
 import { isValidElement, type ComponentType, type ReactElement } from "react"
 
-import { AvatarBadge } from "@/components/shared/avatar-badge"
 import { MobileSpotIcon, type MobileSpotIconName } from "@/components/mobile/mobile-spot-icon"
-import type { AvatarSubject } from "@/lib/ui/avatar"
 import { navCatalog } from "@/lib/shell/nav-catalog"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import iconManifest from "@/public/icons/cognia-mobile-spots/icon-manifest.json"
@@ -31,10 +29,6 @@ const NAVIGATION_ARTWORK: Partial<Record<string, MobileSpotIconName>> = {
   "glance:agenda": "scheduler",
   "glance:start": "goals",
   "cognia-config-governance:config-governance": "security",
-  team_builtin_brainstorm: "skills",
-  team_builtin_code_review_pair: "source-control",
-  team_builtin_doc_polishers: "instructions",
-  team_builtin_research_squad: "discover",
 }
 
 /**
@@ -47,7 +41,11 @@ export function useIllustratedNavigationIcons(): boolean {
   return useSettingsStore((s) => s.settings?.settingsIconStyle !== "ordinary")
 }
 
-/** Keeps the rail, expanded rows and overflow menu on the same saved icon style. */
+/**
+ * A destination's icon in the saved icon style, on the phone's navigation and
+ * in Glance. The desktop's navigation rail does not use it: its names are on
+ * screen, and it always draws the line icon.
+ */
 export function NavigationIcon({
   id,
   fallback,
@@ -57,7 +55,7 @@ export function NavigationIcon({
 }: {
   id: string
   fallback: ComponentType<{ className?: string }> | ReactElement
-  /** Artwork for dynamic plugin/team entries absent from the built-in catalog. */
+  /** Artwork for dynamic plugin entries absent from the built-in catalog. */
   defaultArtwork?: MobileSpotIconName
   size?: number
   className?: string
@@ -78,19 +76,4 @@ export function NavigationIcon({
   if (isValidElement(fallback)) return fallback
   const Fallback = fallback
   return <Fallback className={className} />
-}
-
-/** Team scopes use the same artwork in expanded rows and the collapsed rail. */
-export function TeamNavigationIcon({
-  team,
-  size = 16,
-  textClassName,
-}: {
-  team: AvatarSubject & { id: string }
-  size?: number
-  textClassName?: string
-}) {
-  const avatar = <AvatarBadge subject={team} size={size} textClassName={textClassName} />
-  if (team.avatarImageUrl) return avatar
-  return <NavigationIcon id={team.id} defaultArtwork="teams" fallback={avatar} />
 }

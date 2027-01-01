@@ -33,6 +33,7 @@ import {
   RotateCcwIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
@@ -45,7 +46,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { toggleGuildRailAction, toggleStatusBarAction } from "@/lib/desktop/menu-actions"
+import {
+  toggleFocusModeAction,
+  toggleGuildRailAction,
+  toggleStatusBarAction,
+} from "@/lib/desktop/menu-actions"
 import { stepZoom, useZoomLevel, type ZoomStep } from "@/lib/desktop/zoom-control"
 import { formatZoomPercent } from "@/lib/tauri/webview-zoom"
 import { cn } from "@/lib/utils"
@@ -53,6 +58,7 @@ import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sideba
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
+import { isRailHidden } from "@/lib/shell/rail-hidden"
 import { useUIStore } from "@/stores/ui/ui-store"
 import { MENU_CONTENT_PERF } from "@/components/shared/menu-kit"
 
@@ -129,6 +135,7 @@ export function TitleBarLayoutControls({
   onCustomize: () => void
 }) {
   const t = useTranslations("desktop.titleBar.layout")
+  const router = useRouter()
   const visibleControls = new Set(controls)
   const rootTestId =
     controls.length === 1 && controls[0] !== "customize"
@@ -136,7 +143,8 @@ export function TitleBarLayoutControls({
       : "title-bar-layout-controls"
 
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
-  const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
+  const railHidden = useUIStore(isRailHidden)
+  const focusModeOn = useUIStore((s) => Boolean(s.focusMode))
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const rightSidebarCollapsed = useArtifactDockLayoutStore((s) => s.dockCollapsed)
@@ -164,7 +172,7 @@ export function TitleBarLayoutControls({
   const sidebarOn = !sidebarCollapsed
   const rightSidebarOn = !rightSidebarCollapsed
   const showArtifactUnread = rightSidebarCollapsed && unreadArtifact
-  const guildRailOn = !guildRailCollapsed
+  const guildRailOn = !railHidden
   const statusBarOn = !statusBarCollapsed
 
   return (
@@ -239,6 +247,13 @@ export function TitleBarLayoutControls({
             </DropdownMenuCheckboxItem>
             <DropdownMenuCheckboxItem checked={sidebarOn} onCheckedChange={() => toggleSidebar()}>
               {t("toggleSidebar")}
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
+              checked={focusModeOn}
+              onCheckedChange={() => toggleFocusModeAction(router)}
+              data-testid="views-toggle-focus-mode"
+            >
+              {t("focusMode")}
             </DropdownMenuCheckboxItem>
             <DropdownMenuCheckboxItem
               checked={rightSidebarOn}

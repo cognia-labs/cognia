@@ -60,6 +60,7 @@ import { useProjectStore } from "@/stores/project/project-store"
 import type { ClearConversationTarget } from "@/components/chat/dialogs/clear-conversation-trigger"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { requestJoinInvite } from "@/lib/chat/join-invite-request"
+import { isRailHidden } from "@/lib/shell/rail-hidden"
 import { useUIStore } from "@/stores/ui"
 import { requestComposerReference } from "@/lib/chat/composer-reference-request"
 import { DEFAULT_SIDEBAR_SIDE, type SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
@@ -205,7 +206,7 @@ export function useGlobalSearchActions({
     the menu bar and shortcuts share; a replayed "Hide" never shows it again.
   */
   const setNavRailCollapsed = useCallback(async (collapsed: boolean) => {
-    if (useUIStore.getState().guildRailCollapsed === collapsed) return
+    if (isRailHidden(useUIStore.getState()) === collapsed) return
     const { toggleGuildRailAction } = await import("@/lib/desktop/menu-actions")
     toggleGuildRailAction()
   }, [])
@@ -287,6 +288,11 @@ export function useGlobalSearchActions({
         case "toggle-sidebar":
           useUIStore.getState().toggleSidebar()
           return
+        case "toggle-focus-mode": {
+          const { toggleFocusModeAction } = await import("@/lib/desktop/menu-actions")
+          toggleFocusModeAction(router)
+          return
+        }
         case "pin-current-page":
         case "unpin-current-page":
         case "hide-current-page":

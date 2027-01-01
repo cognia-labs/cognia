@@ -28,6 +28,7 @@ import { externalPanelLink } from "@/lib/chat/engine-session"
 import { withLiveReply } from "@/lib/chat/transcript/live-turn-view"
 import { useSharedLiveReply } from "@/hooks/chat/use-shared-live-reply"
 import { ChatHeader } from "./chat-header"
+import { CollapsedListControls } from "@/components/shell/collapsed-list-controls"
 import { ChatSessionGates } from "./chat-session-gates"
 import {
   SessionDecisionDock,
@@ -1070,6 +1071,9 @@ function ChatPaneContent({
   // cutting (see `components/chat/motion/chat-surface-transition.tsx`).
   const surfaceSessionId = activeSession?.id ?? null
 
+  // A surface with no header still offers the folded conversation list.
+  const listControls = showHeader ? <CollapsedListControls floating /> : null
+
   if (runtimeNotice && (!activeSession || !hasHistory)) {
     return (
       <ChatSurfaceTransition
@@ -1080,6 +1084,7 @@ function ChatPaneContent({
         {showHeader && activeSession && (
           <ChatHeader session={activeSession} onSplitView={onSplitView} onExitSplit={onExitSplit} />
         )}
+        {activeSession ? null : listControls}
         <div className="flex min-h-0 flex-1 items-center justify-center p-6">
           <div className="w-full max-w-md">{runtimeNotice}</div>
         </div>
@@ -1098,6 +1103,7 @@ function ChatPaneContent({
         sessionId={boundId}
         onExitComplete={restoreComposerFocus}
       >
+        {listControls}
         <div className="min-h-0 flex-1" aria-busy="true" data-testid="chat-pane-session-pending" />
       </ChatSurfaceTransition>
     )
@@ -1113,6 +1119,7 @@ function ChatPaneContent({
       <ChatSurfaceTransition surface="home" sessionId={null} onExitComplete={restoreComposerFocus}>
         {/* Modules' notice sources, while the welcome is on screen. */}
         {welcomeNotices ? <ModuleWelcomeNoticeSources /> : null}
+        {listControls}
         <EmptyChatState
           onCreate={onCreate}
           onUseSample={fillWelcomeComposer}

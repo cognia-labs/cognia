@@ -15,7 +15,6 @@ import {
 } from "@/components/workspace/workspace-picker-list"
 import { useOverlaySide } from "./rail-overlay-side"
 import { useSidebarRowRoving } from "./sidebar-row-roving"
-import { NavigationIcon } from "./navigation-icon"
 
 /**
  * Rail entry point for the active workspace. The trigger shows the active
@@ -88,12 +87,7 @@ export function WorkspaceSwitcher({ variant = "rail", className }: WorkspaceSwit
                 aria-hidden
                 className="flex size-5 shrink-0 items-center justify-center rounded bg-foreground/5 text-muted-foreground group-data-[state=open]:text-foreground"
               >
-                <NavigationIcon
-                  id="workspace"
-                  fallback={FolderIcon}
-                  size={20}
-                  className="size-3.5"
-                />
+                <FolderIcon className="size-3.5" />
               </span>
               <span className="min-w-0 truncate text-xs font-medium">
                 {active?.name ?? t("none")}
@@ -122,16 +116,11 @@ export function WorkspaceSwitcher({ variant = "rail", className }: WorkspaceSwit
                     className
                   )}
                 >
-                  <NavigationIcon
-                    id="workspace"
-                    fallback={
-                      initial ? (
-                        <span className="text-sm font-semibold">{initial}</span>
-                      ) : (
-                        <FolderIcon className="size-5" />
-                      )
-                    }
-                  />
+                  {initial ? (
+                    <span className="text-sm font-semibold">{initial}</span>
+                  ) : (
+                    <FolderIcon className="size-5" />
+                  )}
                 </Button>
               </PopoverTrigger>
             </TooltipTrigger>
@@ -186,16 +175,11 @@ export function WorkspaceBadge({ className }: { className?: string }) {
         className
       )}
     >
-      <NavigationIcon
-        id="workspace"
-        fallback={
-          initial ? (
-            <span className="text-sm font-semibold">{initial}</span>
-          ) : (
-            <FolderIcon className="size-5" />
-          )
-        }
-      />
+      {initial ? (
+        <span className="text-sm font-semibold">{initial}</span>
+      ) : (
+        <FolderIcon className="size-5" />
+      )}
     </span>
   )
 }

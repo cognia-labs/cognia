@@ -211,6 +211,13 @@ let sidebarCollapsed = false
 // either preference existed keep describing what they were written for.
 let sidebarPeekEnabled = false
 let sidebarSearchCollapsible = false
+// Whether the shell draws a title bar, which then carries the list's toggle.
+// `renderProjected` turns it on; its off-state is what the "web shell without
+// the title bar" describe exercises.
+let shellHasTitleBar = false
+jest.mock("@/hooks/shell/use-shell-has-title-bar", () => ({
+  useShellHasTitleBar: () => shellHasTitleBar,
+}))
 const setSidebarCollapsed = jest.fn()
 const setSidebarWidth = jest.fn()
 const setGroupCollapsed = jest.fn()
@@ -291,10 +298,6 @@ jest.mock("@/stores/ui", () => ({
       setSidebarCollapsed,
       sidebarPeekEnabled,
       sidebarSearchCollapsible,
-      // The web-shell top-bar switch. jsdom reports `web` and the bar is never
-      // mounted in this suite, so the flag stays false — its off-state is what
-      // the "web shell without the bar" describe exercises.
-      webTitleBarEnabled: false,
     })
   },
   SIDEBAR_WIDTH_DEFAULT: 256,
@@ -407,6 +410,12 @@ jest.mock("@/components/shell/workspace-switcher", () => ({
   ),
 }))
 
+// Its own tests cover which links it offers; the delete dialogs here only mount it.
+jest.mock("@/components/share/revoke-share-links-option", () => ({
+  RevokeShareLinksOption: () => null,
+  useRevokeShareLinksAfterDelete: () => () => {},
+}))
+
 import { ChannelList } from "./channel-list"
 // The team order is read and written through the real settings store — the
 // barrel mocked above only covers this component's own display settings.
@@ -418,6 +427,7 @@ import {
   useTitleBarOutletRef,
 } from "@/components/shell/title-bar-outlets"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
+import { useSidebarPeekStore } from "@/stores/ui/sidebar-peek-store"
 import { PEEK_OPEN_DELAY_MS } from "@/hooks/shell/use-sidebar-peek"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
@@ -504,6 +514,7 @@ beforeEach(() => {
   sidebarCollapsed = false
   sidebarPeekEnabled = false
   sidebarSearchCollapsible = false
+  shellHasTitleBar = false
   hasHover = true
   conversationSidebar = null
   sidebarSide = "left"
@@ -1412,6 +1423,8 @@ test("Escape clears an active search and restores the grouped list", async () =>
   expect(search).toHaveFocus()
   expect(screen.queryByText("/")).toBeNull()
   expect(await screen.findByText("Hi Alice")).toBeInTheDocument()
+  // Past the "search everywhere" button, which is still the field.
+  await user.tab()
   await user.tab()
   expect(search).not.toHaveFocus()
   expect(screen.getByText("/")).toBeInTheDocument()
@@ -1441,6 +1454,8 @@ test("the `/` shortcut hint is decorative: hidden from AT, explained on hover, a
 
   await user.click(search)
   expect(screen.queryByText("/")).toBeNull()
+  // Past the "search everywhere" button, which is still the field.
+  await user.tab()
   await user.tab()
   expect(screen.getByText("/")).toBeInTheDocument()
 })
@@ -1760,7 +1775,8 @@ describe("workspace grouping", () => {
     expect(within(beta).getByTestId("section-chevron")).not.toHaveClass("rotate-90")
     expect(within(beta).getByTestId("section-chevron")).toHaveAttribute("data-collapsed")
     expect(alpha).toHaveClass("flex-1", "hover:bg-accent/60")
-    expect(within(alpha).getByText("1")).toHaveClass("rounded-pill", "tabular-nums")
+    expect(within(alpha).getByText("1")).toHaveClass("tabular-nums")
+    expect(within(alpha).getByText("1")).not.toHaveClass("rounded-pill")
   })
 
   it("scopes the list to the selected guild on this axis too, and names the team on each row", () => {
@@ -3462,7 +3478,7 @@ describe("order freeze", () => {
 
 describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", () => {
   const VIEWPORT = 600
-  const ROW = 36
+  const ROW = 30
   const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!
   const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!
   const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView")
@@ -3551,7 +3567,7 @@ describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", ()
     renderWith(many(400, "Chat"))
     expect(rowButtons().length).toBeGreaterThan(VIEWPORT / (ROW + 2))
     expect(rowButtons().length).toBeLessThan(40)
-    // The comfortable row's real height (36px) plus the 2px gap the flow lists
+    // The comfortable row's real height (30px) plus the 2px gap the flow lists
     // draw, not a flat 44px guess.
     expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
       height: `${400 * ROW + 399 * 2}px`,
@@ -3582,7 +3598,7 @@ describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", ()
     // Each folder still draws its own header, and still says how many it holds.
     for (const folder of folders) expect(screen.getByText(folder.name)).toBeInTheDocument()
     scrollList(4 * (200 * (ROW + 2)) + 1000)
-    expect(mountedIds()).toContain("rest-20")
+    expect(mountedIds()).toContain("rest-30")
     expect(rowButtons().length).toBeLessThan(42)
   })
 
@@ -3592,7 +3608,7 @@ describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", ()
     conversationSidebar = { groupBy: "none", sortBy: "title", density: "compact", metadata: [] }
     const { unmount } = renderWith(many(300, "Chat"))
     expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
-      height: `${300 * 28 + 299 * 2}px`,
+      height: `${300 * 24 + 299 * 2}px`,
     })
     unmount()
     conversationSidebar = {
@@ -3603,7 +3619,7 @@ describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", ()
     }
     renderWith(many(300, "Chat"))
     expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
-      height: `${300 * (36 + 18 + 18) + 299 * 2}px`,
+      height: `${300 * (30 + 16 + 16) + 299 * 2}px`,
     })
   })
 
@@ -4105,6 +4121,7 @@ function StartOutlet() {
 
 describe("title-bar projection", () => {
   function renderProjected() {
+    shellHasTitleBar = true
     callQueue.push(characters, [], [])
     return render(
       <TitleBarOutletsProvider>
@@ -4124,33 +4141,27 @@ describe("title-bar projection", () => {
     )
   }
 
-  it("renders New chat in the saved navigation icon style", () => {
-    teamOrderSettingsStore.setState({ settings: null })
+  it("draws New chat as a quiet row with a line plus, filled like neither a button nor the open row", () => {
     renderProjected()
     const button = screen.getByRole("button", { name: "newChat" })
-    expect(button.querySelector("img")).toHaveAttribute(
-      "src",
-      "/icons/cognia-mobile-spots/webp/chat.webp"
-    )
-    act(() =>
-      teamOrderSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never })
-    )
+    expect(button).toHaveAttribute("data-variant", "ghost")
+    expect(button.className).not.toMatch(/(^|\s)bg-/)
+    expect(button.querySelector("svg")).toHaveClass("lucide-plus")
     expect(button.querySelector("img")).toBeNull()
-    expect(button.querySelector("svg")).toHaveClass("lucide-messages-square")
   })
 
-  it("keeps the sidebar unprojected and unmerged on the right edge", () => {
+  it("is the same list on the right edge, with its row mirrored and no claim on the bar", () => {
     sidebarSide = "right"
     renderProjected()
-    // The bar's start zone is the *leading* column's; a right-docked sidebar
-    // has none to take, so it heads itself and the icon column stays beside
-    // it rather than folding in.
+    // The bar's start zone is the *leading* column's; a right-docked list has
+    // none to take, and it needs no header in its place.
     expect(screen.getByTestId("start-outlet")).toBeEmptyDOMElement()
-    expect(screen.queryByTestId("sidebar-collapse")).toBeNull()
-    // Its own 40px header carries the guild title and the list's actions.
-    const header = screen.getByTestId("channel-list-header")
-    expect(header).toHaveTextContent("directMessages")
-    expect(within(header).getByLabelText("newChat")).toBeInTheDocument()
+    expect(screen.queryByTestId("channel-list-header")).toBeNull()
+    const topRow = screen.getByTestId("channel-list-top-row")
+    expect(topRow).toHaveClass("flex-row-reverse")
+    expect(topRow).toContainElement(screen.getByLabelText("searchAria"))
+    expect(screen.getByTestId("sidebar-new-conversation")).toBeInTheDocument()
+    expect(screen.getByTestId("sidebar-scope-chats")).toBeInTheDocument()
   })
 
   it("flips the seam and the resize handle to the inboard edge on the right", () => {
@@ -4206,9 +4217,15 @@ describe("title-bar projection", () => {
     expect(setSidebarWidth).toHaveBeenCalledWith(306)
   })
 
-  it("leaves collapsing to the title bar's own toggle when there is a bar", () => {
+  it("leaves collapsing to the title bar's own toggle when there is a bar, and names itself instead", () => {
+    sidebarSearchCollapsible = true
     renderProjected()
     expect(screen.queryByTestId("sidebar-collapse")).toBeNull()
+    expect(
+      within(screen.getByTestId("channel-list-top-row")).getByRole("heading", {
+        name: "conversationsTitle",
+      })
+    ).toBeInTheDocument()
   })
 
   // ADR-0270 §2: the icon rail is the only navigation and the only workspace
@@ -4236,7 +4253,7 @@ describe("title-bar projection", () => {
     expect(rail).not.toContainElement(screen.getByTestId("channel-list-header"))
   })
 
-  it("draws every scope inside one scrolling region — only New chat and search stay put", () => {
+  it("draws every scope inside one scrolling region — only search and New chat stay put", () => {
     // The old rail cut the scope run in two and pinned the band under the
     // list. The scope tree replaces it: Chats first, then every squad as a
     // collapsible group, all inside the scroll — so folding a squad can never
@@ -4273,9 +4290,9 @@ describe("title-bar projection", () => {
     const { unmount, container } = renderRail()
     // No scope-switcher band on the merged rail — the scopes are the list.
     expect(screen.queryByTestId("sidebar-guild-rows")).toBeNull()
-    // Order: pinned New chat → the search row heading the list it narrows →
-    // Chats → squads. The default test preference keeps the field open; the
-    // resting trigger state is covered under "search in its resting form".
+    // Order: the row of controls → New chat → Chats → squads. The default
+    // test preference keeps the field open; the resting state is covered under
+    // "search in its resting form".
     const newChat = screen.getByTestId("sidebar-new-conversation")
     // Workspace switching lives on the icon rail, not a duplicate shortcut
     // block inside the sidebar.
@@ -4286,8 +4303,8 @@ describe("title-bar projection", () => {
     const beta = screen.getByTestId("sidebar-scope-t-2")
     const gamma = screen.getByTestId("sidebar-scope-t-3")
     for (const [before, after] of [
-      [newChat, search],
-      [search, chats],
+      [search, newChat],
+      [newChat, chats],
       [chats, alpha],
       [alpha, beta],
       [beta, gamma],
@@ -4295,10 +4312,11 @@ describe("title-bar projection", () => {
       expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     }
     // The selected guild no longer filters the list — every scope renders,
-    // the direct session under Chats, the empty squads as bare headers.
+    // the direct session under Chats, the empty squads as one line each.
     expect(within(chats).getByText("Hi Alice")).toBeInTheDocument()
     for (const scope of [alpha, beta, gamma]) {
-      expect(within(scope).getByTestId(/^sidebar-scope-empty-/)).toBeInTheDocument()
+      expect(scope).toHaveAttribute("data-one-line")
+      expect(within(scope).queryByTestId(/^sidebar-scope-empty-/)).toBeNull()
     }
     // The Teams micro-label separates Chats from the named groups. It says
     // "Teams", not "Squads": a Squad is the runnable thing on `/squads`.
@@ -4422,8 +4440,9 @@ describe("title-bar projection", () => {
     sidebarCollapsed = true
     renderProjected()
     expect(screen.getByTestId("start-outlet")).toBeEmptyDOMElement()
+    // The list keeps its own row of controls: that is what a peek shows.
     expect(document.getElementById("conversation-sidebar")).toContainElement(
-      screen.getByTestId("channel-list-header")
+      screen.getByTestId("channel-list-top-row")
     )
   })
 
@@ -4446,7 +4465,7 @@ describe("title-bar projection", () => {
         // list is the SAME instance the open rail renders, moved by a class.
         expect(panel).not.toHaveAttribute("data-open")
         expect(panel).toHaveAttribute("inert")
-        expect(panel).toContainElement(screen.getByTestId("channel-list-header"))
+        expect(panel).toContainElement(screen.getByTestId("channel-list-top-row"))
 
         const edge = screen.getByTestId("sidebar-peek-edge")
         act(() => {
@@ -4464,6 +4483,25 @@ describe("title-bar projection", () => {
       } finally {
         jest.useRealTimers()
       }
+    })
+
+    it("lets the icon rail float it while it is armed, and only then", () => {
+      sidebarCollapsed = true
+      sidebarPeekEnabled = true
+      const { unmount } = renderProjected()
+      // Floating over the conversation, so it stands above that layer.
+      expect(screen.getByTestId("sidebar-peek-panel").closest("aside")).toHaveClass("z-20")
+      const { handle } = useSidebarPeekStore.getState()
+      expect(handle).not.toBeNull()
+      unmount()
+      expect(useSidebarPeekStore.getState().handle).toBeNull()
+
+      sidebarCollapsed = false
+      renderProjected()
+      expect(useSidebarPeekStore.getState().handle).toBeNull()
+      expect(document.getElementById("conversation-sidebar")!.closest("aside")).not.toHaveClass(
+        "z-20"
+      )
     })
 
     it("takes the edge the rail folded into", () => {
@@ -4512,16 +4550,20 @@ describe("title-bar projection", () => {
     it("rests as a field beside its controls at the head of the list and slides over them on focus", () => {
       sidebarSearchCollapsible = true
       renderProjected()
-      // At rest the field shares the row with the scope, filter and ⋯
-      // controls — no trigger, no hidden half; the affordance is the input
-      // itself.
+      // At rest the field is the 28px icon beside the filter and the ⋯ menu:
+      // the input itself, with its words out of sight, not a stand-in for it.
       const input = screen.getByLabelText("searchAria")
       const field = screen.getByTestId("channel-list-search")
       const controls = screen.getByTestId("channel-list-search-controls")
+      const shell = screen.getByTestId("channel-list-search-shell")
       expect(field).not.toHaveAttribute("data-expanded")
       expect(controls).not.toHaveAttribute("inert")
-      // The row heads the conversation list — between New chat and the
-      // Chats group, inside the rail, not up in the window chrome.
+      expect(shell).not.toHaveAttribute("data-awake")
+      expect(shell).toHaveAttribute("title", "searchShortcutHint")
+      // How far a query looks is out of the way until there is a query.
+      expect(screen.queryByTestId("channel-list-search-scope")).toBeNull()
+      // The row heads the conversation list, inside the rail, not up in the
+      // window chrome.
       const rail = document.getElementById("conversation-sidebar")!
       expect(rail).toContainElement(field)
       expect(screen.getByTestId("channel-list-header")).not.toContainElement(field)
@@ -4531,6 +4573,7 @@ describe("title-bar projection", () => {
       // same gesture backwards.
       act(() => input.focus())
       expect(field).toHaveAttribute("data-expanded", "true")
+      expect(shell).toHaveAttribute("data-awake", "true")
       expect(controls).toHaveAttribute("inert")
       expect(controls).toHaveAttribute("aria-hidden", "true")
 
@@ -4551,22 +4594,20 @@ describe("title-bar projection", () => {
       const newChatSnapshot = newChat.outerHTML
       act(() => screen.getByLabelText("searchAria").focus())
       // New chat is untouched by the gesture, and both it and the search row
-      // stay pinned above the list viewport — New chat above search, Chats
-      // inside the list viewport below it, all in place.
+      // stay pinned above the list viewport — search above New chat, Chats
+      // inside the list viewport below them, all in place.
       expect(newChat.outerHTML).toBe(newChatSnapshot)
       const pinnedStrip = screen.getByTestId("channel-list-pinned-strip")
       const viewport = chats.closest("[data-slot=scroll-area-viewport]")!
-      const searchRow = screen.getByTestId("channel-list-search-row")
+      const searchRow = screen.getByTestId("channel-list-top-row")
       expect(pinnedStrip).toContainElement(newChat)
       expect(pinnedStrip).toContainElement(searchRow)
       expect(viewport).not.toContainElement(newChat)
       expect(viewport).not.toContainElement(searchRow)
       expect(
-        newChat.compareDocumentPosition(searchRow) & Node.DOCUMENT_POSITION_FOLLOWING
+        searchRow.compareDocumentPosition(newChat) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy()
-      expect(
-        searchRow.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy()
+      expect(newChat.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
     it("opens on / without the pointer reaching for the row", async () => {
@@ -4581,6 +4622,21 @@ describe("title-bar projection", () => {
       await waitFor(() =>
         expect(screen.getByTestId("channel-list-search-controls")).toHaveAttribute("inert")
       )
+    })
+
+    it("lets Tab reach the button inside an empty field, and rests once focus leaves it", async () => {
+      sidebarSearchCollapsible = true
+      const user = userEvent.setup()
+      renderProjected()
+      const field = screen.getByTestId("channel-list-search")
+      act(() => screen.getByLabelText("searchAria").focus())
+      await user.tab()
+      expect(screen.getByTestId("channel-list-global-search")).toHaveFocus()
+      expect(field).toHaveAttribute("data-expanded", "true")
+      await user.tab()
+      expect(field).not.toContainElement(document.activeElement as HTMLElement)
+      expect(document.body).not.toHaveFocus()
+      expect(field).not.toHaveAttribute("data-expanded")
     })
 
     it("keeps the controls folded while a query still sits in the field", async () => {
@@ -4679,8 +4735,7 @@ describe("title-bar projection", () => {
     unmount()
 
     // The merged rail's row has a whole chat pane to open into, so it keeps
-    // `right` — in the collapsible form too, where the field slides over the
-    // controls while it is awake.
+    // `right` — the filter beside a resting field too.
     isNarrow = false
     const projected = renderProjected()
     await user.click(screen.getByTestId("channel-list-search-scope"))
@@ -4692,27 +4747,22 @@ describe("title-bar projection", () => {
 
     sidebarSearchCollapsible = true
     renderProjected()
-    await user.click(screen.getByTestId("channel-list-search-scope"))
-    expect(await screen.findByTestId("channel-list-search-scope-menu")).toHaveAttribute(
-      "data-side",
-      "right"
-    )
+    await user.click(screen.getByTestId("channel-list-filter-trigger"))
+    expect(await screen.findByRole("menu")).toHaveAttribute("data-side", "right")
   })
 
-  it("sizes the search row like the navigation rows above it", () => {
-    // The rail reads as one list: the search shell takes a 32px `rounded-md`
-    // box on the rows' inset, not the taller pill a form input defaults to,
-    // and the scope and filter controls inside it are small field glyphs, not
-    // row-sized buttons. Kept as an assertion because the drift back to
-    // `h-9 rounded-lg` is invisible in every behavioural test.
+  it("draws the first row's controls in one 28px size", () => {
+    // Kept as an assertion because a drift back to a form field's own height
+    // is invisible in every behavioural test.
     renderProjected()
-    expect(screen.getByTestId("channel-list-search-shell")).toHaveClass("h-8", "rounded-md")
-    expect(screen.getByTestId("channel-list-search-row")).toHaveClass("px-2")
+    expect(screen.getByTestId("channel-list-search-shell")).toHaveClass("h-7", "rounded-md")
     const field = screen.getByTestId("channel-list-search").querySelector("[data-slot=input-group]")
-    expect(field).toHaveClass("h-8")
-    for (const testId of ["channel-list-search-scope", "channel-list-filter-trigger"]) {
-      expect(screen.getByTestId(testId)).toHaveClass("size-6")
+    expect(field).toHaveClass("h-7")
+    for (const testId of ["channel-list-filter-trigger", "channel-list-actions-menu"]) {
+      expect(screen.getByTestId(testId)).toHaveClass("size-7")
     }
+    // The one inside the field is a field glyph, a step smaller.
+    expect(screen.getByTestId("channel-list-search-scope")).toHaveClass("size-6")
   })
 
   it("shows New chat's accelerator as a keycap on the desktop app", () => {
@@ -4740,30 +4790,31 @@ describe("title-bar projection", () => {
     const newButton = screen.getByTestId("sidebar-new-conversation")
     expect(within(newButton).queryByTestId("sidebar-new-conversation-shortcut")).toBeNull()
     expect(newButton).not.toHaveAttribute("aria-keyshortcuts")
-    expect(newButton).toHaveAttribute("title", "newChat")
+    // The label is on the button; a tooltip would only repeat it.
+    expect(newButton).not.toHaveAttribute("title")
     expect(screen.queryByRole("button", { name: "createMenu" })).toBeNull()
     expect(screen.queryByTestId("conversation-create-join")).toBeNull()
   })
 
-  it("heads the rail with new-conversation and keeps the list actions beside the search row", async () => {
+  it("heads the rail with one row of list controls, New conversation right under it", async () => {
     renderProjected()
     const rail = document.getElementById("conversation-sidebar")!
     const outlet = screen.getByTestId("start-outlet")
-    // New conversation is the rail's first control, above the search row.
+    // New conversation sits right under the row, in the rail.
     const newButton = screen.getByTestId("sidebar-new-conversation")
     expect(outlet).not.toContainElement(newButton)
     expect(rail).toContainElement(newButton)
     expect(newButton).toHaveTextContent("newChat")
     const search = screen.getByTestId("channel-list-search")
     expect(
-      newButton.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING
+      search.compareDocumentPosition(newButton) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    // The search row heads the conversation list and carries everything that
-    // narrows or manages it — the field, the scope picker, the filter and
-    // the ⋯ menu — while the projected header keeps to the workspace bar.
+    // The row carries everything that narrows or manages the list — the
+    // field, the filter and the ⋯ menu — while the projected header keeps to
+    // the workspace bar.
     const menu = screen.getByTestId("channel-list-actions-menu")
     const header = screen.getByTestId("channel-list-header")
-    const searchRow = screen.getByTestId("channel-list-search-row")
+    const searchRow = screen.getByTestId("channel-list-top-row")
     expect(rail).toContainElement(screen.getByLabelText("searchAria"))
     expect(searchRow).toContainElement(screen.getByTestId("channel-list-filter-trigger"))
     expect(searchRow).toContainElement(screen.getByLabelText("searchAria"))
@@ -4984,12 +5035,14 @@ describe("web shell without the title bar", () => {
     expect(screen.queryByTestId("sidebar-footer")).toBeNull()
   })
 
-  it("has the New conversation row carry the collapse button — no bar above has one", () => {
+  it("has the first row carry the collapse button — no bar above has one", () => {
     renderBarlessWeb()
     const collapse = screen.getByTestId("sidebar-collapse")
-    expect(
-      within(screen.getByTestId("channel-list-pinned-strip")).getByTestId("sidebar-collapse")
-    ).toBe(collapse)
+    expect(within(screen.getByTestId("channel-list-top-row")).getByTestId("sidebar-collapse")).toBe(
+      collapse
+    )
+    // The toggle is the list's corner; a name beside it would be a second one.
+    expect(within(screen.getByTestId("channel-list-top-row")).queryByRole("heading")).toBeNull()
     expect(collapse).toHaveAccessibleName("collapseSidebar")
     expect(collapse).toHaveAttribute("aria-controls", "conversation-sidebar")
     expect(collapse).toHaveAttribute("aria-expanded", "true")
@@ -5001,25 +5054,25 @@ describe("web shell without the title bar", () => {
     renderBarlessWeb()
     expect(screen.queryByTestId("channel-list-header")).toBeNull()
     expect(screen.queryByTestId("workspace-switcher")).toBeNull()
-    // New chat is the rail's first control, and the strip keeps a little air
-    // from the window's top edge now that nothing sits above it.
+    // Its own row of controls is the top, on the chat header's height so the
+    // two line up across the seam.
     const strip = screen.getByTestId("channel-list-pinned-strip")
-    expect(strip).toHaveClass("pt-1.5")
+    expect(strip.firstElementChild).toBe(screen.getByTestId("channel-list-top-row"))
+    expect(strip.firstElementChild).toHaveClass("h-[var(--chrome-h)]")
     expect(within(strip).getByTestId("sidebar-new-conversation")).toBeInTheDocument()
-    expect(screen.getByTestId("channel-list-search-row")).toBeInTheDocument()
   })
 
-  it("draws search as one rail row: the field and its scope and filter controls in one shell", () => {
+  it("keeps the search scope inside the field and the list's own controls outside it", () => {
     renderBarlessWeb()
     const shell = screen.getByTestId("channel-list-search-shell")
     expect(shell).toContainElement(screen.getByLabelText("searchAria"))
     expect(shell).toContainElement(screen.getByTestId("channel-list-search-scope"))
-    expect(shell).toContainElement(screen.getByTestId("channel-list-filter-trigger"))
-    // The list's ⋯ menu stays outside it, at the row's end.
-    expect(shell).not.toContainElement(screen.getByTestId("channel-list-actions-menu"))
-    expect(screen.getByTestId("channel-list-search-row")).toContainElement(
-      screen.getByTestId("channel-list-actions-menu")
-    )
+    for (const outside of ["channel-list-filter-trigger", "channel-list-actions-menu"]) {
+      expect(shell).not.toContainElement(screen.getByTestId(outside))
+      expect(screen.getByTestId("channel-list-top-row")).toContainElement(
+        screen.getByTestId(outside)
+      )
+    }
     // The field itself is bare: the shell owns fill, hover and focus.
     const group = screen.getByLabelText("searchAria").closest("[data-slot=input-group]")
     expect(group).toHaveClass("border-0", "bg-transparent")
@@ -5076,7 +5129,7 @@ describe("scope tree (merged rail)", () => {
     )
   }
 
-  it("draws pinned views above the search row, and none without a pin", async () => {
+  it("draws pinned views right under New conversation, and none without a pin", async () => {
     const user = userEvent.setup()
     const { unmount } = renderMerged([baseSession("s-a", { title: "Alpha" })])
     expect(screen.queryByTestId("channel-list-pinned-views")).toBeNull()
@@ -5089,7 +5142,7 @@ describe("scope tree (merged rail)", () => {
     const above = (first: HTMLElement, second: HTMLElement) =>
       Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
     expect(above(screen.getByTestId("sidebar-new-conversation"), pins)).toBe(true)
-    expect(above(pins, screen.getByTestId("channel-list-search-row"))).toBe(true)
+    expect(above(pins, screen.getByTestId("sidebar-scope-chats"))).toBe(true)
 
     await user.click(screen.getByTestId("channel-list-pinned-view-builtin:unread"))
     expect(setConversationFilters).toHaveBeenCalledWith(expect.objectContaining({ unread: true }))
@@ -5116,19 +5169,12 @@ describe("scope tree (merged rail)", () => {
     expect(screen.queryByTestId("channel-list-filter-chips")).toBeNull()
   })
 
-  it("uses anime artwork for team scope headers and restores their emoji in Ordinary", () => {
+  it("heads a group chat with the avatar its owner gave it, whatever the icon style", () => {
     teamOrderSettingsStore.setState({ settings: null })
     renderMerged([], {}, [{ id: "team_builtin_brainstorm", name: "Brainstorm", avatarEmoji: "🧠" }])
     const button = screen.getByRole("button", { name: "Brainstorm" })
-    expect(button.querySelector("img")).toHaveAttribute(
-      "src",
-      "/icons/cognia-mobile-spots/webp/skills.webp"
-    )
-    act(() =>
-      teamOrderSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never })
-    )
-    expect(button.querySelector("img")).toBeNull()
     expect(button).toHaveTextContent("🧠")
+    expect(button.querySelector("img")).toBeNull()
   })
 
   it("starts a group chat conversation from ⋯ when no header draws its +", async () => {
@@ -5234,15 +5280,26 @@ describe("scope tree (merged rail)", () => {
     expect(within(pinnedRow).getByText("🧠")).toBeInTheDocument()
   })
 
-  it("keeps an empty squad as a header with a quiet empty hint", () => {
-    renderMerged([dmSession])
+  it("keeps an empty squad to its one line, and starts its first conversation from it", async () => {
+    const onNewTeamConversation = jest.fn()
+    const user = userEvent.setup()
+    renderMerged([dmSession], { onNewTeamConversation })
     const beta = screen.getByTestId("sidebar-scope-t-2")
-    expect(within(beta).getByTestId("sidebar-scope-empty-t-2")).toHaveTextContent("groupEmpty")
+    // Nothing to unfold, so the line neither says so nor offers a chevron.
+    expect(within(beta).queryByTestId("sidebar-scope-empty-t-2")).toBeNull()
+    expect(within(beta).queryByTestId("sidebar-scope-chevron-t-2")).toBeNull()
+    expect(beta).not.toHaveTextContent("groupEmpty")
+    const head = within(beta).getByTestId("sidebar-scope-toggle-t-2")
+    expect(head).not.toHaveAttribute("aria-expanded")
+    expect(head).toHaveAttribute("title", 'newConversationIn:{"name":"Beta"}')
+    await user.click(head)
+    expect(onNewTeamConversation).toHaveBeenCalledWith("t-2")
+    expect(setGroupCollapsed).not.toHaveBeenCalled()
     // …and its "+" still offers a new conversation in that scope.
     expect(within(beta).getByTestId("sidebar-scope-new-t-2")).toBeInTheDocument()
   })
 
-  it("heads Chats with a plain label — count, no fold, no +", () => {
+  it("heads the direct conversations with a plain label — no fold, no +", () => {
     renderMerged([dmSession])
     const chats = screen.getByTestId("sidebar-scope-chats")
     // A label, not a group header: nothing to fold, nothing to start from —
@@ -5250,7 +5307,23 @@ describe("scope tree (merged rail)", () => {
     expect(within(chats).queryByTestId("sidebar-scope-toggle-chats")).toBeNull()
     expect(within(chats).queryByTestId("sidebar-scope-chevron-chats")).toBeNull()
     expect(within(chats).queryByTestId("sidebar-scope-new-chats")).toBeNull()
-    expect(chats).toHaveTextContent("1")
+  })
+
+  it("lets the dates be the direct conversations' headings, each with the scope menu", async () => {
+    const day = 24 * 60 * 60 * 1000
+    renderMerged([
+      baseSession("s-now", { title: "Now", updatedAt: Date.now() }),
+      baseSession("s-old", { title: "Old", updatedAt: Date.now() - 200 * day }),
+    ])
+    const chats = screen.getByTestId("sidebar-scope-chats")
+    const labels = within(chats).getAllByTestId(/^sidebar-scope-label-chats/)
+    expect(labels).toHaveLength(2)
+    expect(labels[0]).toHaveTextContent(/^bucketToday$/)
+    for (const label of labels) expect(label.className).toContain("sticky")
+    // "Chats" above "Today" would be a heading over a heading.
+    expect(chats).not.toHaveTextContent("chatsGroup")
+    fireEvent.contextMenu(labels[1]!)
+    expect(await screen.findByTestId("sidebar-scope-menu-chats")).toBeInTheDocument()
   })
 
   it("says an empty Chats group is empty in a line, not a second New button", () => {
@@ -5300,13 +5373,11 @@ describe("scope tree (merged rail)", () => {
     await user.click(within(chats).getByTestId("sidebar-scope-more-chats"))
     expect(within(chats).getByText("DM 0")).toBeInTheDocument()
     expect(within(chats).getByTestId("sidebar-scope-more-chats")).toHaveTextContent("groupShowLess")
-    // Expanded, the collapse rides in the sticky label — one control, not a
-    // second one at the bottom of the whole history.
-    const label = within(chats).getByTestId("sidebar-scope-label-chats")
-    expect(label.className).toContain("sticky")
-    expect(within(label).getByTestId("sidebar-scope-more-chats")).toBeInTheDocument()
-    expect(within(chats).getAllByTestId("sidebar-scope-more-chats")).toHaveLength(1)
-    await user.click(within(label).getByTestId("sidebar-scope-more-chats"))
+    // Expanded, the same control sticks to the foot of the section, so it
+    // never ends up under the whole history.
+    const collapse = within(chats).getByTestId("sidebar-scope-more-chats")
+    expect(collapse).toHaveClass("sticky", "bottom-0")
+    await user.click(collapse)
     expect(within(chats).queryByText("DM 0")).toBeNull()
     expect(within(chats).getByTestId("sidebar-scope-more-chats")).toHaveTextContent(
       'groupShowAll:{"count":9}'
@@ -5358,7 +5429,7 @@ describe("scope tree (merged rail)", () => {
     renderMerged(rows, { activeSessionId: "s-dm1" })
     const chats = screen.getByTestId("sidebar-scope-chats")
     const open = within(chats).getByText("DM 1").closest("li")!
-    expect(within(open).getByTestId("session-row-active-bar")).toBeInTheDocument()
+    expect(open).toHaveClass("bg-accent")
     // Still behind the cut: everything else that is older.
     expect(within(chats).queryByText("DM 0")).toBeNull()
     expect(within(chats).queryByText("DM 2")).toBeNull()
@@ -6089,7 +6160,7 @@ describe("sidebar audit: render cost and wiring", () => {
     const sticky = screen.getByTestId("channel-list-sticky-chrome")
     expect(strip).toHaveClass("max-h-[55%]", "shrink-0")
     expect(strip).toContainElement(sticky)
-    expect(sticky).toContainElement(screen.getByTestId("channel-list-search-row"))
+    expect(strip).toContainElement(screen.getByTestId("channel-list-top-row"))
     // Outside the list viewport so only the conversation list scrolls.
     expect(sticky.closest("[data-slot=scroll-area-viewport]")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: /Alpha/ }), { ctrlKey: true })

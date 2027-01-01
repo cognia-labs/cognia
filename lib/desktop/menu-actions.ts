@@ -25,6 +25,7 @@ import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.
 import { transport } from "@/lib/tauri"
 import { resolveCloseRequest } from "@/lib/tauri/close-behavior"
 import { getDb } from "@/lib/db/schema"
+import { CHAT_ROUTE, isOnChatRoute } from "@/lib/chat/focus-session"
 import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { loggers } from "@cognia/logging"
 import { desktop as automation } from "@/lib/automation/client"
@@ -64,6 +65,7 @@ export const MENU_COMMAND_IDS = [
   "command-palette",
   "toggle-sidebar",
   "toggle-guild-rail",
+  "toggle-focus-mode",
   "toggle-status-bar",
   // Added with the shell de-crowding pass. Both panels previously had exactly
   // one entry point — an icon button in the title bar — so on macOS, where the
@@ -329,6 +331,22 @@ export function toggleSidebarAction(): void {
 export function toggleGuildRailAction(): void {
   log.info("menu action toggle-guild-rail")
   useUIStore.getState().toggleGuildRail()
+}
+
+/**
+ * Focus mode, from a menu, the palette or its chord. It is a state of the chat
+ * workspace, so turning it on from anywhere else goes there.
+ */
+export function toggleFocusModeAction(router: AppRouterInstance): void {
+  const { focusMode, selectedGuild, setSelectedGuild, toggleFocusMode } = useUIStore.getState()
+  log.info("menu action toggle-focus-mode", { on: !focusMode })
+  if (!focusMode) {
+    if (selectedGuild.kind !== "dm" && selectedGuild.kind !== "team") {
+      setSelectedGuild({ kind: "dm" })
+    }
+    if (!isOnChatRoute(window.location.pathname)) router.push(CHAT_ROUTE)
+  }
+  toggleFocusMode()
 }
 
 export function toggleStatusBarAction(): void {

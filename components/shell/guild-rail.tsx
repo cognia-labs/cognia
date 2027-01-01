@@ -1,10 +1,9 @@
 "use client"
 
 import { WebGlobalStatusRail } from "@/components/shell/web-status"
-import { useCallback, useMemo, useRef } from "react"
+import { useCallback, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Kbd } from "@/components/ui/kbd"
@@ -31,24 +30,23 @@ import { navBadgeCount } from "@/lib/shell/nav-badges"
 import {
   EllipsisIcon,
   MessagesSquareIcon,
-  PanelLeftOpenIcon,
-  PanelRightOpenIcon,
   PencilRulerIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useUIStore } from "@/stores/ui"
+import { useSidebarPeekStore } from "@/stores/ui/sidebar-peek-store"
 import { MotionSelectionIndicator } from "@/components/chat/motion/motion-reveal"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { ResolvedRailIcon } from "@/components/shell/plugin-view-container-panel"
 import { useShellNavModel } from "./use-shell-nav"
 import { MoreMenuContent } from "./more-menu"
-import { NavigationIcon } from "./navigation-icon"
 import { NavItemContextMenu } from "./nav-item-menu"
 import { NavSortableItem, NavSortableList } from "./nav-sortable"
 import { OverlaySideContext, overlaySideFor, useOverlaySide } from "./rail-overlay-side"
 import { RailAccountMenu } from "./rail-account-menu"
+import { RailLiveConversations } from "./rail-live-conversations"
 import { ShellLayoutDialog } from "./shell-layout-dialog"
 import { SidebarRovingGroup, SidebarRowsScope, useSidebarRowRoving } from "./sidebar-row-roving"
 import { useShellNavShortcuts } from "./use-shell-nav-shortcuts"
@@ -58,28 +56,20 @@ import { GUILD_RAIL_WIDTH_PX, type SidebarSide } from "@cognia/plugin-contract/t
 const log = loggers.ui
 
 /**
- * Rail geometry: 36px targets under the panel radius, every glyph at 18px,
- * hairline dividers cut to nub-length, and the active item carrying both the
- * traveling tint and a detached bar on the window edge — so the selection
- * reads at a glance instead of relying on a faint fill alone.
+ * Rail geometry. A destination is an 18px line glyph over its name, so the
+ * column can be read instead of learnt; the tools at the foot (status
+ * segments, avatar, Settings) are 36px glyphs. The open destination has the
+ * tint and a heavier name, which is enough on its own once the name is there.
  */
-const RAIL_BUTTON_CLASS = "size-9 rounded-panel transition-colors hover:bg-foreground/[0.05]"
+const RAIL_BUTTON_CLASS =
+  "h-auto w-15 flex-col gap-0.5 rounded-panel px-0 pt-1.5 pb-1 transition-colors hover:bg-foreground/[0.05]"
+const RAIL_TOOL_CLASS = "size-9 rounded-panel transition-colors hover:bg-foreground/[0.05]"
 const RAIL_BUTTON_IDLE_CLASS = "text-muted-foreground hover:text-foreground"
 const RAIL_ICON_CLASS = "size-[18px]"
+const RAIL_LABEL_CLASS = "relative w-full truncate px-0.5 text-center text-[11px] leading-4"
 const RAIL_SELECTION_TINT_CLASS = "absolute inset-0 rounded-panel bg-foreground/[0.07]"
-const RAIL_EDGE_BAR_CLASS = "h-5 w-[3px] rounded-pill bg-primary"
-/** From the button's own edge back to the column's window edge. */
-const RAIL_EDGE_BAR_OFFSET_PX = 10
-
-/**
- * The edge bar detaches from the button and sits on the column's window edge
- * — the opposite side from where overlays open.
- */
-function railEdgeStyle(overlaySide: "left" | "right") {
-  return overlaySide === "right"
-    ? { left: -RAIL_EDGE_BAR_OFFSET_PX }
-    : { right: -RAIL_EDGE_BAR_OFFSET_PX }
-}
+/** The workspace's initial on a tile: where you are, not a destination. */
+const RAIL_WORKSPACE_CLASS = "size-9 rounded-panel bg-foreground/[0.07] text-foreground"
 
 interface Props {
   onOpenSettings: () => void
@@ -89,7 +79,7 @@ interface Props {
    * - `"rail"` (default) — the desktop shell's fixed left column. It collapses
    *   below `md` because `DesktopAppShell` keys its mobile bail-out on the
    *   Capacitor *runtime*, not the viewport, so a narrow desktop window would
-   *   otherwise keep a 56px rail it has no room for.
+   *   otherwise keep a rail it has no room for.
    * - `"sheet"` — inside the mobile nav Sheet, which supplies its own width
    *   constraint. The breakpoint gate must NOT apply here: a phone viewport is
    *   always below `md`, so `hidden md:flex` collapsed the whole rail to
@@ -99,8 +89,8 @@ interface Props {
   variant?: "rail" | "sheet"
   /**
    * Collapse the rail to zero width instead of unmounting it: the View menu's
-   * toggle is the one thing that takes this column away (ADR-0270 §2), and
-   * rendering `null` for it dropped 56px out of the window in a single frame.
+   * toggle and focus mode are what take this column away (ADR-0270 §2), and
+   * rendering `null` for it dropped its width out of the window in one frame.
    *
    * Only meaningful for `variant="rail"`; inside the mobile Sheet the rail is
    * the drawer's leading column and is never collapsed.
@@ -109,15 +99,17 @@ interface Props {
 }
 
 /**
- * The 56px-wide navigation rail: the shell's one navigation, on every route
- * (ADR-0270 §2). The conversation sidebar beside it holds conversations only,
- * and never takes these destinations over.
+ * The 64px-wide navigation rail: the shell's one navigation, on every route
+ * (ADR-0270 §2), each destination a line icon over its name. The conversation
+ * sidebar beside it holds conversations only, and never takes these
+ * destinations over.
  *
  *   ┌── Workspace switcher ──┐ ← the desktop's only one
  *   ├ Conversations · Canvas ┤ ← chat scope + workspace modes; Canvas and
  *   │       · plugins        │   plugin modes are user-ordered / hideable
  *   ├──── Pinned features ───┤ ← user-customizable; router.push to routes
  *   ├──── ⋯ More ───────────┤ ← overflow popover (non-pinned items + Customize)
+ *   ├──── Live rings ───────┤ ← only while the conversation list is off screen
  *   ├──── status (web) ─────┤
  *   ├──── Avatar ───────────┤ ← account, theme, lock
  *   └────── Settings ────────┘
@@ -146,7 +138,6 @@ interface Props {
  */
 export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false }: Props) {
   const t = useTranslations("desktop.guildRail")
-  const listT = useTranslations("desktop.channelList")
   const commonT = useTranslations("common")
   const sidebarCollapsed = useUIStore((state) => state.sidebarCollapsed)
   const setSidebarCollapsed = useUIStore((state) => state.setSidebarCollapsed)
@@ -191,7 +182,8 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
   // band's news reaches every route. Unread replies are a quieter dot beside
   // it: every chat scope's aggregate the sidebar's guild rows split up
   // (`hooks/shell/use-guild-unread.ts`), minus the group chats the user muted.
-  const conversationsNeedYou = useConversationAttention().needsYou.size
+  const attention = useConversationAttention()
+  const conversationsNeedYou = attention.needsYou.size
   const conversationsUnread = useVisibleGuildUnread().total
   /** "2 need you" — folded into the Conversations button's accessible name. */
   const needsYouLabel = (count: number) => t("needsYouCount", { count })
@@ -215,6 +207,15 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
     navRef,
     animatingCollapse ? (railCollapsed ? 0 : GUILD_RAIL_WIDTH_PX) : null
   )
+
+  // The conversation list stands beside the rail on the chat workspace only,
+  // and can be folded there. Folded, this button is the list's own way back:
+  // pressing it opens the list, resting on it floats it
+  // (`stores/ui/sidebar-peek-store.ts`).
+  const listFolded = variant === "rail" && isConversationsActive && sidebarCollapsed
+  const listOffScreen = variant === "rail" && (!isConversationsActive || sidebarCollapsed)
+  const peekHandle = useSidebarPeekStore((state) => state.handle)
+  const listPeek = listFolded ? peekHandle : null
 
   // Inside the mobile nav Sheet the rail is not on a window edge at all — it is
   // the drawer's leading column with the channel list to its right, so overlays
@@ -249,8 +250,8 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
         // `ContextWorkbench`, which declares the *same* `data-bg-target="sidebar"`
         // wallpaper scope (`context-workbench.tsx`) — with a background image on,
         // `background-applier.tsx` paints both from one scope and the seam
-        // disappears entirely. The border is what keeps a 56px navigation rail
-        // and a 48px activity rail from reading as one 104px column.
+        // disappears entirely. The border is what keeps the navigation rail and
+        // the 48px activity rail from reading as one column.
         className={cn(
           "h-full shrink-0 flex-col bg-muted/40",
           // The fixed-width inner column below is what the rail actually draws;
@@ -288,9 +289,16 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
             other as the aside's width animates — they are clipped, not
             crushed. Mirrors the conversation sidebar's inner layer. It is also
             the roving-focus scope: one tab stop for every rail button. */}
-        <SidebarRowsScope className="flex min-h-0 w-14 flex-1 flex-col items-center py-2.5">
-          <ScrollArea className="w-full flex-1 [&_[data-slot=scroll-area-scrollbar]]:hidden">
-            <div className="flex flex-col items-center gap-1.5 px-2">
+        <SidebarRowsScope className="flex min-h-0 w-16 flex-1 flex-col items-center py-2.5">
+          <ScrollArea
+            className={cn(
+              "min-h-0 w-full [&_[data-slot=scroll-area-scrollbar]]:hidden",
+              // As tall as its destinations while the live conversations take
+              // the rest of the column; the whole of it otherwise.
+              listOffScreen ? "flex-initial" : "flex-1"
+            )}
+          >
+            <div className="flex flex-col items-center gap-0.5">
               {/* Controls the rail hosts but does not render join its arrow-key
                   order through a roving group; see `SidebarRovingGroup`. */}
               <SidebarRovingGroup groupKey="rail-plugins-top" className="contents">
@@ -302,26 +310,35 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
               {/* The phone drawer shows the workspace; the top bar's chip is
                   the phone's one switcher (ADR-0270 §12). */}
               {variant === "sheet" ? (
-                <WorkspaceBadge className="size-9 rounded-panel bg-foreground/[0.06] text-foreground" />
+                <WorkspaceBadge className={cn(RAIL_WORKSPACE_CLASS, "mb-2")} />
               ) : (
-                <WorkspaceSwitcher className="size-9 rounded-panel bg-foreground/[0.06] text-foreground hover:bg-foreground/[0.09]" />
+                <WorkspaceSwitcher
+                  className={cn(
+                    RAIL_WORKSPACE_CLASS,
+                    "mb-2 hover:bg-foreground/[0.11] dark:hover:bg-foreground/[0.11]"
+                  )}
+                />
               )}
-              <Separator className="my-1.5 w-4" />
               <div
                 role="group"
                 aria-label={t("workspacesGroup")}
-                className="flex flex-col items-center gap-1.5"
+                className="flex flex-col items-center gap-0.5"
               >
                 <RailButton
                   active={isConversationsActive}
                   pending={
                     pendingRoute === "/" && (selected.kind === "dm" || selected.kind === "team")
                   }
-                  ariaLabel={t("chatHome")}
-                  tooltip={t("chatHome")}
-                  onClick={switchToConversations}
+                  label={t("chatHomeShort")}
+                  name={t("chatHome")}
+                  // The list that floats out says what this is.
+                  tooltip={listPeek ? null : undefined}
+                  onClick={listFolded ? () => setSidebarCollapsed(false) : switchToConversations}
+                  onPointerEnter={listPeek?.onMouseEnter}
+                  onPointerLeave={listPeek?.onMouseLeave}
                   badge={conversationsNeedYou}
                   badgeLabel={needsYouLabel}
+                  badgeTone="attention"
                   badgeTestId="guild-conversations-needs-you"
                   dotLabel={
                     conversationsUnread > 0
@@ -330,11 +347,7 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                   }
                   testId="guild-conversations"
                 >
-                  <NavigationIcon
-                    id="chat"
-                    fallback={MessagesSquareIcon}
-                    className={RAIL_ICON_CLASS}
-                  />
+                  <MessagesSquareIcon className={RAIL_ICON_CLASS} aria-hidden />
                 </RailButton>
 
                 <NavSortableList
@@ -357,27 +370,15 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                             <RailButton
                               active={isModeActive(mode)}
                               pending={isModePending(mode)}
-                              ariaLabel={label}
-                              tooltip={label}
+                              label={label}
                               onClick={() => selectMode(mode)}
                               testId={testId}
                             >
                               {mode.kind === "canvas" ? (
-                                <NavigationIcon
-                                  id="canvas"
-                                  fallback={PencilRulerIcon}
-                                  className={RAIL_ICON_CLASS}
-                                />
+                                <PencilRulerIcon className={RAIL_ICON_CLASS} aria-hidden />
                               ) : (
-                                <NavigationIcon
-                                  id={mode.id}
-                                  defaultArtwork="plugins"
-                                  fallback={
-                                    <ResolvedRailIcon
-                                      name={mode.container.def.icon}
-                                      className={RAIL_ICON_CLASS}
-                                    />
-                                  }
+                                <ResolvedRailIcon
+                                  name={mode.container.def.icon}
                                   className={RAIL_ICON_CLASS}
                                 />
                               )}
@@ -390,12 +391,10 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                 </NavSortableList>
               </div>
 
-              <Separator className="my-1.5 w-4" />
-
               <div
                 role="group"
                 aria-label={t("featuresGroup")}
-                className="flex flex-col items-center gap-1.5"
+                className="flex flex-col items-center gap-0.5"
               >
                 <NavSortableList
                   ids={pinnedIds}
@@ -415,19 +414,14 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                             <RailButton
                               active={isFeatureActive(item.route)}
                               pending={pendingRoute === item.route}
-                              ariaLabel={label}
-                              tooltip={label}
+                              label={label}
                               onClick={() => goToFeature(item.route)}
                               badge={navBadgeCount(badges, item.id)}
                               badgeLabel={badgeLabel}
                               shortcut={pinnedShortcuts[index]}
                               testId={`guild-feature-${item.id}`}
                             >
-                              <NavigationIcon
-                                id={item.id}
-                                fallback={item.Icon}
-                                className={RAIL_ICON_CLASS}
-                              />
+                              <item.Icon className={RAIL_ICON_CLASS} aria-hidden />
                             </RailButton>
                           </NavItemContextMenu>
                         )}
@@ -442,7 +436,8 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
                       <RailMoreButton
                         active={overflowActive}
                         pending={overflowPending}
-                        label={
+                        label={t("more")}
+                        accessibleName={
                           overflowBadge > 0
                             ? `${t("more")}, ${badgeLabel(overflowBadge)}`
                             : t("more")
@@ -473,7 +468,9 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
             </div>
           </ScrollArea>
 
-          <Separator className="my-2 w-4" />
+          {listOffScreen ? (
+            <RailLiveConversations needsYou={attention.needsYou} working={attention.working} />
+          ) : null}
 
           <SidebarRovingGroup groupKey="rail-status" className="contents">
             <WebGlobalStatusRail collapsed={collapsed} />
@@ -492,17 +489,13 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
               <div>
                 <RailButton
                   active={pathname === "/settings" || pathname.startsWith("/settings/")}
-                  ariaLabel={t("openSettings")}
+                  name={t("openSettings")}
                   tooltip={t("settings")}
                   onClick={handleOpenSettings}
                   testId="guild-open-settings"
                   shortcutId="shell.settings.open"
                 >
-                  <NavigationIcon
-                    id="settings"
-                    fallback={SettingsIcon}
-                    className={RAIL_ICON_CLASS}
-                  />
+                  <SettingsIcon className={RAIL_ICON_CLASS} aria-hidden />
                 </RailButton>
               </div>
             </ContextMenuTrigger>
@@ -516,28 +509,6 @@ export function GuildRail({ onOpenSettings, variant = "rail", collapsed = false 
               </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenu>
-
-          {variant === "rail" &&
-          pathname === "/" &&
-          selected.kind !== "canvas" &&
-          sidebarCollapsed ? (
-            <RailButton
-              ariaLabel={listT("expandSidebar")}
-              tooltip={listT("expandSidebar")}
-              ariaControls="conversation-sidebar"
-              ariaExpanded={false}
-              onClick={() => setSidebarCollapsed(false)}
-              testId="guild-expand-sidebar"
-              shortcutId="shell.sidebar.toggle"
-              className="mt-1.5"
-            >
-              {side === "right" ? (
-                <PanelRightOpenIcon className={RAIL_ICON_CLASS} aria-hidden />
-              ) : (
-                <PanelLeftOpenIcon className={RAIL_ICON_CLASS} aria-hidden />
-              )}
-            </RailButton>
-          ) : null}
 
           <SidebarRovingGroup groupKey="rail-plugins-bottom" className="contents">
             <PluginExtensionSlot
@@ -561,21 +532,22 @@ function RailMoreButton({
   active,
   pending,
   label,
+  accessibleName,
   hasBadge,
   ...triggerProps
 }: {
   active: boolean
   pending: boolean
   label: string
-  /** Something in the overflow is waiting: a dot, since the count is in the label. */
+  /** The label and what waits behind it. */
+  accessibleName: string
+  /** Something in the overflow is waiting: a dot, since the count is in the name. */
   hasBadge: boolean
 } & React.ComponentPropsWithRef<"button">) {
-  const overlaySide = useOverlaySide()
   const roving = useSidebarRowRoving("guild-more", active)
   return (
     <Button
       variant="ghost"
-      size="icon"
       {...triggerProps}
       {...roving.rowProps}
       tabIndex={roving.tabIndex}
@@ -587,7 +559,7 @@ function RailMoreButton({
         triggerProps.onFocus?.(event)
         roving.onFocus?.()
       }}
-      aria-label={label}
+      aria-label={accessibleName}
       aria-busy={pending}
       data-testid="guild-more"
       className={cn(
@@ -603,37 +575,61 @@ function RailMoreButton({
         active={active}
         className={RAIL_SELECTION_TINT_CLASS}
       />
-      {active ? (
-        <span
-          aria-hidden
-          className={cn("absolute top-1/2 -translate-y-1/2", RAIL_EDGE_BAR_CLASS)}
-          style={railEdgeStyle(overlaySide)}
-        />
-      ) : null}
-      <span className="relative flex items-center justify-center">
-        <span className={cn("flex items-center justify-center", pending && "invisible")}>
-          <NavigationIcon id="more" fallback={EllipsisIcon} className={RAIL_ICON_CLASS} />
-        </span>
-        {pending ? <Spinner className={cn(RAIL_ICON_CLASS, "absolute inset-0 m-auto")} /> : null}
+      <RailGlyph
+        pending={pending}
+        mark={
+          hasBadge ? (
+            <span
+              aria-hidden
+              data-testid="guild-more-badge"
+              className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary"
+            />
+          ) : null
+        }
+      >
+        <EllipsisIcon className={RAIL_ICON_CLASS} aria-hidden />
+      </RailGlyph>
+      <span className={cn(RAIL_LABEL_CLASS, active ? "font-semibold" : "font-normal")}>
+        {label}
       </span>
-      {hasBadge ? (
-        <span
-          aria-hidden
-          data-testid="guild-more-badge"
-          className="absolute top-1 right-1 size-2 rounded-full bg-primary"
-        />
-      ) : null}
     </Button>
+  )
+}
+
+/** The glyph's slot: loading replaces the glyph in place, a mark rides its corner. */
+function RailGlyph({
+  pending,
+  mark,
+  children,
+}: {
+  pending: boolean
+  mark: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <span className="relative flex items-center justify-center">
+      <span className={cn("flex items-center justify-center", pending && "invisible")}>
+        {children}
+      </span>
+      {pending ? <Spinner className={cn(RAIL_ICON_CLASS, "absolute inset-0 m-auto")} /> : null}
+      {mark}
+    </span>
   )
 }
 
 interface RailButtonProps {
   active?: boolean
   pending?: boolean
-  ariaLabel: string
-  ariaControls?: string
-  ariaExpanded?: boolean
-  tooltip: string
+  /** The name drawn under the glyph. Omitted, the button is a bare 36px tool. */
+  label?: string
+  /**
+   * The full name, where the label is a short form of it or there is no
+   * label. A short label stays the accessible name's first word, so speaking
+   * what is on screen still presses it.
+   */
+  name?: string
+  /** What the tooltip says; `name` when omitted, no tooltip at all when `null`. */
+  tooltip?: string | null
   onClick: () => void
   children: React.ReactNode
   className?: string
@@ -641,12 +637,14 @@ interface RailButtonProps {
   testId: string
   /**
    * What is waiting behind this button — unread conversations for
-   * Conversations, the feature's count for a pin. Drawn as a corner badge, and folded into
-   * the accessible name: a screen reader gets "Alpha, 3 unread", not a
-   * decorative pill it cannot see.
+   * Conversations, the feature's count for a pin. Drawn on the glyph's corner,
+   * and folded into the accessible name: a screen reader gets "Alpha, 3
+   * unread", not a decorative pill it cannot see.
    */
   badge?: number
   badgeLabel?: (count: number) => string
+  /** `attention` for a count of things that wait on the person. */
+  badgeTone?: "solid" | "attention"
   /** The badge's test id; `<testId>-unread` when omitted. */
   badgeTestId?: string
   /**
@@ -659,6 +657,9 @@ interface RailButtonProps {
   shortcut?: AppShortcutLabel
   /** Or: an `app` shortcut id whose live chord is printed (see `RailShortcutButton`). */
   shortcutId?: string
+  /** Hovering the button does something of its own (the list's peek). */
+  onPointerEnter?: () => void
+  onPointerLeave?: () => void
 }
 
 function RailButton(props: RailButtonProps) {
@@ -675,9 +676,8 @@ function RailShortcutButton(props: RailButtonProps & { shortcutId: string }) {
 function RailButtonBase({
   active = false,
   pending = false,
-  ariaLabel,
-  ariaControls,
-  ariaExpanded,
+  label,
+  name,
   tooltip,
   onClick,
   children,
@@ -685,43 +685,56 @@ function RailButtonBase({
   testId,
   badge = 0,
   badgeLabel,
+  badgeTone = "solid",
   badgeTestId,
   dotLabel,
   shortcut,
+  onPointerEnter,
+  onPointerLeave,
 }: RailButtonProps) {
   const overlaySide = useOverlaySide()
   // One tab stop for the whole rail; the active destination holds it so
   // tabbing in lands where the user already is.
   const roving = useSidebarRowRoving(testId, active)
+  const labelRef = useRef<HTMLSpanElement>(null)
+  // A name the column cut short is the one thing worth repeating in a tooltip.
+  const [labelCut, setLabelCut] = useState(false)
   const showBadge = badge > 0
+  const fullName = name ?? label ?? ""
   const accessibleName = [
-    ariaLabel,
+    label ?? fullName,
     showBadge && badgeLabel ? badgeLabel(badge) : null,
     dotLabel ?? null,
   ]
     .filter(Boolean)
     .join(", ")
+  const hasTooltip =
+    tooltip !== null && (!label || label !== fullName || labelCut || Boolean(shortcut?.label))
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Button
           variant="ghost"
-          size="icon"
+          size={label ? undefined : "icon"}
           {...roving.rowProps}
           tabIndex={roving.tabIndex}
           onKeyDown={roving.onKeyDown}
           onFocus={roving.onFocus}
           aria-label={accessibleName}
-          aria-controls={ariaControls}
-          aria-expanded={ariaExpanded}
           aria-current={active ? "page" : undefined}
           aria-busy={pending}
           aria-keyshortcuts={shortcut?.aria}
           onClick={onClick}
+          onPointerEnter={() => {
+            const el = labelRef.current
+            if (el) setLabelCut(el.scrollWidth > el.clientWidth)
+            onPointerEnter?.()
+          }}
+          onPointerLeave={onPointerLeave}
           data-testid={testId}
           className={cn(
             "relative",
-            RAIL_BUTTON_CLASS,
+            label ? RAIL_BUTTON_CLASS : RAIL_TOOL_CLASS,
             active ? "text-foreground" : RAIL_BUTTON_IDLE_CLASS,
             className
           )}
@@ -734,49 +747,49 @@ function RailButtonBase({
             active={active}
             className={RAIL_SELECTION_TINT_CLASS}
           />
-          {active ? (
+          <RailGlyph
+            pending={pending}
+            mark={
+              showBadge ? (
+                // `decorative`: the count is already in the accessible name.
+                <CountPill
+                  count={badge}
+                  tone={badgeTone}
+                  placement="glyph"
+                  decorative
+                  testId={badgeTestId ?? `${testId}-unread`}
+                />
+              ) : dotLabel ? (
+                <span
+                  aria-hidden
+                  data-testid={`${testId}-dot`}
+                  className="absolute -top-0.5 -right-1 size-2 rounded-full bg-primary"
+                />
+              ) : null
+            }
+          >
+            {children}
+          </RailGlyph>
+          {label ? (
             <span
-              aria-hidden
-              className={cn("absolute top-1/2 -translate-y-1/2", RAIL_EDGE_BAR_CLASS)}
-              style={railEdgeStyle(overlaySide)}
-            />
-          ) : null}
-          <span className="relative flex items-center justify-center">
-            {/* Keep artwork and avatars in flow so loading cannot resize the slot. */}
-            <span className={cn("flex items-center justify-center", pending && "invisible")}>
-              {children}
+              ref={labelRef}
+              className={cn(RAIL_LABEL_CLASS, active ? "font-semibold" : "font-normal")}
+            >
+              {label}
             </span>
-            {pending ? (
-              <Spinner className={cn(RAIL_ICON_CLASS, "absolute inset-0 m-auto")} />
-            ) : null}
-          </span>
-          {showBadge ? (
-            // Corner pill, outside the icon's optical square so it never sits
-            // over the avatar's initial. `aria-hidden`: the count is already
-            // in the button's accessible name above.
-            <CountPill
-              count={badge}
-              placement="corner"
-              decorative
-              testId={badgeTestId ?? `${testId}-unread`}
-            />
-          ) : dotLabel ? (
-            <span
-              aria-hidden
-              data-testid={`${testId}-dot`}
-              className="absolute top-1 right-1 size-2 rounded-full bg-primary"
-            />
           ) : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side={overlaySide}>
-        {tooltip}
-        {shortcut?.label ? (
-          <Kbd aria-hidden className="ml-2 text-[10px]">
-            {shortcut.label}
-          </Kbd>
-        ) : null}
-      </TooltipContent>
+      {hasTooltip ? (
+        <TooltipContent side={overlaySide}>
+          {tooltip ?? fullName}
+          {shortcut?.label ? (
+            <Kbd aria-hidden className="ml-2 text-[10px]">
+              {shortcut.label}
+            </Kbd>
+          ) : null}
+        </TooltipContent>
+      ) : null}
     </Tooltip>
   )
 }

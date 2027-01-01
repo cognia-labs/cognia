@@ -5,11 +5,7 @@ import { CompassIcon } from "lucide-react"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { SIDEBAR_NAV_META } from "@cognia/plugin-contract/types/shell/sidebar"
 import { GLANCE_MODULE_IDS } from "@cognia/plugin-contract/types/glance/layout"
-import {
-  NavigationIcon,
-  TeamNavigationIcon,
-  useIllustratedNavigationIcons,
-} from "./navigation-icon"
+import { NavigationIcon, useIllustratedNavigationIcons } from "./navigation-icon"
 
 beforeEach(() => {
   useSettingsStore.setState({ settings: null })
@@ -62,40 +58,6 @@ it("themes dynamic plugin entries and preserves their ordinary fallback", () => 
   act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
   expect(container.querySelector("img")).toBeNull()
   expect(container.querySelector("svg")).toHaveClass("lucide-compass")
-})
-
-it.each([
-  ["team_builtin_brainstorm", "webp/skills.webp"],
-  ["team_builtin_code_review_pair", "webp/source-control.webp"],
-  ["team_builtin_doc_polishers", "webp/instructions.webp"],
-  ["team_builtin_research_squad", "webp/discover.webp"],
-  ["custom-team", "webp/teams.webp"],
-])("themes team %s and restores its saved avatar live", (id, path) => {
-  const { container } = render(
-    <TeamNavigationIcon team={{ id, name: "Team", avatarEmoji: "🧠" }} />
-  )
-  expect(container.querySelector("img")).toHaveAttribute(
-    "src",
-    `/icons/cognia-mobile-spots/${path}`
-  )
-  act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
-  expect(container.querySelector("img")).toBeNull()
-  expect(container).toHaveTextContent("🧠")
-  act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "anime" } as never }))
-  expect(container.querySelector("img")).toHaveAttribute(
-    "src",
-    `/icons/cognia-mobile-spots/${path}`
-  )
-})
-
-it("preserves an explicitly chosen team image in anime mode", () => {
-  const { container } = render(
-    <TeamNavigationIcon
-      team={{ id: "custom", name: "Team", avatarImageUrl: "data:image/png;base64,AAA" }}
-    />
-  )
-  expect(container.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,AAA")
-  expect(container.querySelector("[data-navigation-artwork]")).toBeNull()
 })
 
 it("reports the icon style a host should lay its tiles out for", () => {

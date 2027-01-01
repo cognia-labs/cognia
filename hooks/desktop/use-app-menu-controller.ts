@@ -42,6 +42,7 @@ import {
   restartSidecarAction,
   setLanguageAction,
   setThemeAction,
+  toggleFocusModeAction,
   toggleGuildRailAction,
   toggleReduceMotionAction,
   toggleStatusBarAction,
@@ -57,6 +58,7 @@ import { openFolderAsWorkspace } from "@/lib/workspace/open-folder"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
+import { isRailHidden } from "@/lib/shell/rail-hidden"
 import { useUIStore } from "@/stores/ui/ui-store"
 
 const log = loggers.ui
@@ -151,7 +153,8 @@ export function useAppMenuController({
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
   const openFind = useUIStore((s) => s.openFind)
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
-  const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
+  const railHidden = useUIStore(isRailHidden)
+  const focusModeOn = useUIStore((s) => Boolean(s.focusMode))
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
 
   const persistedLanguage = useSettingsStore((s) => s.settings?.language)
@@ -286,6 +289,9 @@ export function useAppMenuController({
         case "toggle-guild-rail":
           toggleGuildRailAction()
           return
+        case "toggle-focus-mode":
+          toggleFocusModeAction(router)
+          return
         case "toggle-status-bar":
           toggleStatusBarAction()
           return
@@ -396,7 +402,9 @@ export function useAppMenuController({
         case "toggle-sidebar":
           return { checked: !sidebarCollapsed }
         case "toggle-guild-rail":
-          return { checked: !guildRailCollapsed }
+          return { checked: !railHidden }
+        case "toggle-focus-mode":
+          return { checked: focusModeOn }
         case "toggle-status-bar":
           return { checked: !statusBarCollapsed }
         case "toggle-reduce-motion":
@@ -415,7 +423,8 @@ export function useAppMenuController({
     },
     [
       aiShellAvailable,
-      guildRailCollapsed,
+      focusModeOn,
+      railHidden,
       reduceMotion,
       sidebarCollapsed,
       statusBarCollapsed,

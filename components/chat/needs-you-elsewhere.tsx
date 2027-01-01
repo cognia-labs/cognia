@@ -13,8 +13,9 @@
 
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
-import { BellRingIcon, ChevronDownIcon } from "lucide-react"
+import { ChevronDownIcon } from "lucide-react"
 
+import { RunRing } from "@/components/chat/run-ring"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -23,6 +24,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useNeedsYouLines } from "@/hooks/chat/use-needs-you-lines"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { useWorkspaceNames } from "@/hooks/workspace/use-workspace-names"
 import type { ConversationAttention } from "@/lib/chat/conversation-attention"
@@ -41,6 +43,10 @@ export interface NeedsYouElsewhereProps {
   shownIds: readonly string[]
   /** Open one. It may be of another workspace, so the row comes with it. */
   onOpen: (session: ChatSession) => void
+  /** The trigger's text; "N more need you" when omitted. */
+  label?: (count: number) => string
+  /** What the menu says above the conversations; why the list lacks them when omitted. */
+  hint?: string
   className?: string
   triggerClassName?: string
   itemClassName?: string
@@ -53,20 +59,24 @@ export function NeedsYouElsewhere({ needsYou, shownIds, ...props }: NeedsYouElse
     const shown = new Set(shownIds)
     return [...needsYou.keys()].filter((id) => !shown.has(id)).sort()
   }, [needsYou, shownIds])
-  return ids.length > 0 ? <ElsewhereMenu ids={ids} {...props} /> : null
+  return ids.length > 0 ? <ElsewhereMenu ids={ids} needsYou={needsYou} {...props} /> : null
 }
 
 function ElsewhereMenu({
   ids,
+  needsYou,
   onOpen,
+  label,
+  hint,
   className,
   triggerClassName,
   itemClassName,
   testId = "needs-you-elsewhere",
-}: Omit<NeedsYouElsewhereProps, "needsYou" | "shownIds"> & { ids: readonly string[] }) {
+}: Omit<NeedsYouElsewhereProps, "shownIds"> & { ids: readonly string[] }) {
   const t = useTranslations("conversations.needsYou")
   const tRow = useTranslations("desktop.sessionRow")
   const { byId: workspaceNameById } = useWorkspaceNames()
+  const waitingFor = useNeedsYouLines(needsYou)
   const rows = useClientLiveQuery(() => getSessionsByIds(ids), [ids.join("\n")], NO_ROWS)
   const sessions = useMemo(
     () =>
@@ -88,8 +98,10 @@ function ElsewhereMenu({
             )}
             data-testid={`${testId}-trigger`}
           >
-            <BellRingIcon className="size-3.5 text-primary" aria-hidden />
-            <span className="min-w-0 truncate">{t("more", { count: sessions.length })}</span>
+            <RunRing state="waiting" />
+            <span className="min-w-0 truncate">
+              {label ? label(sessions.length) : t("more", { count: sessions.length })}
+            </span>
             <ChevronDownIcon className="ml-auto size-3.5 text-muted-foreground" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -100,10 +112,11 @@ function ElsewhereMenu({
           data-testid={`${testId}-menu`}
         >
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-            {t("hint")}
+            {hint ?? t("hint")}
           </DropdownMenuLabel>
           {sessions.map((session) => {
-            const where = [
+            const detail = [
+              waitingFor.get(session.id),
               session.projectId ? workspaceNameById.get(session.projectId) : undefined,
               session.archivedAt != null ? t("archived") : undefined,
             ].filter(Boolean)
@@ -120,9 +133,9 @@ function ElsewhereMenu({
                     placeholder: tRow("placeholderTitle"),
                   })}
                 </span>
-                {where.length > 0 ? (
+                {detail.length > 0 ? (
                   <span className="w-full truncate text-[11px] text-muted-foreground">
-                    {where.join(" · ")}
+                    {detail.join(" · ")}
                   </span>
                 ) : null}
               </DropdownMenuItem>

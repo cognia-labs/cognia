@@ -192,6 +192,19 @@ describe("runSidebarGesture", () => {
     expect(useShellColumnsStore.getState().targets.dock).toBeCloseTo((467 / 1440) * 1184, 5)
   })
 
+  it("counts the rail's column too when focus mode folds both", () => {
+    const { aside, rail, group, dockPanel } = buildShellRow()
+    installViewTransition()
+    jest.spyOn(aside, "getBoundingClientRect").mockReturnValue(rect(256))
+    jest.spyOn(rail, "getBoundingClientRect").mockReturnValue(rect(64))
+    jest.spyOn(group, "getBoundingClientRect").mockReturnValue(rect(1120))
+    jest.spyOn(dockPanel, "getBoundingClientRect").mockReturnValue(rect(384))
+
+    runSidebarGesture(jest.fn(), 0, 0)
+
+    expect(useShellColumnsStore.getState().targets.dock).toBeCloseTo((384 / 1120) * 1440, 5)
+  })
+
   it("keeps a pixel-sized dock at its width — the rail does not scale with the row", () => {
     const { aside, group, dockPanel } = buildShellRow()
     dockPanel.setAttribute("data-size", "48px")

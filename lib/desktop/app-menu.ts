@@ -50,6 +50,7 @@ export type AppMenuCommand =
   | "command-palette"
   | "toggle-sidebar"
   | "toggle-guild-rail"
+  | "toggle-focus-mode"
   | "toggle-status-bar"
   | "toggle-reduce-motion"
   | "reload"
@@ -214,6 +215,12 @@ export const APP_MENUS: readonly AppMenuSpec[] = [
         shortcut: { label: "cmdOrCtrlB" },
       },
       { kind: "toggle", command: "toggle-guild-rail", labelKey: "view.toggleGuildRail" },
+      {
+        kind: "toggle",
+        command: "toggle-focus-mode",
+        labelKey: "view.focusMode",
+        shortcut: { app: "shell.focusMode.toggle" },
+      },
       { kind: "toggle", command: "toggle-status-bar", labelKey: "view.toggleStatusBar" },
       SEPARATOR,
       {

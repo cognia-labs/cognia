@@ -833,8 +833,8 @@
   "resetToDefault": "将{name}恢复为默认",
   "settingsIcons": {
     "anime": "二次元",
-    "hint": "统一选择主导航和设置侧栏的图标风格，偏好会自动保存。",
-    "label": "导航图标风格",
+    "hint": "选择设置侧栏、概览和手机导航的图标风格。主导航始终使用线条图标。",
+    "label": "图标风格",
     "ordinary": "普通"
   },
   "seasonal": {

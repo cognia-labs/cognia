@@ -79,7 +79,7 @@ const sidebarLayout = {
 jest.mock("@/components/shell/use-sidebar-layout", () => ({
   useSidebarLayout: () => sidebarLayout,
 }))
-const uiState = { guildRailCollapsed: false }
+const uiState = { guildRailCollapsed: false, focusMode: null as object | null }
 jest.mock("@/stores/ui", () => ({
   useUIStore: (selector: (s: typeof uiState) => unknown) => selector(uiState),
 }))
@@ -254,6 +254,13 @@ describe("useGlobalSearchContext", () => {
       expect(shellNav()).toMatchObject({ railCollapsed: true, railChrome: true })
       mockPlatform = "mobile"
       expect(shellNav().railChrome).toBe(false)
+    })
+
+    it("offers to show a rail that focus mode hides", () => {
+      uiState.guildRailCollapsed = false
+      uiState.focusMode = {}
+      expect(shellNav()).toMatchObject({ railCollapsed: true })
+      uiState.focusMode = null
     })
   })
 

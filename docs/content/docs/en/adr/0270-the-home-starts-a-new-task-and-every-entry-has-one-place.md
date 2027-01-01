@@ -5,7 +5,7 @@ description: "Opening Cognia resumed the last conversation, so the welcome was r
 
 # ADR 0270 — The home starts a new task and every entry has one place
 
-**Status:** Accepted, implemented (2026-12-13): plan stages H1–H7; acceptance (H8) has not started. Amended 2026-12-16 (§6, §8): the welcome's notice, the rich overview and its extension points; see the amendment at the end.
+**Status:** Accepted, implemented (2026-12-13): plan stages H1–H7; acceptance (H8) has not started. Amended 2026-12-16 (§6, §8): the welcome's notice, the rich overview and its extension points. Amended 2027-01-02 (§2–§4): the left side names its places, says what each conversation waits for and can be folded, floated or hidden. See the amendments at the end.
 **Date:** 2026-12-12
 
 **Related:**
@@ -77,6 +77,8 @@ A cold start (app launch or a page reload) lands on the welcome of a new direct 
 
 ### 2. The icon rail is always on screen
 
+**Amended 2027-01-02:** the rail is 64px wide and carries its names (B1), and focus mode hides it on the chat workspace (B6).
+
 The 56px rail is drawn on every route, `/` included, and the sidebar never hosts the navigation. Top to bottom:
 
 - **The workspace switcher.** It is the only one on the desktop. The title bar and the welcome no longer switch workspaces.
@@ -89,11 +91,15 @@ The sidebar footer (user card, theme cycle, gear) is deleted, and the status bar
 
 ### 3. The conversation sidebar holds conversations only
 
+**Amended 2027-01-02:** the controls come first and New conversation second, rows lead with their title, and one list serves every placement (B2, B4).
+
 The sidebar shows the current workspace's conversations as one tree: direct conversations and group chats (Rooms) together. Top to bottom: New conversation, the views the user pinned (none by default), search with filters, the live band (§4), then the existing model unchanged: pinned → folders → the primary grouping, with its sort, filters, saved views and display options.
 
 The `groupBy` setting applies on the expanded sidebar too. The rule that forced the team axis there (`effectiveGroupBy = merged ? "team" : groupBy`) is removed. The default becomes `team`, labelled 按群聊 / By group chat: direct conversations in one group and each Room in its own, dated inside. That is what the expanded sidebar draws today. Desktop, collapsed peek and phone drawer then agree.
 
 ### 4. A live band lifts what needs you
+
+**Amended 2027-01-02:** each row leads with one status ring, and a waiting row says what it waits for (B3).
 
 Above Pinned, two sections appear on their own and disappear when empty:
 
@@ -263,3 +269,58 @@ A canonical UI point, `welcome.section` (form factor `block`), is mounted at the
 - **The quota notice depends on matching a route to a reading.** If the composer's route cannot be matched to a quota reading, that source does not ship and the plan returns to this decision.
 - **Tests and E2E** that rely on `welcome-no-model` or `WelcomeStats` change with them.
 - **Phasing** is in `docs/plans/2026-12-16-welcome-notice-overview-extensions.md`.
+
+## Amendment — 2027-01-02: the left side names its places and can get out of the way
+
+**Evidence:** a clickable prototype of the whole desktop shell, tuned over two rounds, and the built page checked in a browser. Code facts below were read on `dev` at `0d4b639b40`.
+
+### Why
+
+- **The rail could not be read.** Its icons were illustrated artwork by default, each in its own colours, and their names appeared only on hover. Someone who had not learned the icons had to point at each one.
+- **Rows said who and when, not what.** Every row opened with a 20px avatar, so titles started late and the avatars drew the eye first. The live band said that a conversation needed the user, but not why: an approval, a question and a failed run looked the same until opened.
+- **A folded list left nothing behind.** The way back was a button in the chat header, the welcome had none, and nothing on screen said that another conversation was running or waiting, apart from a count on one icon.
+- **The list existed in two forms.** Docked right, or floating over a folded rail, it fell back to the older flat list with its own title row, so folding or moving the list changed what was in it.
+- **The floating list was drawn under the chat.** The chat column is isolated and comes later in the document, so the floating list's top and bottom sat behind the header and the composer.
+
+### B1. The rail carries its names
+
+The rail is 64px wide: an 18px line icon over an 11px name. A tooltip appears only where it adds something: a shortcut, or the rest of a name the column cut short. 对话 is named **Chats** in English, because "Conversations" does not fit at that size; everywhere else the word stays as §11 has it. The left side always draws line icons, and group chats keep the avatar their owner chose. The icon-style setting still governs the settings sidebar, Glance and the phone's navigation, and its label says so.
+
+### B2. The list opens with its controls
+
+The first row is the list's controls, on the chat header's height: the fold button (or, under a title bar that has it, the list's name), search, filter and the ⋯ menu. Search rests as an icon and takes the row while it is in use. How far a search looks appears once there is a query. New conversation follows as a plain row with a plus, then the pinned views. It carries no fill: a solid button outshouts the live band below it, and a soft one looks like the open conversation.
+
+Rows are 30px, or 24px in compact density. Every title starts at the same place; who the conversation is with follows the title as a 16px avatar. The open conversation has the full surface colour and a heavier title. Direct conversations are headed by their dates, which stick while their rows scroll, and no "Chats" heading stands above them. A group chat with no conversation yet is one line, and clicking it starts its first conversation in the welcome (§5).
+
+### B3. One ring for run state, and a line for what it waits for
+
+A conversation's live state is one mark everywhere: a turning arc is running, a dashed ring is waiting, a broken ring failed. Each state has its own shape, so none depends on colour. A row under 需要你 / Needs you also says what it waits for: the command or file to approve, that a question or a form is open, or the error that ended the run. The words come from the same signals as the band (`hooks/chat/use-needs-you-lines.ts`).
+
+### B4. One list, wherever it stands
+
+Docked left, docked right, or floating, the list is the same tree with the same controls. On the right its first row is mirrored, so the fold button stays at the window's edge. The floating list stands above the chat.
+
+### B5. What a folded list leaves behind
+
+- **In the chat.** The chat header starts with what the list's corner held: the button that opens it and New conversation, at the same x. The welcome has no header, so the button floats there on the same row. In a split only the pane beside the list draws them. With a title bar, the bar's own toggle opens the list.
+- **In the rail.** While the list is off screen, folded or on another page, up to four conversations that wait or run appear under 对话 as rings around the first character of their title, the waiting ones first. The tooltip and the accessible name give the title and the reason. Clicking one opens it. How many fit depends on the height the rail has left.
+- **On hover.** Pointing at 对话 floats the folded list, as the window's edge already does. Clicking 对话 opens it for good.
+
+### B6. Focus mode
+
+Focus mode hides the rail and the list together, and gives back exactly what was there before. It belongs to the chat workspace: going to another page, to Canvas or to a plugin view ends it, and so does asking for the list or the rail. It is not saved. ⌘. (Ctrl+.) turns it on and off, except in a terminal or a code editor, which keep that chord. The menus are the View menu, the title bar's layout menu, the command palette and, in a shell with no title bar, the conversation's ⋯ menu. While the rail is hidden, the chat header also says how many conversations need the user and lists them with their reasons.
+
+### Considered options
+
+- **Keep icons only and improve the tooltips.** Rejected: a name that needs a hover cannot be scanned.
+- **Put the names beside the icons.** Rejected: a second column of text next to the conversation list competes with it.
+- **Fold the rail together with the list.** Rejected: §2 stands. The rail stays when the list folds, and only focus mode, which the user asks for, hides both.
+- **Keep the last-open list as tabs over the chat while folded.** Rejected: a second conversation strip, which ADR-0214 already removed.
+- **Keep the illustrated icons as an option on the rail.** Rejected: at 18px over a name they blur, and two icon languages side by side are what made the left side look unfinished.
+
+### Consequences
+
+- **`packages/plugin-contract` changes only in comments** (the rail's width and what the icon-style setting governs). The kit follows with its next rebuild.
+- **The rail's width is one constant**, `GUILD_RAIL_WIDTH_PX`. The chat-row budget and the fold animation read it.
+- **The team artwork mapping is deleted** with its tests. The artwork files stay for the surfaces that still use them.
+- **Tests and E2E** that looked for the list's older header, search row or accent bar change with it.

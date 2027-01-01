@@ -93,7 +93,7 @@ export function SidebarRow({
       data-active={active || undefined}
       data-testid={testId}
       className={cn(
-        "relative h-7 w-full min-w-0 justify-start gap-2.5 rounded-md px-2 text-[13px] font-normal has-[[data-navigation-artwork]]:h-9",
+        "relative h-7 w-full min-w-0 justify-start gap-2.5 rounded-md px-2 text-[13px] font-normal",
         active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         className
       )}
@@ -108,8 +108,8 @@ export function SidebarRow({
           {leading}
         </span>
       ) : null}
-      <span className="relative flex size-4 shrink-0 items-center justify-center has-[[data-navigation-artwork]]:size-7 [&>svg]:size-4">
-        {/* Preserve the artwork selector and its row height throughout navigation. */}
+      <span className="relative flex size-4 shrink-0 items-center justify-center [&>svg]:size-4">
+        {/* Keep the glyph in flow so loading cannot resize the slot. */}
         <span
           className={cn("flex items-center justify-center [&>svg]:size-4", pending && "invisible")}
         >

@@ -45,6 +45,7 @@ import { isTauri } from "@/lib/tauri"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
+import { isRailHidden } from "@/lib/shell/rail-hidden"
 import { useUIStore } from "@/stores/ui"
 
 /** The read a paired host answers for the remote pet page (ADR-0273 §12). */
@@ -118,7 +119,7 @@ export function useGlobalSearchContext({
   // calls pinned is the one the rail shows pinned.
   const pathname = usePathname()
   const { catalog, resolved, side } = useSidebarLayout()
-  const railCollapsed = useUIStore((s) => s.guildRailCollapsed)
+  const railCollapsed = useUIStore(isRailHidden)
   const shellNav = useMemo<GlobalSearchShellNav>(() => {
     const page = navItemForPath(pathname ?? "", catalog)
     return {

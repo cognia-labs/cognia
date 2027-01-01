@@ -51,6 +51,11 @@ const setSelectedGuild = jest.fn()
 const toggleSidebar = jest.fn()
 const toggleGuildRail = jest.fn()
 const toggleStatusBar = jest.fn()
+const toggleFocusMode = jest.fn()
+const layout = {
+  focusMode: null as object | null,
+  selectedGuild: { kind: "dm" } as { kind: string },
+}
 const requestCreate = jest.fn()
 const requestChatHome = jest.fn()
 jest.mock("@/stores/ui/ui-store", () => ({
@@ -61,6 +66,8 @@ jest.mock("@/stores/ui/ui-store", () => ({
       toggleSidebar,
       toggleGuildRail,
       toggleStatusBar,
+      toggleFocusMode,
+      ...layout,
       requestCreate,
     }),
   },
@@ -139,6 +146,7 @@ import {
   toggleSidebarAction,
   toggleGuildRailAction,
   toggleStatusBarAction,
+  toggleFocusModeAction,
   reloadAction,
   toggleFullscreenAction,
   setThemeAction,
@@ -389,6 +397,43 @@ test("toggleSidebarAction / toggleGuildRailAction / toggleStatusBarAction call s
   expect(toggleSidebar).toHaveBeenCalled()
   expect(toggleGuildRail).toHaveBeenCalled()
   expect(toggleStatusBar).toHaveBeenCalled()
+})
+
+describe("toggleFocusModeAction", () => {
+  const push = jest.fn()
+  const router = { push } as unknown as Parameters<typeof toggleFocusModeAction>[0]
+  beforeEach(() => {
+    push.mockClear()
+    toggleFocusMode.mockClear()
+    setSelectedGuild.mockClear()
+    layout.focusMode = null
+    layout.selectedGuild = { kind: "dm" }
+    window.history.replaceState(null, "", "/")
+  })
+
+  test("stays where it is on the chat workspace", () => {
+    toggleFocusModeAction(router)
+    expect(toggleFocusMode).toHaveBeenCalledTimes(1)
+    expect(push).not.toHaveBeenCalled()
+    expect(setSelectedGuild).not.toHaveBeenCalled()
+  })
+
+  test("goes to the chat workspace to turn on from elsewhere", () => {
+    window.history.replaceState(null, "", "/inbox")
+    layout.selectedGuild = { kind: "canvas" }
+    toggleFocusModeAction(router)
+    expect(push).toHaveBeenCalledWith("/")
+    expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
+    expect(toggleFocusMode).toHaveBeenCalledTimes(1)
+  })
+
+  test("only turns off, wherever it is pressed", () => {
+    window.history.replaceState(null, "", "/inbox")
+    layout.focusMode = {}
+    toggleFocusModeAction(router)
+    expect(push).not.toHaveBeenCalled()
+    expect(toggleFocusMode).toHaveBeenCalledTimes(1)
+  })
 })
 
 test("reloadAction logs the action (window.location.reload is unmockable in jsdom)", () => {

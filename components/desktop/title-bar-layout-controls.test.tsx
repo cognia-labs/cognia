@@ -12,8 +12,12 @@ const mockUiState = {
   sidebarCollapsed: false,
   guildRailCollapsed: false,
   statusBarCollapsed: false,
+  focusMode: null as object | null,
   toggleSidebar: jest.fn(),
 }
+
+const mockRouter = { push: jest.fn() }
+jest.mock("next/navigation", () => ({ useRouter: () => mockRouter }))
 
 jest.mock("@/stores/ui/ui-store", () => ({
   useUIStore: (selector: (s: typeof mockUiState) => unknown) => selector(mockUiState),
@@ -41,9 +45,11 @@ jest.mock("@/stores/artifact/artifact-dock-layout-store", () => ({
 
 const mockToggleGuildRail = jest.fn()
 const mockToggleStatusBar = jest.fn()
+const mockToggleFocusMode = jest.fn()
 jest.mock("@/lib/desktop/menu-actions", () => ({
   toggleGuildRailAction: () => mockToggleGuildRail(),
   toggleStatusBarAction: () => mockToggleStatusBar(),
+  toggleFocusModeAction: (router: unknown) => mockToggleFocusMode(router),
 }))
 
 // Inline-render the dropdown so checkbox items are directly queryable.
@@ -215,18 +221,20 @@ describe("TitleBarLayoutControls", () => {
     render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     expect(screen.getByTestId("title-bar-customize-layout")).toBeInTheDocument()
     const items = screen.getAllByRole("menuitemcheckbox")
-    // 5 panel toggles. The 8 per-segment checkboxes that used to follow them
+    // 5 panel toggles and focus mode. The 8 per-segment checkboxes that used to follow them
     // are gone: they could only toggle visibility, and a menu is the wrong
     // place to drag things into an order.
-    expect(items).toHaveLength(5)
+    expect(items).toHaveLength(6)
 
     fireEvent.click(screen.getByText("toggleGuildRail"))
     fireEvent.click(screen.getByText("toggleSidebar"))
+    fireEvent.click(screen.getByText("focusMode"))
     fireEvent.click(screen.getByText("toggleRightSidebar"))
     fireEvent.click(screen.getByText("toggleStatusBar"))
     fireEvent.click(screen.getByText("togglePanel"))
     expect(mockToggleGuildRail).toHaveBeenCalled()
     expect(mockUiState.toggleSidebar).toHaveBeenCalled()
+    expect(mockToggleFocusMode).toHaveBeenCalledWith(mockRouter)
     expect(mockArtifactDockState.toggleDock).toHaveBeenCalled()
     expect(mockToggleStatusBar).toHaveBeenCalled()
     expect(mockTerminalState.togglePanel).toHaveBeenCalled()
@@ -239,6 +247,15 @@ describe("TitleBarLayoutControls", () => {
     expect(railItem).toHaveAttribute("aria-checked", "false")
     const sidebarItem = screen.getByText("toggleSidebar").closest('[role="menuitemcheckbox"]')
     expect(sidebarItem).toHaveAttribute("aria-checked", "true")
+  })
+
+  it("shows focus mode on, and the rail it hides off", () => {
+    mockUiState.guildRailCollapsed = false
+    mockUiState.focusMode = {}
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
+    expect(screen.getByTestId("views-toggle-focus-mode")).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByTestId("views-toggle-guild-rail")).toHaveAttribute("aria-checked", "false")
+    mockUiState.focusMode = null
   })
 
   it("toggles the rail with no folded hint: the rail is never folded into the sidebar", () => {

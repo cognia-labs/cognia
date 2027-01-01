@@ -19,7 +19,7 @@
  * would look like a rail that failed to collapse.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 /** Sustained hover on the edge strip before the panel floats in. */
 export const PEEK_OPEN_DELAY_MS = 150
@@ -34,7 +34,10 @@ export interface SidebarPeekHandlers {
 export interface UseSidebarPeek {
   /** True while the flyout should be slid in. */
   open: boolean
-  /** For the invisible hot strip pinned to the window edge. */
+  /**
+   * For what the collapsed list can be summoned from: the invisible hot strip
+   * pinned to the window edge, and the rail's conversations button.
+   */
   edgeHandlers: SidebarPeekHandlers
   /** For the flyout itself, so moving onto it cancels the pending close. */
   panelHandlers: SidebarPeekHandlers
@@ -117,10 +120,12 @@ export function useSidebarPeek({
     }, closeDelay)
   }, [closeDelay, clearTimer])
 
-  const edgeHandlers: SidebarPeekHandlers = {
-    onMouseEnter: scheduleOpen,
-    onMouseLeave: scheduleClose,
-  }
+  // Stable, because the navigation rail holds them too
+  // (`stores/ui/sidebar-peek-store.ts`).
+  const edgeHandlers = useMemo<SidebarPeekHandlers>(
+    () => ({ onMouseEnter: scheduleOpen, onMouseLeave: scheduleClose }),
+    [scheduleOpen, scheduleClose]
+  )
   // Identical today, kept as two objects because they are two different
   // intents: the strip arms the peek, the panel only holds it open.
   const panelHandlers: SidebarPeekHandlers = {

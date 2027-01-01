@@ -833,8 +833,8 @@
   "resetToDefault": "Reset {name} to default",
   "settingsIcons": {
     "anime": "Anime",
-    "hint": "Choose artwork for the main navigation and settings sidebar. Your preference is saved automatically.",
-    "label": "Navigation icon style",
+    "hint": "Choose artwork for the settings sidebar, Glance and the phone's navigation. The main navigation always uses line icons.",
+    "label": "Icon style",
     "ordinary": "Ordinary"
   },
   "seasonal": {

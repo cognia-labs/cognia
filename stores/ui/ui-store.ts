@@ -18,6 +18,7 @@ import {
 } from "@/lib/chat/conversation-filters"
 import type { ActiveConversationView } from "@/lib/chat/conversation-views"
 import type { ConversationFilters } from "@cognia/agent-config-types"
+import { GUILD_RAIL_WIDTH_PX } from "@cognia/plugin-contract/types/shell/sidebar"
 
 /** Conversation-sidebar (ChannelList) width bounds, in px. Shared by the
  *  edge-resize handle and the "reset width" settings action. */
@@ -58,7 +59,7 @@ export type SelectedGuild =
  */
 export type MemberStatus = "idle" | "thinking" | "errored"
 
-interface UIState {
+export interface UIState {
   /**
    * The chat scope (direct, a team, Canvas, a plugin view). Never persisted:
    * every run starts in the direct scope on the welcome (ADR-0270 §1), and a
@@ -273,6 +274,19 @@ interface UIState {
   toggleGuildRail: () => void
 
   /**
+   * Focus: the chat workspace with neither the navigation rail nor the
+   * conversation list. Non-null while it is on, holding how the list stood, so
+   * leaving it puts that back. The rail's own preference is not touched
+   * (`lib/shell/rail-hidden.ts` reads the two together).
+   *
+   * Opening the list or the rail leaves focus, and so does leaving the chat
+   * workspace (`hooks/shell/use-focus-mode-scope.ts`). Runtime-only: a reload
+   * comes back to the layout focus was entered from.
+   */
+  focusMode: FocusMode | null
+  toggleFocusMode: () => void
+
+  /**
    * Desktop bottom status bar collapse. Persisted across reloads. The
    * status bar carries permission-mode, zoom and locale controls — hiding it
    * recovers ~28px of vertical space without losing them (theme/zoom/locale
@@ -414,6 +428,12 @@ function setBoundedBool(
   return next
 }
 
+/** How the conversation list stood when focus was entered. */
+export interface FocusMode {
+  sidebarCollapsed: boolean
+  sidebarAutoCollapsed: boolean
+}
+
 /**
  * What a reload keeps. Not member statuses (tied to in-flight requests that
  * died), stop requests (one-shot, transient) or `findOpen` (transient too).
@@ -427,7 +447,10 @@ function savedFields(s: UIState) {
     runShowWhenIdle: s.runShowWhenIdle,
     runShowTtft: s.runShowTtft,
     // The user's value: a fold the row budget borrowed is not a preference.
-    sidebarCollapsed: s.sidebarCollapsed && !s.sidebarAutoCollapsed,
+    // Nor is the one focus borrowed.
+    sidebarCollapsed: s.focusMode
+      ? s.focusMode.sidebarCollapsed && !s.focusMode.sidebarAutoCollapsed
+      : s.sidebarCollapsed && !s.sidebarAutoCollapsed,
     sidebarTeamsCollapsed: s.sidebarTeamsCollapsed,
     sidebarWidth: s.sidebarWidth,
     sidebarPeekEnabled: s.sidebarPeekEnabled,
@@ -524,6 +547,8 @@ export const useUIStore = create<UIState>()(
             set({
               sidebarCollapsed: collapsed,
               sidebarAutoCollapsed: false,
+              // Asking for the list is leaving focus.
+              ...(collapsed ? {} : { focusMode: null }),
               ...(refusedAutoFold ? { sidebarAutoCollapseSuppressed: true } : {}),
             })
             // Plugin host: dispatch sidebar visibility change. Visible === !collapsed.
@@ -606,7 +631,36 @@ export const useUIStore = create<UIState>()(
         ),
 
       guildRailCollapsed: false,
-      toggleGuildRail: () => set((s) => ({ guildRailCollapsed: !s.guildRailCollapsed })),
+      toggleGuildRail: () => {
+        // In focus the rail is hidden whatever its preference says, so the
+        // toggle means "show it": leave focus and make sure it is there.
+        if (get().focusMode) {
+          set({ guildRailCollapsed: false })
+          get().toggleFocusMode()
+          return
+        }
+        set((s) => ({ guildRailCollapsed: !s.guildRailCollapsed }))
+      },
+
+      focusMode: null,
+      toggleFocusMode: () => {
+        const { focusMode, sidebarCollapsed, sidebarAutoCollapsed, sidebarWidth } = get()
+        const list = focusMode ?? { sidebarCollapsed: true, sidebarAutoCollapsed: false }
+        const railPx = focusMode && !get().guildRailCollapsed ? GUILD_RAIL_WIDTH_PX : 0
+        runSidebarGesture(
+          () => {
+            set({
+              ...list,
+              focusMode: focusMode ? null : { sidebarCollapsed, sidebarAutoCollapsed },
+            })
+            if (list.sidebarCollapsed !== sidebarCollapsed) {
+              getPluginEventHooks().dispatchSidebarToggle(!list.sidebarCollapsed)
+            }
+          },
+          list.sidebarCollapsed ? 0 : sidebarWidth,
+          railPx
+        )
+      },
 
       statusBarCollapsed: false,
       toggleStatusBar: () => set((s) => ({ statusBarCollapsed: !s.statusBarCollapsed })),

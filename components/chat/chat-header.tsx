@@ -13,12 +13,15 @@ import {
   Columns2Icon,
   ExternalLinkIcon,
   MoreHorizontalIcon,
-  PanelLeftCloseIcon,
-  PanelLeftOpenIcon,
+  ScanIcon,
   Share2Icon,
   TextSearchIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import {
+  CollapsedListControls,
+  useCollapsedListEdge,
+} from "@/components/shell/collapsed-list-controls"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,10 +29,13 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { ArtifactDockToggle } from "@/components/artifacts/artifact-dock-toggle"
+import { useShellHasTitleBar } from "@/hooks/shell/use-shell-has-title-bar"
+import { useAppShortcutLabel } from "@/hooks/shortcuts/use-app-shortcut-label"
 import { useCharacter } from "@/lib/data-hooks/context"
 import { avatarColor, avatarGlyph } from "@/lib/ui/avatar"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
@@ -45,7 +51,7 @@ import {
 import { PlatformBadge } from "@/components/inbox/platform-badge"
 import { isTauri } from "@/lib/tauri"
 import { useChatStore } from "@/stores/chat"
-import { useUIStore } from "@/stores/ui"
+import { useUIStore } from "@/stores/ui/ui-store"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 /**
@@ -113,6 +119,11 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
   // the header is not the shell's chrome and stays plain.
   const inScope = useTitleBarProjectionScope()
   const hostsToolbarSlots = inScope && !outlet
+  const hasTitleBar = useShellHasTitleBar()
+  const listEdge = useCollapsedListEdge()
+  const focused = useUIStore((state) => state.focusMode !== null)
+  const toggleFocusMode = useUIStore((state) => state.toggleFocusMode)
+  const focusShortcut = useAppShortcutLabel("shell.focusMode.toggle")
   const activeSessionId = useChatStore((state) => state.activeSessionId)
   const ownsActions = !outlet || !activeSessionId || activeSessionId === session.id
   const actionsOutlet = useTitleBarProjection("actions", { active: ownsActions })
@@ -188,6 +199,18 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
             <span>{t("findInConversation")}</span>
           </DropdownMenuItem>
 
+          {/* A title bar has it in its layout menu, where every panel's
+              visibility lives (DESIGN.md); without one this is that place. */}
+          {inScope && !hasTitleBar ? (
+            <DropdownMenuItem data-testid="chat-header-action-focus" onSelect={toggleFocusMode}>
+              <ScanIcon className="size-4" />
+              <span>{t(focused ? "exitFocus" : "enterFocus")}</span>
+              {focusShortcut.label ? (
+                <DropdownMenuShortcut aria-hidden>{focusShortcut.label}</DropdownMenuShortcut>
+              ) : null}
+            </DropdownMenuItem>
+          ) : null}
+
           {canOpenInCodex ? (
             <>
               <DropdownMenuSeparator />
@@ -228,14 +251,12 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
 
   const content = (
     <>
-      {/* Inline only. Projected, the bar keeps its own `primarySidebarToggle`
-          and `secondarySidebarToggle` segments a few pixels to the right —
-          those are on every route, so they own the two actions there and this
-          row would only double them up. */}
-      {outlet ? null : <ConversationListToggle />}
+      {/* What stands in for the folded conversation list, on the list's edge:
+          first here for a list on the left, last for one on the right. */}
+      {listEdge === "left" ? <CollapsedListControls /> : null}
 
       {/* `toolbar.left` — the bar's start-zone slot. Inline it follows the
-          list toggle, the row's own start chrome. */}
+          folded list's controls, the row's own start chrome. */}
       {hostsToolbarSlots ? (
         <PluginExtensionSlot
           point="toolbar.left"
@@ -310,8 +331,8 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
           : paneActions
         : null}
 
-      {/* Inline only, for the same reason as the conversation-list toggle
-          above: the bar's `secondarySidebarToggle` drives the same dock.
+      {/* Inline only: the bar's `secondarySidebarToggle` drives the same dock
+          and is on every route.
           Pointer-width only — below `md` the dock is a Sheet whose opener lives
           in the mobile shell's own top bar, and this header is suppressed
           there anyway (`showHeader={false}`). */}
@@ -320,6 +341,8 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
       )}
 
       <WebSessionStatus host="header" />
+
+      {listEdge === "right" ? <CollapsedListControls /> : null}
     </>
   )
 
@@ -339,7 +362,13 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
       // header (`channel-list.tsx`) and the right-hand workbench header
       // (`context-workbench.tsx`) draw the same 40px with the same bottom rule,
       // so the three columns read as one bar rather than three stepped ones.
-      className="flex h-[var(--chrome-h)] shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur"
+      // The folded list's controls keep the 8px inset the list's own first row
+      // has, so its toggle stays where it was.
+      className={cn(
+        "flex h-[var(--chrome-h)] shrink-0 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur",
+        listEdge === "left" && "pl-2",
+        listEdge === "right" && "pr-2"
+      )}
       // Opt the bar into the shared wallpaper-aware tonality system
       // (app/globals.css §5), same tier as the conversation rail. Without it
       // the hardcoded `bg-background/80` stayed an opaque slab while the
@@ -351,39 +380,5 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
     >
       {content}
     </header>
-  )
-}
-
-/**
- * The conversation-list collapse toggle — the header's first control when it
- * draws its own row.
- *
- * Not rendered while the header is projected into the title bar: the bar keeps
- * its own `primarySidebarToggle` segment there and the two would sit a few
- * pixels apart driving the same `sidebarCollapsed` field. The bar's copy wins
- * because it is the one that is always present, on every route.
- */
-function ConversationListToggle() {
-  const tChannelList = useTranslations("desktop.channelList")
-  const sidebarCollapsed = useUIStore((state) => state.sidebarCollapsed)
-  const toggleSidebar = useUIStore((state) => state.toggleSidebar)
-
-  return (
-    <Button
-      variant="ghost"
-      size="icon"
-      className={cn(HEADER_ICON_BUTTON, "hidden shrink-0 md:inline-flex")}
-      aria-label={tChannelList(sidebarCollapsed ? "expandSidebar" : "collapseSidebar")}
-      aria-controls="conversation-sidebar"
-      aria-expanded={!sidebarCollapsed}
-      data-testid="chat-sidebar-toggle"
-      onClick={toggleSidebar}
-    >
-      {sidebarCollapsed ? (
-        <PanelLeftOpenIcon className="size-4" />
-      ) : (
-        <PanelLeftCloseIcon className="size-4" />
-      )}
-    </Button>
   )
 }

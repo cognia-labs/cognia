@@ -418,8 +418,8 @@ test("@critical paired web sidebar receives complete recent-first history over H
         completedAt: "2026-09-07T00:00:00.000Z",
       },
       conversationSidebar: {
-        // The scope tree: its Chats header counts the whole group, and its
-        // preview opens onto the whole history.
+        // The scope tree: its preview of the direct conversations names how
+        // many there are, and opens onto the whole history.
         groupBy: "team",
         sortBy: "recent",
         showTimestamps: false,
@@ -433,10 +433,10 @@ test("@critical paired web sidebar receives complete recent-first history over H
     await expect
       .poll(() => responses.reduce((sum, response) => sum + response.rows, 0))
       .toBeGreaterThanOrEqual(1000)
-    // Receipt precedes the deliberately yielded 200-row apply slices. The
-    // Chats label counts its whole group, so it reaching 1000 — not first
-    // paint — is the proof every row landed.
-    await expect(page.getByTestId("sidebar-scope-label-chats")).toContainText("1000")
+    // Receipt precedes the deliberately yielded 200-row apply slices. "Show
+    // all" counts its whole group, so it reaching 1000 — not first paint — is
+    // the proof every row landed.
+    await expect(page.getByTestId("sidebar-scope-more-chats")).toContainText("1000")
     // The rail previews the newest few rows; "Show all" renders the whole
     // history, windowed past 200 rows. Order and reach are read through it
     // rather than by counting DOM rows a windowed list never all mounts.

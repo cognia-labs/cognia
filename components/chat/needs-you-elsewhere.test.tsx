@@ -59,14 +59,26 @@ it("draws nothing, and reads nothing, while the list shows every one of them", (
   expect(mockGetSessionsByIds).not.toHaveBeenCalled()
 })
 
-it("counts and lists exactly the ones the list does not show, latest first, with where they are", async () => {
+it("counts and lists exactly the ones the list does not show, latest first, with what they wait for and where they are", async () => {
   const user = userEvent.setup()
   renderEntry({ needsYou: needing("a", "b", "c") })
   const trigger = screen.getByTestId("needs-you-elsewhere-trigger")
   expect(trigger).toHaveTextContent('more:{"count":2}')
   await user.click(trigger)
   const items = await screen.findAllByRole("menuitem")
-  expect(items.map((item) => item.textContent)).toEqual(["Title carchived", "Title bDocs"])
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Title capprovalPlain · archived",
+    "Title bapprovalPlain · Docs",
+  ])
+})
+
+it("says what its host says instead, when the host draws no list", async () => {
+  const user = userEvent.setup()
+  renderEntry({ shownIds: [], label: (count) => `${count} need you`, hint: "The others" })
+  const trigger = screen.getByTestId("needs-you-elsewhere-trigger")
+  expect(trigger).toHaveTextContent("2 need you")
+  await user.click(trigger)
+  expect(await screen.findByText("The others")).toBeInTheDocument()
 })
 
 it("opens a conversation with its row, since the list does not hold it", async () => {

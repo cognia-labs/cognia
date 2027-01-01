@@ -193,6 +193,11 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let toggle_guild_rail = MenuItemBuilder::new("Toggle Navigation Rail")
         .id("toggle-guild-rail")
         .build(handle)?;
+    // No accelerator: the chord is the app shortcut `shell.focusMode.toggle`,
+    // which a terminal and a code editor keep for their quick fixes.
+    let toggle_focus_mode = MenuItemBuilder::new("Focus Mode")
+        .id("toggle-focus-mode")
+        .build(handle)?;
     let toggle_status_bar = MenuItemBuilder::new("Toggle Status Bar")
         .id("toggle-status-bar")
         .build(handle)?;
@@ -253,6 +258,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .item(&toggle_sidebar)
         .item(&toggle_right_sidebar)
         .item(&toggle_guild_rail)
+        .item(&toggle_focus_mode)
         .item(&toggle_status_bar)
         .item(&toggle_terminal)
         .separator()

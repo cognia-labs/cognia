@@ -79,7 +79,7 @@ function Demo() {
 //
 // The three stories below are the three tiers, and the widths are the point:
 // each decorator is a pane, not a viewport, because that is what the frame
-// measures. The real pane is the window minus the app rail (~56px) minus the
+// measures. The real pane is the window minus the app rail (64px) minus the
 // settings sidebar (15rem) minus the shell padding, which is why a viewport
 // `md:` breakpoint used to fire while there was only ~440px to split.
 const meta = {

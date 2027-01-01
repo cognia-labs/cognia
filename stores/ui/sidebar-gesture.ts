@@ -14,8 +14,14 @@
  *   plugin event).
  * @param sidebarTargetPx the width the sidebar heads for: `0` when collapsing,
  *   the persisted width when expanding.
+ * @param railTargetPx the width the navigation rail heads for, when the gesture
+ *   moves it too (focus mode); omitted, the rail stays as it is.
  */
-export type SidebarGestureRunner = (apply: () => void, sidebarTargetPx: number) => void
+export type SidebarGestureRunner = (
+  apply: () => void,
+  sidebarTargetPx: number,
+  railTargetPx?: number
+) => void
 
 const applyAtOnce: SidebarGestureRunner = (apply) => apply()
 
@@ -27,6 +33,10 @@ export function installSidebarGestureRunner(next: SidebarGestureRunner | null): 
 }
 
 /** Carry out one sidebar gesture through the installed runner. */
-export function runSidebarGesture(apply: () => void, sidebarTargetPx: number): void {
-  runner(apply, sidebarTargetPx)
+export function runSidebarGesture(
+  apply: () => void,
+  sidebarTargetPx: number,
+  railTargetPx?: number
+): void {
+  runner(apply, sidebarTargetPx, railTargetPx)
 }

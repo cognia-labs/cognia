@@ -14,7 +14,9 @@ describe("sidebar gesture seam", () => {
     installSidebarGestureRunner(runner)
     const apply = jest.fn()
     runSidebarGesture(apply, 256)
-    expect(runner).toHaveBeenCalledWith(apply, 256)
+    expect(runner).toHaveBeenCalledWith(apply, 256, undefined)
+    runSidebarGesture(apply, 0, 64)
+    expect(runner).toHaveBeenLastCalledWith(apply, 0, 64)
     expect(apply).not.toHaveBeenCalled()
   })
 

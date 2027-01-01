@@ -11,11 +11,11 @@
  * used to be with no measurement, no portal and no viewport math that a
  * resized window or a newly shown status bar could invalidate.
  *
- * What the flyout shows is the list in its unmerged form: a title row, the
- * search field, the conversations and the guild rows. That is deliberate and it
- * is not the expanded rail. The sidebar never carries the shell navigation
- * (ADR-0270 §2): the 56px icon column does, on every route, and a user who
- * switches it off still has ⌘K, the ⌥N chords and the Go menu.
+ * What the flyout shows is the list the expanded rail shows, down to its first
+ * row: the toggle there is where the chat header's is, and pressing it keeps
+ * the list. The sidebar never carries the shell navigation (ADR-0270 §2): the
+ * icon column does, on every route, and a user who switches it off still has
+ * ⌘K, the ⌥N chords and the Go menu.
  *
  * The flyout stays mounted while the rail is collapsed and animates its
  * transform rather than mounting on hover. That is what makes the motion
@@ -26,10 +26,7 @@
  */
 
 import { useRef } from "react"
-import { useTranslations } from "next-intl"
-import { ChevronLeftIcon, ChevronRightIcon, PinIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
 import { Surface } from "@/components/surface/surface"
 import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
@@ -103,8 +100,6 @@ export interface SidebarPeekFrameProps {
   open: boolean
   side: SidebarSide
   width: number
-  /** Restore the rail for good, from inside the flyout. */
-  onPin: () => void
   onMouseEnter: () => void
   onMouseLeave: () => void
   children: React.ReactNode
@@ -115,12 +110,10 @@ export function SidebarPeekFrame({
   open,
   side,
   width,
-  onPin,
   onMouseEnter,
   onMouseLeave,
   children,
 }: SidebarPeekFrameProps) {
-  const t = useTranslations("desktop.channelList")
   const onRight = side === "right"
   const frameRef = useRef<HTMLDivElement>(null)
   // Arming changes the panel from in-flow to parked. Animate only a real
@@ -138,7 +131,7 @@ export function SidebarPeekFrame({
     //
     // Armed, this is the clip window. A parked flyout is a whole 260px panel
     // sitting just past the seam, which on the left edge means it lands
-    // squarely on top of the 56px icon column. Clipping it here rather than
+    // squarely on top of the icon column. Clipping it here rather than
     // fading it out is what lets the slide stay fully opaque in both
     // directions: a translucent rail over the message list is unreadable, and
     // half of one mid-slide is worse. The window is wider and taller than the
@@ -211,39 +204,6 @@ export function SidebarPeekFrame({
         }
       >
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-        {/* The frame's own strip, not a control floated over the list. A peek
-            is a borrowed surface and the borrower needs one thing the rail
-            itself cannot offer while collapsed: the way to stop borrowing.
-            Floating it over the corner put it straight on top of the list
-            header's own actions, which are 40px away and do something else. */}
-        {armed ? (
-          <div
-            className={cn(
-              "flex shrink-0 items-center gap-2 border-t px-2 py-1",
-              onRight ? "flex-row-reverse" : "flex-row"
-            )}
-          >
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={onPin}
-              data-testid="sidebar-peek-pin"
-              className="h-6 gap-1.5 px-1.5 text-[11px] font-normal text-muted-foreground hover:text-foreground"
-            >
-              <PinIcon className="size-3" aria-hidden />
-              {t("pinSidebar")}
-            </Button>
-            {/* Which way it folds back, on the seam it folds into. */}
-            <span aria-hidden className="text-muted-foreground/40">
-              {onRight ? (
-                <ChevronRightIcon className="size-3" />
-              ) : (
-                <ChevronLeftIcon className="size-3" />
-              )}
-            </span>
-          </div>
-        ) : null}
       </Surface>
     </div>
   )

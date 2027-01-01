@@ -1,5 +1,14 @@
 {
   "archived": "已归档",
   "hint": "正在等你处理，但不在当前列表中",
-  "more": "还有 {count} 个对话需要你处理"
+  "hintOther": "其他正在等你处理的对话",
+  "more": "还有 {count} 个对话需要你处理",
+  "reason": {
+    "approval": "等你批准：{what}",
+    "approvalPlain": "等你批准",
+    "elicitation": "等你填写",
+    "error": "失败：{message}",
+    "errorPlain": "上一轮执行失败",
+    "question": "等你回答"
+  }
 }

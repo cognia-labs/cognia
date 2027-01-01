@@ -48,6 +48,7 @@
     "searchFocus": "Focus search",
     "settingsOpen": "Open settings",
     "sidebarToggle": "Toggle conversation sidebar",
+    "focusModeToggle": "Toggle focus mode",
     "skillsClearSelection": "Clear selection / close detail",
     "skillsCreate": "Create skill",
     "skillsDelete": "Delete selected skill",

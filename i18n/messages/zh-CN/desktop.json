@@ -120,7 +120,6 @@
       "teamDateHeadings": "群聊内按日期分段",
       "teamDateHeadingsSortNote": "按标题或未读排序时没有可分段的日期。"
     },
-    "groupEmpty": "还没有对话",
     "groupShowAll": "显示全部 {count} 条",
     "groupShowLess": "收起",
     "groupShowMore": "再显示 {count} 条",
@@ -151,7 +150,6 @@
     },
     "openSessions": "打开对话列表",
     "pinDropZone": "拖到这里置顶",
-    "pinSidebar": "固定",
     "renameFolder": "重命名文件夹",
     "resizeHandle": "调整侧边栏宽度",
     "rowToast": {
@@ -364,7 +362,10 @@
     "workflows": "工作流",
     "workspace": "工作区",
     "workspacesGroup": "工作区",
-    "chatHome": "对话"
+    "chatHome": "对话",
+    "chatHomeShort": "对话",
+    "liveGroup": "等你处理和进行中的对话",
+    "liveRunning": "进行中"
   },
   "jobCenter": {
     "actions": {
@@ -658,6 +659,7 @@
     "view": {
       "toggleSidechat": "切换侧聊与主对话焦点",
       "commandPalette": "命令面板…",
+      "focusMode": "专注模式",
       "label": "视图",
       "language": "语言",
       "languageChinese": "简体中文",
@@ -995,6 +997,7 @@
     "layout": {
       "customize": "自定义布局",
       "customizeBars": "自定义布局…",
+      "focusMode": "专注模式",
       "openBrowser": "打开浏览器面板",
       "title": "自定义布局",
       "toggleGuildRail": "切换导航栏",

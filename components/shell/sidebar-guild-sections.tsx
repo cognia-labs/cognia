@@ -15,7 +15,7 @@
  * job — naming the scope of a filtered list — no longer exists there.
  *
  * The group's own order is the user's: team rows are drag-sortable, and the
- * order is shared with the 56px icon column (`lib/shell/team-order.ts`).
+ * order is shared with the navigation rail (`lib/shell/team-order.ts`).
  *
  * The list's actions are not here — "new conversation" heads the whole sidebar
  * and the ⋯ menu sits on the search row, both in one fixed place
@@ -61,7 +61,7 @@ import { Button } from "@/components/ui/button"
 import { teamSettingsHref } from "@/lib/settings/deep-link"
 import { cn } from "@/lib/utils"
 import { SidebarRow } from "./sidebar-row"
-import { NavigationIcon, TeamNavigationIcon } from "./navigation-icon"
+import { AvatarBadge } from "@/components/shared/avatar-badge"
 import { CountPill } from "@/components/shared/count-pill"
 import { useShellNav } from "./use-shell-nav"
 
@@ -442,9 +442,9 @@ export function SidebarGuildSectionRows({
                   onClick={isDm ? switchToDm : () => switchToTeam(row.key)}
                   icon={
                     team ? (
-                      <TeamNavigationIcon team={team} size={16} textClassName="text-[9px]" />
+                      <AvatarBadge subject={team} size={16} textClassName="text-[9px]" />
                     ) : (
-                      <NavigationIcon id="chat" fallback={MessagesSquareIcon} />
+                      <MessagesSquareIcon />
                     )
                   }
                   label={label}

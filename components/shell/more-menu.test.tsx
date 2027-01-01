@@ -2,11 +2,10 @@
  * @jest-environment jsdom
  */
 
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { LucideIcon } from "lucide-react"
 import { CompassIcon } from "lucide-react"
-import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   HOVER_REVEAL_FORBIDDEN_CLASSES,
   HOVER_REVEAL_REQUIRED_VARIANTS,
@@ -64,14 +63,11 @@ function renderMenu(overrides: Partial<Parameters<typeof MoreMenuContent>[0]> = 
 }
 
 describe("MoreMenuContent", () => {
-  it("follows the shared anime preference while the menu stays open", () => {
-    useSettingsStore.setState({ settings: null })
+  it("draws each destination's line icon", () => {
     renderMenu({ items: [{ ...item("discover", "explore"), Icon: CompassIcon }] })
     const entry = screen.getByTestId("more-item-discover")
-    expect(entry.querySelector("img")).not.toBeNull()
-    act(() => useSettingsStore.setState({ settings: { settingsIconStyle: "ordinary" } as never }))
-    expect(entry.querySelector("img")).toBeNull()
     expect(entry.querySelector("svg")).toHaveClass("lucide-compass")
+    expect(entry.querySelector("img")).toBeNull()
   })
   it("renders items under their category sections, in canonical order", () => {
     renderMenu()

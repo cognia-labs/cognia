@@ -11092,6 +11092,7 @@
       "debugMode": "Debug mode",
       "debugModeHint": "Verbose logs from the SDK and any spawned MCP / sub-process.",
       "description": "Override defaults for this conversation. Empty = use global.",
+      "enterFocus": "Focus mode",
       "environment": {
         "aria": "{mode} execution environment",
         "base": "Base",
@@ -11161,6 +11162,7 @@
         "summaryPlan": "Plan",
         "summaryUtility": "Utility"
       },
+      "exitFocus": "Leave focus mode",
       "externalCredentialsRequired": "Agent credentials required",
       "findInConversation": "Find in conversation",
       "forkAria": "Fork conversation",
@@ -17514,7 +17516,16 @@
     "needsYou": {
       "archived": "Archived",
       "hint": "Waiting for you, not in this list",
-      "more": "{count, plural, one {# more needs you} other {# more need you}}"
+      "hintOther": "Other conversations waiting for you",
+      "more": "{count, plural, one {# more needs you} other {# more need you}}",
+      "reason": {
+        "approval": "Approve: {what}",
+        "approvalPlain": "Waiting for your approval",
+        "elicitation": "Waiting for your answer",
+        "error": "Failed: {message}",
+        "errorPlain": "The last turn failed",
+        "question": "Waiting for your answer"
+      }
     }
   },
   "crashDialog": {
@@ -17928,7 +17939,6 @@
         "teamDateHeadings": "Date headings in each group chat",
         "teamDateHeadingsSortNote": "Title and unread sorts have no date to split by."
       },
-      "groupEmpty": "No conversations yet",
       "groupShowAll": "Show all {count}",
       "groupShowLess": "Show less",
       "groupShowMore": "Show {count} more",
@@ -17961,7 +17971,6 @@
       "newGroupConversation": "New group chat conversation",
       "openSessions": "Open conversations",
       "pinDropZone": "Drop here to pin",
-      "pinSidebar": "Keep open",
       "renameFolder": "Rename folder",
       "resizeHandle": "Resize sidebar",
       "retryLoad": "Retry",
@@ -18089,6 +18098,7 @@
         "you": "You"
       },
       "chatHome": "Conversations",
+      "chatHomeShort": "Chats",
       "conversations": "Manage conversations",
       "createTeam": "Create group chat",
       "customize": {
@@ -18135,6 +18145,8 @@
       "inbox": "Inbox",
       "integrations": "Integrations",
       "issues": "Issues",
+      "liveGroup": "Waiting and running conversations",
+      "liveRunning": "Running",
       "logs": "Logs",
       "manageTeams": "Manage group chats",
       "markAllRead": "Mark all as read",
@@ -18460,6 +18472,7 @@
       },
       "view": {
         "commandPalette": "Command Palette…",
+        "focusMode": "Focus Mode",
         "label": "View",
         "language": "Language",
         "languageChinese": "简体中文",
@@ -18798,6 +18811,7 @@
       "layout": {
         "customize": "Customize layout",
         "customizeBars": "Customize layout…",
+        "focusMode": "Focus mode",
         "openBrowser": "Open browser panel",
         "title": "Customize Layout",
         "toggleGuildRail": "Toggle Navigation Rail",
@@ -26419,6 +26433,8 @@
       "switchToDark": "Switch to dark theme",
       "switchToLight": "Switch to light theme",
       "toggleDesktopPet": "Toggle desktop pet",
+      "toggleFocusMode": "Toggle focus mode",
+      "toggleFocusModeHint": "Hide the navigation rail and the conversation list",
       "toggleSidebar": "Toggle sidebar",
       "unpinPage": "Unpin {page}",
       "unpinPageHint": "Moves it to the More menu"
@@ -56214,8 +56230,8 @@
       },
       "settingsIcons": {
         "anime": "Anime",
-        "hint": "Choose artwork for the main navigation and settings sidebar. Your preference is saved automatically.",
-        "label": "Navigation icon style",
+        "hint": "Choose artwork for the settings sidebar, Glance and the phone's navigation. The main navigation always uses line icons.",
+        "label": "Icon style",
         "ordinary": "Ordinary"
       },
       "stylePack": {
@@ -68258,6 +68274,7 @@
         "dockSplitLeft": "Split the dock panel to the left",
         "dockSplitRight": "Split the dock panel to the right",
         "dockSplitUp": "Split the dock panel upward",
+        "focusModeToggle": "Toggle focus mode",
         "navPinned1": "Open pinned navigation item 1",
         "navPinned2": "Open pinned navigation item 2",
         "navPinned3": "Open pinned navigation item 3",

@@ -2017,6 +2017,8 @@
     "provenanceCitedMessages": "被引用的消息",
     "sessionActions": "对话操作",
     "findInConversation": "在对话中查找",
+    "enterFocus": "专注模式",
+    "exitFocus": "退出专注模式",
     "workingDirLabel": "工作目录",
     "workingDirPlaceholder": "/path/to/project",
     "workingDirSsh": "在 SSH 机器上的 {path} 中工作。此对话在这台电脑上没有工作目录。",

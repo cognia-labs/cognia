@@ -3,7 +3,7 @@ import { fn } from "storybook/test"
 
 import { GuildRail } from "./guild-rail"
 
-// 56px left rail, the shell's one navigation (ADR-0270 §2): the workspace
+// The 64px left rail, the shell's one navigation (ADR-0270 §2): the workspace
 // switcher, Conversations + Canvas, the user-customizable pinned features, the
 // avatar and Settings.
 // Hidden below `md`, so the story uses a wide, full-height container. Routing

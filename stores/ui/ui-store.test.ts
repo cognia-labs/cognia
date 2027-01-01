@@ -14,6 +14,7 @@ const RESET = {
   pendingSettingsRequest: null,
   pendingCreateRequest: null,
   guildRailCollapsed: false,
+  focusMode: null,
   statusBarCollapsed: false,
   webTitleBarEnabled: false,
   sidebarCollapsed: false,
@@ -742,6 +743,46 @@ describe("sidebar auto-fold (ADR-0214 D5)", () => {
       ? (JSON.parse(raw) as { state: Record<string, unknown> }).state.sidebarCollapsed
       : null
   }
+
+  describe("focus mode", () => {
+    it("folds the list and gives it back as it stood", () => {
+      act(() => useUIStore.getState().toggleFocusMode())
+      expect(useUIStore.getState()).toMatchObject({
+        sidebarCollapsed: true,
+        focusMode: { sidebarCollapsed: false },
+      })
+      act(() => useUIStore.getState().toggleFocusMode())
+      expect(useUIStore.getState()).toMatchObject({ sidebarCollapsed: false, focusMode: null })
+
+      act(() => useUIStore.getState().setSidebarCollapsed(true))
+      act(() => useUIStore.getState().toggleFocusMode())
+      act(() => useUIStore.getState().toggleFocusMode())
+      expect(useUIStore.getState()).toMatchObject({ sidebarCollapsed: true, focusMode: null })
+    })
+
+    it("does not persist the fold it borrows", () => {
+      act(() => useUIStore.getState().toggleFocusMode())
+      expect(persistedCollapsed()).toBe(false)
+      expect(window.localStorage.getItem("cognia-ui") ?? "").not.toContain("focusMode")
+    })
+
+    it("ends when the list is asked for", () => {
+      act(() => useUIStore.getState().toggleFocusMode())
+      act(() => useUIStore.getState().toggleSidebar())
+      expect(useUIStore.getState()).toMatchObject({ sidebarCollapsed: false, focusMode: null })
+    })
+
+    it("ends when the rail is asked for, which then shows even where it was switched off", () => {
+      useUIStore.setState({ guildRailCollapsed: true })
+      act(() => useUIStore.getState().toggleFocusMode())
+      act(() => useUIStore.getState().toggleGuildRail())
+      expect(useUIStore.getState()).toMatchObject({
+        guildRailCollapsed: false,
+        sidebarCollapsed: false,
+        focusMode: null,
+      })
+    })
+  })
 
   it("folds an open sidebar without persisting the fold", () => {
     act(() => useUIStore.getState().autoCollapseSidebar())

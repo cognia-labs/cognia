@@ -1,5 +1,14 @@
 {
   "archived": "Archived",
   "hint": "Waiting for you, not in this list",
-  "more": "{count, plural, one {# more needs you} other {# more need you}}"
+  "hintOther": "Other conversations waiting for you",
+  "more": "{count, plural, one {# more needs you} other {# more need you}}",
+  "reason": {
+    "approval": "Approve: {what}",
+    "approvalPlain": "Waiting for your approval",
+    "elicitation": "Waiting for your answer",
+    "error": "Failed: {message}",
+    "errorPlain": "The last turn failed",
+    "question": "Waiting for your answer"
+  }
 }

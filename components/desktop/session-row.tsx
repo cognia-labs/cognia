@@ -3,9 +3,11 @@
 /**
  * Memoized desktop conversation sidebar row (`SessionRow`).
  *
- * Renders conversation title and inline rename, agent/platform avatar
- * identity, unread/attention indicators, metadata badges, and context/overflow
- * action menus.
+ * A row is its title. What else it wears sits after the title (who it is with,
+ * its state, when), so every title in the list starts at the same x and a
+ * plain conversation draws no icon at all. Two things lead it instead: the
+ * selection's checkbox, and in the live band the status ring, where every row
+ * of the section has one.
  */
 
 import { Button } from "@/components/ui/button"
@@ -24,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { RunRing, type RunRingState } from "@/components/chat/run-ring"
 import { SessionRunIndicator } from "@/components/chat/session-run-indicator"
 import { ConversationDeleteConfirm } from "@/components/chat/conversation-delete-confirm"
 import { PetConversationClearDialog } from "@/components/pet/pet-conversation-clear-dialog"
@@ -64,15 +67,12 @@ import {
   CheckIcon,
   GitBranchIcon,
   GripVerticalIcon,
-  HashIcon,
   LockKeyholeIcon,
-  MessageSquareIcon,
   MessageSquareTextIcon,
   CpuIcon,
   MoreHorizontalIcon,
   PawPrintIcon,
   PinIcon,
-  UsersIcon,
   WaypointsIcon,
   ArchiveIcon,
 } from "lucide-react"
@@ -109,12 +109,27 @@ const METADATA_ICON = {
   workspace: BoxesIcon,
 } satisfies Record<SessionRowMetadataKind, typeof BotIcon>
 
+/** The live band's row kinds: replying, waiting for the person, ended in an error. */
+export type SessionRowBand = RunRingState
+
+const BAND_RING_LABEL_KEY = {
+  running: "streaming",
+  waiting: "awaitingApproval",
+  failed: "error",
+} as const satisfies Record<SessionRowBand, string>
+
+const BAND_RING_TEST_ID: Record<SessionRowBand, string> = {
+  running: "session-row-run-streaming",
+  waiting: "session-row-run-awaiting",
+  failed: "session-row-run-error",
+}
+
 interface SessionRowProps {
   session: ChatSession
   active: boolean
-  /** Optional dot color (assistant character avatarColor) shown left of title. */
+  /** Dot colour (the character's avatarColor), drawn when there is no avatar. */
   accentColor?: string
-  /** Resolved Agent/Team identity rendered in preference to the generic icon. */
+  /** Resolved Agent/Team identity, drawn as a small avatar after the title. */
   iconSubject?: AvatarSubject
   /** Optional unread count → shows a badge. */
   unread?: number
@@ -146,6 +161,13 @@ interface SessionRowProps {
    * than a selector per row; omitted or `"idle"`, nothing is drawn.
    */
   runStatus?: ChatStatus
+  /**
+   * The row stands in the live band (ADR-0270 §4): its ring leads it instead
+   * of following the title, where every row beside it has one too.
+   */
+  band?: SessionRowBand
+  /** What a waiting row waits for (`useNeedsYouLines`), on a line of its own. */
+  waitingFor?: string
   /**
    * Whether this row participates in the channel-list multi-selection.
    * Renders a distinct ring + accent background separate from the single
@@ -327,6 +349,8 @@ function SessionRowImpl({
   tabbable,
   onRowFocus,
   runStatus = "idle",
+  band,
+  waitingFor,
   selected = false,
   onSelect,
   onToggleSelection,
@@ -376,6 +400,7 @@ function SessionRowImpl({
   // "3 unread" — the rail's wording, so a screen reader hears the same words for
   // a row's count as for its team's.
   const tRail = useTranslations("desktop.guildRail")
+  const tRun = useTranslations("chat.sessionRun")
   // Locale-aware timestamp formatting (the previous hand-rolled "3m"/"2d"
   // helper rendered raw English abbreviations for zh-CN). The shape is decided
   // in the zone the formatter prints in, or "today" and the printed clock time
@@ -559,8 +584,6 @@ function SessionRowImpl({
   )
   const handleActionsOpenChange = desktopHandoffs.onActionsOpenChange
 
-  const Icon =
-    session.kind === "team" ? UsersIcon : session.characterId ? HashIcon : MessageSquareIcon
   // A stored machine placeholder ("New chat") reads in the reader's language.
   const displayTitle = sessionDisplayTitle(session.title, {
     untitled: t("untitled"),
@@ -621,13 +644,12 @@ function SessionRowImpl({
   // Vertical rhythm lives on the interactive child, not the `<li>`, so the
   // padding is part of the click target. It reads the appearance density's
   // `--density-row-padding` (Settings → Appearance → Density → sidebar; the
-  // list root is that density surface) — comfortable rows take it whole,
-  // compact rows half — so the defaults land exactly on the old `py-2` / `py-1`
-  // and the appearance knob now actually moves the rows.
+  // list root is that density surface), scaled so its default (0.5rem) gives a
+  // 30px row, and a compact one 24px, the smallest pointer target.
   const rowPadding =
     density === "compact"
-      ? "py-[calc(var(--density-row-padding,0.5rem)/2)]"
-      : "py-[var(--density-row-padding,0.5rem)]"
+      ? "py-[calc(var(--density-row-padding,0.5rem)*0.25)]"
+      : "py-[calc(var(--density-row-padding,0.5rem)*0.625)]"
 
   return (
     // Right-click offers the same items as the ⋯ menu (and runs the same CLI
@@ -641,14 +663,13 @@ function SessionRowImpl({
           className={cn(
             // No padding on the `<li>` itself: the select button below owns the
             // row's inner padding so the whole surface — not just the text — is a
-            // hit target. The left gutter (`pl-3.5`) is reserved for the active
-            // accent bar and the hover-revealed drag grip, which are both overlaid
-            // so titles start at the same x whether or not the list is reorderable.
-            "group relative flex items-stretch rounded-lg pl-3.5 text-sm transition-colors duration-150",
-            // Hover and active were both `bg-accent`, which made every hovered row
-            // look like the open conversation. Active now owns a stronger surface
-            // plus the left accent bar below; hover stays a lighter wash. No
-            // outline: the tonal step and the bar carry the state on their own.
+            // hit target. The left gutter (`pl-2.5`, where the section headings
+            // start too) holds the hover-revealed drag grip, overlaid so titles
+            // start at the same x whether or not the list is reorderable.
+            "group relative flex items-stretch rounded-md pl-2.5 text-[13px] transition-colors duration-150",
+            // Hover is the lighter wash, so a hovered row never looks like the
+            // open conversation; that one has the full surface and a heavier
+            // title.
             !active && "hover:bg-accent/60",
             active && "bg-accent",
             // Inset rings: the sections' collapsible bodies clip their overflow
@@ -673,16 +694,7 @@ function SessionRowImpl({
             <JumpFlash
               nonce={settleFlash.nonce}
               holdMs={settleFlash.holdMs}
-              className="rounded-lg"
-            />
-          ) : null}
-          {/* Left accent bar for the open conversation. A real element rather than
-          a `before:` pseudo — the drop indicator already owns `before:`. */}
-          {active ? (
-            <span
-              aria-hidden
-              data-testid="session-row-active-bar"
-              className="pointer-events-none absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-r-full bg-primary"
+              className="rounded-md"
             />
           ) : null}
           {dragListeners && !editing ? (
@@ -698,21 +710,20 @@ function SessionRowImpl({
               data-testid="session-row-drag-handle"
               tabIndex={rowTabIndex}
               className={cn(
-                "absolute inset-y-0 left-0.5 flex w-3 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "absolute inset-y-0 left-0 flex w-2.5 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 HOVER_REVEAL_CONTROL_CLASS
               )}
               aria-label={t("dragHandle")}
             >
-              <GripVerticalIcon className="size-3" />
+              <GripVerticalIcon className="size-2.5" />
             </button>
           ) : null}
           {editing ? (
             <div className={cn("flex flex-1 items-center gap-2 pr-1", rowPadding)}>
-              <Icon className="size-3.5 shrink-0 text-muted-foreground" />
               <Input
                 {...rename.inputProps}
                 aria-label={t("renameInput", { title: displayTitle })}
-                className="h-6 px-1 py-0 text-sm"
+                className="-ml-1 h-5 px-1 py-0 text-[13px]"
               />
             </div>
           ) : (
@@ -733,67 +744,43 @@ function SessionRowImpl({
                 archiveShortcutAria ? `F2 Delete ${archiveShortcutAria}` : "F2 Delete"
               }
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-2 rounded-lg pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                "flex min-w-0 flex-1 gap-2 rounded-md pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                // A band row's ring belongs to its title, not to the middle of
+                // the two lines.
+                band && !selectable ? "items-start" : "items-center",
                 rowPadding
               )}
             >
-              {/* One fixed 20px leading slot, whatever sits in it (an IM avatar, an
-              agent / team avatar, an accent dot, the kind glyph), so every
-              title in the rail starts at the same x — and no glyph is taller
-              than a compact row's text line, so it never grows the row. */}
-              <span
-                className="flex size-5 shrink-0 items-center justify-center"
-                data-testid="session-row-leading"
-              >
-                {selectable ? (
-                  // The selection's own mark: a checkbox in the slot the
-                  // avatar left, so a selected row reads as selected even
-                  // where the tint is faint (a wallpaper, high contrast).
-                  // Decorative — the button's pressed state carries it.
-                  <span
-                    aria-hidden
-                    data-testid="session-row-checkbox"
-                    data-checked={selected || undefined}
-                    className={cn(
-                      "flex size-4 items-center justify-center rounded-sm border transition-colors",
-                      selected
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-muted-foreground/45 bg-background/70"
-                    )}
-                  >
-                    {selected ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
-                  </span>
-                ) : session.platformBinding ? (
-                  <span className="relative flex">
-                    <AvatarBadge
-                      subject={{
-                        name: session.title || session.platformBinding.conversationKey,
-                        avatarImageUrl: platformAvatarImageUrl,
-                      }}
-                      size={20}
-                      textClassName="text-[9px]"
-                    />
-                    <PlatformBadge
-                      platform={session.platformBinding.platform}
-                      iconOnly
-                      className="absolute -bottom-1 -end-1 rounded-full bg-background p-0.5 [&_svg]:size-2.5"
-                    />
-                  </span>
-                ) : iconSubject ? (
-                  <AvatarBadge subject={iconSubject} size={18} textClassName="text-[10px]" />
-                ) : accentColor ? (
-                  <span
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: accentColor }}
-                    aria-hidden
-                  />
-                ) : (
-                  <Icon className="size-3.5 text-muted-foreground" />
-                )}
-              </span>
+              {selectable ? (
+                // The selection's own mark, so a selected row reads as selected
+                // even where the tint is faint (a wallpaper, high contrast).
+                // Decorative — the button's pressed state carries it.
+                <span
+                  aria-hidden
+                  data-testid="session-row-checkbox"
+                  data-checked={selected || undefined}
+                  className={cn(
+                    "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+                    selected
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-muted-foreground/45 bg-background/70"
+                  )}
+                >
+                  {selected ? <CheckIcon className="size-3" strokeWidth={3} /> : null}
+                </span>
+              ) : band ? (
+                <RunRing
+                  state={band}
+                  // A waiting row says what it waits for in words; the others
+                  // have only the ring to say their state.
+                  label={waitingFor ? undefined : tRun(BAND_RING_LABEL_KEY[band])}
+                  className="mt-[3px]"
+                  data-testid={BAND_RING_TEST_ID[band]}
+                />
+              ) : null}
               <span
                 className={cn(
-                  "flex min-w-0 flex-1 flex-col gap-0.5",
+                  "flex min-w-0 flex-1 flex-col",
                   // While the actions button is up it sits over the end of these
                   // lines (it takes no width of its own — see below); fading them
                   // out under it is what keeps the two from printing on top of
@@ -804,11 +791,11 @@ function SessionRowImpl({
                   "[@media(hover:none)]:[mask-image:none]"
                 )}
               >
-                {/* Title line: the title stretches and the status/time pin to the
-                trailing edge; the leading slot above fixes where it starts. */}
-                <span className="flex min-w-0 items-center gap-1.5">
+                {/* Title line: the title stretches, and who, state and time pin to
+                the trailing edge. */}
+                <span className="flex min-w-0 items-center gap-1.5 leading-5">
                   <HoverScrollText
-                    className={cn("flex-1", active && "font-medium")}
+                    className={cn("flex-1", (active || band) && "font-medium")}
                     text={displayTitle}
                     motion={titleMotion}
                     highlight={searchQuery}
@@ -839,10 +826,40 @@ function SessionRowImpl({
                       aria-label={t("handoffReadonly")}
                     />
                   ) : null}
-                  <SessionRunIndicator status={runStatus} testIdPrefix="session-row-run" />
+                  {session.platformBinding ? (
+                    <span className="relative flex" data-testid="session-row-identity">
+                      <AvatarBadge
+                        subject={{
+                          name: session.title || session.platformBinding.conversationKey,
+                          avatarImageUrl: platformAvatarImageUrl,
+                        }}
+                        size={16}
+                        textClassName="text-[8px]"
+                      />
+                      <PlatformBadge
+                        platform={session.platformBinding.platform}
+                        iconOnly
+                        className="absolute -bottom-1 -end-1 rounded-full bg-background p-px [&_svg]:size-2"
+                      />
+                    </span>
+                  ) : iconSubject ? (
+                    <span className="flex" data-testid="session-row-identity">
+                      <AvatarBadge subject={iconSubject} size={16} textClassName="text-[9px]" />
+                    </span>
+                  ) : accentColor ? (
+                    <span
+                      className="size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: accentColor }}
+                      data-testid="session-row-identity"
+                      aria-hidden
+                    />
+                  ) : null}
+                  {band ? null : (
+                    <SessionRunIndicator status={runStatus} testIdPrefix="session-row-run" />
+                  )}
                   {timestampAt != null ? (
                     <span
-                      className="shrink-0 text-[10px] leading-4 text-muted-foreground/80 tabular-nums"
+                      className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
                       data-testid="session-row-timestamp"
                       title={format.dateTime(new Date(timestampAt), {
                         dateStyle: "medium",
@@ -862,9 +879,18 @@ function SessionRowImpl({
                     srLabel={tRail("unreadCount", { count: unread ?? 0 })}
                   />
                 </span>
+                {waitingFor ? (
+                  <span
+                    className="truncate text-[11px] leading-4 text-muted-foreground"
+                    title={waitingFor}
+                    data-testid="session-row-waiting-for"
+                  >
+                    {waitingFor}
+                  </span>
+                ) : null}
                 {contentMatch ? (
                   <span
-                    className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-muted-foreground"
+                    className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground"
                     data-testid="session-row-content-match"
                     title={contentSnippet ? t("contentMatch") : undefined}
                   >
@@ -886,7 +912,7 @@ function SessionRowImpl({
                 ) : null}
                 {metadata.length > 0 ? (
                   <span
-                    className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10px] leading-4 text-muted-foreground"
+                    className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] leading-4 text-muted-foreground"
                     data-testid="session-row-metadata"
                     title={metadata.map((item) => item.value).join(" · ")}
                   >
@@ -912,7 +938,7 @@ function SessionRowImpl({
                   </span>
                 ) : null}
                 {showPreview && session.lastMessagePreview ? (
-                  <span className="truncate text-xs leading-4 text-muted-foreground">
+                  <span className="truncate text-[11px] leading-4 text-muted-foreground">
                     {session.lastMessagePreview}
                   </span>
                 ) : null}

@@ -5817,7 +5817,11 @@ export interface AppSettings {
    * Absent / empty = all groups expanded. Unknown ids are ignored on read.
    */
   settingsSidebarCollapsedGroups?: string[]
-  /** Main and settings navigation artwork. Absent = anime; ordinary restores Lucide icons. */
+  /**
+   * Artwork of the settings sidebar, Glance and the phone's navigation. Absent
+   * = anime; ordinary draws line icons, which the desktop's navigation rail
+   * always does.
+   */
   settingsIconStyle?: "ordinary" | "anime"
   /**
    * Autonomous long-term memory configuration. Lives in settings JSON (same

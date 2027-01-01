@@ -57,12 +57,19 @@ import { TerminalDockSurfaceProvider } from "@/components/terminal/terminal-dock
 import { TerminalToggleShortcut } from "@/components/terminal/terminal-toggle-shortcut"
 import { useWorkbenchActivityShortcuts } from "@/hooks/context-workbench/use-workbench-activity-shortcuts"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { toggleFullscreenAction, toggleSidebarAction } from "@/lib/desktop/menu-actions"
+import {
+  toggleFocusModeAction,
+  toggleFullscreenAction,
+  toggleSidebarAction,
+} from "@/lib/desktop/menu-actions"
 import { PanelQuickSwitch } from "@/components/context-workbench/panel-quick-switch"
 import { useMenuEventRouter } from "@/hooks/desktop/use-menu-event-router"
 import { useNativeMenuLabels } from "@/hooks/desktop/use-native-menu-labels"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+import { useFocusModeScope } from "@/hooks/shell/use-focus-mode-scope"
+import { isRailHidden } from "@/lib/shell/rail-hidden"
 import { usePlatform } from "@/hooks/use-platform"
+import { isOnChatRoute } from "@/lib/chat/focus-session"
 import { PageLoading } from "@/components/ui/loading-states"
 import { loadSystemFonts } from "@/lib/appearance/load-system-fonts"
 import { whenSeeded } from "@/lib/db/schema"
@@ -78,6 +85,9 @@ import { installSidebarGestureRunner } from "@/stores/ui/sidebar-gesture"
 import { runSidebarGesture } from "@/lib/desktop/sidebar-edge-transition"
 
 const log = loggers.shell
+
+/** Surfaces with a quick-fix chord of their own. */
+const FOCUS_MODE_YIELDS_TO = [".xterm", ".monaco-editor"]
 
 // The desktop chrome animates every sidebar collapse/expand as one View
 // Transition; the UI store applies gestures at once until this runs, which is
@@ -110,8 +120,10 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   // View menu collapse toggles. Both default to `false` (visible). Persisted
   // by the ui-store so the choice sticks across reloads.
   // The rail is on screen on every route, `/` included (ADR-0270 §2); only
-  // this explicit preference takes it away.
-  const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
+  // this explicit preference, or focus mode on `/` itself, takes it away.
+  const railHidden = useUIStore(isRailHidden)
+  const onChatRoute = isOnChatRoute(pathname)
+  useFocusModeScope(onChatRoute)
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
   // The top bar is a setting on the web shell (default off): a browser tab
   // already has chrome, so the bar duplicates it and the column headers draw
@@ -167,6 +179,15 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
     enabled: !compactShell && !bypass,
     allowInEditable: true,
     preventDefault: true,
+  })
+
+  // ⌘. / Ctrl+. → focus mode, on the chat workspace it belongs to. A terminal
+  // and a code editor keep the chord for their quick fixes.
+  useAppShortcut("shell.focusMode.toggle", () => toggleFocusModeAction(router), {
+    enabled: !compactShell && !bypass && onChatRoute,
+    allowInEditable: true,
+    preventDefault: true,
+    editorSelectors: FOCUS_MODE_YIELDS_TO,
   })
 
   const [mounted, setMounted] = useState(false)
@@ -245,9 +266,7 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   // Always mounted, and told to collapse rather than being swapped for `null`:
   // hiding it is a gesture the user watches, and a CSS transition needs the
   // element on both sides of the change.
-  const guildRail = (
-    <GuildRail collapsed={guildRailCollapsed} onOpenSettings={() => handleOpenSettings()} />
-  )
+  const guildRail = <GuildRail collapsed={railHidden} onOpenSettings={() => handleOpenSettings()} />
 
   return (
     // The provider is what lets the chat workspace's column headers render into

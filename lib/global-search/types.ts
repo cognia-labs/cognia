@@ -447,7 +447,7 @@ export interface GlobalSearchShellNav {
   currentPinned: boolean
   /** `currentPage` is hidden from the rail and More. `false` when there is no page. */
   currentHidden: boolean
-  /** The rail is folded away (`useUIStore().guildRailCollapsed`). */
+  /** The rail is off screen (`lib/shell/rail-hidden.ts`). */
   railCollapsed: boolean
   /** The window edge the rail occupies (`settings.sidebarSide`). */
   side: "left" | "right"

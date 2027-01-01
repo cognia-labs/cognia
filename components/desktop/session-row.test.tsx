@@ -65,6 +65,12 @@ jest.mock("@cognia/logging", () => {
 // the count is a test input rather than a seeded database.
 let branchCount = 0
 let mockBranchQueries = 0
+// Its own tests cover which links it offers; the delete dialogs here only mount it.
+jest.mock("@/components/share/revoke-share-links-option", () => ({
+  RevokeShareLinksOption: () => null,
+  useRevokeShareLinksAfterDelete: () => () => {},
+}))
+
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => {
     mockBranchQueries += 1
@@ -249,10 +255,10 @@ test("compact density tightens the row padding", () => {
   const { container } = setup({ density: "compact" })
   expect(container.querySelector("li")).toHaveAttribute("data-density", "compact")
   // The padding lives on the select button so it stays part of the hit target,
-  // and follows the appearance density's row padding: half of it compact
-  // (0.25rem — the old `py-1` — at the default).
+  // and follows the appearance density's row padding: at its default 0.5rem a
+  // quarter either side of the 20px line, which is a 24px row.
   expect(screen.getByRole("button", { name: /Hello/ }).className).toContain(
-    "py-[calc(var(--density-row-padding,0.5rem)/2)]"
+    "py-[calc(var(--density-row-padding,0.5rem)*0.25)]"
   )
   expect(container.querySelector("li")?.className).not.toMatch(/\bpy-/)
 })
@@ -260,9 +266,9 @@ test("compact density tightens the row padding", () => {
 test("comfortable density keeps the taller row padding on the select button", () => {
   const { container } = setup({ density: "comfortable" })
   expect(container.querySelector("li")).toHaveAttribute("data-density", "comfortable")
-  // All of `--density-row-padding` (0.5rem — the old `py-2` — at the default).
+  // 5px either side at the default: a 30px row.
   expect(screen.getByRole("button", { name: /Hello/ }).className).toContain(
-    "py-[var(--density-row-padding,0.5rem)]"
+    "py-[calc(var(--density-row-padding,0.5rem)*0.625)]"
   )
 })
 
@@ -867,12 +873,17 @@ test("no lineage chip when onJumpToParent is not provided", () => {
 })
 
 describe("row chrome", () => {
-  it("marks the open conversation with an accent bar, not just a hover-coloured background", () => {
-    // Hover and active were both `bg-accent`, which made every hovered row look
-    // like the open one. The bar is the unambiguous signal.
+  it("marks the open conversation with its surface and a heavier title, not a hover wash", () => {
+    // Hover and active were both `bg-accent` once, which made every hovered
+    // row look like the open one.
     const { container } = setup({ active: true })
-    expect(screen.getByTestId("session-row-active-bar")).toBeInTheDocument()
-    expect(container.querySelector("li")?.className).toContain("bg-accent")
+    const row = container.querySelector("li")!
+    expect(row).toHaveClass("bg-accent")
+    expect(row).not.toHaveClass("hover:bg-accent/60")
+    expect(screen.getByText("Hello").closest('[data-slot="hover-scroll-text"]')).toHaveClass(
+      "font-medium"
+    )
+    expect(screen.getByRole("button", { name: /Hello/ })).toHaveAttribute("aria-current", "page")
   })
 
   it("separates the open conversation by tone, not an outline", () => {
@@ -880,9 +891,11 @@ describe("row chrome", () => {
     expect(container.querySelector("li")?.className).not.toMatch(/shadow-\[inset|(^|\s)ring-/)
   })
 
-  it("renders no accent bar on an inactive row", () => {
-    setup({ active: false })
-    expect(screen.queryByTestId("session-row-active-bar")).toBeNull()
+  it("leaves an inactive row on the lighter hover wash", () => {
+    const { container } = setup({ active: false })
+    const row = container.querySelector("li")!
+    expect(row).toHaveClass("hover:bg-accent/60")
+    expect(row).not.toHaveClass("bg-accent")
   })
 
   it("omits the timestamp column unless asked", () => {
@@ -1002,17 +1015,26 @@ test("Remove from folder detaches the session", async () => {
 })
 
 describe("layout", () => {
-  it("puts every leading glyph in one 20px slot, so titles line up", () => {
-    const glyphs = [
-      {},
+  it("starts every title at the same x: who it is with follows the title", () => {
+    const identities = [
       { accentColor: "#ff0000" },
       { iconSubject: { name: "Octopus", avatarEmoji: "🐙" } },
     ]
-    for (const props of glyphs) {
+    for (const props of identities) {
       const { unmount } = setup(props)
-      expect(screen.getByTestId("session-row-leading").className).toContain("size-5")
+      const identity = screen.getByTestId("session-row-identity")
+      const title = screen.getByText("Hello")
+      expect(
+        title.compareDocumentPosition(identity) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+      // Nothing stands before the title's own column.
+      expect(screen.getByRole("button", { name: /Hello/ }).firstElementChild).toContainElement(
+        title
+      )
       unmount()
     }
+    setup()
+    expect(screen.queryByTestId("session-row-identity")).toBeNull()
   })
 
   it("lets metadata items shrink and ellipsize instead of running off the rail", () => {
@@ -1401,6 +1423,36 @@ describe("row actions, keys and state", () => {
   ] as const)("shows the %s turn state", (runStatus, testId, label) => {
     setup({ runStatus })
     expect(screen.getByTestId(testId)).toHaveAttribute("aria-label", label)
+  })
+
+  test.each([
+    ["running", "session-row-run-streaming", "streaming"],
+    ["waiting", "session-row-run-awaiting", "awaitingApproval"],
+    ["failed", "session-row-run-error", "error"],
+  ] as const)("a live row leads with the %s ring, once", (band, testId, label) => {
+    // Its turn state is the ring; the row's own indicator would say it twice.
+    setup({ band, runStatus: "streaming" })
+    const rings = screen.getAllByTestId(/^session-row-run-/)
+    expect(rings).toHaveLength(1)
+    expect(rings[0]).toHaveAttribute("data-testid", testId)
+    expect(rings[0]).toHaveAttribute("data-run-ring", band)
+    expect(rings[0]).toHaveAttribute("aria-label", label)
+    expect(screen.getByRole("button", { name: /Hello/ }).firstElementChild).toBe(rings[0])
+  })
+
+  test("a waiting row says what it waits for, and its ring stays quiet", () => {
+    setup({ band: "waiting", waitingFor: "Approve: git push" })
+    expect(screen.getByTestId("session-row-waiting-for")).toHaveTextContent("Approve: git push")
+    const ring = screen.getByTestId("session-row-run-awaiting")
+    expect(ring).toHaveAttribute("aria-hidden", "true")
+    expect(ring).not.toHaveAttribute("aria-label")
+    expect(screen.getByRole("button", { name: /Approve: git push/ })).toBeInTheDocument()
+  })
+
+  test("a live row in a selection leads with its checkbox instead", () => {
+    setup({ band: "running", selectable: true })
+    expect(screen.queryByTestId(/^session-row-run-/)).toBeNull()
+    expect(screen.getByTestId("session-row-checkbox")).toBeInTheDocument()
   })
 
   test("draws no turn state while idle", () => {

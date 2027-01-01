@@ -7,9 +7,12 @@
  * look the same.
  *
  * - `tone`: `solid` for a count that asks for attention (unread, waiting);
- *   `soft` for a tally that only informs (active filters in a section).
+ *   `attention` for a count that waits on the person, in the warning ink the
+ *   waiting ring is drawn in; `soft` for a tally that only informs (active
+ *   filters in a section).
  * - `placement`: `inline` sits in a row; `corner` rides an icon button's
- *   top-right corner, outside the icon's optical square.
+ *   top-right corner, outside the icon's optical square; `glyph` rides the
+ *   corner of the glyph itself, in a button that also shows its name.
  * - Screen readers: a pill that is the only carrier of its count names it
  *   (`srLabel`, e.g. "3 unread"); a pill whose control already says the count
  *   in its accessible name is `decorative`. With neither, the digits are read
@@ -24,8 +27,8 @@ import { formatBadgeCount } from "@/lib/ui/badge-count"
 
 export interface CountPillProps {
   count: number
-  tone?: "solid" | "soft"
-  placement?: "inline" | "corner"
+  tone?: "solid" | "attention" | "soft"
+  placement?: "inline" | "corner" | "glyph"
   /** Spoken form, when the pill alone carries the count. */
   srLabel?: string
   /** The enclosing control's name already says the count. */
@@ -36,12 +39,15 @@ export interface CountPillProps {
 
 const TONE_CLASS = {
   solid: "bg-primary text-primary-foreground",
+  attention: "bg-warning-ink text-background",
   soft: "bg-primary/15 text-primary",
 } as const
 
 const PLACEMENT_CLASS = {
   inline: "inline-flex h-4 min-w-4 items-center justify-center px-1.5 text-[10px]",
   corner: "absolute -top-0.5 -right-0.5 min-w-4 px-1 py-px text-[9px] leading-[14px]",
+  glyph:
+    "absolute -top-1.5 left-2.5 flex h-[15px] min-w-[15px] items-center justify-center px-1 text-[10px] font-semibold",
 } as const
 
 export function CountPill({

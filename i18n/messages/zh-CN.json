@@ -11092,6 +11092,7 @@
       "debugMode": "调试模式",
       "debugModeHint": "为 SDK 和派生的 MCP / 子进程开启详细日志。",
       "description": "为本对话覆盖默认值，留空则继承全局设置。",
+      "enterFocus": "专注模式",
       "environment": {
         "aria": "{mode}执行环境",
         "base": "基准",
@@ -11161,6 +11162,7 @@
         "summaryPlan": "规划",
         "summaryUtility": "辅助"
       },
+      "exitFocus": "退出专注模式",
       "externalCredentialsRequired": "需要配置 Agent 凭证",
       "findInConversation": "在对话中查找",
       "forkAria": "派生对话",
@@ -17514,7 +17516,16 @@
     "needsYou": {
       "archived": "已归档",
       "hint": "正在等你处理，但不在当前列表中",
-      "more": "还有 {count} 个对话需要你处理"
+      "hintOther": "其他正在等你处理的对话",
+      "more": "还有 {count} 个对话需要你处理",
+      "reason": {
+        "approval": "等你批准：{what}",
+        "approvalPlain": "等你批准",
+        "elicitation": "等你填写",
+        "error": "失败：{message}",
+        "errorPlain": "上一轮执行失败",
+        "question": "等你回答"
+      }
     }
   },
   "crashDialog": {
@@ -17928,7 +17939,6 @@
         "teamDateHeadings": "群聊内按日期分段",
         "teamDateHeadingsSortNote": "按标题或未读排序时没有可分段的日期。"
       },
-      "groupEmpty": "还没有对话",
       "groupShowAll": "显示全部 {count} 条",
       "groupShowLess": "收起",
       "groupShowMore": "再显示 {count} 条",
@@ -17961,7 +17971,6 @@
       "newGroupConversation": "新建群聊对话",
       "openSessions": "打开对话列表",
       "pinDropZone": "拖到这里置顶",
-      "pinSidebar": "固定",
       "renameFolder": "重命名文件夹",
       "resizeHandle": "调整侧边栏宽度",
       "retryLoad": "重试",
@@ -18089,6 +18098,7 @@
         "you": "个人"
       },
       "chatHome": "对话",
+      "chatHomeShort": "对话",
       "conversations": "对话管理",
       "createTeam": "创建群聊",
       "customize": {
@@ -18135,6 +18145,8 @@
       "inbox": "收件箱",
       "integrations": "集成",
       "issues": "议题",
+      "liveGroup": "等你处理和进行中的对话",
+      "liveRunning": "进行中",
       "logs": "日志",
       "manageTeams": "管理群聊",
       "markAllRead": "全部标为已读",
@@ -18460,6 +18472,7 @@
       },
       "view": {
         "commandPalette": "命令面板…",
+        "focusMode": "专注模式",
         "label": "视图",
         "language": "语言",
         "languageChinese": "简体中文",
@@ -18798,6 +18811,7 @@
       "layout": {
         "customize": "自定义布局",
         "customizeBars": "自定义布局…",
+        "focusMode": "专注模式",
         "openBrowser": "打开浏览器面板",
         "title": "自定义布局",
         "toggleGuildRail": "切换导航栏",
@@ -26419,6 +26433,8 @@
       "switchToDark": "切换到深色主题",
       "switchToLight": "切换到浅色主题",
       "toggleDesktopPet": "切换桌宠",
+      "toggleFocusMode": "切换专注模式",
+      "toggleFocusModeHint": "隐藏导航栏和对话列表",
       "toggleSidebar": "切换侧栏",
       "unpinPage": "取消固定「{page}」",
       "unpinPageHint": "移至「更多」菜单"
@@ -56214,8 +56230,8 @@
       },
       "settingsIcons": {
         "anime": "二次元",
-        "hint": "统一选择主导航和设置侧栏的图标风格，偏好会自动保存。",
-        "label": "导航图标风格",
+        "hint": "选择设置侧栏、概览和手机导航的图标风格。主导航始终使用线条图标。",
+        "label": "图标风格",
         "ordinary": "普通"
       },
       "stylePack": {
@@ -68258,6 +68274,7 @@
         "dockSplitLeft": "向左拆分停靠面板",
         "dockSplitRight": "向右拆分停靠面板",
         "dockSplitUp": "向上拆分停靠面板",
+        "focusModeToggle": "切换专注模式",
         "navPinned1": "打开第 1 个固定导航项",
         "navPinned2": "打开第 2 个固定导航项",
         "navPinned3": "打开第 3 个固定导航项",

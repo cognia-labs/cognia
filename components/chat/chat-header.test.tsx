@@ -113,19 +113,6 @@ jest.mock("@/components/chat/session-cost-badge-live", () => ({
   SessionCostBadgeLive: () => null,
 }))
 
-// The header now hosts the conversation-list (ChannelList) collapse toggle.
-// Mock the ui-store so the collapsed state + toggle are driven directly (the
-// header's children don't touch this store, so a minimal mock is safe). Read
-// lazily inside the selector so the module init order stays TDZ-safe.
-let sidebarCollapsed = false
-const toggleSidebar = jest.fn(() => {
-  sidebarCollapsed = !sidebarCollapsed
-})
-jest.mock("@/stores/ui", () => ({
-  useUIStore: <T,>(selector: (s: Record<string, unknown>) => T): T =>
-    selector({ sidebarCollapsed, toggleSidebar }),
-}))
-
 // The slot renders null without registered extensions; a marker carrying the
 // real component's own attribute keeps the tests about *where the slot
 // mounts* honest without standing up the plugin manager — and without a
@@ -140,6 +127,8 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { useChatStore } from "@/stores/chat"
+import { useSettingsStore } from "@/stores/settings/settings-store"
+import { useUIStore } from "@/stores/ui/ui-store"
 import { ChatHeader } from "./chat-header"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
@@ -243,45 +232,97 @@ describe("ChatHeader", () => {
   beforeEach(() => {
     mockIsTauri.mockReturnValue(false)
     mockCredentialStatus.mockReturnValue({ keyOk: true, plan: null })
-    sidebarCollapsed = false
-    toggleSidebar.mockClear()
+    useUIStore.setState({ sidebarCollapsed: false, focusMode: null, webTitleBarEnabled: false })
     mockDispatchSessionToCodexApp.mockReset()
     mockDispatchSessionToCodexApp.mockResolvedValue({ threadId: "thread-1" })
     mockToastSuccess.mockClear()
     mockToastError.mockClear()
   })
 
-  it("keeps the conversation-list toggle as the first control in the chat header", () => {
-    const Wrapper = withAdapter(makeAdapter())
-    const { container } = render(
-      <Wrapper>
-        <ChatHeader session={mkSession()} />
-      </Wrapper>
-    )
+  describe("while the conversation list is folded", () => {
+    const draw = (scope = true) => {
+      const Wrapper = withAdapter(makeAdapter())
+      const { container } = render(
+        <Wrapper>
+          <TitleBarProjectionScope enabled={scope}>
+            <ChatHeader session={mkSession()} />
+          </TitleBarProjectionScope>
+        </Wrapper>
+      )
+      return container.querySelector("header")!
+    }
+    afterEach(() => useSettingsStore.setState({ settings: undefined as never }))
 
-    const header = container.querySelector("header")
-    const toggle = screen.getByRole("button", { name: "Collapse conversation list" })
-    expect(header?.firstElementChild).toBe(toggle)
+    it("draws no toggle while the list is open: the list has its own", () => {
+      draw()
+      expect(screen.queryByTestId("collapsed-list-controls")).toBeNull()
+      expect(screen.queryByTestId("chat-sidebar-toggle")).toBeNull()
+    })
 
-    fireEvent.click(toggle)
-    expect(toggleSidebar).toHaveBeenCalledTimes(1)
+    it("heads the row with the controls that stand in for it", () => {
+      useUIStore.setState({ sidebarCollapsed: true })
+      const header = draw()
+      expect(header.firstElementChild).toBe(screen.getByTestId("collapsed-list-controls"))
+      // The same inset as the list's own first row, so the toggle stays put.
+      expect(header).toHaveClass("pl-2")
+      fireEvent.click(screen.getByRole("button", { name: "Expand conversation list" }))
+      expect(useUIStore.getState().sidebarCollapsed).toBe(false)
+    })
+
+    it("ends the row with them for a list on the right", () => {
+      useSettingsStore.setState({ settings: { sidebarSide: "right" } as never })
+      useUIStore.setState({ sidebarCollapsed: true })
+      const header = draw()
+      expect(header.lastElementChild).toBe(screen.getByTestId("collapsed-list-controls"))
+      expect(header).toHaveClass("pr-2")
+    })
+
+    it("draws none for a chat outside the chat workspace, which has no list to open", () => {
+      useUIStore.setState({ sidebarCollapsed: true })
+      draw(false)
+      expect(screen.queryByTestId("collapsed-list-controls")).toBeNull()
+    })
   })
 
-  it("offers the same first-position control to expand a collapsed conversation list", () => {
-    sidebarCollapsed = true
+  it("enters and leaves focus mode from the conversation menu of a shell with no title bar", async () => {
+    const user = userEvent.setup()
     const Wrapper = withAdapter(makeAdapter())
-    const { container } = render(
+    render(
       <Wrapper>
-        <ChatHeader session={mkSession()} />
+        <TitleBarProjectionScope enabled>
+          <ChatHeader session={mkSession()} />
+        </TitleBarProjectionScope>
       </Wrapper>
     )
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    const enter = await screen.findByTestId("chat-header-action-focus")
+    expect(enter).toHaveTextContent("Focus mode")
+    await user.click(enter)
+    expect(useUIStore.getState().focusMode).not.toBeNull()
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    const leave = await screen.findByTestId("chat-header-action-focus")
+    expect(leave).toHaveTextContent("Leave focus mode")
+    await user.click(leave)
+    expect(useUIStore.getState().focusMode).toBeNull()
+  })
 
-    const header = container.querySelector("header")
-    const toggle = screen.getByRole("button", { name: "Expand conversation list" })
-    expect(header?.firstElementChild).toBe(toggle)
-
-    fireEvent.click(toggle)
-    expect(toggleSidebar).toHaveBeenCalledTimes(1)
+  it.each([
+    ["a title bar, whose layout menu has it", true, true],
+    ["a chat outside the chat workspace", false, false],
+  ])("offers no focus mode in %s", async (_, scope, webTitleBarEnabled) => {
+    useUIStore.setState({ webTitleBarEnabled })
+    const user = userEvent.setup()
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <TitleBarProjectionScope enabled={scope}>
+          <ChatHeader session={mkSession()} />
+        </TitleBarProjectionScope>
+      </Wrapper>
+    )
+    await user.click(screen.getByTestId("chat-header-session-menu"))
+    expect(await screen.findByTestId("chat-header-action-export")).toBeInTheDocument()
+    expect(screen.queryByTestId("chat-header-action-focus")).toBeNull()
   })
 
   it("keeps the right artifacts-dock toggle", () => {
@@ -671,7 +712,7 @@ describe("ChatHeader — title-bar projection", () => {
   beforeEach(() => {
     mockIsTauri.mockReturnValue(false)
     mockCredentialStatus.mockReturnValue({ keyOk: true, plan: null })
-    sidebarCollapsed = false
+    useUIStore.setState({ sidebarCollapsed: false, focusMode: null, webTitleBarEnabled: false })
   })
 
   it("renders into the title bar's centre outlet inside the chat workspace's scope", () => {

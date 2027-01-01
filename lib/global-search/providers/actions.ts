@@ -28,6 +28,7 @@ import {
   PinOffIcon,
   PlusIcon,
   RefreshCwIcon,
+  ScanIcon,
   ServerIcon,
   Settings2Icon,
   SettingsIcon,
@@ -53,6 +54,7 @@ export type BuiltinCommandId =
   | "clear-conversation"
   | "toggle-theme"
   | "toggle-sidebar"
+  | "toggle-focus-mode"
   | "pin-current-page"
   | "unpin-current-page"
   | "hide-current-page"
@@ -127,6 +129,13 @@ export function actionCandidates(ctx: GlobalSearchContext): ActionCandidate[] {
       title: t("globalSearch.actions.toggleSidebar"),
       keywords: ["sidebar", "rail", "collapse", "侧栏"],
       icon: { lucide: PanelLeftIcon },
+    },
+    {
+      id: "toggle-focus-mode",
+      title: t("globalSearch.actions.toggleFocusMode"),
+      subtitle: t("globalSearch.actions.toggleFocusModeHint"),
+      keywords: ["focus", "zen", "distraction", "hide", "专注", "沉浸", "隐藏"],
+      icon: { lucide: ScanIcon },
     },
     ...navigationCandidates(ctx),
     {

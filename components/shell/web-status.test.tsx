@@ -65,7 +65,7 @@ function Hosts({ context = true, composer = true, header = true, enabled = true 
 }
 
 it("asks the rail for its compact segment forms and every other host for the bar forms", () => {
-  // The rail is a ~56px icon column: a segment that prints text there (the
+  // The rail is a narrow column: a segment that prints text there (the
   // next-run label) overflows it across the page, so the rail names its
   // geometry and the segments render icon-only.
   render(<Hosts />)

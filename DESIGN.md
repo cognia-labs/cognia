@@ -314,7 +314,15 @@ Panel visibility lives in exactly one in-window place — the title bar's Views
 menu — mirrored by the native View menu (`src-tauri/src/menu.rs`) and the ⌘
 shortcuts. Do not add a panel toggle anywhere else; macOS suppresses the
 in-window menubar, so a panel whose only entry point is a title-bar button is
-one the native menu must also carry.
+one the native menu must also carry. The web shell draws no title bar by
+default: there the conversation list carries its own toggle at the window's
+edge, the chat header takes it over while the list is folded, and focus mode
+sits in the conversation's ⋯ menu.
+
+The guild rail is `64px` wide: an `18px` line icon over an `11px` name, never
+icon-only and never illustrated. A conversation's run state is one ring
+(`components/chat/run-ring.tsx`) on every surface: a turning arc runs, a dashed
+ring waits, a broken ring failed.
 
 Use a 4px base rhythm with 8px and 12px as the dominant control gaps, 16px
 for section breathing room, and 24px for card interiors or major groups.

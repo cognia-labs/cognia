@@ -93,7 +93,6 @@ describe("SidebarPeekEdge", () => {
 const frameProps = {
   side: "left" as const,
   width: 260,
-  onPin: jest.fn(),
   onMouseEnter: jest.fn(),
   onMouseLeave: jest.fn(),
 }
@@ -129,7 +128,6 @@ describe("SidebarPeekFrame", () => {
       </SidebarPeekFrame>
     )
     expect(screen.queryByTestId("sidebar-peek-panel")).toBeNull()
-    expect(screen.queryByTestId("sidebar-peek-pin")).toBeNull()
     expect(screen.getByTestId("list")).toBeInTheDocument()
   })
 
@@ -184,17 +182,6 @@ describe("SidebarPeekFrame", () => {
     const panel = screen.getByTestId("sidebar-peek-panel")
     expect(panel).toHaveStyle({ transform: "translateX(calc(100% + 24px))" })
     expect(panel).toHaveClass("right-0")
-  })
-
-  it("offers the way back to a pinned rail from inside the flyout", () => {
-    const onPin = jest.fn()
-    render(
-      <SidebarPeekFrame {...frameProps} onPin={onPin} armed open>
-        <div data-testid="list" />
-      </SidebarPeekFrame>
-    )
-    fireEvent.click(screen.getByTestId("sidebar-peek-pin"))
-    expect(onPin).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the same list mounted across arm and disarm", () => {

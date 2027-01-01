@@ -256,6 +256,7 @@ jest.mock("@/stores/chat", () => ({
     { getState: () => storeState, subscribe: () => () => {} }
   ),
   useSessionMessages: () => storeState.messages,
+  useSessionPendingApprovals: () => [],
   useSessionVisibleMessages: () => storeState.messages,
   useSessionStatus: () => storeState.status,
   useSessionErrorMessage: () => storeState.errorMessage,
@@ -383,6 +384,7 @@ import { EmptyChatState } from "./empty-state"
 import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useWelcomeNoticeStore } from "@/stores/chat/welcome-notice-store"
+import { useUIStore } from "@/stores/ui/ui-store"
 import type { WelcomeNotice } from "@/lib/chat/welcome-notice"
 
 // The welcome's notice queue (ADR-0270 amendment A1). The tests below put a
@@ -707,6 +709,44 @@ describe("ChatPane", () => {
     inScopeMock = false
     render(<ChatPane {...makeProps()} />)
     expect(screen.queryByTestId("summary-stage-host")).toBeNull()
+  })
+
+  describe("with the conversation list folded", () => {
+    const controls = () => screen.queryByTestId("collapsed-list-controls")
+    beforeEach(() => {
+      inScopeMock = true
+      useUIStore.setState({ sidebarCollapsed: true })
+    })
+    afterEach(() => {
+      inScopeMock = false
+      useUIStore.setState({ sidebarCollapsed: false })
+    })
+
+    it("floats the list's controls where the surface has no header to carry them", () => {
+      // The welcome, and a runtime notice with no conversation behind it.
+      const { rerender } = render(<ChatPane {...makeProps()} activeSession={null} />)
+      expect(controls()).toHaveClass("absolute")
+      rerender(
+        <ChatPane
+          {...makeProps()}
+          activeSession={null}
+          runtimeNotice={<div role="status">Runtime notice</div>}
+        />
+      )
+      expect(screen.getByRole("status")).toBeInTheDocument()
+      expect(controls()).toHaveClass("absolute")
+    })
+
+    it("leaves them to the header of an open conversation", () => {
+      render(<ChatPane {...makeProps()} />)
+      // The header is a stub here; nothing else may draw them.
+      expect(controls()).toBeNull()
+    })
+
+    it("draws none where the shell around the pane owns the header", () => {
+      render(<ChatPane {...makeProps()} activeSession={null} showHeader={false} />)
+      expect(controls()).toBeNull()
+    })
   })
 
   it("shows one connection recovery panel instead of a second history error", () => {

@@ -38,8 +38,14 @@ const TITLE_BAR_ZONES = ["start", "center", "end"] as const
  *   the gesture's direction; this module cannot read it back off the store
  *   without a circular import, and cannot read it off the DOM before the
  *   commit lands.
+ * @param railTargetPx the width the navigation rail is animating to, when the
+ *   gesture folds it too (focus mode); omitted, the rail keeps its width.
  */
-export function runSidebarGesture(apply: () => void, sidebarTargetPx: number): void {
+export function runSidebarGesture(
+  apply: () => void,
+  sidebarTargetPx: number,
+  railTargetPx?: number
+): void {
   if (typeof document === "undefined") {
     apply()
     return
@@ -64,6 +70,9 @@ export function runSidebarGesture(apply: () => void, sidebarTargetPx: number): v
     useSettingsStore.getState().settings?.sidebarSide ?? DEFAULT_SIDEBAR_SIDE
 
   const rail = document.querySelector<HTMLElement>('[data-variant="rail"]')
+  const railPrePx = rail?.getBoundingClientRect().width ?? 0
+  /** What the two columns give the workspace row; negative when they take it. */
+  const freedPx = asidePrePx - sidebarTargetPx + railPrePx - (railTargetPx ?? railPrePx)
   // Lift the bounded chat pane out of the workspace snapshot. Its reading
   // column is centered, whereas the workspace image is anchored at the dock
   // edge: clipping that image holds messages still until the final reflow.
@@ -117,7 +126,7 @@ export function runSidebarGesture(apply: () => void, sidebarTargetPx: number): v
       // *schedules* the row's new layout (React commits it in a microtask), so
       // the settled width is computed rather than measured: the dock holds a
       // fixed percentage of its resizable group, and the group grows by what
-      // the sidebar frees.
+      // the columns beside it free.
       const dockPanel = workspace
         .querySelector<HTMLElement>('[data-testid="artifact-dock-wrapper"]')
         ?.closest<HTMLElement>("[data-panel]")
@@ -129,7 +138,7 @@ export function runSidebarGesture(apply: () => void, sidebarTargetPx: number): v
       // holds its width as the group changes; a percentage one scales with it.
       const dockPostPx = dockPanel.getAttribute("data-size")?.endsWith("px")
         ? dockPrePx
-        : Math.max(0, (dockPrePx / groupPrePx) * (groupPrePx + asidePrePx - sidebarTargetPx))
+        : Math.max(0, (dockPrePx / groupPrePx) * (groupPrePx + freedPx))
       useShellColumnsStore.getState().setColumnTarget("dock", dockPostPx)
     },
     onDone: () => useShellColumnsStore.getState().setColumnTarget("dock", null),

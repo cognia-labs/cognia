@@ -2,7 +2,7 @@
  * Start — or switch to — a conversation from the shell chrome.
  *
  * The conversation rail already has the workspace's own handlers threaded
- * through it (`desktop-chat-workspace.tsx` → `ChannelList`), but the 56px icon
+ * through it (`desktop-chat-workspace.tsx` → `ChannelList`), but the icon
  * column is mounted by `DesktopAppShell` on *every* route, where no chat
  * workspace exists — so its guild menus need a path that works from `/inbox`
  * as well as from `/`. This is that path, and it is deliberately thin: it

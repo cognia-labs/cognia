@@ -130,6 +130,13 @@ jest.mock("./rail-account-menu", () => {
   }
 })
 
+// Its own suite is `rail-live-conversations.test.tsx`; here, when it is drawn.
+jest.mock("./rail-live-conversations", () => ({
+  RailLiveConversations: ({ needsYou }: { needsYou: Map<string, unknown> }) => (
+    <div data-testid="guild-live-stub">{[...needsYou.keys()].join()}</div>
+  ),
+}))
+
 const teamsRef: { current: Team[] } = { current: [] }
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: <T,>(_query: () => Promise<T> | T, _deps: unknown[], _initial: T): T =>
@@ -179,6 +186,7 @@ jest.mock("@/hooks/use-platform", () => ({
 }))
 
 import { GuildRail } from "./guild-rail"
+import { useSidebarPeekStore } from "@/stores/ui/sidebar-peek-store"
 import { __resetNavBadgesForTests, setNavBadgeSourceCount } from "@/lib/shell/nav-badges"
 import { __resetAppRuntimeForTesting, getAppRegistration } from "@/lib/shortcuts/app-runtime"
 import { __resetTeamOrderQueueForTests } from "@/hooks/shell/use-ordered-teams"
@@ -211,6 +219,7 @@ beforeEach(() => {
   markGuildRead.mockClear()
   pathname = "/"
   platformValue = "tauri"
+  useSidebarPeekStore.setState({ handle: null })
   // Default layout: 9 features pinned, 5 auxiliary items in "More".
   act(() => {
     useSettingsStore.setState({
@@ -222,7 +231,7 @@ beforeEach(() => {
 
 test("renders the Conversations, Canvas, avatar and Settings rail buttons", () => {
   const { container } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.getByLabelText("chatHome")).toBeInTheDocument()
+  expect(screen.getByLabelText("chatHomeShort")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
   expect(screen.getByLabelText("openSettings")).toBeInTheDocument()
   // ADR-0270 §2: the avatar and the gear close the rail, in that order.
@@ -234,38 +243,6 @@ test("renders the Conversations, Canvas, avatar and Settings rail buttons", () =
   expect(container.querySelector('[data-slot="scroll-area"]')).toHaveClass(
     "[&_[data-slot=scroll-area-scrollbar]]:hidden"
   )
-})
-
-test("uses anime navigation by default and restores every ordinary icon live", async () => {
-  const user = userEvent.setup()
-  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  const buttons = [
-    "guild-conversations",
-    "guild-canvas",
-    "guild-open-settings",
-    "guild-more",
-    ...DEFAULT_SIDEBAR_LAYOUT.pinned.map((id) => `guild-feature-${id}`),
-  ].map((id) => screen.getByTestId(id))
-  for (const button of buttons) expect(button.querySelector("img")).not.toBeNull()
-  act(() =>
-    useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings!, settingsIconStyle: "ordinary" },
-    })
-  )
-  for (const button of buttons) {
-    expect(button.querySelector("img, image")).toBeNull()
-    expect(button.querySelector("svg.lucide")).not.toBeNull()
-  }
-  await user.click(screen.getByTestId("guild-more"))
-  const entry = screen.getByTestId("guild-more-item-agents")
-  expect(entry.querySelector("img, image")).toBeNull()
-  act(() =>
-    useSettingsStore.setState({
-      settings: { ...useSettingsStore.getState().settings!, settingsIconStyle: "anime" },
-    })
-  )
-  expect(entry.querySelector("img")).toHaveAttribute("src", expect.stringContaining("characters."))
-  for (const button of buttons) expect(button.querySelector("img")).not.toBeNull()
 })
 
 // ADR-0270 §2: group chats live in the sidebar's tree, not as rail icons, and
@@ -280,81 +257,77 @@ test("draws no group-chat icons and no create-team entry", () => {
   expect(screen.queryByLabelText("createTeam")).toBeNull()
 })
 
-test("restores the collapsed home sidebar from directly below Settings", () => {
-  sidebarCollapsed = true
-  const { rerender } = render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  const button = screen.getByRole("button", { name: "expandSidebar" })
-  const settings = screen.getByTestId("guild-open-settings")
-  expect(settings.parentElement?.nextElementSibling).toBe(button)
-  expect(button).toHaveAttribute("aria-controls", "conversation-sidebar")
-  expect(button).toHaveAttribute("aria-expanded", "false")
-  fireEvent.click(button)
-  expect(setSidebarCollapsed).toHaveBeenCalledWith(false)
-  rerender(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
-})
-
-test("the expand control joins the rail's arrow-key order after Settings", async () => {
-  sidebarCollapsed = true
-  const user = userEvent.setup()
+// The names are on screen, so the glyph only has to be quick to tell apart:
+// the left side draws line icons whatever the settings pages' icon style is.
+test("draws a line icon over its name for every destination", () => {
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  const settings = screen.getByTestId("guild-open-settings")
-  act(() => settings.focus())
-  await user.keyboard("{ArrowDown}")
-  expect(screen.getByRole("button", { name: "expandSidebar" })).toHaveFocus()
-  await user.keyboard("{Enter}")
-  expect(setSidebarCollapsed).toHaveBeenCalledWith(false)
+  const names = {
+    "guild-conversations": "chatHomeShort",
+    "guild-canvas": "canvas",
+    "guild-more": "more",
+    "guild-feature-inbox": "inbox",
+  }
+  for (const [id, name] of Object.entries(names)) {
+    const button = screen.getByTestId(id)
+    expect(button).toHaveTextContent(name)
+    expect(button.querySelector("svg.lucide")).not.toBeNull()
+    expect(button.querySelector("img, image")).toBeNull()
+  }
+  // The tools at the foot stay bare glyphs.
+  expect(screen.getByTestId("guild-open-settings")).toHaveTextContent("")
 })
 
-test("uses a right-facing icon when the sidebar is on the right", () => {
-  sidebarCollapsed = true
-  act(() => {
-    useSettingsStore.setState({
-      settings: { sidebarLayout: { ...DEFAULT_SIDEBAR_LAYOUT }, sidebarSide: "right" } as never,
-    })
+describe("while the conversation list is off screen", () => {
+  test("Conversations brings the folded list back, and floats it on hover", async () => {
+    sidebarCollapsed = true
+    const handle = { onMouseEnter: jest.fn(), onMouseLeave: jest.fn() }
+    useSidebarPeekStore.setState({ handle })
+    const user = userEvent.setup()
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+    const button = screen.getByTestId("guild-conversations")
+    await user.hover(button)
+    expect(handle.onMouseEnter).toHaveBeenCalledTimes(1)
+    await user.unhover(button)
+    expect(handle.onMouseLeave).toHaveBeenCalledTimes(1)
+    await user.click(button)
+    expect(setSidebarCollapsed).toHaveBeenCalledWith(false)
   })
-  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.getByRole("button", { name: "expandSidebar" }).querySelector("svg")).toHaveClass(
-    "lucide-panel-right-open"
-  )
+
+  test("with the list open, Conversations neither folds nor floats it", async () => {
+    const handle = { onMouseEnter: jest.fn(), onMouseLeave: jest.fn() }
+    useSidebarPeekStore.setState({ handle })
+    const user = userEvent.setup()
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+    await user.click(screen.getByTestId("guild-conversations"))
+    expect(handle.onMouseEnter).not.toHaveBeenCalled()
+    expect(setSidebarCollapsed).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ["folded on the chat workspace", { route: "/", collapsed: true, shown: true }],
+    ["open on the chat workspace", { route: "/", collapsed: false, shown: false }],
+    ["on another page", { route: "/inbox", collapsed: false, shown: true }],
+  ])("%s: the live conversations it would show", (_name, { route, collapsed, shown }) => {
+    pathname = route
+    sidebarCollapsed = collapsed
+    needsYouIds = ["s-1"]
+    render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
+    const live = screen.queryByTestId("guild-live-stub")
+    if (shown) expect(live).toHaveTextContent("s-1")
+    else expect(live).toBeNull()
+  })
+
+  test("the phone drawer, which has the list beside it, draws none", () => {
+    sidebarCollapsed = true
+    pathname = "/inbox"
+    render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />))
+    expect(screen.queryByTestId("guild-live-stub")).toBeNull()
+  })
 })
 
-test.each(["/settings", "/inbox"])("does not show a home-sidebar control on %s", (route) => {
-  sidebarCollapsed = true
-  pathname = route
-  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
-})
-
-test("keeps the mobile drawer free of desktop sidebar controls", () => {
-  sidebarCollapsed = true
-  render(withTooltipProvider(<GuildRail variant="sheet" onOpenSettings={jest.fn()} />))
-  expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
-})
-
-test("does not offer a conversation-sidebar action in the Canvas workspace", () => {
-  sidebarCollapsed = true
-  selectedGuild = { kind: "canvas" }
-  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.queryByRole("button", { name: "expandSidebar" })).toBeNull()
-})
-
-test.each([
-  { destination: "inbox", iconStyle: "anime" },
-  { destination: "inbox", iconStyle: "ordinary" },
-  { destination: "logs", iconStyle: "anime" },
-  { destination: "logs", iconStyle: "ordinary" },
-])(
-  "preserves the $iconStyle icon slot while $destination navigation is suspended",
-  async ({ destination, iconStyle }) => {
-    act(() =>
-      useSettingsStore.setState({
-        settings: {
-          ...useSettingsStore.getState().settings!,
-          settingsIconStyle: iconStyle as "anime" | "ordinary",
-        },
-      })
-    )
+test.each(["inbox", "logs"])(
+  "keeps the icon's slot while the navigation to %s is suspended",
+  async (destination) => {
     const user = userEvent.setup()
     let ready = false
     let resolve!: () => void
@@ -381,7 +354,7 @@ test.each([
     const trigger = screen.getByRole("button", {
       name: destination === "logs" ? "more" : "inbox",
     })
-    const icon = trigger.querySelector<HTMLElement | SVGElement>("[data-navigation-artwork], svg")!
+    const icon = trigger.querySelector("svg")!
     const iconSlot = icon.parentElement!
     expect(icon).toBeVisible()
     if (destination === "logs") {
@@ -537,24 +510,10 @@ test("only the active rail button carries the selection indicator", () => {
   expect(screen.getByLabelText("inbox").querySelector(":scope > span[aria-hidden]")).toBeNull()
 })
 
-test("the active rail button also draws the edge bar on the window edge", () => {
-  pathname = "/scheduler"
-  render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  const bar = [...screen.getByLabelText("scheduler").querySelectorAll("span[aria-hidden]")].find(
-    (el) => el.className.includes("w-[3px]")
-  )
-  expect(bar).toBeDefined()
-  expect(bar?.className).toContain("bg-primary")
-  expect(bar?.className).toContain("rounded-pill")
-  // Left-docked rail: the bar hangs off the button's left edge, at the column's.
-  expect((bar as HTMLElement).style.left).toBe("-10px")
-  expect(screen.getByLabelText("inbox").querySelector(":scope > span[aria-hidden]")).toBeNull()
-})
-
 test("Conversations stays lit while a group chat is open on `/`", () => {
   selectedGuild = { kind: "team", teamId: "t-1" }
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  expect(screen.getByLabelText("chatHome")).toHaveAttribute("aria-current", "page")
+  expect(screen.getByLabelText("chatHomeShort")).toHaveAttribute("aria-current", "page")
 })
 
 test("Conversations from a feature route goes back to / and keeps the open group chat", async () => {
@@ -562,7 +521,7 @@ test("Conversations from a feature route goes back to / and keeps the open group
   selectedGuild = { kind: "team", teamId: "t-1" }
   const user = userEvent.setup()
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  await user.click(screen.getByLabelText("chatHome"))
+  await user.click(screen.getByLabelText("chatHomeShort"))
   expect(routerPush).toHaveBeenCalledWith("/")
   expect(setSelectedGuild).not.toHaveBeenCalled()
 })
@@ -590,7 +549,7 @@ test("clicking Conversations from Canvas goes to the direct scope and logs", asy
   selectedGuild = { kind: "canvas" }
   const user = userEvent.setup()
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-  await user.click(screen.getByLabelText("chatHome"))
+  await user.click(screen.getByLabelText("chatHomeShort"))
   expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
   expect(logInfo).toHaveBeenCalledWith("guild switch conversations")
 })
@@ -651,7 +610,7 @@ test("Conversations counts what needs you, in the badge and in the accessible na
   // A screen reader gets the count too; the pill itself is aria-hidden.
   expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
     "aria-label",
-    "chatHome, needsYouCount"
+    "chatHomeShort, needsYouCount"
   )
   expect(screen.getByTestId("guild-conversations-needs-you")).toHaveAttribute("aria-hidden")
   expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
@@ -665,7 +624,7 @@ test("unread replies are a dot while nothing needs you, and are still announced"
   expect(screen.getByTestId("guild-conversations-dot")).toHaveAttribute("aria-hidden")
   expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
     "aria-label",
-    "chatHome, unreadCount"
+    "chatHomeShort, unreadCount"
   )
 })
 
@@ -677,7 +636,7 @@ test("the needs-you count takes the corner over the unread dot, and both are ann
   expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
   expect(screen.getByTestId("guild-conversations")).toHaveAttribute(
     "aria-label",
-    "chatHome, needsYouCount, unreadCount"
+    "chatHomeShort, needsYouCount, unreadCount"
   )
 })
 
@@ -693,7 +652,7 @@ test("a muted group chat's unread stays off the Conversations badge", () => {
   })
   render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
   expect(screen.queryByTestId("guild-conversations-dot")).toBeNull()
-  expect(screen.getByTestId("guild-conversations")).toHaveAttribute("aria-label", "chatHome")
+  expect(screen.getByTestId("guild-conversations")).toHaveAttribute("aria-label", "chatHomeShort")
 })
 
 // ADR-0270 §5: a new conversation has three doors, none of them on the rail.
@@ -740,7 +699,7 @@ test("the default rail variant keeps the md breakpoint gate", () => {
 // ── collapse ───────────────────────────────────────────────────────────────
 // The shell used to render `null` for both reasons this column goes away — the
 // View menu's toggle and the expanded sidebar hosting the navigation — which
-// dropped 56px out of the window in one frame. It now animates its own width.
+// dropped its width out of the window in one frame. It now animates its own width.
 
 test("collapses to zero width instead of unmounting", () => {
   const { container } = render(
@@ -773,7 +732,7 @@ test("keeps the icons at full width behind the clip while it animates", () => {
   expect(aside.className).toContain(SHELL_DOCK_TIMING_CLASS)
   // A fixed-width inner column: the buttons are clipped, never squeezed toward
   // each other frame by frame.
-  expect(aside.firstElementChild?.className).toContain("w-14")
+  expect(aside.firstElementChild?.className).toContain("w-16")
 })
 
 test.each([
@@ -829,7 +788,7 @@ test("the sheet variant still reaches every navigation destination", async () =>
   // (ADR-0270 §12).
   expect(screen.getByTestId("workspace-badge")).toBeInTheDocument()
   expect(screen.queryByTestId("workspace-switcher")).toBeNull()
-  expect(screen.getByLabelText("chatHome")).toBeInTheDocument()
+  expect(screen.getByLabelText("chatHomeShort")).toBeInTheDocument()
   expect(screen.getByLabelText("canvas")).toBeInTheDocument()
   // The phone's account page is the Me tab; the drawer's rail adds no avatar.
   expect(screen.queryByTestId("rail-account")).toBeNull()
@@ -900,7 +859,7 @@ describe("which edge the rail occupies", () => {
     setSide("right")
     const user = userEvent.setup()
     render(withTooltipProvider(<GuildRail onOpenSettings={jest.fn()} />))
-    await user.hover(screen.getByLabelText("chatHome"))
+    await user.hover(screen.getByLabelText("chatHomeShort"))
     const tip = await screen.findByRole("tooltip")
     expect(tip.closest("[data-side]")).toHaveAttribute("data-side", "left")
   })

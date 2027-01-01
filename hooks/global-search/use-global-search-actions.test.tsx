@@ -38,6 +38,7 @@ const pinSidebarItem = jest.fn(async (_id: string) => undefined)
 const unpinSidebarItem = jest.fn(async (_id: string) => undefined)
 const hideSidebarItem = jest.fn(async (_id: string) => undefined)
 const toggleGuildRailAction = jest.fn()
+const toggleFocusModeAction = jest.fn()
 const saveSettings = jest.fn(async (_patch: Record<string, unknown>) => undefined)
 const settingsState: { settings: { sidebarSide?: "left" | "right" } | null } = { settings: {} }
 let mockPathname: string | null = "/inbox/c"
@@ -71,6 +72,7 @@ jest.mock("@/components/shell/use-sidebar-layout", () => ({
 }))
 jest.mock("@/lib/desktop/menu-actions", () => ({
   toggleGuildRailAction: () => toggleGuildRailAction(),
+  toggleFocusModeAction: (router: unknown) => toggleFocusModeAction(router),
 }))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: {
@@ -164,6 +166,7 @@ const uiState = {
   toggleSidebar: jest.fn(),
   requestConversationReveal: jest.fn(),
   guildRailCollapsed: false,
+  focusMode: null as object | null,
 }
 jest.mock("@/stores/ui", () => ({ useUIStore: { getState: () => uiState } }))
 
@@ -571,6 +574,25 @@ describe("useGlobalSearchActions", () => {
       expect(toggleGuildRailAction).toHaveBeenCalledTimes(1)
       await act(() => result.current.runCommand("show-nav-rail"))
       expect(toggleGuildRailAction).toHaveBeenCalledTimes(2)
+    })
+
+    it("counts a rail focus mode hides as hidden", async () => {
+      uiState.guildRailCollapsed = false
+      uiState.focusMode = {}
+      const { result } = setup()
+      await act(() => result.current.runCommand("hide-nav-rail"))
+      expect(toggleGuildRailAction).not.toHaveBeenCalled()
+      await act(() => result.current.runCommand("show-nav-rail"))
+      expect(toggleGuildRailAction).toHaveBeenCalledTimes(1)
+      uiState.focusMode = null
+    })
+
+    it("toggles focus mode through the menus' own action, with the router it may need", async () => {
+      const { result } = setup()
+      await act(() => result.current.runCommand("toggle-focus-mode"))
+      expect(toggleFocusModeAction).toHaveBeenCalledWith(
+        expect.objectContaining({ push: expect.any(Function) })
+      )
     })
 
     it("moves the rail to the named edge, on its own settings key", async () => {

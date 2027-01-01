@@ -23,7 +23,7 @@
  * clusters, and `/scheduler` still has the whole list.
  *
  * The `rail` variant is for the web shell's narrow icon rail (`web-status.tsx`),
- * a ~56px column that has no room for a name and a relative time: printed
+ * a narrow column that has no room for a name and a relative time: printed
  * there, the label overflowed the column and ran across the page. It renders
  * the calendar glyph alone in a rail-sized target, carries the full label in a
  * tooltip and the accessible name, and marks a schedule due within the hour
