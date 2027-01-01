@@ -39,7 +39,12 @@ jest.mock("./file-upload-service", () => ({
 }))
 
 import { authenticateWorkflowAppApiKey } from "./api-key-service"
-import { createDifyChatMessage, createDifyWorkflowRun, listDifyConversations } from "./dify-compat"
+import {
+  createDifyChatMessage,
+  createDifyWorkflowRun,
+  listDifyConversationMessages,
+  listDifyConversations,
+} from "./dify-compat"
 import { listWorkflowAppRunEvents } from "./app-api-service"
 import { dispatchDifyBridgeCommand } from "./dify-bridge-service"
 import { uploadWorkflowAppFile } from "./file-upload-service"
@@ -126,6 +131,23 @@ it("returns owner-scoped conversation pages and resumable Dify event frames", as
       afterSequence: 2,
     })
   ).resolves.toMatchObject({ ok: true, data: { frames: ["id: 3\n\n"], terminal: true } })
+})
+
+it("lists conversations and messages when the query names no page", async () => {
+  jest.mocked(listDifyConversations).mockResolvedValue({ data: [] } as never)
+  jest.mocked(listDifyConversationMessages).mockResolvedValue({ data: [] } as never)
+  // The server sends null for a query parameter its caller left out.
+  const page = { apiKey: "cog_app_secret", user: "customer", limit: null }
+  await expect(
+    dispatchDifyBridgeCommand("dify_conversations_list", { ...page, lastId: null })
+  ).resolves.toEqual({ ok: true, data: { data: [] } })
+  await expect(
+    dispatchDifyBridgeCommand("dify_messages_list", {
+      ...page,
+      conversationId: "conv_1",
+      firstId: null,
+    })
+  ).resolves.toEqual({ ok: true, data: { data: [] } })
 })
 
 it("rejects malformed requests before calling compatibility services", async () => {

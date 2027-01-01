@@ -256,7 +256,8 @@ mod tests {
             ("crates/cognia-companion/src/remote_execution.rs", include_str!("../../cognia-companion/src/remote_execution.rs"), 6),
             ("crates/cognia-companion/src/ws_bridge.rs", include_str!("../../cognia-companion/src/ws_bridge.rs"), 1),
             ("crates/cognia-companion/src/paired_turn.rs", include_str!("../../cognia-companion/src/paired_turn.rs"), 1),
-            ("crates/cognia-companion/src/catalog.rs", include_str!("../../cognia-companion/src/catalog.rs"), 1),
+            // The catalog takes its plane from the handler, never from the scope.
+            ("crates/cognia-companion/src/catalog.rs", include_str!("../../cognia-companion/src/catalog.rs"), 0),
             ("crates/cognia-companion/src/host_surface_gate.rs", include_str!("../../cognia-companion/src/host_surface_gate.rs"), 7),
             ("crates/cognia-companion/src/org_policy.rs", include_str!("../../cognia-companion/src/org_policy.rs"), 1),
             ("crates/cognia-companion/src/api.rs", include_str!("../../cognia-companion/src/api.rs"), 1),

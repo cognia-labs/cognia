@@ -437,12 +437,15 @@ export async function dispatchCommand(
   }
   if (
     command === "workflow_app_bootstrap" ||
+    command === "workflow_app_domain_resolve" ||
     command === "workflow_app_run_create" ||
     command === "workflow_app_run_get" ||
     command === "workflow_app_events_list" ||
     command === "workflow_app_run_cancel" ||
     command === "workflow_app_chat_message" ||
     command === "workflow_app_feedback_submit" ||
+    command === "workflow_app_result_share_create" ||
+    command === "workflow_app_result_share_revoke" ||
     command === "workflow_app_mcp" ||
     command === "workflow_app_batch_template" ||
     command === "workflow_app_batch_create" ||

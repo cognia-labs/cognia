@@ -1409,7 +1409,10 @@ test("removes released pairing and remote-control components from the public con
 test("documents workflow application routes with their application-scoped bearer authority", () => {
   const { desiredPublicSpec } = inspectCommittedContract()
 
-  assert.deepEqual(desiredPublicSpec.paths["/api/portal/bootstrap"].get.security, [])
+  // The application's own access rule decides whether its page needs a sign-in.
+  for (const path of ["/api/portal/bootstrap", "/api/apps/{app_slug}/bootstrap"]) {
+    assert.deepEqual(desiredPublicSpec.paths[path].get.security, [{}, { workflowAppBearer: [] }])
+  }
   assert.deepEqual(desiredPublicSpec.paths["/api/apps/{app_slug}/embed-token"].get.security, [])
   assert.deepEqual(desiredPublicSpec.paths["/api/apps/{app_slug}/runs"].post.security, [
     { workflowAppBearer: [] },
@@ -1437,7 +1440,8 @@ test("browser socket tickets require a session-bound canonical request", () => {
   assert.deepEqual(browser.required, ["channel", "sessionId"])
   assert.equal(browser.properties.channel.const, "browser")
   assert.equal(browser.properties.sessionId.minLength, 1)
-  assert.deepEqual(unbound.properties.channel.enum, ["events", "terminal", "acp"])
+  const unboundChannels = ["events", "terminal", "acp", "worker", "browser-companion"]
+  assert.deepEqual(unbound.properties.channel.enum, unboundChannels)
   assert.deepEqual(unbound.required, ["channel"])
   assert.deepEqual(remoteDesktop.required, ["channel", "sessionId"])
   assert.equal(remoteDesktop.properties.sessionId.pattern, "^[0-9a-f]{1,64}$")
@@ -1445,7 +1449,7 @@ test("browser socket tickets require a session-bound canonical request", () => {
   for (const body of [
     { channel: "browser", sessionId: "session" },
     { channel: "remote-desktop", sessionId: "a1" },
-    ...["events", "terminal", "acp"].map((channel) => ({ channel })),
+    ...unboundChannels.map((channel) => ({ channel })),
   ]) {
     assert.equal(validate(body), true, JSON.stringify(validate.errors))
   }
@@ -1893,7 +1897,8 @@ test("documents the canonical RPC completion and running envelopes", () => {
   assert.equal(genericResponses[410].$ref, "#/components/responses/PublicApiError")
   // Every refusal is one RFC 9457 document (ADR-0175), served as problem+json.
   for (const status of [400, 401, 403, 404, 409, 410, 415, 422, 428, 429, 500, 503]) {
-    const response = concreteResponses[status]
+    assert.equal(concreteResponses[status].$ref, `#/components/responses/RpcProblem${status}`)
+    const response = desiredPublicSpec.components.responses[`RpcProblem${status}`]
     assert.ok(response, `concrete RPC documents ${status}`)
     assert.equal(
       response.content["application/problem+json"].schema.$ref,

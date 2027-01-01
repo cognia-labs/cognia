@@ -137,6 +137,56 @@ it("returns only a safe anonymous bootstrap projection", async () => {
   })
 })
 
+it("reads the nulls the server sends as fields the caller left out", async () => {
+  await expect(
+    dispatchPublicWorkflowAppBridgeCommand("workflow_app_bootstrap", {
+      appSlug: "review",
+      embedOrigin: null,
+      actor,
+    })
+  ).resolves.toMatchObject({ ok: true, data: { app: { slug: "review" } } })
+
+  jest.mocked(sendChatflowMessage).mockResolvedValue({
+    conversation: { id: "conv_1", revision: 1 },
+    runId: "run_1",
+    answer: { text: "Hi", citations: [], files: [], suggestions: [] },
+    reused: false,
+  } as never)
+  await expect(
+    dispatchPublicWorkflowAppBridgeCommand("workflow_app_chat_message", {
+      accountId: "acct_a",
+      appSlug: "review",
+      actor,
+      idempotencyKey: "idem_1",
+      query: "Hello",
+      conversationId: null,
+      expectedRevision: null,
+    })
+  ).resolves.toMatchObject({ ok: true, data: { conversationId: "conv_1" } })
+  expect(jest.mocked(sendChatflowMessage).mock.calls[0]![0]).not.toHaveProperty("conversationId")
+
+  jest
+    .mocked(submitWorkflowFeedback)
+    .mockResolvedValue({ id: "feedback_1", status: "candidate" } as never)
+  await expect(
+    dispatchPublicWorkflowAppBridgeCommand("workflow_app_feedback_submit", {
+      accountId: "acct_a",
+      appId: "app_1",
+      appReleaseId: "rel_1",
+      appSlug: "review",
+      actor,
+      rating: "like",
+      input: "Question",
+      output: "Answer",
+      correction: null,
+      tags: [],
+      runId: null,
+      conversationId: null,
+      messageId: null,
+    })
+  ).resolves.toEqual({ ok: true, data: { id: "feedback_1", status: "candidate" } })
+})
+
 it("creates and revokes an owner-scoped workflow result share", async () => {
   jest.mocked(createWorkflowResultShare).mockResolvedValue({
     code: "share_1",

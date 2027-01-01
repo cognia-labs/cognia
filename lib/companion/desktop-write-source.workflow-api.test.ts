@@ -63,6 +63,7 @@ jest.mock("@/lib/workflow/apps/dify-bridge-service", () => ({
     dispatchDifyBridgeCommand(command, payload),
 }))
 
+import type { PublicWorkflowAppBridgeCommand } from "@/lib/workflow/apps/public-app-service"
 import { dispatchCommand } from "./desktop-write-source"
 
 describe("desktop write source workflow API bridge", () => {
@@ -83,33 +84,42 @@ describe("desktop write source workflow API bridge", () => {
     expect(dispatchWorkflowApiBridgeCommand).toHaveBeenCalledWith(command, payload)
   })
 
-  it.each([
-    "workflow_app_bootstrap",
-    "workflow_app_run_create",
-    "workflow_app_run_get",
-    "workflow_app_events_list",
-    "workflow_app_run_cancel",
-    "workflow_app_chat_message",
-    "workflow_app_feedback_submit",
-    "workflow_app_mcp",
-    "workflow_app_batch_template",
-    "workflow_app_batch_create",
-    "workflow_app_batch_get",
-    "workflow_app_batch_pause",
-    "workflow_app_batch_resume",
-    "workflow_app_batch_cancel",
-    "workflow_app_batch_export",
-    "workflow_app_human_input_list",
-    "workflow_app_human_input_submit",
-    "workflow_app_human_input_file_upload",
-  ])("routes %s to the public application authority", async (command) => {
-    const payload = { appSlug: "review" }
-    await expect(dispatchCommand(command, payload)).resolves.toEqual({
-      ok: true,
-      data: { app: { slug: "review" } },
-    })
-    expect(dispatchPublicWorkflowAppBridgeCommand).toHaveBeenCalledWith(command, payload)
-  })
+  // Typed by the service's own command list, so a command added there and not
+  // routed here fails: its HTTP route would answer 503 for good.
+  const publicAppCommands: Record<PublicWorkflowAppBridgeCommand, true> = {
+    workflow_app_bootstrap: true,
+    workflow_app_domain_resolve: true,
+    workflow_app_run_create: true,
+    workflow_app_run_get: true,
+    workflow_app_events_list: true,
+    workflow_app_run_cancel: true,
+    workflow_app_chat_message: true,
+    workflow_app_feedback_submit: true,
+    workflow_app_result_share_create: true,
+    workflow_app_result_share_revoke: true,
+    workflow_app_mcp: true,
+    workflow_app_batch_template: true,
+    workflow_app_batch_create: true,
+    workflow_app_batch_get: true,
+    workflow_app_batch_pause: true,
+    workflow_app_batch_resume: true,
+    workflow_app_batch_cancel: true,
+    workflow_app_batch_export: true,
+    workflow_app_human_input_list: true,
+    workflow_app_human_input_submit: true,
+    workflow_app_human_input_file_upload: true,
+  }
+  it.each(Object.keys(publicAppCommands))(
+    "routes %s to the public application authority",
+    async (command) => {
+      const payload = { appSlug: "review" }
+      await expect(dispatchCommand(command, payload)).resolves.toEqual({
+        ok: true,
+        data: { app: { slug: "review" } },
+      })
+      expect(dispatchPublicWorkflowAppBridgeCommand).toHaveBeenCalledWith(command, payload)
+    }
+  )
 
   it.each([
     "dify_workflow_run",

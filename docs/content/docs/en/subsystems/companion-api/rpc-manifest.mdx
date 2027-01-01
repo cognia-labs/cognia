@@ -76,6 +76,12 @@ Zod contract, or the direct Rust dispatch arm. `x-cognia-request-schema-source` 
 `zod-contract`, `runtime-inferred`, or `manifest`. A coverage gate rejects generic fallbacks,
 arrays without `items`, and unconstrained objects that would create Apifox placeholder fields.
 
+Results are described too. Both planes wrap a command's result in the same envelope
+(`requestId`, `operationId`, `result`) and describe `result` with the command's output contract.
+Shapes that several commands return are shared components. A result whose shape is not fixed gives
+the reason in `x-cognia-opaque-reason`. Generation fails when a command or a documented route has
+only a generic success answer.
+
 ## Updating the contract
 
 When a dispatcher or descriptor changes, regenerate and validate both specs:

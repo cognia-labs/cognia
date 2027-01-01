@@ -11,6 +11,12 @@ import { z } from "zod"
 import { paginationPlan } from "../../cli/src/api/paging.ts"
 import { buildCompanionRequestSchemaContracts } from "./companion-request-schema-contracts.mjs"
 import {
+  HEADLESS_ROUTE_SCHEMAS,
+  ROUTE_OPERATIONS,
+  ROUTE_SCHEMAS,
+  undescribedSuccesses,
+} from "./companion-route-contracts.mjs"
+import {
   KNOWN_COMMANDS_RUST_PATH,
   remoteCommandNames,
   renderKnownCommandsRust,
@@ -39,6 +45,7 @@ const REQUEST_SCHEMA_CATALOG_PATH = "protocol/companion-request-schemas.json"
 const RESPONSE_SCHEMA_CATALOG_PATH = "protocol/companion-response-schemas.json"
 const HEADLESS_DISPOSITIONS_PATH = "protocol/headless-command-dispositions.json"
 const ZOD_REQUEST_SCHEMA_PATH = "scripts/build/companion-request-schema-contracts.mjs"
+const ROUTE_OPERATIONS_PATH = "scripts/build/companion-route-contracts.mjs"
 const RPC_DISPATCH_SOURCE_PATHS = [
   "crates/cognia-companion-rpc/src/managed_desktops.rs",
   "crates/cognia-companion-rpc/src/managed_desktop_results.rs",
@@ -91,11 +98,19 @@ const routeSchema = z
     document: z.enum(["public", "headless", "none"]),
     /** Why this route is in no published spec. Required when `document` is "none". */
     reason: z.string().min(1).optional(),
+    /**
+     * Who calls a route that is in no published spec. docs/api/README.md says
+     * for each class how it authenticates and where its contract is.
+     */
+    exclusion: z.enum(["proxy", "operator", "agent-hook", "connector", "lark-entry"]).optional(),
   })
-  .refine((route) => route.document !== "none" || Boolean(route.reason), {
+  .refine((route) => route.document !== "none" || Boolean(route.reason && route.exclusion), {
     // An undocumented route with no stated reason is indistinguishable from one
     // nobody noticed, which is how seventeen of them stayed invisible.
-    message: "a route documented nowhere must say why",
+    message: "a route documented nowhere must say why, in `reason` and `exclusion`",
+  })
+  .refine((route) => route.document === "none" || !route.exclusion, {
+    message: "a documented route has no exclusion",
   })
 
 const routeContractSchema = z.object({
@@ -950,6 +965,44 @@ function materializeResponseSchema(value, definitions, stack = []) {
   )
 }
 
+/** A response definition under the name it has among the components of a specification. */
+function componentReferences(value) {
+  if (Array.isArray(value)) return value.map(componentReferences)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      key === "$ref" && typeof child === "string"
+        ? child.replace(/^#\/\$defs\//, "#/components/schemas/")
+        : componentReferences(child),
+    ]),
+  )
+}
+
+/**
+ * Add the response definitions `spec` refers to, and the ones those refer to.
+ * The definitions and the specification's own components share one namespace;
+ * a name both use would give one of them the other's shape.
+ */
+function addResponseDefinitions(spec, definitions, ownNames) {
+  const added = new Set()
+  const visit = (value) => {
+    if (!value || typeof value !== "object") return
+    const name = typeof value.$ref === "string" && value.$ref.match(/^#\/components\/schemas\/(.+)$/)?.[1]
+    if (name && Object.hasOwn(definitions, name) && !added.has(name)) {
+      if (ownNames.has(name)) {
+        throw new Error(`response definition and API component share the name ${name}`)
+      }
+      added.add(name)
+      spec.components.schemas[name] = componentReferences(definitions[name])
+      visit(spec.components.schemas[name])
+    }
+    for (const child of Object.values(value)) visit(child)
+  }
+  visit(spec.paths)
+  return spec
+}
+
 function unwrapRustType(type, wrapper) {
   const normalized = type.trim()
   const prefix = `${wrapper}<`
@@ -1103,7 +1156,7 @@ export function extractCommandArgumentSchemas(source) {
   return schemas
 }
 
-function completedRpcSchema(resultSchema = {}) {
+function completedRpcSchema(resultSchema) {
   return {
     type: "object",
     required: ["requestId", "result"],
@@ -1129,6 +1182,8 @@ const OPERATION_STATUSES = [
   "succeeded",
   "failed",
   "cancelled",
+  // Refused before it wrote anything; the same idempotency key starts it again.
+  "released",
 ]
 
 /**
@@ -1197,8 +1252,9 @@ function problemSchema() {
       instance: { type: "string", description: "The request path this occurrence belongs to." },
       code: {
         type: "string",
-        pattern: "^[a-z][a-z0-9_]*$",
-        description: "Stable snake_case code a client branches on.",
+        minLength: 1,
+        description:
+          "Stable code a client branches on: snake_case, except for codes the host passes on from the part that refused (`HOST_UNAVAILABLE`).",
       },
       requestId: { type: "string", description: "Equals the x-request-id response header." },
       retryable: {
@@ -1247,13 +1303,30 @@ const RPC_PROBLEM_STATUSES = {
   503: "The durable security store is unavailable.",
 }
 
-function rpcProblemResponses() {
+// Every command refuses with the same documents, so they are components: spelled
+// out on each operation they were most of both specifications.
+function rpcProblemComponents() {
   return Object.fromEntries(
     Object.entries(RPC_PROBLEM_STATUSES).map(([status, description]) => [
-      status,
+      `RpcProblem${status}`,
       problemResponse(description),
     ]),
   )
+}
+
+function rpcProblemResponses() {
+  return Object.fromEntries(
+    Object.keys(RPC_PROBLEM_STATUSES).map((status) => [
+      status,
+      { $ref: `#/components/responses/RpcProblem${status}` },
+    ]),
+  )
+}
+
+/** The generic dispatch route's result. Each command's own path describes its result. */
+const GENERIC_RPC_RESULT = {
+  "x-cognia-opaque-reason":
+    "The command named in the path decides the result. Its own path documents the shape.",
 }
 
 /**
@@ -1305,7 +1378,7 @@ function commandCatalogSchemas() {
     },
     CommandCatalog: {
       type: "object",
-      required: ["contractVersion", "catalogHash", "plane", "commands"],
+      required: ["contractVersion", "catalogHash", "plane", "commands", "schemas"],
       additionalProperties: false,
       properties: {
         contractVersion: {
@@ -1315,7 +1388,7 @@ function commandCatalogSchemas() {
         catalogHash: {
           type: "string",
           pattern: "^[0-9a-f]{64}$",
-          description: "sha256 of the Headless command catalog this host embeds. The strong ETag is derived from it.",
+          description: "sha256 of the Headless command catalog this host embeds. It names the release, not this answer: compare answers by their ETag.",
         },
         schemas: {
           type: "object",
@@ -1344,8 +1417,8 @@ function catalogOperation({ operationId, tags, plane, security, rejected }) {
         : "List every command the Headless dispatcher accepts.",
     description:
       plane === "device"
-        ? "Runtime discovery (ADR-0175). The list is filtered by the device's transport and capability grants with the same predicate dispatch uses, so a command that appears here is one the device can call and a command that does not is one it would be refused. The response carries a strong ETag; send it back as If-None-Match to get 304 when nothing changed."
-        : "Runtime discovery (ADR-0175) for the loopback Brain: every remote-executable command in the contract. The ETag is the catalog hash; send it back as If-None-Match to get 304 when nothing changed.",
+        ? "Runtime discovery (ADR-0175). The list is filtered by the device's transport and capability grants with the same predicate dispatch uses, so a command that appears here is one the device can call and a command that does not is one it would be refused. The strong ETag covers the whole answer: the admitted commands, their descriptors and this plane's schemas. Send it back as If-None-Match to get 304 when nothing changed."
+        : "Runtime discovery (ADR-0175) for the loopback Brain: every remote-executable command in the contract. The strong ETag covers the whole answer; send it back as If-None-Match to get 304 when nothing changed.",
     ...(security ? { security } : {}),
     parameters: [
       {
@@ -1739,25 +1812,25 @@ function operationIdFor(method, path) {
 function authForPath(path) {
   if (
     ["/healthz", "/livez", "/readyz", "/.well-known/agent-card.json", "/api/auth/config"].includes(path) ||
-    path.startsWith("/api/auth/device/")
+    // A registration proves itself with the secret and the signed challenge in its body.
+    /^\/api\/auth\/(?:device\/|(?:worker|browser)\/register$)/.test(path)
   ) {
     return []
   }
   if (
     path === "/ws/events" ||
     path === "/ws/acp" ||
+    path === "/ws/worker" ||
     path.startsWith("/ws/terminal") ||
     path.startsWith("/ws/browser") ||
     path.startsWith("/ws/remote-desktop/")
   ) {
     return []
   }
-  if (
-    path === "/api/portal/bootstrap" ||
-    (path.startsWith("/api/apps/") &&
-      (path.endsWith("/bootstrap") || path.endsWith("/embed-token")))
-  ) {
-    return []
+  if (/^\/api\/apps\/[^/]+\/embed-token$/.test(path)) return []
+  // An application's own access rule decides whether its page needs a sign-in.
+  if (path === "/api/portal/bootstrap" || /^\/api\/apps\/[^/]+\/bootstrap$/.test(path)) {
+    return [{}, { workflowAppBearer: [] }]
   }
   if (path.startsWith("/api/apps/") || path.startsWith("/v1/")) {
     return [{ workflowAppBearer: [] }]
@@ -1796,35 +1869,26 @@ export function ensureOperationPathParameters(operation, path) {
   if (operation.parameters.length === 0) delete operation.parameters
 }
 
-function genericRoutePath(route) {
-  const pathParameters = [...route.path.matchAll(/\{([^}]+)\}/g)].map((match) => ({
-    in: "path",
-    name: match[1],
-    required: true,
-    schema: { type: "string" },
-  }))
-  return {
-    [route.method]: {
-      operationId: operationIdFor(route.method, route.path),
-      tags: ["api"],
-      summary: `${route.method.toUpperCase()} ${route.path}`,
-      security: authForPath(route.path),
-      ...(pathParameters.length > 0 ? { parameters: pathParameters } : {}),
-      responses: {
-        200: { description: "Successful response." },
-        401: {
-          $ref:
-            route.path.startsWith("/internal/") || route.path.startsWith("/ide/content")
-              ? "#/components/responses/ServiceTokenRejected"
-              : "#/components/responses/AuthenticationRejected",
-        },
-      },
-    },
+/**
+ * The operation of a route that is not an RPC command, from its entry in
+ * companion-route-contracts.mjs. A route without one documents only that it
+ * exists, which `undescribedSuccesses` refuses.
+ */
+function routePath(route) {
+  const operation = {
+    operationId: operationIdFor(route.method, route.path),
+    tags: ["api"],
+    summary: `${route.method.toUpperCase()} ${route.path}`,
+    security: authForPath(route.path),
+    responses: {},
+    ...clone(ROUTE_OPERATIONS[`${route.method} ${route.path}`] ?? {}),
   }
+  ensureOperationPathParameters(operation, route.path)
+  return { [route.method]: operation }
 }
 
-function mergePathOperation(paths, route, pathItem = genericRoutePath(route)) {
-  paths[route.path] = { ...(paths[route.path] ?? {}), ...pathItem }
+function mergePathOperation(paths, route) {
+  paths[route.path] = { ...(paths[route.path] ?? {}), ...routePath(route) }
 }
 
 function normalizePublicPaths(paths, contract) {
@@ -1837,7 +1901,12 @@ function normalizePublicPaths(paths, contract) {
   }
 
   for (const route of contract.routes.filter((entry) => entry.document === "public")) {
-    if (!next[route.path]?.[route.method]) mergePathOperation(next, route)
+    if (
+      !next[route.path]?.[route.method] ||
+      ROUTE_OPERATIONS[`${route.method} ${route.path}`]
+    ) {
+      mergePathOperation(next, route)
+    }
     ensureOperationPathParameters(next[route.path][route.method], route.path)
   }
 
@@ -2269,7 +2338,7 @@ function canonicalAuthPaths() {
         tags: ["device-auth"],
         summary: "Mint a 60-second single-use, endpoint-bound WebSocket ticket.",
         description:
-          "The server derives the exact path, audience, and required capability from the typed channel (`host.observe` for events, `terminal.open` for terminal, and `agent.run` for browser/ACP). Browser requests must also name an active session owned by the authenticated device.",
+          "The server derives the exact path, audience, and required capability from the typed channel: `host.observe` for `events` and `remote-desktop`, `terminal.open` for `terminal`, `agent.run` for `browser` and `acp`, `agent.worker` for `worker`, and `browser.read-own` for `browser-companion`. `browser` and `remote-desktop` must also name an active session the device owns.",
         security: [{ dpopAccess: [] }],
         parameters: [{ $ref: "#/components/parameters/DpopProof" }],
         requestBody: jsonBody("SocketTicketRequest"),
@@ -2335,8 +2404,8 @@ function ensurePublicComponents(components, publicNames) {
   next.schemas = {
     ...(next.schemas ?? {}),
     RpcArgs: { type: "object", additionalProperties: true },
-    RpcResult: {},
-    RpcCompletedResponse: completedRpcSchema(),
+    RpcResult: GENERIC_RPC_RESULT,
+    RpcCompletedResponse: completedRpcSchema({ $ref: "#/components/schemas/RpcResult" }),
     RpcRunningResponse: { $ref: "#/components/schemas/Operation" },
     WhoamiResponse: {
       type: "object",
@@ -2822,7 +2891,10 @@ function ensurePublicComponents(components, publicNames) {
           additionalProperties: false,
           required: ["channel"],
           properties: {
-            channel: { type: "string", enum: ["events", "terminal", "acp"] },
+            channel: {
+              type: "string",
+              enum: ["events", "terminal", "acp", "worker", "browser-companion"],
+            },
           },
         },
       ],
@@ -2835,18 +2907,15 @@ function ensurePublicComponents(components, publicNames) {
     Problem: problemSchema(),
     Operation: operationSchema(),
     ...commandCatalogSchemas(),
+    ...ROUTE_SCHEMAS,
   }
   next.schemas.RpcError = { $ref: "#/components/schemas/Problem" }
   next.responses = {
     ...(next.responses ?? {}),
     PublicApiError: problemResponse("The request was rejected by the public Companion API."),
     AuthenticationRejected: problemResponse("Authentication or authorization rejected."),
-  }
-  const sidecarPath = next.schemas.McpServerLifecycleRequest?.properties?.sidecarPath
-  if (sidecarPath) {
-    sidecarPath.description =
-      "Legacy local-Tauri hint; ignored by the headless Companion facade, which resolves the packaged host sidecar."
-    delete sidecarPath["which resolves the packaged host sidecar."]
+    WorkflowApiError: problemResponse("The workflow API refused or failed the request."),
+    ...rpcProblemComponents(),
   }
   return next
 }
@@ -2898,7 +2967,14 @@ export function removeUnusedPublicComponents(spec) {
   return spec
 }
 
-function buildPublicSpec(base, contract, manifest, remoteNames, argumentSchemas) {
+function buildPublicSpec(
+  base,
+  contract,
+  manifest,
+  remoteNames,
+  argumentSchemas,
+  responseSchemaCatalog,
+) {
   const classified = classifyCommands(manifest, remoteNames)
   const reconciled = reconcileRpcPaths({
     publicPaths: base.paths ?? {},
@@ -2912,9 +2988,24 @@ function buildPublicSpec(base, contract, manifest, remoteNames, argumentSchemas)
   paths = { ...paths, ...canonicalAuthPaths() }
   for (const name of classified.publicNames) {
     const operation = paths[`/api/_rpc/${name}`]?.post
-    if (operation) operation.security = [{ dpopAccess: [] }]
+    if (!operation) continue
+    operation.security = [{ dpopAccess: [] }]
+    // The Host checks a device's result against the same contract as the
+    // Brain's (`remote_execution`), inside the device plane's envelope.
+    const schema = responseSchemaCatalog.commands[name]
+    if (!schema) continue
+    operation["x-cognia-response-schema-source"] = "contract"
+    if (JSON.stringify(materializeResponseSchema(schema, responseSchemaCatalog.$defs)).includes("x-cognia-opaque-reason")) {
+      operation["x-cognia-schema-owner"] = hostResourceForCommand(name)
+    }
+    operation.responses[200].content["application/json"].schema = completedRpcSchema(
+      componentReferences(schema),
+    )
   }
-  return removeUnusedPublicComponents(normalizeOpenApi31({
+  const ownNames = new Set(
+    Object.keys(ensurePublicComponents({}, classified.publicNames).schemas),
+  )
+  return removeUnusedPublicComponents(addResponseDefinitions(normalizeOpenApi31({
     ...base,
     info: {
       ...base.info,
@@ -2935,6 +3026,8 @@ function buildPublicSpec(base, contract, manifest, remoteNames, argumentSchemas)
         COMMAND_MANIFEST_PATH,
         ROUTE_CONTRACT_PATH,
         REQUEST_SCHEMA_CATALOG_PATH,
+        RESPONSE_SCHEMA_CATALOG_PATH,
+        ROUTE_OPERATIONS_PATH,
         ZOD_REQUEST_SCHEMA_PATH,
       ],
       publicCommandCount: classified.publicNames.length,
@@ -2952,9 +3045,12 @@ function buildPublicSpec(base, contract, manifest, remoteNames, argumentSchemas)
           !argumentSchemas.has(name) &&
           classified.byName.get(name).inputSchema === "#/components/schemas/RpcArgs"
       ).length,
+      generatedResponseSchemaCount: classified.publicNames.filter(
+        (name) => responseSchemaCatalog.commands[name] !== undefined
+      ).length,
       legacyCompatibility: false,
     },
-  }))
+  }), responseSchemaCatalog.$defs, ownNames))
 }
 
 function normalizeOpenApi31(value) {
@@ -3100,16 +3196,17 @@ function headlessBaseSpec() {
             { in: "query", name: "error_description", required: false, schema: { type: "string" } },
           ],
           responses: {
-            200: { description: "Authorization completed. Returns a small HTML completion page." },
-            400: { description: "State, authorization code, or provider response was invalid." },
-            404: { description: "The Headless OAuth callback is disabled." },
-            409: { description: "The authorization attempt was cleared while exchanging the code." },
-            500: { description: "The helper or secure token storage failed." },
+            200: {
+              description: "Authorization completed. A small page the person can close.",
+              content: { "text/html": { schema: { type: "string" } } },
+            },
+            400: problemResponse("State, authorization code, or provider response was invalid."),
+            404: problemResponse("The Headless OAuth callback is disabled."),
+            409: problemResponse("The authorization attempt was cleared while exchanging the code."),
+            500: problemResponse("The helper or secure token storage failed."),
           },
         },
       },
-      "/ide/content": genericRoutePath({ path: "/ide/content", method: "post" }),
-      "/ide/content/{handle_id}": genericRoutePath({ path: "/ide/content/{handle_id}", method: "get" }),
     },
     components: {
       securitySchemes: {
@@ -3126,13 +3223,14 @@ function headlessBaseSpec() {
       },
       schemas: {
         RpcArgs: { type: "object", additionalProperties: true },
-        RpcResult: {},
+        RpcResult: GENERIC_RPC_RESULT,
         InternalRpcRunningResponse: { $ref: "#/components/schemas/Operation" },
         InternalOperationSummary: { $ref: "#/components/schemas/Operation" },
         Problem: problemSchema(),
         Operation: operationSchema(),
         RpcError: { $ref: "#/components/schemas/Problem" },
         ...commandCatalogSchemas(),
+        ...HEADLESS_ROUTE_SCHEMAS,
       },
       responses: {
         ServiceTokenRejected: problemResponse(
@@ -3141,6 +3239,7 @@ function headlessBaseSpec() {
         HeadlessRpcError: problemResponse(
           "The Headless request failed before producing a valid command result.",
         ),
+        ...rpcProblemComponents(),
       },
     },
   }
@@ -3191,6 +3290,7 @@ function buildHeadlessSpec(
         ROUTE_CONTRACT_PATH,
         REQUEST_SCHEMA_CATALOG_PATH,
         RESPONSE_SCHEMA_CATALOG_PATH,
+        ROUTE_OPERATIONS_PATH,
         HEADLESS_DISPOSITIONS_PATH,
         ZOD_REQUEST_SCHEMA_PATH,
       ],
@@ -3828,7 +3928,8 @@ export function inspectCommittedContract() {
     contract,
     manifest,
     remoteNames,
-    devicePlaneArgumentSchemas
+    devicePlaneArgumentSchemas,
+    responseSchemaCatalog,
   )
   const desiredHeadlessSpec = buildHeadlessSpec(
     headlessBaseSpec(),
@@ -3873,14 +3974,26 @@ export function inspectCommittedContract() {
   errors.push(...commandCoverageErrors)
   errors.push(...headlessDispositionResult.errors)
   errors.push(...pagingDeclarationErrors(manifest, desiredHostCommandCatalog))
+  errors.push(...undescribedSuccesses(desiredPublicSpec), ...undescribedSuccesses(desiredHeadlessSpec))
+  const documentedRoutes = new Set(
+    contract.routes
+      .filter((route) => route.document !== "none")
+      .map((route) => `${route.method} ${route.path}`),
+  )
+  for (const route of Object.keys(ROUTE_OPERATIONS)) {
+    if (!documentedRoutes.has(route)) errors.push(`route operation describes no documented route: ${route}`)
+  }
   const versionedReference = JSON.stringify(desiredPublicSpec).match(/\/(?:api|ws)\/v\d+\//)
   if (versionedReference) {
     errors.push(`versioned public path reference is forbidden: ${versionedReference[0]}`)
   }
   const classified = classifyCommands(manifest, remoteNames)
   for (const name of classified.publicNames) {
-    if (!desiredPublicSpec.paths[`/api/_rpc/${name}`]) {
+    const operation = desiredPublicSpec.paths[`/api/_rpc/${name}`]?.post
+    if (!operation) {
       errors.push(`public command missing from generated spec: ${name}`)
+    } else if (operation["x-cognia-response-schema-source"] !== "contract") {
+      errors.push(`public command has no concrete response schema: ${name}`)
     }
   }
   for (const name of classified.internalNames) {

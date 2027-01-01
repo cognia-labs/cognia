@@ -32,6 +32,17 @@ info:
     body (already decrypted for Lark encrypted events). The renderer's
     ConnectorBus picks that up and routes it through trigger policy.
 
+    A headless host serves the same router under `/connectors` on the
+    companion listener (`https://<host>:27890/connectors/...`), where it
+    publishes to its event bus instead of Tauri. Every path below is the same
+    there.
+
+    Only Telegram, Slack, Discord, Lark and OneBot are described one by one.
+    WeChat Official Accounts (`wechat-oa`, XML envelopes and a plain-text
+    handshake) and QQ Official Bots (`qq-official`, Ed25519) have their own
+    handlers on the same webhook path, and a connector from a plugin is
+    verified by the scheme its manifest declares.
+
 servers:
   - url: http://127.0.0.1:{port}
     description: Loopback bind.
@@ -56,6 +67,10 @@ tags:
     description: Discord interaction / event webhook receiver — verified by ed25519 over timestamp + body.
   - name: webhook-lark
     description: Lark / Feishu event webhook receiver — verifies `header.token`; optionally AES-256-CBC decrypts encrypted events.
+  - name: oauth
+    description: Redirect targets an authorization server sends the person's browser to.
+  - name: lark-app-avatar
+    description: Short-lived public image URLs for Lark's app registration page.
   - name: ws-onebot
     description: OneBot v11 reverse-WebSocket transport for QQ-compatible bots (NapCat / go-cqhttp / …).
 
@@ -80,18 +95,145 @@ paths:
               examples:
                 ok: { value: { ok: true } }
 
+  /oauth/lark/callback:
+    get:
+      operationId: larkOauthCallback
+      tags: [oauth]
+      summary: Hand a Lark authorization result to Cognia.
+      description: |
+        Publishes the recognised query fields once on
+        `connectors://lark-oauth/callback` and answers a page that opens
+        `cognia://connector/oauth/lark`. Nothing is exchanged here: the
+        receiver checks `state` and PKCE first. The page is the same for a
+        refusal (`error`), and for a request without any field.
+      parameters:
+        - $ref: "#/components/parameters/OauthCode"
+        - $ref: "#/components/parameters/OauthState"
+        - $ref: "#/components/parameters/OauthError"
+        - $ref: "#/components/parameters/OauthErrorDescription"
+      responses:
+        "200": { $ref: "#/components/responses/ReturnToCognia" }
+
+  /oauth/connector/{kind}/callback:
+    get:
+      operationId: connectorOauthCallback
+      tags: [oauth]
+      summary: Hand any other connector's authorization result to Cognia.
+      description: As the Lark callback, on `connectors://connector-oauth/callback` with the `kind` added.
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9-]{1,32}$" }
+        - $ref: "#/components/parameters/OauthCode"
+        - $ref: "#/components/parameters/OauthState"
+        - $ref: "#/components/parameters/OauthError"
+        - $ref: "#/components/parameters/OauthErrorDescription"
+      responses:
+        "200": { $ref: "#/components/responses/ReturnToCognia" }
+        "404": { $ref: "#/components/responses/UnknownOauthTarget" }
+
+  /oauth/docs/{provider}/callback:
+    get:
+      operationId: docsOauthCallback
+      tags: [oauth]
+      summary: Hand a document provider's authorization result to Cognia.
+      description: As the Lark callback, on `connectors://docs-oauth/callback` with the `provider` added.
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema: { type: string, pattern: "^[a-z0-9-]{1,32}$" }
+        - $ref: "#/components/parameters/OauthCode"
+        - $ref: "#/components/parameters/OauthState"
+        - $ref: "#/components/parameters/OauthError"
+        - $ref: "#/components/parameters/OauthErrorDescription"
+      responses:
+        "200": { $ref: "#/components/responses/ReturnToCognia" }
+        "404": { $ref: "#/components/responses/UnknownOauthTarget" }
+
+  /internal/lark/app-avatar:
+    post:
+      operationId: stageLarkAppAvatar
+      tags: [lark-app-avatar]
+      summary: Put an image at a public URL for a short time.
+      description: |
+        Lark fetches the avatar of a new app from a URL. The caller sends the
+        bytes here and gives Lark `/lark/app-avatar/{token}`. At most 64 images
+        are kept; the one that expires first makes room.
+      security:
+        - stagingToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bytesB64, contentType]
+              properties:
+                bytesB64:
+                  type: string
+                  contentEncoding: base64
+                  description: The image. The whole request is limited to 2 MiB.
+                contentType:
+                  type: string
+                  enum: [image/png, image/jpeg, image/webp, image/gif]
+                ttlSecs:
+                  type: integer
+                  default: 900
+                  description: Seconds. A value outside 60 to 3600 is moved to the nearer bound.
+      responses:
+        "200":
+          description: The image can be fetched until it expires.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresAtMs]
+                properties:
+                  token: { type: string }
+                  expiresAtMs: { type: integer, format: int64 }
+        "400":
+          description: The content type, the base64 or the size is not accepted.
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { description: The staging token is missing or wrong. No body. }
+        "413": { description: The request is larger than 2 MiB. }
+        "415": { description: The body is not JSON. }
+        "422": { description: A field is missing or has the wrong type. }
+
+  /lark/app-avatar/{token}:
+    get:
+      operationId: larkAppAvatar
+      tags: [lark-app-avatar]
+      summary: Fetch a staged image.
+      parameters:
+        - in: path
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The image, cacheable for ten minutes.
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        "404": { description: The token is unknown or has expired. No body. }
+
   /webhook/{adapterType}/{adapterId}:
     parameters:
       - in: path
         name: adapterType
         required: true
         description: |
-          URL segment for the adapter type (`telegram`, `slack`, `discord`, `lark`).
+          URL segment for the adapter type (`telegram`, `slack`, `discord`,
+          `lark`, `wechat-oa`, `qq-official`, or a plugin's own kind).
           **Informational only** — the router dispatches by the registered
           adapter's type stored in `ConnectorsState`. A wrong / spoofed segment
           cannot bypass verification (the registered type is what counts) but
           the URL still has to be reachable, so the segment must be present.
-        schema: { type: string, enum: [telegram, slack, discord, lark] }
+        schema: { type: string }
       - in: path
         name: adapterId
         required: true
@@ -111,6 +253,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
     post:
       operationId: webhookPost
       tags: [webhook-telegram, webhook-slack, webhook-discord, webhook-lark]
@@ -209,6 +352,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
     put:
       operationId: webhookPut
       tags: [webhook-telegram, webhook-slack, webhook-discord, webhook-lark]
@@ -219,6 +363,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
     delete:
       operationId: webhookDelete
       tags: [webhook-telegram, webhook-slack, webhook-discord, webhook-lark]
@@ -229,6 +374,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
     patch:
       operationId: webhookPatch
       tags: [webhook-telegram, webhook-slack, webhook-discord, webhook-lark]
@@ -239,6 +385,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
     options:
       operationId: webhookOptions
       tags: [webhook-telegram, webhook-slack, webhook-discord, webhook-lark]
@@ -249,6 +396,7 @@ paths:
         "401": { $ref: "#/components/responses/AdapterUnauthorized" }
         "404": { $ref: "#/components/responses/AdapterUnregistered" }
         "500": { $ref: "#/components/responses/AdapterInternalError" }
+        "503": { $ref: "#/components/responses/AdapterRetry" }
 
   /ws/onebot/{adapterId}:
     parameters:
@@ -370,18 +518,44 @@ paths:
 components:
   responses:
     AdapterOk:
-      description: Verified successfully — body forwarded to renderer.
+      description: |
+        Verified. Most deliveries answer `{"ok":true}`. Where the platform
+        reads the answer, the body is what it asks for: the `challenge` of a
+        Slack or Lark URL check, a Discord interaction response, a QQ opcode,
+        the card a Lark card callback returns. A Slack interaction or slash
+        command answers with no body, and WeChat with plain text.
       content:
         application/json:
           schema:
-            type: object
-            required: [ok]
-            additionalProperties: false
-            properties:
-              ok: { type: boolean, enum: [true] }
+            oneOf:
+              - type: object
+                required: [ok]
+                additionalProperties: false
+                properties:
+                  ok: { type: boolean, enum: [true] }
+              - type: object
+                required: [challenge]
+                additionalProperties: false
+                properties:
+                  challenge: { type: string }
+              - type: object
+                description: Discord, QQ or Lark card reply, in the platform's own shape.
+                not:
+                  anyOf:
+                    - required: [ok]
+                    - required: [challenge]
+                additionalProperties: true
           examples:
             ok:
               value: { ok: true }
+            urlCheck:
+              value: { challenge: "3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P" }
+            discordPong:
+              value: { type: 1 }
+            qqAck:
+              value: { op: 12, d: 0 }
+        text/plain:
+          schema: { type: string }
 
     AdapterBadRequest:
       description: Body could not be parsed (after decryption for Lark) or registered adapter has an unsupported type.
@@ -422,6 +596,61 @@ components:
           examples:
             keyring:
               value: { error: "keyring read failed" }
+
+    AdapterRetry:
+      description: |
+        Cognia did not confirm in time that it stored the delivery, or the same
+        delivery is still being handled. Nothing was lost: the platform sends
+        it again.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SimpleError" }
+          examples:
+            unconfirmed:
+              value: { error: "webhook acceptance unconfirmed" }
+
+    ReturnToCognia:
+      description: A page that opens the Cognia app with the result, and offers a link for a browser that does not.
+      content:
+        text/html:
+          schema: { type: string }
+
+    UnknownOauthTarget:
+      description: The path names no possible connector kind or document provider.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SimpleError" }
+
+  parameters:
+    OauthCode:
+      in: query
+      name: code
+      required: false
+      schema: { type: string }
+      description: The authorization code.
+    OauthState:
+      in: query
+      name: state
+      required: false
+      schema: { type: string }
+      description: The value Cognia sent with the authorization request.
+    OauthError:
+      in: query
+      name: error
+      required: false
+      schema: { type: string }
+      description: Present instead of `code` when authorization was refused.
+    OauthErrorDescription:
+      in: query
+      name: error_description
+      required: false
+      schema: { type: string }
+
+  securitySchemes:
+    stagingToken:
+      type: http
+      scheme: bearer
+      description: A random token of this process. Only `connectors_health` tells it.
 
   schemas:
     SimpleError:

@@ -98,7 +98,8 @@ function requiredString(payload: Record<string, unknown>, key: string): string {
 
 function optionalString(payload: Record<string, unknown>, key: string): string | undefined {
   const value = payload[key]
-  if (value === undefined) return undefined
+  // The server sends null for a field its caller left out.
+  if (value === undefined || value === null) return undefined
   if (typeof value !== "string" || !value.trim()) {
     throw new PublicWorkflowAppError("invalid_request", 400, `${key} must be a string`)
   }

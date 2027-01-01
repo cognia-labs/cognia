@@ -215,12 +215,10 @@ export function buildFlags(schema) {
 }
 
 /**
- * The result schema a plane's calls are checked against. The device spec
- * answers every `/api/_rpc/{name}` with an untyped `RpcResult`, but the Host
- * serves one result contract on both planes: its authenticated catalog hands
- * a device the service catalog's `outputSchema` for each command
- * (`discovery_schemas` in crates/cognia-companion/src/catalog.rs). Offline
- * `--strict-output` on the device wire must check the same thing.
+ * The result schema a plane's calls are checked against. Both planes answer
+ * with one result contract. The service spec spells it out; the device spec
+ * wraps it in the call's envelope and refers to shared components, so the
+ * service one is what offline `--strict-output` can read on either wire.
  */
 export function planeOutputSchema(onHeadless, onDevice) {
   const service = onHeadless?.outputSchema

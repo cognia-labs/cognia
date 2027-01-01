@@ -131,12 +131,14 @@
       "path": "/api/environment/ports/{project}/{container}/{port}",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Authenticated opaque HTTP and upgrade proxy for a currently approved container port; application response schemas are project-defined."
     },
     {
       "path": "/api/environment/ports/{project}/{container}/{port}/",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Root path of the authenticated opaque container port proxy."
     },
     {
@@ -144,6 +146,7 @@
       "runtimePath": "/api/environment/ports/{project}/{container}/{port}/{*tail}",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Opaque application paths served through the authenticated container port proxy, including protocol upgrades."
     },
     { "path": "/api/sandbox/previews", "method": "get", "document": "public" },
@@ -151,12 +154,14 @@
       "path": "/api/sandbox/previews/{grant}",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Authenticated opaque HTTP and upgrade proxy for a sandbox preview grant the owner shared with the calling paired device; application response schemas are project-defined."
     },
     {
       "path": "/api/sandbox/previews/{grant}/",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Root path of the paired-device sandbox preview proxy."
     },
     {
@@ -164,6 +169,7 @@
       "runtimePath": "/api/sandbox/previews/{grant}/{*tail}",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Opaque application paths served through the paired-device sandbox preview proxy, including protocol upgrades."
     },
     { "path": "/ide/relay/{relay_id}", "method": "get", "document": "public" },
@@ -171,6 +177,7 @@
       "path": "/ide/relay/{relay_id}/",
       "method": "get",
       "document": "none",
+      "exclusion": "proxy",
       "reason": "Opaque reverse proxy to a locally-spawned code-server. The relay forwards whatever that server serves, so there is no stable shape to document."
     },
     {
@@ -185,18 +192,21 @@
       "path": "/internal/org-credentials/{operation}",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator aliases for list/set/delete through canonical org credential RPC; explicit orgId, service JWT only."
     },
     {
       "path": "/internal/org-usage/{operation}",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator aliases for get/set-default/set-member through canonical org usage RPC; explicit orgId, service JWT only."
     },
     {
       "path": "/internal/org-agents/{operation}",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator aliases for get/set through canonical org agent-policy RPC; explicit orgId, service JWT only."
     },
     {
@@ -215,12 +225,14 @@
       "path": "/internal/persons",
       "method": "get",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator surface behind `cognia-server persons list`; service token only, never a person brain or a device."
     },
     {
       "path": "/internal/persons/purge",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator surface behind `cognia-server persons purge`; service token only, never a person brain or a device."
     },
     {
@@ -236,24 +248,35 @@
       "path": "/metrics",
       "method": "get",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback Prometheus scrape, not a paired-device surface."
     },
     {
       "path": "/operator/maintenance/backups",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
+      "reason": "Loopback operator surface, gated on the operator bearer rather than a device grant."
+    },
+    {
+      "path": "/operator/maintenance/rotate-key",
+      "method": "post",
+      "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator surface, gated on the operator bearer rather than a device grant."
     },
     {
       "path": "/operator/lark/admin",
       "method": "post",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator surface, gated on the operator bearer rather than a device grant."
     },
     {
       "path": "/operator/lark/admin/{request_id}",
       "method": "get",
       "document": "none",
+      "exclusion": "operator",
       "reason": "Loopback operator surface, gated on the operator bearer rather than a device grant."
     },
 
@@ -261,121 +284,141 @@
       "path": "/api/fleet/hook",
       "method": "post",
       "document": "none",
+      "exclusion": "agent-hook",
       "reason": "Loopback ingress for locally-installed agent plugins, authenticated by X-Cognia-Fleet-Token rather than a device grant. Not reachable by a paired device."
     },
     {
       "path": "/api/fleet/opencode/commands",
       "method": "post",
       "document": "none",
+      "exclusion": "agent-hook",
       "reason": "Loopback ingress for locally-installed agent plugins, authenticated by X-Cognia-Fleet-Token rather than a device grant. Not reachable by a paired device."
     },
     {
       "path": "/api/fleet/opencode/commands/ack",
       "method": "post",
       "document": "none",
+      "exclusion": "agent-hook",
       "reason": "Loopback ingress for locally-installed agent plugins, authenticated by X-Cognia-Fleet-Token rather than a device grant. Not reachable by a paired device."
     },
     {
       "path": "/api/fleet/opencode/commands/nack",
       "method": "post",
       "document": "none",
+      "exclusion": "agent-hook",
       "reason": "Loopback ingress for locally-installed agent plugins, authenticated by X-Cognia-Fleet-Token rather than a device grant. Not reachable by a paired device."
     },
     {
       "path": "/connectors/health",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/internal/lark/app-avatar",
       "method": "post",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/lark/app-avatar/{token}",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/oauth/lark/callback",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/oauth/connector/{kind}/callback",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/oauth/docs/{provider}/callback",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/webhook/{adapter_type}/{adapter_id}",
       "method": "post",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/connectors/ws/onebot/{adapter_id}",
       "method": "get",
       "document": "none",
-      "reason": "Inbound third-party surface (IM webhook or OAuth callback), not a paired-device command. The same router is served standalone by cognia-connectors and described by docs/api/connectors-webhook.openapi.yaml; the companion mount still needs those operations authored from the handlers."
+      "exclusion": "connector",
+      "reason": "Called by chat platforms and OAuth providers, not by a paired device. docs/api/connectors-webhook.openapi.yaml describes the same router where it is served on its own."
     },
     {
       "path": "/integrations/lark/web/login",
       "method": "get",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/web/callback",
       "method": "get",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/workbench/resolve",
       "method": "post",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/entry/resolve",
       "method": "post",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/intent/{request_id}",
       "method": "get",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/shortcut/import",
       "method": "post",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/plus/create",
       "method": "post",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     },
     {
       "path": "/integrations/lark/jssdk/config",
       "method": "get",
       "document": "none",
-      "reason": "Inbound Lark surface called by Lark and by the user's browser, not by a paired device. Authoring it into the headless spec needs each handler's real status codes."
+      "exclusion": "lark-entry",
+      "reason": "Called by Lark and by the person's browser, not by a paired device. Described nowhere yet: docs/api/README.md says what is missing."
     }
   ]
 }

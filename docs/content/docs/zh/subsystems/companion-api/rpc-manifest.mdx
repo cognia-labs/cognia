@@ -67,6 +67,8 @@ Headless 等价路由是 `/internal/_rpc/session_list`，使用 `Authorization: 
 
 对于 manifest 中的通用 input，生成器会依次使用显式 request catalog、递归 Zod 契约或直接 Rust dispatch arm。每条 operation 通过 `x-cognia-request-schema-source` 标明 schema 来自 `contract`、`zod-contract`、`runtime-inferred` 或 `manifest`。覆盖门禁会拒绝通用 fallback、缺少 `items` 的数组，以及会让 Apifox 生成占位字段的无约束对象。
 
+返回结果同样有描述。两个 plane 都把命令结果放在同一个信封（`requestId`、`operationId`、`result`）里，并按该命令的输出契约描述 `result`；多个命令共用的结构是共享组件。结构不固定的结果在 `x-cognia-opaque-reason` 中说明原因。命令或已收录的路由只有通用成功响应时，生成会失败。
+
 ## 更新契约
 
 dispatcher 或 descriptor 变化后，重新生成并校验两份 spec：

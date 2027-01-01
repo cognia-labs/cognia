@@ -12,16 +12,35 @@ Next.js application is a static export.
 | [`workflow-webhook.openapi.yaml`](./workflow-webhook.openapi.yaml)         | Workflow webhook receiver                                       | Configurable loopback port | Optional per-trigger HMAC-SHA-256                                                         |
 | [`connectors-webhook.openapi.yaml`](./connectors-webhook.openapi.yaml)     | Connector ingress and OneBot WebSocket                          | Configurable               | Adapter-specific                                                                          |
 
-`connectors-webhook.openapi.yaml` describes the **standalone** connectors
-listener. On a headless host the same router is also nested under
-`/connectors` on the companion listener, and on a `/integrations/lark` mount
-alongside it. Those seventeen mounted routes are declared in
-`protocol/companion-api-routes.json` with a stated reason and are, for now,
-absent from both generated specs: they are inbound third-party surfaces
-(webhooks, OAuth callbacks, browser login) and loopback fleet ingress, not
-paired-device commands. Authoring them into the headless document is tracked as
-follow-up and needs each handler's real status codes rather than a generic
-shape.
+## Routes outside the two Companion specifications
+
+`protocol/companion-api-routes.json` lists every route the companion listener
+mounts. A route that neither generated specification describes has
+`"document": "none"`, a `reason`, and one of these `exclusion` classes:
+
+| `exclusion`  | Routes                                                             | Who calls it, and how it authenticates                                                          | Where its contract is                                                                                                |
+| ------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `proxy`      | Container ports, sandbox previews, the code-server relay root      | A paired device, with its access token                                                          | None is possible: the program behind the route decides. The host's own refusals are problem documents                |
+| `operator`   | `/metrics`, `/operator/*`, `/internal/org-*`, `/internal/persons*` | `cognia-server`, the deploy agent or Prometheus on loopback, with the operator or service token | The `cognia-server` subcommand that calls it. Not an API for other programs                                          |
+| `agent-hook` | `/api/fleet/*`                                                     | Agent plugins on the same machine, with `X-Cognia-Fleet-Token`                                  | The plugin shipped with the host. Both change together                                                               |
+| `connector`  | `/connectors/*`                                                    | Chat platforms and OAuth providers, each with its own signature or token                        | [`connectors-webhook.openapi.yaml`](./connectors-webhook.openapi.yaml), which describes the same router served alone |
+| `lark-entry` | `/integrations/lark/*`                                             | Lark and the person's browser: a login redirect, then a session token                           | Not written yet, see below                                                                                           |
+
+What is still missing for inbound integrations:
+
+- **Lark entry.** The eight operations under `/integrations/lark`: web login and
+  its callback, the workbench and link-entry resolvers, intent polling, shortcut
+  import, the "+" menu and the JSSDK configuration. They answer with a
+  redirect (`307`), or with JSON (`200`/`202`), and refuse with a problem
+  document. The handlers are in
+  `crates/cognia-companion/src/lark_entry.rs`.
+- **Per-platform webhook details.** WeChat Official Accounts, QQ Official Bots
+  and connectors from plugins share the documented webhook path, but their
+  headers and bodies are described only in the code that verifies them.
+
+An agent reaches Cognia through A2A at `POST /a2a`, which is in the device
+specification. The agent card says that streaming and push notifications are not
+supported.
 
 For a verified local import, TLS certificate, token, HTTP request, and
 WebSocket setup, see the bilingual Fumadocs page
@@ -34,6 +53,10 @@ Do not hand-edit generated RPC path inventories. The generator combines:
 - `protocol/companion-api-routes.json` for mounted-route classification;
 - `protocol/companion-commands.json` for target, transport, risk, approval, and schema metadata;
 - `protocol/companion-request-schemas.json` for explicit detailed request contracts;
+- `protocol/companion-response-schemas.json` for every command's result. The Host checks a result
+  against it on both planes; the device plane wraps it as `{requestId, operationId?, result}`;
+- `scripts/build/companion-route-contracts.mjs` for the bodies, headers, statuses and media types of
+  the routes that are not RPC commands;
 - Zod 4 contracts in `scripts/build/companion-request-schema-contracts.mjs` for delegated and
   recursively nested request shapes;
 - `protocol/companion-command-renames.json` for the old-name to new-name table (ADR-0175);
@@ -47,6 +70,12 @@ Concrete RPC operations include `x-cognia-request-schema-source`. A value of `co
 `zod-contract`, `runtime-inferred`, or `manifest` gives API clients a concrete request schema.
 Generation fails if any Headless RPC would use a generic fallback, if an array lacks an `items`
 schema, or if an unconstrained object could produce placeholder request fields.
+
+It also fails if a documented operation does not say what a success looks like: an answer with no
+described body, or with a schema that accepts anything, needs the reason in `x-cognia-empty-body` or
+`x-cognia-opaque-reason`. An operation whose result is opaque names who can describe it in
+`x-cognia-schema-owner`. A server-sent event stream names the schema of its `data` in
+`x-cognia-sse-data`, because OpenAPI 3.1 has no place for it.
 
 The paired-device and Headless contracts are deliberately separate. Public
 commands must target `execution` or `host-admin` and support the HTTP

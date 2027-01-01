@@ -95,7 +95,7 @@ function requiredBase64Bytes(payload: Record<string, unknown>, key: string): Uin
 }
 
 function boundedLimit(value: unknown): number | undefined {
-  if (value === undefined) return undefined
+  if (value === undefined || value === null) return undefined
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100) {
     throw new DifyBridgeError("invalid_param", 400, "limit must be between 1 and 100")
   }
