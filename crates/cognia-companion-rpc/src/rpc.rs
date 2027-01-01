@@ -855,6 +855,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "session_mark_read",
     "session_mark_unread",
     "session_set_attention",
+    "source_control_handoff_offer",
     // ADR-0177 team rooms: a companion hands a room turn to the host runner,
     // and decides a member's hand-off to a Squad (ADR-0252 §4) on the host.
     "room_send",
@@ -2734,6 +2735,9 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     "room_send",
     "room_stop",
     "room_squad_handoff_decide",
+    // The desktop window names the device that asks it to go on in Source
+    // Control.
+    "source_control_handoff_offer",
     // ADR-0162 file transfer. Every transfer handle is bound to the device that
     // obtained the approval, and every operation is attributed to it in the
     // terminal host's audit ring. Trusting a `deviceId` from the payload would

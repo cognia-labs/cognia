@@ -137,6 +137,22 @@ describe("host feature manifest", () => {
     }
   })
 
+  it("takes a hand-off of Source Control on the desktop only", () => {
+    const desktop = buildLocalHostFeatureManifest({ platform: "tauri" })
+    expect(
+      supportsHostFeatureOperation(
+        desktop,
+        "source-control.handoff",
+        "source_control_handoff_offer"
+      )
+    ).toBe(true)
+    for (const platform of ["headless", "web", "mobile"] as const) {
+      expect(
+        buildLocalHostFeatureManifest({ platform }).features["source-control.handoff"]
+      ).toBeUndefined()
+    }
+  })
+
   it("advertises HostState v1 through the existing manifest on execution hosts", () => {
     const manifest = buildLocalHostFeatureManifest({ platform: "tauri" })
 

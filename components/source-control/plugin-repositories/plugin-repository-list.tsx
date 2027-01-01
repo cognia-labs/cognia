@@ -78,8 +78,10 @@ export function PluginRepositoryList({
         title: action.label,
         description: [
           action.confirm ?? t("confirm", { name: target.path ?? repository.label }),
-          t("runBy", { plugin: pluginDisplayName(provider.pluginId) }),
-        ].join("\n\n"),
+          provider.pluginId && t("runBy", { plugin: pluginDisplayName(provider.pluginId) }),
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
         confirmLabel: action.label,
         destructive: action.destructive,
         testid: "plugin-action-confirm",
@@ -131,7 +133,11 @@ export function PluginRepositoryList({
           <section key={provider.id}>
             <p
               className="truncate px-3 pt-2 pb-0.5 text-[11px] text-muted-foreground"
-              title={t("from", { plugin: pluginDisplayName(provider.pluginId) })}
+              title={
+                provider.pluginId
+                  ? t("from", { plugin: pluginDisplayName(provider.pluginId) })
+                  : undefined
+              }
             >
               {provider.label}
             </p>

@@ -72268,6 +72268,50 @@
       "switch": "Switch Branch",
       "title": "Branches"
     },
+    "capabilities": {
+      "description": "It depends on the host this device is connected to, on what this device may do there, and on the size of the screen.",
+      "features": {
+        "agentChanges": "Agent changes",
+        "blame": "Blame",
+        "branches": "Branches",
+        "changes": "Changes and diffs",
+        "clone": "Clone",
+        "commit": "Commit",
+        "compare": "Compare branches",
+        "conflicts": "Resolve conflicts",
+        "discard": "Discard",
+        "history": "History",
+        "identity": "Commit identity",
+        "lfs": "Large files",
+        "merge": "Merge and rebase",
+        "pullRequest": "Pull request",
+        "rebase": "Interactive rebase",
+        "recovery": "Recovery",
+        "remotes": "Remotes",
+        "restore": "Restore a version",
+        "review": "Review in one view",
+        "stacks": "Stacks",
+        "stage": "Stage",
+        "stash": "Stashes",
+        "submodules": "Submodules",
+        "sync": "Fetch, pull and push",
+        "tags": "Tags",
+        "worktrees": "Worktrees"
+      },
+      "openOnComputer": "Open {name} on the computer",
+      "reasons": {
+        "computer": "These need more room than this screen has.",
+        "terminal": "Here this folder is read, and the work of agents in it is reviewed and landed. The rest is done in a terminal on that host."
+      },
+      "states": {
+        "blocked": "Not available",
+        "computer": "On the computer",
+        "terminal": "In a terminal on the host",
+        "viewOnly": "To look at only",
+        "works": "Works here"
+      },
+      "title": "What works here"
+    },
     "clone": {
       "authHelp": "Sign in with your Git credential manager or SSH agent, then retry.",
       "authRetry": "Retry after Signing In",
@@ -72505,6 +72549,20 @@
       "changes": "Unstaged",
       "merge": "Conflicts",
       "staged": "Staged"
+    },
+    "handoff": {
+      "failed": "The computer could not be asked",
+      "offer": "Continue on the computer",
+      "offerDetail": "Cognia there offers to open the same repository, branch and file.",
+      "open": "Open",
+      "otherBranch": "This checkout is on {branch}",
+      "otherBranchDetail": "The device that sent you here was on {branch}.",
+      "received": "Continue from {device}",
+      "receivedUnnamed": "Continue from a paired device",
+      "sent": "The computer was asked",
+      "sentDetail": "Open Cognia there and choose Open in the note it shows.",
+      "stay": "Stay",
+      "switch": "Switch"
     },
     "identity": {
       "author": {
@@ -73032,6 +73090,12 @@
       "untrustedBy": "Signed by {signer}, not trusted here",
       "unverifiable": "Signed, cannot be checked here",
       "unverifiableBy": "Signed with {signer}, cannot be checked here"
+    },
+    "ssh": {
+      "detached": "No branch",
+      "notARepository": "This folder is not a Git repository.",
+      "provider": "SSH host",
+      "untrusted": "Trust this folder to read its repository."
     },
     "stacks": {
       "branch": "Branch",

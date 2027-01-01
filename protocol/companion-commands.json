@@ -26693,6 +26693,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "source_control_handoff_offer",
+      "resource": "source_control.handoff",
+      "verb": "offer",
+      "arm": "source_control_handoff_offer",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "spawn_external_agent",
       "resource": "external_agent",
       "verb": "spawn",

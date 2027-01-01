@@ -162,9 +162,11 @@ the existing SQLite store (additive migration; no Dexie change).
 
 `lib/scm/` exposes `SourceControlService` — snapshot, diff, history, blame,
 commit, merge, rollback, changesets and integration — over the existing
-`lib/git/commands.ts` and task-workspace client. Git is its only backend today;
-a backend registry keyed by kind leaves room for another without a second
-facade. Local and remote hosts are already a transport concern and stay one.
+`lib/git/commands.ts` and task-workspace client. Git is its only backend.
+Changesets, merge and rollback are Git's, so another system's repositories are
+shown through `ctx.sourceControl` instead (`lib/scm/provider-registry.ts`) and
+do not enter this pipeline. Local and remote hosts are already a transport
+concern and stay one.
 
 ### 5. Agent Teams integrate through the queue
 

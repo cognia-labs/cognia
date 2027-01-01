@@ -51,6 +51,18 @@ describe("PluginDiffPane", () => {
     expect(screen.getByTestId("viewer")).toHaveAttribute("data-binary", "true")
   })
 
+  it("takes a whole diff from a provider that has one", async () => {
+    readDiff.mockResolvedValue({
+      path: "src/a.c",
+      oldContent: "was",
+      newContent: "is",
+      hunks: [],
+      isBinary: false,
+    })
+    render(<PluginDiffPane row={row()} selection={selection} />)
+    expect(await screen.findByTestId("sides")).toHaveTextContent("was>is")
+  })
+
   it("reads the file again after its repository was read again", async () => {
     const { rerender } = render(<PluginDiffPane row={row()} selection={selection} />)
     await screen.findByTestId("sides")

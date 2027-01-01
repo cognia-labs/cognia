@@ -79,6 +79,28 @@ describe("useGitRepoFollower", () => {
     await waitFor(() => expect(useGitStore.getState().rootDir).toBe("/proj"))
   })
 
+  it("lets go of the last repository when the conversation works on an SSH host", async () => {
+    const project = { id: "p1", roots: [{ id: "r1", path: "/proj", isPrimary: true }] }
+    act(() => useProjectStore.setState({ activeProjectId: "p1", projects: [project as never] }))
+    const { rerender } = renderHook(() => useGitRepoFollower())
+    await waitFor(() => expect(useGitStore.getState().rootDir).toBe("/proj"))
+
+    executionContextRef.value = {
+      workspaceBinding: { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" },
+    }
+    rerender()
+    await waitFor(() => expect(useGitStore.getState().rootDir).toBeNull())
+
+    // Another repository the person then picks beside it stays.
+    act(() => useGitStore.getState().setRootDir("/picked"))
+    rerender()
+    expect(useGitStore.getState().rootDir).toBe("/picked")
+
+    executionContextRef.value = null
+    rerender()
+    await waitFor(() => expect(useGitStore.getState().rootDir).toBe("/proj"))
+  })
+
   it("binds no folder of this machine while Git runs on another host", async () => {
     remoteHostMock.mockReturnValue(true)
     act(() => {

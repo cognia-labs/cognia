@@ -133,6 +133,16 @@ describe("createPluginRepositoryWatch", () => {
     expect(quiet.listRepositories).toHaveBeenCalledTimes(2)
   })
 
+  it("looks as often as a provider asks for, also at one that announces", async () => {
+    const slow = fake("slow")
+    add({ ...slow.provider, pollMs: 4 * SCM_PROVIDER_POLL_MS })
+    look()
+    await settle(SCM_PROVIDER_POLL_MS)
+    expect(slow.listRepositories).toHaveBeenCalledTimes(1)
+    await settle(3 * SCM_PROVIDER_POLL_MS)
+    expect(slow.listRepositories).toHaveBeenCalledTimes(2)
+  })
+
   it("looks at a provider whose announcements cannot be had", async () => {
     const broken = fake("broken")
     add({

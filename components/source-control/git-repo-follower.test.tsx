@@ -5,14 +5,18 @@ jest.mock("@/hooks/git/use-git-repo-follower", () => ({
 }))
 jest.mock("@/hooks/git/use-git-auto-fetch", () => ({ useGitAutoFetch: () => useGitAutoFetch() }))
 
-import { render } from "@testing-library/react"
+jest.mock("./handoff-receiver", () => ({
+  HandoffReceiver: () => <i data-testid="handoff-receiver" />,
+}))
+
+import { render, screen } from "@testing-library/react"
 
 import { GitRepoFollower } from "./git-repo-follower"
 
 // Both used to hang on the status bar's branch chip, and stopped with it.
-test("runs the repository binding and the fetch timer, and draws nothing", () => {
-  const { container } = render(<GitRepoFollower />)
+test("runs the repository binding, the fetch timer and the hand-off of other devices", () => {
+  render(<GitRepoFollower />)
   expect(useGitRepoFollower).toHaveBeenCalled()
   expect(useGitAutoFetch).toHaveBeenCalled()
-  expect(container).toBeEmptyDOMElement()
+  expect(screen.getByTestId("handoff-receiver")).toBeInTheDocument()
 })

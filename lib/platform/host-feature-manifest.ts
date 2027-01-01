@@ -230,6 +230,9 @@ export const HOST_FEATURE_IDS = [
   // synced rows and shows the host modules as unavailable rather than calling
   // into `headless_host` or `unknown command`.
   "glance.remote",
+  // Source Control on a paired device offers to go on at this computer. Its
+  // presence says there is a desktop window that asks the person there.
+  "source-control.handoff",
 ] as const
 
 export type HostFeatureId = (typeof HOST_FEATURE_IDS)[number]
@@ -688,6 +691,11 @@ export function buildLocalHostFeatureManifest({
     features["glance.remote"] = {
       version: 1,
       operations: [...GLANCE_REMOTE_HOST_OPERATIONS],
+    }
+    // Desktop only, for the same reason: it is asked for in the main window.
+    features["source-control.handoff"] = {
+      version: 1,
+      operations: ["source_control_handoff_offer"],
     }
   }
   if (platform === "tauri" || platform === "headless") {

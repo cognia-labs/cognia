@@ -78231,6 +78231,122 @@ paths:
       security:
         - dpopAccess: []
       x-cognia-response-schema-source: contract
+  /api/_rpc/source_control_handoff_offer:
+    post:
+      operationId: publicRpcSourceControlHandoffOffer
+      tags:
+        - rpc-dispatch
+      summary: source_control_handoff_offer (workspace.read)
+      description: "Device-reachable side-effect command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "Offer the person at this Host's desktop window to go on in Source Control where the device is: the same
+                repository, branch and file, or one of the tools a small screen has no room for. The window asks before
+                it opens anything."
+              required:
+                - workspaceId
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: A workspace of `git_workspace_list`.
+                relativePath:
+                  type: string
+                  maxLength: 4096
+                  description: The repository's folder inside the workspace; empty for the workspace itself.
+                branch:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: The branch the device shows. The window says so when the checkout is on another one by then.
+                file:
+                  type: object
+                  required:
+                    - path
+                    - staged
+                  properties:
+                    path:
+                      type: string
+                      minLength: 1
+                      maxLength: 4096
+                    staged:
+                      type: boolean
+                  additionalProperties: false
+                tool:
+                  type: string
+                  enum:
+                    - blame
+                    - clone
+                    - compare
+                    - rebase
+                    - remotes
+                    - restore
+                    - review
+                    - tags
+                  description: What to open there.
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/NullResult"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
   /api/_rpc/spawn_external_agent:
     post:
       operationId: publicRpcSpawnExternalAgent
@@ -95623,6 +95739,7 @@ components:
           - skills_scan_native
           - skills_uninstall
           - skills_uninstall_native
+          - source_control_handoff_offer
           - spawn_external_agent
           - ssh_host_profiles_delete
           - ssh_host_profiles_list
@@ -116137,10 +116254,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - scripts/build/companion-route-contracts.mjs
     - scripts/build/companion-request-schema-contracts.mjs
-  publicCommandCount: 911
-  generatedRequestSchemaCount: 911
+  publicCommandCount: 912
+  generatedRequestSchemaCount: 912
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 911
+  contractRequestSchemaCount: 912
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 911
+  generatedResponseSchemaCount: 912
   legacyCompatibility: false

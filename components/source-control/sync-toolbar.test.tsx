@@ -403,6 +403,21 @@ describe("SyncToolbar", () => {
       expect(props[handler]).toHaveBeenCalled()
     })
 
+    it("says what works from this device only where that is a question", async () => {
+      const user = userEvent.setup()
+      const onOpenCapabilities = jest.fn()
+      const { unmount } = renderToolbarWithUnmount(makeActions(), { onOpenCapabilities })
+      await user.click(screen.getByTestId("sync-more"))
+      await user.click(await screen.findByTestId("more-capabilities"))
+      expect(onOpenCapabilities).toHaveBeenCalled()
+      unmount()
+
+      renderToolbar()
+      await user.click(screen.getByTestId("sync-more"))
+      await screen.findByTestId("more-refresh")
+      expect(screen.queryByTestId("more-capabilities")).not.toBeInTheDocument()
+    })
+
     it("keeps the overflow menu mounted when an overlay item is selected (preventDefault)", async () => {
       const user = userEvent.setup()
       const props = renderToolbar()

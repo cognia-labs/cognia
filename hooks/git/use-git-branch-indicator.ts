@@ -16,6 +16,10 @@ import {
   type PanelRootTarget,
 } from "@/lib/workspace/panel-follow"
 import { sessionTaskCopies } from "@/lib/workspace/session-root"
+import {
+  sshWorkspaceBindingOfContext,
+  type SessionSshWorkspaceBinding,
+} from "@/lib/terminal/ssh-workspace-binding"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { useSessionExecutionContext } from "@/hooks/workspace/use-session-execution-context"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -41,6 +45,8 @@ export interface BranchIndicator {
    * switcher lists ahead of the workspace's own checkouts.
    */
   taskCopies: WorkspaceRoot[]
+  /** The folder on an SSH host the conversation works in. It has no root here. */
+  ssh: SessionSshWorkspaceBinding | null
   /** Pin to the current root, or resume following the conversation. */
   togglePin: () => void
 }
@@ -86,6 +92,7 @@ export function useGitBranchIndicator(): BranchIndicator {
     () => sessionTaskCopies(executionContext, activeProject),
     [executionContext, activeProject]
   )
+  const ssh = useMemo(() => sshWorkspaceBindingOfContext(executionContext), [executionContext])
   const target = useMemo(
     () =>
       boundPanelRoot(followed, rootDir, (root) => taskCopies.some((copy) => copy.path === root)),
@@ -102,6 +109,7 @@ export function useGitBranchIndicator(): BranchIndicator {
     followed,
     target,
     taskCopies,
+    ssh,
     // Pin the repository actually on screen, unpin outright.
     //
     // Pinning is deliberately recorded even when it equals the root being

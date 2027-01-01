@@ -38,9 +38,12 @@
  *    timeline hides its graph view, which has no width to draw in. A picked
  *    commit closes the timeline and opens in a drawer, never behind it.
  *
- * Deliberately absent: remotes, tags, compare and interactive rebase. Each is
- * a multi-field or multi-pane editing surface, and offering a trigger that
- * opens an unusable dialog is worse than not offering it. Worktrees and stacks
+ * Deliberately absent: the tools of `SOURCE_CONTROL_TOOLS`
+ * (`lib/git/capabilities.ts`), such as remotes, tags, compare and interactive
+ * rebase. Each is a multi-field or multi-pane editing surface, and offering a
+ * trigger that opens an unusable dialog is worse than not offering it. "What
+ * works here" in the "more" menu names them, and asks the desktop window to go
+ * on with one, in the repository, branch and file on this screen. Worktrees and stacks
  * are here through the repository navigator, whose inventory degrades to cards
  * below 640px on its own measured width.
  */
@@ -58,6 +61,8 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   HistoryIcon,
+  ListChecksIcon,
+  MonitorIcon,
   MoreHorizontalIcon,
   PackageIcon,
   RefreshCwIcon,
@@ -69,6 +74,7 @@ import {
 import { AgentChangesView } from "@/components/source-control/agent-changes/agent-changes-view"
 import { BranchHeader } from "@/components/source-control/branch-header"
 import { RepositoryNavigator } from "@/components/source-control/repository-navigator"
+import { CapabilitiesSheet } from "@/components/source-control/capabilities/capabilities-sheet"
 import { ChangesView } from "@/components/source-control/changes-view"
 import { CommitBox } from "@/components/source-control/commit-box"
 import { CommitDetail } from "@/components/source-control/commit-detail"
@@ -89,6 +95,7 @@ import { RepositoryOverviewList } from "@/components/source-control/repository-o
 import { RootSwitcher } from "@/components/source-control/root-switcher"
 import { StashPanel } from "@/components/source-control/stash-panel"
 import {
+  ExpectedBranchBanner,
   NetworkOperationBanner,
   SequencerBanner,
   StaleStatusBanner,
@@ -121,6 +128,7 @@ import {
 } from "@/components/ui/empty"
 import { useGitActions } from "@/hooks/git/use-git-actions"
 import { useGitRepo } from "@/hooks/git/use-git-repo"
+import { useHandoff } from "@/hooks/git/use-handoff"
 import { useRepositoryOptions } from "@/hooks/git/use-repository-options"
 import { useRepositoryOverview } from "@/hooks/git/use-repository-overview"
 import { usePluginRepositories } from "@/hooks/scm/use-plugin-repositories"
@@ -140,11 +148,14 @@ interface SourceControlMobileBodyProps {
   initialDiffOpen?: boolean
   /** Open on Agent changes with this changeset's detail (a `?changeset=` link). */
   initialChangesetId?: string | null
+  /** The branch the link was made on. */
+  expectedBranch?: string | null
 }
 
 export function SourceControlMobileBody({
   initialDiffOpen = false,
   initialChangesetId = null,
+  expectedBranch = null,
 }: SourceControlMobileBodyProps) {
   const t = useTranslations("sourceControl")
   const {
@@ -201,6 +212,8 @@ export function SourceControlMobileBody({
   const [lfsOpen, setLfsOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
+  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
+  const handoff = useHandoff()
 
   // Hooks before the early returns below.
   const skeletonVisible = useDeferredLoading(!status && !loadError, { key: rootDir })
@@ -576,6 +589,29 @@ export function SourceControlMobileBody({
               <UserRoundCheckIcon className="size-4" />
               {t("identity.panel.title")}
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {handoff.available ? (
+              <DropdownMenuItem
+                className="min-h-11"
+                disabled={handoff.sending}
+                onSelect={() => void handoff.offer()}
+                data-testid="sc-mobile-handoff"
+              >
+                <MonitorIcon className="size-4" />
+                {t("handoff.offer")}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem
+              className="min-h-11"
+              onSelect={(e) => {
+                e.preventDefault()
+                setCapabilitiesOpen(true)
+              }}
+              data-testid="sc-mobile-capabilities"
+            >
+              <ListChecksIcon className="size-4" />
+              {t("capabilities.title")}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
@@ -592,7 +628,13 @@ export function SourceControlMobileBody({
         onRetry={() => void refreshSafely()}
         density="touch"
       />
-      <WriteUnavailableBanner density="touch" />
+      <WriteUnavailableBanner density="touch" onDetails={() => setCapabilitiesOpen(true)} />
+      <ExpectedBranchBanner
+        expected={expectedBranch}
+        branch={status?.branch ?? null}
+        actions={actions}
+        density="touch"
+      />
 
       <LayoutGroup id={tabGroup}>
         <div
@@ -786,6 +828,11 @@ export function SourceControlMobileBody({
         actions={actions}
       />
       <LfsPanel open={lfsOpen} onOpenChange={setLfsOpen} rootDir={rootDir} actions={actions} />
+      <CapabilitiesSheet
+        open={capabilitiesOpen}
+        onOpenChange={setCapabilitiesOpen}
+        layout="compact"
+      />
       <IdentityPanel open={identityOpen} onOpenChange={setIdentityOpen} rootDir={rootDir} />
       <StashPanel
         open={stashOpen}

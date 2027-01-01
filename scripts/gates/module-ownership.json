@@ -492,6 +492,7 @@
         "hooks/git/use-monaco-active-theme.ts",
         "hooks/git/use-session-turn-reviews.ts",
         "lib/git/ai-review.ts",
+        "lib/git/capabilities.ts",
         "lib/git/change-paths.ts",
         "lib/git/commands.ts",
         "lib/git/conversation-scope.ts",
@@ -1013,6 +1014,7 @@
         "components/source-control/hunk-actions.ts",
         "components/source-control/review-scope-picker.tsx",
         "components/source-control/root-switcher.tsx",
+        "components/source-control/ssh-repository/ssh-agent-changes.tsx",
         "components/source-control/status-decoration.ts"
       ]
     },

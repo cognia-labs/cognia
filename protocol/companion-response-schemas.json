@@ -25237,6 +25237,9 @@
     "session_set_attention": {
       "type": "null"
     },
+    "source_control_handoff_offer": {
+      "$ref": "#/$defs/NullResult"
+    },
     "session_attach": {
       "$ref": "#/$defs/LegacyResult"
     },

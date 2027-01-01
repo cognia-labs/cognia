@@ -128,8 +128,9 @@ it("maps the memory workspace filter and preserves a deep-linked git drawer", ()
     initialSelectedId: "memory-1",
     projectId: "workspace-1",
   })
-  render(<Git initialDiffOpen />)
-  expect(record).toHaveBeenCalledWith("git", { initialDiffOpen: true })
+  render(<Git initialDiffOpen initialTool="compare" expectedBranch="feat/a" />)
+  // A phone has no compare view to open; the branch it still checks.
+  expect(record).toHaveBeenCalledWith("git", { initialDiffOpen: true, expectedBranch: "feat/a" })
 })
 
 it("forwards the same squad route and the workflow its runs belong to", () => {

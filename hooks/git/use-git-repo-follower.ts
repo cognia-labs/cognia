@@ -24,6 +24,8 @@ import { useGitStore } from "@/stores/git/git-store"
 // snap an ad-hoc git-panel rebind back.
 // Reset between tests via `__resetGitRepoFollower`.
 let lastBoundProjectRoot: string | null = null
+/** What it holds for a conversation that works on an SSH host. */
+const ELSEWHERE = ""
 
 /** Test-only: reset the module-scoped workspace-follow guard. */
 export function __resetGitRepoFollower(): void {
@@ -31,7 +33,7 @@ export function __resetGitRepoFollower(): void {
 }
 
 export function useGitRepoFollower(): void {
-  const { available: shown, rootDir, followed } = useGitBranchIndicator()
+  const { available: shown, rootDir, followed, ssh } = useGitBranchIndicator()
   useRuntimeSnapshot()
   // A desktop app connected to another host works on that host's workspaces,
   // which no folder of this machine names. The panel binds those itself.
@@ -41,14 +43,17 @@ export function useGitRepoFollower(): void {
   // Re-bind when the resolved target moves. The tracker holds the last target
   // we bound (not `rootDir`) so a manual git-panel rebind to an ad-hoc repo is
   // not snapped back — only an actual change of target re-binds. A target of
-  // null leaves the current binding untouched.
+  // null leaves the current binding untouched, unless the conversation works on
+  // an SSH host: the repository of the one before it is not where its work is.
+  const elsewhere = ssh !== null
   useEffect(() => {
     if (!available) return
-    if (followed.root && followed.root !== lastBoundProjectRoot) {
-      lastBoundProjectRoot = followed.root
-      setRootDir(followed.root)
+    const next = followed.root ?? (elsewhere ? ELSEWHERE : null)
+    if (next !== null && next !== lastBoundProjectRoot) {
+      lastBoundProjectRoot = next
+      setRootDir(next || null)
     }
-  }, [available, followed.root, setRootDir])
+  }, [available, elsewhere, followed.root, setRootDir])
 
   // Own the native fs watcher + subscription for the bound repo.
   useEffect(() => {

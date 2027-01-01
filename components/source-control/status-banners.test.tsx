@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useGitStore } from "@/stores/git/git-store"
 import {
+  ExpectedBranchBanner,
   NetworkOperationBanner,
   SequencerBanner,
   StaleStatusBanner,
@@ -207,5 +208,58 @@ describe("WriteUnavailableBanner", () => {
       "This device is missing the Remote control permission."
     )
     expect(mockGate).toHaveBeenCalledWith("git_commit")
+  })
+
+  it("offers what does work, where there is a place that says so", () => {
+    mockWriteVerdict = { available: false, reason: "No permission." }
+    const onDetails = jest.fn()
+    const { rerender } = render(<WriteUnavailableBanner onDetails={onDetails} />)
+    fireEvent.click(screen.getByTestId("sc-write-unavailable-details"))
+    expect(onDetails).toHaveBeenCalled()
+    rerender(<WriteUnavailableBanner />)
+    expect(screen.queryByTestId("sc-write-unavailable-details")).toBeNull()
+  })
+})
+
+describe("ExpectedBranchBanner", () => {
+  const actions = (can = true) => ({ checkout: jest.fn(async () => null), can: () => can })
+  const banner = () => screen.queryByTestId("sc-expected-branch")
+
+  it("says the checkout is on another branch than the link, and switches", () => {
+    const given = actions()
+    render(<ExpectedBranchBanner expected="feat/a" branch="dev" actions={given} />)
+    expect(banner()).toHaveTextContent("dev")
+    expect(banner()).toHaveTextContent("feat/a")
+    fireEvent.click(screen.getByTestId("sc-expected-branch-switch"))
+    expect(given.checkout).toHaveBeenCalledWith("feat/a")
+  })
+
+  it("keeps quiet without a branch to expect, or before the checkout was read", () => {
+    const { rerender } = render(
+      <ExpectedBranchBanner expected={null} branch="dev" actions={actions()} />
+    )
+    expect(banner()).toBeNull()
+    rerender(<ExpectedBranchBanner expected="feat/a" branch={null} actions={actions()} />)
+    expect(banner()).toBeNull()
+  })
+
+  it("does not come back once the checkout was on it: leaving it is a choice", () => {
+    const given = actions()
+    const { rerender } = render(
+      <ExpectedBranchBanner expected="feat/a" branch="feat/a" actions={given} />
+    )
+    rerender(<ExpectedBranchBanner expected="feat/a" branch="dev" actions={given} />)
+    expect(banner()).toBeNull()
+  })
+
+  it("goes when the person stays where they are", async () => {
+    render(<ExpectedBranchBanner expected="feat/a" branch="dev" actions={actions()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Stay" }))
+    await waitFor(() => expect(banner()).toBeNull())
+  })
+
+  it("does not offer a switch this device may not make", () => {
+    render(<ExpectedBranchBanner expected="feat/a" branch="dev" actions={actions(false)} />)
+    expect(screen.getByTestId("sc-expected-branch-switch")).toBeDisabled()
   })
 })

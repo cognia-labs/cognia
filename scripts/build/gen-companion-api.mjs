@@ -676,7 +676,7 @@ const HOST_CATEGORIES = [
     // shell through the Host for a human at the device (ADR-0234), and
     // neither is a workflow.
     pattern:
-      /^(browser_|codeserver_|remote_desktop_|environment_|sandbox_snapshot_|sandbox_preview_|file_|fs_|git_|github_workspace_|plugin_media_|video_|project_environment_|project_mutate$|code_snapshot_|code_checkout_|code_result_|sftp_|terminal_|lsp_|ensure_dir$|ensure_dir_confined$|ensure_system_lsp_host$|read_agent_config$|read_project_mcp_config$|write_agent_config$|read_text_file$|write_text_file$|write_text_file_confined$|default_export_dir$)/,
+      /^(browser_|codeserver_|remote_desktop_|environment_|sandbox_snapshot_|sandbox_preview_|file_|fs_|git_|source_control_|github_workspace_|plugin_media_|video_|project_environment_|project_mutate$|code_snapshot_|code_checkout_|code_result_|sftp_|terminal_|lsp_|ensure_dir$|ensure_dir_confined$|ensure_system_lsp_host$|read_agent_config$|read_project_mcp_config$|write_agent_config$|read_text_file$|write_text_file$|write_text_file_confined$|default_export_dir$)/,
   },
   {
     id: "system",

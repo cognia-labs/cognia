@@ -3,7 +3,15 @@
  */
 
 jest.mock("@/components/source-control/source-control-panel", () => ({
-  SourceControlPanel: () => <div data-testid="sc-desktop-stub" />,
+  SourceControlPanel: ({
+    initialChangesetId,
+    initialTool,
+    expectedBranch,
+  }: Record<string, string | null>) => (
+    <div data-testid="sc-desktop-stub">
+      {[initialChangesetId, initialTool, expectedBranch].map(String).join(" ")}
+    </div>
+  ),
 }))
 jest.mock("@/components/mobile/source-control/source-control-mobile-body", () => ({
   SourceControlMobileBody: ({ initialDiffOpen }: { initialDiffOpen?: boolean }) => (
@@ -100,6 +108,17 @@ describe("SourceControlPage", () => {
     params = new URLSearchParams({ root: "/repo" })
     render(<SourceControlPage />)
     expect(screen.getByTestId("sc-mobile-stub")).toHaveAttribute("data-initial-diff-open", "false")
+  })
+
+  it("hands over the tool and the branch of a link another device made", () => {
+    params = new URLSearchParams({ root: "/repo", branch: "feat/a", tool: "compare" })
+    const { rerender } = render(<SourceControlPage />)
+    expect(screen.getByTestId("sc-desktop-stub")).toHaveTextContent("null compare feat/a")
+
+    // A tool this version does not know opens the page, not an error.
+    params = new URLSearchParams({ root: "/repo", tool: "teleport" })
+    rerender(<SourceControlPage />)
+    expect(screen.getByTestId("sc-desktop-stub")).toHaveTextContent("null null null")
   })
 
   it("re-selects when only the file changes, and accepts a file without a root", () => {

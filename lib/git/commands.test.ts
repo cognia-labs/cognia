@@ -930,6 +930,12 @@ describe("a pinned Git call target", () => {
     expect(sourceControlHref("/repo", { path: "src/a.ts", staged: true }, "cs-1")).toBe(
       "/source-control?root=%2Frepo&path=src%2Fa.ts&staged=1&changeset=cs-1"
     )
+    expect(
+      sourceControlHref("/repo", undefined, undefined, { branch: "feat/a b", tool: "compare" })
+    ).toBe("/source-control?root=%2Frepo&branch=feat%2Fa%20b&tool=compare")
+    expect(sourceControlHref("/repo", undefined, undefined, { branch: null })).toBe(
+      "/source-control?root=%2Frepo"
+    )
   })
 })
 

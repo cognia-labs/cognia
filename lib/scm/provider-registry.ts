@@ -1,7 +1,8 @@
 /**
- * The source control systems plugins have brought along. Git is not among
- * them: it is what Source Control is built on, and these are shown beside it,
- * read only.
+ * The source control systems plugins have brought along, and the repository of
+ * a conversation that works on an SSH host. The Git of this machine is not
+ * among them: it is what Source Control is built on, and these are shown
+ * beside it, read only.
  */
 
 import type {
@@ -12,12 +13,14 @@ import type {
   PluginScmRepository,
   PluginScmSnapshot,
 } from "@cognia/plugin-contract/lib/plugin/api/source-control-api"
+import type { GitDiff } from "@cognia/plugin-contract/types/git/index"
 
-/** A plugin's provider as the page uses it: what it answers has been checked. */
+/** A provider as the page uses it: what a plugin's answers has been checked. */
 export interface ScmProvider {
   /** `<pluginId>:<id>` */
   id: string
-  pluginId: string
+  /** `null` for the one Cognia brings itself: the folder on an SSH host. */
+  pluginId: string | null
   label: string
   actions: readonly PluginScmAction[]
   listRepositories(signal: AbortSignal): Promise<PluginScmRepository[]>
@@ -26,10 +29,12 @@ export interface ScmProvider {
   readDiff?(
     target: { repositoryId: string; groupId: string; path: string },
     signal: AbortSignal
-  ): Promise<PluginScmDiff>
+  ): Promise<PluginScmDiff | GitDiff>
   runAction(actionId: string, target: PluginScmActionTarget): Promise<void>
   /** Missing when the provider does not say that something changed. */
   onDidChange?(listener: (event: PluginScmChangeEvent) => void): () => void
+  /** Look again this often, whatever `onDidChange` says. */
+  pollMs?: number
 }
 
 let providers: readonly ScmProvider[] = []

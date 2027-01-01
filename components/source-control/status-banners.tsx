@@ -15,6 +15,8 @@
  *  - `WriteUnavailableBanner`: this device can read the repository but not
  *    change it (a paired phone without the grant, or the host's approval
  *    lease). Every write control is disabled then; this says why once.
+ *  - `ExpectedBranchBanner`: the page was opened from a link made on another
+ *    branch, as a paired device hands one on, and the checkout has moved since.
  *
  * Shared by the desktop panel and the phone body. The phone had neither, so a
  * rebase stopped on a conflict left it with no way to continue or abort and a
@@ -27,7 +29,13 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion } from "motion/react"
-import { AlertTriangleIcon, GitMergeIcon, LockIcon, RefreshCwIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  GitBranchIcon,
+  GitMergeIcon,
+  LockIcon,
+  RefreshCwIcon,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
@@ -350,7 +358,15 @@ export function StaleStatusBanner({
  * same `git.write` grant and the same approval lease, so one sentence covers
  * them all instead of a tooltip per button that a touch screen cannot show.
  */
-export function WriteUnavailableBanner({ density = "compact" }: { density?: Density }) {
+export function WriteUnavailableBanner({
+  density = "compact",
+  onDetails,
+}: {
+  density?: Density
+  /** Show what does work from this device. */
+  onDetails?: () => void
+}) {
+  const t = useTranslations("sourceControl")
   const gate = useWorkspaceCommandGate()
   const verdict = gate("git_commit")
   const touch = density === "touch"
@@ -365,9 +381,79 @@ export function WriteUnavailableBanner({ density = "compact" }: { density?: Dens
           data-testid="sc-write-unavailable-banner"
         >
           <LockIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-          <span className="min-w-0">{verdict.reason}</span>
+          <span className="min-w-0 flex-1">{verdict.reason}</span>
+          {onDetails ? (
+            <Button
+              variant="link"
+              className={cn("h-auto shrink-0 p-0 text-xs", touch && "min-h-8")}
+              onClick={onDetails}
+              data-testid="sc-write-unavailable-details"
+            >
+              {t("capabilities.title")}
+            </Button>
+          ) : null}
         </p>
       </div>
+    </Reveal>
+  )
+}
+
+export function ExpectedBranchBanner({
+  expected,
+  branch,
+  actions,
+  density = "compact",
+}: {
+  expected: string | null
+  branch: string | null
+  actions: Pick<UseGitActionsResult, "checkout"> & Partial<Pick<UseGitActionsResult, "can">>
+  density?: Density
+}) {
+  const t = useTranslations("sourceControl.handoff")
+  const busy = useGitStore((s) => s.ops.checkout)
+  // Once the checkout was on it, another branch is the person's own choice.
+  const [settled, setSettled] = useState(false)
+  if (!settled && expected !== null && branch === expected) setSettled(true)
+  const button = density === "touch" ? "h-11 px-3.5" : "h-7 px-2.5"
+
+  return (
+    <Reveal
+      show={!settled && expected !== null && branch !== null && branch !== expected}
+      id="expected-branch"
+    >
+      <Notice
+        tone="neutral"
+        role="status"
+        density={density}
+        testId="sc-expected-branch"
+        icon={<GitBranchIcon />}
+        title={t("otherBranch", { branch: branch ?? "" })}
+        detail={t("otherBranchDetail", { branch: expected ?? "" })}
+        detailTitle={expected ?? undefined}
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={cn("text-xs text-muted-foreground", button)}
+              onClick={() => setSettled(true)}
+            >
+              {t("stay")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className={cn("text-xs", button)}
+              disabled={busy || !(actions.can?.("git_checkout_branch") ?? true)}
+              onClick={() => void actions.checkout(expected!)}
+              data-testid="sc-expected-branch-switch"
+            >
+              {busy ? <Spinner className="size-3" /> : null}
+              {t("switch")}
+            </Button>
+          </>
+        }
+      />
     </Reveal>
   )
 }

@@ -344,6 +344,7 @@ mod tests {
         ("session_mark_unread", OutputShape::Scalar(ScalarShape::Null)),
         ("session_message_find", OutputShape::Declared(RootType::Object)),
         ("session_set_attention", OutputShape::Scalar(ScalarShape::Null)),
+        ("source_control_handoff_offer", OutputShape::Scalar(ScalarShape::Null)),
         ("team_run_start", OutputShape::Declared(RootType::Object)),
         ("session_reference_search", OutputShape::Declared(RootType::Object)),
         ("session_reference_snapshot", OutputShape::Declared(RootType::Object)),

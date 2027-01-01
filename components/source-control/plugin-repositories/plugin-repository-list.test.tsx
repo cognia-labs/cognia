@@ -122,6 +122,15 @@ describe("PluginRepositoryList", () => {
     })
   })
 
+  it("names no plugin for a repository the app itself shows", async () => {
+    show({ rows: [row({ provider: provider({ pluginId: null }) })] })
+    expect(screen.getByText("Acme VCS")).not.toHaveAttribute("title")
+    await pick("plugin-actions-group-open", "submit")
+    const question = await screen.findByTestId("plugin-action-confirm")
+    expect(question).toHaveTextContent("Send it all?")
+    expect(question).not.toHaveTextContent("Plugin")
+  })
+
   it("asks about a destructive action by itself, and drops it on no", async () => {
     const shown = row()
     const { refresh } = show({ rows: [shown] })

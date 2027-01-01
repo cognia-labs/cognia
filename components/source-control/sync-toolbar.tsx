@@ -36,6 +36,7 @@ import {
   HistoryIcon,
   LayersIcon,
   MoreHorizontalIcon,
+  ListChecksIcon,
   PackageIcon,
   RefreshCwIcon,
   ScissorsIcon,
@@ -101,6 +102,8 @@ interface SyncToolbarProps {
   onOpenSubmodules?: () => void
   onOpenLfs?: () => void
   onOpenIdentity?: () => void
+  /** What works from a device that is connected to another machine. */
+  onOpenCapabilities?: () => void
   onRefresh: () => void
   /** What is synced (the branch), joined to the front of the sync button. */
   lead?: ReactNode
@@ -137,6 +140,7 @@ export function SyncToolbar({
   onOpenSubmodules = () => {},
   onOpenLfs = () => {},
   onOpenIdentity = () => {},
+  onOpenCapabilities,
   onRefresh,
   lead,
   dense = false,
@@ -543,6 +547,18 @@ export function SyncToolbar({
             )}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
+          {onOpenCapabilities ? (
+            <DropdownMenuItem
+              onSelect={(e) => {
+                e.preventDefault()
+                onOpenCapabilities()
+              }}
+              data-testid="more-capabilities"
+            >
+              <ListChecksIcon className="size-3.5" />
+              {t("capabilities.title")}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem onSelect={onRefresh} data-testid="more-refresh">
             <RefreshCwIcon className="size-3.5" />
             {t("actions.refresh")}

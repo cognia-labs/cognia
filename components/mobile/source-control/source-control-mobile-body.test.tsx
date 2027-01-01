@@ -146,6 +146,12 @@ jest.mock("@/components/source-control/identity-panel", () => ({
   IdentityPanel: ({ open }: { open: boolean }) =>
     open ? <div data-testid="identity-panel" /> : null,
 }))
+jest.mock("@/components/source-control/capabilities/capabilities-sheet", () => ({
+  CapabilitiesSheet: ({ open, layout }: { open: boolean; layout: string }) =>
+    open ? <div data-testid="capabilities-stub">{layout}</div> : null,
+}))
+const mockHandoff = { available: false, sending: false, offer: jest.fn(async () => {}) }
+jest.mock("@/hooks/git/use-handoff", () => ({ useHandoff: () => mockHandoff }))
 jest.mock("@/components/source-control/diff-pane", () => ({
   DiffPane: ({ path, density }: { path: string; density: string }) => (
     <div data-testid="diff-pane">{`${path}:${density}`}</div>
@@ -259,6 +265,7 @@ beforeEach(() => {
   repo.available = true
   repo.rootDir = "/repo"
   repo.remote = false
+  mockHandoff.available = false
   storeState = {
     repoState: { isRepo: true },
     status: status(),
@@ -699,4 +706,28 @@ describe("with a plugin's repository", () => {
     await act(async () => void fireEvent.click(screen.getByTestId("sc-mobile-refresh")))
     expect(mockRefreshPlugins).toHaveBeenCalled()
   })
+})
+
+it("says what works here from the menu, and hands on to a computer that can be asked", async () => {
+  const user = userEvent.setup()
+  mockHandoff.available = true
+  render(<SourceControlMobileBody />)
+  await user.click(screen.getByTestId("sc-mobile-more"))
+  await user.click(await screen.findByTestId("sc-mobile-capabilities"))
+  expect(screen.getByTestId("capabilities-stub")).toHaveTextContent("compact")
+  await user.click(screen.getByTestId("sc-mobile-handoff"))
+  expect(mockHandoff.offer).toHaveBeenCalledWith()
+})
+
+it("does not offer a computer that cannot be asked", async () => {
+  const user = userEvent.setup()
+  render(<SourceControlMobileBody />)
+  await user.click(screen.getByTestId("sc-mobile-more"))
+  await screen.findByTestId("sc-mobile-capabilities")
+  expect(screen.queryByTestId("sc-mobile-handoff")).not.toBeInTheDocument()
+})
+
+it("offers the branch of the link while the checkout is on another", () => {
+  render(<SourceControlMobileBody expectedBranch="feat/a" />)
+  expect(screen.getByTestId("sc-expected-branch")).toHaveTextContent("feat/a")
 })

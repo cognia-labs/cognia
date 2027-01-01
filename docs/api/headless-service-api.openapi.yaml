@@ -110066,6 +110066,106 @@ paths:
         "503":
           $ref: "#/components/responses/RpcProblem503"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/source_control_handoff_offer:
+    post:
+      operationId: internalRpcSourceControlHandoffOffer
+      tags:
+        - headless-rpc
+      summary: source_control_handoff_offer (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "Offer the person at this Host's desktop window to go on in Source Control where the device is: the same
+                repository, branch and file, or one of the tools a small screen has no room for. The window asks before
+                it opens anything."
+              required:
+                - workspaceId
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: A workspace of `git_workspace_list`.
+                relativePath:
+                  type: string
+                  maxLength: 4096
+                  description: The repository's folder inside the workspace; empty for the workspace itself.
+                branch:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: The branch the device shows. The window says so when the checkout is on another one by then.
+                file:
+                  type: object
+                  required:
+                    - path
+                    - staged
+                  properties:
+                    path:
+                      type: string
+                      minLength: 1
+                      maxLength: 4096
+                    staged:
+                      type: boolean
+                  additionalProperties: false
+                tool:
+                  type: string
+                  enum:
+                    - blame
+                    - clone
+                    - compare
+                    - rebase
+                    - remotes
+                    - restore
+                    - review
+                    - tags
+                  description: What to open there.
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/spawn_external_agent:
     post:
       operationId: internalRpcSpawnExternalAgent
@@ -143071,6 +143171,7 @@ components:
           - skills_scan_native
           - skills_uninstall
           - skills_uninstall_native
+          - source_control_handoff_offer
           - spawn_external_agent
           - ssh_host_profiles_delete
           - ssh_host_profiles_list
@@ -143710,10 +143811,10 @@ x-cognia-generated:
     - scripts/build/companion-route-contracts.mjs
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1102
-  generatedRequestSchemaCount: 1102
+  internalCommandCount: 1103
+  generatedRequestSchemaCount: 1103
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1102
+  contractRequestSchemaCount: 1103
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1102
+  generatedResponseSchemaCount: 1103
   loopbackOnly: true

@@ -24,7 +24,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { GitCompareArrowsIcon, RefreshCwIcon, ServerOffIcon } from "lucide-react"
 
-import { AgentChangesView } from "@/components/source-control/agent-changes/agent-changes-view"
+import { SshAgentChanges } from "@/components/source-control/ssh-repository/ssh-agent-changes"
 import { SshWorkspaceTrustControl } from "@/components/terminal/ssh-workspace/ssh-workspace-trust-control"
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
@@ -41,18 +41,13 @@ import { listAgentTeamRuns } from "@/lib/db/agent-team-runtime"
 import { getDb } from "@/lib/db/schema"
 import { getSession } from "@/lib/db/sessions"
 import type { ModuleSlotProps } from "@/lib/modules/manifest-types"
-import { createRemoteGitScmHost } from "@/lib/scm/remote/remote-git-host"
-import { createRemoteSourceControlService } from "@/lib/scm/remote/remote-source-control"
 import {
   readSshSquadRunState,
   resumeParkedSshSquadRun,
   type ParkedSshSquadRun,
   type SshSquadResumeOutcome,
 } from "@/lib/squads/squad/ssh-squad-resume"
-import { sshSquadOwnerId } from "@/lib/squads/workspace/ssh-workspace-controller"
-import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import { useSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
-import { createSshWorkspaceGit } from "@/lib/terminal/ssh-workspace-git"
 import { remoteWorkspaceOf } from "@/lib/workspace/remote-workspace-inheritance"
 import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
@@ -147,34 +142,10 @@ function SshSquadFooterBody({
               {t("changes.description", { folder: binding.remoteRoot })}
             </SheetDescription>
           </SheetHeader>
-          {changesOpen ? <RemoteAgentChanges binding={binding} /> : null}
+          {changesOpen ? <SshAgentChanges binding={binding} /> : null}
         </SheetContent>
       </Sheet>
     </Surface>
-  )
-}
-
-/** The folder's changesets, read and integrated through the host's Git. */
-function RemoteAgentChanges({ binding }: { binding: SessionSshWorkspaceBinding }) {
-  const remote = useMemo(() => {
-    const channel = createSshWorkspaceGit(binding)
-    // No member worktree is captured from here: the run captures its own.
-    const host = createRemoteGitScmHost(channel, {
-      workspace: () => null,
-      isSensitivePath: isSensitiveResourcePath,
-      ownerId: sshSquadOwnerId,
-    })
-    return { host, service: createRemoteSourceControlService(channel, host) }
-  }, [binding])
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <AgentChangesView
-        rootDir={binding.remoteRoot}
-        projectId={null}
-        host={remote.host}
-        service={remote.service}
-      />
-    </div>
   )
 }
 

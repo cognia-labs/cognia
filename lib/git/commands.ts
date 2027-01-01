@@ -23,6 +23,7 @@ import {
   resolveOperationAvailability,
   resolveUserActionAvailability,
 } from "@/lib/runtime/operation-availability"
+import type { SourceControlTool } from "./capabilities"
 import { languageFromPath } from "./language-map"
 import {
   gitTargetArgs,
@@ -1455,11 +1456,17 @@ export const SOURCE_CONTROL_STAGED_PARAM = "staged"
 /** `?changeset=` on `/source-control`: open Agent changes on that changeset. */
 export const SOURCE_CONTROL_CHANGESET_PARAM = "changeset"
 
+/** `?branch=` on `/source-control`: the branch the link was made on. */
+export const SOURCE_CONTROL_BRANCH_PARAM = "branch"
+/** `?tool=` on `/source-control`: open one of the page's tools. */
+export const SOURCE_CONTROL_TOOL_PARAM = "tool"
+
 /** Build a `/source-control` route URL bound to a repository root, file selection, or changeset. */
 export function sourceControlHref(
   target: string | null,
   selection?: SourceControlSelection,
-  changesetId?: string
+  changesetId?: string,
+  handoff: { branch?: string | null; tool?: SourceControlTool } = {}
 ): string {
   const query: string[] = []
   if (target) query.push(`${SOURCE_CONTROL_ROOT_PARAM}=${encodeURIComponent(target)}`)
@@ -1470,5 +1477,9 @@ export function sourceControlHref(
   if (changesetId) {
     query.push(`${SOURCE_CONTROL_CHANGESET_PARAM}=${encodeURIComponent(changesetId)}`)
   }
+  if (handoff.branch) {
+    query.push(`${SOURCE_CONTROL_BRANCH_PARAM}=${encodeURIComponent(handoff.branch)}`)
+  }
+  if (handoff.tool) query.push(`${SOURCE_CONTROL_TOOL_PARAM}=${handoff.tool}`)
   return query.length > 0 ? `${SOURCE_CONTROL_PATH}?${query.join("&")}` : SOURCE_CONTROL_PATH
 }

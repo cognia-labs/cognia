@@ -1,6 +1,6 @@
 "use client"
 
-/** Both sides of a file as a plugin's provider answers them, to read only. */
+/** What changed in a file, as its provider answers it, to read only. */
 
 import { useMemo, type ReactNode } from "react"
 import { useGitRead } from "@/hooks/git/use-git-read"
@@ -38,19 +38,17 @@ export function PluginDiffPane({
     { revision: snapshot }
   )
   const waiting = useDeferredLoading(read.loading, { key: readKey })
-  const diff = useMemo<GitDiff | null>(
-    () =>
-      read.data
-        ? {
-            path,
-            oldContent: read.data.before ?? "",
-            newContent: read.data.after ?? "",
-            hunks: [],
-            isBinary: read.data.binary ?? false,
-          }
-        : null,
-    [path, read.data]
-  )
+  const { data } = read
+  const diff = useMemo<GitDiff | null>(() => {
+    if (!data || "hunks" in data) return data ?? null
+    return {
+      path,
+      oldContent: data.before ?? "",
+      newContent: data.after ?? "",
+      hunks: [],
+      isBinary: data.binary ?? false,
+    }
+  }, [path, data])
   const toolbar = (
     <>
       {leading}

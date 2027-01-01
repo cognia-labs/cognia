@@ -65,10 +65,17 @@ crate 的 `error.rs` 定义 `thiserror` 枚举，序列化为 `{ kind, detail }`
 - **恢复视图**（`recovery-panel.tsx`、`git_reflog`）：列出丢弃、删除贮藏、删除分支、硬重置留下的内容，以及分支到过的位置。文件放回原处，提交则以新分支的形式找回。
 - **逐块解决冲突**（`conflict-blocks-view.tsx`）：每处冲突单独决定（我方、对方，或按任一顺序保留两者），并可跳到下一处未解决的冲突。它取代了 D3 中整文件的“两者都要”。
 - **贮藏预览**（`stash-preview.tsx`）：查看贮藏中的文件及其差异，并可只恢复选中的文件。
+- **命名变更列表**（`change-list-dialog.tsx`、`lib/git/change-lists.ts`）：按任务给改动文件分组，按仓库保存在本机。一个列表可单独提交，不受其他已暂存内容影响（`git_commit` 的 `paths`）。
+- **多个仓库**（`repository-overview.tsx`、`hooks/git/use-repository-overview.ts`）：并列显示项目各仓库的分支、改动和同步状态。每次写入仍只针对一个明确的仓库；`multi-commit-dialog.tsx` 逐个提交，并分别说明每个仓库的结果。
+- **当前分支的拉取请求**（`pull-request/`）：在单独的标签页中显示检查、评审、讨论串和合并队列，可在其中回复并解决讨论串。
+- **子模块、Git LFS 与提交身份**（`submodule-panel.tsx`、`lfs-panel.tsx`、`identity-panel.tsx`）：显示提交以谁的身份创建、是否签名，以及每个远端使用哪个账号推送。
+- **其他系统的仓库**：插件通过 `ctx.sourceControl` 接入（`lib/scm/provider-registry.ts`）。除插件声明的操作外一律只读，也不会成为活动仓库，因为所有 Git 写入都以活动仓库为目标。
+- **SSH 文件夹**（`ssh-repository/`）：对话在 SSH 主机的文件夹中工作时，显示该文件夹的分支、改动、差异以及智能体变更。应用对没有安装 Cognia 的主机没有 Git 写命令，因此提交仍在终端中进行，界面会说明这一点。
+- **各处可用的功能**（`lib/git/capabilities.ts`、`capabilities/`）：一份功能清单，列出每项功能需要的命令。配对设备据此说明自己能做什么、不能做的原因。没有手机布局的工具可以转到电脑：`source_control_handoff_offer` 带上仓库、分支、文件和工具，电脑前的用户同意后，桌面窗口打开它们。
 
 ## 超出范围 / 后续
 
-- 多仓库工作区（每个项目一个活跃仓库）和子模块。
 - 用这个UI来支持sidecar VSCode `scm`垫片。
 - `twin/code_repo.rs`迁移到crate的`read.rs`，并汇聚到crate `exec.rs` `github/workspace.rs`。
-- 尚未实现（候选后续）：单次提交的 GPG `-S` 开关（仓库自身的 `commit.gpgsign` 已经生效），以及命名变更列表。
+- 单次提交的 GPG `-S` 开关。仓库自身的 `commit.gpgsign` 已经生效，身份视图会显示能否签名。
+- GitHub 之外的第二个代码托管平台，用于拉取请求和堆叠分支。

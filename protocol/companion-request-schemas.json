@@ -22413,6 +22413,65 @@
       },
       "additionalProperties": false
     },
+    "source_control_handoff_offer": {
+      "type": "object",
+      "description": "Offer the person at this Host's desktop window to go on in Source Control where the device is: the same repository, branch and file, or one of the tools a small screen has no room for. The window asks before it opens anything.",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "A workspace of `git_workspace_list`."
+        },
+        "relativePath": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "The repository's folder inside the workspace; empty for the workspace itself."
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "The branch the device shows. The window says so when the checkout is on another one by then."
+        },
+        "file": {
+          "type": "object",
+          "required": [
+            "path",
+            "staged"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "staged": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "tool": {
+          "type": "string",
+          "enum": [
+            "blame",
+            "clone",
+            "compare",
+            "rebase",
+            "remotes",
+            "restore",
+            "review",
+            "tags"
+          ],
+          "description": "What to open there."
+        }
+      },
+      "additionalProperties": false
+    },
     "spawn_external_agent": {
       "type": "object",
       "required": [

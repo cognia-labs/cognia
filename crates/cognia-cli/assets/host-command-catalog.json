@@ -458,6 +458,11 @@
       "category": "extensions"
     },
     {
+      "id": "source",
+      "title": "Source",
+      "category": "development"
+    },
+    {
       "id": "ssh",
       "title": "Ssh",
       "category": "system"
@@ -105909,6 +105914,84 @@
       "outputTyped": true
     },
     {
+      "name": "source_control_handoff_offer",
+      "category": "development",
+      "resource": "source",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "source_control_handoff_offer (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "description": "Offer the person at this Host's desktop window to go on in Source Control where the device is: the same repository, branch and file, or one of the tools a small screen has no room for. The window asks before it opens anything.",
+        "required": [
+          "workspaceId"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "A workspace of `git_workspace_list`."
+          },
+          "relativePath": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "The repository's folder inside the workspace; empty for the workspace itself."
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "The branch the device shows. The window says so when the checkout is on another one by then."
+          },
+          "file": {
+            "type": "object",
+            "required": [
+              "path",
+              "staged"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "staged": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "blame",
+              "clone",
+              "compare",
+              "rebase",
+              "remotes",
+              "restore",
+              "review",
+              "tags"
+            ],
+            "description": "What to open there."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "spawn_external_agent",
       "category": "agents",
       "resource": "external-agents",
@@ -138811,6 +138894,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "c9cc0e043c38780985fae6acd83631e978add57a8a892df7ec42dd1aa5e4e68d",
-  "executionHash": "1dd4882b77f6dc0e9339d75af74f159fe4b2a9cfdeaf6f12d467876d98394ba4"
+  "catalogHash": "fc08ff94cedb6368be5053f3e16e82a16698ef66e59c91d0826ff36a6120c3cc",
+  "executionHash": "31a2dfd6db6bff689576fcd243f29cfc6c06353f7d9cba964cfe7c1632f5e5f7"
 }

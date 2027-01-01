@@ -21,9 +21,9 @@ describe("the scm manifest", () => {
     for (const file of scm.api ?? []) expect(existsSync(join(process.cwd(), file))).toBe(true)
   })
 
-  it("contributes ctx.changesets as its plugin API, loaded lazily", async () => {
-    expect(scm.pluginApi?.namespaces).toEqual(["changesets"])
+  it("contributes ctx.changesets and ctx.sourceControl, loaded lazily", async () => {
+    expect(scm.pluginApi?.namespaces).toEqual(["changesets", "sourceControl"])
     const { pluginApi } = await scm.pluginApi!.load()
-    expect(Object.keys(pluginApi.namespaces ?? {})).toEqual(["changesets"])
+    expect(Object.keys(pluginApi.namespaces ?? {})).toEqual(["changesets", "sourceControl"])
   })
 })

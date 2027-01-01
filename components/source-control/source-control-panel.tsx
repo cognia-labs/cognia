@@ -47,6 +47,7 @@ import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
+import type { SourceControlTool } from "@/lib/git/capabilities"
 import { commitShell } from "@/lib/git/commit-shell"
 import { parseGitTarget } from "@/lib/git/target"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
@@ -60,6 +61,7 @@ import { useGitStore } from "@/stores/git/git-store"
 import { BranchHeader } from "./branch-header"
 import { ChangesView } from "./changes-view"
 import { AgentChangesView } from "./agent-changes/agent-changes-view"
+import { CapabilitiesSheet } from "./capabilities/capabilities-sheet"
 import { CommitDetail } from "./commit-detail"
 import { CompareRefsSheet } from "./compare-refs-sheet"
 import { ConflictResolver } from "./conflict-resolver"
@@ -76,9 +78,12 @@ import { RootSwitcher } from "./root-switcher"
 import { MultiCommitDialog } from "./multi-commit-dialog"
 import { RepositoryNavigator } from "./repository-navigator"
 import { changeCount, RepositoryOverviewList } from "./repository-overview"
+import { SshRepositoryView } from "./ssh-repository/ssh-repository-view"
+import { useSshRepository } from "./ssh-repository/use-ssh-repository"
 import { StackPanel } from "./stack-panel"
 import { StashPanel } from "./stash-panel"
 import {
+  ExpectedBranchBanner,
   NetworkOperationBanner,
   SequencerBanner,
   StaleStatusBanner,
@@ -142,9 +147,17 @@ export const SOURCE_CONTROL_VIEWS = Object.keys(VIEW_ICON) as SourceControlView[
 export interface SourceControlPanelProps {
   /** Open on Agent changes with this changeset's detail (a `?changeset=` link). */
   initialChangesetId?: string | null
+  /** Open this tool (a `?tool=` link, as a paired device hands one on). */
+  initialTool?: SourceControlTool | null
+  /** The branch the link was made on. */
+  expectedBranch?: string | null
 }
 
-export function SourceControlPanel({ initialChangesetId = null }: SourceControlPanelProps = {}) {
+export function SourceControlPanel({
+  initialChangesetId = null,
+  initialTool = null,
+  expectedBranch = null,
+}: SourceControlPanelProps = {}) {
   const t = useTranslations("sourceControl")
   const tReview = useTranslations("unifiedReview")
   const {
@@ -185,19 +198,27 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       : undefined
   )
 
-  const [cloneOpen, setCloneOpen] = useState(false)
+  const [cloneOpen, setCloneOpen] = useState(initialTool === "clone")
   const [stashOpen, setStashOpen] = useState(false)
   const [stacksOpen, setStacksOpen] = useState(false)
-  const [remoteOpen, setRemoteOpen] = useState(false)
-  const [tagOpen, setTagOpen] = useState(false)
+  const [remoteOpen, setRemoteOpen] = useState(initialTool === "remotes")
+  const [tagOpen, setTagOpen] = useState(initialTool === "tags")
   const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [submodulesOpen, setSubmodulesOpen] = useState(false)
   const [lfsOpen, setLfsOpen] = useState(false)
   const [identityOpen, setIdentityOpen] = useState(false)
-  const [compareOpen, setCompareOpen] = useState(false)
+  const [compareOpen, setCompareOpen] = useState(initialTool === "compare")
   const [worktreesOpen, setWorktreesOpen] = useState(false)
-  const [blameTarget, setBlameTarget] = useState<{ path: string; rev?: string } | null>(null)
-  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
+  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
+  // The page selected the file of the link before it mounted this.
+  const [blameTarget, setBlameTarget] = useState<{ path: string; rev?: string } | null>(
+    initialTool === "blame" && selectedPath ? { path: selectedPath } : null
+  )
+  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(
+    initialTool === "restore" && selectedPath
+      ? { path: selectedPath, staged: selectedStaged }
+      : null
+  )
   const [rebaseBase, setRebaseBase] = useState<string | null>(null)
   const [prevPanelRoot, setPrevPanelRoot] = useState(rootDir)
   if (prevPanelRoot !== rootDir) {
@@ -205,9 +226,10 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
     if (restoreTarget !== null) setRestoreTarget(null)
     if (rebaseBase !== null) setRebaseBase(null)
   }
-  const [timelineOpen, setTimelineOpen] = useState(false)
+  // A rebase starts at a commit, and the history is where one is picked.
+  const [timelineOpen, setTimelineOpen] = useState(initialTool === "rebase")
   const [timelineFile, setTimelineFile] = useState<string | null>(null)
-  const [reviewOpen, setReviewOpen] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(initialTool === "review")
   // Measured, not queried. `useMediaQuery` asked how wide the WINDOW is and
   // answered for the PANE, which is a different number wherever this panel is
   // not the whole screen: nested in a workspace tab it got a side-by-side
@@ -233,6 +255,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   // flashes one. Called before the early returns below, like every hook.
   const skeletonVisible = useDeferredLoading(!status && loadingStatus, { key: rootDir })
   const fade = useReducedMotionTransition(mobileTransition("fast"))
+  const sshRepository = useSshRepository(indicator.ssh)
   const pluginRepositories = usePluginRepositories()
   const withPlugins = hasPluginRepositories(pluginRepositories)
   const [pluginFile, setPluginFile] = useState<PluginFileSelection | null>(null)
@@ -282,6 +305,9 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   }
 
   if (!rootDir) {
+    if (sshRepository) {
+      return <SshRepositoryView repository={sshRepository} repositories={pluginRepositories} />
+    }
     if (remote) {
       return (
         <PluginRepositoriesView repositories={pluginRepositories}>
@@ -414,7 +440,12 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       />
       <NetworkOperationBanner actions={actions} />
       <StaleStatusBanner message={loadError && status ? loadError : null} onRetry={refreshSafely} />
-      <WriteUnavailableBanner />
+      <WriteUnavailableBanner onDetails={() => setCapabilitiesOpen(true)} />
+      <ExpectedBranchBanner
+        expected={expectedBranch}
+        branch={status?.branch ?? null}
+        actions={actions}
+      />
     </>
   )
 
@@ -505,6 +536,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
             onOpenCompare={() => setCompareOpen(true)}
             onOpenWorktrees={() => setWorktreesOpen(true)}
             onOpenStacks={() => setStacksOpen(true)}
+            onOpenCapabilities={remote ? () => setCapabilitiesOpen(true) : undefined}
             onRefresh={refreshSafely}
           />
         }
@@ -757,6 +789,14 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         </motion.div>
       )}
 
+      {cloneDialog}
+      {remote ? (
+        <CapabilitiesSheet
+          open={capabilitiesOpen}
+          onOpenChange={setCapabilitiesOpen}
+          layout="wide"
+        />
+      ) : null}
       <MultiCommitDialog
         open={commitSeveralOpen}
         onOpenChange={setCommitSeveralOpen}

@@ -61,6 +61,20 @@ describe("useGitBranchIndicator", () => {
     expect(result.current.available).toBe(false)
   })
 
+  it("names the folder on an SSH host the conversation works in, and no root for it", () => {
+    const binding = { kind: "ssh", profileId: "box", remoteRoot: "/srv/app" }
+    act(() => {
+      executionContextRef.value = { workspaceBinding: binding }
+      useProjectStore.setState({
+        activeProjectId: "p1",
+        projects: [{ id: "p1", roots: [{ id: "r1", path: "/proj", isPrimary: true }] } as never],
+      })
+    })
+    const { result } = renderHook(() => useGitBranchIndicator())
+    expect(result.current.ssh).toEqual(binding)
+    expect(result.current.followed.root).toBeNull()
+  })
+
   // The chip can be hidden from the bar, so nothing may hang on it being there.
   it("reads the binding and neither makes it nor watches it", async () => {
     act(() => {

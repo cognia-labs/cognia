@@ -66,7 +66,7 @@ Anthropic 在 2026-10-13 发布的《Redesigning source control》介绍了 Scio
 
 ### 4. 一个源码管理端口
 
-`lib/scm/` 在现有 `lib/git/commands.ts` 与任务工作区客户端之上暴露 `SourceControlService`——快照、diff、history、blame、commit、merge、回滚、changeset 与集成。目前 Git 是唯一后端；按类型注册的后端注册表为其他后端留出空间，而不需要第二个门面。本地与远程宿主本来就是传输层的问题，保持不变。
+`lib/scm/` 在现有 `lib/git/commands.ts` 与任务工作区客户端之上暴露 `SourceControlService`——快照、diff、history、blame、commit、merge、回滚、changeset 与集成。Git 是唯一后端。changeset、合并与回滚都是 Git 的概念，因此其他系统的仓库改由 `ctx.sourceControl` 显示（`lib/scm/provider-registry.ts`），不进入这条流水线。本地与远程宿主本来就是传输层的问题，保持不变。
 
 ### 5. Agent Team 通过队列集成
 

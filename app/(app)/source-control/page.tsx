@@ -26,6 +26,10 @@
  * `?changeset=` opens Agent changes on one changeset (ADR-0227): the link a
  * conversation's Conversation changes tab shows once its work was pinned.
  *
+ * `?tool=` opens one of the page's tools, and `?branch=` is the branch the
+ * sender was on: what a paired device hands on to this computer
+ * (`lib/scm/handoff.ts`). The page says so when the checkout has moved on.
+ *
  * Static export note: `useSearchParams()` opts out of static rendering, so the
  * reader sits inside `<Suspense>`. Same idiom as `app/workspace/page.tsx`.
  */
@@ -34,12 +38,15 @@ import RouteBody from "./route-body"
 import { Suspense, useEffect, useRef } from "react"
 import { useSearchParams } from "next/navigation"
 
+import { isSourceControlTool } from "@/lib/git/capabilities"
 import {
+  SOURCE_CONTROL_BRANCH_PARAM,
   SOURCE_CONTROL_CHANGESET_PARAM,
   SOURCE_CONTROL_PATH_PARAM,
   SOURCE_CONTROL_ROOT_PARAM,
   SOURCE_CONTROL_STAGED_PARAM,
-} from "@/lib/global-search/providers/git"
+  SOURCE_CONTROL_TOOL_PARAM,
+} from "@/lib/git/commands"
 import { useGitStore } from "@/stores/git/git-store"
 
 function SourceControlPageInner() {
@@ -48,6 +55,9 @@ function SourceControlPageInner() {
   const requestedPath = searchParams?.get(SOURCE_CONTROL_PATH_PARAM) ?? null
   const requestedStaged = searchParams?.get(SOURCE_CONTROL_STAGED_PARAM) === "1"
   const requestedChangeset = searchParams?.get(SOURCE_CONTROL_CHANGESET_PARAM) ?? null
+  const requestedBranch = searchParams?.get(SOURCE_CONTROL_BRANCH_PARAM) ?? null
+  const toolParam = searchParams?.get(SOURCE_CONTROL_TOOL_PARAM) ?? null
+  const requestedTool = isSourceControlTool(toolParam) ? toolParam : null
   const applied = useRef<string | null>(null)
   const appliedSelection = useRef<string | null>(null)
 
@@ -69,10 +79,12 @@ function SourceControlPageInner() {
 
   return (
     <RouteBody
-      // A new changeset in the URL opens Agent changes on it again.
-      key={requestedChangeset ?? "changes"}
+      // Another changeset or tool in the URL opens the page on it again.
+      key={[requestedChangeset, requestedTool, requestedBranch].join("\u0000")}
       initialDiffOpen={requestedPath !== null}
       initialChangesetId={requestedChangeset}
+      initialTool={requestedTool}
+      expectedBranch={requestedBranch}
     />
   )
 }

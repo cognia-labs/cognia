@@ -1132,5 +1132,69 @@
     "runBy": "The plugin {plugin} does this, with its own permissions.",
     "failed": "{action} failed: {error}",
     "more": "{count, plural, one {# more file} other {# more files}}"
+  },
+  "capabilities": {
+    "title": "What works here",
+    "description": "It depends on the host this device is connected to, on what this device may do there, and on the size of the screen.",
+    "openOnComputer": "Open {name} on the computer",
+    "states": {
+      "works": "Works here",
+      "viewOnly": "To look at only",
+      "computer": "On the computer",
+      "terminal": "In a terminal on the host",
+      "blocked": "Not available"
+    },
+    "reasons": {
+      "computer": "These need more room than this screen has.",
+      "terminal": "Here this folder is read, and the work of agents in it is reviewed and landed. The rest is done in a terminal on that host."
+    },
+    "features": {
+      "changes": "Changes and diffs",
+      "stage": "Stage",
+      "commit": "Commit",
+      "discard": "Discard",
+      "conflicts": "Resolve conflicts",
+      "sync": "Fetch, pull and push",
+      "branches": "Branches",
+      "merge": "Merge and rebase",
+      "stacks": "Stacks",
+      "worktrees": "Worktrees",
+      "history": "History",
+      "stash": "Stashes",
+      "recovery": "Recovery",
+      "pullRequest": "Pull request",
+      "agentChanges": "Agent changes",
+      "submodules": "Submodules",
+      "lfs": "Large files",
+      "identity": "Commit identity",
+      "review": "Review in one view",
+      "compare": "Compare branches",
+      "blame": "Blame",
+      "restore": "Restore a version",
+      "rebase": "Interactive rebase",
+      "tags": "Tags",
+      "remotes": "Remotes",
+      "clone": "Clone"
+    }
+  },
+  "handoff": {
+    "offer": "Continue on the computer",
+    "offerDetail": "Cognia there offers to open the same repository, branch and file.",
+    "sent": "The computer was asked",
+    "sentDetail": "Open Cognia there and choose Open in the note it shows.",
+    "failed": "The computer could not be asked",
+    "received": "Continue from {device}",
+    "receivedUnnamed": "Continue from a paired device",
+    "open": "Open",
+    "otherBranch": "This checkout is on {branch}",
+    "otherBranchDetail": "The device that sent you here was on {branch}.",
+    "stay": "Stay",
+    "switch": "Switch"
+  },
+  "ssh": {
+    "provider": "SSH host",
+    "detached": "No branch",
+    "untrusted": "Trust this folder to read its repository.",
+    "notARepository": "This folder is not a Git repository."
   }
 }

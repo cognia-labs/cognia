@@ -1132,5 +1132,69 @@
     "runBy": "此操作由插件 {plugin} 使用自己的权限执行。",
     "failed": "{action} 失败：{error}",
     "more": "还有 {count} 个文件"
+  },
+  "capabilities": {
+    "title": "这里能做什么",
+    "description": "取决于本设备连接的宿主、本设备在那里的权限，以及屏幕大小。",
+    "openOnComputer": "在电脑上打开{name}",
+    "states": {
+      "works": "这里可用",
+      "viewOnly": "仅可查看",
+      "computer": "在电脑上",
+      "terminal": "在宿主的终端中",
+      "blocked": "不可用"
+    },
+    "reasons": {
+      "computer": "这些功能需要更大的屏幕。",
+      "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该宿主的终端中完成。"
+    },
+    "features": {
+      "changes": "改动与差异",
+      "stage": "暂存",
+      "commit": "提交",
+      "discard": "放弃更改",
+      "conflicts": "解决冲突",
+      "sync": "获取、拉取与推送",
+      "branches": "分支",
+      "merge": "合并与变基",
+      "stacks": "堆叠分支",
+      "worktrees": "工作树",
+      "history": "历史",
+      "stash": "储藏",
+      "recovery": "恢复",
+      "pullRequest": "拉取请求",
+      "agentChanges": "Agent 改动",
+      "submodules": "子模块",
+      "lfs": "大文件",
+      "identity": "提交身份",
+      "review": "统一审阅",
+      "compare": "比较分支",
+      "blame": "追溯",
+      "restore": "还原版本",
+      "rebase": "交互式变基",
+      "tags": "标签",
+      "remotes": "远程仓库",
+      "clone": "克隆"
+    }
+  },
+  "handoff": {
+    "offer": "在电脑上继续",
+    "offerDetail": "电脑上的 Cognia 会提示打开同一仓库、分支和文件。",
+    "sent": "已通知电脑",
+    "sentDetail": "请在电脑上打开 Cognia，并在提示中选择“打开”。",
+    "failed": "无法通知电脑",
+    "received": "继续 {device} 上的工作",
+    "receivedUnnamed": "继续配对设备上的工作",
+    "open": "打开",
+    "otherBranch": "当前检出的分支是 {branch}",
+    "otherBranchDetail": "来源设备当时在 {branch}。",
+    "stay": "保持不变",
+    "switch": "切换"
+  },
+  "ssh": {
+    "provider": "SSH 主机",
+    "detached": "无分支",
+    "untrusted": "信任此文件夹后才能读取其仓库。",
+    "notARepository": "此文件夹不是 Git 仓库。"
   }
 }

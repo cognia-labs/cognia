@@ -72268,6 +72268,50 @@
       "switch": "切换分支",
       "title": "分支"
     },
+    "capabilities": {
+      "description": "取决于本设备连接的宿主、本设备在那里的权限，以及屏幕大小。",
+      "features": {
+        "agentChanges": "Agent 改动",
+        "blame": "追溯",
+        "branches": "分支",
+        "changes": "改动与差异",
+        "clone": "克隆",
+        "commit": "提交",
+        "compare": "比较分支",
+        "conflicts": "解决冲突",
+        "discard": "放弃更改",
+        "history": "历史",
+        "identity": "提交身份",
+        "lfs": "大文件",
+        "merge": "合并与变基",
+        "pullRequest": "拉取请求",
+        "rebase": "交互式变基",
+        "recovery": "恢复",
+        "remotes": "远程仓库",
+        "restore": "还原版本",
+        "review": "统一审阅",
+        "stacks": "堆叠分支",
+        "stage": "暂存",
+        "stash": "储藏",
+        "submodules": "子模块",
+        "sync": "获取、拉取与推送",
+        "tags": "标签",
+        "worktrees": "工作树"
+      },
+      "openOnComputer": "在电脑上打开{name}",
+      "reasons": {
+        "computer": "这些功能需要更大的屏幕。",
+        "terminal": "这里可以查看该文件夹，并审阅、合入 Agent 在其中的改动。其余操作请在该宿主的终端中完成。"
+      },
+      "states": {
+        "blocked": "不可用",
+        "computer": "在电脑上",
+        "terminal": "在宿主的终端中",
+        "viewOnly": "仅可查看",
+        "works": "这里可用"
+      },
+      "title": "这里能做什么"
+    },
     "clone": {
       "authHelp": "请先通过 Git 凭据管理器或 SSH Agent 登录，然后重试。",
       "authRetry": "登录后重试",
@@ -72505,6 +72549,20 @@
       "changes": "未暂存",
       "merge": "冲突",
       "staged": "已暂存"
+    },
+    "handoff": {
+      "failed": "无法通知电脑",
+      "offer": "在电脑上继续",
+      "offerDetail": "电脑上的 Cognia 会提示打开同一仓库、分支和文件。",
+      "open": "打开",
+      "otherBranch": "当前检出的分支是 {branch}",
+      "otherBranchDetail": "来源设备当时在 {branch}。",
+      "received": "继续 {device} 上的工作",
+      "receivedUnnamed": "继续配对设备上的工作",
+      "sent": "已通知电脑",
+      "sentDetail": "请在电脑上打开 Cognia，并在提示中选择“打开”。",
+      "stay": "保持不变",
+      "switch": "切换"
     },
     "identity": {
       "author": {
@@ -73032,6 +73090,12 @@
       "untrustedBy": "由 {signer} 签名，本机不信任",
       "unverifiable": "已签名，本机无法验证",
       "unverifiableBy": "使用 {signer} 签名，本机无法验证"
+    },
+    "ssh": {
+      "detached": "无分支",
+      "notARepository": "此文件夹不是 Git 仓库。",
+      "provider": "SSH 主机",
+      "untrusted": "信任此文件夹后才能读取其仓库。"
     },
     "stacks": {
       "branch": "分支",

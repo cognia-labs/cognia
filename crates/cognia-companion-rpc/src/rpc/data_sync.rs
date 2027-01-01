@@ -184,6 +184,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "session_mark_read",
     "session_mark_unread",
     "session_set_attention",
+    "source_control_handoff_offer",
     "session_attach",
     "session_detach",
     "room_send",
@@ -1105,6 +1106,10 @@ pub(super) async fn dispatch(
         | "session_mark_read"
         | "session_mark_unread"
         | "session_set_attention"
+        // A paired device asks the person at the desktop window to go on in
+        // Source Control where it is (`lib/scm/host-writes.ts`). Only the
+        // desktop advertises it: a headless host has no window to ask in.
+        | "source_control_handoff_offer"
         | "session_attach"
         | "session_detach"
         // ADR-0177 team rooms — a companion hands a room turn to this host's

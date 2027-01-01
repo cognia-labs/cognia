@@ -146,12 +146,38 @@ URL-credential redactor (`exec::redact`) before it leaves the backend.
   one. This replaces D3's whole-file "accept both".
 - **Stash preview** (`stash-preview.tsx`): a stash's files and their diffs, and
   restoring only chosen files.
+- **Named change lists** (`change-list-dialog.tsx`, `lib/git/change-lists.ts`):
+  changed files grouped by task, kept per repository on this device. A list is
+  committed on its own, whatever else is staged (`git_commit` with `paths`).
+- **Several repositories** (`repository-overview.tsx`,
+  `hooks/git/use-repository-overview.ts`): a project's repositories next to each
+  other with their branch, changes and sync state. Each write still names one
+  repository; `multi-commit-dialog.tsx` commits them one after the other and
+  says per repository what happened.
+- **The branch's pull request** (`pull-request/`): checks, reviews, threads and
+  the merge queue in a tab of its own. A thread is answered and resolved there.
+- **Submodules, Git LFS and the commit identity** (`submodule-panel.tsx`,
+  `lfs-panel.tsx`, `identity-panel.tsx`): who a commit is made as, whether it is
+  signed, and which account each remote is pushed with.
+- **Repositories of other systems**: a plugin brings them through
+  `ctx.sourceControl` (`lib/scm/provider-registry.ts`). They are read-only apart
+  from the actions the plugin declares, and never become the active repository,
+  because every Git write takes that one.
+- **SSH folders** (`ssh-repository/`): a conversation in a folder on an SSH host
+  shows that folder's branch, changes and diffs and its agent changes. The app
+  has no Git commands for a host without Cognia, so committing stays in the
+  terminal, and the view says so.
+- **What works where** (`lib/git/capabilities.ts`, `capabilities/`): one list of
+  features with the commands each needs. A paired device reads from it what it
+  can do and why not. Tools without a phone layout are offered on the computer:
+  `source_control_handoff_offer` carries the repository, branch, file and tool,
+  and the desktop window opens them after the person there agrees.
 
 ## Out of scope / follow-ups
 
-- Multi-repo workspaces (one active repo per project) and submodules.
 - Backing the sidecar VSCode `scm` shim with this UI.
 - Migrating `twin/code_repo.rs` onto the crate's `read.rs` and converging
   `github/workspace.rs` onto the crate's `exec.rs`.
-- Not yet implemented (candidate follow-ups): a per-commit GPG `-S` switch (the
-  repository's own `commit.gpgsign` already applies) and named changelists.
+- A per-commit GPG `-S` switch. The repository's own `commit.gpgsign` applies,
+  and the identity view shows whether it can sign.
+- A second code hosting platform beside GitHub for pull requests and stacks.

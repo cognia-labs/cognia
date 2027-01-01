@@ -60,10 +60,11 @@ class Watched {
     } catch {
       // It cannot say when something changed, so it is looked at instead.
     }
-    if (!announces) {
+    const every = provider.pollMs ?? (announces ? null : SCM_PROVIDER_POLL_MS)
+    if (every !== null) {
       const id = setInterval(() => {
         if (document.visibilityState === "visible" && this.reads.size === 0) void this.readAll()
-      }, SCM_PROVIDER_POLL_MS)
+      }, every)
       this.stops.push(() => clearInterval(id))
     }
     void this.readAll()

@@ -24,6 +24,7 @@ const actionCfg = {
 }
 
 jest.mock("@/hooks/git/use-git-repo", () => ({
+  offeredWorkspace: () => null,
   useGitRepo: () => ({
     available: repoCfg.available,
     rootDir: repoCfg.rootDir,
@@ -352,6 +353,7 @@ jest.mock("./sync-toolbar", () => ({
     onOpenSubmodules,
     onOpenLfs,
     onOpenIdentity,
+    onOpenCapabilities,
     onRefresh,
     lead,
   }: Record<string, () => void> & { lead?: React.ReactNode }) => (
@@ -378,6 +380,9 @@ jest.mock("./sync-toolbar", () => ({
       <button type="button" onClick={onOpenSubmodules} data-testid="open-submodules-stub" />
       <button type="button" onClick={onOpenLfs} data-testid="open-lfs-stub" />
       <button type="button" onClick={onOpenIdentity} data-testid="open-identity-stub" />
+      {onOpenCapabilities ? (
+        <button type="button" onClick={onOpenCapabilities} data-testid="open-capabilities-stub" />
+      ) : null}
       <button type="button" onClick={onRefresh} data-testid="refresh-stub">
         refresh
       </button>
@@ -419,6 +424,18 @@ jest.mock("./identity-panel", () => ({
         close
       </button>
     ) : null,
+}))
+jest.mock("./capabilities/capabilities-sheet", () => ({
+  CapabilitiesSheet: ({ open, layout }: { open: boolean; layout: string }) =>
+    open ? <div data-testid="capabilities-stub">{layout}</div> : null,
+}))
+// The reading of a folder on an SSH host has tests of its own.
+let mockSsh: { binding: { remoteRoot: string } } | null = null
+jest.mock("./ssh-repository/use-ssh-repository", () => ({ useSshRepository: () => mockSsh }))
+jest.mock("./ssh-repository/ssh-repository-view", () => ({
+  SshRepositoryView: ({ repository }: { repository: { binding: { remoteRoot: string } } }) => (
+    <div data-testid="ssh-view-stub">{repository.binding.remoteRoot}</div>
+  ),
 }))
 jest.mock("./worktree-panel", () => ({
   WorktreePanel: ({
@@ -499,6 +516,7 @@ const pluginRow = {
 
 beforeEach(() => {
   mockRows = []
+  mockSsh = null
   mockPluginRows = []
   mockRefreshPlugins.mockClear()
   mockSelectRepository.mockReset()
@@ -1200,5 +1218,56 @@ describe("SourceControlPanel", () => {
     expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
     expect(screen.getByTestId("sequencer-abort")).toBeDisabled()
     expect(screen.getByTestId("conflict-stub")).toBeDisabled()
+  })
+
+  it.each([
+    ["clone", "clone-dialog-stub"],
+    ["remotes", "remote-panel-stub"],
+    ["tags", "tag-panel-stub"],
+    ["compare", "compare-panel-stub"],
+    // A rebase starts at a commit, which the history is where to pick.
+    ["rebase", "timeline-view-stub"],
+  ] as const)("opens on the %s a link names", (tool, testId) => {
+    render(<SourceControlPanel initialTool={tool} />)
+    expect(screen.getByTestId(testId)).toBeInTheDocument()
+  })
+
+  it("opens a file's tool for the file the link selected, and nothing without one", () => {
+    const { unmount } = render(<SourceControlPanel initialTool="restore" />)
+    expect(screen.queryByTestId("restore-dialog-stub")).not.toBeInTheDocument()
+    unmount()
+    act(() => useGitStore.getState().selectFile("a.ts", true))
+    const restore = render(<SourceControlPanel initialTool="restore" />)
+    expect(screen.getByTestId("restore-dialog-stub")).toHaveAttribute("data-staged", "true")
+    restore.unmount()
+    render(<SourceControlPanel initialTool="blame" />)
+    expect(screen.getByTestId("blame-view-stub")).toBeInTheDocument()
+  })
+
+  it("offers the branch of the link while the checkout is on another", () => {
+    act(() => useGitStore.getState().setStatus(status))
+    render(<SourceControlPanel expectedBranch="feat/a" />)
+    expect(screen.getByTestId("sc-expected-branch")).toHaveTextContent("feat/a")
+  })
+
+  it("says what works here only while it is connected to another machine", () => {
+    act(() => useGitStore.getState().setStatus(status))
+    const { unmount } = render(<SourceControlPanel />)
+    expect(screen.queryByTestId("open-capabilities-stub")).not.toBeInTheDocument()
+    unmount()
+    repoCfg.remote = true
+    render(<SourceControlPanel />)
+    fireEvent.click(screen.getByTestId("open-capabilities-stub"))
+    expect(screen.getByTestId("capabilities-stub")).toHaveTextContent("wide")
+  })
+
+  it("shows the folder on an SSH host of the conversation while no repository is open", () => {
+    mockSsh = { binding: { remoteRoot: "/srv/app" } }
+    const { unmount } = render(<SourceControlPanel />)
+    expect(screen.queryByTestId("ssh-view-stub")).not.toBeInTheDocument()
+    unmount()
+    repoCfg.rootDir = null
+    render(<SourceControlPanel />)
+    expect(screen.getByTestId("ssh-view-stub")).toHaveTextContent("/srv/app")
   })
 })
