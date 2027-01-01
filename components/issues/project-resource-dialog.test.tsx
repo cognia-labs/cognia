@@ -50,6 +50,8 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { createGithubSyncProvider } from "@/lib/issues/sync/providers/github"
 import { createLarkTaskSyncProvider } from "@/lib/issues/sync/providers/lark-task"
 import { createLarkBitableSyncProvider } from "@/lib/issues/sync/providers/lark-bitable"
+import enMessages from "@/i18n/messages/en/issues.json"
+import zhMessages from "@/i18n/messages/zh-CN/issues.json"
 
 it.each([false, true])(
   "retains capture provenance only when editing the same remote identity (changed=%s)",
@@ -122,6 +124,12 @@ beforeEach(() => {
   mockAddResource.mockResolvedValue(undefined)
 })
 
+// A binding carries no host: an Enterprise repository's name would be looked up on github.com.
+it.each([enMessages, zhMessages])("says that repositories are looked up on github.com", (file) => {
+  expect(file.projects.repoHint).toMatch(/github\.com.*GitHub Enterprise Server/)
+  expect(file.projects.repoInvalid).toContain("github.com")
+})
+
 describe("REPO_FULL_NAME_PATTERN", () => {
   it.each(["acme/one", "a-b.c/d_e", "Org123/repo.js"])("accepts %s", (value) => {
     expect(REPO_FULL_NAME_PATTERN.test(value)).toBe(true)
@@ -141,6 +149,7 @@ describe("binding a GitHub repo", () => {
     renderDialog()
 
     expect(screen.getByTestId("resource-submit")).toBeDisabled()
+    expect(screen.getByTestId("resource-repo-hint")).toHaveTextContent("projects.repoHint")
     await user.type(screen.getByTestId("resource-repo"), "acme")
     expect(screen.getByTestId("resource-submit")).toBeDisabled()
     expect(screen.getByTestId("resource-repo-hint")).toHaveTextContent("projects.repoInvalid")
