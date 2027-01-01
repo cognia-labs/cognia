@@ -29,6 +29,7 @@ import type {
   PluginChangeset,
   PluginChangesetsAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/changesets-api"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import {
@@ -130,6 +131,14 @@ async function scmHost() {
 }
 
 export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
+  /**
+   * Whose GitHub access a call may use: that of the invocation it is made in,
+   * or of the root being delivered when the plugin calls on its own, such as
+   * from a timer. The Host decides what either may use from its own records.
+   */
+  const credentialContextFor = (rootId: string): PersonalCredentialContext =>
+    pluginExecutionContext(pluginId) ?? { executionRunId: rootId }
+
   /** The changeset and the root it belongs to, when that root is this plugin's. */
   async function owned(changesetId: unknown) {
     if (typeof changesetId !== "string" || !changesetId.trim()) return undefined
@@ -259,6 +268,7 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
           ...(invocation?.sessionId ? { sessionId: invocation.sessionId } : {}),
           ...(invocation?.executionRunId ? { executionRunId: invocation.executionRunId } : {}),
         },
+        credentialContext: credentialContextFor(root.id),
         ...(title ? { title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft === true } : {}),
@@ -291,6 +301,7 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
         rootRunId: root.id,
         ...(decisionId ? { decisionInterruptId: decisionId } : {}),
         ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+        credentialContext: credentialContextFor(root.id),
       })
       if (result.outcome === "refused") return result
       if (result.outcome === "merged_receipt_pending") {
@@ -310,9 +321,9 @@ export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {
       }
     },
     verifyPullRequest: async (changesetId) => {
-      const { changeset } = await requireOwned(changesetId)
+      const { changeset, root } = await requireOwned(changesetId)
       const { verifyChangesetPullRequest } = await import("../pull-request")
-      return verifyChangesetPullRequest(changeset.changesetId)
+      return verifyChangesetPullRequest(changeset.changesetId, credentialContextFor(root.id))
     },
     abandon: async (changesetId) => {
       const { changeset, root } = await requireOwned(changesetId)

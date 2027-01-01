@@ -552,7 +552,13 @@ export function defaultAcquireDeps(
     fetchAll: (root) => runWorkspaceGit(pluginId, () => gitFetch(root)),
     fetchRef: (root, ref, options) =>
       runWorkspaceGit(pluginId, () => gitFetch(root, "origin", false, ref, options)),
-    checkoutRef: (root, ref) => gitCheckoutBranch(root, ref),
+    // A ref is a branch, a tag or a commit, and only the first can be switched to.
+    checkoutRef: (root, ref) =>
+      gitCheckoutBranch(root, ref).catch((error: unknown) =>
+        gitCheckoutBranch(root, ref, { detach: true }).catch(() => {
+          throw error
+        })
+      ),
   }
 }
 

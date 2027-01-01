@@ -8,6 +8,12 @@ jest.mock("@/lib/files/workspace-fs", () => ({
   __esModule: true,
   ...jest.requireActual("@/lib/files/workspace-fs"),
 }))
+jest.mock("@/lib/git/commands", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/git/commands"),
+  gitCheckoutBranch: jest.fn(),
+}))
+import { gitCheckoutBranch } from "@/lib/git/commands"
 import {
   WorkspaceAcquireError,
   defaultAcquireDeps,
@@ -652,4 +658,30 @@ it("reclaims an unclaimed checkout after a failed ref selection without touching
   expect(removeRepoCache).not.toHaveBeenCalledWith(["github.com", "team", "retry"])
   await releaseWorkspace(live, d)
   expect(removeRepoCache).toHaveBeenLastCalledWith(["github.com", "team", "retry"])
+})
+
+describe("the default checkout of a requested ref", () => {
+  const checkout = jest.mocked(gitCheckoutBranch)
+  const move = (ref: string) => defaultAcquireDeps("demo", () => []).checkoutRef!("/clone", ref)
+
+  beforeEach(() => checkout.mockReset())
+
+  it("switches to a branch", async () => {
+    checkout.mockResolvedValue(undefined)
+    await move("main")
+    expect(checkout.mock.calls).toEqual([["/clone", "main"]])
+  })
+
+  it("detaches at a tag or a commit, which cannot be switched to", async () => {
+    checkout.mockRejectedValueOnce(new Error("a branch is expected, got tag 'v2'"))
+    checkout.mockResolvedValueOnce(undefined)
+    await move("v2")
+    expect(checkout.mock.calls[1]).toEqual(["/clone", "v2", { detach: true }])
+  })
+
+  it("reports why the switch failed when neither works", async () => {
+    checkout.mockRejectedValueOnce(new Error("invalid reference: gone"))
+    checkout.mockRejectedValueOnce(new Error("second"))
+    await expect(move("gone")).rejects.toThrow("invalid reference: gone")
+  })
 })

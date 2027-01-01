@@ -92,7 +92,7 @@ export type { PluginConnectorsA2UIBuilder } from "@cognia/plugin-contract/lib/co
 
 export { createMessagePartAPI, purgeMessagePartRenderersForPlugin } from "./message-part-api"
 export { createToolResultAPI, purgeToolResultRenderersForPlugin } from "./tool-result-api"
-export { createGitAPI, NoActiveRepoError } from "./git-api"
+export { ActiveRepoChangedError, createGitAPI, NoActiveRepoError } from "./git-api"
 export { createGoalAPI, NoJudgeModelError } from "./goal-api"
 export { createHooksAPI } from "./hooks-api"
 export { createPlanAPI, NoPlannerModelError } from "./plan-api"
@@ -179,12 +179,14 @@ export type {
 } from "./media-api"
 export type { PluginMessagePartAPI } from "./message-part-api"
 export type {
+  PluginBoundGitAPI,
   PluginGitAPI,
   PluginGitCommitOptions,
   PluginGitCreateBranchOptions,
   PluginGitPullOptions,
   PluginGitPushOptions,
   PluginGitStashPushOptions,
+  PluginGitStashRef,
   PluginGitConflictResolution,
 } from "./git-api"
 export type { PluginGoalAPI, PluginGoalCreateInput } from "./goal-api"

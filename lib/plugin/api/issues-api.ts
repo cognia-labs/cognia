@@ -30,6 +30,7 @@
  */
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { CHANGESET_DECISION_SUBJECT } from "@/lib/execution/decision-subjects"
 import {
   assertPersonalSink,
   explicitHostPersonalSinkContext,
@@ -638,7 +639,7 @@ export function createIssuesAPI(
       const row = await standingAcceptance(await listDeliveryDecisions(root.id), { decisionId })
       const decision = row?.deliveryDecision
       if (!row || !decision) return { outcome: "refused", reason: "not_accepted" }
-      if (decision.subject.kind === "changeset") {
+      if (decision.subject.kind === CHANGESET_DECISION_SUBJECT) {
         // An acceptance bound to a changeset only counts while that changeset
         // (and its published PR, if any) is still at the approved revision.
         const verifier = await loadPort("changeset-acceptance")

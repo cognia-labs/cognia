@@ -23,12 +23,16 @@ const gitStackRestack = jest.fn(
 const gitStackPush = jest.fn(
   async (..._args: Parameters<typeof import("@/lib/git/commands").gitStackPush>) => ({
     pushed: ["me/api", "me/ui"],
+    unchanged: ["me/docs"],
+    atomic: true,
     forceIfIncludes: true,
   })
 )
+const gitRemotes = jest.fn(async (_repo: string) => [{ name: "origin" }, { name: "fork" }])
 
 jest.mock("@/lib/git/commands", () => ({
   hasGitBridge: () => true,
+  gitRemotes: (repo: string) => gitRemotes(repo),
   gitStackParents: (repo: string) => gitStackParents(repo),
   gitStackSetParent: (repo: string, branch: string, parent: string | null) =>
     gitStackSetParent(repo, branch, parent),
@@ -204,11 +208,38 @@ describe("action.stack.push", () => {
     gitStackParents.mockResolvedValue(chain())
     const result = await run("action.stack.push", { tipBranch: "me/docs" })
     expect(gitStackPush).toHaveBeenCalledWith("/repo", "origin", ["me/api", "me/ui", "me/docs"])
-    expect(result.output).toMatchObject({ remote: "origin", forceIfIncludes: true })
+    expect(result.output).toMatchObject({
+      remote: "origin",
+      pushed: ["me/api", "me/ui"],
+      unchanged: ["me/docs"],
+      atomic: true,
+      forceIfIncludes: true,
+    })
+  })
+
+  it("uses the only remote whatever it is called, and asks when there are several", async () => {
+    gitStackParents.mockResolvedValue(chain())
+    gitRemotes.mockResolvedValueOnce([{ name: "upstream" }])
+    await run("action.stack.push", { tipBranch: "me/docs" })
+    expect(gitStackPush).toHaveBeenCalledWith("/repo", "upstream", ["me/api", "me/ui", "me/docs"])
+
+    gitStackPush.mockClear()
+    gitRemotes.mockResolvedValueOnce([{ name: "upstream" }, { name: "fork" }])
+    await expect(run("action.stack.push", { tipBranch: "me/docs" })).rejects.toThrow(
+      "remote is required (this repository has upstream, fork)"
+    )
+    gitRemotes.mockResolvedValueOnce([])
+    await expect(run("action.stack.push", { tipBranch: "me/docs" })).rejects.toThrow("no remote")
+    expect(gitStackPush).not.toHaveBeenCalled()
   })
 
   it("surfaces the weaker lease rather than hiding it", async () => {
-    gitStackPush.mockResolvedValue({ pushed: ["me/ui"], forceIfIncludes: false })
+    gitStackPush.mockResolvedValueOnce({
+      pushed: ["me/ui"],
+      unchanged: [],
+      atomic: false,
+      forceIfIncludes: false,
+    })
     const result = await run("action.stack.push", { branches: ["me/ui"], remote: "upstream" })
     expect(result.output).toMatchObject({ remote: "upstream", forceIfIncludes: false })
   })

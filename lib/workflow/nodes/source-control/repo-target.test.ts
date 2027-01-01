@@ -1,7 +1,11 @@
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 let mockGit = true
-jest.mock("@/lib/git/commands", () => ({ hasGitBridge: () => mockGit }))
+const gitStatus = jest.fn()
+jest.mock("@/lib/git/commands", () => ({
+  hasGitBridge: () => mockGit,
+  gitStatus: (repo: string) => gitStatus(repo),
+}))
 
 let mockProjects: Record<string, unknown> = {}
 jest.mock("@/lib/db/schema", () => ({
@@ -12,7 +16,7 @@ jest.mock("@/lib/db/schema", () => ({
   }),
 }))
 
-import { boolParam, pathsParam, resolveRepo, strParam } from "./repo-target"
+import { boolParam, resolveRepo, stagePaths, strParam } from "./repo-target"
 
 function ctx(params: Record<string, unknown>, projectId?: string): StepExecutionContext {
   return { params, ...(projectId ? { projectId } : {}) } as unknown as StepExecutionContext
@@ -36,11 +40,63 @@ describe("param readers", () => {
     expect(boolParam({}, "a")).toBeUndefined()
     expect(boolParam({ a: "true" }, "a")).toBeUndefined()
   })
+})
 
-  it("pathsParam defaults to the whole tree and drops junk", () => {
-    expect(pathsParam({})).toEqual(["."])
-    expect(pathsParam({ paths: [] })).toEqual(["."])
-    expect(pathsParam({ paths: ["a.ts", "", 3, "b.ts"] })).toEqual(["a.ts", "b.ts"])
+describe("stagePaths", () => {
+  const row = (path: string, origPath: string | null = null) => ({ path, origPath })
+  beforeEach(() => {
+    gitStatus.mockReset()
+    gitStatus.mockResolvedValue({
+      changes: [row("src/a.ts"), row("docs/new.md", "docs/old.md"), row("docs/b.md")],
+      staged: [row("already.ts")],
+      merge: [],
+    })
+  })
+
+  it("names every changed file when no paths are set, both sides of a rename", async () => {
+    expect(await stagePaths({}, "/repo")).toEqual([
+      "src/a.ts",
+      "docs/old.md",
+      "docs/new.md",
+      "docs/b.md",
+    ])
+    expect(gitStatus).toHaveBeenCalledWith("/repo")
+  })
+
+  it("takes an empty list as no file, not as every file", async () => {
+    expect(await stagePaths({ paths: [] }, "/repo")).toEqual([])
+    expect(await stagePaths({ paths: "" }, "/repo")).toEqual([])
+    expect(gitStatus).not.toHaveBeenCalled()
+  })
+
+  it("passes named files and folders on as they are", async () => {
+    expect(await stagePaths({ paths: ["a.ts", " ", "src"] }, "/repo")).toEqual(["a.ts", "src"])
+    expect(await stagePaths({ paths: "a.ts" }, "/repo")).toEqual(["a.ts"])
+    expect(gitStatus).not.toHaveBeenCalled()
+  })
+
+  it("matches a pattern against the changed files", async () => {
+    expect(await stagePaths({ paths: ["docs/*.md", "src/a.ts", "*.rs"] }, "/repo")).toEqual([
+      "docs/old.md",
+      "docs/new.md",
+      "docs/b.md",
+      "src/a.ts",
+    ])
+  })
+
+  it("refuses what is not a list of paths instead of staging everything", async () => {
+    for (const paths of [["a.ts", 3], [null], { a: 1 }, 7]) {
+      await expect(stagePaths({ paths }, "/repo")).rejects.toMatchObject({
+        message: expect.stringMatching(/list of file paths/),
+        retryable: false,
+      })
+    }
+  })
+
+  it("does not mark conflicts resolved by staging everything", async () => {
+    gitStatus.mockResolvedValue({ changes: [row("a.ts")], staged: [], merge: [row("c.ts")] })
+    await expect(stagePaths({}, "/repo")).rejects.toThrow(/conflicts \(c\.ts\)/)
+    expect(await stagePaths({ paths: ["c.ts"] }, "/repo")).toEqual(["c.ts"])
   })
 })
 

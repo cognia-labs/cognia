@@ -22,6 +22,7 @@ import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run
 import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
+import { CHANGESET_DECISION_SUBJECT } from "@/lib/execution/decision-subjects"
 import type {
   PluginExecutionRoot,
   PluginExecutionRootsAPI,
@@ -386,7 +387,7 @@ export function createExecutionRootsAPI(pluginId: string): PluginExecutionRootsA
         if (expectedHeadSha !== undefined && decision.subjectRevision !== expectedHeadSha) {
           return { outcome: "receipt-stale", reason: "head-mismatch" }
         }
-        if (decision.subject.kind === "changeset") {
+        if (decision.subject.kind === CHANGESET_DECISION_SUBJECT) {
           const { loadPort } = await import("@/lib/modules/ports")
           const verifier = await loadPort("changeset-acceptance")
           if (

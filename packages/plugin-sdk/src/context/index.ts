@@ -262,12 +262,14 @@ export type {
   PluginTeamRunStatus,
 } from "@cognia/plugin-contract/lib/plugin/api/team-api"
 export type {
+  PluginBoundGitAPI,
   PluginGitAPI,
   PluginGitCommitOptions,
   PluginGitCreateBranchOptions,
   PluginGitPullOptions,
   PluginGitPushOptions,
   PluginGitStashPushOptions,
+  PluginGitStashRef,
   PluginGitConflictResolution,
 } from "@cognia/plugin-contract/lib/plugin/api/git-api"
 export type {

@@ -1341,6 +1341,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.fs.writeText": {
     kind: "none",
   },
+  "ctx.git.bind": {
+    kind: "none",
+  },
   "ctx.git.branches": {
     kind: "none",
   },

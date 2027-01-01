@@ -582,6 +582,36 @@ describe("ctx.executionRoots", () => {
     expect(result).toEqual({ outcome: "receipt-stale", reason: "head-changed" })
     expect((await api().get(created.id))?.completionObligation?.closed).toBeUndefined()
   })
+
+  it("does not take the permission to publish as the delivery's acceptance", async () => {
+    const created = await root("d-publish-only")
+    mockListDecisions.mockResolvedValueOnce([
+      {
+        id: "dd-1",
+        runId: created.id,
+        type: "delivery_decision",
+        createdAt: 1,
+        status: "approved",
+        deliveryDecision: {
+          kind: "acceptance",
+          subject: { kind: "changeset-publish", id: "cs-1" },
+          subjectRevision: "head-1",
+          outcome: { outcome: "approve", at: 1 },
+        },
+      },
+    ])
+    mockMatchesRevision.mockClear()
+    const result = await api().closeObligation({
+      rootId: created.id,
+      receipt: { kind: "delivery-acceptance", ref: "dd-1" },
+      expectedRevision: created.revision,
+      expectedHeadSha: "head-1",
+      changesetId: "cs-1",
+    })
+    expect(result).toEqual({ outcome: "receipt-stale", reason: "invalid-decision" })
+    expect(mockMatchesRevision).not.toHaveBeenCalled()
+    expect((await api().get(created.id))?.completionObligation?.closed).toBeUndefined()
+  })
 })
 
 describe("assertRootBranchName", () => {

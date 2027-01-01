@@ -85,7 +85,7 @@ From `lib/plugin/api/`.
 | `ctx.modal` | `modal-api.ts:44` | plugin-modal-store | none | `openModal:33`, `openById:39`, `closeAll:41` |
 | `ctx.chat` | `chat-api.ts:41` | chat-middleware registry | none | `use:44` |
 | `ctx.capabilities` | `capabilities-api.ts:34` | platform detect | none (read-only flags) | returns `{tauri,mobile,web,browser,platform}` `:37` |
-| `ctx.git` | `git-api.ts:173` | lib/git/commands (active repo) | `git:read` / `git:write` (DANGEROUS) | `status:179`, `commit:199`, `push:208` |
+| `ctx.git` | `git-api.ts:197` | lib/git/commands (the repository open when the call starts; `bind()` keeps one for several calls) | `git:read` / `git:write` (DANGEROUS) | `status:108`, `commit:128`, `push:138`, `bind:200` |
 | `ctx.goals` | `goal-api.ts:103` | getGoalRuntime | `goal:read` / `goal:write` | `get:108`, `create:116`, `decomposeSubgoals:136` |
 | `ctx.subscription` | `subscription-api.ts:61` | subscription/core/transport + Dexie | `subscription:read` (read-only) | `listAccounts:64`, `getUsage:76`, `onUsageUpdate:88` |
 | `ctx.terminal` | `terminal-api.ts:175` | terminal dock (spawnFromDock) | `terminal:spawn`/`write`/`kill`/`completion`/`safety` (DANGEROUS) | `spawn:206`, `write:236`, `kill:243`, `classifyCommand:304` |
@@ -231,7 +231,7 @@ graph TD
     fs["ctx.fs<br/>context.ts:991"]
     shell["ctx.shell<br/>context.ts:1266"]
     terminal["ctx.terminal<br/>terminal-api.ts:175"]
-    git["ctx.git<br/>git-api.ts:173"]
+    git["ctx.git<br/>git-api.ts:197"]
     automation["ctx.automation<br/>automation-api.ts:101"]
     companion["ctx.companion<br/>companion-api.ts:85"]
     connectors["ctx.connectors<br/>connectors-api.ts:248"]

@@ -319,6 +319,8 @@ describe("createChangesetsAPI", () => {
       changesetId: "cs1",
       rootRunId: "root-1",
       mergeMethod: "rebase",
+      // Called outside a run, it is the delivered root that says who acts.
+      credentialContext: { executionRunId: "root-1" },
     })
     expect(result).toEqual({
       outcome: "merged",
@@ -351,6 +353,7 @@ describe("createChangesetsAPI", () => {
     expect(mockPublish).toHaveBeenCalledWith({
       changesetId: "cs1",
       authorization: { kind: "plugin", pluginId: "acme", executionRunId: "bot-run" },
+      credentialContext: { executionRunId: "bot-run" },
       body: "Closes MERC-1",
     })
     expect(result).toMatchObject({

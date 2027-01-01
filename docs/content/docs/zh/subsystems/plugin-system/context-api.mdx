@@ -85,7 +85,7 @@ description: 传递给每个插件 activate(ctx) 的唯一运行时对象，由�
 | `ctx.modal` | `modal-api.ts:44` | plugin-modal-store | 无 | `openModal:33`、`openById:39`、`closeAll:41` |
 | `ctx.chat` | `chat-api.ts:41` | chat-middleware 注册表 | 无 | `use:44` |
 | `ctx.capabilities` | `capabilities-api.ts:34` | 平台检测 | 无（只读标志） | 返回 `{tauri,mobile,web,browser,platform}` `:37` |
-| `ctx.git` | `git-api.ts:173` | lib/git/commands（活动仓库） | `git:read` / `git:write`（DANGEROUS） | `status:179`、`commit:199`、`push:208` |
+| `ctx.git` | `git-api.ts:197` | lib/git/commands（调用开始时打开的仓库；`bind()` 可在多次调用间固定同一个仓库） | `git:read` / `git:write`（DANGEROUS） | `status:108`、`commit:128`、`push:138`、`bind:200` |
 | `ctx.goals` | `goal-api.ts:103` | getGoalRuntime | `goal:read` / `goal:write` | `get:108`、`create:116`、`decomposeSubgoals:136` |
 | `ctx.subscription` | `subscription-api.ts:61` | subscription/core/transport + Dexie | `subscription:read`（只读） | `listAccounts:64`、`getUsage:76`、`onUsageUpdate:88` |
 | `ctx.terminal` | `terminal-api.ts:175` | terminal dock（spawnFromDock） | `terminal:spawn`/`write`/`kill`/`completion`/`safety`（DANGEROUS） | `spawn:206`、`write:236`、`kill:243`、`classifyCommand:304` |
@@ -231,7 +231,7 @@ graph TD
     fs["ctx.fs<br/>context.ts:991"]
     shell["ctx.shell<br/>context.ts:1266"]
     terminal["ctx.terminal<br/>terminal-api.ts:175"]
-    git["ctx.git<br/>git-api.ts:173"]
+    git["ctx.git<br/>git-api.ts:197"]
     automation["ctx.automation<br/>automation-api.ts:101"]
     companion["ctx.companion<br/>companion-api.ts:85"]
     connectors["ctx.connectors<br/>connectors-api.ts:248"]

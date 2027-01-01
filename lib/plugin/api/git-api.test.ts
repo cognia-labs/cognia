@@ -6,7 +6,7 @@
  * to the `lib/git/commands.ts` seam.
  */
 
-import { createGitAPI, NoActiveRepoError } from "./git-api"
+import { ActiveRepoChangedError, createGitAPI, NoActiveRepoError } from "./git-api"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 
@@ -14,7 +14,14 @@ import { PermissionError } from "@/lib/plugin/security/permission-guard"
 jest.mock("@/lib/git/commands", () => ({
   gitIsRepo: jest.fn(async () => true),
   gitRepoState: jest.fn(async () => ({ head: "main" })),
-  gitStatus: jest.fn(async () => ({ branch: "main", staged: [], changes: [], merge: [] })),
+  gitStatus: jest.fn(async () => ({
+    branch: "main",
+    ahead: 1,
+    behind: 2,
+    staged: [],
+    changes: [],
+    merge: [],
+  })),
   gitLog: jest.fn(async () => [{ sha: "abc" }]),
   gitFileHistory: jest.fn(async () => [{ sha: "def" }]),
   gitDiffFile: jest.fn(async () => ({ path: "a.ts" })),
@@ -36,7 +43,7 @@ jest.mock("@/lib/git/commands", () => ({
   gitFetch: jest.fn(async () => undefined),
   gitPull: jest.fn(async () => undefined),
   gitPush: jest.fn(async () => undefined),
-  gitSync: jest.fn(async () => ({ ahead: 1, behind: 2 })),
+  gitSync: jest.fn(),
   gitStashPush: jest.fn(async () => undefined),
   gitStashPop: jest.fn(async () => undefined),
   gitStashApply: jest.fn(async () => undefined),
@@ -47,6 +54,11 @@ jest.mock("@/lib/git/commands", () => ({
 
 // --- mock the git store --------------------------------------------------
 let mockRootDir: string | null = "/repo"
+let mockHost = "host-a"
+jest.mock("@/lib/task-workspace/origin", () => ({
+  captureTaskWorkspaceOrigin: () => mockHost,
+  sameTaskWorkspaceOrigin: (a: string, b: string) => a === b,
+}))
 const storeSubscribers = new Set<(state: unknown, prev: unknown) => void>()
 jest.mock("@/stores/git/git-store", () => ({
   useGitStore: {
@@ -72,6 +84,7 @@ describe("createGitAPI", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockRootDir = "/repo"
+    mockHost = "host-a"
     storeSubscribers.clear()
     resetPermissionGuard()
     guard = getPermissionGuard({ confirmDangerousByDefault: false })
@@ -191,7 +204,7 @@ describe("createGitAPI", () => {
       await api.discardAll(true)
       expect(git.gitStage).toHaveBeenCalledWith("/repo", ["a.ts"], "PATCH")
       expect(git.gitUnstage).toHaveBeenCalledWith("/repo", ["b.ts"], undefined)
-      expect(git.gitDiscard).toHaveBeenCalledWith("/repo", ["c.ts"], "P2")
+      expect(git.gitDiscard).toHaveBeenCalledWith("/repo", ["c.ts"], { hunkPatch: "P2" })
       expect(git.gitDiscardAll).toHaveBeenCalledWith("/repo", true)
     })
 
@@ -208,40 +221,57 @@ describe("createGitAPI", () => {
       const api = createGitAPI(PLUGIN)
       await api.createBranch("feat", { checkout: true, from: "main" })
       await api.checkoutBranch("feat")
-      await api.deleteBranch("old", true)
+      await api.deleteBranch("old", true, "0ld")
       await api.renameBranch("new", "old")
       expect(git.gitCreateBranch).toHaveBeenCalledWith("/repo", "feat", true, "main")
       expect(git.gitCheckoutBranch).toHaveBeenCalledWith("/repo", "feat")
-      expect(git.gitDeleteBranch).toHaveBeenCalledWith("/repo", "old", true)
+      expect(git.gitDeleteBranch).toHaveBeenCalledWith("/repo", "old", true, "0ld")
       expect(git.gitRenameBranch).toHaveBeenCalledWith("/repo", "new", "old")
     })
 
-    it("network ops forward and sync returns ahead/behind", async () => {
+    it("sync fetches and reports, and neither pulls nor pushes", async () => {
+      const api = createGitAPI(PLUGIN)
+      expect(await api.sync()).toEqual({ ahead: 1, behind: 2 })
+      expect(git.gitFetch).toHaveBeenCalledWith("/repo")
+      expect(git.gitStatus).toHaveBeenCalledWith("/repo")
+      for (const write of [git.gitSync, git.gitPull, git.gitPush]) {
+        expect(write).not.toHaveBeenCalled()
+      }
+    })
+
+    it("network ops forward", async () => {
       const api = createGitAPI(PLUGIN)
       await api.fetch("origin", true)
       await api.pull({ rebase: true })
       await api.push({ setUpstream: true })
-      const ab = await api.sync()
       expect(git.gitFetch).toHaveBeenCalledWith("/repo", "origin", true)
       expect(git.gitPull).toHaveBeenCalledWith("/repo", { rebase: true })
       expect(git.gitPush).toHaveBeenCalledWith("/repo", { setUpstream: true })
-      expect(ab).toEqual({ ahead: 1, behind: 2 })
     })
 
     it("stash + conflict ops forward", async () => {
       const api = createGitAPI(PLUGIN)
       await api.stashPush({ message: "wip" })
-      await api.stashPop(0)
-      await api.stashApply(1)
-      await api.stashDrop(2)
+      const entry = { index: 2, oid: "a11ce", message: "wip", branch: "main" }
+      await api.stashPop(entry)
+      await api.stashApply({ oid: "b0b" })
+      await api.stashDrop(entry)
       await api.resolveConflict("a.ts", { side: "ours" })
       await api.mergeAbort()
       expect(git.gitStashPush).toHaveBeenCalledWith("/repo", { message: "wip" })
-      expect(git.gitStashPop).toHaveBeenCalledWith("/repo", 0)
-      expect(git.gitStashApply).toHaveBeenCalledWith("/repo", 1)
-      expect(git.gitStashDrop).toHaveBeenCalledWith("/repo", 2)
+      expect(git.gitStashPop).toHaveBeenCalledWith("/repo", 0, "a11ce")
+      expect(git.gitStashApply).toHaveBeenCalledWith("/repo", 0, "b0b")
+      expect(git.gitStashDrop).toHaveBeenCalledWith("/repo", 0, "a11ce")
       expect(git.gitResolveConflict).toHaveBeenCalledWith("/repo", "a.ts", { side: "ours" })
       expect(git.gitMergeAbort).toHaveBeenCalledWith("/repo")
+    })
+
+    it("refuses a stash named by its place, which another stash may have taken", () => {
+      const api = createGitAPI(PLUGIN)
+      for (const call of [api.stashPop, api.stashApply, api.stashDrop]) {
+        expect(() => call(0 as never)).toThrow("not its index")
+      }
+      expect(git.gitStashDrop).not.toHaveBeenCalled()
     })
 
     it("isRepo / repoState forward", async () => {
@@ -251,6 +281,62 @@ describe("createGitAPI", () => {
       expect(git.gitIsRepo).toHaveBeenCalledWith("/repo")
       expect(git.gitRepoState).toHaveBeenCalledWith("/repo")
     })
+  })
+})
+
+describe("bind", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockRootDir = "/repo"
+    mockHost = "host-a"
+    storeSubscribers.clear()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, [
+      "git:read",
+      "git:write",
+    ])
+  })
+
+  it("acts on the repository it was bound to", async () => {
+    const repo = createGitAPI(PLUGIN).bind()
+    expect(repo.getRoot()).toBe("/repo")
+    await repo.stage(["a.ts"])
+    expect(await repo.commit("msg")).toBe("newsha")
+    expect(git.gitCommit).toHaveBeenCalledWith("/repo", "msg", false, false)
+  })
+
+  it.each([
+    ["another repository was opened", () => (mockRootDir = "/other")],
+    ["the repository was closed", () => (mockRootDir = null)],
+    ["another Host was picked", () => (mockHost = "host-b")],
+  ])("does nothing once %s, where the plain API would follow", async (_name, change) => {
+    const repo = createGitAPI(PLUGIN).bind()
+    await repo.status()
+    change()
+    expect(() => repo.commit("msg")).toThrow(ActiveRepoChangedError)
+    await expect(repo.sync()).rejects.toThrow(ActiveRepoChangedError)
+    expect(git.gitCommit).not.toHaveBeenCalled()
+    expect(git.gitFetch).not.toHaveBeenCalled()
+  })
+
+  it("reports status changes of its own repository only", () => {
+    const handler = jest.fn()
+    createGitAPI(PLUGIN).bind().onStatusChange(handler)
+    emitStatusChange({ branch: "a" }, null)
+    mockRootDir = "/other"
+    emitStatusChange({ branch: "b" }, null)
+    expect(handler.mock.calls).toEqual([[{ branch: "a" }]])
+  })
+
+  it("cannot be bound to nothing, and grants nothing the plugin does not have", () => {
+    mockRootDir = null
+    expect(() => createGitAPI(PLUGIN).bind()).toThrow(NoActiveRepoError)
+    mockRootDir = "/repo"
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, ["git:read"])
+    const repo = createGitAPI(PLUGIN).bind()
+    expect(() => repo.status()).not.toThrow()
+    expect(() => repo.push()).toThrow(PermissionError)
   })
 })
 

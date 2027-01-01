@@ -13,6 +13,7 @@
  */
 
 import {
+  gitRemotes,
   gitStackParents,
   gitStackPush,
   gitStackRestack,
@@ -177,19 +178,41 @@ registerNodeExecutor({
   },
 })
 
+/**
+ * The remote the author named, else the one this repository leaves no doubt
+ * about. Several remotes without an `origin` is a question only the author can
+ * answer, and a push is the wrong place to guess.
+ */
+async function stackRemote(ctx: StepExecutionContext, repo: string): Promise<string> {
+  const named = strParam(ctx.params, "remote")
+  if (named) return named
+  const names = (await gitRemotes(repo)).map((remote) => remote.name)
+  if (names.includes("origin")) return "origin"
+  if (names.length === 1) return names[0]
+  throw new Error(
+    names.length === 0
+      ? "action.stack.push: this repository has no remote to push to"
+      : `action.stack.push: remote is required (this repository has ${names.join(", ")})`
+  )
+}
+
 registerNodeExecutor({
   kind: "action.stack.push",
   typeVersion: 1,
   execute: async (ctx: StepExecutionContext) => {
     const repo = await resolveRepo(ctx)
     const { branches } = await resolveLayers(ctx, repo, "action.stack.push")
-    const remote = strParam(ctx.params, "remote") ?? "origin"
+    const remote = await stackRemote(ctx, repo)
     const outcome = await gitStackPush(repo, remote, branches)
     return {
       output: {
         repoPath: repo,
         remote,
         pushed: outcome.pushed,
+        unchanged: outcome.unchanged,
+        // False when the remote takes the branches one by one, so a flow that
+        // needs all of them or none can stop here.
+        atomic: outcome.atomic,
         // Surfaced, not hidden: on a git without `--force-if-includes` the
         // lease is the weaker kind that a background fetch can satisfy, and a
         // flow that cares can gate on this.

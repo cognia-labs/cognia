@@ -6,7 +6,10 @@
  * nodes do — one ladder, one error message, one place to change it.
  */
 
-import { hasGitBridge } from "@/lib/git/commands"
+import { matchGlob } from "@cognia/plugin-contract/lib/claude/permissions/ruleset"
+
+import { collectPaths } from "@/lib/git/change-paths"
+import { gitStatus, hasGitBridge } from "@/lib/git/commands"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { noFolderMessage, runFolder, workspaceFolder } from "../files/root"
 import { nonRetryable } from "../shared/executor-support"
@@ -21,11 +24,50 @@ export function boolParam(params: Record<string, unknown>, key: string): boolean
   return typeof v === "boolean" ? v : undefined
 }
 
-export function pathsParam(params: Record<string, unknown>): string[] {
-  const v = params.paths
-  if (!Array.isArray(v)) return ["."]
-  const paths = v.filter((x): x is string => typeof x === "string" && x.length > 0)
-  return paths.length > 0 ? paths : ["."]
+/**
+ * The files a stage node names.
+ *
+ * No `paths` at all means every change. An empty list means none of them: it is
+ * what an expression gives when an earlier step found no file, and staging the
+ * whole tree for it would commit what nobody picked. An entry is a file or a
+ * folder; with `*` or `?` it is matched against the changed files.
+ *
+ * The files are read from the status first, so the step can say what it staged
+ * and the backend keeps refusing `.` and other paths that are not one file or
+ * folder inside the repository.
+ */
+export async function stagePaths(params: Record<string, unknown>, repo: string): Promise<string[]> {
+  const raw = typeof params.paths === "string" ? [params.paths] : params.paths
+  if (raw !== undefined && raw !== null) {
+    if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== "string")) {
+      throw nonRetryable("action.git.stage: paths must be a list of file paths.")
+    }
+    const named = (raw as string[]).map((entry) => entry.trim()).filter(Boolean)
+    if (!named.some(isGlob)) return named
+    const { changes } = await gitStatus(repo)
+    return Array.from(
+      new Set(
+        named.flatMap((entry) =>
+          isGlob(entry) && !changes.some((change) => change.path === entry)
+            ? collectPaths(changes.filter((change) => matchGlob(entry, change.path)))
+            : [entry]
+        )
+      )
+    )
+  }
+  const { changes, merge } = await gitStatus(repo)
+  if (merge.length > 0) {
+    // `git add` is how a conflict is marked as resolved.
+    throw nonRetryable(
+      `action.git.stage: ${merge.length} file(s) still have conflicts (${merge[0].path}). ` +
+        "Resolve them first, or name the files to stage."
+    )
+  }
+  return collectPaths(changes)
+}
+
+function isGlob(path: string): boolean {
+  return /[*?]/.test(path)
 }
 
 /**

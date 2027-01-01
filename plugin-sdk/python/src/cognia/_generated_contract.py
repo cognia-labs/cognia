@@ -10611,6 +10611,24 @@ API_NAMESPACE_CONTRACTS = [
         "lifecycle": "plugin",
         "methods": [
             {
+                "id": "git.bind",
+                "name": "bind",
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
+                "requiredPermissions": [
+                    "git:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "git.branches",
                 "name": "branches",
                 "requiredPermissions": [

@@ -2,13 +2,24 @@ import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflo
 
 const gitStage = jest.fn().mockResolvedValue(undefined)
 const gitCommit = jest.fn().mockResolvedValue("hash123")
-const gitPush = jest.fn().mockResolvedValue(undefined)
+const gitPush = jest.fn().mockResolvedValue({
+  target: { remote: "fork", targetRef: "refs/heads/main", sourceOid: "c0ffee" },
+  upToDate: false,
+})
+const gitStatus = jest.fn(async (..._args: unknown[]) => ({
+  changes: [
+    { path: "a.ts", origPath: null },
+    { path: "new.ts", origPath: "old.ts" },
+  ],
+  merge: [],
+}))
 const gitCreateBranch = jest.fn().mockResolvedValue(undefined)
 const gitCheckoutBranch = jest.fn().mockResolvedValue(undefined)
 const gitBranches = jest.fn(async (..._args: unknown[]) => [] as unknown[])
 
 jest.mock("@/lib/git/commands", () => ({
   hasGitBridge: () => true,
+  gitStatus: (repo: string) => gitStatus(repo),
   gitBranches: (repo: string) => gitBranches(repo),
   gitStage: (repo: string, paths: string[]) => gitStage(repo, paths),
   gitCommit: (repo: string, msg: string, amend: boolean, signoff: boolean) =>
@@ -49,9 +60,16 @@ describe("action.git.* node executors", () => {
     expect(r.output).toMatchObject({ repoPath: "/repo", staged: ["a.ts", "b.ts"] })
   })
 
-  it("stage: defaults to staging everything", async () => {
-    await run("action.git.stage", {})
-    expect(gitStage).toHaveBeenCalledWith("/repo", ["."])
+  it("stage: without paths stages each changed file and reports them", async () => {
+    const r = await run("action.git.stage", {})
+    expect(gitStage).toHaveBeenCalledWith("/repo", ["a.ts", "old.ts", "new.ts"])
+    expect(r.output).toMatchObject({ staged: ["a.ts", "old.ts", "new.ts"] })
+  })
+
+  it("stage: an empty selection stages nothing", async () => {
+    const r = await run("action.git.stage", { paths: [] })
+    expect(gitStage).not.toHaveBeenCalled()
+    expect(r.output).toMatchObject({ staged: [] })
   })
 
   it("commit: commits with the message and returns the hash", async () => {
@@ -64,12 +82,20 @@ describe("action.git.* node executors", () => {
     await expect(run("action.git.commit", {})).rejects.toThrow(/message/)
   })
 
-  it("push: forwards remote/branch/setUpstream", async () => {
-    await run("action.git.push", { remote: "origin", branch: "main", setUpstream: true })
+  it("push: forwards remote/branch/setUpstream and reports where it went", async () => {
+    const r = await run("action.git.push", { remote: "origin", branch: "main", setUpstream: true })
     expect(gitPush).toHaveBeenCalledWith("/repo", {
       remote: "origin",
       branch: "main",
       setUpstream: true,
+    })
+    expect(r.output).toEqual({
+      repoPath: "/repo",
+      pushed: true,
+      upToDate: false,
+      remote: "fork",
+      ref: "refs/heads/main",
+      commit: "c0ffee",
     })
   })
 

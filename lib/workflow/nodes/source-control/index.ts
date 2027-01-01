@@ -16,7 +16,7 @@ import {
 } from "@/lib/git/commands"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
-import { boolParam, pathsParam, resolveRepo, strParam } from "./repo-target"
+import { boolParam, resolveRepo, stagePaths, strParam } from "./repo-target"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 registerNodeExecutor({
@@ -24,8 +24,8 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx: StepExecutionContext) => {
     const repo = await resolveRepo(ctx)
-    const paths = pathsParam(ctx.params)
-    await gitStage(repo, paths)
+    const paths = await stagePaths(ctx.params, repo)
+    if (paths.length > 0) await gitStage(repo, paths)
     return { output: { repoPath: repo, staged: paths } }
   },
 })
@@ -47,12 +47,23 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx: StepExecutionContext) => {
     const repo = await resolveRepo(ctx)
-    await gitPush(repo, {
+    const { target, upToDate } = await gitPush(repo, {
       remote: strParam(ctx.params, "remote"),
       branch: strParam(ctx.params, "branch"),
       setUpstream: boolParam(ctx.params, "setUpstream") ?? false,
     })
-    return { output: { repoPath: repo, pushed: true } }
+    // Where it really went: without a remote or a branch that is the
+    // repository's own configuration, and a later step must not guess.
+    return {
+      output: {
+        repoPath: repo,
+        pushed: true,
+        upToDate,
+        remote: target.remote,
+        ref: target.targetRef,
+        commit: target.sourceOid,
+      },
+    }
   },
 })
 

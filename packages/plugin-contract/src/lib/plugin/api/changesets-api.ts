@@ -152,6 +152,10 @@ export type PluginChangesetPublishResult =
         | "denied"
         /** GitHub reports another head for now; publish again. */
         | "head_mismatch"
+        /** Somebody else's commit is on the published branch, and is not overwritten. */
+        | "head_moved"
+        /** Somebody gave the published pull request another base. */
+        | "base_moved"
       state?: PluginChangesetState
       gaps?: PluginChangesetEligibilityGap[]
     }
@@ -173,6 +177,8 @@ export type PluginChangesetMergeRefusal =
   | "not_mergeable"
   | "checks_required"
   | "merge_queue_required"
+  /** It was retargeted at the last moment and landed on another branch. */
+  | "merged_elsewhere"
 
 export type PluginChangesetMergeResult =
   | {

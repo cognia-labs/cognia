@@ -873,6 +873,15 @@ describe("runs and completion holds (ADR-0264 §7)", () => {
     ],
     ["a revise answer", decision({ status: "denied" }, { outcome: "revise", text: "again" })],
     ["another id", decision({ id: "dd-2" })],
+    [
+      "the permission to publish",
+      decision({
+        deliveryDecision: {
+          ...decision().deliveryDecision,
+          subject: { kind: "changeset-publish", id: "cs-1" },
+        },
+      }),
+    ],
   ])("refuses %s as not accepted, without touching the hold", async (_label, row) => {
     mockListDecisions.mockResolvedValueOnce([row])
     expect(
