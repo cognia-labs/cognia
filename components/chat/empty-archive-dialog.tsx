@@ -69,7 +69,7 @@ export function EmptyArchiveDialog({
   const tRow = useTranslations("desktop.sessionRow")
   const runWrite = useSessionWrite()
   const [busy, setBusy] = useState(false)
-  const [revokeLinksChecked, setRevokeLinksChecked] = useState(false)
+  const [revokeLinkIds, setRevokeLinkIds] = useState<string[]>([])
   const revokeLinks = useRevokeShareLinksAfterDelete()
 
   const { deletable, lockedCount } = useMemo(() => {
@@ -91,7 +91,7 @@ export function EmptyArchiveDialog({
   const deletableIds = useMemo(() => deletable.map((session) => session.id), [deletable])
 
   const changeOpen = (next: boolean) => {
-    if (!next) setRevokeLinksChecked(false)
+    if (!next) setRevokeLinkIds([])
     onOpenChange(next)
   }
 
@@ -102,7 +102,7 @@ export function EmptyArchiveDialog({
     const ids = deletableIds
     // Started with the delete, whatever its outcome: revoking is what was
     // asked for, and the safe direction if the delete is refused.
-    if (revokeLinksChecked) revokeLinks(ids)
+    if (revokeLinkIds.length > 0) revokeLinks(revokeLinkIds)
     const ok = await runWrite("delete", deletable, () => deleteSessionsRouted(ids), {
       success: t("success", { count }),
     })
@@ -145,8 +145,8 @@ export function EmptyArchiveDialog({
         {open && count > 0 ? (
           <RevokeShareLinksOption
             sessionIds={deletableIds}
-            checked={revokeLinksChecked}
-            onCheckedChange={setRevokeLinksChecked}
+            selected={revokeLinkIds}
+            onSelectedChange={setRevokeLinkIds}
           />
         ) : null}
         {lockedCount > 0 ? (

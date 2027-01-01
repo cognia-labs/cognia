@@ -113,6 +113,13 @@ export function canOpenSharedLink(row: SharedLinkSummary | SharedLinkRow, now: n
   )
 }
 
+/** Every conversation a link's snapshot was made from. */
+export function sharedLinkSessionIds(
+  row: Pick<SharedLinkSummary, "sessionId" | "sessionIds">
+): string[] {
+  return [...new Set([...(row.sessionId ? [row.sessionId] : []), ...(row.sessionIds ?? [])])]
+}
+
 /** The stored row alone: `where` cannot see the secrets kept in the keyring. */
 type SharedLinkFilter = (row: SharedLinkSummary) => boolean
 
@@ -183,7 +190,7 @@ export async function listSharedLinksForSession(
 ): Promise<SharedLinkSummary[]> {
   return listSharedLinkSummaries({
     ...opts,
-    where: (row) => row.sessionId === sessionId || Boolean(row.sessionIds?.includes(sessionId)),
+    where: (row) => sharedLinkSessionIds(row).includes(sessionId),
   })
 }
 
@@ -287,7 +294,7 @@ export async function editSharedLink(
   code: string,
   rowId: string | undefined,
   scope: DatabaseScopeSnapshot,
-  edit: (row: SharedLinkRow) => void
+  change: (row: SharedLinkRow) => void
 ): Promise<SharedLinkRow> {
   scope.assertActive()
   const db = getDb()
@@ -297,7 +304,7 @@ export async function editSharedLink(
     if (!row || (rowId !== undefined && rowId !== row.id) || row.revoked) {
       throw new SharedLinkChangedError()
     }
-    edit(row)
+    change(row)
     await db.sharedLinks.put(row)
     return row
   })
@@ -326,12 +333,14 @@ export async function updateSharedLinkExpiry(
   return increased
 }
 
+/** Whether someone may still read the share, as far as this device was told. */
 export function mayStillBeActive(
   row: SharedLinkRow | SharedLinkSummary,
   now = Date.now()
 ): boolean {
   return (
     !row.revoked &&
+    row.remoteState !== "unavailable" &&
     Boolean(
       row.renewal ||
       row.publication ||

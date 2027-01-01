@@ -72,11 +72,10 @@ export interface ProjectRemovalMarker {
    */
   uninstalledApps?: string[]
   /**
-   * The conversations whose share links the person asked to revoke. Kept here
-   * because it is carried out once the workspace is gone, which may be a Retry
-   * that asks nothing again.
+   * The share links the person asked to revoke. Kept here because it is carried
+   * out once the workspace is gone, which may be a Retry that asks nothing again.
    */
-  revokeShareLinksOf?: string[]
+  revokeShareLinks?: string[]
   /** Cleanup a committed deletion left behind; the row stays until it is done. */
   residue: ProjectCleanupStep[]
   /** Active cross-process lease while a removal is executing; cleared on stop/failure. */
@@ -132,10 +131,8 @@ export function readRemovalMarker(
     ...(Array.isArray(value.uninstalledApps)
       ? { uninstalledApps: value.uninstalledApps.filter((name) => typeof name === "string") }
       : {}),
-    ...(Array.isArray(value.revokeShareLinksOf)
-      ? {
-          revokeShareLinksOf: value.revokeShareLinksOf.filter((id) => typeof id === "string"),
-        }
+    ...(Array.isArray(value.revokeShareLinks)
+      ? { revokeShareLinks: value.revokeShareLinks.filter((id) => typeof id === "string") }
       : {}),
     residue,
     ...(lease ? { lease } : {}),
@@ -220,8 +217,8 @@ export interface RemovalConfirmation {
   installIds?: readonly string[]
   /** What happens to each schedule. Absent: nobody was shown a plan. */
   schedules?: readonly ScheduleRebindStep[]
-  /** The conversations whose share links are revoked once the workspace is gone. */
-  revokeShareLinksOf?: readonly string[]
+  /** The share links revoked once the workspace is gone. */
+  revokeShareLinks?: readonly string[]
 }
 
 /**

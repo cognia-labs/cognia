@@ -76,7 +76,7 @@ export function WorkspaceDeleteConfirm({
   const failed = read?.preview === null || apps === null
   const ready = preview && apps ? { preview, apps } : undefined
 
-  const [revokeLinks, setRevokeLinks] = useState(false)
+  const [revokeLinkIds, setRevokeLinkIds] = useState<string[]>([])
 
   const remove = (mode: ProjectRemovalMode) => {
     if (!ready) return
@@ -87,7 +87,7 @@ export function WorkspaceDeleteConfirm({
         ? {}
         : {
             schedules: ready.preview.schedules[mode],
-            ...(revokeLinks ? { revokeShareLinksOf: ready.preview.sessionIds } : {}),
+            ...(revokeLinkIds.length > 0 ? { revokeShareLinks: revokeLinkIds } : {}),
           }),
     })
   }
@@ -158,8 +158,8 @@ export function WorkspaceDeleteConfirm({
       {preview && !pairedClient ? (
         <RevokeShareLinksOption
           sessionIds={preview.sessionIds}
-          checked={revokeLinks}
-          onCheckedChange={setRevokeLinks}
+          selected={revokeLinkIds}
+          onSelectedChange={setRevokeLinkIds}
         />
       ) : null}
     </Surface>

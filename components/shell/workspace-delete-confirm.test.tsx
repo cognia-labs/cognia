@@ -27,19 +27,19 @@ jest.mock("@/components/artifacts/installed-apps-deletion", () => ({
 jest.mock("@/components/share/revoke-share-links-option", () => ({
   RevokeShareLinksOption: ({
     sessionIds,
-    checked,
-    onCheckedChange,
+    selected,
+    onSelectedChange,
   }: {
     sessionIds: string[]
-    checked: boolean
-    onCheckedChange: (next: boolean) => void
+    selected: readonly string[]
+    onSelectedChange: (linkIds: string[]) => void
   }) => (
     <label>
       revoke {sessionIds.join("+")}
       <input
         type="checkbox"
-        checked={checked}
-        onChange={(event) => onCheckedChange(event.target.checked)}
+        checked={selected.length > 0}
+        onChange={(event) => onSelectedChange(event.target.checked ? ["link-1"] : [])}
       />
     </label>
   ),
@@ -172,12 +172,12 @@ describe("WorkspaceDeleteConfirm", () => {
     const revoke = await screen.findByLabelText("revoke s1+s2")
     await waitFor(() => expect(destroy()).toBeEnabled())
     fireEvent.click(destroy())
-    expect(onRemove.mock.lastCall[1]).not.toHaveProperty("revokeShareLinksOf")
+    expect(onRemove.mock.lastCall[1]).not.toHaveProperty("revokeShareLinks")
 
     // Revoked by the manager once the workspace is gone, so it goes with the rest.
     fireEvent.click(revoke)
     fireEvent.click(destroy())
-    expect(onRemove.mock.lastCall[1]).toMatchObject({ revokeShareLinksOf: ["s1", "s2"] })
+    expect(onRemove.mock.lastCall[1]).toMatchObject({ revokeShareLinks: ["link-1"] })
   })
 
   it("does not claim to know a Host's contents on a paired client", async () => {

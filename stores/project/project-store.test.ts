@@ -627,11 +627,11 @@ describe("deleteProject dispatch", () => {
     await expect(
       useProjectStore
         .getState()
-        .deleteProject(project.id, "detach", { revokeShareLinksOf: ["s1", "s2"] })
+        .deleteProject(project.id, "detach", { revokeShareLinks: ["link-1", "link-2"] })
     ).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
 
     await expect(useProjectStore.getState().deleteProject(project.id)).resolves.toMatchObject({
-      revokeShareLinksOf: ["s1", "s2"],
+      revokeShareLinks: ["link-1", "link-2"],
     })
   })
 

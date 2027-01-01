@@ -11,6 +11,7 @@ import {
   recordDirectRevoke,
   updateSharedLinkExpiry,
   deleteSharedLink,
+  mayStillBeActive,
   pruneExpiredSharedLinks,
   type SharedLinkRow,
 } from "./shared-links"
@@ -169,6 +170,28 @@ describe("secrets are read per link, not per list (P09)", () => {
 
       expect((await mod.getSharedLinkByCode("L4"))?.url).toBe("https://share.example/v/L4#k=abc")
       expect(load).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("reads one page of a plugin's 10,000 links, and no key (K07)", async () => {
+    await withCountingKeyring(async (mod, load) => {
+      await getDb().sharedLinks.bulkAdd(
+        Array.from({ length: 10_000 }, (_, i) => ({
+          ...input("K" + i, { createdAt: i, ownerScope: "plugin:mine" }),
+          id: "sl_" + i,
+          revoked: false,
+          secretRefs: { urlFragment: `sl_${i}:url-fragment`, ownerToken: `sl_${i}:owner-token` },
+        }))
+      )
+      const where = jest.fn((row: { ownerScope?: string }) => row.ownerScope === "plugin:mine")
+      const page = await mod.listSharedLinkSummaries({ limit: 51, where })
+      expect(page[0]?.code).toBe("K9999")
+      expect(page).toHaveLength(51)
+      expect(where).toHaveBeenCalledTimes(51)
+      const next = await mod.listSharedLinkSummaries({ limit: 51, where, before: page[49] })
+      expect(next[0]?.code).toBe("K9949")
+      expect(where.mock.calls.length).toBeLessThanOrEqual(103)
+      expect(load).not.toHaveBeenCalled()
     })
   })
 
@@ -587,6 +610,25 @@ describe("legacy secret migration concurrency (A05)", () => {
       jest.dontMock("@/lib/credentials/keyring-store")
       jest.dontMock("./schema")
     })
+  })
+})
+
+describe("mayStillBeActive", () => {
+  it("counts a link as over once revoked, expired, or gone from the server", () => {
+    const row = (partial: Partial<SharedLinkRow>) =>
+      mayStillBeActive(
+        { id: "x", revoked: false, ...input("X", { expiresAt: 2000, ...partial }) },
+        1000
+      )
+    expect(row({})).toBe(true)
+    expect(row({ expiresAt: undefined })).toBe(true)
+    expect(row({ expiresAt: 500 })).toBe(false)
+    expect(row({ revoked: true })).toBe(false)
+    expect(row({ remoteState: "unavailable" })).toBe(false)
+    // Nobody can open it again, but what was opened may still download.
+    expect(row({ remoteState: "exhausted" })).toBe(true)
+    expect(row({ expiresAt: 500, renewal: { expiresAt: 3000, ttlSeconds: 3600 } })).toBe(true)
+    expect(row({ expiresAt: 500, revokePending: true })).toBe(true)
   })
 })
 

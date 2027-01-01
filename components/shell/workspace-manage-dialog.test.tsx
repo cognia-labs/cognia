@@ -861,7 +861,7 @@ describe("WorkspaceManageDialog", () => {
     const remove = jest.fn(async () => ({
       mode: "delete-data" as const,
       schedules: [],
-      revokeShareLinksOf: ["s1"],
+      revokeShareLinks: ["link-1"],
     }))
     useProjectStore.setState({ deleteProject: remove })
     const [id] = seed("Half removed")
@@ -901,7 +901,7 @@ describe("WorkspaceManageDialog", () => {
     await act(async () => fireEvent.click(screen.getByTestId("workspace-removal-retry")))
     expect(remove).toHaveBeenCalledWith(id, "delete-data", undefined)
     // Asked for in the first attempt's confirm, and carried out by this one (S09).
-    expect(revokeLinksMock).toHaveBeenCalledWith(["s1"])
+    expect(revokeLinksMock).toHaveBeenCalledWith(["link-1"])
   })
 
   it("reports schedules that stayed on another Host when the removal finishes (F34)", async () => {

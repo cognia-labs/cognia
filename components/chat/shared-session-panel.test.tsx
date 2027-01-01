@@ -75,6 +75,12 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
   useNow: () => new Date(),
+  useFormatter: () => ({ list: (items: Iterable<string>) => [...items].join(", ") }),
+}))
+const mockRevokeLink = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/share/client", () => ({
+  ...jest.requireActual("@/lib/share/client"),
+  revokeShareLink: (...args: unknown[]) => mockRevokeLink(...args),
 }))
 // The rollout gates. Unknown by default, which is what an older server or
 // an unanswered request looks like: the panel's own gates decide alone.
@@ -124,6 +130,7 @@ jest.mock("./shared-session-files", () => ({
 import { CollabError } from "@/lib/collab/client"
 import { putCollabChatSyncState, sharedChatCacheKey } from "@/lib/db/collab-chat-mirror"
 import { getDb } from "@/lib/db/schema"
+import { recordSharedLink } from "@/lib/db/shared-links"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { SharedSessionPanel } from "./shared-session-panel"
 
@@ -519,6 +526,44 @@ describe("leaving and deleting (C08, C10)", () => {
     openShared()
     expect(await screen.findByTestId("shared-copy-left")).toHaveTextContent("endedLost")
     expect(screen.queryByRole("button", { name: "leaveConversation" })).not.toBeInTheDocument()
+  })
+
+  it("revokes the links picked in the confirm, once the server let the person go (S10)", async () => {
+    const client = configured("member")
+    const shareOf = (code: string, sessionIds: string[]) =>
+      recordSharedLink({
+        code,
+        kind: "chat-md",
+        title: code,
+        url: `https://share.example/share/view?c=${code}`,
+        createdAt: 1,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        sessionIds,
+      })
+    await shareOf("own", ["local_1"])
+    await shareOf("batch", ["local_1", "elsewhere"])
+    client.removeSessionMember.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    render(<SharedSessionPanel session={shared} />)
+    openShared()
+    const leave = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "leaveConversation" }))
+      const own = await screen.findByRole("checkbox", { name: 'option:{"count":1}' })
+      // A choice made for an earlier confirm is not carried over.
+      expect(own).not.toBeChecked()
+      expect(screen.getByRole("checkbox", { name: /^batch/ })).not.toBeChecked()
+      fireEvent.click(own)
+      fireEvent.click(await screen.findByRole("button", { name: "confirmLeave" }))
+    }
+    await leave()
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith("leaveFailed"))
+    expect(mockRevokeLink).not.toHaveBeenCalled()
+
+    await leave()
+    await waitFor(() => expect(mockRevokeLink).toHaveBeenCalledTimes(1))
+    expect(mockRevokeLink.mock.calls[0]![0]).toBe("own")
+    const batch = await getDb().sharedLinks.where("code").equals("batch").first()
+    expect(batch?.revokePending).toBeUndefined()
   })
 
   it("deletes for everyone only after confirmation", async () => {

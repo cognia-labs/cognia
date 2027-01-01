@@ -701,6 +701,24 @@ describe("filespace_revoke_share", () => {
     expect(d.revokeShareLink).toHaveBeenCalledWith("MINE")
   })
 
+  it("says when a link also holds other conversations, in the list and once revoked (S10)", async () => {
+    const d = deps()
+    d.listShareLinks = jest.fn(
+      async () =>
+        [
+          { code: "BATCH", createdAt: 1, sessionId: "s1", sessionIds: ["s1", "s2", "s3"] },
+          { code: "OWN", createdAt: 1, sessionId: "s1" },
+        ] as unknown as SharedLinkSummary[]
+    )
+    const { shares } = (await run(T.list, {}, d)) as { shares: object[] }
+    expect(shares[0]).toMatchObject({ code: "BATCH", otherConversations: 2 })
+    expect(shares[1]).not.toHaveProperty("otherConversations")
+    expect(await run(T.revokeShare, { code: "BATCH" }, d)).toEqual({
+      ok: true,
+      revoked: { code: "BATCH", otherConversations: 2 },
+    })
+  })
+
   it("will not revoke a link from another conversation", async () => {
     const d = deps()
     expect(await run(T.revokeShare, { code: "THEIRS" }, d)).toMatchObject({

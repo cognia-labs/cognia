@@ -15,15 +15,15 @@ jest.mock("@/components/share/revoke-share-links-option", () => ({
   // plain checkbox that records which conversations it was asked about.
   RevokeShareLinksOption: (props: {
     sessionIds: readonly string[]
-    checked: boolean
-    onCheckedChange: (checked: boolean) => void
+    selected: readonly string[]
+    onSelectedChange: (linkIds: string[]) => void
   }) => (
     <input
       type="checkbox"
       aria-label="revoke share links"
       data-session-ids={props.sessionIds.join(",")}
-      checked={props.checked}
-      onChange={(event) => props.onCheckedChange(event.target.checked)}
+      checked={props.selected.length > 0}
+      onChange={(event) => props.onSelectedChange(event.target.checked ? ["link-1"] : [])}
     />
   ),
   useRevokeShareLinksAfterDelete: () => (ids: readonly string[]) => revokeLinks(ids),
@@ -390,7 +390,7 @@ describe("revoking the selection's share links", () => {
     expect(option).toHaveAttribute("data-session-ids", "s1,s2")
     await user.click(option)
     await confirmDelete(user)
-    expect(revokeLinks).toHaveBeenCalledWith(["s1", "s2"])
+    expect(revokeLinks).toHaveBeenCalledWith(["link-1"])
     expect(onDelete).toHaveBeenCalled()
   })
 

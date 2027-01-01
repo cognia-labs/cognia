@@ -62,6 +62,8 @@ import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
 import { listSessionBranches } from "@/lib/db/sessions"
 import type { ChatSession } from "@cognia/agent-config-types"
 
+const NO_LINKS: string[] = []
+
 export interface ConversationDeleteConfirmProps {
   /** The conversation awaiting confirmation; `null` keeps the dialog closed. */
   session: ChatSession | null
@@ -79,11 +81,11 @@ export function ConversationDeleteConfirm({
   const confirmedRef = useRef(false)
   // Keyed by the conversation, so a choice made for one never carries to the
   // next confirm (a row list hosts one confirm, re-pointed per row).
-  const [revokeChoice, setRevokeChoice] = useState<{ sessionId: string; checked: boolean } | null>(
+  const [revokeChoice, setRevokeChoice] = useState<{ sessionId: string; linkIds: string[] } | null>(
     null
   )
-  const revokeChecked =
-    session !== null && revokeChoice?.sessionId === session.id && revokeChoice.checked
+  const revokeLinkIds =
+    session !== null && revokeChoice?.sessionId === session.id ? revokeChoice.linkIds : NO_LINKS
   const installedApps = useInstalledAppsAffected(session ? { sessionIds: [session.id] } : null)
   const uninstallApps = useUninstallAppsBeforeDeletion()
   const title = session
@@ -125,8 +127,8 @@ export function ConversationDeleteConfirm({
             {session ? (
               <RevokeShareLinksOption
                 sessionIds={[session.id]}
-                checked={revokeChecked}
-                onCheckedChange={(checked) => setRevokeChoice({ sessionId: session.id, checked })}
+                selected={revokeLinkIds}
+                onSelectedChange={(linkIds) => setRevokeChoice({ sessionId: session.id, linkIds })}
               />
             ) : null}
           </DecisionDialogBody>
@@ -142,7 +144,7 @@ export function ConversationDeleteConfirm({
             onClick={() => {
               if (!session) return
               confirmedRef.current = true
-              if (revokeChecked) revokeLinks([session.id])
+              if (revokeLinkIds.length > 0) revokeLinks(revokeLinkIds)
               setRevokeChoice(null)
               if (installedApps.length === 0) {
                 onConfirm(session)

@@ -22,6 +22,7 @@ import {
   getSharedLinkByCode,
   listSharedLinkSummaries,
   canOpenSharedLink,
+  sharedLinkSessionIds,
   type SharedLinkSummary,
 } from "@/lib/db/shared-links"
 import { formatBytes } from "@/lib/perf/backend/format"
@@ -67,13 +68,7 @@ export function MySharesPanel() {
   // The conversations links came from (ADR-0222), looked up by id so a
   // renamed conversation reads as it is now and a deleted one says so.
   // Includes both single-session (`sessionId`) and batch (`sessionIds`) links.
-  const sourceKey = [
-    ...new Set(
-      rows?.flatMap((row) => [...(row.sessionId ? [row.sessionId] : []), ...(row.sessionIds ?? [])])
-    ),
-  ]
-    .sort()
-    .join("\n")
+  const sourceKey = [...new Set(rows?.flatMap(sharedLinkSessionIds))].sort().join("\n")
   const sourceTitles = useLiveQuery(async () => {
     const ids = sourceKey ? sourceKey.split("\n") : []
     const sessions = await getSessionsByIds(ids)
@@ -202,7 +197,9 @@ export function MySharesPanel() {
   const onRetry = async () => {
     setRetrying(true)
     try {
-      const { failed, revoked } = await retryPendingShareRevocations()
+      const results = await retryPendingShareRevocations()
+      const revoked = results.filter((result) => result.revoked).length
+      const failed = results.length - revoked
       if (failed > 0) toast.error(tShare("deleteLinks.failed", { count: failed }))
       else if (revoked > 0) toast.success(tShare("deleteLinks.revoked", { count: revoked }))
     } catch {
@@ -321,12 +318,7 @@ export function MySharesPanel() {
                     ) : null}
                     {(() => {
                       if (!sourceTitles) return null
-                      const ids = [
-                        ...new Set([
-                          ...(row.sessionId ? [row.sessionId] : []),
-                          ...(row.sessionIds ?? []),
-                        ]),
-                      ]
+                      const ids = sharedLinkSessionIds(row)
                       if (ids.length === 0) return null
                       const liveTitles = ids
                         .filter((id) => sourceTitles.has(id))

@@ -131,9 +131,9 @@ export function SharedSessionPanel({
   const [confirming, setConfirming] = useState<"leave" | "delete" | null>(null)
   const [exiting, setExiting] = useState(false)
   const revokeShareLinks = useRevokeShareLinksAfterDelete()
-  const [revokeLinks, setRevokeLinks] = useState(false)
+  const [revokeLinkIds, setRevokeLinkIds] = useState<string[]>([])
   const confirmExit = (reason: "leave" | "delete" | null) => {
-    setRevokeLinks(false)
+    setRevokeLinkIds([])
     setConfirming(reason)
   }
   const syncKey = session.collaboration
@@ -257,7 +257,7 @@ export function SharedSessionPanel({
     try {
       const outcome = await step()
       // The snapshots made from this conversation outlive it on their own server.
-      if (revokeLinks) revokeShareLinks([session.id])
+      if (revokeLinkIds.length > 0) revokeShareLinks(revokeLinkIds)
       if (outcome === "gone") {
         toast.success(messages.done)
         closeCopy()
@@ -828,8 +828,8 @@ export function SharedSessionPanel({
             </AlertDialogHeader>
             <RevokeShareLinksOption
               sessionIds={[session.id]}
-              checked={revokeLinks}
-              onCheckedChange={setRevokeLinks}
+              selected={revokeLinkIds}
+              onSelectedChange={setRevokeLinkIds}
             />
             <AlertDialogFooter>
               <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>

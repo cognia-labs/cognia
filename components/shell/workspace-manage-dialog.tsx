@@ -574,8 +574,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       const done = t((outcome.summary?.mode ?? mode) === "detach" ? "detached" : "deleted")
       if (notes.length > 0) toast.success(done, { description: notes.join(" ") })
       else toast.success(done)
-      const linksOf = outcome.summary?.revokeShareLinksOf ?? []
-      if (linksOf.length > 0) revokeShareLinks(linksOf)
+      const linkIds = outcome.summary?.revokeShareLinks ?? []
+      if (linkIds.length > 0) revokeShareLinks(linkIds)
     } catch (err) {
       if (err instanceof IssueRunActiveError) {
         toast.error(t("deleteIssueRunning"))

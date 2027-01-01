@@ -217,11 +217,11 @@ export function ChannelListBulkToolbar({
 }: ChannelListBulkToolbarProps) {
   const t = useTranslations("desktop.channelList.bulk")
   const [confirmOpen, setConfirmOpen] = useState(false)
-  const [revokeLinksChecked, setRevokeLinksChecked] = useState(false)
+  const [revokeLinkIds, setRevokeLinkIds] = useState<string[]>([])
   const revokeLinks = useRevokeShareLinksAfterDelete()
   const setDeleteConfirmOpen = (next: boolean) => {
     setConfirmOpen(next)
-    if (!next) setRevokeLinksChecked(false)
+    if (!next) setRevokeLinkIds([])
   }
   const empty = count === 0
   const allSelected = total != null && total > 0 && count >= total
@@ -561,8 +561,8 @@ export function ChannelListBulkToolbar({
           {confirmOpen && deleteSessionIds.length > 0 ? (
             <RevokeShareLinksOption
               sessionIds={deleteSessionIds}
-              checked={revokeLinksChecked}
-              onCheckedChange={setRevokeLinksChecked}
+              selected={revokeLinkIds}
+              onSelectedChange={setRevokeLinkIds}
             />
           ) : null}
           <AlertDialogFooter className="flex-col gap-2 sm:flex-row">
@@ -575,7 +575,7 @@ export function ChannelListBulkToolbar({
               onClick={() => {
                 // Started with the delete, whatever its outcome: revoking is
                 // what was asked for, and the safe direction if it is refused.
-                if (revokeLinksChecked) revokeLinks(deleteSessionIds)
+                if (revokeLinkIds.length > 0) revokeLinks(revokeLinkIds)
                 setDeleteConfirmOpen(false)
                 void onDelete?.()
               }}

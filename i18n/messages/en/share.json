@@ -440,11 +440,15 @@
     }
   },
   "deleteLinks": {
-    "option": "Also revoke {count, plural, one {# share link} other {# share links}} made from what you are deleting. Otherwise they keep working as independent copies.",
+    "option": "{count, plural, one {Also revoke # share link made only from what you are deleting. Otherwise it keeps working as an independent copy.} other {Also revoke # share links made only from what you are deleting. Otherwise they keep working as independent copies.}}",
     "revoked": "Revoked {count, plural, one {# share link} other {# share links}}.",
-    "failed": "{count, plural, one {# share link} other {# share links}} could not be revoked. Finish in My shares.",
+    "failed": "{count, plural, one {# share link} other {# share links}} could not be revoked and may still work. Retry here or in My shares.",
     "failedAll": "The share links could not be revoked. Finish in My shares.",
-    "otherConversations": "These links also include {count, plural, one {# other conversation} other {# other conversations}}. Revoking a link removes access to the whole snapshot."
+    "combined": "{count, plural, one {# share link also holds conversations} other {# share links also hold conversations}} you are keeping. Revoking one closes all of it to its readers, so pick each on its own.",
+    "alsoHolds": "Also holds: {names}",
+    "deletedConversations": "{count, plural, one {# conversation deleted earlier} other {# conversations deleted earlier}}",
+    "moreLinks": "{count, plural, one {# more} other {# more}}",
+    "retry": "Retry"
   },
   "publicScope": {
     "title": "Public content scope",

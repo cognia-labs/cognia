@@ -70249,10 +70249,14 @@
     "createdTitle": "Your share link is ready",
     "creating": "Creating…",
     "deleteLinks": {
-      "failed": "{count, plural, one {# share link} other {# share links}} could not be revoked. Finish in My shares.",
+      "alsoHolds": "Also holds: {names}",
+      "combined": "{count, plural, one {# share link also holds conversations} other {# share links also hold conversations}} you are keeping. Revoking one closes all of it to its readers, so pick each on its own.",
+      "deletedConversations": "{count, plural, one {# conversation deleted earlier} other {# conversations deleted earlier}}",
+      "failed": "{count, plural, one {# share link} other {# share links}} could not be revoked and may still work. Retry here or in My shares.",
       "failedAll": "The share links could not be revoked. Finish in My shares.",
-      "option": "Also revoke {count, plural, one {# share link} other {# share links}} made from what you are deleting. Otherwise they keep working as independent copies.",
-      "otherConversations": "These links also include {count, plural, one {# other conversation} other {# other conversations}}. Revoking a link removes access to the whole snapshot.",
+      "moreLinks": "{count, plural, one {# more} other {# more}}",
+      "option": "{count, plural, one {Also revoke # share link made only from what you are deleting. Otherwise it keeps working as an independent copy.} other {Also revoke # share links made only from what you are deleting. Otherwise they keep working as independent copies.}}",
+      "retry": "Retry",
       "revoked": "Revoked {count, plural, one {# share link} other {# share links}}."
     },
     "deployment": {

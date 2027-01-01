@@ -108,8 +108,8 @@ export interface ProjectRemovalSummary {
   mode: ProjectRemovalMode
   /** Each schedule the removal settled, with what happened to it. */
   schedules: ScheduleRebindResult[]
-  /** The conversations whose share links the person asked to revoke once it is gone. */
-  revokeShareLinksOf: readonly string[]
+  /** The share links the person asked to revoke once it is gone. */
+  revokeShareLinks: readonly string[]
 }
 
 export type ProjectUpdates = Partial<
@@ -475,8 +475,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           done: [],
           schedules: plannedSchedules,
           ...(previous?.uninstalledApps ? { uninstalledApps: previous.uninstalledApps } : {}),
-          ...(confirmation.revokeShareLinksOf?.length
-            ? { revokeShareLinksOf: [...confirmation.revokeShareLinksOf] }
+          ...(confirmation.revokeShareLinks?.length
+            ? { revokeShareLinks: [...confirmation.revokeShareLinks] }
             : {}),
           residue: [],
           lease: freshLease(),
@@ -608,7 +608,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
           summary: {
             mode,
             schedules: marker.scheduleResults ?? [],
-            revokeShareLinksOf: marker.revokeShareLinksOf ?? [],
+            revokeShareLinks: marker.revokeShareLinks ?? [],
           },
         }
       } catch (error) {

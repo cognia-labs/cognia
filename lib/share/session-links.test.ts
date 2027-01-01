@@ -4,12 +4,18 @@ import { getDb } from "@/lib/db/schema"
 import { markSharedLinkRevoked, recordSharedLink, type SharedLinkRow } from "@/lib/db/shared-links"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
-jest.mock("@/lib/share/client", () => ({ revokeShareLink: jest.fn() }))
+jest.mock("@/lib/share/client", () => ({
+  ...jest.requireActual("@/lib/share/client"),
+  revokeShareLink: jest.fn(),
+}))
+
+import { revokeShareLink, ShareOwnerSyncError } from "@/lib/share/client"
 
 import {
   listLiveShareLinksForSessions,
-  revokeShareLinksForSessions,
   retryPendingShareRevocations,
+  revokeShareLinks,
+  type ShareLinkRevocation,
 } from "./session-links"
 
 const dbFixture = createDbTestFixture()
@@ -56,63 +62,109 @@ describe("listLiveShareLinksForSessions", () => {
 
     const codes = (await listLiveShareLinksForSessions(["s2"], 2_000)).map((row) => row.code)
     expect(codes).toEqual(["BATCH"])
-
-    const revoke = jest.fn(async () => {})
-    expect(await revokeShareLinksForSessions(["s3"], revoke)).toEqual({ revoked: 1, failed: 0 })
-    expect(revoke).toHaveBeenCalledWith("BATCH")
+  })
+  it("offers a link whose publication went unanswered, never a draft nobody could open", async () => {
+    await link("DRAFT", { sessionId: "s1", publication: "draft" })
+    await link("MAYBE", { sessionId: "s1", publication: "publishing" })
+    await link("GONE", { sessionId: "s1", remoteState: "unavailable" })
+    await link("LATER", {
+      sessionId: "s1",
+      expiresAt: 1_000,
+      renewal: { ttlSeconds: 1800, expiresAt: 3_000 },
+    })
+    const codes = (await listLiveShareLinksForSessions(["s1"], 2_000)).map((row) => row.code)
+    expect(codes.sort()).toEqual(["LATER", "MAYBE"])
   })
 })
 
-describe("revokeShareLinksForSessions", () => {
-  it("saves the queue before sending, caps parallel work and resumes only unsettled links (S33)", async () => {
-    for (let i = 0; i < 48; i++) await link("batch-" + i, { sessionId: "s", createdAt: i })
-    let peak = 0,
-      pending = 0
-    const revoke = jest.fn(async (code: string) => {
-      const row = await getDb().sharedLinks.where("code").equals(code).first()
-      expect(row?.revokePending).toBe(true)
-      pending++
-      peak = Math.max(peak, pending)
-      await new Promise((resolve) => setTimeout(resolve, 3))
-      pending--
-      if (code === "batch-12") throw new Error("offline")
-      await markSharedLinkRevoked(code)
-    })
-    expect(await revokeShareLinksForSessions(["s"], revoke)).toEqual({ revoked: 47, failed: 1 })
-    expect(peak).toBeGreaterThan(0)
-    expect(peak).toBeLessThanOrEqual(4)
-    const retry = jest.fn(async (code: string) => {
-      await markSharedLinkRevoked(code)
-    })
-    expect(await retryPendingShareRevocations(retry)).toEqual({ revoked: 1, failed: 0 })
-    expect(retry.mock.calls).toEqual([["batch-12"]])
-    expect(await retryPendingShareRevocations(retry)).toEqual({ revoked: 0, failed: 0 })
-  })
-  it("revokes each link on its own and counts the ones that failed", async () => {
-    await link("A", { sessionId: "s1" })
-    await link("B", { sessionId: "s1" })
-    await link("C", { sessionId: "s2" })
-    const revoke = jest.fn(async (code: string) => {
+const outcome = (results: ShareLinkRevocation[]) =>
+  Object.fromEntries(results.map(({ link: row, revoked }) => [row.code, revoked]))
+
+describe("revokeShareLinks", () => {
+  it.each([48, 1_000])(
+    "queues %i links before sending, caps parallel work and resumes only unsettled ones (K03)",
+    async (count) => {
+      const rows = Array.from({ length: count }, (_, i): SharedLinkRow => ({
+        id: "sl_" + i,
+        code: "batch-" + i,
+        kind: "file-bundle",
+        url: "https://share.example/share/view?c=batch-" + i,
+        createdAt: i,
+        burnAfterRead: false,
+        hasPassphrase: false,
+        revoked: false,
+      }))
+      await getDb().sharedLinks.bulkAdd(rows)
+      let peak = 0
+      let pending = 0
+      let queued = 0
+      const sent: string[] = []
+      const revoke = async ({ code }: { code: string }) => {
+        if (sent.length === 0) {
+          queued = await getDb()
+            .sharedLinks.filter((row) => row.revokePending === true)
+            .count()
+        }
+        sent.push(code)
+        peak = Math.max(peak, ++pending)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        pending--
+        if (code === "batch-12") throw new Error("offline")
+        await markSharedLinkRevoked(code)
+      }
+      const results = await revokeShareLinks(
+        rows.map((row) => row.id),
+        revoke
+      )
+      expect(queued).toBe(count)
+      expect(new Set(sent).size).toBe(count)
+      expect(sent).toHaveLength(count)
+      expect(peak).toBe(4)
+      expect(results).toHaveLength(count)
+      expect(results.filter((result) => !result.revoked).map(({ link: row }) => row.code)).toEqual([
+        "batch-12",
+      ])
+
+      const retry = jest.fn(async ({ code }: { code: string }) => {
+        await markSharedLinkRevoked(code)
+      })
+      expect(outcome(await retryPendingShareRevocations(retry))).toEqual({ "batch-12": true })
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(await retryPendingShareRevocations(retry)).toEqual([])
+    }
+  )
+
+  it("touches only the links picked, each answered for on its own (S10)", async () => {
+    const a = await link("A", { sessionId: "s1" })
+    const b = await link("B", { sessionIds: ["s1", "s2"] })
+    await link("C", { sessionIds: ["s1", "s3"] })
+    const revoke = jest.fn(async ({ code }: { code: string }) => {
       if (code === "B") throw new Error("offline")
     })
-    expect(await revokeShareLinksForSessions(["s1"], revoke)).toEqual({ revoked: 1, failed: 1 })
-    expect(revoke.mock.calls.map(([code]) => code).sort()).toEqual(["A", "B"])
+    expect(outcome(await revokeShareLinks([a.id, b.id], revoke))).toEqual({ A: true, B: false })
+    expect(revoke).toHaveBeenCalledTimes(2)
+    const untouched = await getDb().sharedLinks.where("code").equals("C").first()
+    expect(untouched?.revokePending).toBeUndefined()
   })
 
-  it("has nothing to do for a conversation that was never shared", async () => {
+  it("counts a link the server revoked as revoked when only its record is missing here", async () => {
+    const a = await link("A", { sessionId: "s1" })
+    jest
+      .mocked(revokeShareLink)
+      .mockRejectedValueOnce(new ShareOwnerSyncError("revoked", new Error("disk full")))
+    expect(outcome(await revokeShareLinks([a.id]))).toEqual({ A: true })
+    expect(revokeShareLink).toHaveBeenCalledWith("A", undefined, undefined, {
+      retry: true,
+      rowId: a.id,
+    })
+  })
+
+  it("has nothing to do when nothing was picked or it is already revoked", async () => {
+    const a = await link("A", { sessionId: "s1" })
+    await markSharedLinkRevoked("A")
     const revoke = jest.fn(async () => {})
-    expect(await revokeShareLinksForSessions(["s9"], revoke)).toEqual({ revoked: 0, failed: 0 })
+    expect(await revokeShareLinks([], revoke)).toEqual([])
+    expect(await revokeShareLinks([a.id], revoke)).toEqual([])
     expect(revoke).not.toHaveBeenCalled()
   })
-})
-
-it("includes an unconfirmed renewal beyond the old deadline for session withdrawal (S08, S28)", async () => {
-  await link("lost-reply", {
-    sessionId: "s",
-    expiresAt: 1000,
-    renewal: { ttlSeconds: 1800, expiresAt: Date.now() + 1800000 },
-  })
-  const revoke = jest.fn(async () => {})
-  expect(await revokeShareLinksForSessions(["s"], revoke)).toEqual({ revoked: 1, failed: 0 })
-  expect(revoke).toHaveBeenCalledWith("lost-reply")
 })

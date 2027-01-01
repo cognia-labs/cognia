@@ -12,7 +12,11 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import { canOpenSharedLink, type SharedLinkSummary } from "@/lib/db/shared-links"
+import {
+  canOpenSharedLink,
+  sharedLinkSessionIds,
+  type SharedLinkSummary,
+} from "@/lib/db/shared-links"
 import type { CreatedShare } from "@/lib/share/client"
 import {
   checkShareSelectionLimits,
@@ -336,6 +340,7 @@ async function runList(
       createdAt: link.createdAt,
       ...(link.expiresAt !== undefined ? { expiresAt: link.expiresAt } : {}),
       files: link.files?.length ?? 0,
+      ...otherConversations(link, sessionId),
     }))
 
   try {
@@ -345,6 +350,12 @@ async function runList(
     result.liveAccess = { unavailable: deps.describeError(error).code }
   }
   return result
+}
+
+/** A link made from several conversations closes for all of them when it is revoked. */
+function otherConversations(link: SharedLinkSummary, sessionId: string) {
+  const count = sharedLinkSessionIds(link).filter((id) => id !== sessionId).length
+  return count > 0 ? { otherConversations: count } : {}
 }
 
 async function listEntries(
@@ -853,11 +864,12 @@ async function runRevoke(
     const links = await deps.listShareLinks(sessionId)
     // Only a link made from this conversation: a code from elsewhere is
     // answered like one that does not exist.
-    if (!links.some((link) => link.code === code)) {
+    const link = links.find((candidate) => candidate.code === code)
+    if (!link) {
       return fail(`No working share link ${code} was made from this conversation`, "not_found")
     }
     await deps.revokeShareLink(code)
-    return { ok: true, revoked: { code } }
+    return { ok: true, revoked: { code, ...otherConversations(link, sessionId) } }
   }
 
   const { space } = await deps.loadFileSpace(sessionId)

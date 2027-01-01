@@ -70249,10 +70249,14 @@
     "createdTitle": "分享链接已就绪",
     "creating": "创建中…",
     "deleteLinks": {
-      "failed": "有 {count} 个分享链接无法撤销，请到“我的分享”中完成。",
+      "alsoHolds": "还包含：{names}",
+      "combined": "另有 {count} 个分享链接还包含你要保留的会话。撤销后，读者将无法再打开其中的任何会话，请逐个确认。",
+      "deletedConversations": "{count} 个先前已删除的会话",
+      "failed": "有 {count} 个分享链接未能撤销，可能仍可打开。请在这里或“我的分享”中重试。",
       "failedAll": "无法撤销这些分享链接，请到“我的分享”中完成。",
-      "option": "同时撤销由要删除的内容创建的 {count} 个分享链接。否则它们会作为独立副本继续可用。",
-      "otherConversations": "这些链接还包含其他 {count} 个会话。撤销链接后，整个快照都将无法访问。",
+      "moreLinks": "另外 {count} 个",
+      "option": "同时撤销仅由要删除的内容创建的 {count} 个分享链接。否则它们会作为独立副本继续可用。",
+      "retry": "重试",
       "revoked": "已撤销 {count} 个分享链接。"
     },
     "deployment": {

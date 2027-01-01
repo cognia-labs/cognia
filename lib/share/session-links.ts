@@ -6,15 +6,19 @@
  * conversation leaves it working, and My Shares then reads "from a deleted
  * conversation". The delete confirms offer to revoke them in the same step,
  * which this module answers: the links made on this device from these
- * conversations that still work, and revoking them.
+ * conversations that may still work, and revoking the ones picked.
  */
 
-import { listSharedLinkSummaries, type SharedLinkSummary } from "@/lib/db/shared-links"
+import {
+  listSharedLinkSummaries,
+  sharedLinkSessionIds,
+  type SharedLinkSummary,
+} from "@/lib/db/shared-links"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
-import { revokeShareLink } from "@/lib/share/client"
+import { revokeShareLink, ShareOwnerSyncError } from "@/lib/share/client"
 
-/** Links made from any of `sessionIds` that are neither revoked nor expired. */
+/** Links made from any of `sessionIds` that someone may still be able to open. */
 export async function listLiveShareLinksForSessions(
   sessionIds: readonly string[],
   now: number = Date.now()
@@ -23,67 +27,72 @@ export async function listLiveShareLinksForSessions(
   const wanted = new Set(sessionIds)
   return listSharedLinkSummaries({
     where: (row) =>
-      !row.publication &&
+      // A draft was never readable. One whose publication went unanswered may be.
+      row.publication !== "draft" &&
       row.remoteState !== "unavailable" &&
-      ((row.sessionId !== undefined && wanted.has(row.sessionId)) ||
-        (row.sessionIds?.some((id) => wanted.has(id)) ?? false)) &&
+      sharedLinkSessionIds(row).some((id) => wanted.has(id)) &&
       (row.expiresAt === undefined || Math.max(row.expiresAt, row.renewal?.expiresAt ?? 0) > now),
   })
 }
 
-export interface RevokeSessionLinksResult {
-  revoked: number
-  failed: number
+type RevokeLink = (link: SharedLinkSummary) => Promise<void>
+
+export interface ShareLinkRevocation {
+  link: SharedLinkSummary
+  /** False when the share server did not confirm it; the link stays queued in My Shares. */
+  revoked: boolean
 }
 
 /**
- * Revoke every live link made from `sessionIds`. Each link is revoked on its
- * own: one the server refuses (offline, another endpoint) is counted, and
- * the rest still go.
+ * Revoke exactly these links. They are queued on disk before the first request,
+ * so what a restart or a failure leaves is still known, and each is answered for
+ * on its own.
  */
-export async function revokeShareLinksForSessions(
-  sessionIds: readonly string[],
-  revoke?: (code: string) => Promise<void>
-): Promise<RevokeSessionLinksResult> {
+export async function revokeShareLinks(
+  linkIds: readonly string[],
+  revoke?: RevokeLink
+): Promise<ShareLinkRevocation[]> {
+  if (linkIds.length === 0) return []
   const scope = captureDatabaseScope()
-  const links = await listLiveShareLinksForSessions(sessionIds)
-  scope.assertActive()
-  if (links.length) {
-    const db = getDb()
-    await db.sharedLinks
-      .where("id")
-      .anyOf(links.map((link) => link.id))
-      .and((row) => !row.revoked)
-      .modify((row) => {
-        scope.assertActive()
-        row.revokePending = true
-      })
-  }
-  return revokeQueued(links, scope, revoke)
+  await getDb()
+    .sharedLinks.where("id")
+    .anyOf([...linkIds])
+    .and((row) => !row.revoked)
+    .modify((row) => {
+      scope.assertActive()
+      row.revokePending = true
+    })
+  const wanted = new Set(linkIds)
+  return revokeQueued(scope, (row) => wanted.has(row.id), revoke)
 }
 
+/** Send the revocations nobody has confirmed yet again, and nothing else. */
 export async function retryPendingShareRevocations(
-  revoke?: (code: string) => Promise<void>
-): Promise<RevokeSessionLinksResult> {
-  const scope = captureDatabaseScope()
-  const links = await listSharedLinkSummaries({ where: (row) => row.revokePending === true })
-  return revokeQueued(links, scope, revoke)
+  revoke?: RevokeLink
+): Promise<ShareLinkRevocation[]> {
+  return revokeQueued(captureDatabaseScope(), () => true, revoke)
 }
 
 async function revokeQueued(
-  links: readonly SharedLinkSummary[],
   scope: DatabaseScopeSnapshot,
-  revoke?: (code: string) => Promise<void>
-): Promise<RevokeSessionLinksResult> {
-  let failed = 0
-  await runWithConcurrency(links, 4, async (link) => {
+  wanted: (row: SharedLinkSummary) => boolean,
+  revoke: RevokeLink = (link) =>
+    revokeShareLink(link.code, undefined, undefined, { retry: true, rowId: link.id })
+): Promise<ShareLinkRevocation[]> {
+  const links = await listSharedLinkSummaries({
+    where: (row) => row.revokePending === true && wanted(row),
+  })
+  const results: ShareLinkRevocation[] = []
+  await runWithConcurrency(links, 4, async (link, index) => {
+    let revoked = true
     try {
       scope.assertActive()
-      if (revoke) await revoke(link.code)
-      else await revokeShareLink(link.code, undefined, undefined, { retry: true, rowId: link.id })
-    } catch {
-      failed++
+      await revoke(link)
+    } catch (error) {
+      // The server revoked it, and only this device's record of that is missing.
+      revoked = error instanceof ShareOwnerSyncError && error.remote === "revoked"
     }
+    results[index] = { link, revoked }
   })
-  return { revoked: links.length - failed, failed }
+  return results
 }
