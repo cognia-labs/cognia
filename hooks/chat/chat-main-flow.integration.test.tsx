@@ -141,7 +141,6 @@ jest.mock("@/lib/db/messages", () => ({
   listMessages: jest.fn().mockResolvedValue([]),
   persistMessages: jest.fn().mockResolvedValue(undefined),
   persistStreamingMessages: jest.fn().mockResolvedValue(undefined),
-  truncateAfter: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock("@/lib/db/sessions", () => ({
   // A send needs a stored row: the real Host guard refuses a session it cannot

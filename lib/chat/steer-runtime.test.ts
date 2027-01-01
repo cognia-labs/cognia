@@ -30,6 +30,7 @@ interface SliceLike {
     fallback?: "runtime" | "attachments" | "notStarted" | "fusion"
   }>
   messages?: UIMessage[]
+  activeBranchByGroup?: Record<string, string>
 }
 
 const state = {
@@ -733,6 +734,38 @@ describe("queued references leaving the queue", () => {
     )
     await flushReports()
     expect(mockTrackEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe("a follow-up on an edited question", () => {
+  const version = (id: string, index: number): UIMessage => ({
+    id,
+    role: "user",
+    parts: [],
+    metadata: { branchGroupId: "e", branchIndex: index },
+  })
+  const ownerOf = (entryId: string) => {
+    const row = state.sessions["s1"].messages?.find(
+      (message) => (message.metadata as { steer?: { entryId: string } }).steer?.entryId === entryId
+    )
+    return (row?.metadata as { branchOwnerId?: string }).branchOwnerId
+  }
+
+  it("hangs off the version on screen, and moves with the reader until it is sent", () => {
+    state.sessions["s1"] = {
+      steerQueue: [{ id: "a", text: "and then?" }],
+      messages: [version("q0", 0), version("q1", 1)],
+      activeBranchByGroup: { e: "q1" },
+    }
+    appendSteerMessage("s1", steerMessage("a", "queued"))
+    expect(ownerOf("a")).toBe("q1")
+
+    state.sessions["s1"].activeBranchByGroup = { e: "q0" }
+    maybeDrainSteer(
+      "s1",
+      jest.fn(() => Promise.resolve(true))
+    )
+    expect(ownerOf("a")).toBe("q0")
   })
 })
 

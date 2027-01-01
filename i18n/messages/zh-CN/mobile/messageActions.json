@@ -36,5 +36,6 @@
   "shareCopiedFallback": "此处无法调用系统分享，已将消息复制到剪贴板。",
   "stopReading": "停止朗读",
   "title": "消息",
-  "truncate": "从这里删除"
+  "truncate": "从这里删除",
+  "deleteVersionConfirmDescription": "将删除这个版本的问题及其下的回复，其他版本会保留。此操作不可撤销。"
 }

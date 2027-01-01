@@ -43,7 +43,12 @@
     "unchanged": "Updated the task list",
     "viewed": "Checked the task list",
     "openPanel": "Open in Tasks panel",
-    "notApplied": "The task list was not changed"
+    "notApplied": "The task list was not changed",
+    "partlyRefused": "{count, plural, one {# change was refused} other {# changes were refused}}",
+    "refusedTask": "Not applied to {task}",
+    "refusedTaskReason": "Not applied to {task}: {reason}",
+    "refusedCall": "Not applied",
+    "refusedCallReason": "Not applied: {reason}"
   },
   "owner": "Marked for {name}",
   "ownerHint": "A name the agent noted on this task. The work was not sent to anyone.",

@@ -20,6 +20,8 @@
 
 import type { UIMessage } from "ai"
 
+import { branchMeta, isBranched, visibleThread } from "./branch-visibility"
+
 /** Messages in a preview: comfortably more than one screen. */
 export const HISTORY_PREVIEW_TAIL = 30
 
@@ -32,12 +34,57 @@ export const HISTORY_PREVIEW_TAIL = 30
 export const HISTORY_PREVIEW_MIN_TOTAL = 40
 
 export interface HistoryPreview {
-  /** The newest messages, oldest first. */
+  /** The newest messages of the thread shown, oldest first (`visibleTail`). */
   messages: UIMessage[]
   /** How many messages the full history has. */
   total: number
-  /** The conversation's branch selection, to project the tail like the full history. */
-  activeBranchByGroup: Record<string, string>
+}
+
+/**
+ * The rows of `tail` the full history will show. `tail` is the newest rows
+ * stored, with no gap.
+ *
+ * On a forked conversation the answer can lie above the tail: a follow-up hangs
+ * off an edited question, and which version of that question is shown decides
+ * whether the follow-up is. `readRows` fetches the questions asked about, by
+ * id. `null` when even that does not settle it, which takes the full history.
+ */
+export async function visibleTail(
+  tail: UIMessage[],
+  picks: Record<string, string>,
+  readRows: (ids: string[]) => Promise<UIMessage[]>
+): Promise<UIMessage[] | null> {
+  if (!tail.some(isBranched)) return tail
+  const inTail = new Set(tail.map((row) => row.id))
+  const known = new Map(tail.map((row) => [row.id, row]))
+  const asked = new Set(inTail)
+  const above: UIMessage[] = []
+  for (;;) {
+    const wanted = new Set<string>()
+    for (const row of known.values()) {
+      const { branchGroupId, branchOwnerId } = branchMeta(row)
+      for (const id of [branchOwnerId, branchGroupId && picks[branchGroupId]])
+        if (id && !asked.has(id)) wanted.add(id)
+    }
+    if (wanted.size === 0) break
+    for (const id of wanted) asked.add(id)
+    for (const row of await readRows([...wanted])) {
+      known.set(row.id, row)
+      above.push(row)
+    }
+  }
+  // With no pick the newest version is shown. A later one than these may sit
+  // between them and the tail, unless the tail itself holds one.
+  const settled = new Set<string | undefined>()
+  for (const row of tail) settled.add(branchMeta(row).branchGroupId)
+  for (const row of above) {
+    const { branchGroupId } = branchMeta(row)
+    if (branchGroupId && !settled.has(branchGroupId) && !known.has(picks[branchGroupId]))
+      return null
+  }
+  const timeOf = (row: UIMessage) => (row.metadata as { createdAt?: number }).createdAt ?? 0
+  const rows = [...above.sort((left, right) => timeOf(left) - timeOf(right)), ...tail]
+  return visibleThread(rows, picks).filter((row) => inTail.has(row.id))
 }
 
 const previews = new Map<string, HistoryPreview>()

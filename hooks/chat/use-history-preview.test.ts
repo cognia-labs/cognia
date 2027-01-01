@@ -20,7 +20,7 @@ describe("useHistoryPreview", () => {
       initialProps: { id: "s1" as string | null },
     })
     expect(result.current).toBeNull()
-    const preview = { messages: [], total: 90, activeBranchByGroup: {} }
+    const preview = { messages: [], total: 90 }
     act(() => setHistoryPreview("s1", preview))
     expect(result.current).toBe(preview)
     act(() => setHistoryPreview("s2", { ...preview, total: 1 }))

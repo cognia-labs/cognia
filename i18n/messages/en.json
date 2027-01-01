@@ -9530,6 +9530,7 @@
     "checkpoint": {
       "action": "Restore files to this checkpoint",
       "affectedFiles": "Affected files",
+      "alreadyMatches": "The files already match this checkpoint.",
       "cancel": "Cancel",
       "confirm": "Restore files",
       "description": "Review the dry-run result before restoring tracked files. Conversation history is not changed.",
@@ -9537,6 +9538,11 @@
       "previewFailed": "Could not preview this checkpoint.",
       "reason": "Reason",
       "restoreFailed": "Could not restore this checkpoint.",
+      "restoreRefused": "Files were not restored: {reason}",
+      "restoreUnconfirmed": "The restore gave no result. Check the files before you go on.",
+      "restored": "{count, plural, =0 {No files needed restoring.} one {# file restored.} other {# files restored.}}",
+      "restoredUnlisted": "Files restored.",
+      "skipped": "{count, plural, one {# file stays as it is: it has no usable backup, or is a link.} other {# files stay as they are: they have no usable backup, or are links.}}",
       "status": {
         "ready": "Ready to restore",
         "unavailable": "Restore unavailable",
@@ -12894,11 +12900,26 @@
       }
     },
     "transcript": {
+      "announce": {
+        "approval": "The reply is waiting for your approval.",
+        "message": "New message from {name}: {text}",
+        "reply": "New reply: {text}",
+        "replyFailed": "The reply failed.",
+        "replyFinished": "Reply finished.",
+        "replyFinishedText": "Reply finished: {text}",
+        "replyStarted": "A reply is being written."
+      },
       "collapseTurn": "Collapse turn",
       "expandTurn": "Expand full turn",
       "loading": "Loading transcript…",
       "loadingOlder": "Loading earlier turns…",
       "nextDetails": "Next messages",
+      "partial": {
+        "failed": "Only the beginning of this message loaded.",
+        "loading": "Long message. Loading the rest…",
+        "retry": "Load the rest",
+        "unavailable": "This is only the beginning. The message is too long to load here."
+      },
       "previousDetails": "Previous messages",
       "retry": "Retry transcript"
     },
@@ -12939,11 +12960,17 @@
     },
     "truncateFrom": {
       "cancel": "Keep them",
+      "changed": "The conversation changed while this was open. Nothing was deleted. Check the count again.",
       "confirm": "Delete permanently",
-      "description": "{count, plural, =1 {This message will be permanently deleted.} other {These # messages will be permanently deleted.}} Branch variants hanging off them go too. This can't be undone.",
+      "description": "{count, plural, =1 {This message will be permanently deleted.} other {These # messages will be permanently deleted.}} This can't be undone.",
       "done": "{count, plural, =1 {Deleted 1 message.} other {Deleted # messages.}}",
       "error": "Couldn't delete those messages.",
+      "hiddenVersions": "{count, plural, =1 {1 message in another version that isn't shown goes too.} other {# messages in other versions that aren't shown go too.}}",
       "hostUnavailable": "Your host is offline, so nothing was deleted. Try again once it's back.",
+      "missing": "This message is no longer in the conversation. Nothing was deleted.",
+      "otherVersionRemains": "The other versions of this message stay, and one of them takes its place.",
+      "partial": "{deleted, plural, =1 {Deleted 1 message} other {Deleted # messages}}, then your host stopped answering. {left, plural, =1 {1 is} other {# are}} still there.",
+      "running": "A reply is still being written. Stop it or wait for it to finish, then delete.",
       "title": "Delete from this message on?"
     },
     "turnAdmission": {
@@ -36273,6 +36300,7 @@
       "deleteConfirmTitle": "Delete this message?",
       "deleteFailed": "Delete failed: {message}",
       "deleteSuccess": "Message deleted.",
+      "deleteVersionConfirmDescription": "Removes this version of your question and the replies under it. Other versions stay. This can't be undone.",
       "description": "Pick an action.",
       "edit": "Edit & resend",
       "editFailed": "Resend failed: {message}",
@@ -74549,6 +74577,11 @@
       "label": "Task list update",
       "notApplied": "The task list was not changed",
       "openPanel": "Open in Tasks panel",
+      "partlyRefused": "{count, plural, one {# change was refused} other {# changes were refused}}",
+      "refusedCall": "Not applied",
+      "refusedCallReason": "Not applied: {reason}",
+      "refusedTask": "Not applied to {task}",
+      "refusedTaskReason": "Not applied to {task}: {reason}",
       "removed": "{count} removed",
       "started": "Started: {title}",
       "unchanged": "Updated the task list",

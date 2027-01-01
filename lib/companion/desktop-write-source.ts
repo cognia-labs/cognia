@@ -107,6 +107,7 @@ import { loggers } from "@cognia/logging"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { onHostExternalTurnEnded } from "@/lib/ai/agent/external/session/external-turn-events"
 import { extractPlainText } from "@/lib/chat/message-text"
+import { idsCutAfter } from "@/lib/chat/thread-removal"
 import { enqueueIngestJob } from "@/lib/twin/ingest/enqueue"
 import { registerTwinSource } from "@/lib/twin/ingest/source-registration"
 import { isTriggerEvent } from "@/lib/workflow/runtime/trigger-event"
@@ -1218,12 +1219,17 @@ export async function assertPairedHostStateMutations(
         ])
     } else if (["transcript.truncate", "session.delete"].includes(action.kind)) {
       const rows = await getDb().messages.where("sessionId").equals(sessionId).sortBy("createdAt")
-      const keep =
-        action.kind === "transcript.truncate" && action.afterMessageId
-          ? rows.findIndex((row) => row.id === action.afterMessageId)
-          : -1
-      for (const row of rows.slice(keep + 1))
-        await assertPairedMessageMutation(row, payload.pairedReader)
+      const session = await getDb().sessions.get(sessionId)
+      // An anchor the thread does not hold removes nothing; the commit refuses it.
+      const ids = new Set(
+        idsCutAfter(
+          rows,
+          session?.activeBranchByGroup ?? {},
+          action.kind === "transcript.truncate" ? action.afterMessageId : undefined
+        )
+      )
+      for (const row of rows)
+        if (ids.has(row.id)) await assertPairedMessageMutation(row, payload.pairedReader)
     }
   }
 }

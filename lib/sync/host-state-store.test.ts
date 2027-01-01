@@ -1476,12 +1476,45 @@ describe("HostState durable store", () => {
         branchIndex: 0,
       })
       // The pick goes, so the reply the turn adds is the one shown.
-      expect((await getDb().sessions.get("session-1"))?.activeBranchByGroup).toBeUndefined()
+      expect((await getDb().sessions.get("session-1"))?.activeBranchByGroup).toEqual({})
     })
 
-    it("takes what a regenerate drops out of the search index too", async () => {
+    it("keeps a follow-up on the version of the question this Host shows", async () => {
       await seedTurn()
-      // A notice under the question is no reply, so it is no sibling either.
+      await getDb().messages.update("u1", {
+        metadata: { branchGroupId: "edit::u1", branchIndex: 0 },
+      })
+      await getDb().messages.update("a1", { metadata: { branchOwnerId: "u1" } })
+      await getDb().messages.bulkPut([
+        {
+          id: "u1b",
+          sessionId: "session-1",
+          role: "user",
+          parts: [{ type: "text", text: "reworded" }],
+          metadata: { branchGroupId: "edit::u1", branchIndex: 1 },
+          createdAt: 3,
+        },
+        // A notice says nothing about the thread it stands in.
+        {
+          id: "notice",
+          sessionId: "session-1",
+          role: "system",
+          parts: [{ type: "text", text: "compacted" }],
+          createdAt: 4,
+        },
+      ])
+      await acquireWritableLease()
+      const action = draftAction({
+        actionId: "follow-up",
+        baseRevision: undefined,
+        action: { kind: "message.enqueue", messageId: "u2", text: "and then?", attachments: [] },
+      })
+      await commitHostStateAction({ action, mutation: queued(action), now: 10 })
+      expect((await getDb().messages.get("u2"))?.metadata).toMatchObject({ branchOwnerId: "u1b" })
+    })
+
+    it("keeps a notice under the question, which is no reply to replace", async () => {
+      await seedTurn()
       await getDb().messages.put({
         id: "notice",
         sessionId: "session-1",
@@ -1489,15 +1522,12 @@ describe("HostState durable store", () => {
         parts: [{ type: "text", text: "compacted" }],
         createdAt: 3,
       })
-      await reprojectMessages(["u1", "a1", "notice"])
       await acquireWritableLease()
       const action = branchAction("u1", { kind: "regenerate" })
       await commitHostStateAction({ action, mutation: queued(action), now: 10 })
 
-      expect(await getDb().messages.get("notice")).toBeUndefined()
-      // Other paired devices hold the row and hear of it only from this record.
-      expect(await getDb().syncTombstones.get(["messages", "notice"])).toBeDefined()
-      expect(await getDb().chatSearchText.toCollection().primaryKeys()).toEqual(["a1", "u1"])
+      expect((await getDb().messages.get("notice"))?.metadata).toBeUndefined()
+      expect(await getDb().syncTombstones.get(["messages", "notice"])).toBeUndefined()
     })
 
     it("edits by adding the replacement as the original's next sibling", async () => {

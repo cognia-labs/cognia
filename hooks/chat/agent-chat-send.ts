@@ -69,6 +69,7 @@ import { videoAttachmentInfoOfPart } from "@/lib/chat/attachments/video/attachme
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { enforceVideoDeliveryForRoute } from "@/lib/chat/attachments/video/route-guard"
 import { tagBranchSiblings } from "@/lib/chat/branch-regen"
+import { continuationOwnerOf } from "@/lib/chat/branch-visibility"
 import {
   canContinueChat,
   continuationMessageId,
@@ -470,7 +471,6 @@ export async function bindDirectToolTurn(
     call?.sharedRequest ||
     call?.skipUserAppend ||
     call?.continuationOf ||
-    call?.branchOwnerId ||
     call?.regenerateBranch ||
     call?.steerDrain ||
     call?.planStep ||
@@ -521,7 +521,6 @@ export function standaloneInputHistory(
   if (
     call?.skipUserAppend &&
     !call.steerDrain &&
-    !call.branchOwnerId &&
     !call.bypassDelegation &&
     !visible.some((row) => row.id === current.id)
   )
@@ -829,8 +828,8 @@ async function sendChatTurn(
     callOptions?.onInputAccepted?.()
   }
   // Branch bookkeeping this send arms for the turn it starts: a
-  // regenerate's pending reply tag, and an edit's owner entry plus the
-  // navigator pick that shows the edit. Every refusal goes through
+  // regenerate's pending reply tag, the owner of a turn on a forked thread,
+  // and the navigator pick that shows an edit. Every refusal goes through
   // `rejectSend`, which disarms whatever is still armed — `handleEvent`
   // only drops these on `session_ended`, which a turn that never ran does
   // not produce, so a leftover would stamp the NEXT turn's reply.
@@ -866,7 +865,7 @@ async function sendChatTurn(
   // own assistant message instead of streaming it through `handleEvent`
   // (the external agent, a Squad handoff). Stamps `replyId` the way
   // `handleEvent` stamps a sidecar reply — a regenerate's armed slot, which
-  // is also selected so the new answer is the one shown, and an edit's
+  // is also selected so the new answer is the one shown, and the turn's
   // owner — and consumes both, so neither outlives this turn. Only entries
   // this send armed and that are still pending: a later send's are its own.
   const claimReplyBranch = (replyId: string): Record<string, unknown> => {
@@ -2350,26 +2349,23 @@ async function sendChatTurn(
   // Regenerate re-parents the replies it replaces here, past every gate
   // above that can refuse the turn (the concurrency caps, an unroutable
   // lane, the plugin prompt guard), so a refused regenerate leaves the
-  // thread exactly as it was. Every sibling after the anchor joins one
+  // thread exactly as it was. Every reply under the anchor joins one
   // group (direct chat is one reply per turn) and stays reachable through
   // the BranchNavigator; the reply this turn produces takes the next slot.
   if (callOptions?.regenerateBranch) {
-    const current = store.getState().sessions[sessionId]?.messages ?? []
-    let anchorIdx = -1
-    for (let i = current.length - 1; i >= 0; i--) {
-      if (current[i].role === "user") {
-        anchorIdx = i
-        break
-      }
-    }
-    // The thread moved on while the gates ran (another surface added a
-    // turn, or the anchor was deleted). Tagging now would drop whatever
-    // follows the anchor, and the re-issued content answers a question
-    // that is no longer the last one.
-    if (current[anchorIdx]?.id !== callOptions.regenerateBranch.anchorId) {
+    const slice = store.getState().sessions[sessionId]
+    const current = slice?.messages ?? []
+    const groupId = callOptions.regenerateBranch.anchorId
+    // The thread moved on while the gates ran: another surface added a turn,
+    // the anchor was deleted, or the reader turned to another version. The
+    // re-issued content answers a question that is no longer the last one.
+    if (
+      lastUserMessage(selectVisibleMessages(current, slice?.activeBranchByGroup ?? {}))?.id !==
+      groupId
+    ) {
       return rejectSend("regenerate_anchor_moved")
     }
-    const groupId = current[anchorIdx].id
+    const anchorIdx = current.findIndex((message) => message.id === groupId)
     const { merged: tagged, nextIndexByGroup } = tagBranchSiblings(
       current,
       anchorIdx,
@@ -2380,11 +2376,7 @@ async function sendChatTurn(
     // new failure writes its own.
     const merged = markTurnAdmission(tagged, groupId, null)
     store.getState().replaceSessionMessages(sessionId, merged)
-    await persistMessages(sessionId, merged, {
-      deleteIds: current
-        .filter((message) => !merged.some((kept) => kept.id === message.id))
-        .map((message) => message.id),
-    })
+    await persistMessages(sessionId, merged)
     publishChatLifecycleEvent({ type: "chat-regenerated", sessionId, messageId: groupId })
     // `handleEvent` stamps the first assistant message that arrives with
     // this tag, and selects it.
@@ -2489,6 +2481,12 @@ async function sendChatTurn(
       ...automatedTurnMetadata(automatedProducer),
     }
   }
+  // Both flags mean "the user turn is already in the transcript": a
+  // regenerate re-issues an existing one, a steer drain replays entries that
+  // were appended optimistically when typed. Appending again would double
+  // them. They diverge only on the *other* effects of a user turn — see
+  // `steerDrain`'s doc on the option type.
+  const skipAppend = callOptions?.skipUserAppend === true || callOptions?.steerDrain === true
   // Edit-as-branch: the replacement joins the original's sibling group, and
   // is selected right away so the user sees their edit rather than watching
   // it disappear behind a previously-pinned sibling.
@@ -2497,6 +2495,9 @@ async function sendChatTurn(
       ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
       branchGroupId: callOptions.branchTag.groupId,
       branchIndex: callOptions.branchTag.index,
+      ...(callOptions.branchTag.ownerId !== undefined
+        ? { branchOwnerId: callOptions.branchTag.ownerId }
+        : {}),
     }
     armedPick = {
       groupId: callOptions.branchTag.groupId,
@@ -2508,22 +2509,24 @@ async function sendChatTurn(
     // Everything this turn appends belongs to the replacement variant —
     // stamp it as the owner so the other sibling keeps its own tail.
     armedOwner = userMsg.id
-    pendingBranchOwnerRef.current.set(sessionId, userMsg.id)
-  } else if (callOptions?.branchOwnerId) {
-    // A re-issued edit: the replacement row, its stamp and its pick are
-    // already in place; only its replies still need the owner.
-    armedOwner = callOptions.branchOwnerId
-    pendingBranchOwnerRef.current.set(sessionId, callOptions.branchOwnerId)
   } else {
-    // A normal send must never inherit the previous turn's owner.
-    pendingBranchOwnerRef.current.delete(sessionId)
+    // Any other turn continues the version on screen, question and replies.
+    armedOwner =
+      continuationOwnerOf(
+        selectVisibleMessages(
+          previousMessages,
+          store.getState().sessions[sessionId]?.activeBranchByGroup ?? {}
+        )
+      ) ?? null
+    if (armedOwner && !skipAppend) {
+      ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
+        ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
+        branchOwnerId: armedOwner,
+      }
+    }
   }
-  // Both flags mean "the user turn is already in the transcript": a
-  // regenerate re-issues an existing one, a steer drain replays entries that
-  // were appended optimistically when typed. Appending again would double
-  // them. They diverge only on the *other* effects of a user turn — see
-  // `steerDrain`'s doc on the option type.
-  const skipAppend = callOptions?.skipUserAppend === true || callOptions?.steerDrain === true
+  if (armedOwner) pendingBranchOwnerRef.current.set(sessionId, armedOwner)
+  else pendingBranchOwnerRef.current.delete(sessionId)
   const persistedUserMessage = await persistAttachments(userMsg)
   if (!persistedUserMessage) return false
   userMsg = persistedUserMessage
@@ -4657,10 +4660,8 @@ async function sendChatTurn(
       routedExternalAgentId,
       refuseTurn,
       boundWorkspaceRoot,
-      takeArmedOwner: () => {
-        const owner = armedOwner
+      releaseArmedOwner: () => {
         armedOwner = null
-        return owner
       },
     })
   }

@@ -1119,6 +1119,12 @@ export async function readTranscriptTurnMessages(
     Math.max(request.limit ?? TRANSCRIPT_DETAIL_PAGE_DEFAULT, 1),
     TRANSCRIPT_DETAIL_PAGE_MAX
   )
+  // The thread the Host shows, as in the turn's own summary: a reply that was
+  // regenerated leaves its other versions in the turn's rows.
+  const { visibleThread } = await import("@/lib/chat/branch-visibility")
+  const shown = new Set(
+    visibleThread(allRows, session.activeBranchByGroup ?? {}).map((row) => row.id)
+  )
   const page: TranscriptMessage[] = []
   let approximateBytes = 2
   const rawSlice = allRows.slice(position, position + limit + 1)
@@ -1127,6 +1133,10 @@ export async function readTranscriptTurnMessages(
   let rawConsumed = 0
   for (const row of filtered.messages) {
     if (page.length >= limit) break
+    if (!shown.has(row.id)) {
+      rawConsumed = Math.max(rawConsumed, (rawIndexById.get(row.id) ?? rawConsumed) + 1)
+      continue
+    }
     let message = toTranscriptMessage(row)
     let messageBytes = new TextEncoder().encode(JSON.stringify(message)).byteLength + 1
     if (page.length > 0 && approximateBytes + messageBytes > TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT)

@@ -136,6 +136,7 @@ function lane(overrides: Partial<ExternalAgentTurnContext> = {}) {
     sessionId: "chat",
     disarmBranch: jest.fn(),
     claimReplyBranch: jest.fn(() => ({})),
+    releaseArmedOwner: jest.fn(),
     rejectSend: jest.fn(() => false),
     session: undefined,
     isSessionAside: false,
@@ -163,7 +164,6 @@ function lane(overrides: Partial<ExternalAgentTurnContext> = {}) {
     routedExternalAgentId: "codex",
     refuseTurn,
     boundWorkspaceRoot: undefined,
-    takeArmedOwner: jest.fn(() => null),
     ...overrides,
   }
   return { ctx, replaceSessionMessages, refuseTurn }

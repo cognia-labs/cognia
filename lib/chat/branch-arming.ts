@@ -3,7 +3,8 @@
  * arrive.
  *
  * A regenerate's reply joins the group of the replies it replaces, in the next
- * slot; everything an edit's turn writes hangs off the replacement question.
+ * slot. On a thread an edit forked, everything a turn writes hangs off the
+ * version of the question the turn continues.
  * The stamp has to land on the row when it is first written, or the reply
  * shows beside the sibling it replaces until the turn settles.
  *
@@ -26,7 +27,7 @@ export interface BranchReplyArm {
   turnId?: string
   /** A regenerate: the first reply takes this slot. One-shot. */
   tag?: BranchReplyTag
-  /** An edit: every row the turn adds hangs off this message. */
+  /** On a forked thread: every row the turn adds hangs off this message. */
   owner?: string
 }
 

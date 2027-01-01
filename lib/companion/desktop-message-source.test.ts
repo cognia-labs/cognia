@@ -391,10 +391,10 @@ describe("installDesktopMessageSource — delete", () => {
       parts: [],
       createdAt: 1,
     } as never)
-    const original = db.messages.delete.bind(db.messages)
-    db.messages.delete = (() => {
+    const original = db.messages.bulkDelete.bind(db.messages)
+    db.messages.bulkDelete = (() => {
       throw new Error("write blocked")
-    }) as unknown as typeof db.messages.delete
+    }) as unknown as typeof db.messages.bulkDelete
 
     handlers["companion://message-delete-request"]({
       payload: { requestId: "rid-de", kind: "delete", sessionId: "s1", messageId: "m1" },
@@ -407,7 +407,7 @@ describe("installDesktopMessageSource — delete", () => {
       error: expect.stringContaining("write blocked"),
     })
 
-    db.messages.delete = original
+    db.messages.bulkDelete = original
   })
 })
 
@@ -1499,6 +1499,41 @@ describe("transcript bridge projections", () => {
     expect(timeline.items[0]).toMatchObject({
       branchSummary: { groups: [{ selectedMessageId: "answer" }] },
     })
+  })
+
+  it("opens a turn on the version shown, not on every regenerated reply", async () => {
+    const reply = (id: string, branchIndex: number) => ({
+      id,
+      sessionId: "s1",
+      role: "assistant",
+      parts: [{ type: "text", text: id }],
+      createdAt: 2 + branchIndex,
+      metadata: { branchGroupId: "replies", branchIndex },
+    })
+    await getDb().sessions.update("s1", { activeBranchByGroup: { replies: "first" } } as never)
+    await getDb().messages.bulkPut([
+      { id: "asked", sessionId: "s1", role: "user", parts: [], createdAt: 1 },
+      reply("first", 0),
+      reply("second", 1),
+    ] as never[])
+    const request = {
+      sessionId: "s1",
+      turnKey: "turn:asked",
+      revision: 4,
+      detailRevision: await versionOf("turn:asked"),
+    }
+    const page = await readTranscriptTurnMessages(request)
+    expect(page.messages.map((message) => message.id)).toEqual(["asked", "first"])
+    expect(page.hasMore).toBe(false)
+    // The hidden rows are passed over, not stopped at, page by page.
+    const ids: string[] = []
+    let cursor: string | undefined
+    do {
+      const next = await readTranscriptTurnMessages({ ...request, limit: 1, cursor })
+      ids.push(...next.messages.map((message) => message.id))
+      cursor = next.nextCursor
+    } while (cursor)
+    expect(ids).toEqual(["asked", "first"])
   })
 
   it.each([

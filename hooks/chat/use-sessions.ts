@@ -155,7 +155,6 @@ export function useSessions({
   const activeSessionId = useChatStore((s) => s.activeSessionId)
   const splitSessionId = useChatStore((s) => s.splitSessionId)
   const openSessionIds = useChatStore((s) => s.openSessionIds)
-  const messagesReloadNonce = useChatStore((s) => s.messagesReloadNonce)
   // Active workspace — the session list is scoped to it so workspaces stay
   // isolated. Re-runs the live query on a project switch (it's in the deps).
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
@@ -295,6 +294,11 @@ export function useSessions({
   const paneIds = useMemo(
     () => [...new Set([activeSessionId, visibleSplitId].filter((id): id is string => Boolean(id)))],
     [activeSessionId, visibleSplitId]
+  )
+  // Each pane asks for its own reload (`requestSessionMessagesReload`), the one
+  // without focus too.
+  const paneReloads = useChatStore((state) =>
+    paneIds.map((id) => state.sessions[id]?.messagesReloadNonce ?? 0).join()
   )
   const paneRead = useLiveQuery(async () => {
     if (!listOnly || !enabled || !projectStoreLoaded || !activeProjectId) return undefined
@@ -595,7 +599,6 @@ export function useSessions({
           // snapshot until its own transactional repair runs.
           messages: closeEndedTurnToolParts(tail, { trailingMayBeLive: busy }).messages,
           total,
-          activeBranchByGroup: localSession?.activeBranchByGroup ?? {},
         }
         ownedPreviews.set(sessionId, preview)
         setHistoryPreview(sessionId, preview)
@@ -614,7 +617,7 @@ export function useSessions({
               scopeKey,
               sessionId,
               revision,
-              messagesReloadNonce,
+              useChatStore.getState().sessions[sessionId]?.messagesReloadNonce,
               historyInvalidationNonce,
               remoteMessagesNonce[sessionId],
               sharedProjectionCursor,
@@ -623,7 +626,12 @@ export function useSessions({
               return hydrationBase
           }
           if (!hydrationBase?.length)
-            return listColdHistory(sessionId, showPreview, () => !stale() && !liveMessagesChanged())
+            return listColdHistory(
+              sessionId,
+              localSession?.activeBranchByGroup ?? {},
+              showPreview,
+              () => !stale() && !liveMessagesChanged()
+            )
           return listMessages(sessionId)
         }
         const local = await listMessages(sessionId)
@@ -761,7 +769,8 @@ export function useSessions({
       }
     }
     // Transport replacement also retries a scope activated before its pairing was ready.
-    // `messagesReloadNonce` re-runs the load when the retry button bumps it.
+    // `paneReloads` re-runs the load when a retry or a delete asks any pane for it;
+    // the other panes find their own revision unchanged and keep what they hold.
   }, [
     activeTransport,
     ownsTranscript,
@@ -771,7 +780,7 @@ export function useSessions({
     setMessages,
     setSessionMessagesLoading,
     setMessagesLoadError,
-    messagesReloadNonce,
+    paneReloads,
     historyInvalidationNonce,
     sharedProjectionCursor,
     remoteMessagesNonce,

@@ -10,8 +10,19 @@ import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
+import { isBranched, visibleThread } from "@/lib/chat/branch-visibility"
+import {
+  planMessageRemoval,
+  planThreadTruncation,
+  type MessageRemovalPlan,
+  type ThreadTruncationPlan,
+} from "@/lib/chat/thread-removal"
 import { mergeChatTurnMetadata } from "@/lib/chat/continuation"
-import { HISTORY_PREVIEW_MIN_TOTAL, HISTORY_PREVIEW_TAIL } from "@/lib/chat/history-preview"
+import {
+  HISTORY_PREVIEW_MIN_TOTAL,
+  HISTORY_PREVIEW_TAIL,
+  visibleTail,
+} from "@/lib/chat/history-preview"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
@@ -160,6 +171,17 @@ export async function stampSessionLastMessage(
   }
 }
 
+/** The session's rows in the order the transcript shows them. */
+function sessionRowsInOrder(
+  db: ReturnType<typeof getDb>,
+  sessionId: string
+): Promise<StoredMessage[]> {
+  return db.messages
+    .where("[sessionId+createdAt]")
+    .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+    .toArray()
+}
+
 /**
  * Recompute `session.lastMessagePreview` / `lastMessageAt` inside an open
  * transaction after deleting or clearing messages, so the sidebar never keeps
@@ -171,12 +193,19 @@ async function refreshSessionLastMessageInTransaction(
 ): Promise<void> {
   const session = await db.sessions.get(sessionId)
   if (!session) return
-  const recent = await db.messages
+  let recent = await db.messages
     .where("[sessionId+createdAt]")
     .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
     .reverse()
     .limit(32)
     .toArray()
+  // The newest row stored may sit on a version the conversation does not show.
+  if (recent.some(isBranched)) {
+    recent = visibleThread(
+      await sessionRowsInOrder(db, sessionId),
+      session.activeBranchByGroup ?? {}
+    ).toReversed()
+  }
   const previewRow = recent.find((candidate) => previewOf(candidate.parts).length > 0) ?? recent[0]
   if (previewRow) {
     await db.sessions.update(sessionId, {
@@ -591,9 +620,13 @@ const HISTORY_PAGE_SIZE = 500
  * One readonly snapshot spans count, preview and prefix. Concurrent writes
  * therefore cannot move the tail boundary between reads. A cancelled switch
  * stops at the next page without returning a partial transcript.
+ *
+ * The preview holds only messages the full history will show under `picks`.
+ * Where the newest rows cannot tell, there is none.
  */
 export function listColdHistory(
   sessionId: string,
+  picks: Record<string, string>,
   onPreview: (tail: UIMessage[], total: number) => void,
   isCurrent: () => boolean
 ): Promise<UIMessage[] | undefined> {
@@ -605,7 +638,13 @@ export function listColdHistory(
       if (total <= HISTORY_PREVIEW_MIN_TOTAL) return listMessagesNow(sessionId)
       const tail = await listRecentMessagesNow(sessionId, HISTORY_PREVIEW_TAIL)
       if (!isCurrent()) return
-      Dexie.ignoreTransaction(() => onPreview(tail, total))
+      const shown = await visibleTail(tail, picks, async (ids) =>
+        (await db.messages.bulkGet(ids)).flatMap((row) =>
+          row?.sessionId === sessionId ? [rowToUIMessage(row)] : []
+        )
+      )
+      if (!isCurrent()) return
+      if (shown?.length) Dexie.ignoreTransaction(() => onPreview(shown, total))
 
       const prefixLength = total - tail.length
       const messages: UIMessage[] = []
@@ -1710,39 +1749,120 @@ async function clearMessagesNow(sessionId: string, active: DatabaseScopeSnapshot
 
 /**
  * Delete one persisted message and invalidate every derived view of that row.
+ * One version of several takes its own continuation with it
+ * (`planMessageRemoval`). Resolves what went, or `null` when the row was
+ * already gone.
  *
  * UI callers should use this helper instead of writing to the Dexie table
  * directly so the persist snapshot and indexed global search cannot retain a
  * message that no longer exists.
  */
-export async function deleteStoredMessage(messageId: string): Promise<void> {
+export async function deleteStoredMessage(messageId: string): Promise<MessageRemovalPlan | null> {
   const active = captureDatabaseScope()
-  const db = getDb()
-  const row = await db.messages.get(messageId)
-  if (!row) return
+  const row = await getDb().messages.get(messageId)
+  if (!row) return null
   active.assertActive()
-  return enqueueTranscriptWrite(row.sessionId, () =>
-    withTranscriptRuntimeLock(row.sessionId, () =>
-      deleteStoredMessageNow(messageId, row.sessionId, active)
+  return removeStoredRows(row.sessionId, active, async (db) => {
+    const current = await db.messages.get(messageId)
+    if (!current || current.sessionId !== row.sessionId) return null
+    // Only a message with versions can have anything hanging off it.
+    return planMessageRemoval(
+      isBranched(current) ? await sessionRowsInOrder(db, row.sessionId) : [current],
+      messageId
     )
+  })
+}
+
+/** Delete these rows of the session, and nothing else. Resolves the ones that were there. */
+export async function deleteStoredMessages(
+  sessionId: string,
+  messageIds: readonly string[]
+): Promise<string[]> {
+  const removed = await removeStoredRows(sessionId, captureDatabaseScope(), async (db) => {
+    const rows = await db.messages.bulkGet([...messageIds])
+    return {
+      ids: rows.flatMap((row) => (row?.sessionId === sessionId ? [row.id] : [])),
+      adopt: [],
+    }
+  })
+  return removed?.ids ?? []
+}
+
+/**
+ * What deleting from `anchorId` on would take, from the rows as they are
+ * stored now. `null` when the thread shown does not hold the message.
+ */
+export async function readThreadTruncation(
+  sessionId: string,
+  anchorId: string,
+  picks: Record<string, string>
+): Promise<ThreadTruncationPlan | null> {
+  return planThreadTruncation(await sessionRowsInOrder(getDb(), sessionId), picks, anchorId)
+}
+
+export type ThreadTruncation =
+  | { status: "deleted"; ids: string[] }
+  /** The thread shown no longer holds the message. Nothing was deleted. */
+  | { status: "missing" }
+  /** The thread is not the one reviewed. Nothing was deleted. */
+  | { status: "changed"; plan: ThreadTruncationPlan }
+
+/**
+ * Delete from `anchorId` to the end of the thread shown: exactly `reviewedIds`,
+ * the rows the person was told about. Planned again inside the transaction, so
+ * a message that arrived since cannot go unseen.
+ */
+export async function truncateThread(
+  sessionId: string,
+  anchorId: string,
+  picks: Record<string, string>,
+  reviewedIds: readonly string[]
+): Promise<ThreadTruncation> {
+  let outcome: ThreadTruncation = { status: "missing" }
+  await removeStoredRows(sessionId, captureDatabaseScope(), async (db) => {
+    const plan = planThreadTruncation(await sessionRowsInOrder(db, sessionId), picks, anchorId)
+    if (!plan) return null
+    const reviewed = new Set(reviewedIds)
+    if (plan.ids.length !== reviewed.size || !plan.ids.every((id) => reviewed.has(id))) {
+      outcome = { status: "changed", plan }
+      return null
+    }
+    outcome = { status: "deleted", ids: plan.ids }
+    return { ids: plan.ids, adopt: [] }
+  })
+  return outcome
+}
+
+/**
+ * Remove rows a person deleted, with everything derived from them. `choose`
+ * decides inside the write transaction, from the rows as they are then; `null`
+ * or an empty choice writes nothing.
+ */
+function removeStoredRows(
+  sessionId: string,
+  active: DatabaseScopeSnapshot,
+  choose: (db: ReturnType<typeof getDb>) => Promise<MessageRemovalPlan | null>
+): Promise<MessageRemovalPlan | null> {
+  return enqueueTranscriptWrite(sessionId, () =>
+    withTranscriptRuntimeLock(sessionId, () => removeStoredRowsNow(sessionId, active, choose))
   )
 }
 
-async function deleteStoredMessageNow(
-  messageId: string,
+async function removeStoredRowsNow(
   sessionId: string,
-  active: DatabaseScopeSnapshot
-): Promise<void> {
+  active: DatabaseScopeSnapshot,
+  choose: (db: ReturnType<typeof getDb>) => Promise<MessageRemovalPlan | null>
+): Promise<MessageRemovalPlan | null> {
   active.assertActive()
   const db = getDb()
   const scope = { db, assertActive: active.assertActive }
-  let affectedClaims: string[] = []
   await invalidateWritableTranscript(db, sessionId, active)
 
-  let released: string[] = []
+  let affectedClaims: string[] = []
+  const released = new Set<string>()
   let revision: number | null = null
   let turnKeys: string[] | undefined
-  let deleted = false
+  let removed: MessageRemovalPlan | null = null
   await db.transaction(
     "rw",
     [
@@ -1756,37 +1876,51 @@ async function deleteStoredMessageNow(
     ],
     async () => {
       assertSessionWritable(await db.sessions.get(sessionId), "send-message")
-      const row = await db.messages.get(messageId)
-      if (!row || row.sessionId !== sessionId) return
-      await tombstoneAgentTurnOperations(new Set([sessionId]), db, new Set([messageId]))
-      await recordTombstones("messages", [messageId], Date.now(), undefined, db)
-      await db.messages.delete(messageId)
-      await removeMessageProjections(db, [messageId])
-      affectedClaims = await revokeMemoryEvidenceForMessages([messageId], Date.now(), scope)
-      deleted = true
-      const refs = db.messageMediaRefs
-        .where("messageId")
-        .equals(messageId)
-        .filter(isMessageOwnedMediaRef)
-      released = (await refs.toArray()).map((ref) => ref.hash)
+      const plan = await choose(db)
+      if (!plan || plan.ids.length === 0) return
+      const { ids, adopt } = plan
+      const rows = (await db.messages.bulkGet(ids)).filter((row) => row !== undefined)
+      await tombstoneAgentTurnOperations(new Set([sessionId]), db, new Set(ids))
+      await recordTombstones("messages", ids, Date.now(), undefined, db)
+      await db.messages.bulkDelete(ids)
+      await removeMessageProjections(db, ids)
+      affectedClaims = await revokeMemoryEvidenceForMessages(ids, Date.now(), scope)
+      for (const { id, ownerId } of adopt) {
+        const row = await db.messages.get(id)
+        if (!row) continue
+        const { branchOwnerId: _removed, ...metadata } = row.metadata ?? {}
+        await db.messages.update(id, {
+          metadata: { ...metadata, ...(ownerId !== undefined ? { branchOwnerId: ownerId } : {}) },
+        })
+      }
+      const refs = db.messageMediaRefs.where("messageId").anyOf(ids).filter(isMessageOwnedMediaRef)
+      for (const ref of await refs.toArray()) released.add(ref.hash)
       await refs.delete()
-      await refreshSessionLastMessageInTransaction(db, row.sessionId)
-      revision = await bumpTranscriptRevision(db, row.sessionId)
-      turnKeys = transcriptTurnKeysOf([], [row])
+      await refreshSessionLastMessageInTransaction(db, sessionId)
+      revision = await bumpTranscriptRevision(db, sessionId)
+      // Losing a version can show another one, in any turn of the thread.
+      turnKeys = rows.some(isBranched) ? undefined : transcriptTurnKeysOf([], rows)
+      removed = plan
     }
   )
-  if (!deleted || !active.isActive()) return
-  publishChatLifecycleEvent(
-    { type: "message-deleted", sessionId, messageId },
-    Dexie.currentTransaction
-  )
+  const plan = removed as MessageRemovalPlan | null
+  if (!plan || !active.isActive()) return plan
+  for (const messageId of plan.ids) {
+    publishChatLifecycleEvent(
+      { type: "message-deleted", sessionId, messageId },
+      Dexie.currentTransaction
+    )
+  }
+  // The on-disk row set changed out-of-band from `persistMessages`; drop the
+  // cache so the next persist re-derives existence/createdAt from Dexie.
   invalidatePersistSnapshot(sessionId)
-  markMessagesRemovedSafe([messageId])
+  markMessagesRemovedSafe(plan.ids)
   await finishMemoryRevocation(affectedClaims, scope)
-  if (!active.isActive()) return
-  if (released.length) await collectTranscriptMedia(active, released)
+  if (!active.isActive()) return plan
+  if (released.size) await collectTranscriptMedia(active, released)
   if (revision !== null && active.isActive())
     await publishTranscriptRevision(sessionId, revision, undefined, turnKeys)
+  return plan
 }
 
 /**
@@ -1894,94 +2028,6 @@ async function setMessageReactionNow(
     if (revision !== null) await publishTranscriptRevision(sessionId, revision, undefined, turnKeys)
   }
   return result
-}
-
-/**
- * Drop every message in `sessionId` whose `createdAt` is strictly greater than
- * the anchor message's `createdAt`. Used by edit-and-resend / regenerate to
- * lop off the tail before re-issuing a turn.
- *
- * If the anchor is unknown we delete nothing rather than wiping the session.
- */
-export function truncateAfter(
-  sessionId: string,
-  anchorMessageId: string,
-  options: { inclusive?: boolean } = {}
-): Promise<void> {
-  const active = captureDatabaseScope()
-  return enqueueTranscriptWrite(sessionId, () =>
-    withTranscriptRuntimeLock(sessionId, () =>
-      truncateAfterNow(sessionId, anchorMessageId, active, options)
-    )
-  )
-}
-
-async function truncateAfterNow(
-  sessionId: string,
-  anchorMessageId: string,
-  active: DatabaseScopeSnapshot,
-  options: { inclusive?: boolean }
-): Promise<void> {
-  active.assertActive()
-  const db = getDb()
-  const scope = { db, assertActive: active.assertActive }
-  let affectedClaims: string[] = []
-  const anchor = await db.messages.get(anchorMessageId)
-  if (!anchor || anchor.sessionId !== sessionId) return
-  await invalidateWritableTranscript(db, sessionId, active)
-
-  const lowerBound = options.inclusive ? anchor.createdAt : anchor.createdAt + 1
-  const orphanCandidates = new Set<string>()
-  let revision: number | null = null
-  await db.transaction(
-    "rw",
-    [
-      db.messages,
-      db.messageMediaRefs,
-      db.sessions,
-      db.sharedRunJournals,
-      db.syncTombstones,
-      ...searchProjectionStores(db),
-      ...memoryRevocationTables(db),
-    ],
-    async () => {
-      assertSessionWritable(await db.sessions.get(sessionId), "send-message")
-      const ids = await db.messages
-        .where("[sessionId+createdAt]")
-        .between([sessionId, lowerBound], [sessionId, Number.MAX_SAFE_INTEGER])
-        .primaryKeys()
-      if (ids.length > 0) {
-        await tombstoneAgentTurnOperations(new Set([sessionId]), db, new Set(ids as string[]))
-        affectedClaims = await revokeMemoryEvidenceForMessages(ids as string[], Date.now(), scope)
-        const refs = await db.messageMediaRefs
-          .where("messageId")
-          .anyOf(ids as string[])
-          .filter(isMessageOwnedMediaRef)
-          .toArray()
-        for (const ref of refs) orphanCandidates.add(ref.hash)
-        await recordTombstones("messages", ids as string[], Date.now(), undefined, db)
-        await db.messages.bulkDelete(ids as string[])
-        await removeMessageProjections(db, ids as string[])
-        await db.messageMediaRefs
-          .where("messageId")
-          .anyOf(ids as string[])
-          .filter(isMessageOwnedMediaRef)
-          .delete()
-        revision = await bumpTranscriptRevision(db, sessionId)
-      }
-    }
-  )
-  if (!active.isActive()) return
-  // The on-disk row set changed out-of-band from `persistMessages`; drop the
-  // cache so the next persist re-derives existence/createdAt from Dexie.
-  invalidatePersistSnapshot(sessionId)
-  markSessionDirtySafe(sessionId)
-  await finishMemoryRevocation(affectedClaims, scope)
-  if (!active.isActive()) return
-  if (orphanCandidates.size > 0) {
-    await collectTranscriptMedia(active, orphanCandidates)
-  }
-  if (revision !== null && active.isActive()) await publishTranscriptRevision(sessionId, revision)
 }
 
 function scrubSourcesPartForDeletedMemories(

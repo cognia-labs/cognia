@@ -39,10 +39,16 @@ export interface MessageActionSheetHostProps {
   onEditResend?: (message: UIMessage, newText: string) => void | Promise<void>
   /** See {@link MessageRenderContextValue.allowedCommands}. */
   allowedCommands?: ReadonlySet<MessageActionCommandId>
+  /** What the pressed row cannot do (`withheldMessageCommands`). */
+  withheldCommands?: ReadonlySet<MessageActionCommandId>
 }
 
-/** A change to a row that writes the transcript. */
-export type MessageMutationKind = "edit" | "regenerate"
+/**
+ * A change to a row that writes the transcript. `row` is every command that
+ * works on this device's own copy of it: star it, branch, restore or delete
+ * from it.
+ */
+export type MessageMutationKind = "edit" | "regenerate" | "row"
 
 export interface MessageRenderContextValue {
   /** senderId → character, for team and room messages. */
@@ -58,7 +64,7 @@ export interface MessageRenderContextValue {
     dryRun: boolean
   ) => Promise<RewindFilesResult>
   /**
-   * Whether this row may be edited or regenerated: a transcript drawn from a
+   * Whether this row may be changed here: a transcript drawn from a
    * Host window lets only its writable rows change. Absent means every row
    * may. Nested providers narrow it: each level must allow.
    */

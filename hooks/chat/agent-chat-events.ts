@@ -1648,9 +1648,9 @@ export async function handleEvent(
       }
       if (!isCurrentEvent()) return
       // Branch stamps (`lib/chat/branch-arming.ts`). A regenerate's reply
-      // takes the slot its send armed, and is selected; an edit's replacement
-      // owns every message its turn appends, so flipping the navigator back to
-      // the original hides the new turn's replies along with the variant they
+      // takes the slot its send armed, and is selected; on a forked thread the
+      // version the turn continues owns every message it appends, so flipping
+      // the navigator hides the turn's replies along with the variant they
       // answer (`selectVisibleMessages` rule 2). This controller arms its own
       // sends in its refs; a turn the Host runs for a paired device is armed
       // by the HostState dispatcher instead.

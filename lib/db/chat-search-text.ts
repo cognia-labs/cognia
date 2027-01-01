@@ -307,8 +307,8 @@ export async function countChatSearchText(): Promise<number> {
 /**
  * Re-project a whole session and reconcile its projections.
  *
- * Whole-session rather than incremental because `truncateAfter` and the
- * regenerate/edit flows *remove* messages: an append-only indexer would leave
+ * Whole-session rather than incremental because `truncateThread` and the
+ * other deletes *remove* messages: an append-only indexer would leave
  * projections behind that keep matching and then jump to a message that no
  * longer renders. Reconciling means one read of the session's rows through
  * `[sessionId+createdAt]` — cheap, and it makes the index exactly correct after

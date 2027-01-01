@@ -72,6 +72,7 @@ export function makeFakeSinks(): RoomRunnerSinks {
     messages: {
       read: () => undefined,
       commit: () => undefined,
+      activeBranches: () => undefined,
       setActiveBranch: () => undefined,
       isOpen: () => false,
     },

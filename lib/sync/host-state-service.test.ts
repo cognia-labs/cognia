@@ -6771,7 +6771,12 @@ describe("HostState Agent RPC dispatcher", () => {
     it("sends an edit's new words and hangs the turn's replies off the replacement", async () => {
       await seedRows([
         { id: "u1", role: "user", parts: [{ type: "text", text: "old words" }] },
-        { id: "u1b", role: "user", parts: [{ type: "text", text: "new words" }] },
+        {
+          id: "u1b",
+          role: "user",
+          parts: [{ type: "text", text: "new words" }],
+          metadata: { branchGroupId: "edit::u1", branchIndex: 1 },
+        },
       ])
       prepareTranscriptRuntimeSendMock.mockResolvedValueOnce({ model: "sonnet", turnId: "turn-3" })
 
@@ -6788,6 +6793,23 @@ describe("HostState Agent RPC dispatcher", () => {
       expect(sendPromptMock.mock.calls.at(-1)?.[1]).toBe("new words")
       const { armedBranchReply } = await import("@/lib/chat/branch-arming")
       expect(armedBranchReply("session-1", "turn-3")).toEqual({ turnId: "turn-3", owner: "u1b" })
+    })
+
+    it("hangs a follow-up's replies where the follow-up itself hangs", async () => {
+      await seedRows([
+        {
+          id: "u2",
+          role: "user",
+          parts: [{ type: "text", text: "and then?" }],
+          metadata: { branchOwnerId: "u1b" },
+        },
+      ])
+      prepareTranscriptRuntimeSendMock.mockResolvedValueOnce({ model: "sonnet", turnId: "turn-5" })
+      await createAgentRpcHostStateDispatcher()(
+        action({ kind: "message.enqueue", messageId: "u2", text: "and then?", attachments: [] })
+      )
+      const { armedBranchReply } = await import("@/lib/chat/branch-arming")
+      expect(armedBranchReply("session-1", "turn-5")).toEqual({ turnId: "turn-5", owner: "u1b" })
     })
 
     it("sends an edit's new words with the original's envelope, as the desktop does", async () => {

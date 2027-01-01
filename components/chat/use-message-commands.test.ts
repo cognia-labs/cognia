@@ -115,7 +115,7 @@ it("sends a side chat's message to the main conversation, citing where it came f
   mockAside = "main"
   mockGetSession.mockResolvedValue({ id: "aside", title: "Side chat" })
   const { result } = renderHook(() =>
-    useMessageCommands({ message: message(), sessionId: "aside", documentSessionId: "aside" })
+    useMessageCommands({ message: message(), sessionId: "aside" })
   )
   expect(result.current.asideTargetSessionId).toBe("main")
   await act(() => result.current.sendToMain())

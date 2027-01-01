@@ -23,6 +23,58 @@ export type MessageActionCommandId =
   | "delete"
 
 /**
+ * What a transcript that is only read offers: nothing that writes the
+ * conversation, and nothing that needs it open here (a link back to it, a
+ * star on its row, a quote into its composer).
+ */
+export const READ_ONLY_MESSAGE_COMMANDS: ReadonlySet<MessageActionCommandId> =
+  new Set<MessageActionCommandId>(["copy", "share", "shareCard", "readAloud", "selectText"])
+
+/** Commands that read or write this device's own copy of the row. */
+const STORED_ROW_COMMANDS: readonly MessageActionCommandId[] = [
+  "bookmark",
+  "branch",
+  "restorePoint",
+  "truncate",
+]
+
+/** Commands that hand over or send again everything the message says. */
+const WHOLE_MESSAGE_COMMANDS: readonly MessageActionCommandId[] = [
+  "copy",
+  "share",
+  "shareCard",
+  "quote",
+  "edit",
+  "resend",
+  "readAloud",
+  "selectText",
+  "saveAsMemory",
+  "saveAsIssue",
+  "sendToMain",
+  "bringBack",
+]
+
+const WITHHELD_FROM_PAGED_ROW: ReadonlySet<MessageActionCommandId> = new Set(STORED_ROW_COMMANDS)
+const WITHHELD_FROM_PARTIAL: ReadonlySet<MessageActionCommandId> = new Set(WHOLE_MESSAGE_COMMANDS)
+const WITHHELD_FROM_BOTH: ReadonlySet<MessageActionCommandId> = new Set([
+  ...STORED_ROW_COMMANDS,
+  ...WHOLE_MESSAGE_COMMANDS,
+])
+
+/**
+ * What a row cannot do because of what this device has of it: `stored` is
+ * false for a row drawn from a Host's page and not kept here; `partial` is
+ * true while only the beginning of its text has arrived.
+ */
+export function withheldMessageCommands(row: {
+  stored: boolean
+  partial: boolean
+}): ReadonlySet<MessageActionCommandId> | undefined {
+  if (row.stored) return row.partial ? WITHHELD_FROM_PARTIAL : undefined
+  return row.partial ? WITHHELD_FROM_BOTH : WITHHELD_FROM_PAGED_ROW
+}
+
+/**
  * Where a command sits on a pointer surface (D10, ADR-0114): on the row's
  * action bar, or in its "…" menu. A touch sheet lists every command, the bar's
  * first. With `messageDisplay.actions === "all"` the desktop bar draws both.
@@ -86,6 +138,8 @@ export interface MessageActionCommandContext {
    * means every command the other capabilities allow.
    */
   allowed?: ReadonlySet<MessageActionCommandId>
+  /** What this row cannot do, whatever the surface allows ({@link withheldMessageCommands}). */
+  withheld?: ReadonlySet<MessageActionCommandId>
   /**
    * The session is mid-turn (streaming or paused on an approval). Surfaces
    * should feed the SESSION's status, not a per-row flag: commands gated on
@@ -265,6 +319,7 @@ export function resolveMessageActionCommands(
     flags: Pick<MessageActionCommand, "disabled" | "destructive"> = {}
   ) => {
     if (context.allowed && !context.allowed.has(id)) return
+    if (context.withheld?.has(id)) return
     ;(placement === "bar" ? bar : menu).push({ id, placement, ...flags })
   }
   const { role, hasContent, hasSession, streaming } = context

@@ -2,6 +2,7 @@ const chatState = {
   sessions: {
     "room-1": {
       messages: [{ id: "m1" }],
+      activeBranchByGroup: { g: "m0" },
       steerQueue: [{ id: "s1", text: "later" }],
     },
   } as Record<string, { messages: unknown[]; steerQueue: unknown[] }>,
@@ -111,6 +112,8 @@ it("exposes the live message slice and commits through the pane-aware replace", 
   const sinks = createStoreRoomSinks()
   expect(sinks.messages.read("room-1")).toEqual([{ id: "m1" }])
   expect(sinks.messages.read("nope")).toBeUndefined()
+  expect(sinks.messages.activeBranches("room-1")).toEqual({ g: "m0" })
+  expect(sinks.messages.activeBranches("nope")).toBeUndefined()
   sinks.messages.commit("room-1", [])
   sinks.messages.setActiveBranch("room-1", "g", "m")
   expect(chatState.replaceSessionMessages).toHaveBeenCalledWith("room-1", [])

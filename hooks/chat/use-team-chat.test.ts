@@ -142,12 +142,12 @@ jest.mock("@/lib/ai/generation/utility-client", () => ({
 }))
 
 const persistMessagesMock = jest.fn().mockResolvedValue(undefined)
-const truncateAfterMock = jest.fn().mockResolvedValue(undefined)
+const truncateThreadMock = jest.fn().mockResolvedValue(undefined)
 const listMessagesMock = jest.fn().mockResolvedValue([])
 jest.mock("@/lib/db/messages", () => ({
   listMessages: (id: string) => listMessagesMock(id),
   persistMessages: (...a: unknown[]) => persistMessagesMock(...a),
-  truncateAfter: (...a: unknown[]) => truncateAfterMock(...a),
+  truncateThread: (...a: unknown[]) => truncateThreadMock(...a),
 }))
 
 const getSessionMock = jest.fn()
@@ -388,7 +388,7 @@ beforeEach(() => {
   buildUtilityLlmClientMock.mockClear().mockReturnValue(null)
   stripDispatchesMock.mockClear()
   persistMessagesMock.mockClear()
-  truncateAfterMock.mockClear()
+  truncateThreadMock.mockClear()
   listMessagesMock.mockReset().mockResolvedValue([])
   getSessionMock.mockReset()
   touchSessionMock.mockClear()
@@ -665,7 +665,7 @@ describe("useTeamChat — actions", () => {
     await act(async () => {
       await result.current.regenerate()
     })
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
   })
 
   it("editAndResend names a file the edit could not resend", async () => {
@@ -744,7 +744,7 @@ describe("useTeamChat — actions", () => {
       await result.current.editAndResend("m-1", "edited")
     })
 
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
     const branchedHistory = persistMessagesMock.mock.calls[0]?.[1] as Array<{
       id: string
       metadata?: Record<string, unknown>
@@ -1506,7 +1506,7 @@ describe("useTeamChat — send coverage", () => {
       await result.current.regenerate()
     })
 
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
     // Old reply persisted back with its per-member branch tag.
     const persisted = persistMessagesMock.mock.calls[0][1] as Array<{
       id: string
@@ -1555,7 +1555,7 @@ describe("useTeamChat — send coverage", () => {
 
     // Non-destructive regen: no truncate; the anchor's text parts were
     // re-sent (send re-loads the session).
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
     expect(getSessionMock).toHaveBeenCalledWith("team-1")
   })
 

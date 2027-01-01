@@ -1,4 +1,10 @@
-import { resolveBranchWinners, visibleThread, type BranchedMessage } from "./branch-visibility"
+import {
+  continuationOwnerOf,
+  replyOwnerOf,
+  resolveBranchWinners,
+  visibleThread,
+  type BranchedMessage,
+} from "./branch-visibility"
 
 /** A stored row, not a UIMessage: the rules only read `id` and `metadata`. */
 interface Row extends BranchedMessage {
@@ -56,5 +62,26 @@ describe("visibleThread", () => {
     ]
     expect(visibleThread(rows, { ask: "u2" }).map((r) => r.id)).toEqual(["u2", "a2"])
     expect(visibleThread(rows, { ask: "u1" }).map((r) => r.id)).toEqual(["u1", "a1", "t1"])
+  })
+})
+
+describe("ownership of appended rows", () => {
+  const edited = row("u2", "user", { branchGroupId: "ask", branchIndex: 1 })
+
+  it("hangs a reply off an edited question, and off what an unedited one hangs off", () => {
+    expect(replyOwnerOf(edited)).toBe("u2")
+    expect(replyOwnerOf(row("u3", "user", { branchOwnerId: "u2" }))).toBe("u2")
+    expect(replyOwnerOf(row("u4", "user"))).toBeUndefined()
+  })
+
+  it("keeps a follow-up turn on the version it follows", () => {
+    const reply = row("a2", "assistant", { branchOwnerId: "u2" })
+    expect(continuationOwnerOf([edited, reply])).toBe("u2")
+    expect(continuationOwnerOf([row("u1", "user"), row("a1", "assistant")])).toBeUndefined()
+  })
+
+  it("does not hang what follows off one of several regenerated replies", () => {
+    const regenerated = row("a5", "assistant", { branchGroupId: "u1", branchIndex: 1 })
+    expect(continuationOwnerOf([row("u1", "user"), regenerated])).toBeUndefined()
   })
 })

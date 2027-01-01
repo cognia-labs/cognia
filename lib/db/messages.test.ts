@@ -2,7 +2,7 @@ import {
   createOperationPerformanceRecorder,
   getOperationPerformanceRecorder,
 } from "@/lib/perf/operation-performance"
-// Coverage for the messages CRUD layer — list/persist/clear/truncateAfter.
+// Coverage for the messages CRUD layer — list/persist/clear/truncate.
 // Persistence is diff-based so we exercise the upsert-vs-delete branches
 // directly, plus the metadata hoisting (senderId/senderKind) round-trip.
 
@@ -15,6 +15,7 @@ import {
   commitMessageDelta,
   prepareMessageDelta,
   deleteStoredMessage,
+  deleteStoredMessages,
   listMessages,
   listColdHistory,
   rowToUIMessage,
@@ -26,7 +27,8 @@ import {
   replaceSessionTranscript,
   setMessageReaction,
   stampSessionLastMessage,
-  truncateAfter,
+  readThreadTruncation,
+  truncateThread,
   updateMessageMetadata,
   ImageEditAppendError,
   invalidatePersistSnapshot,
@@ -216,6 +218,7 @@ afterAll(dbFixture.dispose)
       async () =>
         (await listColdHistory(
           sessionId,
+          {},
           () => {},
           () => true
         ))!
@@ -570,7 +573,10 @@ it.each([
   ["delete", (_sessionId: string) => deleteStoredMessage("explicit-inbound")],
   [
     "truncate",
-    (sessionId: string) => truncateAfter(sessionId, "explicit-inbound", { inclusive: true }),
+    async (sessionId: string) => {
+      const plan = await readThreadTruncation(sessionId, "explicit-inbound", {})
+      return truncateThread(sessionId, "explicit-inbound", {}, plan!.ids)
+    },
   ],
   [
     "delta",
@@ -662,7 +668,7 @@ it("refuses destructive transcript changes when the live runtime cannot be inval
   for (const remove of [
     () => clearMessages("runtime-fence"),
     () => deleteStoredMessage(message.id),
-    () => truncateAfter("runtime-fence", message.id, { inclusive: true }),
+    () => truncateThread("runtime-fence", message.id, {}, [message.id]),
   ]) {
     jest
       .mocked(revisionEvents.invalidateTranscriptRuntime)
@@ -1104,7 +1110,7 @@ describe("persistMessages + listMessages", () => {
       msg("anchor", "user", "prompt"),
       msg("reply", "assistant", "partial"),
     ])
-    const truncated = truncateAfter("truncate-pending", "anchor")
+    const truncated = truncateThread("truncate-pending", "reply", {}, ["reply"])
     await Promise.all([checkpoint, truncated])
     expect((await listMessages("truncate-pending")).map((message) => message.id)).toEqual([
       "anchor",
@@ -1505,7 +1511,7 @@ it.each(["clear", "delete", "truncate"])(
     ])
     if (kind === "clear") await clearMessages("receipt-session")
     else if (kind === "delete") await deleteStoredMessage("receipt-reply")
-    else await truncateAfter("receipt-session", "receipt-reply", { inclusive: true })
+    else await truncateThread("receipt-session", "receipt-reply", {}, ["receipt-reply"])
     expect((await getDb().sharedRunJournals.get("receipt"))?.agentTurnOperation).toEqual({
       version: 1,
       operationId: "operation",
@@ -1653,7 +1659,7 @@ describe("deleteStoredMessage", () => {
   })
 
   it("ignores an unknown message id", async () => {
-    await expect(deleteStoredMessage("missing")).resolves.toBeUndefined()
+    await expect(deleteStoredMessage("missing")).resolves.toBeNull()
   })
 })
 
@@ -1666,7 +1672,7 @@ describe("deletions a paired client has to hear about", () => {
   it.each([
     ["deleteStoredMessage", ["b"], () => deleteStoredMessage("b")],
     ["clearMessages", ["a", "b", "c"], () => clearMessages("s-gone")],
-    ["truncateAfter", ["b", "c"], () => truncateAfter("s-gone", "a")],
+    ["truncateThread", ["b", "c"], () => truncateThread("s-gone", "b", {}, ["b", "c"])],
     ["commitMessageDelta", ["c"], () => commitMessageDelta("s-gone", { deleteIds: ["c"] })],
     ["persistMessages", ["b", "c"], () => persistMessages("s-gone", [msg("a", "user", "1")])],
   ] as const)("%s records every message it removes", async (_name, removed, remove) => {
@@ -1800,47 +1806,101 @@ describe("setMessageReaction", () => {
   })
 })
 
-describe("truncateAfter", () => {
-  it("drops everything strictly after the anchor by default", async () => {
-    await persistMessages("s1", [
-      msg("a", "user", "1"),
-      msg("b", "assistant", "2"),
-      msg("c", "user", "3"),
-      msg("d", "assistant", "4"),
-    ])
-    await truncateAfter("s1", "b")
-    const ids = (await listMessages("s1")).map((m) => m.id)
-    expect(ids).toEqual(["a", "b"])
+describe("truncateThread", () => {
+  const text = (value: string) => [{ type: "text" as const, text: value }]
+  /** One question asked twice: u1 → a1, and its edit u2 → a2. */
+  async function twoVersions() {
+    await putSession("s1")
+    await getDb().messages.bulkPut(
+      [
+        ["u1", "user", { branchGroupId: "g", branchIndex: 0 }],
+        ["a1", "assistant", { branchOwnerId: "u1" }],
+        ["u2", "user", { branchGroupId: "g", branchIndex: 1 }],
+        ["a2", "assistant", { branchOwnerId: "u2" }],
+      ].map(([id, role, metadata], at) => ({
+        id,
+        sessionId: "s1",
+        role,
+        metadata,
+        parts: text(`text of ${id}`),
+        createdAt: at + 1,
+      })) as never
+    )
+    await getDb().sessions.update("s1", { activeBranchByGroup: { g: "u1" } })
+  }
+  const stored = async () => (await listMessages("s1")).map((message) => message.id)
+
+  it("leaves the version that is not shown alone, and previews what is left", async () => {
+    await twoVersions()
+    await expect(readThreadTruncation("s1", "a1", { g: "u1" })).resolves.toMatchObject({
+      ids: ["a1"],
+    })
+    await expect(truncateThread("s1", "a1", { g: "u1" }, ["a1"])).resolves.toEqual({
+      status: "deleted",
+      ids: ["a1"],
+    })
+    expect(await stored()).toEqual(["u1", "u2", "a2"])
+    // The newest row stored is on the other version.
+    expect(await getDb().sessions.get("s1")).toMatchObject({
+      lastMessagePreview: "text of u1",
+      lastMessageAt: 1,
+    })
   })
 
-  it("inclusive=true also removes the anchor", async () => {
-    await persistMessages("s1", [
-      msg("a", "user", "1"),
-      msg("b", "assistant", "2"),
-      msg("c", "user", "3"),
-    ])
-    await truncateAfter("s1", "b", { inclusive: true })
-    const ids = (await listMessages("s1")).map((m) => m.id)
-    expect(ids).toEqual(["a"])
+  it("keeps an earlier message written in the same millisecond", async () => {
+    await getDb().messages.bulkPut(
+      ["a", "b", "c"].map((id) => ({
+        id,
+        sessionId: "s1",
+        role: "user" as const,
+        parts: text(id),
+        createdAt: 5,
+      }))
+    )
+    await truncateThread("s1", "b", {}, ["b", "c"])
+    expect(await stored()).toEqual(["a"])
   })
 
-  it("does nothing when the anchor doesn't exist", async () => {
-    await persistMessages("s1", [msg("a", "user", "1")])
-    await truncateAfter("s1", "missing")
-    expect((await listMessages("s1")).length).toBe(1)
+  it("deletes nothing when a message arrived after the review", async () => {
+    await persistMessages("s1", [msg("a", "user", "1"), msg("b", "assistant", "2")])
+    const reviewed = (await readThreadTruncation("s1", "b", {}))!.ids
+    await commitMessageDelta("s1", { upserts: [msg("late", "assistant", "3")] })
+    await expect(truncateThread("s1", "b", {}, reviewed)).resolves.toMatchObject({
+      status: "changed",
+      plan: { ids: ["b", "late"] },
+    })
+    expect(await stored()).toEqual(["a", "b", "late"])
   })
 
-  it("does nothing when the anchor belongs to another session", async () => {
+  it("deletes nothing for a message the thread does not hold", async () => {
     await persistMessages("s1", [msg("a", "user", "1")])
     await persistMessages("s2", [msg("b", "user", "x")])
-    await truncateAfter("s1", "b")
-    expect((await listMessages("s1")).length).toBe(1)
+    await expect(truncateThread("s1", "gone", {}, ["gone"])).resolves.toEqual({ status: "missing" })
+    await expect(truncateThread("s1", "b", {}, ["b"])).resolves.toEqual({ status: "missing" })
+    expect(await stored()).toEqual(["a"])
   })
 
-  it("is a no-op when nothing follows the anchor", async () => {
-    await persistMessages("s1", [msg("a", "user", "1"), msg("b", "user", "2")])
-    await truncateAfter("s1", "b")
-    expect((await listMessages("s1")).length).toBe(2)
+  it("takes a deleted version's own replies with it", async () => {
+    await twoVersions()
+    await expect(deleteStoredMessage("u2")).resolves.toEqual({ ids: ["u2", "a2"], adopt: [] })
+    expect(await stored()).toEqual(["u1", "a1"])
+  })
+
+  it("keeps the replies of an only version in the thread", async () => {
+    await twoVersions()
+    await deleteStoredMessage("u2")
+    await expect(deleteStoredMessage("u1")).resolves.toMatchObject({ adopt: [{ id: "a1" }] })
+    expect((await getDb().messages.get("a1"))?.metadata).toEqual({})
+  })
+})
+
+describe("deleteStoredMessages", () => {
+  it("deletes only the named rows of the session", async () => {
+    await persistMessages("s1", [msg("a", "user", "1"), msg("b", "assistant", "2")])
+    await persistMessages("s2", [msg("x", "user", "1")])
+    await expect(deleteStoredMessages("s1", ["b", "x", "gone"])).resolves.toEqual(["b"])
+    expect((await listMessages("s1")).map((message) => message.id)).toEqual(["a"])
+    expect(await listMessages("s2")).toHaveLength(1)
   })
 })
 
@@ -1919,7 +1979,7 @@ describe("last-message preview denormalization", () => {
       lastMessagePreview: "removed inbound",
       lastMessageAt: 200,
     })
-    await truncateAfter(sessionId, assistant.id)
+    await truncateThread(sessionId, "preview-removed-inbound", {}, ["preview-removed-inbound"])
     await persistMessages(sessionId, [rowToUIMessage(assistant)])
     expect(await db.messages.get("preview-removed-inbound")).toBeUndefined()
     expect(await db.sessions.get(sessionId)).toMatchObject({
@@ -2027,6 +2087,7 @@ describe("listColdHistory", () => {
     let write: Promise<unknown> | undefined
     const messages = await listColdHistory(
       sessionId,
+      {},
       () => {
         write = db.messages.delete("1")
       },
@@ -2036,9 +2097,38 @@ describe("listColdHistory", () => {
     expect(messages?.map((m) => m.id)).toEqual(Array.from({ length: 1060 }, (_, i) => String(i)))
     expect(await db.messages.get("1")).toBeUndefined()
     const short = jest.fn()
-    expect(await listColdHistory("empty", short, () => true)).toEqual([])
+    expect(await listColdHistory("empty", {}, short, () => true)).toEqual([])
     expect(short).not.toHaveBeenCalled()
   })
+  it("previews only what the version shown holds", async () => {
+    await putSession("forked")
+    const row = (id: string, createdAt: number, metadata?: Record<string, unknown>) => ({
+      id,
+      sessionId: "forked",
+      role: id.startsWith("u") ? ("user" as const) : ("assistant" as const),
+      parts: [{ type: "text" as const, text: id }],
+      createdAt,
+      ...(metadata ? { metadata } : {}),
+    })
+    await getDb().messages.bulkPut([
+      row("u1", 1, { branchGroupId: "g", branchIndex: 0 }),
+      row("u2", 2, { branchGroupId: "g", branchIndex: 1 }),
+      // The versions are far above the rows a preview reads.
+      ...Array.from({ length: 50 }, (_, i) => row(`a${i}`, i + 3, { branchOwnerId: "u1" })),
+      row("other", 60, { branchOwnerId: "u2" }),
+    ] as never)
+    const previewed = async (picks: Record<string, string>) => {
+      const preview = jest.fn()
+      const history = await listColdHistory("forked", picks, preview, () => true)
+      expect(history).toHaveLength(53)
+      return (preview.mock.calls[0]?.[0] as UIMessage[] | undefined)?.map((message) => message.id)
+    }
+    expect((await previewed({ g: "u1" }))?.at(-1)).toBe("a49")
+    expect(await previewed({ g: "u2" })).toEqual(["other"])
+    // Nothing says which version is shown without reading what lies between.
+    expect(await previewed({})).toBeUndefined()
+  })
+
   it("reads the tail once, then bounded prefix pages without losing timestamp ties", async () => {
     const db = getDb()
     const sessionId = "paged"
@@ -2065,7 +2155,7 @@ describe("listColdHistory", () => {
         expect(tail).toEqual(all.slice(-HISTORY_PREVIEW_TAIL))
       })
       const pages: number[] = []
-      const history = await listColdHistory(sessionId, preview, () => {
+      const history = await listColdHistory(sessionId, {}, preview, () => {
         pages.push(reads)
         return true
       })
@@ -2077,6 +2167,7 @@ describe("listColdHistory", () => {
       reads = 0
       const cancelled = await listColdHistory(
         sessionId,
+        {},
         preview,
         () => reads <= HISTORY_PREVIEW_TAIL
       )
@@ -2217,7 +2308,7 @@ describe("deletion publishes what it removed, for the memory closure", () => {
           operation === "clear"
             ? clearMessages(sessionId)
             : operation === "truncate"
-              ? truncateAfter(sessionId, "anchor")
+              ? truncateThread(sessionId, "keep-me", {}, ["keep-me"])
               : deleteStoredMessage("keep-me")
         await expect(action).rejects.toThrow(/scope changed/i)
         expect(request).toHaveBeenCalledTimes(1)
@@ -2329,16 +2420,14 @@ describe("deletion publishes what it removed, for the memory closure", () => {
   )
 
   it("publishes the ids a truncate removed", async () => {
-    // `truncateAfter` computed these ids and then discarded them, so a truncate
-    // told nothing what it had deleted — which is how a claim went on citing a
-    // message that edit-and-resend had lopped off ten turns ago.
+    // A claim must not go on citing a message that is gone.
     await putSession("s-trunc")
     await persistMessages("s-trunc", [
       msg("keep", "user", "first"),
       msg("cut1", "assistant", "second"),
       msg("cut2", "user", "third"),
     ])
-    await truncateAfter("s-trunc", "keep")
+    await truncateThread("s-trunc", "cut1", {}, ["cut1", "cut2"])
     expect(revokeCitations).toHaveBeenCalledTimes(1)
     expect(new Set(revokeCitations.mock.calls[0]![0])).toEqual(new Set(["cut1", "cut2"]))
   })
@@ -2346,7 +2435,7 @@ describe("deletion publishes what it removed, for the memory closure", () => {
   it("publishes nothing when a truncate removed nothing", async () => {
     await putSession("s-trunc-noop")
     await persistMessages("s-trunc-noop", [msg("only", "user", "first")])
-    await truncateAfter("s-trunc-noop", "only")
+    await truncateThread("s-trunc-noop", "gone", {}, ["gone"])
     expect(revokeCitations).not.toHaveBeenCalled()
   })
 
@@ -2380,7 +2469,9 @@ describe("deletion publishes what it removed, for the memory closure", () => {
         reviewed: false,
       })
       const remove = () =>
-        operation === "delete" ? deleteStoredMessage("tail") : truncateAfter(sessionId, "first")
+        operation === "delete"
+          ? deleteStoredMessage("tail")
+          : truncateThread(sessionId, "tail", {}, ["tail"])
       const failure = new Error("evidence update refused")
       const write = jest.spyOn(db.memoryEvidence, "bulkPut").mockRejectedValueOnce(failure)
       try {

@@ -38,8 +38,6 @@ export interface MessageCommandTarget {
   message: UIMessage | null
   /** The conversation the message belongs to. */
   sessionId: string | undefined
-  /** The session the row is drawn in (a side chat's own id); defaults to `sessionId`. */
-  documentSessionId?: string | null
 }
 
 export interface MessageCommands {
@@ -64,11 +62,7 @@ function quoted(content: string): string {
     .join("\n")}\n\n`
 }
 
-export function useMessageCommands({
-  message,
-  sessionId,
-  documentSessionId = sessionId,
-}: MessageCommandTarget): MessageCommands {
+export function useMessageCommands({ message, sessionId }: MessageCommandTarget): MessageCommands {
   const t = useTranslations("chat.message")
   const tAsides = useTranslations("contextWorkbench.asides")
   const router = useRouter()
@@ -166,18 +160,18 @@ export function useMessageCommands({
       if (!content) return
       const text = quoted(content)
       const source =
-        asideTargetSessionId && documentSessionId
-          ? await getSession(documentSessionId).catch((error) => {
+        asideTargetSessionId && sessionId
+          ? await getSession(sessionId).catch((error) => {
               loggers.chat.warn("Could not read side chat title", error)
               return undefined
             })
           : undefined
       const citations =
-        asideTargetSessionId && documentSessionId
+        asideTargetSessionId && sessionId
           ? [
               entityCitation(
                 "message",
-                messageRefId(documentSessionId, message.id),
+                messageRefId(sessionId, message.id),
                 source?.title || tAsides("fallbackName")
               ),
             ]
@@ -206,7 +200,7 @@ export function useMessageCommands({
         toast.info(t(submit ? "sendToMainDraft" : "bringBackDraft"))
       } else if (!submit) toast.success(t("bringBackDone"))
     },
-    [asideTargetSessionId, documentSessionId, handBackTargetId, message, t, tAsides]
+    [asideTargetSessionId, sessionId, handBackTargetId, message, t, tAsides]
   )
   const bringBack = useCallback(() => handBack(false), [handBack])
   const sendToMain = useCallback(() => handBack(true), [handBack])

@@ -162,27 +162,31 @@ function appended(rows: Rows, messages: readonly RunRecordMessage[], now: number
 }
 
 /** What the Host writes before the agent starts. */
-function openingDelta(rows: Rows, record: RunRecord, now: number): MessageDelta {
+function openingDelta(
+  rows: Rows,
+  picks: Record<string, string>,
+  record: RunRecord,
+  now: number
+): MessageDelta {
   const { branch, questionId } = record
+  const edit =
+    branch?.kind === "edit" ? planEditBranch(asStored(rows), picks, branch.editsMessageId) : null
   const plan =
-    branch?.kind === "regenerate"
-      ? planRegenerateBranch(asStored(rows), questionId)
-      : branch?.kind === "edit"
-        ? planEditBranch(asStored(rows), branch.editsMessageId)
-        : null
+    branch?.kind === "regenerate" ? planRegenerateBranch(asStored(rows), picks, questionId) : edit
   const known = new Set(rows.map((row) => row.id))
   const added = appended(
     rows,
     record.messages.filter((message) => !known.has(message.id)),
     now
   ).map((message) =>
-    plan && "index" in plan && message.id === questionId
+    edit && message.id === questionId
       ? {
           ...message,
           metadata: {
             ...(message.metadata as Record<string, unknown>),
-            branchGroupId: plan.groupId,
-            branchIndex: plan.index,
+            branchGroupId: edit.groupId,
+            branchIndex: edit.index,
+            ...(edit.ownerId !== undefined ? { branchOwnerId: edit.ownerId } : {}),
           },
         }
       : message
@@ -191,13 +195,11 @@ function openingDelta(rows: Rows, record: RunRecord, now: number): MessageDelta 
   return {
     // It runs now, whatever an earlier attempt recorded on it.
     upserts: markTurnAdmission([...planned, ...added], questionId, null),
-    deleteIds: plan && "deleteIds" in plan ? plan.deleteIds : [],
   }
 }
 
 /** The branch the reply belongs to, as `stampBranchReply` stamps one that streams. */
 function replyBranch(rows: Rows, record: RunRecord): Record<string, unknown> {
-  if (!record.branch) return {}
   const { tag, owner } = hostStateBranchReplyArm(asStored(rows), {
     messageId: record.questionId,
     branch: record.branch,
@@ -348,7 +350,8 @@ export async function openRunTranscript(input: RunTranscriptInput): Promise<RunT
   if (!session) return null
   const { write, present } = conversationWriter(chatSessionId, now)
 
-  await write(openingDelta(await listMessages(chatSessionId), record, now()))
+  const picks = { ...session.activeBranchByGroup, ...record.activeBranches }
+  await write(openingDelta(await listMessages(chatSessionId), picks, record, now()))
   const rows = await listMessages(chatSessionId)
   const question = rows.find((row) => row.id === record.questionId)
   if (!question) return null

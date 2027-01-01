@@ -8,7 +8,7 @@
 // explicit, confirmed, and labelled as irreversible rather than being a silent
 // side effect of rewording a question.
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -21,11 +21,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { truncateAfter } from "@/lib/db/messages"
-import { mirrorTruncateToDesktop } from "@/lib/chat/mirror-truncate"
+import { deleteThreadFrom } from "@/lib/chat/delete-messages"
+import type { ThreadTruncationPlan } from "@/lib/chat/thread-removal"
 import { isHostUnavailableError } from "@/lib/companion/host-unavailable"
-import { detectPlatform } from "@/hooks/use-platform"
-import { useChatStore, selectVisibleMessages } from "@/stores/chat/chat-store"
+import { readThreadTruncation } from "@/lib/db/messages"
+import { getSession } from "@/lib/db/sessions"
+import { isChatTurnQueued } from "@/lib/execution/chat-lease"
+import { useChatStore } from "@/stores/chat/chat-store"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("chat-truncate")
@@ -39,87 +41,131 @@ interface Props {
   onOpenChange: (open: boolean) => void
 }
 
-/**
- * Count what the user is about to lose, from the session's own visible thread.
- *
- * Counts VISIBLE messages rather than stored rows: hidden branch siblings go
- * too, but quoting the raw row count would read as wrong to someone looking at
- * a thread with half that many bubbles in it.
- */
-export function countFromMessage(messages: readonly { id: string }[], messageId: string): number {
-  const idx = messages.findIndex((m) => m.id === messageId)
-  return idx < 0 ? 0 : messages.length - idx
+/** The versions shown in the message's own pane, or the saved ones when no pane holds it. */
+async function shownVersions(sessionId: string): Promise<Record<string, string>> {
+  const slice = useChatStore.getState().sessions[sessionId]
+  return slice?.activeBranchByGroup ?? (await getSession(sessionId))?.activeBranchByGroup ?? {}
 }
 
-export function TruncateFromDialog({ sessionId, messageId, open, onOpenChange }: Props) {
+export function TruncateFromDialog(props: Props) {
+  return (
+    <AlertDialog open={props.open} onOpenChange={props.onOpenChange}>
+      <AlertDialogContent>
+        {/* Mounted per opening, so each one reviews the thread as it is then. */}
+        <TruncateFromReview {...props} />
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+type Notice = "changed" | "missing" | "error"
+
+function TruncateFromReview({ sessionId, messageId, onOpenChange }: Props) {
   const t = useTranslations("chat.truncateFrom")
   const [busy, setBusy] = useState(false)
+  // What the person is agreeing to, and exactly what a confirm deletes.
+  const [plan, setPlan] = useState<ThreadTruncationPlan | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const status = useChatStore((state) => state.sessions[sessionId]?.status)
+  // The turn writes its rows again as it goes, deleted or not.
+  const running =
+    status === "streaming" || status === "awaiting_approval" || isChatTurnQueued(sessionId)
 
-  // Read the target session's OWN slice — this dialog is reachable from a split
-  // pane or a sidechat, where the focused projection is a different thread.
-  const visible = () => {
-    const state = useChatStore.getState()
-    const slice = state.sessions[sessionId]
-    if (slice) return selectVisibleMessages(slice.messages, slice.activeBranchByGroup)
-    if (sessionId === state.activeSessionId) {
-      return selectVisibleMessages(state.messages, state.activeBranchByGroup)
+  useEffect(() => {
+    let current = true
+    void (async () => {
+      const read = await readThreadTruncation(sessionId, messageId, await shownVersions(sessionId))
+      if (!current) return
+      setPlan(read)
+      if (!read) setNotice("missing")
+    })().catch((error) => {
+      log.error("truncate-plan-failed", { sessionId, messageId, error: String(error) })
+      if (current) setNotice("error")
+    })
+    return () => {
+      current = false
     }
-    return []
-  }
-
-  const count = open ? countFromMessage(visible(), messageId) : 0
+  }, [sessionId, messageId])
 
   const onConfirm = async () => {
+    if (!plan) return
     setBusy(true)
+    setNotice(null)
     try {
-      // On a paired phone the desktop holds the authoritative store, so a
-      // local-only delete would be undone by the next sync — the host still has
-      // every row. Fan the deletion out first, while the local rows this reads
-      // to enumerate the range are still there. Same order as
-      // `useTeamChat.editAndResend`, and best-effort for the same reason: sync
-      // reconciles a failed remote delete, whereas blocking here would leave
-      // the user unable to delete anything at all.
-      if (detectPlatform() === "mobile") {
-        await mirrorTruncateToDesktop(sessionId, messageId)
+      const result = await deleteThreadFrom({
+        sessionId,
+        anchorId: messageId,
+        picks: await shownVersions(sessionId),
+        reviewedIds: plan.ids,
+      })
+      if (result.status === "changed") {
+        setPlan(result.plan)
+        setNotice("changed")
+        return
       }
-      await truncateAfter(sessionId, messageId, { inclusive: true })
-      // Re-read from Dexie rather than splicing the store: sibling branches and
-      // their owned subtrees are dropped by the same key range, and rebuilding
-      // that set in memory would be a second, divergent implementation.
-      useChatStore.getState().requestSessionMessagesReload(sessionId)
-      toast.success(t("done", { count }))
+      if (result.status === "missing") {
+        setPlan(null)
+        setNotice("missing")
+        return
+      }
+      // Re-read from Dexie rather than splicing the store: the rows that went
+      // include versions this pane may never have loaded.
+      if (result.ids.length > 0) {
+        useChatStore.getState().requestSessionMessagesReload(sessionId)
+      }
+      if (result.status === "deleted") {
+        toast.success(t("done", { count: result.ids.length }))
+      } else {
+        log.error("truncate-partial", { sessionId, messageId, error: String(result.error) })
+        // The host answered that its brain is away, which is worth a retry
+        // rather than a sign that the delete is impossible.
+        if (result.ids.length > 0) {
+          toast.error(t("partial", { deleted: result.ids.length, left: result.left }))
+        } else {
+          toast.error(isHostUnavailableError(result.error) ? t("hostUnavailable") : t("error"))
+          return
+        }
+      }
       onOpenChange(false)
     } catch (err) {
       log.error("truncate-failed", { sessionId, messageId, error: String(err) })
-      // The host answered that its brain is away: nothing was deleted
-      // anywhere (the local truncate never ran), and the person should know
-      // it is worth retrying rather than that the delete is impossible.
-      toast.error(isHostUnavailableError(err) ? t("hostUnavailable") : t("error"))
+      toast.error(t("error"))
     } finally {
       setBusy(false)
     }
   }
 
+  const hidden = plan ? plan.ids.length - plan.visibleIds.length : 0
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("description", { count })}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>{t("cancel")}</AlertDialogCancel>
-          <AlertDialogAction
-            disabled={busy}
-            onClick={(e) => {
-              e.preventDefault()
-              void onConfirm()
-            }}
-          >
-            {t("confirm")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{t("title")}</AlertDialogTitle>
+        <AlertDialogDescription asChild>
+          <div className="space-y-2">
+            {notice && (
+              <p role="status" className="font-medium text-foreground">
+                {t(notice)}
+              </p>
+            )}
+            {plan && <p>{t("description", { count: plan.visibleIds.length })}</p>}
+            {hidden > 0 && <p>{t("hiddenVersions", { count: hidden })}</p>}
+            {plan?.otherVersionRemains && <p>{t("otherVersionRemains")}</p>}
+            {running && <p>{t("running")}</p>}
+          </div>
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel disabled={busy}>{t("cancel")}</AlertDialogCancel>
+        <AlertDialogAction
+          disabled={busy || running || !plan}
+          onClick={(e) => {
+            e.preventDefault()
+            void onConfirm()
+          }}
+        >
+          {t("confirm")}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
   )
 }

@@ -59,13 +59,14 @@ jest.mock("@/lib/db/messages", () => ({
   listMessages: (id: string) => listMessagesMock(id),
   listColdHistory: async (
     id: string,
+    picks: Record<string, string>,
     preview: (tail: unknown[], total: number) => void,
     isCurrent: () => boolean
   ) => {
     const total = await countMessagesMock(id)
     if (!isCurrent()) return
     if (total > HISTORY_PREVIEW_MIN_TOTAL) {
-      const tail = await listRecentMessagesMock(id, HISTORY_PREVIEW_TAIL)
+      const tail = await listRecentMessagesMock(id, HISTORY_PREVIEW_TAIL, picks)
       if (!isCurrent()) return
       preview(tail, total)
     }
@@ -173,8 +174,10 @@ const chatStoreState = {
   splitSessionId: null as string | null,
   openSessionIds: [] as string[],
   messages: [] as Array<{ id: string }>,
-  sessions: {} as Record<string, { messages: Array<{ id: string }>; status?: ChatStatus }>,
-  messagesReloadNonce: 0,
+  sessions: {} as Record<
+    string,
+    { messages: Array<{ id: string }>; status?: ChatStatus; messagesReloadNonce?: number }
+  >,
 }
 
 jest.mock("@/stores/chat", () => ({
@@ -779,11 +782,9 @@ describe("useSessions", () => {
     expect(listRecentMessagesMock.mock.invocationCallOrder[0]).toBeLessThan(
       listMessagesMock.mock.invocationCallOrder[0]
     )
-    expect(listRecentMessagesMock).toHaveBeenCalledWith("s1", HISTORY_PREVIEW_TAIL)
-    expect(getHistoryPreview("s1")).toMatchObject({
-      total: HISTORY_PREVIEW_MIN_TOTAL + 60,
-      activeBranchByGroup: { g: "t2" },
-    })
+    // Read for the versions this conversation shows.
+    expect(listRecentMessagesMock).toHaveBeenCalledWith("s1", HISTORY_PREVIEW_TAIL, { g: "t2" })
+    expect(getHistoryPreview("s1")?.total).toBe(HISTORY_PREVIEW_MIN_TOTAL + 60)
     expect(chatStoreState.setMessages).not.toHaveBeenCalled()
     expect(chatSwitchPerformance.markTail).toHaveBeenCalledWith("s1")
     // A write waits for the full history while the preview is up.
@@ -1898,6 +1899,38 @@ describe("runtime scope and remote message refresh", () => {
     expect(persistMessagesMock).not.toHaveBeenCalled()
     hook.unmount()
   })
+})
+
+it("reloads the pane without focus when it is the one that asked", async () => {
+  chatStoreState.activeSessionId = "s1"
+  chatStoreState.splitSessionId = "s2"
+  chatStoreState.openSessionIds = ["s1", "s2"]
+  // A row each: a pane whose revision did not move keeps what it holds.
+  getSessionMock.mockImplementation(async (id: string) => ({ id, transcriptRevision: 1 }))
+  listMessagesMock.mockImplementation(async (id) => [
+    { id: `message-${id}`, role: "user", parts: [] },
+  ])
+  chatStoreState.sessions = { s1: { messages: [] }, s2: { messages: [] } }
+  chatStoreState.setMessages.mockImplementation((rows: Array<{ id: string }>) => {
+    chatStoreState.sessions.s1!.messages = rows
+  })
+  chatStoreState.setSessionMessages.mockImplementation(
+    (id: string, rows: Array<{ id: string }>) => {
+      chatStoreState.sessions[id]!.messages = rows
+    }
+  )
+  const hook = renderHook(() => useSessions())
+  await waitFor(() => expect(chatStoreState.sessions.s1!.messages).toHaveLength(1))
+  await waitFor(() => expect(chatStoreState.sessions.s2!.messages).toHaveLength(1))
+  listMessagesMock.mockClear()
+  act(() => {
+    chatStoreState.sessions.s2!.messagesReloadNonce = 1
+    hook.rerender()
+  })
+  await waitFor(() => expect(listMessagesMock).toHaveBeenCalledWith("s2"))
+  expect(listMessagesMock).not.toHaveBeenCalledWith("s1")
+  chatStoreState.setMessages.mockReset()
+  chatStoreState.setSessionMessages.mockReset()
 })
 
 it("keeps a busy pane invalidation when the other visible pane changes", async () => {

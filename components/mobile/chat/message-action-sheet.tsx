@@ -14,6 +14,7 @@
  */
 
 import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
+import { branchMeta } from "@/lib/chat/branch-visibility"
 import { createContext, Fragment, useContext, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -149,6 +150,8 @@ export interface MessageActionSheetProps {
    * phone's view of a Host session). Absent means all.
    */
   allowedCommands?: ReadonlySet<MessageActionCommandId>
+  /** What this message cannot do (`withheldMessageCommands`). */
+  withheldCommands?: ReadonlySet<MessageActionCommandId>
 }
 
 export function MessageActionSheet({
@@ -161,6 +164,7 @@ export function MessageActionSheet({
   messageMotion = "restrained",
   onSelect,
   allowedCommands,
+  withheldCommands,
 }: MessageActionSheetProps) {
   const onEditResend =
     turnAdmissionMetaOf(message?.metadata)?.state === "outcome_unknown" ? undefined : editResend
@@ -292,11 +296,13 @@ export function MessageActionSheet({
             // the message has words to select.
             canSelectText: hasSelectableText,
             allowed: allowedCommands,
+            withheld: withheldCommands,
             streaming: branchSessionStreaming,
           })
         : [],
     [
       allowedCommands,
+      withheldCommands,
       branchSessionId,
       branchSessionStreaming,
       canShare,
@@ -874,7 +880,14 @@ export function MessageActionSheet({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("deleteConfirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("deleteConfirmDescription")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t(
+                // The replies under a version of a question go with it.
+                message?.role === "user" && branchMeta(message).branchGroupId !== undefined
+                  ? "deleteVersionConfirmDescription"
+                  : "deleteConfirmDescription"
+              )}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>

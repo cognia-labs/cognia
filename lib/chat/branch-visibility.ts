@@ -16,19 +16,69 @@ interface BranchMetadata {
   branchOwnerId?: string
 }
 
-/** What the rules read: an id and the branch fields of its metadata. */
+/** What the rules read: an id, a role and the branch fields of its metadata. */
 export interface BranchedMessage {
   id: string
+  role?: string
   metadata?: unknown
 }
 
-function branchMeta(m: BranchedMessage): BranchMetadata {
+export function branchMeta(m: BranchedMessage): BranchMetadata {
   return (m.metadata ?? {}) as BranchMetadata
 }
 
-function isBranched(m: BranchedMessage): boolean {
+export function isBranched(m: BranchedMessage): boolean {
   const { branchGroupId, branchOwnerId } = branchMeta(m)
   return branchGroupId !== undefined || branchOwnerId !== undefined
+}
+
+/**
+ * The sibling that replies to `question` hang off.
+ *
+ * Only an edited question is a fork in the thread: its versions have different
+ * continuations. Regenerated replies are alternatives at one spot, and what
+ * follows them stays whichever of them is shown.
+ */
+export function replyOwnerOf(question: BranchedMessage): string | undefined {
+  const { branchGroupId, branchOwnerId } = branchMeta(question)
+  return question.role === "user" && branchGroupId !== undefined ? question.id : branchOwnerId
+}
+
+/**
+ * The sibling a turn added after `visible` hangs off: the nearest fork above it
+ * on the path the reader is on. `undefined` on an unforked path.
+ *
+ * Every turn needs this, not only the one that made the edit. A follow-up with
+ * no owner shows under every version of the question above it.
+ */
+export function continuationOwnerOf(visible: readonly BranchedMessage[]): string | undefined {
+  for (let i = visible.length - 1; i >= 0; i -= 1) {
+    const owner = replyOwnerOf(visible[i])
+    if (owner !== undefined) return owner
+  }
+  return undefined
+}
+
+/**
+ * `picks` with every fork above `messageId` turned to the version it is on, so
+ * the thread shown contains it.
+ */
+export function picksShowing(
+  rows: readonly BranchedMessage[],
+  picks: Record<string, string>,
+  messageId: string
+): Record<string, string> {
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  const shown = { ...picks }
+  const seen = new Set<string>()
+  let row = byId.get(messageId)
+  while (row && !seen.has(row.id)) {
+    seen.add(row.id)
+    const { branchGroupId, branchOwnerId } = branchMeta(row)
+    if (branchGroupId !== undefined) shown[branchGroupId] = row.id
+    row = branchOwnerId === undefined ? undefined : byId.get(branchOwnerId)
+  }
+  return shown
 }
 
 /**

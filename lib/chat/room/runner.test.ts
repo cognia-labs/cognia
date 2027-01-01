@@ -212,6 +212,7 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
   const db = new Map<string, Msg[]>()
   const store = new Map<string, Msg[]>()
   const open = new Set<string>([ROOM])
+  const picks = new Map<string, Record<string, string>>()
   const status = new Map<string, ChatStatus>()
   const statusLog: string[] = []
   const memberStatus = new Map<string, MemberStatus>()
@@ -379,7 +380,10 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
         calls.commits += 1
         store.set(id, messages as Msg[])
       },
-      setActiveBranch: () => undefined,
+      activeBranches: (id) => picks.get(id),
+      setActiveBranch: (id, groupId, messageId) => {
+        picks.set(id, { ...picks.get(id), [groupId]: messageId })
+      },
       isOpen: (id) => open.has(id),
     },
     steer: {
@@ -445,6 +449,7 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
     db,
     store,
     open,
+    picks,
     status,
     statusLog,
     memberStatus,
@@ -1287,6 +1292,36 @@ describe("regenerate and edit", () => {
     expect(reply?.metadata).toMatchObject({
       senderId: "a",
       branchOwnerId: replacement.id,
+    })
+  })
+
+  it("keeps a follow-up, and a regenerated reply, on the version they continue", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    w.seed([
+      { id: "u-0", role: "user", parts: [{ type: "text", text: "typo" }] } as Msg,
+      { id: "a-0", role: "assistant", parts: [], metadata: { senderId: "a" } } as unknown as Msg,
+    ])
+    await w.runner.editAndResend(ROOM, "u-0", "fixed")
+    await flush()
+    const replacement = w.db.get(ROOM)!.filter((m) => m.role === "user")[1].id
+    await w.runner.send("and then?", { sessionId: ROOM })
+    await flush()
+    await w.runner.regenerate(ROOM)
+    await flush()
+    const rows = w.db.get(ROOM)!
+    const later = rows.slice(rows.findIndex((m) => m.id === replacement) + 1)
+    // The edit's reply, the follow-up, its reply, and that reply again.
+    expect(later.map((m) => m.role)).toEqual(["assistant", "user", "assistant", "assistant"])
+    expect(later.every((m) => m.metadata?.branchOwnerId === replacement)).toBe(true)
+
+    // Back on the first version: its own question is asked again, not the last one stored.
+    w.picks.set(ROOM, { "edit::u-0": "u-0" })
+    await w.runner.regenerate(ROOM)
+    await flush()
+    expect(w.db.get(ROOM)!.at(-1)?.metadata).toMatchObject({
+      branchGroupId: "u-0::a::0",
+      branchIndex: 1,
+      branchOwnerId: "u-0",
     })
   })
 

@@ -425,7 +425,7 @@ jest.mock("@/lib/goal/judge-client", () => ({
 }))
 
 const persistMessagesMock = jest.fn().mockResolvedValue(undefined)
-const truncateAfterMock = jest.fn().mockResolvedValue(undefined)
+const truncateThreadMock = jest.fn().mockResolvedValue(undefined)
 const listMessagesMock = jest.fn().mockResolvedValue([])
 jest.mock("@/lib/db/messages", () => ({
   commitMessageDelta: jest.fn(async () => undefined),
@@ -433,7 +433,7 @@ jest.mock("@/lib/db/messages", () => ({
   listMessages: (id: string) => listMessagesMock(id),
   persistMessages: (...a: unknown[]) => persistMessagesMock(...a),
   persistStreamingMessages: (...a: unknown[]) => persistMessagesMock(...a),
-  truncateAfter: (...a: unknown[]) => truncateAfterMock(...a),
+  truncateThread: (...a: unknown[]) => truncateThreadMock(...a),
 }))
 
 const getSessionMock = jest.fn()
@@ -1350,7 +1350,7 @@ beforeEach(async () => {
   closeSessionIpcMock.mockReset().mockResolvedValue(undefined)
   approveToolMock.mockReset().mockResolvedValue(undefined)
   persistMessagesMock.mockReset().mockResolvedValue(undefined)
-  truncateAfterMock.mockReset().mockResolvedValue(undefined)
+  truncateThreadMock.mockReset().mockResolvedValue(undefined)
   listMessagesMock.mockReset().mockResolvedValue([])
   getSessionMock.mockReset().mockResolvedValue({
     id: "sess-1",
@@ -7909,7 +7909,7 @@ describe("useAgentChat — actions", () => {
   )
 
   it("editAndResend keeps the original as a sibling instead of deleting its tail", async () => {
-    // This used to `truncateAfter(..., { inclusive: true })`: rewording a
+    // This used to delete from the edited message on: rewording a
     // question halfway up a thread permanently destroyed everything after it,
     // with no undo. Regenerate had kept its alternatives as branches since it
     // was written; editing now behaves the same way.
@@ -7930,7 +7930,7 @@ describe("useAgentChat — actions", () => {
       previousContent: "original",
       content: "edited",
     })
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
     const persisted = persistMessagesMock.mock.calls.at(-1)?.[1] as Array<{
       id: string
       metadata?: Record<string, unknown>
@@ -7990,6 +7990,61 @@ describe("useAgentChat — actions", () => {
     })
   })
 
+  it("keeps a follow-up, and a regenerate, on the version of the question shown", async () => {
+    const adapterMock = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
+      applySdkEvent: jest.Mock
+    }
+    type Row = { id: string; role: string; metadata?: Record<string, unknown> }
+    const land = async (id: string) => {
+      adapterMock.applySdkEvent.mockReturnValueOnce({
+        messages: [...(chatState.messages as Row[]), { id, role: "assistant", parts: [] }],
+        turnComplete: true,
+      })
+      await act(async () => {
+        _messageCallback?.({ type: "event", sessionId: "sess-1", event: { type: "result" } })
+      })
+      await flush()
+      return (chatState.messages as Row[]).find((message) => message.id === id)?.metadata
+    }
+    const text = (value: string) => [{ type: "text", text: value }]
+    chatState.messages = [
+      {
+        id: "q0",
+        role: "user",
+        parts: text("first"),
+        metadata: { branchGroupId: "e", branchIndex: 0 },
+      },
+      { id: "r0", role: "assistant", parts: [], metadata: { branchOwnerId: "q0" } },
+      {
+        id: "q1",
+        role: "user",
+        parts: text("second"),
+        metadata: { branchGroupId: "e", branchIndex: 1 },
+      },
+      { id: "r1", role: "assistant", parts: [], metadata: { branchOwnerId: "q1" } },
+    ]
+    // The reader went back to the first version.
+    chatState.activeBranchByGroup = { e: "q0" }
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    await act(async () => {
+      await result.current.regenerate()
+    })
+    expect(JSON.stringify(sendPromptMock.mock.calls.at(-1)?.[1])).toContain("first")
+    await expect(land("r0-again")).resolves.toMatchObject({
+      branchGroupId: "q0",
+      branchIndex: 1,
+      branchOwnerId: "q0",
+    })
+
+    await act(async () => {
+      await result.current.send("and then?")
+    })
+    const followUp = (chatState.messages as Row[]).findLast((message) => message.role === "user")
+    expect(followUp?.metadata).toMatchObject({ branchOwnerId: "q0" })
+    await expect(land("r2")).resolves.toMatchObject({ branchOwnerId: "q0" })
+  })
+
   it("editAndResend is a no-op when the message is not in the thread", async () => {
     chatState.messages = []
     const { result } = renderHook(() => useAgentChat())
@@ -8031,7 +8086,7 @@ describe("useAgentChat — actions", () => {
     await act(async () => {
       await result.current.regenerate()
     })
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
   })
 
   it.each(["builtin", "external"] as const)(
@@ -8075,7 +8130,7 @@ describe("useAgentChat — actions", () => {
       expect(chatState.messages.map((message) => (message as { id: string }).id)).toEqual(
         expect.arrayContaining(["original", "partial"])
       )
-      expect(truncateAfterMock).not.toHaveBeenCalled()
+      expect(truncateThreadMock).not.toHaveBeenCalled()
       if (kind === "external") {
         expect(executeOnExternalAgentMock).toHaveBeenCalledWith(
           expect.stringContaining("Continue the interrupted task"),
@@ -8184,7 +8239,7 @@ describe("useAgentChat — actions", () => {
 
     // Branch-aware regenerate no longer truncates — siblings are preserved
     // and stamped with branchGroupId / branchIndex via persistMessages.
-    expect(truncateAfterMock).not.toHaveBeenCalled()
+    expect(truncateThreadMock).not.toHaveBeenCalled()
     expect(persistMessagesMock).toHaveBeenCalled()
     // Find the persist call that wrote the branch-tagged snapshot. send()
     // and applySdkEvent may also persist, so we scan rather than peek

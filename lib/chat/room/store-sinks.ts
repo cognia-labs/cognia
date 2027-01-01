@@ -53,6 +53,8 @@ export function createStoreRoomSinks(): RoomRunnerSinks {
       read: (sessionId) => useChatStore.getState().sessions[sessionId]?.messages,
       commit: (sessionId, messages) =>
         useChatStore.getState().replaceSessionMessages(sessionId, messages),
+      activeBranches: (sessionId) =>
+        useChatStore.getState().sessions[sessionId]?.activeBranchByGroup,
       setActiveBranch: (sessionId, groupId, messageId) =>
         useChatStore.getState().setSessionActiveBranch(sessionId, groupId, messageId),
       isOpen: (sessionId) => isSessionOpen(sessionId),

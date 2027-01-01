@@ -6,6 +6,7 @@ import {
   getHistoryPreview,
   setHistoryPreview,
   subscribeHistoryPreview,
+  visibleTail,
   waitForFullHistory,
   whenFullHistory,
   type HistoryPreview,
@@ -14,7 +15,6 @@ import {
 const preview = (total = 100): HistoryPreview => ({
   messages: [{ id: "m1", role: "user", parts: [] } as UIMessage],
   total,
-  activeBranchByGroup: {},
 })
 
 describe("history preview", () => {
@@ -73,5 +73,40 @@ describe("history preview", () => {
     expect(later).not.toHaveBeenCalled()
     clearHistoryPreview("s1")
     await expect(result).resolves.toBe("later")
+  })
+})
+
+describe("visibleTail", () => {
+  const row = (id: string, createdAt: number, metadata: Record<string, unknown> = {}): UIMessage =>
+    ({ id, role: "user", parts: [], metadata: { ...metadata, createdAt } }) as UIMessage
+  const reader = (...rows: UIMessage[]) =>
+    jest.fn(async (ids: string[]) => rows.filter((candidate) => ids.includes(candidate.id)))
+
+  it("hands an unforked tail back untouched, without another read", async () => {
+    const tail = [row("m1", 1), row("m2", 2)]
+    const read = reader()
+    expect(await visibleTail(tail, {}, read)).toBe(tail)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it("follows a nested edit up to the version that hides it", async () => {
+    const outer0 = row("u1", 1, { branchGroupId: "outer", branchIndex: 0 })
+    const outer1 = row("u1b", 2, { branchGroupId: "outer", branchIndex: 1 })
+    const inner = row("u2", 3, { branchGroupId: "inner", branchIndex: 0, branchOwnerId: "u1" })
+    const tail = [row("a2", 9, { branchOwnerId: "u2" }), row("a9", 10, { branchOwnerId: "u1b" })]
+    const shown = async (outer: string) =>
+      (await visibleTail(tail, { outer, inner: "u2" }, reader(outer0, outer1, inner)))?.map(
+        (message) => message.id
+      )
+    expect(await shown("u1")).toEqual(["a2"])
+    expect(await shown("u1b")).toEqual(["a9"])
+  })
+
+  it("decides by the newest version when the tail holds one", async () => {
+    const tail = [
+      row("u1b", 8, { branchGroupId: "g", branchIndex: 1 }),
+      row("a1b", 9, { branchOwnerId: "u1b" }),
+    ]
+    expect(await visibleTail(tail, {}, reader())).toEqual(tail)
   })
 })

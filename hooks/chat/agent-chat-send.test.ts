@@ -47,10 +47,10 @@ it("correlates only a fresh local person's window turn with its exact Host execu
   await bind("untrusted", {})
   await bind("retry", user, true)
   await bind("regenerate", { ...user, regenerateBranch: { anchorId: "typed" } })
-  await bind("edit", { ...user, branchOwnerId: "edited" })
+  await bind("fallback", { ...user, skipUserAppend: true })
   await bind("steer", { ...user, steerDrain: true })
   await bind("shared", { ...user, sharedRequest: { messageId: "row", queueItemId: "q" } })
-  for (const turnId of ["untrusted", "retry", "regenerate", "edit", "steer", "shared"]) {
+  for (const turnId of ["untrusted", "retry", "regenerate", "fallback", "steer", "shared"]) {
     expect(toolCallExecutionRunId(sessionId, turnId)).toBe("")
   }
 })

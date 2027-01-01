@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai"
+import { visibleThread } from "./branch-visibility"
 import {
   editBranchGroupId,
   senderIdOf,
@@ -7,11 +8,7 @@ import {
   teamBranchGroupId,
 } from "./branch-regen"
 
-function msg(
-  id: string,
-  role: "user" | "assistant",
-  metadata?: Record<string, unknown>
-): UIMessage {
+function msg(id: string, role: UIMessage["role"], metadata?: Record<string, unknown>): UIMessage {
   return { id, role, parts: [{ type: "text", text: id }], metadata } as unknown as UIMessage
 }
 
@@ -36,18 +33,30 @@ describe("tagBranchSiblings", () => {
     expect(nextIndexByGroup.has("u1")).toBe(false)
   })
 
-  it("keeps the prefix intact and drops non-assistant messages after the anchor", () => {
+  it("keeps records the new reply does not replace, in place", () => {
     const messages = [
-      msg("u0", "user"),
-      msg("a0", "assistant"),
       msg("u1", "user"),
       msg("a1", "assistant"),
-      msg("u-stray", "user"),
+      msg("compact-1", "system"),
+      msg("video-1", "system"),
     ]
-    const { merged } = tagBranchSiblings(messages, 2, () => "u1")
-    expect(merged.map((m) => m.id)).toEqual(["u0", "a0", "u1", "a1"])
-    // The prefix (including earlier replies) is untouched.
-    expect(merged[1].metadata).toBeUndefined()
+    const { merged } = tagBranchSiblings(messages, 0, () => "u1")
+    expect(merged.map((m) => m.id)).toEqual(["u1", "a1", "compact-1", "video-1"])
+    expect(merged[1].metadata).toMatchObject({ branchGroupId: "u1", branchIndex: 0 })
+    expect(merged[2]).toBe(messages[2])
+  })
+
+  it("tags only the anchor's replies when other versions are stored after it", () => {
+    const messages = [
+      msg("u1", "user", { branchGroupId: "edit::u1", branchIndex: 0 }),
+      msg("a1", "assistant", { branchOwnerId: "u1" }),
+      msg("u2", "user", { branchGroupId: "edit::u1", branchIndex: 1 }),
+      msg("a2", "assistant", { branchOwnerId: "u2" }),
+    ]
+    const { merged, nextIndexByGroup } = tagBranchSiblings(messages, 0, () => "u1")
+    expect(merged[1].metadata).toMatchObject({ branchGroupId: "u1", branchOwnerId: "u1" })
+    expect(merged[3]).toBe(messages[3])
+    expect(nextIndexByGroup.get("u1")).toBe(1)
   })
 
   it("supports per-member groups via a stateful groupIdOf (team shape)", () => {
@@ -81,7 +90,7 @@ describe("senderIdOf", () => {
 })
 
 describe("tagEditSibling", () => {
-  // Editing used to `truncateAfter(..., { inclusive: true })` — the original
+  // Editing used to delete from the edited message on — the original
   // question and every reply beneath it were deleted outright, so rewording a
   // question halfway up a thread destroyed the rest of it with no undo.
 
@@ -166,5 +175,47 @@ describe("tagEditSibling", () => {
     expect(merged).toHaveLength(3)
     expect(merged[2].metadata).toMatchObject({ branchIndex: 0 })
     expect(nextIndex).toBe(1)
+  })
+
+  it("keeps every version on its own path through a nested edit", () => {
+    // Ask twice, go back to the first version, then reword its follow-up.
+    let rows = [
+      msg("u1", "user"),
+      msg("a1", "assistant"),
+      msg("u2", "user"),
+      msg("a2", "assistant"),
+    ]
+    const outer = tagEditSibling(rows, 0)
+    rows = [
+      ...outer.merged,
+      msg("u1b", "user", { branchGroupId: outer.groupId, branchIndex: outer.nextIndex }),
+      msg("a1b", "assistant", { branchOwnerId: "u1b" }),
+    ]
+    const inner = tagEditSibling(rows, 2)
+    expect(inner.ownerId).toBe("u1")
+    rows = [
+      ...inner.merged,
+      msg("u2b", "user", {
+        branchGroupId: inner.groupId,
+        branchIndex: inner.nextIndex,
+        branchOwnerId: inner.ownerId,
+      }),
+      msg("a2b", "assistant", { branchOwnerId: "u2b" }),
+    ]
+    const shown = (picks: Record<string, string>) => visibleThread(rows, picks).map((m) => m.id)
+    expect(shown({ [outer.groupId]: "u1", [inner.groupId]: "u2" })).toEqual([
+      "u1",
+      "a1",
+      "u2",
+      "a2",
+    ])
+    expect(shown({ [outer.groupId]: "u1", [inner.groupId]: "u2b" })).toEqual([
+      "u1",
+      "a1",
+      "u2b",
+      "a2b",
+    ])
+    for (const pick of ["u2", "u2b"])
+      expect(shown({ [outer.groupId]: "u1b", [inner.groupId]: pick })).toEqual(["u1b", "a1b"])
   })
 })

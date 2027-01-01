@@ -8,7 +8,9 @@ import {
   barFoldThresholdRem,
   foldedBarCommandIds,
   resolveMessageActionCommands,
+  READ_ONLY_MESSAGE_COMMANDS,
   splitSheetCommands,
+  withheldMessageCommands,
   type MessageActionCommand,
   type MessageActionCommandContext,
 } from "./message-action-commands"
@@ -71,6 +73,48 @@ describe("resolveMessageActionCommands", () => {
     })
     expect(assistant).toContainEqual({ id: "regenerate", placement: "bar", disabled: false })
     expect(assistant.some(({ id }) => id === "edit")).toBe(false)
+  })
+})
+
+describe("what a row cannot do", () => {
+  const everything = {
+    role: "user" as const,
+    hasContent: true,
+    hasSession: true,
+    canEdit: true,
+    canReadAloud: true,
+    canSaveAsMemory: true,
+  }
+  const idsOf = (context: Partial<MessageActionCommandContext>) =>
+    resolveMessageActionCommands({ ...everything, ...context }).map(({ id }) => id)
+
+  it("offers nothing that writes or links the conversation on a read-only transcript", () => {
+    const ids = idsOf({ allowed: READ_ONLY_MESSAGE_COMMANDS })
+    expect(ids).toEqual(["copy", "share", "shareCard"])
+  })
+
+  it("keeps commands on this device's copy away from a row it does not hold", () => {
+    const ids = idsOf({ withheld: withheldMessageCommands({ stored: false, partial: false }) })
+    for (const id of ["bookmark", "branch", "restorePoint", "truncate"])
+      expect(ids).not.toContain(id)
+    expect(ids).toEqual(expect.arrayContaining(["copy", "quote", "copyLink"]))
+  })
+
+  it("keeps the beginning of a message from being handed over as the message", () => {
+    const ids = idsOf({ withheld: withheldMessageCommands({ stored: true, partial: true }) })
+    for (const id of ["copy", "edit", "resend", "quote", "share"]) expect(ids).not.toContain(id)
+    expect(ids).toEqual(expect.arrayContaining(["copyLink", "truncate"]))
+    expect(idsOf({ withheld: withheldMessageCommands({ stored: false, partial: true }) })).toEqual([
+      "reply",
+      "copyLink",
+    ])
+  })
+
+  it("withholds nothing from a whole row kept here, without a new set per row", () => {
+    expect(withheldMessageCommands({ stored: true, partial: false })).toBeUndefined()
+    expect(withheldMessageCommands({ stored: false, partial: false })).toBe(
+      withheldMessageCommands({ stored: false, partial: false })
+    )
   })
 })
 

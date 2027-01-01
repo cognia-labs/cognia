@@ -148,6 +148,8 @@ import {
   tagEditSibling,
   teamBranchGroupId,
 } from "@/lib/chat/branch-regen"
+import { continuationOwnerOf, visibleThread } from "@/lib/chat/branch-visibility"
+import { lastUserMessage } from "@/lib/chat/continuation"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { renderWorkingSetForCompaction } from "@/lib/chat/working-set"
 import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
@@ -198,7 +200,7 @@ export interface RoomSendOptions {
    */
   steerDrain?: boolean
   /** Stamp an edited replacement into the original user message's branch group. */
-  branchTag?: { groupId: string; index: number }
+  branchTag?: { groupId: string; index: number; ownerId?: string }
   /**
    * Rows already in the room that this turn delivers without writing a new
    * one: a regenerate's question, the follow-ups a steer drain replays.
@@ -366,12 +368,12 @@ export class RoomRunner {
   private readonly subCtx = new Map<string, SubResolverCtx>()
   private readonly pendingBranchTags = new Map<string, PendingBranchTag>()
   /**
-   * The replacement user message an edit-as-branch turn just appended, keyed by
-   * team session. Every message the turn writes is stamped `branchOwnerId` to
-   * it, so flipping the navigator back to the original hides this turn's
-   * replies along with the variant they answer.
+   * The version of an edited question the running turn continues, keyed by team
+   * session. Every message the turn writes is stamped `branchOwnerId` to it, so
+   * flipping the navigator to another version hides this turn's replies along
+   * with the variant they answer.
    */
-  private readonly pendingEditOwners = new Map<string, string>()
+  private readonly pendingOwners = new Map<string, string>()
   private readonly pendingWebSearch = new Map<string, SendOptions["webSearchContext"]>()
   /**
    * The user turn this runner last wrote, per room: exactly what was sent (a
@@ -487,7 +489,7 @@ export class RoomRunner {
     } finally {
       if (this.acquiredTurns.delete(sessionId)) this.deps.execution.releaseChatLease(sessionId)
       this.pendingBranchTags.delete(sessionId)
-      this.pendingEditOwners.delete(sessionId)
+      this.pendingOwners.delete(sessionId)
       this.pendingWebSearch.delete(sessionId)
       this.activeTurns.delete(sessionId)
       if (this.drainAfterTurn.delete(sessionId)) this.drainSteerInto(sessionId)
@@ -534,6 +536,14 @@ export class RoomRunner {
     await this.transcriptWrites.get(roomId)
     if (this.streams.baseOf(roomId) !== null) return this.streams.compose(roomId)
     return this.sinks.messages.read(roomId) ?? (await this.deps.db.listMessages(roomId))
+  }
+
+  /** `messages` as the room shows them, without the versions it hides. */
+  private visibleRows(session: ChatSession, messages: UIMessage[]): UIMessage[] {
+    return visibleThread(
+      messages,
+      this.sinks.messages.activeBranches(session.id) ?? session.activeBranchByGroup ?? {}
+    )
   }
 
   /**
@@ -794,6 +804,11 @@ export class RoomRunner {
       messageIds: [...(opts.turnRows?.messageIds ?? [])],
       steerEntryIds: opts.turnRows?.steerEntryIds ?? [],
     }
+    // Any turn but an edit's continues the version on screen.
+    const before = await this.readMessages(sessionId)
+    const owner = continuationOwnerOf(this.visibleRows(session, before))
+    if (owner === undefined) this.pendingOwners.delete(sessionId)
+    else this.pendingOwners.set(sessionId, owner)
     if (!skipsUserTurn(opts)) {
       const userMsg = withMetadata(
         makeUserMessage(content, automated?.messageId, opts.attachmentManifest),
@@ -814,16 +829,20 @@ export class RoomRunner {
           ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
           branchGroupId: opts.branchTag.groupId,
           branchIndex: opts.branchTag.index,
+          ...(opts.branchTag.ownerId !== undefined
+            ? { branchOwnerId: opts.branchTag.ownerId }
+            : {}),
         }
         sinks.messages.setActiveBranch(sessionId, opts.branchTag.groupId, userMsg.id)
         // Everything this turn appends belongs to the replacement variant —
         // stamp it as the owner so the other sibling keeps its own tail.
-        this.pendingEditOwners.set(sessionId, userMsg.id)
-      } else {
-        // A normal send must never inherit the previous turn's owner.
-        this.pendingEditOwners.delete(sessionId)
+        this.pendingOwners.set(sessionId, userMsg.id)
+      } else if (owner !== undefined) {
+        ;(userMsg as { metadata?: Record<string, unknown> }).metadata = {
+          ...((userMsg as { metadata?: Record<string, unknown> }).metadata ?? {}),
+          branchOwnerId: owner,
+        }
       }
-      const before = sinks.messages.read(sessionId) ?? (await deps.db.listMessages(sessionId))
       // Unproven derived history keeps its sentinel rather than replacing it
       // with an empty set of marks from an older, unattributed source row.
       const unverifiedSource = (
@@ -1043,7 +1062,7 @@ export class RoomRunner {
       const hadError = sinks.status.get(sessionId) === "error"
       const wasInterrupted = this.interrupted.has(sessionId)
       this.pendingBranchTags.delete(sessionId)
-      this.pendingEditOwners.delete(sessionId)
+      this.pendingOwners.delete(sessionId)
       this.pendingWebSearch.delete(sessionId)
       for (const sub of [...this.memberStops]) {
         if (decodeSubSession(sub)?.teamSessionId === sessionId) this.memberStops.delete(sub)
@@ -1143,31 +1162,25 @@ export class RoomRunner {
   ): Promise<void> {
     const admitted = await this.admitLocalRoom(sessionId, onRefused)
     if (!admitted) return
-    const messages =
-      this.sinks.messages.read(sessionId) ?? (await this.deps.db.listMessages(sessionId))
-    let lastUserIdx = -1
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") {
-        lastUserIdx = i
-        break
-      }
-    }
-    if (lastUserIdx < 0) return
+    const messages = await this.readMessages(sessionId)
+    // The last question the room shows. The last one stored may sit on another
+    // version of an edited question.
+    const anchor = lastUserMessage(this.visibleRows(admitted, messages))
+    if (!anchor) return
 
-    const anchor = messages[lastUserIdx]
     const seen = new Map<string, number>()
-    const { merged, nextIndexByGroup } = tagBranchSiblings(messages, lastUserIdx, (m) => {
-      const senderId = senderIdOf(m)
-      const ord = seen.get(senderId) ?? 0
-      seen.set(senderId, ord + 1)
-      return teamBranchGroupId(anchor.id, senderId, ord)
-    })
+    const { merged, nextIndexByGroup } = tagBranchSiblings(
+      messages,
+      messages.indexOf(anchor),
+      (m) => {
+        const senderId = senderIdOf(m)
+        const ord = seen.get(senderId) ?? 0
+        seen.set(senderId, ord + 1)
+        return teamBranchGroupId(anchor.id, senderId, ord)
+      }
+    )
     this.sinks.messages.commit(sessionId, merged)
-    await this.deps.db.persistMessages(sessionId, merged, {
-      deleteIds: messages
-        .filter((message) => !merged.some((kept) => kept.id === message.id))
-        .map((message) => message.id),
-    })
+    await this.deps.db.persistMessages(sessionId, merged)
 
     this.pendingBranchTags.set(sessionId, {
       anchorId: anchor.id,
@@ -1256,7 +1269,7 @@ export class RoomRunner {
       }
       if (carried.unavailable.length > 0) onNotResent?.(carried.unavailable)
     }
-    const { merged, groupId, nextIndex } = tagEditSibling(messages, editedIdx)
+    const { merged, groupId, nextIndex, ownerId } = tagEditSibling(messages, editedIdx)
     this.sinks.messages.commit(sessionId, merged)
     await this.deps.db.persistMessages(sessionId, merged)
     // Same carry as the direct-chat edit: the draft is the typed text, so the
@@ -1274,7 +1287,7 @@ export class RoomRunner {
         ...(citations.length > 0 ? { citations } : {}),
         ...(targetMemberIds.length > 0 ? { targetMemberIds } : {}),
         sessionId,
-        branchTag: { groupId, index: nextIndex },
+        branchTag: { groupId, index: nextIndex, ...(ownerId !== undefined ? { ownerId } : {}) },
       },
       admitted
     )
@@ -2127,23 +2140,21 @@ export class RoomRunner {
           ctx?.attempt?.commit("assistant")
         }
         const pendingBranch = this.pendingBranchTags.get(teamSessionId)
-        const pendingEditOwner = this.pendingEditOwners.get(teamSessionId)
+        const pendingOwner = this.pendingOwners.get(teamSessionId)
         let tagged = nextMessages.map((m) => {
           if (existingIds.has(m.id)) return m
-          // A row that already carries an owner keeps it — the pending edit
-          // only claims rows with no owner yet, the same skip the 1:1
+          // A row that already carries an owner keeps it — the pending owner
+          // only claims rows with none yet, the same skip the 1:1
           // stamping loop makes on `branchOwnerId !== undefined`.
           const unowned =
             (m as { metadata?: { branchOwnerId?: unknown } }).metadata?.branchOwnerId === undefined
           if (m.role !== "assistant") {
-            return pendingEditOwner && unowned
-              ? withMetadata(m, { branchOwnerId: pendingEditOwner })
-              : m
+            return pendingOwner && unowned ? withMetadata(m, { branchOwnerId: pendingOwner }) : m
           }
           let extra: Record<string, unknown> = {
             senderId,
             ...(ctx?.extraMetadata ?? {}),
-            ...(pendingEditOwner && unowned ? { branchOwnerId: pendingEditOwner } : {}),
+            ...(pendingOwner && unowned ? { branchOwnerId: pendingOwner } : {}),
           }
           if (pendingBranch) {
             const ord = pendingBranch.seenByMember.get(senderId) ?? 0

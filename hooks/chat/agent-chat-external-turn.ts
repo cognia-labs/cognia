@@ -172,8 +172,8 @@ export interface ExternalToolHostEntry {
  * What the external-agent lane reads from the send that routed to it. The
  * send pipeline decides the lane, builds the user turn and admits its run;
  * every value here is final by the time the lane starts, except the armed
- * branch owner, which the send's `disarmBranch` can still clear and the lane
- * takes through `takeArmedOwner`.
+ * branch owner, which the send's `disarmBranch` still clears unless the lane
+ * lets go of it (`releaseArmedOwner`).
  */
 export interface ExternalAgentTurnContext {
   store: typeof useChatStore
@@ -230,7 +230,7 @@ export interface ExternalAgentTurnContext {
   }) => Promise<boolean>
   boundWorkspaceRoot: string | undefined
   /** Reads and clears the edit's armed branch owner, which `disarmBranch` also clears. */
-  takeArmedOwner: () => string | null
+  releaseArmedOwner: () => void
   /** Settles an accepted durable work submission (e.g. external background delivery) on turn exit. */
   settleDurableTurn?: (
     outcome: "completed" | "failed" | "cancelled",
@@ -306,7 +306,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     routedExternalAgentId,
     refuseTurn,
     boundWorkspaceRoot,
-    takeArmedOwner,
+    releaseArmedOwner,
   } = ctx
   // A configuration the paired HOST owns, when the composer points at one
   // instead of at a locally configured agent. Only the manual lane can
@@ -622,18 +622,16 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       store.getState().setSessionError(sessionId, null)
       // An edit's bookkeeping already ran on THIS send, for the row it
       // appended: carrying `branchTag` into the re-issue would stamp and
-      // select the user message the fallback builds but never appends,
-      // and own its reply by that phantom id. The fallback takes only
-      // the owner, and this send lets go of its entry first — the
-      // `finally` below disarms what this send still holds, and the
-      // fallback's entry names the same row.
+      // select the user message the fallback builds but never appends. The
+      // fallback reads its replies' owner from the thread like any turn, so
+      // this send lets go of its entry first: the `finally` below disarms
+      // what this send still holds, and both entries name the same row.
       const { branchTag: _editTag, ...fallbackCallOptions } = callOptions ?? {}
-      const editOwner = callOptions?.branchTag ? takeArmedOwner() : null
+      releaseArmedOwner()
       await ownedContinuationRef.current?.(displayContent, opts, {
         ...fallbackCallOptions,
         skipUserAppend: true,
         bypassDelegation: true,
-        ...(editOwner ? { branchOwnerId: editOwner } : {}),
       })
       // Disclose the substitution. The user routed this turn to a specific
       // external agent; it ran on the built-in one instead, which changes

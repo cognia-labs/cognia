@@ -9530,6 +9530,7 @@
     "checkpoint": {
       "action": "恢复到此文件检查点",
       "affectedFiles": "受影响的文件",
+      "alreadyMatches": "文件已经与此检查点一致。",
       "cancel": "取消",
       "confirm": "恢复文件",
       "description": "请先检查试运行结果，再恢复被跟踪的文件。对话历史不会改变。",
@@ -9537,6 +9538,11 @@
       "previewFailed": "无法预览此检查点。",
       "reason": "原因",
       "restoreFailed": "无法恢复此检查点。",
+      "restoreRefused": "文件没有恢复：{reason}",
+      "restoreUnconfirmed": "恢复没有返回结果，请先检查文件再继续。",
+      "restored": "{count, plural, =0 {没有文件需要恢复。} other {已恢复 # 个文件。}}",
+      "restoredUnlisted": "文件已恢复。",
+      "skipped": "{count, plural, other {# 个文件保持原样：没有可用的备份，或者是链接。}}",
       "status": {
         "ready": "可以恢复",
         "unavailable": "无法恢复",
@@ -12894,11 +12900,26 @@
       }
     },
     "transcript": {
+      "announce": {
+        "approval": "回复正在等待你批准。",
+        "message": "{name} 发来新消息：{text}",
+        "reply": "新回复：{text}",
+        "replyFailed": "回复失败。",
+        "replyFinished": "回复已完成。",
+        "replyFinishedText": "回复已完成：{text}",
+        "replyStarted": "正在生成回复。"
+      },
       "collapseTurn": "收起轮次",
       "expandTurn": "展开完整轮次",
       "loading": "正在加载对话记录…",
       "loadingOlder": "正在加载更早的轮次…",
       "nextDetails": "后续消息",
+      "partial": {
+        "failed": "这条消息只加载了开头。",
+        "loading": "消息较长，正在加载剩余内容…",
+        "retry": "加载剩余内容",
+        "unavailable": "这里只有开头，完整消息过长，无法在此加载。"
+      },
       "previousDetails": "之前的消息",
       "retry": "重试加载对话记录"
     },
@@ -12939,11 +12960,17 @@
     },
     "truncateFrom": {
       "cancel": "保留",
+      "changed": "打开这个窗口后，对话有了变化，没有删除任何内容。请重新核对数量。",
       "confirm": "永久删除",
-      "description": "{count, plural, =1 {将永久删除这条消息。} other {将永久删除这 # 条消息。}} 挂在它们下面的分支变体也会一并删除。此操作不可撤销。",
+      "description": "{count, plural, =1 {将永久删除这条消息。} other {将永久删除这 # 条消息。}} 此操作不可撤销。",
       "done": "{count, plural, other {已删除 # 条消息。}}",
       "error": "无法删除这些消息。",
+      "hiddenVersions": "{count, plural, other {还有 # 条没有显示的消息在其他版本里，也会一并删除。}}",
       "hostUnavailable": "主机当前离线，没有删除任何内容。请在主机恢复后重试。",
+      "missing": "对话里已经没有这条消息，没有删除任何内容。",
+      "otherVersionRemains": "这条消息的其他版本会保留，并显示在它的位置上。",
+      "partial": "{deleted, plural, other {已删除 # 条消息}}，之后主机没有响应。{left, plural, other {还有 # 条没有删除。}}",
+      "running": "回复还在生成。请先停止，或等它完成后再删除。",
       "title": "从这条消息起全部删除？"
     },
     "turnAdmission": {
@@ -36273,6 +36300,7 @@
       "deleteConfirmTitle": "删除这条消息？",
       "deleteFailed": "删除失败：{message}",
       "deleteSuccess": "已删除消息。",
+      "deleteVersionConfirmDescription": "将删除这个版本的问题及其下的回复，其他版本会保留。此操作不可撤销。",
       "description": "选择一项操作。",
       "edit": "编辑并重发",
       "editFailed": "重新发送失败：{message}",
@@ -74549,6 +74577,11 @@
       "label": "任务清单更新",
       "notApplied": "任务清单未改动",
       "openPanel": "在任务面板查看",
+      "partlyRefused": "{count, plural, other {# 项改动未生效}}",
+      "refusedCall": "改动未生效",
+      "refusedCallReason": "改动未生效：{reason}",
+      "refusedTask": "“{task}”的改动未生效",
+      "refusedTaskReason": "“{task}”的改动未生效：{reason}",
       "removed": "移除 {count} 项",
       "started": "开始：{title}",
       "unchanged": "更新了任务清单",

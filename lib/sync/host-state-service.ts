@@ -716,19 +716,20 @@ export function createAgentRpcHostStateDispatcher(
                 // Read from the rows the commit branched, so a dispatch retried
                 // after a restart arms the same stamp.
                 const arming = await import("@/lib/chat/branch-arming")
-                if (branch) {
-                  const { hostStateBranchReplyArm } = await import("./host-state-branch")
-                  const rows = await getDb()
-                    .messages.where("[sessionId+createdAt]")
-                    .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
-                    .sortBy("createdAt")
-                  arming.armBranchReply(sessionId, {
-                    ...(prepared.turnId ? { turnId: prepared.turnId } : {}),
-                    ...hostStateBranchReplyArm(rows, { messageId: turnMessageId, branch }),
-                  })
-                } else {
-                  arming.disarmBranchReply(sessionId)
-                }
+                const { hostStateBranchReplyArm } = await import("./host-state-branch")
+                const question = await getDb().messages.get(turnMessageId)
+                const rows = branch
+                  ? await getDb()
+                      .messages.where("[sessionId+createdAt]")
+                      .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+                      .sortBy("createdAt")
+                  : question
+                    ? [question]
+                    : []
+                arming.armBranchReply(sessionId, {
+                  ...(prepared.turnId ? { turnId: prepared.turnId } : {}),
+                  ...hostStateBranchReplyArm(rows, { messageId: turnMessageId, branch }),
+                })
                 try {
                   // Handed to the runtime now: from here a start it does not
                   // name may be this send's turn (never while it assembles).
@@ -753,7 +754,7 @@ export function createAgentRpcHostStateDispatcher(
                   })
                 } catch (error) {
                   // A turn that never started must not leave its stamp armed.
-                  if (branch) arming.disarmBranchReply(sessionId)
+                  arming.disarmBranchReply(sessionId)
                   throw error
                 }
               })

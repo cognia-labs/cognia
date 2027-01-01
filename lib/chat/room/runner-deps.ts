@@ -215,6 +215,8 @@ export interface RoomRunnerSinks {
     /** The live store slice, or `undefined` when no pane holds the session. */
     read: (sessionId: string) => UIMessage[] | undefined
     commit: (sessionId: string, messages: UIMessage[]) => void
+    /** The versions that slice shows, or `undefined` when there is none. */
+    activeBranches: (sessionId: string) => Record<string, string> | undefined
     setActiveBranch: (sessionId: string, groupId: string, messageId: string) => void
     /** A session with a visible pane streams into the store, others only touch Dexie. */
     isOpen: (sessionId: string) => boolean

@@ -161,7 +161,6 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/mentions/message-reference.ts": "preparePersonalHistory:1;stored-message-read:5",
   "lib/chat/mentions/prompt-reference.ts": "preparePersonalHistory:2;stored-message-read:2",
   "lib/chat/mentions/result-reference.ts": "preparePersonalHistory:1;stored-message-read:1",
-  "lib/chat/mirror-truncate.ts": "stored-message-read:1",
   "lib/chat/room/runner.ts":
     "listMessages:13;preparePersonalDerivedHistory:2;preparePersonalHistory:2",
   "lib/chat/selection/message-excerpt.ts": "stored-message-read:1",

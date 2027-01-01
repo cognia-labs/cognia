@@ -48,7 +48,7 @@ import {
   deleteStoredMessage,
   refreshDeletedMessageProjections,
   replaceSessionTranscript,
-  truncateAfter,
+  truncateThread,
 } from "./messages"
 import { deleteProjectCascade } from "./project-scope"
 import { clearResourceWorkbenchSession } from "./resource-workbench-sessions"
@@ -276,7 +276,7 @@ describe("reprojectSession", () => {
   })
 
   it("drops projections for messages that were truncated away", async () => {
-    // `truncateAfter` removes rows. An append-only indexer would leave the
+    // `truncateThread` removes rows. An append-only indexer would leave the
     // projection behind, so search would keep offering a jump to a message the
     // list no longer renders.
     await putChatSearchText([
@@ -874,7 +874,7 @@ describe("projections and the messages they came from (S01-S03)", () => {
   it.each([
     ["clearing a conversation", "s1", () => clearMessages("s1")],
     ["deleting a message", "s1", () => deleteStoredMessage("m1")],
-    ["truncating at a message", "s1", () => truncateAfter("s1", "m1", { inclusive: true })],
+    ["truncating at a message", "s1", () => truncateThread("s1", "m1", {}, ["m1"])],
     ["a delta that deletes it", "s1", () => commitMessageDelta("s1", { deleteIds: ["m1"] })],
     ["a transcript that omits it", "s1", () => replaceSessionTranscript("s1", [])],
     ["deleting a conversation", "s1", () => bulkDeleteSessions(["s1"])],

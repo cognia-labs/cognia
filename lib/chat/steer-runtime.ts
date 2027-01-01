@@ -32,6 +32,7 @@ import {
   type SteerMessageMeta,
   type SteerState,
 } from "@/lib/chat/steer"
+import { branchMeta, continuationOwnerOf, visibleThread } from "@/lib/chat/branch-visibility"
 import { persistMessages } from "@/lib/db/messages"
 import type { MessageReplyTo, SendContent, SendOptions } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
@@ -245,11 +246,28 @@ export function sessionExternalLane(sessionId: string): string | null {
  */
 export function appendSteerMessage(sessionId: string, message: UIMessage): void {
   const store = useChatStore.getState()
-  const next = [...(store.sessions[sessionId]?.messages ?? []), message]
+  const messages = store.sessions[sessionId]?.messages ?? []
+  const next = [...messages, onShownVersion(sessionId, messages, message)]
   store.replaceSessionMessages(sessionId, next)
   void persistMessages(sessionId, next).catch((err) =>
     console.error("steer message persist failed", err)
   )
+}
+
+/** `message` as the next one of the version of the thread on screen. */
+function onShownVersion(
+  sessionId: string,
+  before: readonly UIMessage[],
+  message: UIMessage
+): UIMessage {
+  const picks = useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ?? {}
+  const owner = continuationOwnerOf(visibleThread(before, picks))
+  const { branchOwnerId: previous, ...metadata } = branchMeta(message)
+  if (previous === owner) return message
+  return {
+    ...message,
+    metadata: { ...metadata, ...(owner !== undefined ? { branchOwnerId: owner } : {}) },
+  } as UIMessage
 }
 
 /**
@@ -718,19 +736,23 @@ function mergeSteerReferences(
  * running then, ahead of other follow-ups still waiting — but its reply comes
  * after everything, and the replay answers the LAST user message (`steerDrain`
  * reuses it as the turn's anchor). It gets a fresh id so its stored position
- * follows too: a row's `createdAt` is fixed by its id.
+ * follows too: a row's `createdAt` is fixed by its id. It continues the version
+ * of the thread on screen now, which may not be the one it was typed under.
  */
 function moveSteerBubbleToTail(sessionId: string, entryId: string): void {
   const store = useChatStore.getState()
   const messages = store.sessions[sessionId]?.messages
   if (!messages) return
   const at = messages.findIndex((message) => steerMetaOf(message.metadata)?.entryId === entryId)
-  if (at < 0 || at === messages.length - 1) return
+  if (at < 0) return
   const original = messages[at]!
-  const moved = { ...original, id: crypto.randomUUID() } as UIMessage
-  const next = [...messages.slice(0, at), ...messages.slice(at + 1), moved]
+  const before = [...messages.slice(0, at), ...messages.slice(at + 1)]
+  const placed = onShownVersion(sessionId, before, original)
+  const last = at === messages.length - 1
+  if (last && placed === original) return
+  const next = [...before, last ? placed : { ...placed, id: crypto.randomUUID() }]
   store.replaceSessionMessages(sessionId, next)
-  void persistMessages(sessionId, next, { deleteIds: [original.id] }).catch((err) =>
+  void persistMessages(sessionId, next, last ? {} : { deleteIds: [original.id] }).catch((err) =>
     console.error("steer move persist failed", err)
   )
 }

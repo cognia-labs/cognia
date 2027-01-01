@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai"
+import { replyOwnerOf } from "@/lib/chat/branch-visibility"
 
 /**
  * Non-destructive regenerate support, shared by direct chat and team chat.
@@ -23,32 +24,44 @@ interface BranchMeta {
 }
 
 export interface TagBranchSiblingsResult {
-  /** Prefix (through the anchor) + the tagged assistant siblings. */
+  /** The whole history, with the anchor's replies tagged. */
   merged: UIMessage[]
   /** Per group: the branchIndex the NEXT (regenerated) reply should take. */
   nextIndexByGroup: Map<string, number>
 }
 
 /**
- * Stamp every assistant message after `lastUserIdx` with branch metadata.
- * Prior tags are preserved (only missing fields are filled in); non-assistant
- * messages after the anchor are dropped, matching the pre-branching truncate
- * semantics for the regenerated tail.
+ * Stamp the replies under the question at `anchorIdx` with branch metadata.
+ * Prior tags are preserved (only missing fields are filled in).
+ *
+ * A reply is an assistant row that belongs to this question: it hangs where the
+ * question's replies hang, and no later question of the same path comes before
+ * it. Everything else keeps its place and its row, because nothing the turn
+ * writes replaces it: a compaction marker, a finished video's card, a command's
+ * result, and every row of another version of an earlier question.
  *
  * `groupIdOf` maps a sibling to its branch group and may be stateful (team
  * chat closes over a per-member occurrence counter).
  */
 export function tagBranchSiblings(
   messages: readonly UIMessage[],
-  lastUserIdx: number,
+  anchorIdx: number,
   groupIdOf: (m: UIMessage) => string
 ): TagBranchSiblingsResult {
-  const prefix = messages.slice(0, lastUserIdx + 1)
-  const siblings = messages.slice(lastUserIdx + 1).filter((m) => m.role === "assistant")
+  const anchor = messages[anchorIdx]
+  const owner = anchor ? replyOwnerOf(anchor) : undefined
   const nextIndexByGroup = new Map<string, number>()
+  let answered = false
 
-  const tagged = siblings.map((m) => {
+  const merged = messages.map((m, i) => {
+    if (i <= anchorIdx || answered) return m
     const meta = ((m as { metadata?: BranchMeta }).metadata ?? {}) as BranchMeta
+    if (meta.branchOwnerId !== owner) return m
+    if (m.role === "user") {
+      answered = true
+      return m
+    }
+    if (m.role !== "assistant") return m
     const group = typeof meta.branchGroupId === "string" ? meta.branchGroupId : groupIdOf(m)
     const fallbackIndex = nextIndexByGroup.get(group) ?? 0
     const index = typeof meta.branchIndex === "number" ? meta.branchIndex : fallbackIndex
@@ -59,7 +72,7 @@ export function tagBranchSiblings(
     } as UIMessage
   })
 
-  return { merged: [...prefix, ...tagged], nextIndexByGroup }
+  return { merged, nextIndexByGroup }
 }
 
 /**
@@ -83,12 +96,14 @@ export interface TagEditSiblingResult {
   groupId: string
   /** `branchIndex` the replacement should take. */
   nextIndex: number
+  /** What the original hangs off, which its replacement hangs off too. */
+  ownerId: string | undefined
 }
 
 /**
  * Turn an in-place edit of a user message into a non-destructive branch.
  *
- * Editing used to `truncateAfter(..., { inclusive: true })` — the original
+ * Editing used to delete from the edited message on — the original
  * question and every reply under it were deleted from Dexie outright, so
  * "reword the question" was an irreversible way to lose the thread. Regenerate
  * already kept its alternatives; this brings editing in line.
@@ -96,13 +111,14 @@ export interface TagEditSiblingResult {
  * Two stamps do it:
  *   • the original user message joins a sibling group, so the replacement can
  *     be flipped between via the BranchNavigator;
- *   • everything after it is stamped `branchOwnerId = <original id>`, so
- *     `selectVisibleMessages` hides that tail whenever the original is not the
+ *   • what follows it on its own path is stamped `branchOwnerId = <original
+ *     id>`, so `visibleThread` hides that tail whenever the original is not the
  *     selected sibling.
  *
- * Messages that already carry a `branchOwnerId` keep it: they hang off a
- * *nearer* ancestor, and the transitive rule in `selectVisibleMessages` walks
- * up from there. Overwriting would flatten a nested edit onto the outer one.
+ * The same path means the same owner. A later row with another owner hangs off
+ * another fork (a nested edit, or a different version of an earlier question),
+ * and a row of this group is an alternative to the original. Neither is its
+ * tail.
  */
 export function tagEditSibling(
   messages: readonly UIMessage[],
@@ -125,25 +141,23 @@ export function tagEditSibling(
 
   const merged = messages.map((m, i) => {
     if (i < editedIdx) return m
-    const mm = { ...(((m as { metadata?: BranchMeta }).metadata ?? {}) as BranchMeta) }
+    const mm = ((m as { metadata?: BranchMeta }).metadata ?? {}) as BranchMeta
     if (i === editedIdx) {
       return {
         ...m,
         metadata: { ...mm, branchGroupId: groupId, branchIndex: originalIndex },
       } as UIMessage
     }
-    // The tail now belongs to the original variant — unless it already hangs
-    // off a nearer sibling. Other variants of THIS group are alternatives,
-    // not tail content: stamping them would hide their own subtree whenever
-    // the original is deselected (the emitted winner is not re-checked
-    // against rule 2, so the group would render its question with no tail).
-    if (mm.branchOwnerId === undefined && mm.branchGroupId !== groupId) {
-      mm.branchOwnerId = original.id
-    }
-    return { ...m, metadata: mm } as UIMessage
+    if (mm.branchOwnerId !== meta.branchOwnerId || mm.branchGroupId === groupId) return m
+    return { ...m, metadata: { ...mm, branchOwnerId: original.id } } as UIMessage
   })
 
-  return { merged, groupId, nextIndex: Math.max(maxIndex, originalIndex) + 1 }
+  return {
+    merged,
+    groupId,
+    nextIndex: Math.max(maxIndex, originalIndex) + 1,
+    ownerId: meta.branchOwnerId,
+  }
 }
 
 /** senderId a team assistant message was stamped with, or "assistant". */

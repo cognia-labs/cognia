@@ -2799,7 +2799,7 @@ describe("ChatPane — feedback while history is on its way", () => {
   it("says why a send waits while the conversation still shows its newest messages", async () => {
     jest.useFakeTimers()
     const props = makeProps()
-    setHistoryPreview("s1", { messages: [], total: 120, activeBranchByGroup: {} })
+    setHistoryPreview("s1", { messages: [], total: 120 })
     render(<ChatPane {...props} sessionId="s1" />)
     const onSend = mockComposerProps.at(-1)?.onSend as (content: SendContent) => Promise<void>
 
@@ -2823,7 +2823,7 @@ describe("ChatPane — feedback while history is on its way", () => {
 
   it("keeps the draft when the preview is cancelled before a send", async () => {
     const props = makeProps()
-    setHistoryPreview("s1", { messages: [], total: 120, activeBranchByGroup: {} })
+    setHistoryPreview("s1", { messages: [], total: 120 })
     render(<ChatPane {...props} sessionId="s1" />)
     const onSend = mockComposerProps.at(-1)?.onSend as (content: SendContent) => Promise<boolean>
     await act(async () => {

@@ -831,18 +831,10 @@ export interface AgentChatSendCallOptions {
   branchTag?: {
     groupId: string
     index: number
+    /** What the original hangs off, which its replacement hangs off too. */
+    ownerId?: string
     edit?: { messageId: string; previousContent: string }
   }
-  /** Own this turn's replies by an edit's replacement row that is
-   *  already in the transcript (set by the external-delegation fallback
-   *  when it re-issues an `editAndResend`, alongside `skipUserAppend`).
-   *
-   *  Only the owner half of `branchTag`: the send that appended the row
-   *  already stamped it into its group and selected it. Re-running
-   *  `branchTag` here would stamp and select the fresh user message this
-   *  send builds but never appends, and own the reply by that id — a row
-   *  that does not exist, so the reply shows under every sibling. */
-  branchOwnerId?: string
   /** Re-issue the thread's last user turn as a new branch (set by
    *  `regenerate`, alongside `skipUserAppend`).
    *

@@ -381,6 +381,19 @@ describe("MessageActionSheet", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it("says that the replies go along when the question has other versions", async () => {
+    const question = {
+      ...makeMessage("hello"),
+      role: "user",
+      metadata: { branchGroupId: "edit::u1", branchIndex: 1 },
+    } as UIMessage
+    renderSheet(question, jest.fn(), { onDelete: jest.fn() })
+    fireEvent.click(screen.getByTestId("message-action-delete"))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      "Removes this version of your question and the replies under it."
+    )
+  })
+
   it("surfaces a toast when onDelete rejects", async () => {
     const onDelete = jest.fn().mockRejectedValue(new Error("boom"))
     renderSheet(makeMessage("hello"), jest.fn(), { onDelete })

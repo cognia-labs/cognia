@@ -4,6 +4,7 @@ import type React from "react"
 import { type AgentChatSendCallOptions, userPromptText } from "./agent-chat-turn-helpers"
 import { type AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { tagEditSibling } from "@/lib/chat/branch-regen"
+import { lastUserMessage } from "@/lib/chat/continuation"
 import {
   carryPromptPreamble,
   chipCitationsOf,
@@ -28,6 +29,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
 import { closeParkedAgentTurnRun } from "@/lib/execution/direct-chat-run"
 import { useChatStore } from "@/stores/chat"
+import { selectVisibleMessages } from "@/stores/chat/chat-store"
 import { type SendContent, type SendOptions } from "@cognia/agent-config-types"
 import { createDiagnostic } from "@cognia/diagnostics"
 import type { UIMessage } from "ai"
@@ -164,7 +166,7 @@ export async function runEditAndResend(
       }
     }
   }
-  const { merged, groupId, nextIndex } = tagEditSibling(messages, editedIdx)
+  const { merged, groupId, nextIndex, ownerId } = tagEditSibling(messages, editedIdx)
   store.getState().replaceSessionMessages(sessionId, merged)
   await persistMessages(sessionId, merged)
 
@@ -196,6 +198,7 @@ export async function runEditAndResend(
     branchTag: {
       groupId,
       index: nextIndex,
+      ...(ownerId !== undefined ? { ownerId } : {}),
       edit: { messageId, previousContent: userPromptText(edited.parts as SendContent, 0) },
     },
     ...(turnRoute ? { turnRoute } : {}),
@@ -245,17 +248,12 @@ export async function runRegenerate(
   const st = sessionStatusOf(sessionId)
   if (st === "streaming" || st === "awaiting_approval" || isChatTurnQueued(sessionId)) return
 
-  const messages = useChatStore.getState().sessions[sessionId]?.messages ?? []
-  let lastUserIdx = -1
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === "user") {
-      lastUserIdx = i
-      break
-    }
-  }
-  if (lastUserIdx < 0) return
-
-  const anchor = messages[lastUserIdx]
+  // The last question the person sees. The last one stored may sit on another
+  // version of an edited question.
+  const slice = useChatStore.getState().sessions[sessionId]
+  const anchor =
+    slice && lastUserMessage(selectVisibleMessages(slice.messages, slice.activeBranchByGroup))
+  if (!anchor) return
   if (turnAdmissionMetaOf(anchor.metadata)?.state === "outcome_unknown") return
   // Rebuilding the branch base invalidates this session's streaming mirror;
   // drop it (and pending coalescing work).

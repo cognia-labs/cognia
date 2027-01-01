@@ -43,7 +43,12 @@
     "unchanged": "更新了任务清单",
     "viewed": "查看了任务清单",
     "openPanel": "在任务面板查看",
-    "notApplied": "任务清单未改动"
+    "notApplied": "任务清单未改动",
+    "partlyRefused": "{count, plural, other {# 项改动未生效}}",
+    "refusedTask": "“{task}”的改动未生效",
+    "refusedTaskReason": "“{task}”的改动未生效：{reason}",
+    "refusedCall": "改动未生效",
+    "refusedCallReason": "改动未生效：{reason}"
   },
   "owner": "标注给 {name}",
   "ownerHint": "智能体在任务上记下的名字，并没有把工作派给对方。",

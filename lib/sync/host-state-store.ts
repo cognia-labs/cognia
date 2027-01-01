@@ -79,6 +79,8 @@ import {
 } from "@/lib/chat/session-write-guard"
 import { hostSessionMoveRejection, planHostSessionMove } from "./host-state-session-move"
 import { validateHostProjectIntent } from "./host-state-project-writes"
+import { continuationOwnerOf, isBranched, visibleThread } from "@/lib/chat/branch-visibility"
+import { idsCutAfter } from "@/lib/chat/thread-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
   hostStateBranchRejection,
@@ -1391,7 +1393,7 @@ export async function validateHostStateBusinessAction(
   if (action.action.kind === "message.enqueue" && action.action.branch) {
     return validateBranchEnqueue(
       db,
-      action.sessionId,
+      session,
       {
         messageId: action.action.messageId,
         branch: action.action.branch,
@@ -1422,18 +1424,6 @@ export async function validateHostStateBusinessAction(
   return undefined
 }
 
-/**
- * The session's branch picks without `groupId`'s, so the newest sibling (the
- * one a branch just added) is the one shown.
- */
-function withoutBranchSelection(
-  session: ChatSession | undefined,
-  groupId: string
-): Record<string, string> | undefined {
-  const { [groupId]: _picked, ...rest } = session?.activeBranchByGroup ?? {}
-  return Object.keys(rest).length > 0 ? rest : undefined
-}
-
 /** The session's rows in transcript order, as the branch rules read them. */
 function sessionRowsInOrder(db: ReturnType<typeof getDb>, sessionId: string) {
   return db.messages
@@ -1443,12 +1433,33 @@ function sessionRowsInOrder(db: ReturnType<typeof getDb>, sessionId: string) {
 }
 
 /**
+ * What a message added to the thread the Host shows hangs off
+ * (`continuationOwnerOf`). Most threads never fork, and their newest message
+ * says so; only a forked one is read whole.
+ */
+async function continuationOwner(
+  db: ReturnType<typeof getDb>,
+  session: ChatSession
+): Promise<string | undefined> {
+  const newest = await db.messages
+    .where("[sessionId+createdAt]")
+    .between([session.id, 0], [session.id, Number.MAX_SAFE_INTEGER])
+    .reverse()
+    .filter((row) => row.role !== "system")
+    .first()
+  if (!newest || !isBranched(newest)) return undefined
+  return continuationOwnerOf(
+    visibleThread(await sessionRowsInOrder(db, session.id), session.activeBranchByGroup ?? {})
+  )
+}
+
+/**
  * A regenerate must name the last question; an edit, an earlier question of
  * this session and a new id.
  */
 async function validateBranchEnqueue(
   db: ReturnType<typeof getDb>,
-  sessionId: string,
+  session: ChatSession,
   intent: BranchIntent,
   actionId: string
 ): Promise<{ code: string; message: string } | undefined> {
@@ -1463,7 +1474,13 @@ async function validateBranchEnqueue(
     // last; the original is still where it was.
     if (existing) return undefined
   }
-  return hostStateBranchRejection(await sessionRowsInOrder(db, sessionId), intent) ?? undefined
+  return (
+    hostStateBranchRejection(
+      await sessionRowsInOrder(db, session.id),
+      session.activeBranchByGroup ?? {},
+      intent
+    ) ?? undefined
+  )
 }
 
 /**
@@ -2125,30 +2142,35 @@ async function persistBusinessProjection(
         // replies under it become siblings of the one the turn will write.
         const plan = planRegenerateBranch(
           await sessionRowsInOrder(db, action.sessionId),
+          session?.activeBranchByGroup ?? {},
           action.action.messageId
         )
         if (!plan) throw new HostStateStoreError("host_state_regenerate_anchor_moved")
         if (plan.upserts.length > 0) await db.messages.bulkPut(plan.upserts)
-        if (plan.deleteIds.length > 0) {
-          await recordTombstones("messages", plan.deleteIds, now, undefined, db)
-          await db.messages.bulkDelete(plan.deleteIds)
-          await removeMessageProjections(db, plan.deleteIds)
-        }
         markSessionDirty(action.sessionId)
         await db.sessions.update(action.sessionId, {
-          activeBranchByGroup: withoutBranchSelection(session, plan.groupId),
+          activeBranchByGroup: plan.picks,
           updatedAt: now,
         })
         return
       }
       const editPlan =
         branch?.kind === "edit"
-          ? planEditBranch(await sessionRowsInOrder(db, action.sessionId), branch.editsMessageId)
+          ? planEditBranch(
+              await sessionRowsInOrder(db, action.sessionId),
+              session?.activeBranchByGroup ?? {},
+              branch.editsMessageId
+            )
           : null
       if (branch?.kind === "edit" && !editPlan) {
         throw new HostStateStoreError("host_state_message_not_found")
       }
       if (editPlan && editPlan.upserts.length > 0) await db.messages.bulkPut(editPlan.upserts)
+      const ownerId = editPlan
+        ? editPlan.ownerId
+        : session
+          ? await continuationOwner(db, session)
+          : undefined
       // An edit is drafted from the typed text alone. The original's envelope
       // and references go with it, as on the desktop
       // (`hooks/chat/agent-chat-edit-regenerate.ts`): the snapshot the person
@@ -2179,6 +2201,7 @@ async function persistBusinessProjection(
             (edited ? pickReferenceMetadata(edited.metadata) : undefined)),
           // The replacement joins the original's group in the next slot.
           ...(editPlan ? { branchGroupId: editPlan.groupId, branchIndex: editPlan.index } : {}),
+          ...(ownerId !== undefined ? { branchOwnerId: ownerId } : {}),
         },
         createdAt: now,
       }
@@ -2201,9 +2224,7 @@ async function persistBusinessProjection(
         lastMessageAt: now,
         updatedAt: now,
         // The newest sibling is the one shown when nothing is picked: the edit.
-        ...(editPlan
-          ? { activeBranchByGroup: withoutBranchSelection(session, editPlan.groupId) }
-          : {}),
+        ...(editPlan ? { activeBranchByGroup: editPlan.picks } : {}),
       })
       return
     }
@@ -2234,22 +2255,11 @@ async function persistBusinessProjection(
     }
     case "transcript.truncate": {
       if (action.action.kind !== "transcript.truncate") return
-      const messages = await db.messages
-        .where("[sessionId+createdAt]")
-        .between([action.sessionId, 0], [action.sessionId, Number.MAX_SAFE_INTEGER])
-        .sortBy("createdAt")
-      let keepThrough = -1
-      // Bound to a local: narrowing does not survive into the `findIndex`
-      // callback, so the read there saw the un-narrowed intent union.
-      const afterMessageId =
-        action.action.kind === "transcript.truncate" ? action.action.afterMessageId : undefined
-      if (afterMessageId) {
-        keepThrough = messages.findIndex((message) => message.id === afterMessageId)
-        if (keepThrough < 0) throw new HostStateStoreError("host_state_message_not_found")
-      }
-      const removed = messages.slice(keepThrough + 1)
-      if (removed.length > 0) {
-        const removedIds = removed.map((message) => message.id)
+      const messages = await sessionRowsInOrder(db, action.sessionId)
+      const { afterMessageId } = action.action
+      const removedIds = idsCutAfter(messages, session?.activeBranchByGroup ?? {}, afterMessageId)
+      if (!removedIds) throw new HostStateStoreError("host_state_message_not_found")
+      if (removedIds.length > 0) {
         await recordTombstones("messages", removedIds, now, undefined, db)
         await Promise.all([
           db.messages.bulkDelete(removedIds),
@@ -2258,7 +2268,7 @@ async function persistBusinessProjection(
         await removeMessageProjections(db, removedIds)
         markSessionDirty(action.sessionId)
       }
-      const last = keepThrough >= 0 ? messages[keepThrough] : undefined
+      const last = messages.find((message) => message.id === afterMessageId)
       const lastText = last
         ? stripPromptPreambleFromParts(last.parts)
             .filter((part) => part && typeof part === "object" && part.type === "text")

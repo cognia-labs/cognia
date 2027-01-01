@@ -74,7 +74,6 @@ import { useHistoryPreview } from "@/hooks/chat/use-history-preview"
 import { getHistoryPreview, whenFullHistory } from "@/lib/chat/history-preview"
 import { settingReadsOff } from "@/lib/chat/welcome-starters"
 import { HistoryWaitStrip, PaneSwitchingIndicator } from "./pending-history-feedback"
-import { selectVisibleMessages } from "@/stores/chat/chat-store"
 import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
@@ -1703,13 +1702,10 @@ function ChatMessages({
   const storedMessages = useSessionVisibleMessages(sessionId)
   const storedStatus = useSessionStatus(sessionId)
   // Until the full history lands, a long conversation renders its newest
-  // messages, projected through its branch selection like the real thing.
+  // messages.
   const historyPreview = useHistoryPreview(sessionId)
   const previewMessages = useMemo(
-    () =>
-      historyPreview && storedMessages.length === 0
-        ? selectVisibleMessages(historyPreview.messages, historyPreview.activeBranchByGroup)
-        : null,
+    () => (historyPreview && storedMessages.length === 0 ? historyPreview.messages : null),
     [historyPreview, storedMessages.length]
   )
   // A shared run another member executes arrives live (ADR-0241): draw its
