@@ -488,8 +488,12 @@ pub trait ProviderProfileStore: Send + Sync {
         expected_version: Option<u64>,
     ) -> Result<u64, ProfileStoreError>;
     fn profile_version(&self) -> Result<u64, ProfileStoreError>;
-    /// Watch receiver that fires with the new version on every write.
+    /// Watch receiver that fires with the new version on every write of this
+    /// process, and on other writes once [`Self::notice_other_writers`] ran.
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// Tell the subscribers about a version another process wrote: the
+    /// `cognia-server profiles` commands open the same file.
+    fn notice_other_writers(&self) -> Result<(), ProfileStoreError>;
     fn export_redacted(&self) -> Result<Value, ProfileStoreError>;
     fn import(&self, payload: &Value) -> Result<u64, ProfileStoreError>;
     fn catalog_status(&self) -> Result<CatalogStatus, ProfileStoreError>;
@@ -695,8 +699,7 @@ impl ProviderProfileStore for SqliteProfileStore {
             ],
         )?;
         tx.commit()?;
-        drop(conn);
-        let _ = self.version_tx.send(next);
+        self.version_tx.send_replace(next);
         Ok(next)
     }
 
@@ -706,6 +709,19 @@ impl ProviderProfileStore for SqliteProfileStore {
 
     fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.version_tx.subscribe()
+    }
+
+    fn notice_other_writers(&self) -> Result<(), ProfileStoreError> {
+        // Under the connection lock, so it cannot put back an older version
+        // than a write of this process announces.
+        let conn = self.conn.lock();
+        let version = read_version(&conn)?;
+        self.version_tx.send_if_modified(|known| {
+            let changed = *known != version;
+            *known = version;
+            changed
+        });
+        Ok(())
     }
 
     fn export_redacted(&self) -> Result<Value, ProfileStoreError> {
@@ -1310,6 +1326,33 @@ mod tests {
         assert_eq!(*rx.borrow(), 0);
         store.replace_all(&docs(), None).unwrap();
         assert_eq!(*rx.borrow(), 1);
+    }
+
+    #[test]
+    fn a_write_of_another_process_reaches_the_subscribers_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "cognia-profiles-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let path = headless_store_path(&dir);
+        let serving = SqliteProfileStore::open(&path).unwrap();
+        let mut versions = serving.subscribe();
+        SqliteProfileStore::open(&path)
+            .unwrap()
+            .replace_all(&docs(), None)
+            .unwrap();
+        assert!(!versions.has_changed().unwrap());
+
+        serving.notice_other_writers().unwrap();
+        assert!(versions.has_changed().unwrap());
+        assert_eq!(*versions.borrow_and_update(), 1);
+        assert_eq!(serving.load_all().unwrap().provider_profiles.len(), 1);
+
+        serving.notice_other_writers().unwrap();
+        assert!(!versions.has_changed().unwrap());
+        drop(serving);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

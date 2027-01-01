@@ -427,11 +427,14 @@ async fn create(
         Some(snapshot) => snapshot,
         None => return no_snapshot_error(InboundFormat::OpenAiChat),
     };
-    let wait = Duration::from_millis(u64::from(cfg.concurrency_wait_ms));
-    let _gateway_slot = match state
-        .concurrency
-        .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
-        .await
+    let _gateway_slot = match acquire_slot(
+        &state,
+        &ctx,
+        &cfg,
+        &gw_gate_key(&ctx),
+        cfg.max_concurrent_per_key,
+    )
+    .await
     {
         Ok(slot) => slot,
         Err(()) => {
@@ -446,10 +449,7 @@ async fn create(
         payload.text(),
         "gateway-media",
     )
-    .await
-    .into_iter()
-    .filter(|candidate| matches!(candidate.provider.protocol.as_str(), "openai" | "responses"))
-    .collect();
+    .await;
     let now = chrono::Utc::now().timestamp_millis();
     let candidates = expand_gateway_pools(
         &state,
@@ -459,7 +459,11 @@ async fn create(
         base,
         now,
         ctx.session_id.as_deref(),
-    );
+    )
+    .into_iter()
+    // A subscription account brings its own protocol, so this is known only now.
+    .filter(|candidate| matches!(candidate.provider.protocol.as_str(), "openai" | "responses"))
+    .collect::<Vec<_>>();
     if candidates.is_empty() {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -497,7 +501,7 @@ async fn dispatch_create(
     candidates: Vec<Candidate>,
     mut video_slot: Option<OwnedSemaphorePermit>,
 ) -> Response {
-    let mut failures = Vec::new();
+    let mut failures = WalkFailures::default();
     let candidates = attempts_of(
         cfg,
         &state
@@ -510,22 +514,22 @@ async fn dispatch_create(
     let mut remaining_wait = cfg.max_retry_wait_ms;
     for (index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
-        let _upstream_slot = match state
-            .concurrency
-            .acquire(
-                &up_gate_key(candidate),
-                cfg.max_concurrent_per_upstream_key,
-                Duration::from_millis(u64::from(cfg.concurrency_wait_ms)),
-            )
-            .await
+        let upstream_slot = match acquire_slot(
+            state,
+            ctx,
+            cfg,
+            &up_gate_key(candidate),
+            cfg.max_concurrent_per_upstream_key,
+        )
+        .await
         {
             Ok(slot) => slot,
             Err(()) => {
-                failures.push("upstream concurrency limit reached".into());
+                failures.no_slot(candidate);
                 continue;
             }
         };
-        let _flight = state
+        let flight = state
             .in_flight
             .enter(&candidate.provider.id, &candidate.model_id);
         let url = match media_url(&candidate.provider.base_url, operation, None) {
@@ -559,6 +563,8 @@ async fn dispatch_create(
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
         let request = authorize(request, candidate, ctx, matches!(payload, Payload::Json(_)));
+        failures.called = true;
+        let sent = tokio::time::Instant::now();
         let response = match apply_timeout(request, cfg).send().await {
             Ok(response) => response,
             Err(_) => {
@@ -597,16 +603,69 @@ async fn dispatch_create(
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        let bytes = match limited_bytes(
-            response,
-            if status.is_success() {
-                RESPONSE_LIMIT
-            } else {
-                16 * 1024
-            },
-        )
-        .await
-        {
+        if !status.is_success() {
+            let refusal =
+                UpstreamRefusal::read(response, answer_deadline(cfg, false, sent)).await;
+            drop((upstream_slot, flight));
+            let message = format!("media upstream returned HTTP {}", status.as_u16());
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let cooldown = record_upstream_cooldown(state, cfg, candidate, &refusal, now_ms);
+            emit_outcome_with_meta(
+                state,
+                candidate,
+                false,
+                started,
+                None,
+                Some(&message),
+                cooldown,
+                None,
+                Some(&ctx.request_id),
+                false,
+                Some(index),
+                false,
+            );
+            // Only a definite refusal is safe to move to another media account.
+            let safe_to_retry = matches!(status.as_u16(), 404 | 405 | 429);
+            if safe_to_retry && index + 1 < candidates.len() {
+                wait_before_retry(cfg, index, cooldown, &mut remaining_wait, true).await;
+                failures.refused(
+                    candidate,
+                    &format!("HTTP {}", status.as_u16()),
+                    refusal.retry_after_ms(now_ms),
+                );
+                continue;
+            }
+            if !refusal.complete {
+                return upstream_error(
+                    state,
+                    ctx,
+                    InboundFormat::OpenAiChat,
+                    &refusal,
+                    &message,
+                    selector,
+                );
+            }
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                ctx,
+                Some(selector),
+                Some(&candidate.provider.id),
+                status.as_u16(),
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(&message),
+                false,
+                Some(candidate),
+            );
+            return upstream_response(
+                status,
+                &headers,
+                &content_type,
+                restore_bytes(Bytes::from(refusal.text), &content_type, &restorer),
+            );
+        }
+        let bytes = match limited_bytes(response, RESPONSE_LIMIT).await {
             Ok(bytes) => bytes,
             Err(message) => {
                 emit_outcome_with_meta(
@@ -634,67 +693,6 @@ async fn dispatch_create(
                 );
             }
         };
-        if !status.is_success() {
-            let upstream_message = String::from_utf8_lossy(&bytes);
-            let message = format!("media upstream returned HTTP {}", status.as_u16());
-            let retry_after = headers
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok());
-            let cooldown = record_upstream_cooldown(
-                state,
-                cfg,
-                candidate,
-                status.as_u16(),
-                retry_after,
-                None,
-                &upstream_message,
-                chrono::Utc::now().timestamp_millis(),
-            );
-            emit_outcome_with_meta(
-                state,
-                candidate,
-                false,
-                started,
-                None,
-                Some(&message),
-                cooldown,
-                None,
-                Some(&ctx.request_id),
-                false,
-                Some(index),
-                false,
-            );
-            // Only a definite refusal is safe to move to another media account.
-            let safe_to_retry = matches!(status.as_u16(), 404 | 405 | 429);
-            if safe_to_retry && index + 1 < candidates.len() {
-                wait_before_retry(cfg, index, cooldown, &mut remaining_wait, true).await;
-                failures.push(format!(
-                    "{}: HTTP {}",
-                    candidate.provider.id,
-                    status.as_u16()
-                ));
-                continue;
-            }
-            emit_request_log_ctx(
-                state.host.as_ref(),
-                ctx,
-                Some(selector),
-                Some(&candidate.provider.id),
-                status.as_u16(),
-                ctx.started_at.elapsed().as_millis() as u64,
-                None,
-                None,
-                Some(&message),
-                false,
-                Some(candidate),
-            );
-            return upstream_response(
-                status,
-                &headers,
-                &content_type,
-                restore_bytes(bytes, &content_type, &restorer),
-            );
-        }
         let json_content = content_type
             .split(';')
             .next()
@@ -834,7 +832,7 @@ async fn dispatch_create(
         );
         return upstream_response(status, &headers, &content_type, body);
     }
-    all_failed(state, ctx, InboundFormat::OpenAiChat, selector, &failures)
+    failures.respond(state, ctx, InboundFormat::OpenAiChat, selector)
 }
 
 fn authorize(
@@ -979,24 +977,16 @@ fn upstream_response(
     status: StatusCode,
     headers: &HeaderMap,
     content_type: &str,
-    bytes: Bytes,
+    body: impl Into<Body>,
 ) -> Response {
-    let mut response = Response::new(Body::from(bytes));
+    let mut response = Response::new(body.into());
     *response.status_mut() = status;
     if let Ok(content_type) = HeaderValue::from_str(content_type) {
         response
             .headers_mut()
             .insert(axum::http::header::CONTENT_TYPE, content_type);
     }
-    for (name, value) in safe_upstream_response_headers(headers) {
-        if let (Ok(name), Ok(value)) = (
-            axum::http::header::HeaderName::try_from(name),
-            HeaderValue::try_from(value),
-        ) {
-            response.headers_mut().insert(name, value);
-        }
-    }
-    response
+    with_upstream_headers(response, headers)
 }
 
 async fn video_get(
@@ -1129,11 +1119,14 @@ async fn video_followup(
         }
         url = parsed.to_string();
     }
-    let wait = Duration::from_millis(u64::from(cfg.concurrency_wait_ms));
-    let gateway_slot = match state
-        .concurrency
-        .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
-        .await
+    let gateway_slot = match acquire_slot(
+        &state,
+        &ctx,
+        &cfg,
+        &gw_gate_key(&ctx),
+        cfg.max_concurrent_per_key,
+    )
+    .await
     {
         Ok(slot) => slot,
         Err(()) => {
@@ -1145,14 +1138,14 @@ async fn video_followup(
             )
         }
     };
-    let upstream_slot = match state
-        .concurrency
-        .acquire(
-            &up_gate_key(&candidate),
-            cfg.max_concurrent_per_upstream_key,
-            wait,
-        )
-        .await
+    let upstream_slot = match acquire_slot(
+        &state,
+        &ctx,
+        &cfg,
+        &up_gate_key(&candidate),
+        cfg.max_concurrent_per_upstream_key,
+    )
+    .await
     {
         Ok(slot) => slot,
         Err(()) => {
@@ -1181,7 +1174,7 @@ async fn video_followup(
         }
     };
     let req = authorize(upstream, &candidate, &ctx, false);
-    let send_started = Instant::now();
+    let sent = tokio::time::Instant::now();
     let response = if content {
         let send_res = if let Some(header_limit) = cfg.stream_header_timeout() {
             match tokio::time::timeout(header_limit, req.send()).await {
@@ -1205,12 +1198,12 @@ async fn video_followup(
                 crate::metrics::record_upstream_headers(
                     &ctx.route,
                     if resp.status().is_success() { "ok" } else { "http_error" },
-                    send_started.elapsed(),
+                    sent.elapsed(),
                 );
                 resp
             }
             Err((kind, message)) => {
-                crate::metrics::record_upstream_headers(&ctx.route, kind, send_started.elapsed());
+                crate::metrics::record_upstream_headers(&ctx.route, kind, sent.elapsed());
                 return failed_response(
                     &state,
                     &ctx,
@@ -1245,7 +1238,7 @@ async fn video_followup(
         .to_string();
     if content && status.is_success() {
         let idle_timeout = cfg.stream_idle_timeout();
-        let log = VideoDownloadLog {
+        let mut log = VideoDownloadLog {
             state: state.clone(),
             ctx: ctx.clone(),
             candidate: candidate.clone(),
@@ -1254,22 +1247,33 @@ async fn video_followup(
             status: status.as_u16(),
             finished: false,
         };
-        let stream = futures_util::stream::unfold(
-            Some((
-                response.bytes_stream(),
-                (gateway_slot, upstream_slot, flight),
-                log,
-            )),
-            move |state| async move {
-                let (mut stream, guards, mut log) = state?;
-                match next_chunk_before_idle(&mut stream, idle_timeout).await {
-                    Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some((stream, guards, log)))),
+        let (feed, body) = ClientFeed::new(16, idle_timeout);
+        spawn_request_task(&state, &ctx, async move {
+            let _held = (gateway_slot, upstream_slot, flight);
+            let mut stream = response.bytes_stream();
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    _ = feed.closed() => return,
+                    next = next_chunk_before_idle(&mut stream, idle_timeout) => next,
+                };
+                match next {
+                    Ok(Some(Ok(chunk))) => {
+                        if !feed.send(Ok(chunk)).await {
+                            log.finish(
+                                StreamTerminalOutcome::Cancelled,
+                                Some(feed.gone_reason()),
+                            );
+                            return;
+                        }
+                    }
                     Ok(Some(Err(error))) => {
                         log.finish(
                             StreamTerminalOutcome::Error,
                             Some("video download response body failed"),
                         );
-                        Some((Err(std::io::Error::other(error.to_string())), None))
+                        feed.send(Err(std::io::Error::other(error.to_string()))).await;
+                        return;
                     }
                     Err(limit) => {
                         let msg = format!(
@@ -1277,42 +1281,35 @@ async fn video_followup(
                             limit.as_secs()
                         );
                         log.finish(StreamTerminalOutcome::Error, Some(&msg));
-                        Some((
-                            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg)),
-                            None,
-                        ))
+                        feed.send(Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            msg,
+                        )))
+                        .await;
+                        return;
                     }
                     Ok(None) => {
                         log.finish(StreamTerminalOutcome::Complete, None);
-                        None
+                        return;
                     }
                 }
-            },
-        );
-        let mut result = Response::new(Body::from_stream(stream));
-        *result.status_mut() = status;
-        if let Ok(value) = HeaderValue::from_str(&content_type) {
-            result
-                .headers_mut()
-                .insert(axum::http::header::CONTENT_TYPE, value);
-        }
-        for (name, value) in safe_upstream_response_headers(&headers) {
-            if let (Ok(name), Ok(value)) = (
-                axum::http::header::HeaderName::try_from(name),
-                HeaderValue::try_from(value),
-            ) {
-                result.headers_mut().insert(name, value);
             }
-        }
-        return result;
+        });
+        return upstream_response(status, &headers, &content_type, body);
     }
-    let bytes = match limited_bytes(response, RESPONSE_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            return failed_response(&state, &ctx, &candidate, &route.selector, started, &message)
-        }
-    };
     if !status.is_success() {
+        const REFUSED: &str = "video follow-up upstream rejected the request";
+        let refusal = UpstreamRefusal::read(response, answer_deadline(&cfg, content, sent)).await;
+        if !refusal.complete {
+            return upstream_error(
+                &state,
+                &ctx,
+                InboundFormat::OpenAiChat,
+                &refusal,
+                REFUSED,
+                &route.selector,
+            );
+        }
         video_followup_terminal(
             &state,
             &ctx,
@@ -1320,16 +1317,22 @@ async fn video_followup(
             &route.selector,
             started,
             status.as_u16(),
-            Some("video follow-up upstream rejected the request"),
+            Some(REFUSED),
             content,
         );
         return upstream_response(
             status,
             &headers,
             &content_type,
-            restore_bytes(bytes, &content_type, &route.restorer),
+            restore_bytes(Bytes::from(refusal.text), &content_type, &route.restorer),
         );
     }
+    let bytes = match limited_bytes(response, RESPONSE_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            return failed_response(&state, &ctx, &candidate, &route.selector, started, &message)
+        }
+    };
     let mut value: Value = match serde_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(_) => {
@@ -2114,7 +2117,9 @@ mod tests {
     fn context(key: &str, generation: u64) -> ReqCtx {
         ReqCtx {
             account_generation: generation,
-            ticket_reservation_key: None,
+            ticket_hold: None,
+            _work: None,
+            queued_for: Default::default(),
             request_id: "request".into(),
             route: "/v1/videos".into(),
             remote_ip: "127.0.0.1".into(),

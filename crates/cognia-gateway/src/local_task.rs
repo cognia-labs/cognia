@@ -549,7 +549,7 @@ impl LocalTaskGateway {
             return;
         }
         if let Some(handle) = inner.server.take() {
-            let _ = handle.shutdown.send(());
+            handle.drain();
         }
         inner.bound_port = None;
     }
@@ -578,6 +578,14 @@ impl LocalTaskGateway {
         expired.len()
     }
 
+    /// Hand the listener to a caller that drains it. Its tickets stay valid, so
+    /// running tasks may finish.
+    pub(crate) fn take_listener(&self) -> Option<ServerHandle> {
+        let mut inner = self.inner.lock();
+        inner.bound_port = None;
+        inner.server.take()
+    }
+
     /// Revoke every active task ticket and stop the transient listener on
     /// account lock, switch, or vault invalidation.
     pub fn invalidate_all(&self) {
@@ -591,7 +599,7 @@ impl LocalTaskGateway {
         inner.leases.clear();
         inner.dedup.clear();
         if let Some(handle) = inner.server.take() {
-            let _ = handle.shutdown.send(());
+            handle.drain();
         }
         inner.bound_port = None;
     }

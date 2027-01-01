@@ -372,9 +372,12 @@ impl StreamTranscoder {
             if self.finished {
                 return out;
             }
-            out.push(SseOut::json(None, json!({"responseId":self.message_id,"modelVersion":self.client_model,
-                "candidates":[{"index":0,"content":{"role":"model","parts":[]},"finishReason":match self.stop_reason {Some(IrStopReason::MaxTokens)=>"MAX_TOKENS",Some(IrStopReason::Other)=>"OTHER",_=>"STOP"}}],
-                "usageMetadata":{"promptTokenCount":self.usage.input_tokens,"candidatesTokenCount":self.usage.output_tokens,"cachedContentTokenCount":self.usage.cache_read_tokens,"totalTokenCount":self.usage.input_tokens.saturating_add(self.usage.output_tokens)}})));
+            let mut last = json!({"responseId":self.message_id,"modelVersion":self.client_model,
+                "candidates":[{"index":0,"content":{"role":"model","parts":[]},"finishReason":match self.stop_reason {Some(IrStopReason::MaxTokens)=>"MAX_TOKENS",Some(IrStopReason::Other)=>"OTHER",_=>"STOP"}}]});
+            if let Some(usage) = self.usage.to_gemini() {
+                last["usageMetadata"] = usage;
+            }
+            out.push(SseOut::json(None, last));
             self.finished = true;
             return out;
         }
@@ -392,7 +395,7 @@ impl StreamTranscoder {
                     json!({
                         "type": "message_delta",
                         "delta": { "stop_reason": stop.to_anthropic(), "stop_sequence": null },
-                        "usage": { "output_tokens": self.usage.output_tokens },
+                        "usage": { "output_tokens": self.usage.output_tokens.unwrap_or(0) },
                     }),
                 ));
                 out.push(SseOut::json(
@@ -404,21 +407,16 @@ impl StreamTranscoder {
             | Direction::ResponsesToOpenAi
             | Direction::GeminiToOpenAi => {
                 let stop = self.stop_reason.unwrap_or(IrStopReason::Stop);
-                out.push(SseOut::json(
-                    None,
-                    json!({
-                        "id": self.message_id,
-                        "object": "chat.completion.chunk",
-                        "model": self.client_model,
-                        "choices": [{ "index": 0, "delta": {}, "finish_reason": stop.to_openai() }],
-                        "usage": {
-                            "prompt_tokens": self.usage.input_tokens,
-                            "completion_tokens": self.usage.output_tokens,
-                            "total_tokens": self.usage.input_tokens + self.usage.output_tokens,
-                            "prompt_tokens_details":{"cached_tokens":self.usage.cache_read_tokens},
-                        }
-                    }),
-                ));
+                let mut last = json!({
+                    "id": self.message_id,
+                    "object": "chat.completion.chunk",
+                    "model": self.client_model,
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": stop.to_openai() }],
+                });
+                if let Some(usage) = self.usage.to_chat() {
+                    last["usage"] = usage;
+                }
+                out.push(SseOut::json(None, last));
                 out.push(SseOut::done());
             }
             _ => unreachable!("Gemini destination handled before legacy trailers"),
@@ -435,7 +433,7 @@ impl StreamTranscoder {
 
     fn push_gemini(&mut self, data: &Value) -> Vec<SseOut> {
         if data.get("usageMetadata").is_some() || data.get("usage_metadata").is_some() {
-            self.usage = super::gemini::usage(data);
+            self.usage.observe(super::gemini::usage(data));
         }
         let chunks = match super::gemini::chat_chunks(
             data,
@@ -463,15 +461,7 @@ impl StreamTranscoder {
     }
 
     fn push_chat_to_gemini(&mut self, chunk: &Value) -> Vec<SseOut> {
-        if let Some(value) = chunk["usage"]["prompt_tokens"].as_u64() {
-            self.usage.input_tokens = value;
-        }
-        if let Some(value) = chunk["usage"]["completion_tokens"].as_u64() {
-            self.usage.output_tokens = value;
-        }
-        if let Some(value) = chunk["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64() {
-            self.usage.cache_read_tokens = value;
-        }
+        self.usage.observe(IrUsage::from_chat(&chunk["usage"]));
         let Some(choice) = chunk["choices"].as_array().and_then(|items| items.first()) else {
             return Vec::new();
         };
@@ -576,16 +566,7 @@ impl StreamTranscoder {
                     json!([{"index":data["output_index"],"function":{"arguments":data["delta"]}}]);
             }
             "response.completed" | "response.incomplete" => {
-                self.usage.input_tokens = data["response"]["usage"]["input_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.usage.output_tokens = data["response"]["usage"]["output_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
-                self.usage.cache_read_tokens = data["response"]["usage"]["input_tokens_details"]
-                    ["cached_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
+                self.usage = super::responses::reported_usage(&data["response"]["usage"]);
                 stop = Some(if data["type"] == "response.incomplete" {
                     "length"
                 } else if data["response"]["output"]
@@ -600,9 +581,11 @@ impl StreamTranscoder {
             }
             _ => return Vec::new(),
         }
-        let chat = json!({"id":self.message_id,"object":"chat.completion.chunk","model":self.client_model,
-            "choices":[{"index":0,"delta":delta,"finish_reason":stop}],
-            "usage":{"prompt_tokens":self.usage.input_tokens,"completion_tokens":self.usage.output_tokens}});
+        let mut chat = json!({"id":self.message_id,"object":"chat.completion.chunk","model":self.client_model,
+            "choices":[{"index":0,"delta":delta,"finish_reason":stop}]});
+        if let Some(usage) = self.usage.to_chat().filter(|_| stop.is_some()) {
+            chat["usage"] = usage;
+        }
         if self.direction == Direction::ResponsesToGemini {
             self.push_chat_to_gemini(&chat)
         } else if self.direction == Direction::ResponsesToAnthropic {
@@ -636,7 +619,7 @@ impl StreamTranscoder {
                     "content": [],
                     "stop_reason": null,
                     "stop_sequence": null,
-                    "usage": { "input_tokens": self.usage.input_tokens.saturating_sub(self.usage.cache_read_tokens), "cache_read_input_tokens":self.usage.cache_read_tokens, "output_tokens": 0 },
+                    "usage": { "input_tokens": self.usage.anthropic_input(), "cache_read_input_tokens":self.usage.cache_read_tokens.unwrap_or(0), "output_tokens": 0 },
                 }
             }),
         ));
@@ -698,17 +681,7 @@ impl StreamTranscoder {
 
         // The include_usage trailer (and some providers' final chunk) carries
         // usage — harvest whenever present.
-        if let Some(usage) = chunk.get("usage").filter(|u| !u.is_null()) {
-            if let Some(p) = usage["prompt_tokens"].as_u64() {
-                self.usage.input_tokens = p;
-            }
-            if let Some(c) = usage["completion_tokens"].as_u64() {
-                self.usage.output_tokens = c;
-            }
-            if let Some(cached) = usage["prompt_tokens_details"]["cached_tokens"].as_u64() {
-                self.usage.cache_read_tokens = cached;
-            }
-        }
+        self.usage.observe(IrUsage::from_chat(&chunk["usage"]));
 
         let Some(choice) = chunk["choices"].as_array().and_then(|c| c.first()) else {
             return out;
@@ -835,19 +808,7 @@ impl StreamTranscoder {
         let mut out = Vec::new();
         match event["type"].as_str() {
             Some("message_start") => {
-                if let Some(p) = event["message"]["usage"]["input_tokens"].as_u64() {
-                    self.usage.cache_read_tokens = event["message"]["usage"]
-                        ["cache_read_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0);
-                    self.usage.input_tokens = p
-                        .saturating_add(self.usage.cache_read_tokens)
-                        .saturating_add(
-                            event["message"]["usage"]["cache_creation_input_tokens"]
-                                .as_u64()
-                                .unwrap_or(0),
-                        );
-                }
+                self.usage = super::anthropic::prompt_usage(&event["message"]["usage"]);
                 if !self.started {
                     self.started = true;
                     out.push(
@@ -907,7 +868,7 @@ impl StreamTranscoder {
                     self.stop_reason = Some(IrStopReason::from_anthropic(reason));
                 }
                 if let Some(c) = event["usage"]["output_tokens"].as_u64() {
-                    self.usage.output_tokens = c;
+                    self.usage.output_tokens = Some(c);
                 }
             }
             // ping / content_block_stop / message_stop carry nothing the
@@ -950,9 +911,9 @@ mod tests {
             assert_eq!(
                 transcoder.usage(),
                 IrUsage {
-                    input_tokens: 8,
-                    output_tokens: 5,
-                    cache_read_tokens: 6
+                    input_tokens: Some(8),
+                    output_tokens: Some(5),
+                    cache_read_tokens: Some(6)
                 }
             );
             match direction {
@@ -1042,9 +1003,9 @@ mod tests {
         assert_eq!(
             messages.usage(),
             IrUsage {
-                input_tokens: 6,
-                output_tokens: 3,
-                cache_read_tokens: 2
+                input_tokens: Some(6),
+                output_tokens: Some(3),
+                cache_read_tokens: Some(2)
             }
         );
 
@@ -1066,9 +1027,9 @@ mod tests {
         assert_eq!(
             responses.usage(),
             IrUsage {
-                input_tokens: 9,
-                output_tokens: 4,
-                cache_read_tokens: 2
+                input_tokens: Some(9),
+                output_tokens: Some(4),
+                cache_read_tokens: Some(2)
             }
         );
     }
@@ -1153,8 +1114,8 @@ mod tests {
         assert_eq!(
             t.usage(),
             IrUsage {
-                input_tokens: 9,
-                output_tokens: 2,
+                input_tokens: Some(9),
+                output_tokens: Some(2),
                 ..Default::default()
             }
         );

@@ -399,11 +399,8 @@ pub fn response_to_ir(body: &Value) -> Result<IrResponse, NotTranslatable> {
             body["stop_reason"].as_str().unwrap_or("end_turn"),
         ),
         usage: IrUsage {
-            input_tokens: body["usage"]["input_tokens"].as_u64().unwrap_or(0)
-                .saturating_add(body["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(body["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0)),
-            output_tokens: body["usage"]["output_tokens"].as_u64().unwrap_or(0),
-            cache_read_tokens: body["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
+            output_tokens: body["usage"]["output_tokens"].as_u64(),
+            ..prompt_usage(&body["usage"])
         },
     })
 }
@@ -436,11 +433,27 @@ pub fn response_from_ir(resp: &IrResponse) -> Value {
         "stop_reason": resp.stop_reason.to_anthropic(),
         "stop_sequence": null,
         "usage": {
-            "input_tokens": resp.usage.input_tokens.saturating_sub(resp.usage.cache_read_tokens),
-            "cache_read_input_tokens": resp.usage.cache_read_tokens,
-            "output_tokens": resp.usage.output_tokens,
+            "input_tokens": resp.usage.anthropic_input(),
+            "cache_read_input_tokens": resp.usage.cache_read_tokens.unwrap_or(0),
+            "output_tokens": resp.usage.output_tokens.unwrap_or(0),
         }
     })
+}
+
+/// The prompt side of an Anthropic usage object. Anthropic counts cached tokens
+/// beside `input_tokens`, the IR inside it.
+pub fn prompt_usage(usage: &Value) -> IrUsage {
+    let cached = usage["cache_read_input_tokens"].as_u64();
+    let written = usage["cache_creation_input_tokens"].as_u64();
+    IrUsage {
+        input_tokens: usage["input_tokens"].as_u64().map(|tokens| {
+            tokens
+                .saturating_add(cached.unwrap_or(0))
+                .saturating_add(written.unwrap_or(0))
+        }),
+        cache_read_tokens: cached,
+        output_tokens: None,
+    }
 }
 
 #[cfg(test)]

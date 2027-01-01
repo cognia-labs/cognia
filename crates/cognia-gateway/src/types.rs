@@ -575,6 +575,8 @@ pub enum GatewayError {
     AlreadyRunning(u16),
     #[error("gateway is not running")]
     NotRunning,
+    #[error("the host is shutting down")]
+    ShuttingDown,
     #[error("invalid config: {0}")]
     InvalidConfig(String),
 }

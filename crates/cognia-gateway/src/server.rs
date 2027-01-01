@@ -31,10 +31,18 @@ use std::time::{Duration, Instant};
 use crate::host::GatewayHost;
 mod bridges;
 mod gemini;
+mod lifecycle;
 mod media;
 mod ollama;
 mod privacy;
+mod upstream;
+pub(crate) use lifecycle::Books;
+use lifecycle::{Lifecycle, Phase, Work};
 use privacy::{prepare_gateway_body, PrivacyRestorer};
+use upstream::{
+    answer_deadline, send_failure_outcome, with_upstream_headers, ClientFeed, SentCall,
+    UpstreamRefusal,
+};
 
 use crate::lease::CredentialLeaseMap;
 use crate::route_ticket::{
@@ -172,7 +180,6 @@ where
 #[derive(Clone)]
 pub struct ServerHandle {
     pub bound_port: u16,
-    pub shutdown: watch::Sender<()>,
     /// The bind-time config this listener was spawned with. Compared against
     /// the persisted config to report edits that still need a restart.
     pub bind_time: BindTimeConfig,
@@ -187,6 +194,21 @@ impl ServerHandle {
     pub(crate) fn clear_account_data(&self) {
         self.state.media.clear();
         *self.state.response_history.lock() = ResponseHistory::default();
+    }
+
+    /// Stop accepting connections and refuse new requests. Admitted ones may
+    /// finish; the listener writes their usage after the last one.
+    pub(crate) fn drain(&self) {
+        self.state.lifecycle.drain();
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.state.lifecycle.is_idle()
+    }
+
+    /// See [`Lifecycle::finish`].
+    pub(crate) async fn finish(&self, deadline: tokio::time::Instant) -> bool {
+        self.state.lifecycle.finish(deadline).await
     }
 
     /// Detach a probe bound to the running server's state.
@@ -295,14 +317,30 @@ pub(super) struct DeferredLogSlot {
     pub(super) flushed: bool,
 }
 
+/// Owns a request's hold on its ticket from the moment it is made. Nothing else
+/// has to remember to end it: whichever way the request goes, the last clone of
+/// its [`ReqCtx`] does. A settlement that came before makes this a no-op.
+struct TicketHold {
+    tickets: Arc<RouteTicketRegistry>,
+    key: String,
+}
+
+impl Drop for TicketHold {
+    fn drop(&mut self) {
+        self.tickets.end_reservation(&self.key);
+    }
+}
+
 #[derive(Clone)]
 struct ReqCtx {
     account_generation: u64,
     /// Per-request id; correlated across request logs and upstream attempts.
     request_id: String,
-    /// Optional separate reservation key (e.g. hosted-search round 2+) so
-    /// ticket reservations stay distinct while `request_id` stays correlated.
-    ticket_reservation_key: Option<String>,
+    /// The ticket hold this call settles. Its key is the request id, except in
+    /// later hosted-search rounds, which hold separately under one request id.
+    ticket_hold: Option<Arc<TicketHold>>,
+    /// Keeps a stopping listener waiting while any part of the request runs.
+    _work: Option<Work>,
     route: String,
     remote_ip: String,
     key_id: Option<String>,
@@ -315,6 +353,8 @@ struct ReqCtx {
     privacy_restorer: Arc<parking_lot::Mutex<PrivacyRestorer>>,
     responses_continuation: Option<ResponsesContinuation>,
     gateway_slot: Option<Arc<Slot>>,
+    /// How long this request has waited for free slots so far.
+    queued_for: Arc<parking_lot::Mutex<Duration>>,
     /// Present when the request authenticated with a route-ticket secret
     /// (ADR-0090). Frozen candidates/bindings; never the secret.
     ticket: Option<RouteTicket>,
@@ -338,9 +378,21 @@ struct ReqCtx {
 
 impl ReqCtx {
     fn reservation_key(&self) -> &str {
-        self.ticket_reservation_key
-            .as_deref()
-            .unwrap_or(&self.request_id)
+        self.ticket_hold
+            .as_ref()
+            .map_or(&self.request_id, |hold| &hold.key)
+    }
+
+    /// For what only watches the answer on its way out. A client that stops
+    /// reading keeps that alive for as long as it likes, so it must not hold
+    /// the ticket, a slot or a stopping listener with it.
+    fn for_response_body(&self) -> Self {
+        Self {
+            ticket_hold: None,
+            _work: None,
+            gateway_slot: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -385,6 +437,7 @@ struct AppState {
     /// (ADR-0188). With the surface off — the default — `/v1/runs` and
     /// the `cognia/*` models refuse without ever touching the brain.
     runs: crate::runs::RunsState,
+    lifecycle: Lifecycle,
 }
 
 struct AccountBoundHost {
@@ -463,82 +516,127 @@ impl AppState {
     }
 }
 
-/// Stream pumps are detached from the response future, so they need their own
-/// cancellation boundary; dropping the body alone does not cancel an idle read.
-fn spawn_account_task(
-    mut changes: tokio::sync::watch::Receiver<u64>,
+/// Everything that ends a request from outside: the account changed, its ticket
+/// expired or was revoked, or the listener ran out of time to stop.
+struct Boundary {
+    account: watch::Receiver<u64>,
     generation: u64,
-    task: impl std::future::Future<Output = ()> + Send + 'static,
-) {
-    tokio::spawn(async move {
-        if *changes.borrow() != generation {
-            return;
-        }
-        tokio::select! { biased; _ = changes.changed() => {}, _ = task => {} }
-    });
+    ticket: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    lifecycle: Lifecycle,
+    last_phase: Phase,
 }
 
-async fn ticket_ended(tickets: Arc<RouteTicketRegistry>, ticket_id: String) {
-    loop {
-        if !tickets.is_live(&ticket_id, chrono::Utc::now().timestamp_millis()) {
-            return;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    Account,
+    Ticket,
+    Stopped,
+}
+
+impl Boundary {
+    fn new(state: &AppState, account: watch::Receiver<u64>, generation: u64, ticket: Option<&str>) -> Self {
+        Self {
+            account,
+            generation,
+            ticket: ticket.map(|id| Box::pin(state.tickets.ended(id)) as _),
+            lifecycle: state.lifecycle.clone(),
+            last_phase: Phase::Ended,
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[cfg(test)]
+    fn for_account(account: watch::Receiver<u64>) -> Self {
+        let generation = *account.borrow();
+        Self {
+            account,
+            generation,
+            ticket: None,
+            lifecycle: Lifecycle::default(),
+            last_phase: Phase::Ended,
+        }
+    }
+
+    /// Waits without touching the ticket registry, so polling it beside every
+    /// chunk of a stream costs nothing.
+    async fn ended(&mut self) -> Ended {
+        if *self.account.borrow() != self.generation {
+            return Ended::Account;
+        }
+        let ticket = async {
+            match self.ticket.as_mut() {
+                Some(ended) => ended.await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = self.account.changed() => Ended::Account,
+            _ = ticket => Ended::Ticket,
+            _ = self.lifecycle.reached(self.last_phase) => Ended::Stopped,
+        }
+    }
+
+    fn spawn(mut self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        tokio::spawn(async move {
+            tokio::select! { biased; _ = self.ended() => {}, _ = task => {} }
+        });
     }
 }
 
+/// Stream pumps are detached from the response future, so they need their own
+/// cancellation boundary; dropping the body alone does not cancel an idle read.
 fn spawn_request_task(
     state: &AppState,
     ctx: &ReqCtx,
     task: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
-    let ticket = ctx.ticket.as_ref().map(|t| t.ticket_id.clone());
-    let tickets = state.tickets.clone();
-    let request_id = ctx.reservation_key().to_string();
-    spawn_account_task(
+    Boundary::new(
+        state,
         state.account_changes.subscribe(),
         ctx.account_generation,
-        async move {
-            struct ReleaseReservation(Arc<RouteTicketRegistry>, String);
-            impl Drop for ReleaseReservation {
-                fn drop(&mut self) {
-                    self.0.org_usage_settle_unknown(&self.1, 0);
-                }
-            }
-            let _reservation = ReleaseReservation(tickets.clone(), request_id);
-            match ticket {
-                Some(id) => {
-                    tokio::select! { biased; _ = ticket_ended(tickets,id) => {}, _ = task => {} }
-                }
-                None => task.await,
-            }
-        },
-    );
+        ctx.ticket.as_ref().map(|ticket| ticket.ticket_id.as_str()),
+    )
+    .spawn(task);
 }
 
-async fn run_with_ticket_boundary(
-    next: Next,
-    request: axum::extract::Request,
-    changes: tokio::sync::watch::Receiver<u64>,
-    tickets: Arc<RouteTicketRegistry>,
-    ticket_id: String,
-) -> Response {
-    let response = tokio::select! { biased;
-        _ = ticket_ended(tickets.clone(),ticket_id.clone()) => return (StatusCode::UNAUTHORIZED,Json(json!({"error":{"message":"route ticket expired or revoked"}}))).into_response(),
-        response = run_with_account_boundary(next,request,changes) => response,
+/// Run a request inside its [`Boundary`], from the handler to the last byte of
+/// the response body.
+async fn run_within(next: Next, request: axum::extract::Request, mut boundary: Boundary, work: Work) -> Response {
+    // ADR-0188: only a Run API path trades the bare string for the
+    // contract's `ErrorResponse`.
+    let run_surface = crate::runs::is_run_surface_path(request.uri().path());
+    let response = tokio::select! {
+        biased;
+        ended = boundary.ended() => return match ended {
+            Ended::Account if run_surface => crate::runs::account_context_changed(),
+            Ended::Account => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "gateway account context changed" }))).into_response(),
+            Ended::Ticket => (StatusCode::UNAUTHORIZED, Json(json!({"error":{"message":"route ticket expired or revoked"}}))).into_response(),
+            Ended::Stopped if run_surface => crate::runs::gateway_refusal(StatusCode::SERVICE_UNAVAILABLE, STOPPING_MESSAGE),
+            Ended::Stopped => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "message": STOPPING_MESSAGE } }))).into_response(),
+        },
+        response = next.run(request) => response,
     };
+    drop(work);
+    // Following a run reads what the brain keeps, for as long as the run lasts.
+    // It can be picked up again later, so a stop does not wait for it.
+    if run_surface {
+        boundary.last_phase = Phase::Draining;
+    }
     let (parts, body) = response.into_parts();
     let stream = futures_util::stream::unfold(
-        (body.into_data_stream(), tickets, ticket_id),
-        |(mut body, tickets, id)| async move {
-            tokio::select! { biased;
-                _ = ticket_ended(tickets.clone(),id.clone()) => None,
-                chunk = body.next() => chunk.map(|bytes| (bytes,(body,tickets,id))),
+        (body.into_data_stream(), boundary),
+        |(mut body, mut boundary)| async move {
+            tokio::select! {
+                biased;
+                _ = boundary.ended() => None,
+                chunk = body.next() => chunk.map(|chunk| (chunk, (body, boundary))),
             }
         },
     );
     Response::from_parts(parts, Body::from_stream(stream))
 }
+
+const STOPPING_MESSAGE: &str = "the gateway is stopping";
 
 fn value_has_no_leaking_pii(value: &Value) -> bool {
     match value {
@@ -820,9 +918,12 @@ pub async fn spawn_server_with_options(
         bind_time.connect_timeout_secs.max(1) as u64,
     )));
 
-    // Clone the key handle for the periodic quota-flush task before the
-    // original moves into `AppState`.
-    let keys_for_flush = keys.clone();
+    let books = Books {
+        keys: keys.clone(),
+        tickets: tickets.clone(),
+        persist_keys: options.persist_keys,
+    };
+    let lifecycle = Lifecycle::default();
     let state = AppState {
         bound_port,
         account,
@@ -850,6 +951,7 @@ pub async fn spawn_server_with_options(
         response_history: Arc::new(parking_lot::Mutex::new(ResponseHistory::default())),
         media: Arc::new(media::MediaState::default()),
         runs,
+        lifecycle: lifecycle.clone(),
     };
     // Cloned before the router consumes `state`; both share the same Arcs, so a
     // probe run through this sees the live cooldown / in-flight state.
@@ -857,35 +959,32 @@ pub async fn spawn_server_with_options(
 
     let app = app_router(state);
 
-    let (tx, mut rx) = watch::channel(());
-
-    // Periodic key flush: per-key quota draw-down + last-used timestamps live on
-    // the shared in-memory key list and are otherwise only persisted on stop.
-    // A ~60s flush bounds crash-loss of quota accounting to one interval. Tied
-    // to the same shutdown signal so it exits with the listener.
-    let flush_keys = keys_for_flush;
-    let flush_tickets = Arc::clone(&probe_state.tickets);
-    let mut flush_rx = tx.subscribe();
+    // Key quotas, ticket budgets and member usage live in memory and are
+    // written here, never per request. Once the listener is told to stop, one
+    // last write follows the last request.
+    let flush = lifecycle.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         interval.tick().await; // consume the immediate first tick
+        let drained = async {
+            flush.reached(Phase::Draining).await;
+            flush.idle().await;
+        };
+        tokio::pin!(drained);
         loop {
             tokio::select! {
-                _ = interval.tick() => {
-                    if options.persist_keys {
-                        let _ = api_keys::save_keys(&flush_keys.read());
-                    }
-                    // Ticket budget counters ride the same cadence: never a
-                    // disk write per request.
-                    flush_tickets.sweep_expired(chrono::Utc::now().timestamp_millis());
-                    let _ = flush_tickets.flush();
+                _ = interval.tick() => { books.save().await; }
+                _ = &mut drained => {
+                    books.save().await;
+                    return;
                 }
-                _ = flush_rx.changed() => break,
             }
         }
     });
 
+    let connections = lifecycle.connections();
     tokio::spawn(async move {
+        let _connections = connections;
         let server = axum::serve(
             listener,
             // The connection's own local address rides along with the peer's
@@ -893,9 +992,7 @@ pub async fn spawn_server_with_options(
             app.into_make_service_with_connect_info::<GatewayConnection>(),
         );
         let result = server
-            .with_graceful_shutdown(async move {
-                let _ = rx.changed().await;
-            })
+            .with_graceful_shutdown(async move { lifecycle.reached(Phase::Draining).await })
             .await;
         if let Err(error) = result {
             log::warn!("gateway server exited with error: {error}");
@@ -904,7 +1001,6 @@ pub async fn spawn_server_with_options(
 
     Ok(ServerHandle {
         bound_port,
-        shutdown: tx,
         bind_time,
         state: probe_state,
     })
@@ -1494,6 +1590,10 @@ async fn middleware(
         );
     }
 
+    let Some(work) = state.lifecycle.admit() else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE, STOPPING_MESSAGE, None);
+    };
+
     // 2. Scoped API-key auth — constant-time, dual header support.
     let Some(supplied) = supplied_token(&headers) else {
         return reject(
@@ -1564,11 +1664,14 @@ async fn middleware(
                     return reject(status, message, None);
                 }
             };
+        let hold = Arc::new(TicketHold {
+            tickets: state.tickets.clone(),
+            key: request_id.clone(),
+        });
         // Per-ticket rate limit (only when the ticket sets one), then global.
-        // A rate-limited request was never served: hand the slot back.
+        // A rate-limited request was never served: the hold goes back.
         if let Some(limit) = ticket.budget.as_ref().and_then(|b| b.max_requests_per_min) {
             if !state.key_rate_limiter.try_acquire(&ticket.ticket_id, limit) {
-                state.tickets.release_reservation(&request_id);
                 return reject(
                     StatusCode::TOO_MANY_REQUESTS,
                     "per-ticket rate limit exceeded",
@@ -1577,7 +1680,6 @@ async fn middleware(
             }
         }
         if !state.rate_limiter.try_acquire() {
-            state.tickets.release_reservation(&request_id);
             return reject(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded", None);
         }
         let user_agent = headers
@@ -1594,7 +1696,8 @@ async fn middleware(
         request.extensions_mut().insert(ReqCtx {
             account_generation: account.generation,
             request_id: request_id.clone(),
-            ticket_reservation_key: None,
+            ticket_hold: Some(hold.clone()),
+            _work: Some(work.clone()),
             route: route.clone(),
             remote_ip: remote_ip.to_string(),
             key_id: None,
@@ -1605,6 +1708,7 @@ async fn middleware(
             privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
             responses_continuation: None,
             gateway_slot: None,
+            queued_for: Default::default(),
             ticket: Some(ticket),
             inbound_headers: clean_inbound_headers(&headers),
             started_at: ingress_started,
@@ -1612,22 +1716,14 @@ async fn middleware(
             deferred_log: None,
             selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
         });
-        let response = run_with_ticket_boundary(
-            next,
-            request,
-            account_changes,
-            state.tickets.clone(),
-            ticket_id,
-        )
-        .await;
-        // Settlement: a served metered call settles itself in `log_success`
-        // (streams do so at stream end). A call that consumes nothing settles
-        // here at zero; a failed call releases its slot.
-        if !response.status().is_success() {
-            state.tickets.release_reservation(&request_id);
-        } else if !op.consumes_tokens() {
+        let boundary = Boundary::new(&state, account_changes, account.generation, Some(&ticket_id));
+        let response = run_within(next, request, boundary, work).await;
+        // A served call that consumes nothing settles here at zero. Everything
+        // else has settled itself, or ends with its hold.
+        if response.status().is_success() && !op.consumes_tokens() {
             state.tickets.settle_reservation(&request_id, 0);
         }
+        drop(hold);
         maybe_record_non_log_route_metric(&route, &response, ingress_started.elapsed());
         state
             .on_request
@@ -1707,7 +1803,8 @@ async fn middleware(
     request.extensions_mut().insert(ReqCtx {
         account_generation: account.generation,
         request_id,
-        ticket_reservation_key: None,
+        ticket_hold: None,
+        _work: Some(work.clone()),
         route: route.clone(),
         remote_ip: remote_ip.to_string(),
         key_id: Some(key_id),
@@ -1718,6 +1815,7 @@ async fn middleware(
             privacy_restorer: Arc::new(parking_lot::Mutex::new(PrivacyRestorer::default())),
             responses_continuation: None,
         gateway_slot: None,
+        queued_for: Default::default(),
         ticket: None,
         inbound_headers: clean_inbound_headers(&headers),
         started_at: ingress_started,
@@ -1726,7 +1824,8 @@ async fn middleware(
         selected_candidate: Arc::new(parking_lot::Mutex::new(None)),
     });
 
-    let response = run_with_account_boundary(next, request, account_changes).await;
+    let boundary = Boundary::new(&state, account_changes, account.generation, None);
+    let response = run_within(next, request, boundary, work).await;
     maybe_record_non_log_route_metric(&route, &response, ingress_started.elapsed());
     state
         .on_request
@@ -1762,40 +1861,6 @@ fn maybe_record_non_log_route_metric(route: &str, response: &Response, elapsed: 
 }
 
 // ---- /v1/models -------------------------------------------------------------
-
-/// Cancel pre-response upstream work and streaming bodies on authority change.
-/// A previously authenticated A request cannot observe B's snapshot.
-async fn run_with_account_boundary(
-    next: Next,
-    request: axum::http::Request<Body>,
-    mut changes: tokio::sync::watch::Receiver<u64>,
-) -> Response {
-    // ADR-0188: only a Run API path trades the bare string for the
-    // contract's `ErrorResponse`.
-    let run_surface = crate::runs::is_run_surface_path(request.uri().path());
-    let response = tokio::select! {
-        biased;
-        _ = changes.changed() => {
-            if run_surface {
-                return crate::runs::account_context_changed();
-            }
-            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "gateway account context changed" }))).into_response();
-        }
-        response = next.run(request) => response,
-    };
-    let (parts, body) = response.into_parts();
-    let stream = futures_util::stream::unfold(
-        (body.into_data_stream(), changes),
-        |(mut body, mut changes)| async move {
-            tokio::select! {
-                biased;
-                _ = changes.changed() => None,
-                chunk = body.next() => chunk.map(|chunk| (chunk, (body, changes))),
-            }
-        },
-    );
-    Response::from_parts(parts, Body::from_stream(stream))
-}
 
 async fn list_models(
     State(state): State<AppState>,
@@ -2858,11 +2923,14 @@ async fn openai_embeddings_inner(
     // so the slot lives in this handler's scope — no SSE-pump hand-off needed.
     // The key is byte-identical to the chat path's so a single configured cap is
     // one shared budget across endpoints, not one budget per endpoint.
-    let wait = Duration::from_millis(cfg.concurrency_wait_ms as u64);
-    let _gw_slot = match state
-        .concurrency
-        .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
-        .await
+    let _gw_slot = match acquire_slot(
+        &state,
+        &ctx,
+        &cfg,
+        &gw_gate_key(&ctx),
+        cfg.max_concurrent_per_key,
+    )
+    .await
     {
         Ok(slot) => slot,
         Err(()) => return concurrency_rejected(&state, &ctx, format, Some(&model)),
@@ -2882,9 +2950,8 @@ async fn openai_embeddings_inner(
         }
     }
     .into_iter()
-    .filter(|candidate| {
-        candidate.provider.protocol == "openai" && !is_decision_only_candidate(candidate)
-    })
+    .filter(|candidate| may_speak(candidate, |protocol| protocol == "openai"))
+    .filter(|candidate| !is_decision_only_candidate(candidate))
     .collect();
     let lease_scope = ticket.as_ref().map(|ticket| {
         super::execute::ticket_lease_scope(
@@ -2900,7 +2967,7 @@ async fn openai_embeddings_inner(
                 .unwrap_or(""),
         )
     });
-    let candidates = match &ticket {
+    let mut candidates = match &ticket {
         Some(ticket) => expand_for_ticket(
             within_billing(ticket.may_change_payer, base),
             ticket.credential_affinity,
@@ -2923,6 +2990,8 @@ async fn openai_embeddings_inner(
             )),
         ),
     };
+    // A pool account may speak another protocol than its provider.
+    candidates.retain(|candidate| candidate.provider.protocol == "openai");
     if candidates.is_empty() {
         let status = if ticket.is_some() || crate::route_planner::model_is_known(&snapshot, &model)
         {
@@ -2952,7 +3021,7 @@ async fn openai_embeddings_inner(
         );
     }
 
-    let mut failures: Vec<String> = Vec::new();
+    let mut failures = WalkFailures::default();
     let candidates = attempts_of(&cfg, &snapshot, candidates);
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     // ADR-0188: embeddings are proxied model calls like any other, so with
@@ -2973,26 +3042,23 @@ async fn openai_embeddings_inner(
 
         // W1.2: per-upstream-key cap for THIS attempt; released when the loop
         // iteration ends (failover) or the handler returns (success).
-        let _up_slot = match state
-            .concurrency
-            .acquire(
-                &up_gate_key(candidate),
-                cfg.max_concurrent_per_upstream_key,
-                wait,
-            )
-            .await
+        let up_slot = match acquire_slot(
+            &state,
+            &ctx,
+            &cfg,
+            &up_gate_key(candidate),
+            cfg.max_concurrent_per_upstream_key,
+        )
+        .await
         {
             Ok(slot) => slot,
             Err(()) => {
-                failures.push(format!(
-                    "{}: upstream concurrency limit reached",
-                    candidate.provider.id
-                ));
+                failures.no_slot(candidate);
                 continue;
             }
         };
         // Counted whether or not a cap is set — this is the least-busy signal.
-        let _in_flight = state
+        let in_flight = state
             .in_flight
             .enter(source_provider_id(candidate), &candidate.model_id);
 
@@ -3095,17 +3161,16 @@ async fn openai_embeddings_inner(
         };
         let ledgered_booked = ledgered.is_some();
         attempts_made += 1;
+        failures.called = true;
 
+        let answer_by = answer_deadline(&cfg, false, tokio::time::Instant::now());
+        let mut call = SentCall::new(&state, &ctx, ledgered);
         let resp = match req.send().await {
             Ok(resp) => resp,
             Err(err) => {
                 let message = state.http.describe_failure(&err);
-                settle_attempt(
-                    &ledger_bridge,
-                    ledgered,
-                    crate::passthrough_ledger::AttemptOutcome::Failed(
-                        crate::passthrough_ledger::FailureClass::NotSent,
-                    ),
+                call.settle(
+                    send_failure_outcome(&err),
                     Default::default(),
                     Some(message.clone()),
                     !has_more_candidates,
@@ -3127,60 +3192,44 @@ async fn openai_embeddings_inner(
                     Some(attempt_index),
                     false,
                 );
+                // Nothing is running upstream while this request waits.
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
                     None,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
+                    has_more_candidates,
                 )
                 .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
+                failures.push(candidate, &message);
                 continue;
             }
         };
 
         let status = resp.status().as_u16();
         if status >= 400 {
-            let headers = resp.headers().clone();
-            let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
-            let unified = headers
-                .get("anthropic-ratelimit-unified-reset")
-                .and_then(|v| v.to_str().ok());
-            let text = resp.text().await.unwrap_or_default();
-            // W1.1 + W3.1: park / disable the pooled key so later requests (any
-            // endpoint) stop re-selecting it.
-            let retry_after_ms = record_upstream_cooldown(
-                &state,
-                &cfg,
-                candidate,
-                status,
-                retry_after,
-                unified,
-                &text,
-                now_ms,
-            );
-            let message = safe_upstream_error_summary(status, retry_after, &text);
-            // R4: authentication failures never switch credentials/providers
-            // unless a verified route ticket explicitly allows auth failover.
-            let auth_failure = status == 401 || status == 403;
-            let auth_failover_allowed = ctx
-                .ticket
-                .as_ref()
-                .is_some_and(|ticket| ticket.allow_auth_failover);
-            let will_retry = cfg.should_retry(status) && (!auth_failure || auth_failover_allowed);
+            let will_retry = retries_after(&cfg, &ctx, status);
             // An upstream error is a completed attempt with no bill: the
             // reservation goes back rather than being held against an answer
             // that will never arrive.
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Failed(
                     crate::passthrough_ledger::FailureClass::of_status(status),
                 ),
                 Default::default(),
                 Some(format!("HTTP {status}")),
                 !(will_retry && has_more_candidates),
+            );
+            let refusal = UpstreamRefusal::read(resp, answer_by).await;
+            // W1.1 + W3.1: park / disable the pooled key so later requests (any
+            // endpoint) stop re-selecting it.
+            let retry_after_ms = record_upstream_cooldown(&state, &cfg, candidate, &refusal, now_ms);
+            let message = safe_upstream_error_summary(
+                status,
+                refusal.header("retry-after"),
+                &refusal.text,
             );
             // Forward the cooldown window so the renderer breaker gets the same
             // dynamic backoff the chat path already feeds it.
@@ -3198,33 +3247,27 @@ async fn openai_embeddings_inner(
                 Some(attempt_index),
                 false,
             );
-            if will_retry {
+            if will_retry && !failures.is_only_answer(has_more_candidates) {
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
+                    has_more_candidates,
                 )
                 .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
+                failures.refused(candidate, &message, refusal.retry_after_ms(now_ms));
                 continue;
             }
-            let response = logged_error(
-                &state,
-                &ctx,
-                format,
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                "invalid_request_error",
-                &message,
-                Some(&model),
-            );
-            return with_ledger_headers(
-                response,
+            let response = with_ledger_headers(
+                upstream_error(&state, &ctx, format, &refusal, &message, &model),
                 &ledger_header,
                 attempts_made,
                 ledger_run_id.as_deref(),
             );
+            return response;
         }
 
         let upstream: Value = match resp.json().await {
@@ -3237,9 +3280,7 @@ async fn openai_embeddings_inner(
                 let message = format!("invalid upstream JSON: {err}");
                 // The input was sent and the provider bills for it; what we
                 // cannot say is how much. The money stays held until it is known.
-                settle_attempt(
-                    &ledger_bridge,
-                    ledgered,
+                call.settle(
                     crate::passthrough_ledger::AttemptOutcome::Unknown,
                     Default::default(),
                     Some(message.clone()),
@@ -3304,9 +3345,7 @@ async fn openai_embeddings_inner(
                 );
             }
         }
-        settle_attempt(
-            &ledger_bridge,
-            ledgered,
+        call.settle(
             crate::passthrough_ledger::AttemptOutcome::Succeeded,
             embeddings_usage(input_tokens),
             None,
@@ -3345,7 +3384,7 @@ async fn openai_embeddings_inner(
     }
 
     with_ledger_headers(
-        all_failed(&state, &ctx, format, &model, &failures),
+        failures.respond(&state, &ctx, format, &model),
         &ledger_header,
         attempts_made,
         ledger_run_id.as_deref(),
@@ -3516,17 +3555,22 @@ async fn systemone_decisions_inner(
         None
     };
 
-    let wait = Duration::from_millis(cfg.concurrency_wait_ms as u64);
-    let _gw_slot = match state
-        .concurrency
-        .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
-        .await
+    let _gw_slot = match acquire_slot(
+        &state,
+        &ctx,
+        &cfg,
+        &gw_gate_key(&ctx),
+        cfg.max_concurrent_per_key,
+    )
+    .await
     {
         Ok(slot) => slot,
         Err(()) => return (concurrency_rejected(&state, &ctx, format, Some(&model)), false),
     };
 
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let speaks_decisions =
+        |protocol: &str| matches!(protocol, "systemone" | "openai" | "responses");
     let base: Vec<Candidate> = match &ticket {
         Some(ticket) => {
             ticket_base_candidates(&snapshot, ticket, resolved.as_deref(), Some(&model))
@@ -3536,12 +3580,7 @@ async fn systemone_decisions_inner(
         }
     }
     .into_iter()
-    .filter(|candidate| {
-        matches!(
-            candidate.provider.protocol.as_str(),
-            "systemone" | "openai" | "responses"
-        )
-    })
+    .filter(|candidate| may_speak(candidate, speaks_decisions))
     .collect();
     let lease_scope = ticket.as_ref().map(|ticket| {
         super::execute::ticket_lease_scope(
@@ -3557,7 +3596,7 @@ async fn systemone_decisions_inner(
                 .unwrap_or(""),
         )
     });
-    let candidates = match &ticket {
+    let mut candidates = match &ticket {
         Some(ticket) => expand_for_ticket(
             within_billing(ticket.may_change_payer, base),
             ticket.credential_affinity,
@@ -3580,6 +3619,8 @@ async fn systemone_decisions_inner(
             )),
         ),
     };
+    // A pool account may speak another protocol than its provider.
+    candidates.retain(|candidate| speaks_decisions(&candidate.provider.protocol));
     if candidates.is_empty() {
         let status = if ticket.is_some() || crate::route_planner::model_is_known(&snapshot, &model)
         {
@@ -3610,7 +3651,7 @@ async fn systemone_decisions_inner(
         );
     }
 
-    let mut failures: Vec<String> = Vec::new();
+    let mut failures = WalkFailures::default();
     let candidates = attempts_of(&cfg, &snapshot, candidates);
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     let ledger_enabled =
@@ -3624,25 +3665,22 @@ async fn systemone_decisions_inner(
 
     for (attempt_index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
-        let _up_slot = match state
-            .concurrency
-            .acquire(
-                &up_gate_key(candidate),
-                cfg.max_concurrent_per_upstream_key,
-                wait,
-            )
-            .await
+        let up_slot = match acquire_slot(
+            &state,
+            &ctx,
+            &cfg,
+            &up_gate_key(candidate),
+            cfg.max_concurrent_per_upstream_key,
+        )
+        .await
         {
             Ok(slot) => slot,
             Err(()) => {
-                failures.push(format!(
-                    "{}: upstream concurrency limit reached",
-                    candidate.provider.id
-                ));
+                failures.no_slot(candidate);
                 continue;
             }
         };
-        let _in_flight = state
+        let in_flight = state
             .in_flight
             .enter(source_provider_id(candidate), &candidate.model_id);
 
@@ -3753,17 +3791,16 @@ async fn systemone_decisions_inner(
         };
         let ledgered_booked = ledgered.is_some();
         attempts_made += 1;
+        failures.called = true;
 
+        let answer_by = answer_deadline(&cfg, false, tokio::time::Instant::now());
+        let mut call = SentCall::new(&state, &ctx, ledgered);
         let resp = match req.send().await {
             Ok(resp) => resp,
             Err(err) => {
                 let message = state.http.describe_failure(&err);
-                settle_attempt(
-                    &ledger_bridge,
-                    ledgered,
-                    crate::passthrough_ledger::AttemptOutcome::Failed(
-                        crate::passthrough_ledger::FailureClass::NotSent,
-                    ),
+                call.settle(
+                    send_failure_outcome(&err),
                     Default::default(),
                     Some(message.clone()),
                     !has_more_candidates,
@@ -3782,47 +3819,29 @@ async fn systemone_decisions_inner(
                     Some(attempt_index),
                     false,
                 );
+                // Nothing is running upstream while this request waits.
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
                     None,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
+                    has_more_candidates,
                 )
                 .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
+                failures.push(candidate, &message);
                 continue;
             }
         };
 
         let status = resp.status().as_u16();
         if status >= 400 {
-            let headers = resp.headers().clone();
-            let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
-            let unified = headers
-                .get("anthropic-ratelimit-unified-reset")
-                .and_then(|v| v.to_str().ok());
-            let text = resp.text().await.unwrap_or_default();
-            let retry_after_ms = record_upstream_cooldown(
-                &state,
-                &cfg,
-                candidate,
-                status,
-                retry_after,
-                unified,
-                &text,
-                now_ms,
-            );
-            let message = safe_upstream_error_summary(status, retry_after, &text);
-            let auth_failure = status == 401 || status == 403;
-            let auth_failover_allowed = ctx
-                .ticket
-                .as_ref()
-                .is_some_and(|ticket| ticket.allow_auth_failover);
-            let will_retry = cfg.should_retry(status) && (!auth_failure || auth_failover_allowed);
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            let will_retry = retries_after(&cfg, &ctx, status);
+            // An upstream error is a completed attempt with no bill: the
+            // reservation goes back rather than being held against an answer
+            // that will never arrive.
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Failed(
                     crate::passthrough_ledger::FailureClass::of_status(status),
                 ),
@@ -3830,6 +3849,17 @@ async fn systemone_decisions_inner(
                 Some(format!("HTTP {status}")),
                 !(will_retry && has_more_candidates),
             );
+            let refusal = UpstreamRefusal::read(resp, answer_by).await;
+            // W1.1 + W3.1: park / disable the pooled key so later requests (any
+            // endpoint) stop re-selecting it.
+            let retry_after_ms = record_upstream_cooldown(&state, &cfg, candidate, &refusal, now_ms);
+            let message = safe_upstream_error_summary(
+                status,
+                refusal.header("retry-after"),
+                &refusal.text,
+            );
+            // Forward the cooldown window so the renderer breaker gets the same
+            // dynamic backoff the chat path already feeds it.
             emit_outcome_with_meta(
                 &state,
                 candidate,
@@ -3844,45 +3874,34 @@ async fn systemone_decisions_inner(
                 Some(attempt_index),
                 false,
             );
-            if will_retry {
+            if will_retry && !failures.is_only_answer(has_more_candidates) {
+                drop(up_slot);
+                drop(in_flight);
                 wait_before_retry(
                     &cfg,
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
+                    has_more_candidates,
                 )
                 .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
+                failures.refused(candidate, &message, refusal.retry_after_ms(now_ms));
                 continue;
             }
-            let response = logged_error(
-                &state,
-                &ctx,
-                format,
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                "invalid_request_error",
-                &message,
-                Some(&model),
+            let response = with_ledger_headers(
+                upstream_error(&state, &ctx, format, &refusal, &message, &model),
+                &ledger_header,
+                attempts_made,
+                ledger_run_id.as_deref(),
             );
-            return (
-                with_ledger_headers(
-                    response,
-                    &ledger_header,
-                    attempts_made,
-                    ledger_run_id.as_deref(),
-                ),
-                false,
-            );
+            return (response, false);
         }
 
         let upstream: Value = match resp.json().await {
             Ok(value) => value,
             Err(err) => {
                 let message = format!("invalid upstream JSON: {err}");
-                settle_attempt(
-                    &ledger_bridge,
-                    ledgered,
+                call.settle(
                     crate::passthrough_ledger::AttemptOutcome::Unknown,
                     Default::default(),
                     Some(message.clone()),
@@ -3925,9 +3944,8 @@ async fn systemone_decisions_inner(
 
         // SystemOne upstreams can report schema rejections inside HTTP 200 JSON
         // (e.g. `{ "code": -4003, "message": "request does not match configured schema" }`)
-        // without an `answers` object. Forward the upstream JSON faithfully,
-        // release any route-ticket token reservation (since middleware only
-        // auto-releases non-2xx responses), and record failure metrics/outcomes.
+        // without an `answers` object. Forward the upstream JSON faithfully and
+        // record it as the refusal it is: the ticket's hold goes back.
         let schema_error = (!upstream.get("answers").is_some_and(Value::is_object)).then(|| {
             let code = upstream
                 .get("code")
@@ -3939,12 +3957,7 @@ async fn systemone_decisions_inner(
             format!("upstream schema error (code {code}): {detail}")
         });
         if let Some(error_msg) = schema_error {
-            if ctx.ticket.is_some() {
-                state.tickets.release_reservation(&ctx.request_id);
-            }
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Failed(
                     crate::passthrough_ledger::FailureClass::InvalidRequest,
                 ),
@@ -4024,9 +4037,7 @@ async fn systemone_decisions_inner(
                 );
             }
         }
-        settle_attempt(
-            &ledger_bridge,
-            ledgered,
+        call.settle(
             crate::passthrough_ledger::AttemptOutcome::Succeeded,
             systemone_usage(input_tokens, output_tokens),
             None,
@@ -4069,7 +4080,7 @@ async fn systemone_decisions_inner(
 
     (
         with_ledger_headers(
-            all_failed(&state, &ctx, format, &model, &failures),
+            failures.respond(&state, &ctx, format, &model),
             &ledger_header,
             attempts_made,
             ledger_run_id.as_deref(),
@@ -4181,27 +4192,30 @@ fn safe_upstream_error_summary(status: u16, retry_after: Option<&str>, body: &st
         summary.push_str(&format!(" retry-after: {ra}"));
     }
     if let Ok(parsed) = serde_json::from_str::<Value>(body) {
-        let code = ["/error/code", "/error/type", "/error/status"]
-            .into_iter()
-            .find_map(|ptr| {
-                parsed
-                    .pointer(ptr)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| {
-                        !value.is_empty()
-                            && value.len() <= 64
-                            && value.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-                            })
-                            && cognia_net::outbound_pii::has_no_leaking_pii(value)
-                    })
-            });
-        if let Some(code) = code {
+        if let Some(code) = safe_error_code(&parsed) {
             summary.push_str(&format!(": {code}"));
         }
     }
     summary
+}
+
+/// The short machine-readable reason in an upstream's error document.
+fn safe_error_code(body: &Value) -> Option<&str> {
+    ["/error/code", "/error/type", "/error/status"]
+        .into_iter()
+        .find_map(|ptr| {
+            body.pointer(ptr)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| {
+                    !value.is_empty()
+                        && value.len() <= 64
+                        && value.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        })
+                        && cognia_net::outbound_pii::has_no_leaking_pii(value)
+                })
+        })
 }
 
 // ---- responses handler ------------------------------------------------------
@@ -4361,31 +4375,23 @@ async fn openai_responses(
             Some(&model),
         );
     }
-    // Whether every candidate, or at least one, is a native Responses
-    // upstream.
-    let (native, any_native) = state
-        .snapshot
-        .read()
-        .as_ref()
-        .map(|snapshot| {
-            let model = body["model"].as_str().unwrap_or("");
-            let candidates = if let Some(ticket) = &ctx.ticket {
-                ticket_base_candidates(
-                    snapshot,
-                    ticket,
-                    ticket.resolve_model(model).as_deref(),
-                    Some(model),
-                )
-            } else {
-                resolve_candidates(snapshot, model)
-            };
-            let is_native = |c: &Candidate| c.provider.protocol == "responses";
-            (
-                !candidates.is_empty() && candidates.iter().all(is_native),
-                candidates.iter().any(is_native),
+    // Whether any candidate may be a native Responses upstream.
+    let any_native = state.snapshot.read().as_ref().is_some_and(|snapshot| {
+        let model = body["model"].as_str().unwrap_or("");
+        let candidates = if let Some(ticket) = &ctx.ticket {
+            ticket_base_candidates(
+                snapshot,
+                ticket,
+                ticket.resolve_model(model).as_deref(),
+                Some(model),
             )
-        })
-        .unwrap_or((false, false));
+        } else {
+            resolve_candidates(snapshot, model)
+        };
+        candidates
+            .iter()
+            .any(|candidate| may_speak(candidate, |protocol| protocol == "responses"))
+    });
     let compensated_search =
         state.config.read().bridge_models.search.is_some() && bridges::has_search(&body);
     // Review F14: what only a native upstream can serve is refused here only
@@ -4485,9 +4491,7 @@ async fn openai_responses(
         .map(str::to_string);
     let native = response
         .headers()
-        .get("x-cognia-upstream-responses")
-        .is_some()
-        || (native && !stream);
+        .contains_key("x-cognia-upstream-responses");
     if !stream {
         let bytes = match axum::body::to_bytes(response.into_body(), BODY_LIMIT_BYTES).await {
             Ok(bytes) => bytes,
@@ -4588,7 +4592,7 @@ async fn openai_responses(
         );
         return Json(converted).into_response();
     }
-    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(16);
+    let (client, client_body) = ClientFeed::new(16, state.config.read().stream_idle_timeout());
     let task_state = state.clone();
     let task_ctx = ctx.clone();
     spawn_request_task(&state.clone(), &ctx.clone(), async move {
@@ -4605,7 +4609,7 @@ async fn openai_responses(
             .with_namespaces(namespaces);
         if !native {
             for frame in encoder.start() {
-                if tx.send(Bytes::from(frame)).await.is_err() {
+                if !client.send(Ok(Bytes::from(frame))).await {
                     client_gone = true;
                     break;
                 }
@@ -4615,7 +4619,7 @@ async fn openai_responses(
             loop {
                 let next = tokio::select! {
                     biased;
-                    _ = tx.closed() => {
+                    _ = client.closed() => {
                         client_gone = true;
                         break;
                     }
@@ -4659,7 +4663,7 @@ async fn openai_responses(
                                     }
                                 }
                             }
-                            if tx.send(bytes).await.is_err() {
+                            if !client.send(Ok(bytes)).await {
                                 client_gone = true;
                                 break;
                             }
@@ -4670,7 +4674,7 @@ async fn openai_responses(
                         }
                         for payload in deframer.push(&bytes) {
                             for frame in encoder.push(&payload) {
-                                if tx.send(Bytes::from(frame)).await.is_err() {
+                                if !client.send(Ok(Bytes::from(frame))).await {
                                     client_gone = true;
                                     break;
                                 }
@@ -4727,7 +4731,7 @@ async fn openai_responses(
                             }
                         } else if let Some(payload) = deframer.finish() {
                             for frame in encoder.push(&payload) {
-                                if tx.send(Bytes::from(frame)).await.is_err() {
+                                if !client.send(Ok(Bytes::from(frame))).await {
                                     client_gone = true;
                                     break;
                                 }
@@ -4750,7 +4754,7 @@ async fn openai_responses(
             } else if client_gone && !native_delivered_end {
                 (
                     StreamTerminalOutcome::Cancelled,
-                    Some("client disconnected".to_string()),
+                    Some(client.gone_reason().to_string()),
                     native_usage,
                 )
             } else if !native_completed {
@@ -4774,7 +4778,7 @@ async fn openai_responses(
                     if frame.contains("event: response.failed") {
                         failed_frame = true;
                     }
-                    if tx.send(Bytes::from(frame)).await.is_err() {
+                    if !client.send(Ok(Bytes::from(frame))).await {
                         client_gone = true;
                         break;
                     }
@@ -4790,10 +4794,7 @@ async fn openai_responses(
                     privacy_replacements,
                 );
             }
-            let usage_pair = (
-                encoder.response["usage"]["input_tokens"].as_u64(),
-                encoder.response["usage"]["output_tokens"].as_u64(),
-            );
+            let usage_pair = (encoder.usage.input_tokens, encoder.usage.output_tokens);
             let resp_status = encoder.response["status"].as_str();
             if cut || failed_frame || resp_status == Some("failed") {
                 let reason = encoder.response["error"]["message"]
@@ -4804,7 +4805,7 @@ async fn openai_responses(
             } else if client_gone && !translated_delivered_end {
                 (
                     StreamTerminalOutcome::Cancelled,
-                    Some("client disconnected".to_string()),
+                    Some(client.gone_reason().to_string()),
                     usage_pair,
                 )
             } else {
@@ -4835,12 +4836,7 @@ async fn openai_responses(
             None,
         );
     });
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv()
-            .await
-            .map(|bytes| (Ok::<_, std::io::Error>(bytes), rx))
-    });
-    sse_response(Body::from_stream(stream))
+    sse_response(client_body)
 }
 
 fn no_snapshot_error(format: InboundFormat) -> Response {
@@ -4881,6 +4877,75 @@ fn org_usage_refusal(reset_at: i64) -> Response {
     }}))).into_response();
     response.headers_mut().insert("x-should-retry", HeaderValue::from_static("false"));
     response
+}
+
+/// What a ticket refused after the request was let in, in the shape the
+/// entrance uses for the same refusal. `exhausted` names the budget that is
+/// spent.
+fn ticket_refusal(format: InboundFormat, refused: TicketReject, exhausted: &str) -> Response {
+    match refused {
+        TicketReject::MemberUsageCapReached { reset_at } => org_usage_refusal(reset_at),
+        TicketReject::MemberUsageUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(error_body(format, "member_usage_unavailable", MEMBER_USAGE_UNAVAILABLE_MESSAGE)),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(error_body(format, "insufficient_quota", exhausted)),
+        )
+            .into_response(),
+    }
+}
+
+/// An upstream's refusal for a client that speaks another protocol, or that
+/// cannot be given the original body: the same status, its machine-readable
+/// reason and its retry headers, without the provider's own text.
+fn upstream_error(
+    state: &AppState,
+    ctx: &ReqCtx,
+    format: InboundFormat,
+    refusal: &UpstreamRefusal,
+    summary: &str,
+    model: &str,
+) -> Response {
+    let status = refusal.status_code();
+    emit_request_log_ctx(
+        state.host.as_ref(),
+        ctx,
+        Some(model),
+        None,
+        status.as_u16(),
+        ctx.started_at.elapsed().as_millis() as u64,
+        None,
+        None,
+        Some(summary),
+        false,
+        None,
+    );
+    let mut body = error_body(format, error_type_of(refusal.status), summary);
+    let upstream = serde_json::from_str::<Value>(&refusal.text).unwrap_or_default();
+    if let Some(code) = safe_error_code(&upstream) {
+        body["error"]["code"] = json!(code);
+    }
+    for field in ["resetAt", "resets_at"] {
+        if let Some(reset) = upstream["error"][field].as_i64() {
+            body["error"][field] = json!(reset);
+        }
+    }
+    with_upstream_headers((status, Json(body)).into_response(), &refusal.headers)
+}
+
+/// The error type both OpenAI and Anthropic clients know for a status.
+fn error_type_of(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        503 | 529 => "overloaded_error",
+        500..=599 => "api_error",
+        _ => "invalid_request_error",
+    }
 }
 
 /// Emit a durable request-log row and return the inbound error response.
@@ -4929,33 +4994,69 @@ fn proxy_refused(
     )
 }
 
-/// The "every candidate failed" 502 terminal.
-fn all_failed(
-    state: &AppState,
-    ctx: &ReqCtx,
-    format: InboundFormat,
-    model: &str,
-    failures: &[String],
-) -> Response {
-    let message = format!("every candidate failed: {}", failures.join(" | "));
-    emit_request_log_ctx(
-        state.host.as_ref(),
-        ctx,
-        Some(model),
-        None,
-        StatusCode::BAD_GATEWAY.as_u16(),
-        ctx.started_at.elapsed().as_millis() as u64,
-        None,
-        None,
-        Some(&message),
-        false,
-        None,
-    );
-    (
-        StatusCode::BAD_GATEWAY,
-        Json(error_body(format, "api_error", &message)),
-    )
-        .into_response()
+/// Why no candidate has answered yet, and what that means for the client when
+/// none does.
+#[derive(Default)]
+struct WalkFailures {
+    reasons: Vec<String>,
+    /// A candidate was passed over because its upstream key had no free slot.
+    at_capacity: bool,
+    /// An upstream was called.
+    called: bool,
+    /// The soonest any upstream said it will take a request again.
+    retry_after_ms: Option<i64>,
+}
+
+impl WalkFailures {
+    fn push(&mut self, candidate: &Candidate, reason: &str) {
+        self.reasons.push(format!("{}: {reason}", candidate.provider.id));
+    }
+
+    /// Whether the refusal at hand is all there is to report. Then the client
+    /// gets it as it is, with its status and its own hint when to come back,
+    /// instead of a 502 that only quotes it.
+    fn is_only_answer(&self, has_more_candidates: bool) -> bool {
+        !has_more_candidates && self.reasons.is_empty()
+    }
+
+    fn no_slot(&mut self, candidate: &Candidate) {
+        self.push(candidate, "upstream concurrency limit reached");
+        self.at_capacity = true;
+    }
+
+    fn refused(&mut self, candidate: &Candidate, reason: &str, retry_after_ms: Option<i64>) {
+        self.push(candidate, reason);
+        self.retry_after_ms = match (self.retry_after_ms, retry_after_ms) {
+            (Some(known), Some(new)) => Some(known.min(new)),
+            (known, new) => known.or(new),
+        };
+    }
+
+    /// The answer when every candidate failed. Waiting in this gateway's own
+    /// queue is no upstream failure, so a request that was never sent for lack
+    /// of a slot is told to come back instead of a 502.
+    fn respond(&self, state: &AppState, ctx: &ReqCtx, format: InboundFormat, model: &str) -> Response {
+        if self.at_capacity && !self.called {
+            return capacity_refusal(
+                state,
+                ctx,
+                format,
+                Some(model),
+                &format!("concurrency limit reached for every upstream of \"{model}\" ({})", self.reasons.join(" | ")),
+            );
+        }
+        let message = format!("every candidate failed: {}", self.reasons.join(" | "));
+        let response = logged_error(
+            state,
+            ctx,
+            format,
+            StatusCode::BAD_GATEWAY,
+            "api_error",
+            &message,
+            Some(model),
+        );
+        with_retry_after(response, self.retry_after_ms)
+    }
 }
 
 /// Enforce gateway model exposure + the calling key's allowlist. Returns
@@ -5011,15 +5112,13 @@ fn record_upstream_cooldown(
     state: &AppState,
     cfg: &GatewayConfig,
     candidate: &Candidate,
-    status: u16,
-    retry_after: Option<&str>,
-    unified_reset: Option<&str>,
-    body: &str,
+    refusal: &UpstreamRefusal,
     now_ms: i64,
 ) -> Option<i64> {
+    let status = refusal.status;
     candidate.provider.api_key.as_deref()?;
     let api_key = super::execute::candidate_cooldown_key(candidate);
-    if let Some(reason) = cooldown::permanent_failure_reason(status, body, &cfg.disable_keywords) {
+    if let Some(reason) = cooldown::permanent_failure_reason(status, &refusal.text, &cfg.disable_keywords) {
         cooldown::record_permanent(
             &state.key_cooldown,
             source_provider_id(candidate),
@@ -5030,8 +5129,8 @@ fn record_upstream_cooldown(
     }
     let ms = cooldown::cooldown_ms_from_headers(
         status,
-        retry_after,
-        unified_reset,
+        refusal.header("retry-after"),
+        refusal.header("anthropic-ratelimit-unified-reset"),
         cfg.cooldown_fallback_secs,
         cfg.overload_cooldown_secs,
         now_ms,
@@ -5051,8 +5150,61 @@ fn record_upstream_cooldown(
 /// Chat, embeddings and responses MUST derive this identically — a single
 /// configured `maxConcurrentPerKey` is one budget shared across every endpoint,
 /// and three hand-copied `format!` literals would silently split it into three.
+///
+/// A ticket has no API key. One that was minted for an organization member
+/// counts for that person, whichever of their sessions it serves, so one
+/// member cannot take the whole limit from the others. All other tickets are
+/// the host's own work and share one.
 fn gw_gate_key(ctx: &ReqCtx) -> String {
-    format!("gw:{}", ctx.key_id.as_deref().unwrap_or("_"))
+    if let Some(key_id) = &ctx.key_id {
+        return format!("gw:{key_id}");
+    }
+    match ctx.ticket.as_ref().and_then(|ticket| ticket.member.as_ref()) {
+        Some(member) => format!("gw:member:{}:{}", member.org_id, member.user_id),
+        None => "gw:_".into(),
+    }
+}
+
+/// Whether a refusal with this status moves the walk to the next candidate.
+///
+/// R4: authentication failures never switch credentials/providers unless a
+/// verified route ticket explicitly allows auth failover.
+fn retries_after(cfg: &GatewayConfig, ctx: &ReqCtx, status: u16) -> bool {
+    cfg.should_retry(status)
+        && (!matches!(status, 401 | 403)
+            || ctx
+                .ticket
+                .as_ref()
+                .is_some_and(|ticket| ticket.allow_auth_failover))
+}
+
+/// Drop the candidates a request cannot be translated for, and name each of
+/// their providers once among the reasons.
+fn leave_out_untranslatable(
+    candidates: &mut Vec<Candidate>,
+    failures: &mut WalkFailures,
+    reason: &str,
+    stays: impl Fn(&Candidate) -> bool,
+) {
+    let mut named = std::collections::BTreeSet::new();
+    candidates.retain(|candidate| {
+        let stays = stays(candidate);
+        if !stays && named.insert(candidate.provider.id.clone()) {
+            failures.push(candidate, &format!("not translatable: {reason}"));
+        }
+        stays
+    });
+}
+
+/// Whether a candidate, or an account its pool may put in its place, speaks a
+/// protocol. An account can have a protocol of its own.
+fn may_speak(candidate: &Candidate, speaks: impl Fn(&str) -> bool) -> bool {
+    speaks(&candidate.provider.protocol)
+        || candidate.provider.subscription_pool.as_ref().is_some_and(|pool| {
+            pool.accounts
+                .iter()
+                .any(|account| account.protocol.as_deref().is_some_and(&speaks))
+        })
 }
 
 fn source_provider_id(candidate: &Candidate) -> &str {
@@ -5130,15 +5282,55 @@ fn concurrency_rejected(
     format: InboundFormat,
     model: Option<&str>,
 ) -> Response {
-    logged_error(
+    capacity_refusal(
+        state,
+        ctx,
+        format,
+        model,
+        "concurrency limit reached — too many in-flight requests for this key",
+    )
+}
+
+/// A refusal for lack of a free slot. The request has waited for the configured
+/// time without one, so that is also the first time worth trying again.
+fn capacity_refusal(
+    state: &AppState,
+    ctx: &ReqCtx,
+    format: InboundFormat,
+    model: Option<&str>,
+    message: &str,
+) -> Response {
+    let wait_ms = i64::from(state.config.read().concurrency_wait_ms);
+    let response = logged_error(
         state,
         ctx,
         format,
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limit_error",
-        "concurrency limit reached — too many in-flight requests for this key",
+        message,
         model,
-    )
+    );
+    with_retry_after(response, Some(wait_ms.max(1_000)))
+}
+
+/// Wait for a free slot. Every wait of one request counts against the same
+/// `concurrencyWaitMs`: with several candidates at their limit it would
+/// otherwise queue that long for each of them.
+async fn acquire_slot(
+    state: &AppState,
+    ctx: &ReqCtx,
+    cfg: &GatewayConfig,
+    key: &str,
+    cap: u32,
+) -> Result<Slot, ()> {
+    let allowed = Duration::from_millis(u64::from(cfg.concurrency_wait_ms));
+    let left = allowed.saturating_sub(*ctx.queued_for.lock());
+    let started = tokio::time::Instant::now();
+    let slot = state.concurrency.acquire(key, cap, left).await;
+    let waited = started.elapsed();
+    *ctx.queued_for.lock() += waited;
+    crate::metrics::record_queue_wait(&ctx.route, waited);
+    slot
 }
 
 fn route_retry_after_ms(
@@ -5406,17 +5598,14 @@ struct AttemptSendCancelGuard {
     send_started: Instant,
     attempt_index: usize,
     stream: bool,
-    ledger_bridge: std::sync::Arc<dyn crate::brain_bridge::BrainBridge>,
-    ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
     ledgered_booked: bool,
     request_settled: Arc<std::sync::atomic::AtomicBool>,
     armed: bool,
 }
 
 impl AttemptSendCancelGuard {
-    fn disarm(mut self) -> Option<crate::passthrough_ledger::LedgeredAttempt> {
+    fn disarm(mut self) {
         self.armed = false;
-        self.ledgered.take()
     }
 }
 
@@ -5430,14 +5619,6 @@ impl Drop for AttemptSendCancelGuard {
             &self.ctx.route,
             "client_cancelled",
             self.send_started.elapsed(),
-        );
-        settle_attempt(
-            &self.ledger_bridge,
-            self.ledgered.take(),
-            crate::passthrough_ledger::AttemptOutcome::Unknown,
-            Default::default(),
-            Some(reason.to_string()),
-            true,
         );
         emit_outcome_with_meta(
             &self.state,
@@ -5657,24 +5838,12 @@ async fn handle_chat_once_inner(
     // W1.2: gateway-key in-flight cap for the whole request. Held until the
     // response completes — moved into the streaming task below so it releases at
     // stream end, not at this handler's return.
-    let wait = Duration::from_millis(cfg.concurrency_wait_ms as u64);
     let gw_slot = if ctx.gateway_slot.is_some() {
         Slot::Unlimited
     } else {
-        let gw_queue_started = Instant::now();
-        match state
-            .concurrency
-            .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
-            .await
-        {
-            Ok(slot) => {
-                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
-                slot
-            }
-            Err(()) => {
-                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
-                return concurrency_rejected(&state, &ctx, format, Some(&model));
-            }
+        match acquire_slot(&state, &ctx, &cfg, &gw_gate_key(&ctx), cfg.max_concurrent_per_key).await {
+            Ok(slot) => slot,
+            Err(()) => return concurrency_rejected(&state, &ctx, format, Some(&model)),
         }
     };
 
@@ -5710,27 +5879,27 @@ async fn handle_chat_once_inner(
         )
     });
 
-    let serves_natively = |c: &Candidate| {
-        c.provider.protocol == format.protocol_name()
-            || (format == InboundFormat::Gemini && c.provider.protocol == "gemini")
+    let speaks_natively = |protocol: &str| {
+        protocol == format.protocol_name()
+            || (format == InboundFormat::Gemini && protocol == "gemini")
     };
-    // Why the candidates that need translation were left out: the first
-    // entries of the error when every candidate that was tried fails.
-    let mut failures: Vec<String> = Vec::new();
-    let (base, ir) = if base.iter().all(serves_natively) {
-        (base, None)
-    } else {
+    // A request the IR cannot carry is refused only when no candidate takes it
+    // as it is. The candidates it cannot be translated for are left out here,
+    // before the walk decides who pays, so that they keep nobody else out.
+    let mut failures = WalkFailures::default();
+    let mut base = base;
+    let mut ir = None;
+    if !base
+        .iter()
+        .all(|candidate| speaks_natively(&candidate.provider.protocol))
+    {
         match request_to_ir(format, &body) {
-            Ok(ir) => (base, Some(ir)),
-            // Review F14: a request the IR cannot carry is refused only when
-            // no candidate takes it as it is. It used to be refused outright
-            // whenever any candidate needed translation, so adding a
-            // cross-protocol fallback took requests away from a native
-            // primary that served them.
+            Ok(translated) => ir = Some(translated),
             Err(err) => {
-                let (native, translated): (Vec<_>, Vec<_>) =
-                    base.into_iter().partition(serves_natively);
-                if native.is_empty() {
+                leave_out_untranslatable(&mut base, &mut failures, &err.reason, |candidate| {
+                    may_speak(candidate, speaks_natively)
+                });
+                if base.is_empty() {
                     return logged_error(
                         &state,
                         &ctx,
@@ -5741,21 +5910,11 @@ async fn handle_chat_once_inner(
                         Some(&model),
                     );
                 }
-                let mut named = std::collections::BTreeSet::new();
-                for candidate in &translated {
-                    if named.insert(candidate.provider.id.clone()) {
-                        failures.push(format!(
-                            "{}: not translatable: {}",
-                            candidate.provider.id, err.reason
-                        ));
-                    }
-                }
-                (native, None)
             }
         }
-    };
+    }
 
-    let candidates = match &ticket {
+    let mut candidates = match &ticket {
         Some(ticket) => expand_for_ticket(
             within_billing(ticket.may_change_payer, base),
             ticket.credential_affinity,
@@ -5804,6 +5963,34 @@ async fn handle_chat_once_inner(
         );
     }
 
+    // A pool replaces its provider with one of its accounts, and an account may
+    // speak another protocol. What needs translation is only known now.
+    if ir.is_none()
+        && !candidates
+            .iter()
+            .all(|candidate| speaks_natively(&candidate.provider.protocol))
+    {
+        match request_to_ir(format, &body) {
+            Ok(translated) => ir = Some(translated),
+            Err(err) => {
+                leave_out_untranslatable(&mut candidates, &mut failures, &err.reason, |candidate| {
+                    speaks_natively(&candidate.provider.protocol)
+                });
+                if candidates.is_empty() {
+                    return logged_error(
+                        &state,
+                        &ctx,
+                        format,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request_error",
+                        &err.reason,
+                        Some(&model),
+                    );
+                }
+            }
+        }
+    }
+
     // ADR-0090: cross-protocol translation may drop/merge fields — surface
     // every recorded loss as a trace event (never in response bodies).
     if let Some(ir) = &ir {
@@ -5838,26 +6025,18 @@ async fn handle_chat_once_inner(
         // W1.2: per-upstream-key in-flight cap for THIS attempt. On failover the
         // slot drops here (released); on success it is kept alive (buffered) or
         // moved into the streaming task.
-        let queue_started = Instant::now();
-        let up_slot = match state
-            .concurrency
-            .acquire(
-                &up_gate_key(candidate),
-                cfg.max_concurrent_per_upstream_key,
-                wait,
-            )
-            .await
+        let up_slot = match acquire_slot(
+            &state,
+            &ctx,
+            &cfg,
+            &up_gate_key(candidate),
+            cfg.max_concurrent_per_upstream_key,
+        )
+        .await
         {
-            Ok(slot) => {
-                crate::metrics::record_queue_wait(&ctx.route, queue_started.elapsed());
-                slot
-            }
+            Ok(slot) => slot,
             Err(()) => {
-                crate::metrics::record_queue_wait(&ctx.route, queue_started.elapsed());
-                failures.push(format!(
-                    "{}: upstream concurrency limit reached",
-                    candidate.provider.id
-                ));
+                failures.no_slot(candidate);
                 continue;
             }
         };
@@ -5867,22 +6046,9 @@ async fn handle_chat_once_inner(
             .in_flight
             .enter(source_provider_id(candidate), &candidate.model_id);
 
-        let passthrough = candidate.provider.protocol == format.protocol_name()
-            || (format == InboundFormat::Gemini && candidate.provider.protocol == "gemini");
-        let mut upstream_body = if passthrough {
-            let mut next = rewrite_model(&body, &candidate.model_id);
-            if format == InboundFormat::OpenAiResponses {
-                if let Some(continuation) = &ctx.responses_continuation {
-                    let deployment = candidate_response_deployment(candidate);
-                    if continuation.native_deployment.as_deref() == Some(deployment.as_str()) {
-                        next["previous_response_id"] = json!(continuation.previous_response_id);
-                        next["input"] = json!(continuation.incremental_input);
-                    }
-                }
-            }
-            next
-        } else {
-            let mut ir = ir.clone().expect("ir computed for translated pairs");
+        let passthrough = speaks_natively(&candidate.provider.protocol);
+        let mut upstream_body = if let Some(ir) = ir.as_ref().filter(|_| !passthrough) {
+            let mut ir = ir.clone();
             ir.model = candidate.model_id.clone();
             if ir.reasoning_effort.is_some()
                 && ((format == InboundFormat::AnthropicMessages)
@@ -5915,10 +6081,22 @@ async fn handle_chat_once_inner(
                             Some(&model),
                         );
                     }
-                    failures.push(format!("{}: {}", candidate.provider.id, err.reason));
+                    failures.push(candidate, &err.reason);
                     continue;
                 }
             }
+        } else {
+            let mut next = rewrite_model(&body, &candidate.model_id);
+            if format == InboundFormat::OpenAiResponses {
+                if let Some(continuation) = &ctx.responses_continuation {
+                    let deployment = candidate_response_deployment(candidate);
+                    if continuation.native_deployment.as_deref() == Some(deployment.as_str()) {
+                        next["previous_response_id"] = json!(continuation.previous_response_id);
+                        next["input"] = json!(continuation.incremental_input);
+                    }
+                }
+            }
+            next
         };
         upstream_body =
             match privacy::prepare_provider_body(&state, &ctx, candidate, upstream_body).await {
@@ -5975,25 +6153,27 @@ async fn handle_chat_once_inner(
                     }
                 }
                 Ok(None) => {}
-                Err(TicketReject::MemberUsageCapReached { reset_at }) => {
-                    let _ = logged_error(&state, &ctx, format, StatusCode::TOO_MANY_REQUESTS,
-                        "member_usage_cap_reached", MEMBER_USAGE_CAP_MESSAGE, Some(&model));
-                    return org_usage_refusal(reset_at);
-                }
-                Err(TicketReject::MemberUsageUnavailable) => {
-                    return logged_error(&state, &ctx, format, StatusCode::SERVICE_UNAVAILABLE,
-                        "member_usage_unavailable", MEMBER_USAGE_UNAVAILABLE_MESSAGE, Some(&model));
-                }
-                Err(_) => {
-                    return logged_error(
-                        &state,
+                Err(refused) => {
+                    let response =
+                        ticket_refusal(format, refused, "route ticket token budget exhausted");
+                    emit_request_log_ctx(
+                        state.host.as_ref(),
                         &ctx,
-                        format,
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "insufficient_quota",
-                        "route ticket token budget exhausted",
                         Some(&model),
-                    )
+                        None,
+                        response.status().as_u16(),
+                        ctx.started_at.elapsed().as_millis() as u64,
+                        None,
+                        None,
+                        Some(match refused {
+                            TicketReject::MemberUsageCapReached { .. } => MEMBER_USAGE_CAP_MESSAGE,
+                            TicketReject::MemberUsageUnavailable => MEMBER_USAGE_UNAVAILABLE_MESSAGE,
+                            _ => "route ticket token budget exhausted",
+                        }),
+                        false,
+                        None,
+                    );
+                    return response;
                 }
             }
         }
@@ -6106,8 +6286,10 @@ async fn handle_chat_once_inner(
         };
         let ledgered_booked = ledgered.is_some();
         attempts_made += 1;
+        failures.called = true;
 
         let send_started = Instant::now();
+        let answer_by = answer_deadline(&cfg, stream, tokio::time::Instant::now());
         let attempt_cancel_guard = AttemptSendCancelGuard {
             state: state.clone(),
             ctx: ctx.clone(),
@@ -6118,170 +6300,93 @@ async fn handle_chat_once_inner(
             send_started,
             attempt_index,
             stream,
-            ledger_bridge: ledger_bridge.clone(),
-            ledgered,
             ledgered_booked,
             request_settled: request_settled.clone(),
             armed: true,
         };
-        let send_result: Result<reqwest::Response, (&'static str, String, crate::passthrough_ledger::AttemptOutcome)> = if stream {
-            if let Some(header_limit) = cfg.stream_header_timeout() {
-                match tokio::time::timeout(header_limit, req.send()).await {
-                    Ok(Ok(resp)) => Ok(resp),
-                    Ok(Err(err)) => {
-                        let (kind, outcome) = if err.is_connect() {
-                            (
-                                "connect_error",
-                                crate::passthrough_ledger::AttemptOutcome::Failed(
-                                    crate::passthrough_ledger::FailureClass::NotSent,
-                                ),
-                            )
-                        } else {
-                            (
-                                "send_error",
-                                crate::passthrough_ledger::AttemptOutcome::Unknown,
-                            )
-                        };
-                        Err((kind, state.http.describe_failure(&err), outcome))
-                    }
-                    Err(_) => Err((
-                        "header_timeout",
-                        format!(
-                            "upstream response header timeout after {}s",
-                            header_limit.as_secs()
-                        ),
-                        crate::passthrough_ledger::AttemptOutcome::Unknown,
-                    )),
-                }
-            } else {
-                req.send().await.map_err(|err| {
-                    let (kind, outcome) = if err.is_connect() {
-                        (
-                            "connect_error",
-                            crate::passthrough_ledger::AttemptOutcome::Failed(
-                                crate::passthrough_ledger::FailureClass::NotSent,
-                            ),
-                        )
-                    } else {
-                        (
-                            "send_error",
-                            crate::passthrough_ledger::AttemptOutcome::Unknown,
-                        )
-                    };
-                    (kind, state.http.describe_failure(&err), outcome)
-                })
-            }
-        } else {
-            req.send().await.map_err(|err| {
-                let (kind, outcome) = if err.is_connect() {
-                    (
-                        "connect_error",
-                        crate::passthrough_ledger::AttemptOutcome::Failed(
-                            crate::passthrough_ledger::FailureClass::NotSent,
-                        ),
-                    )
-                } else {
-                    (
-                        "send_error",
-                        crate::passthrough_ledger::AttemptOutcome::Unknown,
-                    )
-                };
-                (kind, state.http.describe_failure(&err), outcome)
-            })
+        let mut call = SentCall::new(&state, &ctx, ledgered);
+        let header_limit = cfg.stream_header_timeout().filter(|_| stream);
+        let sent = match header_limit {
+            Some(limit) => tokio::time::timeout(limit, req.send()).await,
+            None => Ok(req.send().await),
         };
-        let ledgered = attempt_cancel_guard.disarm();
-        let resp = match send_result {
-            Ok(resp) => {
-                crate::metrics::record_upstream_headers(
-                    &ctx.route,
-                    if resp.status().is_success() { "ok" } else { "http_error" },
-                    send_started.elapsed(),
-                );
-                resp
-            }
-            Err((header_outcome, message, ledger_outcome)) => {
-                crate::metrics::record_upstream_headers(
-                    &ctx.route,
-                    header_outcome,
-                    send_started.elapsed(),
-                );
-                settle_attempt(
-                    &ledger_bridge,
-                    ledgered,
-                    ledger_outcome,
-                    Default::default(),
-                    Some(message.clone()),
-                    !has_more_candidates,
-                );
-                emit_outcome_with_meta(
-                    &state,
-                    candidate,
-                    false,
-                    started,
-                    None,
-                    Some(&message),
-                    None,
-                    Some(&session_id),
-                    Some(&ctx.request_id),
-                    ledgered_booked,
-                    Some(attempt_index),
-                    false,
-                );
-                // Release upstream concurrency slot and in-flight count before sleeping.
-                drop(up_slot);
-                drop(in_flight);
-                wait_before_retry(
-                    &cfg,
-                    attempt_index,
-                    None,
-                    &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
-                )
-                .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
-                continue;
-            }
+        attempt_cancel_guard.disarm();
+        let (header_outcome, message, outcome) = match &sent {
+            Ok(Ok(resp)) if resp.status().is_success() => ("ok", String::new(), None),
+            Ok(Ok(_)) => ("http_error", String::new(), None),
+            Ok(Err(err)) => (
+                if err.is_connect() { "connect_error" } else { "send_error" },
+                state.http.describe_failure(err),
+                Some(send_failure_outcome(err)),
+            ),
+            Err(_) => (
+                "header_timeout",
+                format!(
+                    "upstream response header timeout after {}s",
+                    header_limit.unwrap_or_default().as_secs()
+                ),
+                Some(crate::passthrough_ledger::AttemptOutcome::Unknown),
+            ),
+        };
+        crate::metrics::record_upstream_headers(&ctx.route, header_outcome, send_started.elapsed());
+        let Ok(Ok(resp)) = sent else {
+            call.settle(
+                outcome.unwrap_or(crate::passthrough_ledger::AttemptOutcome::Unknown),
+                Default::default(),
+                Some(message.clone()),
+                !has_more_candidates,
+            );
+            emit_outcome_with_meta(
+                &state,
+                candidate,
+                false,
+                started,
+                None,
+                Some(&message),
+                None,
+                Some(&session_id),
+                Some(&ctx.request_id),
+                ledgered_booked,
+                Some(attempt_index),
+                false,
+            );
+            // Release upstream concurrency slot and in-flight count before sleeping.
+            drop(up_slot);
+            drop(in_flight);
+            wait_before_retry(
+                &cfg,
+                attempt_index,
+                None,
+                &mut retry_wait_remaining_ms,
+                has_more_candidates,
+            )
+            .await;
+            failures.push(candidate, &message);
+            continue;
         };
 
         let status = resp.status().as_u16();
         if status >= 400 {
-            let headers = resp.headers().clone();
-            let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
-            let unified = headers
-                .get("anthropic-ratelimit-unified-reset")
-                .and_then(|v| v.to_str().ok());
-            let text = resp.text().await.unwrap_or_default();
-            // W1.1 + W3.1: park (or permanently disable) the pooled key and get
-            // the cooldown window to forward to the renderer breaker.
-            let retry_after_ms = record_upstream_cooldown(
-                &state,
-                &cfg,
-                candidate,
-                status,
-                retry_after,
-                unified,
-                &text,
-                now_ms,
-            );
-            let message = safe_upstream_error_summary(status, retry_after, &text);
+            let will_retry = retries_after(&cfg, &ctx, status);
             // An upstream error is a completed attempt with no bill: the
             // reservation goes back rather than being held against an answer
-            // that will never arrive.
-            let will_retry = cfg.should_retry(status)
-                && (!(status == 401 || status == 403)
-                    || ctx
-                        .ticket
-                        .as_ref()
-                        .is_some_and(|ticket| ticket.allow_auth_failover));
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            // that will never arrive. The status says so, whatever its body does.
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Failed(
                     crate::passthrough_ledger::FailureClass::of_status(status),
                 ),
                 Default::default(),
                 Some(format!("HTTP {status}")),
                 !(will_retry && has_more_candidates),
+            );
+            let refusal = UpstreamRefusal::read(resp, answer_by).await;
+            // W1.1 + W3.1: park (or permanently disable) the pooled key and get
+            // the cooldown window to forward to the renderer breaker.
+            let retry_after_ms = record_upstream_cooldown(&state, &cfg, candidate, &refusal, now_ms);
+            let message = safe_upstream_error_summary(
+                status,
+                refusal.header("retry-after"),
+                &refusal.text,
             );
             emit_outcome_with_meta(
                 &state,
@@ -6297,14 +6402,7 @@ async fn handle_chat_once_inner(
                 Some(attempt_index),
                 false,
             );
-            // R4: authentication failures never switch credentials/providers
-            // unless a verified route ticket explicitly allows auth failover.
-            let auth_failure = status == 401 || status == 403;
-            let auth_failover_allowed = ctx
-                .ticket
-                .as_ref()
-                .is_some_and(|ticket| ticket.allow_auth_failover);
-            if cfg.should_retry(status) && (!auth_failure || auth_failover_allowed) {
+            if will_retry && !failures.is_only_answer(has_more_candidates) {
                 drop(up_slot);
                 drop(in_flight);
                 wait_before_retry(
@@ -6312,18 +6410,19 @@ async fn handle_chat_once_inner(
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < candidates.len(),
+                    has_more_candidates,
                 )
                 .await;
-                failures.push(format!("{}: {message}", candidate.provider.id));
+                failures.refused(candidate, &message, refusal.retry_after_ms(now_ms));
                 continue;
             }
             // R2: on same-protocol routes the upstream error body reaches the
             // client VERBATIM (status + bytes + safe headers) — Claude Code's
             // capability/error matching depends on the exact wire shape.
-            // Gateway-wrapped errors remain only for translated routes and
-            // gateway-generated failures.
-            if passthrough {
+            // Gateway-wrapped errors remain only for translated routes, for a
+            // body that did not arrive whole, and for gateway-generated
+            // failures.
+            let response = if passthrough && refusal.complete {
                 emit_request_log_ctx(
                     state.host.as_ref(),
                     &ctx,
@@ -6337,31 +6436,10 @@ async fn handle_chat_once_inner(
                     false,
                     Some(candidate),
                 );
-                let mut builder = axum::http::Response::builder()
-                    .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-                    .header("content-type", "application/json");
-                for (name, value) in safe_upstream_response_headers(&headers) {
-                    builder = builder.header(name, value);
-                }
-                let response = builder
-                    .body(Body::from(text))
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-                return with_ledger_headers(
-                    response,
-                    &ledger_header,
-                    attempts_made,
-                    ledger_run_id.as_deref(),
-                );
-            }
-            let response = logged_error(
-                &state,
-                &ctx,
-                format,
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
-                "invalid_request_error",
-                &message,
-                Some(&model),
-            );
+                refusal.verbatim()
+            } else {
+                upstream_error(&state, &ctx, format, &refusal, &message, &model)
+            };
             return with_ledger_headers(
                 response,
                 &ledger_header,
@@ -6421,8 +6499,8 @@ async fn handle_chat_once_inner(
                 gw_slot,
                 up_slot,
                 in_flight,
-                ledger_bridge.clone(),
-                ledgered,
+                call,
+                ledgered_booked,
             )
             .await;
             if format == InboundFormat::OpenAiResponses
@@ -6458,8 +6536,8 @@ async fn handle_chat_once_inner(
             passthrough,
             &model,
             &session_id,
-            ledger_bridge.clone(),
-            ledgered,
+            call,
+            ledgered_booked,
         )
         .await;
         // As on the streaming path: the Responses route must know a native
@@ -6482,32 +6560,11 @@ async fn handle_chat_once_inner(
     }
 
     with_ledger_headers(
-        all_failed(&state, &ctx, format, &model, &failures),
+        failures.respond(&state, &ctx, format, &model),
         &ledger_header,
         attempts_made,
         ledger_run_id.as_deref(),
     )
-}
-
-/// Settle one reserved attempt, or do nothing when it was never reserved.
-fn settle_attempt(
-    bridge: &std::sync::Arc<dyn crate::brain_bridge::BrainBridge>,
-    attempt: Option<crate::passthrough_ledger::LedgeredAttempt>,
-    outcome: crate::passthrough_ledger::AttemptOutcome,
-    usage: crate::passthrough_ledger::AttemptUsage,
-    reason: Option<String>,
-    final_attempt: bool,
-) {
-    if let Some(attempt) = attempt {
-        crate::passthrough_ledger::settle(
-            bridge.clone(),
-            attempt,
-            outcome,
-            usage,
-            reason,
-            final_attempt,
-        );
-    }
 }
 
 /// Say on the wire whether this request drew on the budget, how many upstream
@@ -6559,12 +6616,11 @@ async fn buffered_response(
     passthrough: bool,
     model: &str,
     session_id: &str,
-    ledger_bridge: std::sync::Arc<dyn crate::brain_bridge::BrainBridge>,
-    ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
-) -> Response {
+    mut call: SentCall,
     // Whether the Passthrough Ledger books this request: then it, not the
     // outcome's listener, writes the usage row.
-    let ledgered_booked = ledgered.is_some();
+    ledgered_booked: bool,
+) -> Response {
     let upstream_headers_snapshot = resp.headers().clone();
     let upstream: Value = match resp.json().await {
         Ok(v) => v,
@@ -6572,9 +6628,7 @@ async fn buffered_response(
             let message = format!("invalid upstream JSON: {err}");
             // The bytes were sent and the provider will bill for them; what we
             // cannot say is how much. The money stays held until it is known.
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Unknown,
                 Default::default(),
                 Some(message.clone()),
@@ -6621,9 +6675,7 @@ async fn buffered_response(
                 (usage.input_tokens, usage.output_tokens)
             }
         };
-        settle_attempt(
-            &ledger_bridge,
-            ledgered,
+        call.settle(
             crate::passthrough_ledger::AttemptOutcome::Succeeded,
             passthrough_usage_of(format, &upstream),
             None,
@@ -6654,29 +6706,14 @@ async fn buffered_response(
             false,
         );
         // R2: correlation/rate-limit headers survive the proxy hop.
-        let mut response = Json(upstream).into_response();
-        for (name, value) in safe_upstream_response_headers(&upstream_headers_snapshot) {
-            if let (Ok(name), Ok(value)) = (
-                axum::http::HeaderName::try_from(name),
-                axum::http::HeaderValue::try_from(value),
-            ) {
-                response.headers_mut().insert(name, value);
-            }
-        }
-        return response;
+        return with_upstream_headers(Json(upstream).into_response(), &upstream_headers_snapshot);
     }
 
     match response_to_ir(&candidate.provider.protocol, &upstream) {
         Ok(ir_resp) => {
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Succeeded,
-                crate::passthrough_ledger::AttemptUsage {
-                    input_tokens: Some(ir_resp.usage.input_tokens),
-                    output_tokens: Some(ir_resp.usage.output_tokens),
-                    ..Default::default()
-                },
+                ledger_usage(&ir_resp.usage),
                 None,
                 true,
             );
@@ -6685,10 +6722,7 @@ async fn buffered_response(
                 candidate,
                 true,
                 started,
-                Some((
-                    Some(ir_resp.usage.input_tokens),
-                    Some(ir_resp.usage.output_tokens),
-                )),
+                Some((ir_resp.usage.input_tokens, ir_resp.usage.output_tokens)),
                 None,
                 None,
                 Some(session_id),
@@ -6703,8 +6737,8 @@ async fn buffered_response(
                 model,
                 candidate,
                 ctx.started_at.elapsed().as_millis() as u64,
-                Some(ir_resp.usage.input_tokens),
-                Some(ir_resp.usage.output_tokens),
+                ir_resp.usage.input_tokens,
+                ir_resp.usage.output_tokens,
                 false,
             );
             let created = chrono::Utc::now().timestamp();
@@ -6713,9 +6747,7 @@ async fn buffered_response(
         Err(err) => {
             // The provider answered and will bill for it; this gateway just
             // cannot read the answer. Held, not released.
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 crate::passthrough_ledger::AttemptOutcome::Unknown,
                 Default::default(),
                 Some(err.reason.clone()),
@@ -6745,6 +6777,16 @@ async fn buffered_response(
                 Some(model),
             )
         }
+    }
+}
+
+/// The token counts a translated answer reports, in the ledger's own shape.
+fn ledger_usage(usage: &super::translate::ir::IrUsage) -> crate::passthrough_ledger::AttemptUsage {
+    crate::passthrough_ledger::AttemptUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: None,
     }
 }
 
@@ -6802,12 +6844,11 @@ async fn stream_response(
     gw_slot: Slot,
     up_slot: Slot,
     in_flight: InFlightGuard,
-    ledger_bridge: std::sync::Arc<dyn crate::brain_bridge::BrainBridge>,
-    ledgered: Option<crate::passthrough_ledger::LedgeredAttempt>,
-) -> Response {
+    mut call: SentCall,
     // Whether the Passthrough Ledger books this request: then it, not the
     // outcome's listener, writes the usage row.
-    let ledgered_booked = ledgered.is_some();
+    ledgered_booked: bool,
+) -> Response {
     // Resolved here, not inside the pump tasks: the guard is a parking_lot read
     // lock and must never be held across an `.await`.
     let idle_timeout = state.config.read().stream_idle_timeout();
@@ -6817,7 +6858,7 @@ async fn stream_response(
         // Forward upstream bytes to the client UNCHANGED while sniffing the SSE
         // frames for token usage, so streaming passthrough still draws down
         // quota and records the account's success at stream end.
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+        let (client, body) = ClientFeed::new(32, idle_timeout);
         let task_state = state.clone();
         let candidate = candidate.clone();
         let ctx = ctx.clone();
@@ -6839,7 +6880,7 @@ async fn stream_response(
             'pump: loop {
                 let next = tokio::select! {
                     biased;
-                    _ = tx.closed() => {
+                    _ = client.closed() => {
                         client_gone = true;
                         break 'pump;
                     }
@@ -6868,7 +6909,7 @@ async fn stream_response(
                     }
                 }
                 let last = bytes.last().copied();
-                if tx.send(Ok(bytes)).await.is_err() {
+                if !client.send(Ok(bytes)).await {
                     client_gone = true;
                     break 'pump;
                 }
@@ -6901,7 +6942,7 @@ async fn stream_response(
                         ))),
                         Some(_) => Err(std::io::Error::other(failure.reason())),
                     };
-                    let _ = tx.send(ending).await;
+                    client_gone = !client.send(ending).await;
                 }
             }
             let PassthroughWatch {
@@ -6916,7 +6957,7 @@ async fn stream_response(
             } else if client_gone && !delivered_end {
                 (
                     StreamTerminalOutcome::Cancelled,
-                    Some("client disconnected".to_string()),
+                    Some(client.gone_reason().to_string()),
                 )
             } else {
                 (StreamTerminalOutcome::Complete, None)
@@ -6924,9 +6965,7 @@ async fn stream_response(
             let is_error = terminal_outcome == StreamTerminalOutcome::Error;
             let upstream_succeeded = !is_error && ended;
             let upstream_cancelled = !is_error && !ended && client_gone;
-            settle_attempt(
-                &ledger_bridge,
-                ledgered,
+            call.settle(
                 if upstream_succeeded {
                     crate::passthrough_ledger::AttemptOutcome::Succeeded
                 } else {
@@ -6966,10 +7005,7 @@ async fn stream_response(
                 terminal_error.as_deref(),
             );
         });
-        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        });
-        return sse_response(Body::from_stream(stream));
+        return sse_response(body);
     }
 
     let direction = match (candidate.provider.protocol.as_str(), format) {
@@ -6991,7 +7027,7 @@ async fn stream_response(
     };
     let mut transcoder = StreamTranscoder::new(direction, candidate.model_id.clone(), message_id);
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+    let (client, body) = ClientFeed::new(32, idle_timeout);
     let task_state = state.clone();
     let candidate = candidate.clone();
     let ctx = ctx.clone();
@@ -7012,7 +7048,7 @@ async fn stream_response(
         'pump: loop {
             let next = tokio::select! {
                 biased;
-                _ = tx.closed() => {
+                _ = client.closed() => {
                     client_gone = true;
                     break 'pump;
                 }
@@ -7036,7 +7072,7 @@ async fn stream_response(
                     first_content_recorded = true;
                     crate::metrics::record_first_content(&ctx.route, ctx.started_at.elapsed());
                 }
-                if tx.send(Ok(Bytes::from(wire))).await.is_err() {
+                if !client.send(Ok(Bytes::from(wire))).await {
                     client_gone = true;
                     break 'pump;
                 }
@@ -7052,7 +7088,7 @@ async fn stream_response(
             None => finish_upstream_sse_stream(&mut deframer, &mut transcoder),
         };
         for frame in ending {
-            if tx.send(Ok(Bytes::from(frame.to_frame()))).await.is_err() {
+            if !client.send(Ok(Bytes::from(frame.to_frame()))).await {
                 client_gone = true;
                 break;
             }
@@ -7067,7 +7103,7 @@ async fn stream_response(
         } else if client_gone && !delivered_end {
             (
                 StreamTerminalOutcome::Cancelled,
-                Some("client disconnected".to_string()),
+                Some(client.gone_reason().to_string()),
             )
         } else {
             (StreamTerminalOutcome::Complete, None)
@@ -7075,20 +7111,13 @@ async fn stream_response(
         let is_error = terminal_outcome == StreamTerminalOutcome::Error;
         let upstream_succeeded = !is_error && transcoder.finished();
         let upstream_cancelled = !is_error && !transcoder.finished() && client_gone;
-        settle_attempt(
-            &ledger_bridge,
-            ledgered,
+        call.settle(
             if upstream_succeeded {
                 crate::passthrough_ledger::AttemptOutcome::Succeeded
             } else {
                 crate::passthrough_ledger::AttemptOutcome::Unknown
             },
-            crate::passthrough_ledger::AttemptUsage {
-                input_tokens: Some(usage.input_tokens),
-                output_tokens: Some(usage.output_tokens),
-                cache_read_tokens: Some(usage.cache_read_tokens),
-                ..Default::default()
-            },
+            ledger_usage(&usage),
             terminal_error.clone(),
             true,
         );
@@ -7097,7 +7126,7 @@ async fn stream_response(
             &candidate,
             !is_error,
             started,
-            Some((Some(usage.input_tokens), Some(usage.output_tokens))),
+            Some((usage.input_tokens, usage.output_tokens)),
             terminal_error.as_deref(),
             None,
             Some(&session_id),
@@ -7112,17 +7141,14 @@ async fn stream_response(
             &model,
             &candidate,
             ctx.started_at.elapsed(),
-            Some(usage.input_tokens),
-            Some(usage.output_tokens),
+            usage.input_tokens,
+            usage.output_tokens,
             terminal_outcome,
             terminal_error.as_deref(),
         );
     });
 
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    });
-    sse_response(Body::from_stream(stream))
+    sse_response(body)
 }
 
 fn transcode_upstream_sse_bytes(
@@ -7180,6 +7206,9 @@ fn safe_upstream_response_headers(upstream: &reqwest::header::HeaderMap) -> Vec<
             let keep = name == "request-id"
                 || name == "x-request-id"
                 || name == "retry-after"
+                || name == "retry-after-ms"
+                || name == "x-should-retry"
+                || name.starts_with("x-ratelimit-")
                 || name.starts_with("anthropic-ratelimit-");
             if !keep {
                 return None;
@@ -7477,15 +7506,7 @@ fn log_success_status(
     }
     // A ticket request settles its reservation at the real usage (streams
     // reach here at stream end). Idempotent by request id.
-    if ctx.ticket.is_some() {
-        let reservation = ctx.reservation_key();
-        state.tickets.record_request_tokens(reservation, input_tokens, output_tokens);
-        if ctx.ticket.as_ref().is_some_and(|ticket| ticket.member.is_some()) && (input_tokens.is_none() || output_tokens.is_none()) {
-            state.tickets.org_usage_settle_unknown(reservation, consumed.max(0) as u64);
-        } else {
-            state.tickets.settle_reservation(reservation, consumed.max(0) as u64);
-        }
-    }
+    settle_ticket(state, ctx, input_tokens, output_tokens);
     // Record the upstream account's success for rotation + per-account usage.
     if !privacy::is_internal(state, ctx) {
         record_key_success(&state.key_rotation, candidate);
@@ -7506,6 +7527,25 @@ fn log_success_status(
             )
             .await;
         });
+    }
+}
+
+/// Settle a served ticket request at the use its upstream reported. A member is
+/// billed for what an upstream may have done: when it left a side out, the
+/// hold stands in for it.
+fn settle_ticket(state: &AppState, ctx: &ReqCtx, input_tokens: Option<u64>, output_tokens: Option<u64>) {
+    let Some(ticket) = &ctx.ticket else { return };
+    let reservation = ctx.reservation_key();
+    let used = input_tokens
+        .unwrap_or(0)
+        .saturating_add(output_tokens.unwrap_or(0));
+    state
+        .tickets
+        .record_request_tokens(reservation, input_tokens, output_tokens);
+    if ticket.member.is_some() && (input_tokens.is_none() || output_tokens.is_none()) {
+        state.tickets.org_usage_settle_unknown(reservation, used);
+    } else {
+        state.tickets.settle_reservation(reservation, used);
     }
 }
 
@@ -7634,23 +7674,7 @@ fn log_stream_terminal(
             let _ = api_keys::add_quota_usage(&mut state.keys.write(), key_id, consumed);
         }
     }
-    if ctx.ticket.is_some() {
-        let reservation = ctx.reservation_key();
-        state
-            .tickets
-            .record_request_tokens(reservation, input_tokens, output_tokens);
-        if ctx.ticket.as_ref().is_some_and(|ticket| ticket.member.is_some())
-            && (input_tokens.is_none() || output_tokens.is_none())
-        {
-            state
-                .tickets
-                .org_usage_settle_unknown(reservation, consumed.max(0) as u64);
-        } else {
-            state
-                .tickets
-                .settle_reservation(reservation, consumed.max(0) as u64);
-        }
-    }
+    settle_ticket(state, ctx, input_tokens, output_tokens);
     if terminal != StreamTerminalOutcome::Error && !privacy::is_internal(state, ctx) {
         record_key_success(&state.key_rotation, candidate);
     }
@@ -8197,7 +8221,7 @@ mod tests {
         let (changes, receiver) = tokio::sync::watch::channel(1);
         let (started, ready) = tokio::sync::oneshot::channel();
         let (dropped, ended) = tokio::sync::oneshot::channel();
-        spawn_account_task(receiver, 1, async move {
+        Boundary::for_account(receiver).spawn(async move {
             let _guard = Dropped(Some(dropped));
             let _ = started.send(());
             std::future::pending::<()>().await;
@@ -8229,7 +8253,12 @@ mod tests {
             .layer(axum::middleware::from_fn({
                 let changes = changes.clone();
                 move |request: axum::http::Request<Body>, next: Next| {
-                    run_with_account_boundary(next, request, changes.subscribe())
+                    run_within(
+                        next,
+                        request,
+                        Boundary::for_account(changes.subscribe()),
+                        Lifecycle::default().hold(),
+                    )
                 }
             }));
         let response = router
@@ -8277,7 +8306,12 @@ mod tests {
             .layer(axum::middleware::from_fn({
                 let changes = changes.clone();
                 move |request: axum::http::Request<Body>, next: Next| {
-                    run_with_account_boundary(next, request, changes.subscribe())
+                    run_within(
+                        next,
+                        request,
+                        Boundary::for_account(changes.subscribe()),
+                        Lifecycle::default().hold(),
+                    )
                 }
             }));
         let response = tokio::spawn(
@@ -8302,7 +8336,9 @@ mod tests {
         ReqCtx {
             account_generation: 0,
             request_id: "req-test".into(),
-            ticket_reservation_key: None,
+            ticket_hold: None,
+            _work: None,
+            queued_for: Default::default(),
             route: "/v1/chat/completions".into(),
             remote_ip: "127.0.0.1".into(),
             key_id: Some("k1".into()),
@@ -9310,10 +9346,11 @@ mod router_fusion_server_tests {
                 crate::route_ticket::InMemoryTicketMetaStore::default(),
             ))),
             leases: Arc::new(CredentialLeaseMap::default()),
-            http: Arc::new(UpstreamClients::new(Duration::from_secs(1))),
+            http: Arc::new(UpstreamClients::new(Duration::from_secs(15))),
             response_history: Arc::new(parking_lot::Mutex::new(ResponseHistory::default())),
             media: Arc::new(media::MediaState::default()),
             runs,
+            lifecycle: Lifecycle::default(),
         };
         Gateway {
             app: app_router(state.clone()),
@@ -9681,7 +9718,12 @@ mod router_fusion_server_tests {
             .layer(axum::middleware::from_fn({
                 let changes = changes.clone();
                 move |request: axum::http::Request<Body>, next: Next| {
-                    run_with_account_boundary(next, request, changes.subscribe())
+                    run_within(
+                        next,
+                        request,
+                        Boundary::for_account(changes.subscribe()),
+                        Lifecycle::default().hold(),
+                    )
                 }
             }));
         let pending = tokio::spawn(

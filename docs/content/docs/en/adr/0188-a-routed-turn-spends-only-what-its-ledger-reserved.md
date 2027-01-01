@@ -142,6 +142,7 @@ An infrastructure fault is a fusion-database error, a failed module import, a re
   - A settle is applied whatever the switch or the breaker say now. Only a fusion-database fault prevents it (`bypassed:ledger_unavailable`, counted as a fault).
   - A settle the bridge could not deliver is retried up to 3 times with backoff (`SETTLE_ATTEMPTS`, `SETTLE_RETRY_BACKOFF`) and logged if it never lands. The brain books `settle:<attemptId>` once, so a retry never bills twice.
   - The failure class (`not_sent`, `rate_limited`, `server_error`, `auth`, `invalid_request`) travels with the settlement. A stalled or unreadable answer settles UNKNOWN and keeps its money held.
+  - An attempt that was sent and then given up (the client left, its ticket ended, the Host stopped) settles UNKNOWN too, once. A count the upstream did not report stays absent, also when the answer was translated; zero means the upstream said zero.
   - A failed-over request is one run (`gwpt:<requestId>`) with one logical step per attempt.
   - A budget or policy refusal returns `402` and the request is not sent.
   - A brain that is off, tripped, absent or slower than 2 s lets the request through unledgered.

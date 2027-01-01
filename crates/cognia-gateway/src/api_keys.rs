@@ -175,6 +175,29 @@ pub fn save_keys(keys: &[GatewayApiKey]) -> Result<(), String> {
     secret_store::set(SERVICE, KEYS_ACCOUNT, &raw)
 }
 
+/// Serializes writers of the key list. Take it before the list's own lock:
+/// otherwise a periodic save could read the list, wait, and then write its old
+/// copy over a key that was created or revoked meanwhile.
+static SAVE_ORDER: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+pub(crate) fn save_order() -> parking_lot::MutexGuard<'static, ()> {
+    SAVE_ORDER.lock()
+}
+
+/// Save the live list without holding its lock during the write: every
+/// request reads that list to authenticate.
+pub(crate) fn save_current(keys: &parking_lot::RwLock<Vec<GatewayApiKey>>) -> Result<(), String> {
+    // Listeners save in the background. In a test run they must leave the one
+    // store alone while a test that claimed it looks at it.
+    #[cfg(test)]
+    let Ok(_claimed) = STORE_TEST_GUARD.try_lock() else {
+        return Ok(());
+    };
+    let _order = save_order();
+    let current = keys.read().clone();
+    save_keys(&current)
+}
+
 /// Create a new key with a freshly generated secret and persist it.
 #[allow(clippy::too_many_arguments)]
 pub fn create_key(

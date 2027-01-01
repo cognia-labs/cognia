@@ -277,7 +277,7 @@
   "managedTasksOpen": "View task access",
   "managedTasksTitle": "Tasks launched by Cognia",
   "maxConcurrentPerKey": "Max concurrent / gateway key",
-  "maxConcurrentPerKeyHelp": "Simultaneous in-flight requests allowed per API key, shared across chat, embeddings and responses. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
+  "maxConcurrentPerKeyHelp": "Simultaneous in-flight requests allowed per API key, shared across chat, embeddings and responses. On a shared Host the same limit applies to each member, however many sessions they run. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
   "maxConcurrentPerUpstreamKey": "Max concurrent / upstream account",
   "maxConcurrentPerUpstreamKeyHelp": "Simultaneous upstream calls allowed per pooled account, shared across all endpoints. 0 = unlimited. A streaming chat holds its slot until the stream ends.",
   "maxRetries": "Max attempts",

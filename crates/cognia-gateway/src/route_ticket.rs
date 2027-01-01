@@ -109,6 +109,9 @@ pub struct TicketReservation {
     pub tokens_held: u64,
     /// Frozen at reservation, including when settlement crosses UTC midnight.
     pub member_month: Option<(MemberBinding, String)>,
+    /// Upstream calls sent for this request whose use is still unknown. Zero
+    /// when the request ends means nothing was used, so the hold goes back.
+    pub open_sends: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -323,7 +326,12 @@ impl TicketMetaStore for FileTicketMetaStore {
             let _ = std::fs::create_dir_all(parent);
         }
         let raw = serde_json::to_string_pretty(tickets).map_err(|e| e.to_string())?;
-        std::fs::write(&self.path, raw).map_err(|e| e.to_string())
+        // A Host killed mid-write must not leave half a file: it would not
+        // load, and every frozen ticket spec would be gone.
+        let partial = self.path.with_extension("json.partial");
+        std::fs::write(&partial, raw)
+            .and_then(|()| std::fs::rename(&partial, &self.path))
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -343,6 +351,57 @@ struct TicketRecord {
     /// ADR-0253 §10: what this ticket's requests really carried, as the
     /// upstream reported it. Host-lifetime, like the person leases that read it.
     tokens: TicketTokens,
+    /// Whether any authenticated request ever reserved this ticket.
+    used: bool,
+    /// Told whenever the expiry, the authority or the secret changes, so a
+    /// running request can wait for its ticket's end without the registry lock.
+    life: tokio::sync::watch::Sender<TicketLife>,
+}
+
+/// How long a ticket lasts, as its running requests see it.
+#[derive(Clone, Default)]
+struct TicketLife {
+    /// Zero once the ticket is revoked or its secret is gone.
+    expires_at_ms: i64,
+    authority: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl TicketRecord {
+    fn new(ticket: RouteTicket, secret: Option<String>, provider_overrides: Vec<crate::snapshot::ProviderSnapshot>) -> Self {
+        let record = Self {
+            ticket,
+            secret,
+            provider_overrides,
+            task_client: None,
+            task_authority: None,
+            person_run: None,
+            internal_bridge: false,
+            internal_bridge_audience: None,
+            internal_bridge_parent_reservation: None,
+            tokens: TicketTokens::default(),
+            used: false,
+            life: tokio::sync::watch::channel(TicketLife::default()).0,
+        };
+        record.announce();
+        record
+    }
+
+    /// Call after every change to the expiry, the authority or the secret.
+    fn announce(&self) {
+        let live = !self.ticket.revoked && self.secret.is_some();
+        self.life.send_replace(TicketLife {
+            expires_at_ms: if live { self.ticket.expires_at_ms } else { 0 },
+            authority: self.task_authority.clone(),
+        });
+    }
+
+    /// Drop everything that could still authenticate or reach an upstream.
+    fn clear_credentials(&mut self) {
+        self.secret = None;
+        self.provider_overrides.clear();
+        self.task_client = None;
+        self.announce();
+    }
 }
 
 /// The tokens a ticket's settled requests carried, and how many of its
@@ -367,10 +426,14 @@ struct Inner {
     /// server's periodic key flush and on stop, never per request.
     dirty: bool,
     usage: MemberUsageLedger,
-    usage_dirty: bool,
+    /// Organizations whose usage changed since the last persist.
+    usage_dirty: std::collections::BTreeSet<String>,
     usage_unavailable: bool,
 }
 
+/// Lock order: a store before `inner`. A writer holds its store from the
+/// snapshot to the end of the write, so an older snapshot can never land on a
+/// newer one, and lets go of `inner` before it touches the disk.
 pub struct RouteTicketRegistry {
     inner: Mutex<Inner>,
     store: Mutex<std::sync::Arc<dyn TicketMetaStore>>,
@@ -383,9 +446,7 @@ fn revoke_record(record: &mut TicketRecord) {
     record.internal_bridge = false;
     record.internal_bridge_audience = None;
     record.internal_bridge_parent_reservation = None;
-    record.secret = None;
-    record.provider_overrides.clear();
-    record.task_client = None;
+    record.clear_credentials();
 }
 
 const MIN_TTL_MS: i64 = 60_000;
@@ -400,18 +461,7 @@ impl RouteTicketRegistry {
             .into_iter()
             .map(|mut ticket| {
                 if ticket.route_policy.starts_with("person_p6d:") { ticket.revoked = true; }
-                TicketRecord {
-                    ticket,
-                    secret: None,
-                    provider_overrides: Vec::new(),
-                    task_client: None,
-                    task_authority: None,
-                    person_run: None,
-                    internal_bridge: false,
-                    internal_bridge_audience: None,
-                    internal_bridge_parent_reservation: None,
-                    tokens: TicketTokens::default(),
-                }
+                TicketRecord::new(ticket, None, Vec::new())
             })
             .collect();
         Self {
@@ -427,20 +477,23 @@ impl RouteTicketRegistry {
     /// Boot-time only; failed loading disables member accounting until a
     /// successful attach. Unbound tickets remain unaffected.
     pub fn attach_usage_store(&self, store: std::sync::Arc<dyn MemberUsageStore>) -> Result<(), TicketError> {
-        let mut inner = self.inner.lock();
-        inner.usage_unavailable = true;
+        let mut current = self.usage_store.lock();
+        self.inner.lock().usage_unavailable = true;
         let mut usage = store.load().map_err(TicketError::Persist)?;
-        for org in usage.orgs.values_mut() {
+        let mut changed = std::collections::BTreeSet::new();
+        for (id, org) in &mut usage.orgs {
             for rows in org.months.values_mut() {
-                for row in rows.values_mut() {
+                for row in rows.values_mut().filter(|row| row.reserved > 0) {
                     row.spent = row.spent.saturating_add(row.reserved);
                     row.reserved = 0;
+                    changed.insert(id.clone());
                 }
             }
         }
+        *current = store;
+        let mut inner = self.inner.lock();
         inner.usage = usage;
-        inner.usage_dirty = true;
-        *self.usage_store.lock() = store;
+        inner.usage_dirty = changed;
         inner.usage_unavailable = false;
         Ok(())
     }
@@ -451,24 +504,31 @@ impl RouteTicketRegistry {
     /// Persisted before it returns; on a store failure nothing in memory has
     /// changed except the revocations, which stay.
     pub fn org_member_usage_forget(&self, org: &str, user: &str) -> Result<(), String> {
-        let mut inner = self.inner.lock();
         let bound = |member: &MemberBinding| member.org_id == org && member.user_id == user;
-        let mut revoked = 0;
-        for record in &mut inner.records {
-            if !record.ticket.revoked && record.ticket.member.as_ref().is_some_and(|member| bound(member)) {
-                revoke_record(record);
-                revoked += 1;
+        let forget = |usage: &mut crate::org_usage::OrgUsage| {
+            usage.overrides.remove(user);
+            for rows in usage.months.values_mut() { rows.remove(user); }
+            usage.months.retain(|_, rows| !rows.is_empty());
+        };
+        let store = self.usage_store.lock();
+        let mut usage = {
+            let mut inner = self.inner.lock();
+            let mut revoked = 0;
+            for record in &mut inner.records {
+                if !record.ticket.revoked && record.ticket.member.as_ref().is_some_and(|member| bound(member)) {
+                    revoke_record(record);
+                    revoked += 1;
+                }
             }
-        }
-        inner.dirty |= revoked > 0;
-        inner.reservations.retain(|_, hold| !hold.member_month.as_ref().is_some_and(|(member, _)| bound(member)));
-        if inner.usage_unavailable { return Err("organization usage store unavailable".into()); }
-        let Some(mut usage) = inner.usage.orgs.get(org).cloned() else { return Ok(()) };
-        usage.overrides.remove(user);
-        for rows in usage.months.values_mut() { rows.remove(user); }
-        usage.months.retain(|_, rows| !rows.is_empty());
-        self.usage_store.lock().save_org(org, &usage)?;
-        inner.usage.orgs.insert(org.into(), usage);
+            inner.dirty |= revoked > 0;
+            inner.reservations.retain(|_, hold| !hold.member_month.as_ref().is_some_and(|(member, _)| bound(member)));
+            if inner.usage_unavailable { return Err("organization usage store unavailable".into()); }
+            let Some(usage) = inner.usage.orgs.get(org).cloned() else { return Ok(()) };
+            usage
+        };
+        forget(&mut usage);
+        store.save_org(org, &usage)?;
+        if let Some(live) = self.inner.lock().usage.orgs.get_mut(org) { forget(live); }
         Ok(())
     }
 
@@ -483,18 +543,24 @@ impl RouteTicketRegistry {
     /// Some(None) => explicitly unlimited. Persist before publishing the cap.
     pub fn org_usage_cap_set(&self, org: &str, user: Option<&str>, value: Option<Option<u64>>) -> Result<(), String> {
         if value.flatten().is_some_and(|n| n > crate::org_usage::MAX_MONTHLY_TOKENS) { return Err("invalid monthly tokens".into()); }
-        let mut inner = self.inner.lock();
-        if inner.usage_unavailable { return Err("organization usage store unavailable".into()); }
-        let mut usage = inner.usage.orgs.get(org).cloned().unwrap_or_default();
-        match user {
+        // Applied to the saved copy first, then to the live one: requests keep
+        // adding usage to the live one while the write is under way.
+        let apply = |usage: &mut crate::org_usage::OrgUsage| match user {
             None => usage.default_monthly_tokens = value.flatten(),
             Some(user) => match value {
                 Some(cap) => { usage.overrides.insert(user.into(), cap); },
                 None => { usage.overrides.remove(user); },
             },
-        }
-        self.usage_store.lock().save_org(org, &usage)?;
-        inner.usage.orgs.insert(org.into(), usage);
+        };
+        let store = self.usage_store.lock();
+        let mut usage = {
+            let inner = self.inner.lock();
+            if inner.usage_unavailable { return Err("organization usage store unavailable".into()); }
+            inner.usage.orgs.get(org).cloned().unwrap_or_default()
+        };
+        apply(&mut usage);
+        store.save_org(org, &usage)?;
+        apply(self.inner.lock().usage.orgs.entry(org.into()).or_default());
         Ok(())
     }
 
@@ -503,64 +569,87 @@ impl RouteTicketRegistry {
     /// never persisted, so reloaded records validate as Unknown until
     /// re-minted) and the combined set is persisted to the new store.
     pub fn attach_store(&self, store: std::sync::Arc<dyn TicketMetaStore>) {
+        let mut current = self.store.lock();
         let loaded = store.load().unwrap_or_default();
-        let mut inner = self.inner.lock();
-        for mut ticket in loaded {
-            if ticket.route_policy.starts_with("person_p6d:") { ticket.revoked = true; }
-            if !inner
-                .records
-                .iter()
-                .any(|r| r.ticket.ticket_id == ticket.ticket_id)
-            {
-                inner.records.push(TicketRecord {
-                    ticket,
-                    secret: None,
-                    provider_overrides: Vec::new(),
-                    task_client: None,
-                    task_authority: None,
-                    person_run: None,
-                    internal_bridge: false,
-                    internal_bridge_audience: None,
-                    internal_bridge_parent_reservation: None,
-                    tokens: TicketTokens::default(),
-                });
+        {
+            let mut inner = self.inner.lock();
+            for mut ticket in loaded {
+                if ticket.route_policy.starts_with("person_p6d:") { ticket.revoked = true; }
+                if !inner
+                    .records
+                    .iter()
+                    .any(|r| r.ticket.ticket_id == ticket.ticket_id)
+                {
+                    inner.records.push(TicketRecord::new(ticket, None, Vec::new()));
+                }
             }
         }
-        *self.store.lock() = store;
-        let _ = self.persist(&inner.records);
+        *current = store;
+        drop(current);
+        self.persist_logged();
     }
 
     /// Persist budget counters if any changed since the last write. Cheap
-    /// when clean; call it from a periodic flush and from shutdown.
+    /// when clean; call it from a periodic flush and from shutdown. What could
+    /// not be written stays marked for the next call.
     pub fn flush(&self) -> Result<(), TicketError> {
-        let mut inner = self.inner.lock();
         let now = chrono::Utc::now().timestamp_millis();
-        for record in &mut inner.records {
-            if record.ticket.revoked || record.ticket.expires_at_ms <= now {
-                record.secret = None;
-                record.provider_overrides.clear();
-                record.task_client = None;
+        for record in &mut self.inner.lock().records {
+            if record.secret.is_some() && (record.ticket.revoked || record.ticket.expires_at_ms <= now) {
+                record.clear_credentials();
             }
         }
-        if inner.usage_dirty {
-            if inner.usage_unavailable { return Err(TicketError::Persist("organization usage store unavailable".into())); }
-            for (org, usage) in &inner.usage.orgs {
-                self.usage_store.lock().save_org(org, usage).map_err(TicketError::Persist)?;
-            }
-            inner.usage_dirty = false;
-        }
-        if !inner.dirty {
-            return Ok(());
-        }
-        self.persist(&inner.records)?;
-        inner.dirty = false;
-        Ok(())
+        let usage = self.flush_usage();
+        let dirty = self.inner.lock().dirty;
+        let tickets = if dirty { self.persist() } else { Ok(()) };
+        usage.and(tickets)
     }
 
-    fn persist(&self, records: &[TicketRecord]) -> Result<(), TicketError> {
-        let metas: Vec<RouteTicket> = records.iter().map(|r| r.ticket.clone()).collect();
-        let store = std::sync::Arc::clone(&self.store.lock());
-        store.save(&metas).map_err(TicketError::Persist)
+    fn flush_usage(&self) -> Result<(), TicketError> {
+        let store = self.usage_store.lock();
+        let changed: Vec<_> = {
+            let mut inner = self.inner.lock();
+            if inner.usage_dirty.is_empty() { return Ok(()); }
+            if inner.usage_unavailable { return Err(TicketError::Persist("organization usage store unavailable".into())); }
+            let orgs = std::mem::take(&mut inner.usage_dirty);
+            orgs.into_iter().filter_map(|org| inner.usage.orgs.get(&org).cloned().map(|usage| (org, usage))).collect()
+        };
+        let mut result = Ok(());
+        for (org, usage) in changed {
+            if let Err(error) = store.save_org(&org, &usage) {
+                self.inner.lock().usage_dirty.insert(org);
+                result = Err(TicketError::Persist(error));
+            }
+        }
+        result
+    }
+
+    /// Whether anything still waits for the next successful write.
+    #[cfg(test)]
+    fn has_unsaved(&self) -> bool {
+        let inner = self.inner.lock();
+        inner.dirty || !inner.usage_dirty.is_empty()
+    }
+
+    fn persist(&self) -> Result<(), TicketError> {
+        let store = self.store.lock();
+        let metas: Vec<RouteTicket> = {
+            let mut inner = self.inner.lock();
+            inner.dirty = false;
+            inner.records.iter().map(|r| r.ticket.clone()).collect()
+        };
+        store.save(&metas).map_err(|error| {
+            self.inner.lock().dirty = true;
+            TicketError::Persist(error)
+        })
+    }
+
+    /// For a change that holds in memory whatever the disk says. The next
+    /// flush writes what this one could not.
+    fn persist_logged(&self) {
+        if let Err(error) = self.persist() {
+            log::error!("gateway ticket metadata was not saved: {error}");
+        }
     }
 
     /// Mint a ticket for a frozen execution spec. Every candidate must be
@@ -889,7 +978,9 @@ impl RouteTicketRegistry {
             record.internal_bridge_parent_reservation = None;
             record.secret = Some(secret.clone());
             record.provider_overrides = request.provider_overrides;
-            self.persist(&inner.records)?;
+            record.announce();
+            drop(inner);
+            self.persist()?;
             return Ok(MintedTicket { ticket, secret });
         }
         if let Some(index) = prior_index {
@@ -902,19 +993,9 @@ impl RouteTicketRegistry {
                 reservation.ticket_id = ticket_id.clone();
             }
         }
-        inner.records.push(TicketRecord {
-            ticket: ticket.clone(),
-            secret: Some(secret.clone()),
-            provider_overrides: request.provider_overrides,
-            task_client: None,
-            task_authority: None,
-            person_run: None,
-            internal_bridge: false,
-            internal_bridge_audience: None,
-            internal_bridge_parent_reservation: None,
-            tokens: TicketTokens::default(),
-        });
-        self.persist(&inner.records)?;
+        inner.records.push(TicketRecord::new(ticket.clone(), Some(secret.clone()), request.provider_overrides));
+        drop(inner);
+        self.persist()?;
         Ok(MintedTicket { ticket, secret })
     }
 
@@ -1067,8 +1148,9 @@ impl RouteTicketRegistry {
         if let Some((member, month)) = &member_month {
             let row = usage.row_mut(member, month);
             row.reserved = row.reserved.saturating_add(est_tokens);
-            *usage_dirty = true;
+            usage_dirty.insert(member.org_id.clone());
         }
+        records[index].used = true;
         reservations.insert(
             request_id.to_string(),
             TicketReservation {
@@ -1076,13 +1158,12 @@ impl RouteTicketRegistry {
                 request_id: request_id.to_string(),
                 tokens_held: est_tokens,
                 member_month,
+                open_sends: 0,
             },
         );
         Ok(records[index].ticket.clone())
     }
 
-    /// Replace a hold with the tokens actually consumed. Idempotent: a
-    /// request id with no open reservation is a no-op.
     /// Re-evaluate the final translated/continued prompt atomically. The
     /// middleware estimate predates history expansion and model output caps.
     pub fn reserve_model_output(
@@ -1125,12 +1206,14 @@ impl RouteTicketRegistry {
         if let Some((member, month)) = &reservation.member_month {
             let row = inner.usage.row_mut(member, month);
             row.reserved = row.reserved.saturating_sub(reservation.tokens_held).saturating_add(held);
-            inner.usage_dirty = true;
+            inner.usage_dirty.insert(member.org_id.clone());
         }
         inner.reservations.get_mut(request_id).unwrap().tokens_held = held;
         Ok(output)
     }
 
+    /// Replace a hold with the tokens actually consumed. Idempotent: a
+    /// request id with no open reservation is a no-op.
     pub fn settle_reservation(&self, request_id: &str, actual_tokens: u64) {
         let mut inner = self.inner.lock();
         let Some(reservation) = inner.reservations.remove(request_id) else {
@@ -1140,7 +1223,7 @@ impl RouteTicketRegistry {
             let row = inner.usage.row_mut(member, month);
             row.reserved = row.reserved.saturating_sub(reservation.tokens_held);
             row.spent = row.spent.saturating_add(actual_tokens);
-            inner.usage_dirty = true;
+            inner.usage_dirty.insert(member.org_id.clone());
         }
         if let Some(record) = inner
             .records
@@ -1191,6 +1274,33 @@ impl RouteTicketRegistry {
         }
     }
 
+    /// An upstream call for this request is about to leave. Until
+    /// [`Self::note_unused`] or a settlement, its use counts as unknown.
+    pub fn note_sent(&self, request_id: &str) {
+        if let Some(hold) = self.inner.lock().reservations.get_mut(request_id) {
+            hold.open_sends = hold.open_sends.saturating_add(1);
+        }
+    }
+
+    /// One sent call turned out to use nothing: it never connected, or the
+    /// upstream refused it.
+    pub fn note_unused(&self, request_id: &str) {
+        if let Some(hold) = self.inner.lock().reservations.get_mut(request_id) {
+            hold.open_sends = hold.open_sends.saturating_sub(1);
+        }
+    }
+
+    /// End a request that nothing settled: unknown use when a call is still
+    /// unaccounted for, otherwise a release. Idempotent.
+    pub fn end_reservation(&self, request_id: &str) {
+        let sent = self.inner.lock().reservations.get(request_id).is_some_and(|hold| hold.open_sends > 0);
+        if sent {
+            self.org_usage_settle_unknown(request_id, 0);
+        } else {
+            self.release_reservation(request_id);
+        }
+    }
+
     /// Drop a hold for a request that was never served (gateway rejection or
     /// upstream failure); the request slot is handed back. Idempotent.
     pub fn release_reservation(&self, request_id: &str) {
@@ -1201,8 +1311,7 @@ impl RouteTicketRegistry {
         if let Some((member, month)) = &reservation.member_month {
             let row = inner.usage.row_mut(member, month);
             row.reserved = row.reserved.saturating_sub(reservation.tokens_held);
-            row.spent = row.spent.saturating_add(0);
-            inner.usage_dirty = true;
+            inner.usage_dirty.insert(member.org_id.clone());
         }
         if let Some(record) = inner
             .records
@@ -1250,9 +1359,8 @@ impl RouteTicketRegistry {
         let now = chrono::Utc::now().timestamp_millis();
         let mut inner = self.inner.lock();
         for record in &mut inner.records {
-            if record.ticket.expires_at_ms <= now || record.ticket.revoked {
-                record.provider_overrides.clear();
-                record.task_client = None;
+            if record.secret.is_some() && (record.ticket.expires_at_ms <= now || record.ticket.revoked) {
+                record.clear_credentials();
             }
         }
         inner
@@ -1362,11 +1470,35 @@ impl RouteTicketRegistry {
         })
     }
 
+    /// Resolves once the ticket expires, is revoked, or loses its task's
+    /// authority. Keep one per request and wait on it: it reads the registry
+    /// once, here, and never again.
+    pub(crate) fn ended(&self, ticket_id: &str) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let life = self.inner.lock().records.iter().find(|r| r.ticket.ticket_id == ticket_id)
+            .map(|record| record.life.subscribe());
+        async move {
+            let Some(mut life) = life else { return };
+            loop {
+                let TicketLife { expires_at_ms, authority } = life.borrow_and_update().clone();
+                let left = expires_at_ms.saturating_sub(chrono::Utc::now().timestamp_millis());
+                if left <= 0 || authority.as_ref().is_some_and(|check| !check()) { return; }
+                // An authority has no signal of its own, so it is asked. The
+                // wall clock is re-read because a machine that slept ran ahead
+                // of the timer.
+                let ask_again = if authority.is_some() { 100 } else { 1_000 };
+                let wait = std::time::Duration::from_millis(left.min(ask_again) as u64);
+                tokio::select! {
+                    changed = life.changed() => if changed.is_err() { return; },
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            }
+        }
+    }
+
     /// True once at least one authenticated gateway request has reserved this ticket.
     pub fn has_authenticated_use(&self, ticket_id: &str) -> bool {
         self.inner.lock().records.iter().any(|record| {
-            record.ticket.ticket_id == ticket_id
-                && (record.tokens.requests > 0 || record.tokens.open_requests > 0)
+            record.ticket.ticket_id == ticket_id && record.used
         })
     }
 
@@ -1383,6 +1515,7 @@ impl RouteTicketRegistry {
             .find(|r| r.ticket.ticket_id == ticket_id)
         {
             record.task_authority = Some(authority);
+            record.announce();
         }
     }
 
@@ -1421,6 +1554,7 @@ impl RouteTicketRegistry {
         // Binding begins the run lifetime, even if most of the unused TTL
         // elapsed while the brain prepared its spawn request.
         record.ticket.expires_at_ms = now_ms.saturating_add(crate::task_lease::TASK_LEASE_TTL_MS);
+        record.announce();
         let id = record.ticket.ticket_id.clone();
         inner.dirty = true;
         Ok(id)
@@ -1434,6 +1568,7 @@ impl RouteTicketRegistry {
             && record.person_run.as_deref() == Some(run) && !record.ticket.revoked
             && record.secret.is_some() && record.ticket.expires_at_ms > now_ms) else { return false; };
         record.ticket.expires_at_ms = now_ms.saturating_add(ttl_ms);
+        record.announce();
         inner.dirty = true;
         true
     }
@@ -1459,6 +1594,7 @@ impl RouteTicketRegistry {
         };
         record.ticket.expires_at_ms =
             (now_ms + ttl_ms).min(record.ticket.issued_at_ms + MAX_TTL_MS);
+        record.announce();
         inner.dirty = true;
         true
     }
@@ -1474,18 +1610,13 @@ impl RouteTicketRegistry {
         let mut hit = false;
         for record in inner.records.iter_mut() {
             if record.ticket.ticket_id == ticket_id {
-                record.ticket.revoked = true;
-                record.internal_bridge = false;
-                record.internal_bridge_audience = None;
-                record.internal_bridge_parent_reservation = None;
-                record.secret = None;
-                record.provider_overrides.clear();
-                record.task_client = None;
+                revoke_record(record);
                 hit = true;
             }
         }
+        drop(inner);
         if hit {
-            let _ = self.persist(&inner.records);
+            self.persist_logged();
         }
         hit
     }
@@ -1540,18 +1671,13 @@ impl RouteTicketRegistry {
         let mut count = 0;
         for record in inner.records.iter_mut() {
             if record.ticket.session_id == session_id && !record.ticket.revoked {
-                record.ticket.revoked = true;
-                record.internal_bridge = false;
-                record.internal_bridge_audience = None;
-                record.internal_bridge_parent_reservation = None;
-                record.secret = None;
-                record.provider_overrides.clear();
-                record.task_client = None;
+                revoke_record(record);
                 count += 1;
             }
         }
+        drop(inner);
         if count > 0 {
-            let _ = self.persist(&inner.records);
+            self.persist_logged();
         }
         count
     }
@@ -1576,11 +1702,14 @@ impl RouteTicketRegistry {
                     let row = inner.usage.row_mut(member, month);
                     row.reserved = row.reserved.saturating_sub(hold.tokens_held);
                     // Expiry must not refund dispatched work with unknown usage.
-                    row.spent = row.spent.saturating_add(hold.tokens_held);
-                    inner.usage_dirty = true;
+                    if hold.open_sends > 0 {
+                        row.spent = row.spent.saturating_add(hold.tokens_held);
+                    }
+                    inner.usage_dirty.insert(member.org_id.clone());
                 }
             }
-            let _ = self.persist(&inner.records);
+            drop(inner);
+            self.persist_logged();
         }
         dropped
     }
@@ -1902,10 +2031,6 @@ mod tests {
         assert_eq!(report["members"][0]["spentTokens"], 22);
         assert_eq!(report["members"][0]["reservedTokens"], 0);
         assert_eq!(report["members"][0]["monthlyTokens"], 50);
-        let source = include_str!("server.rs");
-        assert!(source.contains("tokio::time::interval(Duration::from_secs(60))"));
-        assert!(source.contains("flush_tickets.flush()"));
-        assert!(include_str!("lib.rs").contains("self.tickets.flush()"));
     }
 
     #[test]
@@ -1917,6 +2042,8 @@ mod tests {
         assert!(reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "stream", 1).is_err());
         reg.org_usage_settle_unknown("stream", 0); reg.org_usage_settle_unknown("stream", 0);
         reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "expires", 10).unwrap();
+        reg.note_sent("expires");
+        reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "never-sent", 10).unwrap();
         assert_eq!(reg.sweep_expired(ticket.ticket.expires_at_ms), 1);
         assert!(reg.open_reservations().is_empty());
         let report = reg.org_member_usage_get("org_p6b_test", "2026-10", &[]).unwrap();
@@ -1957,10 +2084,10 @@ mod tests {
         reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "request", 10).unwrap();
         reg.settle_reservation("request", 8);
         assert!(reg.flush().is_err());
-        assert!(reg.inner.lock().usage_dirty);
+        assert!(reg.has_unsaved());
         store.fail.store(false, std::sync::atomic::Ordering::SeqCst);
         reg.flush().unwrap();
-        assert!(!reg.inner.lock().usage_dirty);
+        assert!(!reg.has_unsaved());
         assert_eq!(store.memory.load().unwrap().orgs["org_p6b_test"].months["2026-10"]["usr_p6b_one"].spent, 8);
         store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
         let unavailable = registry();
@@ -1970,6 +2097,88 @@ mod tests {
         let legacy = unavailable.mint(mint_request(), Some(&snapshot()), now).unwrap();
         assert!(unavailable.validate_and_reserve(&legacy.secret, now, TicketOperation::Chat, "legacy", 1).is_ok());
         assert!(unavailable.org_member_usage_get("org_p6b_test", "2026-10", &[]).is_err());
+    }
+
+    /// The disk may take its time. Requests are admitted, checked and settled
+    /// against memory meanwhile, and what they change is written next time.
+    #[test]
+    fn a_slow_usage_store_does_not_hold_up_requests() {
+        use crate::org_usage::{month_at, InMemoryMemberUsageStore, MemberUsageStore, OrgUsage};
+        struct Slow {
+            memory: InMemoryMemberUsageStore,
+            entered: std::sync::mpsc::SyncSender<()>,
+            go_on: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl MemberUsageStore for Slow {
+            fn load(&self) -> Result<MemberUsageLedger, String> { self.memory.load() }
+            fn save_org(&self, org: &str, usage: &OrgUsage) -> Result<(), String> {
+                self.entered.send(()).unwrap();
+                self.go_on.lock().recv().unwrap();
+                self.memory.save_org(org, usage)
+            }
+        }
+        let (entered, saving) = std::sync::mpsc::sync_channel(8);
+        let (go_on, released) = std::sync::mpsc::channel();
+        let store = std::sync::Arc::new(Slow { memory: Default::default(), entered, go_on: Mutex::new(released) });
+        let reg = std::sync::Arc::new(registry());
+        reg.attach_usage_store(store.clone()).unwrap();
+        let now = chrono::Utc::now().timestamp_millis(); let ticket = p6b_member_ticket(&reg, now, "usr_p6b_one");
+        reg.validate_and_reserve(&ticket.secret, now, TicketOperation::Chat, "first", 20).unwrap();
+        reg.settle_reservation("first", 12);
+        let flushing = std::thread::spawn({ let reg = reg.clone(); move || reg.flush() });
+        saving.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+        // On another thread, so that a held lock fails the test and not hangs it.
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let (reg, secret, id) = (reg.clone(), ticket.secret.clone(), ticket.ticket.ticket_id.clone());
+            move || {
+                assert!(reg.is_live(&id, now));
+                reg.validate_and_reserve(&secret, now, TicketOperation::Chat, "second", 20).unwrap();
+                reg.settle_reservation("second", 5);
+                done.send(()).unwrap();
+            }
+        });
+        finished.recv_timeout(std::time::Duration::from_secs(5)).expect("the registry is usable during a write");
+        go_on.send(()).unwrap();
+        flushing.join().unwrap().unwrap();
+        let spent = || store.load().unwrap().orgs["org_p6b_test"].months[&month_at(now)]["usr_p6b_one"].spent;
+        assert_eq!(spent(), 12);
+        assert!(reg.has_unsaved(), "what changed during the write still has to be written");
+        go_on.send(()).unwrap();
+        reg.flush().unwrap();
+        assert_eq!(spent(), 17);
+        assert!(!reg.has_unsaved());
+    }
+
+    #[tokio::test]
+    async fn a_stream_learns_that_its_ticket_ended_or_was_extended() {
+        async fn over(end: impl std::future::Future<Output = ()>) -> bool {
+            tokio::time::timeout(std::time::Duration::from_millis(300), end).await.is_ok()
+        }
+        let reg = registry();
+        let now = chrono::Utc::now().timestamp_millis();
+        let id = |ticket: &MintedTicket| ticket.ticket.ticket_id.clone();
+        assert!(over(reg.ended("no-such-ticket")).await);
+
+        let live = reg.mint(mint_request(), Some(&snapshot()), now).unwrap();
+        let end = reg.ended(&id(&live));
+        assert!(!over(reg.ended(&id(&live))).await);
+        assert!(reg.revoke(&id(&live)));
+        assert!(over(end).await);
+
+        // Minted a while ago, it runs out while the stream is open.
+        let ttl = live.ticket.expires_at_ms - now;
+        let old = reg.mint(mint_request(), Some(&snapshot()), now - ttl + 100).unwrap();
+        assert!(over(reg.ended(&id(&old))).await);
+
+        let task = reg.mint(mint_request(), Some(&snapshot()), now).unwrap();
+        let allowed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let end = reg.ended(&id(&task));
+        let asked = allowed.clone();
+        reg.set_task_authority(&id(&task), std::sync::Arc::new(move || asked.load(std::sync::atomic::Ordering::SeqCst)));
+        allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(over(end).await);
     }
 
     #[test]

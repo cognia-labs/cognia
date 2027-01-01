@@ -56,7 +56,13 @@ async fn normalize_error(response: Response) -> Response {
         .or_else(|| parsed["error"].as_str())
         .unwrap_or("gateway request failed");
     let mut native = parsed["error"].as_object().cloned().unwrap_or_default();
-    native.insert("code".into(), json!(parts.status.as_u16()));
+    // Google's `code` is the HTTP status; the reason goes where its clients
+    // look for one.
+    if let Some(Value::String(reason)) = native.insert("code".into(), json!(parts.status.as_u16())) {
+        native.entry("details").or_insert_with(|| {
+            json!([{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":reason}])
+        });
+    }
     native.insert("message".into(), json!(message));
     native
         .entry("status")

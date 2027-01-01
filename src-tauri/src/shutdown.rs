@@ -41,6 +41,9 @@ const RUNNING_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a quit waits for connections and listeners. Less than the child
 /// processes get, so that these never make it longer.
 const OTHER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the model gateway lets running requests finish. What is cut off
+/// then still has to settle and be written within [`OTHER_CLEANUP_TIMEOUT`].
+const GATEWAY_DRAIN: Duration = Duration::from_secs(3);
 
 /// A signal asked for the exit, so nobody may be there to answer.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
@@ -191,7 +194,7 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
         .interrupt_blocking(crate::automation::record::journal::InterruptReason::AppShutdown);
     // Together with everything else that takes time, so that the user waits
     // for the slowest and not for the sum, 15 seconds at the most.
-    let (accounted_for, _, _) = tokio::join!(
+    let (accounted_for, _, _, _) = tokio::join!(
         // Stop every cognia-spawned child process — external agents,
         // ACP terminals, chat sidecar, integrated terminal PTYs, the
         // MCP server, code-server instances, and the cloudflared
@@ -206,6 +209,13 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
                 app_handle.try_state::<crate::browser::local_content::LocalContentState>()
             {
                 local_content.inner().shutdown().await;
+            }
+        }),
+        // Closes the gateway's listener and writes what its keys and tickets
+        // used since the last save. It stays turned on for the next start.
+        tokio::time::timeout(OTHER_CLEANUP_TIMEOUT, async {
+            if let Some(gateway) = app_handle.try_state::<crate::gateway::GatewayState>() {
+                gateway.inner().shutdown(GATEWAY_DRAIN).await;
             }
         }),
         // ADR-0020 remote-target. Drop the cached driver connections

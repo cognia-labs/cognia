@@ -106,14 +106,58 @@ Secrets come from files, never from `.env`:
 | File                             | Read as                                          |
 | -------------------------------- | ------------------------------------------------ |
 | `master-key`                     | `COGNIA_MASTER_KEY_FILE` (64 hex)                |
-| `master-keys/<v>.key`            | versioned keys for `cognia-server rotate-key`    |
+| `master-keys/<v>.key`            | versioned keys (`COGNIA_MASTER_KEY_DIR`)         |
 | `backup-keys/`                   | backup encryption keys (`COGNIA_BACKUP_KEY_DIR`) |
 | `s3-access-key`, `s3-secret-key` | object-store credentials                         |
 | `metrics-operator-token`         | the `/metrics` operator bearer                   |
 
-and `SHARE_UPLOAD_SECRET_FILE` names the share service's upload secret. A
-personal always-on host at home does not need this overlay: the base `server`
+and `SHARE_UPLOAD_SECRET_FILE` names the share service's upload secret.
+
+`cognia-server backup --id <id>` keeps each recovery point in the data volume
+(`backups/<id>.cgbk`) and in the object store. `cognia-server restore
+--recovery-point <id> --destination-volume <empty directory>` uses the local
+copy when there is one. If that copy is damaged, the restore stops and its error
+says whether the object store also holds the recovery point. Add
+`--from-object-store` to restore that copy. It is downloaded into the
+destination first, which needs room for the archive and the restored data
+together.
+
+A personal always-on host at home does not need this overlay: the base `server`
 profile with `init` is the BYO path (ADR-0224).
+
+#### Rotate the master key
+
+The server starts with `master-key`. When that key does not open the secret
+store, it uses the file in `master-keys/` that does, so a rotation survives a
+restart before `master-key` is changed.
+
+1. Before the first rotation, copy the current key to
+   `master-keys/<current version>.key`.
+2. Write the new key (`openssl rand -hex 32`) to `master-keys/<new version>.key`.
+   A version uses letters, digits, `-`, `_` and `.`.
+3. Rotate to that version with **Rotate key** on the app's Servers page. For a
+   server without an Ops Controller:
+
+   ```bash
+   docker compose … exec cognia-server curl --fail-with-body --insecure \
+     --header 'content-type: application/json' \
+     --data '{"keyVersion":"<new version>"}' \
+     https://127.0.0.1:27890/operator/maintenance/rotate-key
+   ```
+
+   The running server writes its store under the new key and checks that its
+   next start can read it. If it cannot, the rotation is undone and reported as
+   failed.
+
+4. Write the new key to `master-key` too. Do it before you go back to an older
+   server release, which does not look into `master-keys/`.
+
+Keep an old version's file while you keep recovery points from its time. They
+can only be read with that key.
+
+`cognia-server rotate-key` and `rotate-master-key` are for a stopped server and
+refuse to run beside a live one. Without `master-keys/`, they end with
+`NOT COMPLETE` until you put the new key where the server reads it.
 
 The server-side WebRTC rendezvous uses `COGNIA_SIGNALING_URL`, which defaults
 to the Compose-internal `ws://signaling:7892/signaling`. Browsers and mobile
@@ -140,6 +184,12 @@ stays readable after the Host that uploaded it goes offline.
 | Personal use or a pilot  | One always-on machine (a VPS, a home server or a NAS) with the `collab` profile. PostgreSQL and objects each live on a volume (`collab_pg`, `collab_objects`). Back both up to another place.   |
 | A small team, production | collab-server on an always-on cloud host, with a managed PostgreSQL and a private S3-compatible bucket in the same region. This is the recommended starting point.                              |
 | On-premises              | An existing internal server or private cloud that reuses the organization's PostgreSQL and S3-compatible storage. First check that desktop Hosts and cloud Runners can all reach collab-server. |
+
+Run one collab-server per database. Live updates, shared chat and Canvas are
+passed on inside one process, so a second replica behind a load balancer
+refuses about half of the connection tickets and leaves its readers without
+the other's changes
+([ADR-0206](../../docs/content/docs/en/adr/0206-a-workspace-streams-its-changes-instead-of-being-polled.md)).
 
 Put collab-server, PostgreSQL and the bucket in the region where the main
 Runners and people are. When collab-server runs in the bucket's region, use the
@@ -359,7 +409,7 @@ Tiers `server`/`tls` shell into the container for the loopback-only steps
 - member chat: without an org key a turn fails `model_access_unavailable`; with one, the member gets the fixture's reply through the org key and their usage grows; capped at 1 token, the turn ends `fatal-error` and spends nothing;
 - `cognia-server persons list` shows both partitions, and `persons purge` empties one.
 
-It needs the org and both people seeded first with `collab-bootstrap`, and the fixture provider profile (`tests/real-e2e/persons-provider-profiles.json`, mounted at `/fixture/`) imported with `cognia-server profiles import` before the Host starts or followed by a restart: a running Host projects only changes made through its own store. The Logto organization id must be included, because device registration matches the token's `organization_id` against it. The seed values the tier assumes are `COGNIA_SMOKE_PERSONS_ORG_ID`, `COGNIA_SMOKE_PERSONS_LOGTO_ORG` and `COGNIA_SMOKE_PERSONS`; `Compose E2E` tier 2 runs the seed step. Set `COGNIA_PERSONS_SERVER_URL` and `COGNIA_SMOKE_PERSONS_EXEC` to run the tier against a Host outside compose.
+It needs the org and both people seeded first with `collab-bootstrap`, and the fixture provider profile (`tests/real-e2e/persons-provider-profiles.json`, mounted at `/fixture/`) imported with `cognia-server profiles import`. A running Host projects it within a few seconds. The Logto organization id must be included, because device registration matches the token's `organization_id` against it. The seed values the tier assumes are `COGNIA_SMOKE_PERSONS_ORG_ID`, `COGNIA_SMOKE_PERSONS_LOGTO_ORG` and `COGNIA_SMOKE_PERSONS`; `Compose E2E` tier 2 runs the seed step. Set `COGNIA_PERSONS_SERVER_URL` and `COGNIA_SMOKE_PERSONS_EXEC` to run the tier against a Host outside compose.
 
 The nightly `Compose E2E` workflow also builds the Web image with its dedicated
 test bridge and runs `pnpm test:e2e:web-headless`. That lane creates a real
@@ -433,8 +483,8 @@ and WebSocket paths are shaped; the WebRTC path is the residual risk ADR-0259
 A persons run (the multi-tenant Host of the web-headless e2e overlay) layers
 `compose.load.persons.yaml` last. It mounts the stub's provider profile at
 `/fixture/load-provider-profiles.json`. Import it with
-`cognia-server profiles import` and restart `cognia-server-cloud`. The import
-replaces the Host's provider profiles, so import
+`cognia-server profiles import`; the running Host projects it within a few
+seconds. The import replaces the Host's provider profiles, so import
 `/fixture/persons-provider-profiles.json` again before the compose smoke's
 persons tier. Seed the org and its people as for that tier, then run with
 `--persons`, `--org-owner` and any `$COGNIA_LOAD_ORG_KEY` (the stub takes every
@@ -2081,8 +2131,9 @@ The organization's collaboration server keeps the ledger of desktops. The Host's
 entry in `COLLAB_MULTI_TENANT_HOST_CREDENTIALS` needs the verb
 `member_desktops.write` for it.
 
-After `cognia-server rotate-master-key`, seal the disk keys again before the
-service starts with the new key. Until then no disk opens; nothing is lost.
+After the Host's [master key was rotated](#rotate-the-master-key), seal the disk
+keys again before the service starts with the new key. Until then no disk opens;
+nothing is lost.
 
 ```bash
 docker compose … stop member-volumes

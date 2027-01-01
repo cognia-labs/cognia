@@ -533,25 +533,22 @@ pub fn from_ir(ir: &ChatIR) -> Result<Value, NotTranslatable> {
 
 pub fn usage(body: &Value) -> IrUsage {
     let usage = field(body, "usageMetadata", "usage_metadata");
+    let answer = field(usage, "candidatesTokenCount", "candidates_token_count").as_u64();
+    let thoughts = field(usage, "thoughtsTokenCount", "thoughts_token_count").as_u64();
     IrUsage {
-        input_tokens: field(usage, "promptTokenCount", "prompt_token_count")
-            .as_u64()
-            .unwrap_or(0),
-        output_tokens: field(usage, "candidatesTokenCount", "candidates_token_count")
-            .as_u64()
-            .unwrap_or(0)
-            .saturating_add(
-                field(usage, "thoughtsTokenCount", "thoughts_token_count")
-                    .as_u64()
-                    .unwrap_or(0),
-            ),
+        input_tokens: field(usage, "promptTokenCount", "prompt_token_count").as_u64(),
+        output_tokens: match (answer, thoughts) {
+            (None, None) => None,
+            (answer, thoughts) => {
+                Some(answer.unwrap_or(0).saturating_add(thoughts.unwrap_or(0)))
+            }
+        },
         cache_read_tokens: field(
             usage,
             "cachedContentTokenCount",
             "cached_content_token_count",
         )
-        .as_u64()
-        .unwrap_or(0),
+        .as_u64(),
     }
 }
 
@@ -642,7 +639,11 @@ pub fn response_from_ir(response: &IrResponse) -> Value {
             _ => {}
         }
     }
-    json!({"responseId":response.id,"modelVersion":response.model,"candidates":[{"index":0,"content":{"role":"model","parts":parts},"finishReason":match response.stop_reason {IrStopReason::MaxTokens=>"MAX_TOKENS",IrStopReason::Other=>"OTHER",_=>"STOP"}}],"usageMetadata":{"promptTokenCount":response.usage.input_tokens,"candidatesTokenCount":response.usage.output_tokens,"cachedContentTokenCount":response.usage.cache_read_tokens,"totalTokenCount":response.usage.input_tokens.saturating_add(response.usage.output_tokens)}})
+    let mut out = json!({"responseId":response.id,"modelVersion":response.model,"candidates":[{"index":0,"content":{"role":"model","parts":parts},"finishReason":match response.stop_reason {IrStopReason::MaxTokens=>"MAX_TOKENS",IrStopReason::Other=>"OTHER",_=>"STOP"}}]});
+    if let Some(usage) = response.usage.to_gemini() {
+        out["usageMetadata"] = usage;
+    }
+    out
 }
 
 /// Google SSE payloads become Chat chunks, then reuse the existing destination
@@ -669,7 +670,7 @@ pub fn chat_chunks(
         ));
     }
     let mut out = Vec::new();
-    let usage = usage(body);
+    let usage = usage(body).to_chat();
     if let Some(candidate) = body["candidates"]
         .as_array()
         .and_then(|items| items.first())
@@ -702,12 +703,15 @@ pub fn chat_chunks(
             out.push(json!({"id":id,"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]}));
         }
         if let Some(reason) = candidate["finishReason"].as_str() {
-            out.push(json!({"id":id,"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":stop_reason(reason,*next_tool > 0).to_openai()}],"usage":{"prompt_tokens":usage.input_tokens,"completion_tokens":usage.output_tokens,"prompt_tokens_details":{"cached_tokens":usage.cache_read_tokens},"total_tokens":usage.input_tokens.saturating_add(usage.output_tokens)}}));
+            let mut last = json!({"id":id,"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":stop_reason(reason,*next_tool > 0).to_openai()}]});
+            if let Some(usage) = &usage {
+                last["usage"] = usage.clone();
+            }
+            out.push(last);
         }
     }
-    if body.get("usageMetadata").is_some() && !out.iter().any(|chunk| chunk.get("usage").is_some())
-    {
-        out.push(json!({"id":id,"object":"chat.completion.chunk","model":model,"choices":[],"usage":{"prompt_tokens":usage.input_tokens,"completion_tokens":usage.output_tokens,"prompt_tokens_details":{"cached_tokens":usage.cache_read_tokens},"total_tokens":usage.input_tokens.saturating_add(usage.output_tokens)}}));
+    if let Some(usage) = usage.filter(|_| !out.iter().any(|chunk| chunk.get("usage").is_some())) {
+        out.push(json!({"id":id,"object":"chat.completion.chunk","model":model,"choices":[],"usage":usage}));
     }
     Ok(out)
 }
@@ -764,8 +768,8 @@ mod tests {
         assert_eq!(
             response.usage,
             IrUsage {
-                input_tokens: 10,
-                output_tokens: 10,
+                input_tokens: Some(10),
+                output_tokens: Some(10),
                 ..Default::default()
             }
         );

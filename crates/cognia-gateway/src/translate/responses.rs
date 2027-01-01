@@ -489,11 +489,7 @@ pub fn response_to_ir(body: &Value) -> Result<IrResponse, NotTranslatable> {
             IrStopReason::Stop
         },
         content,
-        usage: super::ir::IrUsage {
-            input_tokens: body["usage"]["input_tokens"].as_u64().unwrap_or(0),
-            output_tokens: body["usage"]["output_tokens"].as_u64().unwrap_or(0),
-            cache_read_tokens: body["usage"]["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
-        },
+        usage: reported_usage(&body["usage"]),
     })
 }
 
@@ -589,17 +585,21 @@ pub fn response_from_ir(resp: &IrResponse, model: &str, created: i64) -> Value {
         "status": status,
         "model": model,
         "output": output,
-        "usage": {
-            "input_tokens": resp.usage.input_tokens,
-            "input_tokens_details":{"cached_tokens":resp.usage.cache_read_tokens},
-            "output_tokens": resp.usage.output_tokens,
-            "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens,
-        },
+        "usage": resp.usage.to_responses(),
     });
     if status == "incomplete" {
         out["incomplete_details"] = json!({ "reason": "max_output_tokens" });
     }
     out
+}
+
+/// The tokens a Responses usage object reports.
+pub fn reported_usage(usage: &Value) -> super::ir::IrUsage {
+    super::ir::IrUsage {
+        input_tokens: usage["input_tokens"].as_u64(),
+        output_tokens: usage["output_tokens"].as_u64(),
+        cache_read_tokens: usage["input_tokens_details"]["cached_tokens"].as_u64(),
+    }
 }
 
 /// Convert wrapped custom functions back to Responses free-form tool calls.
@@ -626,6 +626,8 @@ pub fn restore_custom_tools(response: &mut Value, names: &[String]) -> Result<()
 /// terminal marker; EOF/error never becomes a false completed response.
 pub struct ResponsesStream {
     pub response: Value,
+    /// What the chat stream reported. `response.usage` shows it to the client.
+    pub usage: super::ir::IrUsage,
     sequence: u64,
     started: bool,
     pub finished: bool,
@@ -641,7 +643,8 @@ impl ResponsesStream {
         Self {
             response: json!({"id":format!("resp_{}",uuid::Uuid::new_v4().simple()),"object":"response",
                 "created_at":chrono::Utc::now().timestamp(),"status":"in_progress","model":model,"output":[],
-                "usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}),
+                "usage":null}),
+            usage: Default::default(),
             sequence: 0,
             started: false,
             finished: false,
@@ -713,17 +716,7 @@ impl ResponsesStream {
             out.extend(self.fail(message));
             return out;
         }
-        if let Some(usage) = value.get("usage") {
-            if let Some(n) = usage["prompt_tokens"].as_u64() {
-                self.response["usage"]["input_tokens"] = json!(n);
-            }
-            if let Some(n) = usage["completion_tokens"].as_u64() {
-                self.response["usage"]["output_tokens"] = json!(n);
-            }
-            if let Some(n) = usage["prompt_tokens_details"]["cached_tokens"].as_u64() {
-                self.response["usage"]["input_tokens_details"] = json!({"cached_tokens":n});
-            }
-        }
+        self.usage.observe(super::ir::IrUsage::from_chat(&value["usage"]));
         let delta = &value["choices"][0]["delta"];
         if let Some(reason) = value["choices"][0]["finish_reason"].as_str() {
             self.stop_reason = Some(reason.to_string());
@@ -878,12 +871,7 @@ impl ResponsesStream {
         if incomplete {
             self.response["incomplete_details"] = json!({"reason":"max_output_tokens"});
         }
-        self.response["usage"]["total_tokens"] = json!(
-            self.response["usage"]["input_tokens"].as_u64().unwrap_or(0)
-                + self.response["usage"]["output_tokens"]
-                    .as_u64()
-                    .unwrap_or(0)
-        );
+        self.show_usage();
         out.push(self.event(
             if incomplete {
                 "response.incomplete"
@@ -895,11 +883,25 @@ impl ResponsesStream {
         self.finished = true;
         out
     }
+    /// Streaming clients read a usage object whole or not at all, so a side the
+    /// upstream left out is a zero for them. `self.usage` keeps it absent.
+    fn show_usage(&mut self) {
+        if self.usage == Default::default() {
+            return;
+        }
+        let whole = super::ir::IrUsage {
+            input_tokens: self.usage.input_tokens.or(Some(0)),
+            output_tokens: self.usage.output_tokens.or(Some(0)),
+            ..self.usage
+        };
+        self.response["usage"] = json!(whole.to_responses());
+    }
     pub fn fail(&mut self, message: &str) -> Vec<String> {
         if self.finished {
             return vec![];
         }
         self.finished = true;
+        self.show_usage();
         self.response["status"] = json!("failed");
         self.response["error"] = json!({"code":"server_error","message":message});
         vec![self.event("response.failed", json!({"response":self.response}))]
@@ -1144,8 +1146,8 @@ mod tests {
             reasoning: None,
             stop_reason: IrStopReason::Stop,
             usage: super::super::ir::IrUsage {
-                input_tokens: 5,
-                output_tokens: 3,
+                input_tokens: Some(5),
+                output_tokens: Some(3),
                 ..Default::default()
             },
         };

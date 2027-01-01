@@ -816,11 +816,12 @@ pub(super) async fn prepare_provider_body(
         let allowed = state
             .tickets
             .reserve_model_output(&parent, estimate_input_tokens(&body), requested)
-            .map_err(|_| {
-                error(
-                    StatusCode::TOO_MANY_REQUESTS,
+            .map_err(|refused| {
+                Box::new(ticket_refusal(
+                    InboundFormat::OpenAiChat,
+                    refused,
                     "bridge parent token budget is exhausted",
-                )
+                ))
             })?;
         if let Some(allowed) = allowed {
             set_request_max_output_tokens(&mut body, &candidate.provider.protocol, allowed)
@@ -1490,39 +1491,35 @@ pub(super) async fn request_boundary(
     response
 }
 
-async fn native_error(ctx: &ReqCtx, response: Response) -> Response {
+/// Put an error that left the gateway in another shape into Anthropic's. What
+/// the client acts on stays: the status, the headers, and every field of the
+/// error object (its type and code, when a limit resets).
+pub(super) async fn native_error(ctx: &ReqCtx, response: Response) -> Response {
     if response.status().is_success() || !ctx.route.starts_with("/v1/messages") {
         return response;
     }
-    let status = response.status();
-    let bytes = match axum::body::to_bytes(response.into_body(), FRAME_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                status,
-                Json(error_body(
-                    InboundFormat::AnthropicMessages,
-                    "gateway_runtime_error",
-                    "gateway runtime failed",
-                )),
-            )
-                .into_response()
-        }
-    };
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, FRAME_LIMIT).await.unwrap_or_default();
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    let message = value
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .unwrap_or("gateway runtime failed");
-    (
-        status,
-        Json(error_body(
-            InboundFormat::AnthropicMessages,
-            "gateway_runtime_error",
-            message,
-        )),
-    )
-        .into_response()
+    if value["type"] == "error" && value["error"]["type"].is_string() {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    let mut body = error_body(
+        InboundFormat::AnthropicMessages,
+        "gateway_runtime_error",
+        "gateway runtime failed",
+    );
+    for (field, detail) in value["error"].as_object().into_iter().flatten() {
+        if !detail.is_null() {
+            body["error"][field] = detail.clone();
+        }
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Response::from_parts(parts, Body::from(body.to_string()))
 }
 
 fn frame_is_terminal(sse: bool, frame: &str) -> bool {
@@ -1684,6 +1681,7 @@ async fn transform_response(
     if !response.status().is_success() {
         return (response, false);
     }
+    let ctx = ctx.for_response_body();
     let content_type = response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)

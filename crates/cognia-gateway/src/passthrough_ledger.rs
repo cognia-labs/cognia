@@ -324,7 +324,8 @@ pub enum SettleDelivery {
 /// Settle one attempt. Behind the caller's response: this returns at once and
 /// the settlement is delivered by a spawned task, which retries a delivery
 /// failure and logs a settlement that did not land. The handle is for tests and
-/// callers that want to know; production callers drop it.
+/// callers that want to know; production callers drop it. `held` is kept until
+/// then: it is how a stopping listener knows that a settlement is under way.
 pub fn settle(
     bridge: Arc<dyn BrainBridge>,
     attempt: LedgeredAttempt,
@@ -332,9 +333,11 @@ pub fn settle(
     usage: AttemptUsage,
     reason: Option<String>,
     final_attempt: bool,
+    held: impl Send + 'static,
 ) -> tokio::task::JoinHandle<SettleDelivery> {
     let payload = settle_payload(&attempt, &outcome, &usage, reason, final_attempt);
     tokio::spawn(async move {
+        let _held = held;
         let delivery = deliver_settle(bridge, payload).await;
         match &delivery {
             SettleDelivery::Applied { .. } => {}
@@ -583,6 +586,7 @@ mod tests {
             AttemptUsage::default(),
             Some("HTTP 429".to_string()),
             false,
+            (),
         )
         .await
         .unwrap();
@@ -623,6 +627,7 @@ mod tests {
             },
             None,
             true,
+            (),
         )
         .await
         .unwrap();
@@ -649,6 +654,7 @@ mod tests {
             AttemptUsage::default(),
             Some("stream stalled".to_string()),
             true,
+            (),
         )
         .await
         .unwrap();
@@ -687,6 +693,7 @@ mod tests {
                 AttemptUsage::default(),
                 None,
                 true,
+                (),
             )
             .await
             .unwrap();

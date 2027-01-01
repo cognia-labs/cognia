@@ -61,6 +61,7 @@ pub mod virtual_models;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::host::GatewayHost;
 use parking_lot::{Mutex, RwLock};
@@ -166,6 +167,10 @@ pub struct GatewayState {
 struct GatewayInner {
     status: GatewayStatus,
     server: Option<ServerHandle>,
+    /// Listeners the user stopped whose last requests are still running.
+    draining: Vec<ServerHandle>,
+    /// The process is going away, so nothing may start a listener again.
+    shutting_down: bool,
     /// Where the non-secret config is mirrored. Set by `hydrate_from_disk` in
     /// the Tauri setup hook (needs the app-data dir).
     config_path: Option<PathBuf>,
@@ -200,6 +205,8 @@ impl GatewayState {
             inner: Arc::new(Mutex::new(GatewayInner {
                 status,
                 server: None,
+                draining: Vec::new(),
+                shutting_down: false,
                 config_path: None,
             })),
             account: Arc::new(RwLock::new(GatewayAccountContext::default())),
@@ -519,6 +526,7 @@ impl GatewayState {
             ));
         }
         let key = {
+            let _order = api_keys::save_order();
             let mut keys = self.keys.write();
             api_keys::create_owned_key(
                 &mut keys,
@@ -548,6 +556,7 @@ impl GatewayState {
             return Err(GatewayError::InvalidConfig(format!("no such key: {id}")));
         }
         {
+            let _order = api_keys::save_order();
             let mut keys = self.keys.write();
             if !api_keys::reset_quota(&mut keys, id) {
                 return Err(GatewayError::InvalidConfig(format!("no such key: {id}")));
@@ -568,6 +577,7 @@ impl GatewayState {
             return Err(GatewayError::InvalidConfig(format!("no such key: {id}")));
         }
         {
+            let _order = api_keys::save_order();
             let mut keys = self.keys.write();
             api_keys::apply_patch(&mut keys, id, patch).map_err(GatewayError::InvalidConfig)?;
             api_keys::save_keys(&keys).map_err(GatewayError::Keyring)?;
@@ -588,6 +598,7 @@ impl GatewayState {
             return Err(GatewayError::InvalidConfig(format!("no such key: {id}")));
         }
         {
+            let _order = api_keys::save_order();
             let mut keys = self.keys.write();
             if !api_keys::delete_key(&mut keys, id) {
                 return Err(GatewayError::InvalidConfig(format!("no such key: {id}")));
@@ -738,11 +749,22 @@ impl GatewayState {
         Ok(accepted)
     }
 
+    /// Start serving and remember it: the next start of the process serves too.
     pub async fn start(&self, host: Arc<dyn GatewayHost>) -> Result<(), GatewayError> {
+        self.start_authorized(host, true).await?;
+        self.config.write().enabled = true;
+        self.persist_config();
+        Ok(())
+    }
+
+    /// Start for this process only, because its environment asks for it. The
+    /// user's own choice stays as it was.
+    pub async fn start_for_process(&self, host: Arc<dyn GatewayHost>) -> Result<(), GatewayError> {
         self.start_authorized(host, true).await
     }
 
-    /// A task lease authorizes only ticket traffic; it never creates a reusable API key.
+    /// A task lease authorizes only ticket traffic; it never creates a reusable
+    /// API key and never turns the gateway on for the next start.
     pub async fn start_for_task(
         &self,
         host: Arc<dyn GatewayHost>,
@@ -776,11 +798,7 @@ impl GatewayState {
             if require_api_key && !api_keys::has_usable_key(&self.keys.read(), now) {
                 return Err(GatewayError::TokenMissing);
             }
-            if self.inner.lock().server.is_some() {
-                return Err(GatewayError::AlreadyRunning(
-                    self.inner.lock().status.bound_port.unwrap_or(0),
-                ));
-            }
+            self.may_start(&self.inner.lock())?;
         }
 
         let observer: Arc<dyn RequestObserver> = Arc::new(StateObserver {
@@ -806,33 +824,82 @@ impl GatewayState {
         )
         .await?;
 
-        {
-            let mut inner = self.inner.lock();
-            inner.status.running = true;
-            inner.status.bound_port = Some(handle.bound_port);
-            inner.server = Some(handle);
+        let mut inner = self.inner.lock();
+        // Another start, or the end of the process, may have come first.
+        if let Err(error) = self.may_start(&inner) {
+            handle.drain();
+            return Err(error);
         }
-        self.config.write().enabled = true;
-        self.persist_config();
+        inner.status.running = true;
+        inner.status.bound_port = Some(handle.bound_port);
+        inner.server = Some(handle);
         Ok(())
     }
 
+    fn may_start(&self, inner: &GatewayInner) -> Result<(), GatewayError> {
+        if inner.shutting_down {
+            return Err(GatewayError::ShuttingDown);
+        }
+        if inner.server.is_some() {
+            return Err(GatewayError::AlreadyRunning(
+                inner.status.bound_port.unwrap_or(0),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The user turns the gateway off, and it stays off at the next start.
+    /// Requests that were admitted may finish; the listener writes their usage
+    /// once the last one has. For the end of the process use [`Self::shutdown`].
     pub fn stop(&self) -> Result<(), GatewayError> {
         {
             let mut inner = self.inner.lock();
             let Some(handle) = inner.server.take() else {
                 return Err(GatewayError::NotRunning);
             };
-            let _ = handle.shutdown.send(());
+            handle.drain();
+            inner.draining.retain(|handle| !handle.is_idle());
+            inner.draining.push(handle);
             inner.status.running = false;
             inner.status.bound_port = None;
         }
         self.config.write().enabled = false;
         self.persist_config();
-        // Flush any last-used-at bumps accumulated while running.
-        let _ = api_keys::save_keys(&self.keys.read());
-        let _ = self.tickets.flush();
         Ok(())
+    }
+
+    /// The process is going away. Refuses new requests, lets running ones
+    /// finish until `drain` has passed, cuts off and settles the rest, and then
+    /// writes the usage. Whether the gateway is turned on does not change.
+    ///
+    /// Call it while the brain still answers: late settlements go there.
+    pub async fn shutdown(&self, drain: Duration) {
+        let deadline = tokio::time::Instant::now() + drain;
+        let mut servers = {
+            let mut inner = self.inner.lock();
+            inner.shutting_down = true;
+            inner.status.running = false;
+            inner.status.bound_port = None;
+            let mut servers = std::mem::take(&mut inner.draining);
+            servers.extend(inner.server.take());
+            servers
+        };
+        // Only the gateway's own listeners change API keys.
+        let persist_keys = !servers.is_empty();
+        servers.extend(self.local_tasks.take_listener());
+        let finished =
+            futures_util::future::join_all(servers.iter().map(|server| server.finish(deadline)))
+                .await;
+        if finished.contains(&false) {
+            log::warn!("gateway stop: requests were still running at the deadline and were cut off");
+        }
+        server::Books {
+            keys: self.keys.clone(),
+            tickets: self.tickets.clone(),
+            persist_keys,
+        }
+        .save()
+        .await;
     }
 
     /// Candidates the CURRENT snapshot can serve for `model`, for callers
@@ -1648,7 +1715,234 @@ mod tests {
                 .status(),
             503
         );
-        let _ = handle.shutdown.send(());
+        handle.drain();
+    }
+
+    /// One start of a process that serves the gateway, over what the last one
+    /// left behind: the config file and the members' month.
+    struct Process {
+        state: GatewayState,
+        member: route_ticket::MintedTicket,
+    }
+
+    /// Streams one word, waits to be let go on, and then reports 7 tokens.
+    async fn slow_upstream(go_on: Arc<tokio::sync::Notify>) -> std::net::SocketAddr {
+        let app = axum::Router::new().fallback(move || {
+            let go_on = go_on.clone();
+            async move {
+                let head = futures_util::stream::iter([Ok::<_, std::io::Error>(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"word\"},\"finish_reason\":null}]}\n\n",
+                )]);
+                let tail = futures_util::stream::once(async move {
+                    go_on.notified().await;
+                    Ok(concat!(
+                        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":3}}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+                });
+                axum::response::Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(axum::body::Body::from_stream(futures_util::StreamExt::chain(head, tail)))
+                    .unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        address
+    }
+
+    impl Process {
+        fn begin(
+            dir: &std::path::Path,
+            usage: Arc<org_usage::InMemoryMemberUsageStore>,
+            upstream: std::net::SocketAddr,
+        ) -> Self {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let state = GatewayState::new();
+            *state.keys.write() = serde_json::from_value(serde_json::json!([
+                { "id":"a", "name":"A", "secret":"synthetic-a", "enabled":true, "createdAtMs":0 }
+            ]))
+            .unwrap();
+            state.hydrate_from_disk(dir.join("gateway-config.json"));
+            state.config.write().port = 0;
+            state.tickets.attach_usage_store(usage).unwrap();
+            let snapshot: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+                "providers": [{ "id": "up", "deploymentId": "up", "protocol": "openai", "enabled": true,
+                    "baseUrl": format!("http://{upstream}/v1"), "apiKey": "k", "models": ["m"] }],
+                "generatedAtMs": 1,
+            }))
+            .unwrap();
+            let member = state
+                .tickets
+                .person_mint_owned(
+                    serde_json::from_value(serde_json::json!({
+                        "sessionId": "s", "executionFingerprint": uuid::Uuid::new_v4().to_string(),
+                        "candidates": [{ "deploymentId": "up", "modelId": "m" }],
+                        "credentialAffinity": "per-request", "routePolicy": "gateway-required",
+                    }))
+                    .unwrap(),
+                    Some(&snapshot),
+                    chrono::Utc::now().timestamp_millis(),
+                    None,
+                    Some(route_ticket::MemberBinding { org_id: "org".into(), user_id: "ada".into() }),
+                )
+                .unwrap();
+            state.set_snapshot(snapshot);
+            Self { state, member }
+        }
+
+        async fn serve(&self) {
+            self.state
+                .start(Arc::new(host::RecordingGatewayHost::new(false)))
+                .await
+                .unwrap();
+        }
+
+        async fn ask(&self, port: u16) -> reqwest::Result<reqwest::Response> {
+            reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .bearer_auth(&self.member.secret)
+                .json(&serde_json::json!({ "model": "m", "stream": true,
+                    "messages": [{ "role": "user", "content": "hi" }] }))
+                .send()
+                .await
+        }
+
+        /// A stream that has begun and is not over.
+        async fn stream(&self) -> reqwest::Response {
+            let mut answer = self.ask(self.state.status().bound_port.unwrap()).await.unwrap();
+            assert_eq!(answer.status(), 200);
+            assert!(answer.chunk().await.unwrap().is_some());
+            answer
+        }
+    }
+
+    /// `(spent, reserved)` of the one member, as the store has it.
+    fn saved_usage(store: &org_usage::InMemoryMemberUsageStore) -> (u64, u64) {
+        use org_usage::MemberUsageStore;
+        let ledger = store.load().unwrap();
+        let month = org_usage::month_at(chrono::Utc::now().timestamp_millis());
+        ledger
+            .orgs
+            .get("org")
+            .and_then(|org| org.months.get(&month)?.get("ada").cloned())
+            .map_or((0, 0), |row| (row.spent, row.reserved))
+    }
+
+    fn saved_choice(dir: &std::path::Path) -> bool {
+        let raw = std::fs::read_to_string(dir.join("gateway-config.json")).unwrap();
+        serde_json::from_str::<GatewayConfig>(&raw).unwrap().enabled
+    }
+
+    #[tokio::test]
+    async fn ending_the_process_finishes_and_saves_the_work_and_keeps_the_gateway_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = Arc::new(org_usage::InMemoryMemberUsageStore::default());
+        let go_on = Arc::new(tokio::sync::Notify::new());
+        let upstream = slow_upstream(go_on.clone()).await;
+        for run in 1..=2 {
+            let process = Process::begin(dir.path(), usage.clone(), upstream);
+            assert_eq!(process.state.config().enabled, run == 2, "run {run}");
+            process.serve().await;
+            let port = process.state.status().bound_port.unwrap();
+            let stream = process.stream().await;
+            let (_, answer) = tokio::join!(
+                async {
+                    process.state.shutdown(Duration::from_secs(5)).await;
+                    assert_eq!(saved_usage(&usage), (7 * run, 0), "run {run}");
+                },
+                async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    assert!(process.ask(port).await.is_err(), "a stopping gateway takes nothing new");
+                    assert_eq!(saved_usage(&usage).0, 7 * (run - 1), "nothing is saved too early");
+                    go_on.notify_one();
+                    stream.text().await.unwrap()
+                }
+            );
+            assert!(answer.contains("[DONE]"), "{answer}");
+            assert!(saved_choice(dir.path()), "run {run}");
+            let again = process.state.start(Arc::new(host::RecordingGatewayHost::new(false)));
+            assert!(matches!(again.await, Err(GatewayError::ShuttingDown)));
+        }
+    }
+
+    #[tokio::test]
+    async fn work_that_outlives_the_deadline_is_cut_off_and_still_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = Arc::new(org_usage::InMemoryMemberUsageStore::default());
+        let upstream = slow_upstream(Arc::new(tokio::sync::Notify::new())).await;
+        let process = Process::begin(dir.path(), usage.clone(), upstream);
+        process.serve().await;
+        // One client reads on, the other has stopped reading.
+        let (reading, idle) = (process.stream().await, process.stream().await);
+        let held: u64 = process
+            .state
+            .tickets
+            .open_reservations()
+            .iter()
+            .map(|hold| hold.tokens_held)
+            .sum();
+        assert!(held > 0);
+        let started = std::time::Instant::now();
+        let (_, answer) = tokio::join!(
+            process.state.shutdown(Duration::from_millis(200)),
+            tokio::time::timeout(Duration::from_secs(5), reading.text())
+        );
+        let answer = answer.expect("the stream is cut off");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(!answer.unwrap_or_default().contains("[DONE]"));
+        assert_eq!(saved_usage(&usage), (held, 0));
+        drop(idle);
+    }
+
+    #[tokio::test]
+    async fn turning_the_gateway_off_lets_running_work_finish_and_saves_it_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = Arc::new(org_usage::InMemoryMemberUsageStore::default());
+        let go_on = Arc::new(tokio::sync::Notify::new());
+        let upstream = slow_upstream(go_on.clone()).await;
+        let process = Process::begin(dir.path(), usage.clone(), upstream);
+        process.serve().await;
+        let stream = process.stream().await;
+        process.state.stop().unwrap();
+        assert!(!saved_choice(dir.path()));
+        assert!(!process.state.status().running);
+        // It can be turned on again while the old listener still works.
+        process.serve().await;
+        process.state.stop().unwrap();
+
+        go_on.notify_one();
+        assert!(stream.text().await.unwrap().contains("[DONE]"));
+        for _ in 0..200 {
+            if saved_usage(&usage).0 == 7 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(saved_usage(&usage), (7, 0));
+        assert!(!saved_choice(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn a_start_the_environment_asks_for_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = Arc::new(org_usage::InMemoryMemberUsageStore::default());
+        let process = Process::begin(dir.path(), usage, ([127, 0, 0, 1], 9).into());
+        process
+            .state
+            .start_for_process(Arc::new(host::RecordingGatewayHost::new(false)))
+            .await
+            .unwrap();
+        assert!(process.state.status().running);
+        // Both Hosts end it from a task of their runtime.
+        let state = process.state.clone();
+        tokio::spawn(async move { state.shutdown(Duration::from_secs(1)).await })
+            .await
+            .unwrap();
+        assert!(!process.state.config().enabled);
+        assert!(!dir.path().join("gateway-config.json").exists());
     }
 
     #[test]

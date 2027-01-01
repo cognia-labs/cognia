@@ -173,7 +173,7 @@ struct Gateway {
     snapshot: Arc<RwLock<Option<RoutingSnapshot>>>,
     tickets: Arc<RouteTicketRegistry>,
     leases: Arc<CredentialLeaseMap>,
-    /// Dropping the handle would drop the shutdown sender and stop the server.
+    /// The listener itself lives as long as the test's runtime.
     _handle: cognia_gateway::server::ServerHandle,
 }
 

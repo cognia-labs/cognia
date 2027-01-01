@@ -140,6 +140,7 @@ description: "Router + Fusion 以可选子系统接入 cognia-next 的 router_fu
   - 结算无论当前开关或熔断状态如何都会执行。只有 fusion 数据库故障会阻止它（`bypassed:ledger_unavailable`，计为故障）。
   - 桥未能送达的结算会带退避重试最多 3 次（`SETTLE_ATTEMPTS`、`SETTLE_RETRY_BACKOFF`），始终未送达则记日志。brain 对 `settle:<attemptId>` 只记一次账，所以重试不会重复计费。
   - 失败类别（`not_sent`、`rate_limited`、`server_error`、`auth`、`invalid_request`）随结算一起传递；卡住或无法解析的答复按 UNKNOWN 结算，钱继续占着。
+  - 已经发出、随后被放弃的尝试（客户端离开、ticket 结束、Host 停止）也按 UNKNOWN 结算，且只结算一次。上游没有报告的用量保持缺失，答复经过协议转换时也一样；零表示上游报告的就是零。
   - 发生故障转移的请求是一个运行（`gwpt:<requestId>`），每次尝试是一个逻辑步骤。
   - 预算或策略拒绝返回 `402`，请求不发出。
   - brain 关闭、已熔断、不在线或超过 2 秒未答复时，请求照常发出，只是不入账。

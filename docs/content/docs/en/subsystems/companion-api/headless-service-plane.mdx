@@ -72,7 +72,7 @@ cognia-server gateway key-create --name local-tools
 cognia-server gateway key-list
 ```
 
-The credential value is read from stdin and encrypted in the server's secret store. A deployment profile must reference the same `secretId`; storing a credential alone does not configure a model or endpoint. `profiles import` replaces the profile set, so review the exported document and its version before applying a prepared replacement. `gateway key-create` prints the gateway secret once; keep it in a local secret manager. The administrative `gateway status` command inspects persisted state in a separate process and does not prove that the running listener is healthy.
+The credential value is read from stdin and encrypted in the server's secret store. A deployment profile must reference the same `secretId`; storing a credential alone does not configure a model or endpoint. `profiles import` replaces the profile set, so review the exported document and its version before applying a prepared replacement. A running server notices the new version within a few seconds and routes the next request with it. A credential that was set while the server runs is read at its next start. `gateway key-create` prints the gateway secret once; keep it in a local secret manager. The administrative `gateway status` command inspects persisted state in a separate process and does not prove that the running listener is healthy.
 
 A deployment model may carry the price the upstream charges for it, in USD per million tokens. An organization member's usage on that model is booked at this price. Without one, the built-in catalog's price for the model id is used, and without either the usage is shown as unpriced:
 
@@ -104,6 +104,8 @@ COGNIA_GATEWAY=1 cognia-server serve
 curl http://127.0.0.1:47823/healthz
 curl -H "Authorization: Bearer $GATEWAY_KEY" http://127.0.0.1:47823/v1/models
 ```
+
+`COGNIA_GATEWAY=1` applies to that run and does not change the saved setting. When the server stops, the gateway refuses new requests, gives running ones up to 30 seconds to finish, and saves the usage of keys, tickets and members.
 
 A usable gateway key is required for a reusable listener. A running health endpoint and nonempty model catalog verify listener/profile wiring; they do not verify provider billing or generation. Ordinary keys use the gateway's exposure, quota and rate policies. Host-managed tasks instead mint short-lived task-private tickets, resolve each authorized role to its own provider deployment, and cannot fall back to a global key. Host profile providers expose their own configured credentials rather than selectable renderer vault accounts. The app's data policy and fallback settings do not reach this gateway: an alias may use every enabled profile, with up to three fallbacks. Remote delegated providers require public HTTPS, validated DNS destinations and redirect-free clients; a desktop-local endpoint is not a remote task service bridge.
 
@@ -235,9 +237,10 @@ emergency rollback switch, not a compatibility mode.
 Mutating commands return `202` when their durable operation is still active. `cognia host call`
 polls the operation route until the receipt is terminal and never sends the `POST` again;
 `cognia host call --no-wait` prints the operation id, and `cognia host operation <id> [--wait]`
-reads it later. On process restart, interrupted
-`queued`, `running`, or recovery states become terminal `operation_interrupted` failures instead of
-remaining permanently pending.
+reads it later. A command runs to its end even when the connection that asked for it closes. One
+that stops without an answer, and one that a process restart finds still `queued`, `running` or in
+recovery, becomes a terminal `operation_interrupted` failure. Its outcome is unknown, so the failure is not
+retryable: read the affected state first, then send the command again under a new key.
 
 ## MCP OAuth in Headless mode
 

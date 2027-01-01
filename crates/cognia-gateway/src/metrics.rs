@@ -112,6 +112,19 @@ pub struct GatewayMetricsSnapshot {
     pub stream_duration: BTreeMap<(&'static str, &'static str), GatewayHistogramSnapshot>,
 }
 
+/// Usage that could not be written is not lost while the process lives, so a
+/// failure is only visible here and in the log.
+static USAGE_SAVE_FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static USAGE_UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn record_usage_save(saved: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !saved {
+        USAGE_SAVE_FAILURES.fetch_add(1, Relaxed);
+    }
+    USAGE_UNSAVED.store(!saved, Relaxed);
+}
+
 static GATEWAY_METRICS: LazyLock<Mutex<GatewayMetricsSnapshot>> =
     LazyLock::new(|| Mutex::new(GatewayMetricsSnapshot::default()));
 
@@ -232,6 +245,24 @@ pub fn render_prometheus(out: &mut String) {
             hist.overflow_count
         ));
     }
+
+    use std::sync::atomic::Ordering::Relaxed;
+    out.push_str(
+        "# HELP cognia_gateway_usage_save_failures_total Writes of API key, ticket or member usage that failed.\n",
+    );
+    out.push_str("# TYPE cognia_gateway_usage_save_failures_total counter\n");
+    out.push_str(&format!(
+        "cognia_gateway_usage_save_failures_total {}\n",
+        USAGE_SAVE_FAILURES.load(Relaxed)
+    ));
+    out.push_str(
+        "# HELP cognia_gateway_usage_unsaved 1 while usage is held only in memory because the last write failed.\n",
+    );
+    out.push_str("# TYPE cognia_gateway_usage_unsaved gauge\n");
+    out.push_str(&format!(
+        "cognia_gateway_usage_unsaved {}\n",
+        u8::from(USAGE_UNSAVED.load(Relaxed))
+    ));
 }
 
 #[cfg(test)]

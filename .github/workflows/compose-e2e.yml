@@ -295,8 +295,8 @@ jobs:
           docker compose --profile collab exec -T collab-postgres \
             psql -U cognia_collab -d cognia_collab -v ON_ERROR_STOP=1 -c \
             "UPDATE org_memberships SET role = 'member' WHERE org_id = 'org_smoke-persons' AND user_id = 'usr_smoke-bob'"
-          # Member chat routes the org key to the Anthropic fixture. A running
-          # Host projects only its own store writes, so restart after import.
+          # Member chat routes the org key to the Anthropic fixture. The Host
+          # notices the import by itself; after a restart it surely has.
           docker compose --profile web-headless-e2e exec -T cognia-server-cloud \
             cognia-server profiles import /fixture/persons-provider-profiles.json
           docker compose --profile web-headless-e2e restart cognia-server-cloud

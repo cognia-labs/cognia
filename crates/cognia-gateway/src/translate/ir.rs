@@ -5,7 +5,7 @@
 //! FROM it (and responses go the other way through `IrResponse`). Adding a
 //! new format means one `to_ir`/`from_ir` pair, not a translation matrix.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrRole {
@@ -321,12 +321,94 @@ impl IrStopReason {
     }
 }
 
+/// The tokens an upstream reported. One it did not report stays `None`: a zero
+/// would say that nothing was used, and the books would settle at it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct IrUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
     /// Read tokens already included in input_tokens, never an extra bill.
-    pub cache_read_tokens: u64,
+    pub cache_read_tokens: Option<u64>,
+}
+
+impl IrUsage {
+    /// The reported fields under a client format's own names, and their total
+    /// when both sides are known. `None` when nothing was reported.
+    fn named(&self, input: &str, output: &str, total: &str) -> Option<serde_json::Map<String, Value>> {
+        if *self == Self::default() {
+            return None;
+        }
+        let mut out = serde_json::Map::new();
+        if let Some(tokens) = self.input_tokens {
+            out.insert(input.into(), tokens.into());
+        }
+        if let Some(tokens) = self.output_tokens {
+            out.insert(output.into(), tokens.into());
+        }
+        if let (Some(input), Some(output)) = (self.input_tokens, self.output_tokens) {
+            out.insert(total.into(), input.saturating_add(output).into());
+        }
+        Some(out)
+    }
+
+    pub fn to_chat(&self) -> Option<Value> {
+        let mut out = self.named("prompt_tokens", "completion_tokens", "total_tokens")?;
+        if let Some(cached) = self.cache_read_tokens {
+            out.insert("prompt_tokens_details".into(), json!({ "cached_tokens": cached }));
+        }
+        Some(out.into())
+    }
+
+    pub fn to_responses(&self) -> Option<Value> {
+        let mut out = self.named("input_tokens", "output_tokens", "total_tokens")?;
+        if let Some(cached) = self.cache_read_tokens {
+            out.insert("input_tokens_details".into(), json!({ "cached_tokens": cached }));
+        }
+        Some(out.into())
+    }
+
+    pub fn to_gemini(&self) -> Option<Value> {
+        let mut out = self.named("promptTokenCount", "candidatesTokenCount", "totalTokenCount")?;
+        if let Some(cached) = self.cache_read_tokens {
+            out.insert("cachedContentTokenCount".into(), cached.into());
+        }
+        Some(out.into())
+    }
+
+    /// Input that was not read from a cache, as Anthropic counts it. Its
+    /// clients need a number, so an unreported one reads as zero there.
+    pub fn anthropic_input(&self) -> u64 {
+        self.input_tokens
+            .unwrap_or(0)
+            .saturating_sub(self.cache_read_tokens.unwrap_or(0))
+    }
+
+    /// The tokens a Chat usage object reports.
+    pub fn from_chat(usage: &Value) -> Self {
+        Self {
+            input_tokens: usage["prompt_tokens"].as_u64(),
+            output_tokens: usage["completion_tokens"].as_u64(),
+            cache_read_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+        }
+    }
+
+    /// Take a later report of the same answer, keeping what it leaves out.
+    pub fn observe(&mut self, later: Self) {
+        self.input_tokens = later.input_tokens.or(self.input_tokens);
+        self.output_tokens = later.output_tokens.or(self.output_tokens);
+        self.cache_read_tokens = later.cache_read_tokens.or(self.cache_read_tokens);
+    }
+
+    /// Add a further round of the same request.
+    pub fn add(&mut self, round: &Self) {
+        let sum = |left: Option<u64>, right: Option<u64>| match (left, right) {
+            (None, None) => None,
+            (left, right) => Some(left.unwrap_or(0).saturating_add(right.unwrap_or(0))),
+        };
+        self.input_tokens = sum(self.input_tokens, round.input_tokens);
+        self.output_tokens = sum(self.output_tokens, round.output_tokens);
+        self.cache_read_tokens = sum(self.cache_read_tokens, round.cache_read_tokens);
+    }
 }
 
 /// Canonical NON-STREAMING response: assistant content + stop reason + usage.

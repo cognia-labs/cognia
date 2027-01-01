@@ -462,11 +462,7 @@ pub fn response_to_ir(body: &Value) -> Result<IrResponse, NotTranslatable> {
         content,
         reasoning: message["reasoning_content"].as_str().or_else(|| message["reasoning"].as_str()).map(str::to_owned),
         stop_reason: IrStopReason::from_openai(choice["finish_reason"].as_str().unwrap_or("stop")),
-        usage: IrUsage {
-            input_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-            output_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-            cache_read_tokens: body["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
-        },
+        usage: IrUsage::from_chat(&body["usage"]),
     })
 }
 
@@ -506,7 +502,7 @@ pub fn response_from_ir(resp: &IrResponse, created: i64) -> Value {
     if let Some(reasoning) = &resp.reasoning {
         message["reasoning_content"] = json!(reasoning);
     }
-    json!({
+    let mut out = json!({
         "id": resp.id,
         "object": "chat.completion",
         "created": created,
@@ -516,13 +512,11 @@ pub fn response_from_ir(resp: &IrResponse, created: i64) -> Value {
             "message": message,
             "finish_reason": resp.stop_reason.to_openai(),
         }],
-        "usage": {
-            "prompt_tokens": resp.usage.input_tokens,
-            "prompt_tokens_details": {"cached_tokens":resp.usage.cache_read_tokens},
-            "completion_tokens": resp.usage.output_tokens,
-            "total_tokens": resp.usage.input_tokens + resp.usage.output_tokens,
-        }
-    })
+    });
+    if let Some(usage) = resp.usage.to_chat() {
+        out["usage"] = usage;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -699,7 +693,7 @@ mod tests {
             "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
         });
         let ir = response_to_ir(&upstream).unwrap();
-        assert_eq!(ir.usage.input_tokens, 10);
+        assert_eq!(ir.usage.input_tokens, Some(10));
         assert_eq!(ir.stop_reason, IrStopReason::ToolUse);
         let back = response_from_ir(&ir, 1234);
         assert_eq!(back["choices"][0]["finish_reason"], "tool_calls");

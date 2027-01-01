@@ -277,7 +277,7 @@
   "managedTasksOpen": "查看任务访问权限",
   "managedTasksTitle": "由 Cognia 启动的任务",
   "maxConcurrentPerKey": "最大并发 / 网关密钥",
-  "maxConcurrentPerKeyHelp": "每个 API 密钥允许的同时在途请求数，chat、embeddings、responses 共用同一并发上限。0 = 不限。流式对话会占用并发槽直到整条流结束。",
+  "maxConcurrentPerKeyHelp": "每个 API 密钥允许的同时在途请求数，chat、embeddings、responses 共用同一并发上限。在多人共用的主机上，同一上限按成员分别计算，与该成员开了多少个会话无关。0 = 不限。流式对话会占用并发槽直到整条流结束。",
   "maxConcurrentPerUpstreamKey": "最大并发 / 上游账号",
   "maxConcurrentPerUpstreamKeyHelp": "每个池内上游账号允许的同时在途调用数，所有端点共用同一并发上限。0 = 不限。流式对话会占用并发槽直到整条流结束。",
   "maxRetries": "最大尝试数",

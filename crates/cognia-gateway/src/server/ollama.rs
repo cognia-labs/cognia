@@ -827,7 +827,7 @@ fn stream_response(
     );
     let log_guard = OllamaStreamLogGuard {
         state,
-        ctx,
+        ctx: ctx.for_response_body(),
         model: model.clone(),
         input_tokens: None,
         output_tokens: None,
@@ -924,12 +924,21 @@ async fn ollama_error_response(response: Response) -> Response {
         .as_str()
         .or_else(|| parsed["error"].as_str())
         .unwrap_or("gateway request failed");
+    let mut native = json!({ "error": message });
+    // Ollama's `error` is the message alone, so what else a client can act on
+    // goes beside it.
+    let details = if parsed["error"].is_object() { &parsed["error"] } else { &parsed };
+    for field in ["type", "code", "resetAt", "resets_at"] {
+        if let Some(value) = details.get(field).filter(|value| !value.is_null()) {
+            native[field] = value.clone();
+        }
+    }
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     parts.headers.insert(
         axum::http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    Response::from_parts(parts, Body::from(json!({ "error": message }).to_string()))
+    Response::from_parts(parts, Body::from(native.to_string()))
 }
 
 #[cfg(test)]

@@ -7,12 +7,11 @@
 #     --profile server --profile collab --profile web-headless-e2e \
 #     --profile observability --profile load up -d --wait
 #
-# Then import the stub's provider profile and restart the Host (a running Host
-# projects only changes made through its own store):
+# Then import the stub's provider profile. The running Host projects it within
+# a few seconds:
 #
 #   docker compose … exec -T cognia-server-cloud \
 #     cognia-server profiles import /fixture/load-provider-profiles.json
-#   docker compose … restart cognia-server-cloud
 #
 # The import replaces the Host's provider profiles; import
 # /fixture/persons-provider-profiles.json again before the compose smoke's

@@ -258,6 +258,7 @@ fn assert_authority(
 }
 
 fn revoke_owned_key(state: &GatewayState, id: &str, owner: &Option<String>) -> Result<(), String> {
+    let _order = crate::api_keys::save_order();
     let mut keys = state.keys.write();
     if keys
         .iter()

@@ -322,15 +322,6 @@ pub(super) async fn prepare_vision(
     Ok(prepared)
 }
 
-struct Hold(Arc<RouteTicketRegistry>, String);
-impl Drop for Hold {
-    fn drop(&mut self) {
-        if let Some(held) = self.0.reservation_tokens(&self.1) {
-            self.0.settle_reservation(&self.1, held);
-        }
-    }
-}
-
 /// A bridge may have been accepted even when its reply is lost. Keep the
 /// bounded estimate against caller ceilings instead of refunding unknown work.
 struct BridgeCharge {
@@ -566,12 +557,8 @@ async fn invoke(
                 &request_id,
                 estimate,
             )
-            .map_err(|_| {
-                error(
-                    format,
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "bridge task budget is unavailable or exhausted",
-                )
+            .map_err(|refused| {
+                Box::new(ticket_refusal(format, refused, "bridge task budget is exhausted"))
             })?;
     }
     let mut charge = BridgeCharge {
@@ -715,24 +702,17 @@ pub(super) async fn handle(
     }
     let config = state.config.read().clone();
     if ctx.gateway_slot.is_none() {
-        let gw_queue_started = Instant::now();
-        let slot = match state
-            .concurrency
-            .acquire(
-                &gw_gate_key(&ctx),
-                config.max_concurrent_per_key,
-                Duration::from_millis(config.concurrency_wait_ms as u64),
-            )
-            .await
+        let slot = match acquire_slot(
+            &state,
+            &ctx,
+            &config,
+            &gw_gate_key(&ctx),
+            config.max_concurrent_per_key,
+        )
+        .await
         {
-            Ok(slot) => {
-                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
-                slot
-            }
-            Err(()) => {
-                crate::metrics::record_queue_wait(&ctx.route, gw_queue_started.elapsed());
-                return concurrency_rejected(&state, &ctx, format, Some(&model));
-            }
+            Ok(slot) => slot,
+            Err(()) => return concurrency_rejected(&state, &ctx, format, Some(&model)),
         };
         ctx.gateway_slot = Some(Arc::new(slot));
     }
@@ -793,8 +773,8 @@ pub(super) async fn handle(
             None,
             status,
             elapsed.as_millis() as u64,
-            Some(u.input_tokens),
-            Some(u.output_tokens),
+            u.input_tokens,
+            u.output_tokens,
             err,
             stream,
             stream_outcome,
@@ -807,32 +787,25 @@ pub(super) async fn handle(
         // Outer search bridge owns the single logical request log across rounds.
         round_ctx.suppress_request_log = true;
         // Keep `round_ctx.request_id == ctx.request_id` for F14 attempt correlation while
-        // giving round 2+ ticket continuations a separate reservation key.
-        let _hold = if round > 0 {
-            let reservation_key = format!("{}:search-round:{round}", ctx.request_id);
-            round_ctx.ticket_reservation_key = Some(reservation_key.clone());
-            if let Some(ticket) = &ctx.ticket {
-                if state
-                    .tickets
-                    .reserve_continuation(
-                        &ticket.ticket_id,
-                        chrono::Utc::now().timestamp_millis(),
-                        &reservation_key,
-                        estimate_input_tokens(&body),
-                    )
-                    .is_err()
-                {
-                    let msg = "search continuation task budget is exhausted";
-                    log_search_terminal(StatusCode::TOO_MANY_REQUESTS.as_u16(), Some(msg), &usage);
-                    return *error(format, StatusCode::TOO_MANY_REQUESTS, msg);
-                }
-                Some(Hold(state.tickets.clone(), reservation_key))
-            } else {
-                None
+        // giving round 2+ ticket continuations a hold of their own.
+        if let Some(ticket) = ctx.ticket.as_ref().filter(|_| round > 0) {
+            let key = format!("{}:search-round:{round}", ctx.request_id);
+            if let Err(refused) = state.tickets.reserve_continuation(
+                &ticket.ticket_id,
+                chrono::Utc::now().timestamp_millis(),
+                &key,
+                estimate_input_tokens(&body),
+            ) {
+                let msg = "search continuation task budget is exhausted";
+                let response = ticket_refusal(format, refused, msg);
+                log_search_terminal(response.status().as_u16(), Some(msg), &usage);
+                return response;
             }
-        } else {
-            None
-        };
+            round_ctx.ticket_hold = Some(Arc::new(TicketHold {
+                tickets: state.tickets.clone(),
+                key,
+            }));
+        }
         let request = match render_request(format, &ir, &body) {
             Ok(body) => body,
             Err(response) => return *response,
@@ -887,13 +860,7 @@ pub(super) async fn handle(
                 );
             }
         };
-        usage.input_tokens = usage.input_tokens.saturating_add(answer.usage.input_tokens);
-        usage.output_tokens = usage
-            .output_tokens
-            .saturating_add(answer.usage.output_tokens);
-        usage.cache_read_tokens = usage
-            .cache_read_tokens
-            .saturating_add(answer.usage.cache_read_tokens);
+        usage.add(&answer.usage);
         let calls: Vec<_> = answer
             .content
             .iter()
@@ -907,7 +874,7 @@ pub(super) async fn handle(
             })
             .collect();
         if calls.is_empty() {
-            answer.usage = usage.clone();
+            answer.usage = usage;
             log_search_terminal(200, None, &usage);
             return finish(format, answer, stream);
         }
@@ -987,7 +954,7 @@ pub(super) async fn handle(
                     answer.content.push(IrContent::Text(content));
                 }
             }
-            answer.usage = usage.clone();
+            answer.usage = usage;
             log_search_terminal(200, None, &usage);
             return finish(format, answer, stream);
         }
