@@ -50,7 +50,7 @@ use crate::store::{
 };
 use crate::team_files::{
     ancestor_keys, conflict, conflict_body, is_inside, like_prefix, new_id, path_key, prunable,
-    ListCursor, PinHolderKind, Precondition, ResolvedAccess, Retention, TeamFileAccessLevel,
+    GrantsByResource, ListCursor, PinHolderKind, Precondition, ResolvedAccess, Retention, TeamFileAccessLevel,
     TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry, TeamFileFolder, TeamFileGrant,
     TeamFileListItem, TeamFileListPage, TeamFilePin, TeamFileResourceKind, TeamFileSearchPage,
     TeamFileSettingsRow, TeamFileSharedPage, TeamFileToken, TeamFileVersion,
@@ -221,6 +221,18 @@ pub struct MoveEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct RestoreEntry {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub entry_id: String,
+    /// Restore here instead of the entry's own path.
+    pub to: Option<TeamPath>,
+    pub base_revision: Option<i64>,
+    pub actor_user_id: String,
+    pub now: i64,
+}
+
+#[derive(Debug, Clone)]
 pub struct MoveFolder {
     pub org_id: String,
     pub workspace_id: String,
@@ -284,17 +296,55 @@ pub struct VersionsPage {
 pub struct TrashPage {
     pub items: Vec<TeamFileEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folders: Vec<TeamFileFolder>,
+    pub folders: Vec<TrashedFolder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+}
+
+/// A folder in the Trash, and what restoring it or deleting it for good takes
+/// along: the files and the folders in it that went there with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedFolder {
+    #[serde(flatten)]
+    pub folder: TeamFileFolder,
+    pub entry_count: i64,
+    pub folder_count: i64,
+}
+
+/// What is in the whole Trash, and up to which deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashSummary {
+    /// Every trashed entry, the pinned ones too.
+    pub files: i64,
+    pub folders: i64,
+    /// Entries that emptying the Trash keeps.
+    pub pinned: i64,
+    /// When the newest of these went there. Handed back as `trashed_before`,
+    /// it empties what was counted and not what came later.
+    pub as_of: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmptiedTrash {
     pub purged: u64,
+    pub purged_folders: u64,
     /// Trashed entries a run input still pins; they stay until unpinned.
     pub skipped_pinned: u64,
+}
+
+impl EmptiedTrash {
+    fn audit_source(self, trashed_before: i64) -> serde_json::Value {
+        serde_json::json!({
+            "resourceType": "team_files_trash",
+            "purged": self.purged,
+            "purgedFolders": self.purged_folders,
+            "skippedPinned": self.skipped_pinned,
+            "trashedBefore": trashed_before,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -439,17 +489,9 @@ pub trait TeamFileStore: Send + Sync {
         actor_user_id: &str,
         now: i64,
     ) -> Result<FolderTrashed, StoreError>;
-    /// Restore a trashed entry to its path, or to `to`. An occupied target is
-    /// a conflict naming the occupant.
-    async fn restore(
-        &self,
-        org_id: &str,
-        workspace_id: &str,
-        entry_id: &str,
-        to: Option<TeamPath>,
-        actor_user_id: &str,
-        now: i64,
-    ) -> Result<TeamFileEntry, StoreError>;
+    /// Restore a trashed entry. Another revision than the base is a conflict,
+    /// and so is an occupied target, naming the occupant.
+    async fn restore(&self, input: RestoreEntry) -> Result<TeamFileEntry, StoreError>;
     /// Delete a trashed entry and every version now. Refused when live (`not_trashed`),
     /// when `base_revision` does not match (`revision_mismatch`), or while any version is pinned (`pinned`, A04).
     async fn purge(
@@ -460,10 +502,16 @@ pub trait TeamFileStore: Send + Sync {
         base_revision: Option<i64>,
         audit: Option<AuditContext>,
     ) -> Result<TeamFileEntry, StoreError>;
+    /// What the whole Trash holds, whoever put it there.
+    async fn trash_summary(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<TrashSummary, StoreError>;
+    /// Delete for good what went to the Trash by `trashed_before` and is not
+    /// pinned. A folder goes with it once nothing is left in it, whether what
+    /// is left is pinned or came later.
     async fn empty_trash(
         &self,
         org_id: &str,
         workspace_id: &str,
+        trashed_before: i64,
         audit: Option<AuditContext>,
     ) -> Result<EmptiedTrash, StoreError>;
     async fn settings(
@@ -659,11 +707,11 @@ fn settings_conflict(current: &TeamFileSettingsRow) -> StoreError {
 
 // Both input streams are ordered by (trashed_at, id) descending and fetched
 // with one extra row. A single cursor covers the merged page.
-fn trash_page(
+fn cut_trash(
     mut items: Vec<TeamFileEntry>,
     mut folders: Vec<TeamFileFolder>,
     limit: usize,
-) -> TrashPage {
+) -> (Vec<TeamFileEntry>, Vec<TeamFileFolder>, Option<String>) {
     let mut keys: Vec<_> = items
         .iter()
         .map(|e| (e.trashed_at.unwrap(), e.id.as_str()))
@@ -689,11 +737,7 @@ fn trash_page(
     let readable = |access: Option<TeamFileAccessLevel>| access.is_none_or(TeamFileAccessLevel::can_read);
     items.retain(|entry| readable(entry.access));
     folders.retain(|folder| readable(folder.access));
-    TrashPage {
-        items,
-        folders,
-        next_cursor,
-    }
+    (items, folders, next_cursor)
 }
 
 fn page<T>(
@@ -1110,6 +1154,7 @@ fn unchanged_page(
         changed_before_cursor: Vec::new(),
         unchanged: true,
         access,
+        folder: None,
     })
 }
 
@@ -1137,17 +1182,15 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
         return Ok(page);
     }
     let depth = query.prefix.as_ref().map_or(0, TeamPath::depth);
+    let listed = query
+        .prefix
+        .as_ref()
+        .and_then(|prefix| files.live_folder_at(&query.org_id, &query.workspace_id, &prefix.key));
     let mut items: BTreeMap<String, (TeamFileListItem, i64)> = BTreeMap::new();
 
     // Include persistent folders (even empty ones) when browsing non-recursively
     // under the All view.
     if !query.recursive && query.view == TeamFileView::All {
-        let target_parent_id = match &query.prefix {
-            Some(prefix) => files
-                .live_folder_at(&query.org_id, &query.workspace_id, &prefix.key)
-                .map(|f| f.id.clone()),
-            None => None,
-        };
         for folder in files.folders.values() {
             if folder.org_id != query.org_id
                 || folder.workspace_id != query.workspace_id
@@ -1157,7 +1200,7 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
             }
             let is_direct_child = match &query.prefix {
                 Some(prefix) => {
-                    target_parent_id.as_deref() == folder.parent_folder_id.as_deref()
+                    listed.map(|f| f.id.as_str()) == folder.parent_folder_id.as_deref()
                         && is_inside(&folder.path_key, &prefix.key)
                         && folder.path_key.split('/').count() == depth + 1
                 }
@@ -1313,6 +1356,7 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
         changed_before_cursor,
         unchanged: false,
         access,
+        folder: listed.map(|folder| TeamFileFolder { access, ..folder.clone() }),
     })
 }
 
@@ -1542,7 +1586,15 @@ impl TeamFileStore for InMemoryTeamFileStore {
             })
             .collect();
         folders.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at).then(b.id.cmp(&a.id)));
-        Ok(trash_page(items, folders, limit))
+        let (items, folders, next_cursor) = cut_trash(items, folders, limit);
+        let folders = folders
+            .into_iter()
+            .map(|folder| {
+                let (inner, entries) = team_files_acl::trashed_with_memory(files, &folder);
+                TrashedFolder { folder, entry_count: entries.len() as i64, folder_count: inner.len() as i64 }
+            })
+            .collect();
+        Ok(TrashPage { items, folders, next_cursor })
     }
 
     async fn check_admission(
@@ -2094,15 +2146,10 @@ impl TeamFileStore for InMemoryTeamFileStore {
         )
     }
 
-    async fn restore(
-        &self,
-        org_id: &str,
-        workspace_id: &str,
-        entry_id: &str,
-        to: Option<TeamPath>,
-        actor_user_id: &str,
-        now: i64,
-    ) -> Result<TeamFileEntry, StoreError> {
+    async fn restore(&self, input: RestoreEntry) -> Result<TeamFileEntry, StoreError> {
+        let RestoreEntry { to, base_revision, now, .. } = input;
+        let (org_id, workspace_id, entry_id) = (input.org_id.as_str(), input.workspace_id.as_str(), input.entry_id.as_str());
+        let actor_user_id = input.actor_user_id.as_str();
         let mut guard = self.tables.write();
         let tables = &mut *guard;
         let files = &tables.team_files;
@@ -2110,6 +2157,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
             .row_in(org_id, workspace_id, entry_id)
             .ok_or(StoreError::NotFound)?;
         let entry = files.assemble(row)?;
+        check_revision(&entry, base_revision)?;
         if entry.trashed_at.is_none() {
             return Ok(entry);
         }
@@ -2201,22 +2249,47 @@ impl TeamFileStore for InMemoryTeamFileStore {
         Ok(entry)
     }
 
+    async fn trash_summary(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<TrashSummary, StoreError> {
+        let tables = self.tables.read();
+        let files = &tables.team_files;
+        let (mut newest, mut trash) = (None, TrashSummary { files: 0, folders: 0, pinned: 0, as_of: now });
+        for row in files.entries.values() {
+            if row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some() {
+                newest = newest.max(row.trashed_at);
+                trash.files += 1;
+                trash.pinned += i64::from(files.entry_pinned(&row.id));
+            }
+        }
+        for folder in files.folders.values() {
+            if folder.org_id == org_id
+                && folder.workspace_id == workspace_id
+                && folder.trashed_at.is_some()
+                && folder.purged_at.is_none()
+            {
+                newest = newest.max(folder.trashed_at);
+                trash.folders += 1;
+            }
+        }
+        trash.as_of = newest.unwrap_or(now);
+        Ok(trash)
+    }
+
     async fn empty_trash(
         &self,
         org_id: &str,
         workspace_id: &str,
+        trashed_before: i64,
         audit: Option<AuditContext>,
     ) -> Result<EmptiedTrash, StoreError> {
         let mut guard = self.tables.write();
         let tables = &mut *guard;
         unfrozen(tables, org_id, workspace_id)?;
+        let due = |trashed_at: Option<i64>| trashed_at.is_some_and(|at| at <= trashed_before);
         let files = &tables.team_files;
         let trashed: Vec<String> = files
             .entries
             .values()
-            .filter(|row| {
-                row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some()
-            })
+            .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id && due(row.trashed_at))
             .map(|row| row.id.clone())
             .collect();
         let (pinned, doomed): (Vec<String>, Vec<String>) =
@@ -2226,21 +2299,26 @@ impl TeamFileStore for InMemoryTeamFileStore {
         }
         // A folder stays for what is still in it, however deep.
         let files = &tables.team_files;
+        let in_trash: Vec<&TeamFileFolder> = files
+            .folders
+            .values()
+            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some())
+            .collect();
         let held: HashSet<&str> = files
             .entries
             .values()
             .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some())
-            .flat_map(|row| team_files_acl::folders_down_to(&files.folders, row.folder_id.as_deref()))
+            .map(|row| row.folder_id.as_deref())
+            .chain(in_trash.iter().filter(|f| !due(f.trashed_at)).map(|f| f.parent_folder_id.as_deref()))
+            .flat_map(|inside| team_files_acl::folders_down_to(&files.folders, inside))
             .map(|folder| folder.id.as_str())
             .collect();
-        let doomed_folders: Vec<String> = files
-            .folders
-            .values()
-            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some())
-            .filter(|f| !held.contains(f.id.as_str()))
-            .map(|f| f.id.clone())
+        let doomed_folders: Vec<(String, bool)> = in_trash
+            .into_iter()
+            .filter(|f| due(f.trashed_at) && !held.contains(f.id.as_str()))
+            .map(|f| (f.id.clone(), f.purged_at.is_none()))
             .collect();
-        for fid in &doomed_folders {
+        for (fid, _) in &doomed_folders {
             tables.team_files.remove_folder(fid);
         }
         if !doomed.is_empty() || !doomed_folders.is_empty() {
@@ -2248,6 +2326,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
         }
         let emptied = EmptiedTrash {
             purged: doomed.len() as u64,
+            purged_folders: doomed_folders.iter().filter(|(_, shown)| *shown).count() as u64,
             skipped_pinned: pinned.len() as u64,
         };
         if let Some(ctx) = audit {
@@ -2256,11 +2335,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 org_id,
                 workspace_id,
                 "workspace.teamFiles.emptyTrash",
-                serde_json::json!({
-                    "resourceType": "team_files_trash",
-                    "purged": emptied.purged,
-                    "skippedPinned": emptied.skipped_pinned,
-                }),
+                emptied.audit_source(trashed_before),
             ));
         }
         Ok(emptied)
@@ -2878,6 +2953,9 @@ pub(crate) const PG_VERSION_COLS: &str = "v.id AS v_id, v.entry_id AS v_entry_id
      v.promoted_from_version_id AS v_promoted_from_version_id, v.created_at AS v_created_at";
 pub(crate) const PG_FROM_ENTRY: &str =
     "team_file_entries e JOIN team_file_versions v ON v.id = e.current_version_id";
+/// Whether a run input still pins a version of the entry `e`.
+const PINNED: &str = "EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
+     WHERE p.org_id = e.org_id AND v.entry_id = e.id)";
 const ENTRY: &str = PG_ENTRY_COLS;
 const VERSION: &str = PG_VERSION_COLS;
 const FROM_ENTRY: &str = PG_FROM_ENTRY;
@@ -3423,18 +3501,16 @@ impl TeamFileStore for PgStore {
             None => Vec::new(),
         };
         let held: Vec<&TeamFileGrant> = grants.iter().collect();
-        let access = match &query.actor {
-            Some(actor) => {
-                let prefix = query.prefix.as_ref().map_or("", |prefix| prefix.key.as_str());
-                let chain = self.pg_folder_chain_for_key(&tx, org, ws, prefix, true).await?;
-                let chain: Vec<&TeamFileFolder> = chain.iter().collect();
-                Some(crate::team_files::resolve_effective_access(actor, &chain, None, &held))
-            }
-            None => None,
-        };
+        let prefix = query.prefix.as_ref().map_or("", |prefix| prefix.key.as_str());
+        let chain = self.pg_folder_chain_for_key(&tx, org, ws, prefix, true).await?;
+        let access = query.actor.as_ref().map(|actor| {
+            let chain: Vec<&TeamFileFolder> = chain.iter().collect();
+            crate::team_files::resolve_effective_access(actor, &chain, None, &held)
+        });
         if access.is_some_and(|access| !access.can_read()) {
             return Err(StoreError::Forbidden);
         }
+        let listed = chain.into_iter().find(|folder| folder.path_key == prefix);
         let snapshot_seq = self.team_current_seq(&tx, org, ws).await?;
         let snapshot = snapshot_of(snapshot_seq, query.actor.as_ref(), &held);
         if let Some(page) = unchanged_page(&query, snapshot_seq, &snapshot, access) {
@@ -3459,19 +3535,7 @@ impl TeamFileStore for PgStore {
         let folder_map: HashMap<String, TeamFileFolder> = if !query.recursive
             && query.view == TeamFileView::All
         {
-            let parent_id: Option<String> = match &query.prefix {
-                Some(prefix) => tx
-                    .query_opt(
-                        "SELECT id FROM team_file_folders \
-                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
-                        &[&query.org_id, &query.workspace_id, &prefix.key],
-                    )
-                    .await
-                    .map_err(db)?
-                    .map(|r| r.get("id")),
-                None => None,
-            };
-            let frows = match (&query.prefix, &parent_id) {
+            let frows = match (&query.prefix, listed.as_ref().map(|folder| &folder.id)) {
                 (None, _) => tx
                     .query(
                         &format!(
@@ -3778,6 +3842,11 @@ impl TeamFileStore for PgStore {
             None
         };
         if let Some(actor) = &query.actor {
+            let grants = GrantsByResource::new(&grants);
+            let level = |chain: &[&TeamFileFolder], entry_id: Option<&str>| {
+                let near = grants.around(ws, chain, entry_id);
+                crate::team_files::resolve_effective_access(actor, chain, entry_id, &near)
+            };
             let visible = |item: &mut TeamFileListItem| {
                 let key = item.sort_key();
                 let mut chain: Vec<_> = ancestor_keys(&key)
@@ -3786,12 +3855,7 @@ impl TeamFileStore for PgStore {
                     .collect();
                 match item {
                     TeamFileListItem::File(entry) => {
-                        let level = crate::team_files::resolve_effective_access(
-                            actor,
-                            &chain,
-                            Some(&entry.id),
-                            &held,
-                        );
+                        let level = level(&chain, Some(&entry.id));
                         entry.access = Some(level);
                         level.can_read()
                     }
@@ -3799,12 +3863,7 @@ impl TeamFileStore for PgStore {
                         if let Some(folder) = folder_map.get(&key).or_else(|| ancestors.get(&key)) {
                             chain.push(folder);
                         }
-                        let level = crate::team_files::resolve_effective_access(
-                            actor,
-                            &chain,
-                            None,
-                            &held,
-                        );
+                        let level = level(&chain, None);
                         *access = Some(level);
                         *can_access = Some(level.can_read());
                         level.can_read() || actor.workspace_capability.is_some()
@@ -3823,6 +3882,7 @@ impl TeamFileStore for PgStore {
             changed_before_cursor,
             unchanged: false,
             access,
+            folder: listed.map(|folder| TeamFileFolder { access, ..folder }),
         })
     }
 
@@ -4038,22 +4098,27 @@ impl TeamFileStore for PgStore {
         let grants = self
             .pg_active_grants_for_user(&tx, org_id, workspace_id, &actor.user_id, actor.now)
             .await?;
-        tx.commit().await.map_err(db)?;
-        let held: Vec<&TeamFileGrant> = grants.iter().collect();
+        let grants = GrantsByResource::new(&grants);
+        let level = |chain: &[&TeamFileFolder], entry_id: Option<&str>| {
+            let near = grants.around(workspace_id, chain, entry_id);
+            crate::team_files::resolve_effective_access(actor, chain, entry_id, &near)
+        };
         for entry in &mut items {
             let chain = if entry.folder_id.is_some() {
                 team_files_acl::folders_down_to(&above, entry.folder_id.as_deref())
             } else {
                 ancestor_keys(&entry.path_key).iter().filter_map(|key| by_path.get(key)).collect()
             };
-            entry.access =
-                Some(crate::team_files::resolve_effective_access(actor, &chain, Some(&entry.id), &held));
+            entry.access = Some(level(&chain, Some(&entry.id)));
         }
         for folder in &mut folders {
             let chain = team_files_acl::folders_down_to(&above, Some(&folder.id));
-            folder.access = Some(crate::team_files::resolve_effective_access(actor, &chain, None, &held));
+            folder.access = Some(level(&chain, None));
         }
-        Ok(trash_page(items, folders, limit))
+        let (items, folders, next_cursor) = cut_trash(items, folders, limit);
+        let folders = self.pg_trashed_folders(&tx, org_id, workspace_id, folders).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(TrashPage { items, folders, next_cursor })
     }
 
     async fn check_admission(
@@ -4709,15 +4774,10 @@ impl TeamFileStore for PgStore {
         })
     }
 
-    async fn restore(
-        &self,
-        org_id: &str,
-        workspace_id: &str,
-        entry_id: &str,
-        to: Option<TeamPath>,
-        actor_user_id: &str,
-        now: i64,
-    ) -> Result<TeamFileEntry, StoreError> {
+    async fn restore(&self, input: RestoreEntry) -> Result<TeamFileEntry, StoreError> {
+        let RestoreEntry { to, base_revision, now, .. } = input;
+        let (org_id, workspace_id, entry_id) = (input.org_id.as_str(), input.workspace_id.as_str(), input.entry_id.as_str());
+        let actor_user_id = input.actor_user_id.as_str();
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.team_files_lock(&tx, org_id, workspace_id).await?;
@@ -4725,6 +4785,7 @@ impl TeamFileStore for PgStore {
             .team_entry_in(&tx, org_id, workspace_id, entry_id, true)
             .await?
             .ok_or(StoreError::NotFound)?;
+        check_revision(&entry, base_revision)?;
         if entry.trashed_at.is_none() {
             tx.commit().await.map_err(db)?;
             return Ok(entry);
@@ -4829,25 +4890,55 @@ impl TeamFileStore for PgStore {
         Ok(entry)
     }
 
+    async fn trash_summary(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<TrashSummary, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let row = tx
+            .query_one(
+                &format!(
+                    "WITH trashed AS ( \
+                       SELECT e.trashed_at, {PINNED} AS pinned FROM team_file_entries e \
+                       WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NOT NULL), \
+                     files AS ( \
+                       SELECT count(*) AS files, count(*) FILTER (WHERE pinned) AS pinned, max(trashed_at) AS newest \
+                       FROM trashed), \
+                     folders AS ( \
+                       SELECT count(*) AS folders, max(trashed_at) AS newest FROM team_file_folders \
+                       WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL AND purged_at IS NULL) \
+                     SELECT files.files, files.pinned, folders.folders, greatest(files.newest, folders.newest) AS newest \
+                     FROM files, folders"
+                ),
+                &[&org_id, &workspace_id],
+            )
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(TrashSummary {
+            files: row.get("files"),
+            folders: row.get("folders"),
+            pinned: row.get("pinned"),
+            as_of: row.get::<_, Option<i64>>("newest").unwrap_or(now),
+        })
+    }
+
     async fn empty_trash(
         &self,
         org_id: &str,
         workspace_id: &str,
+        trashed_before: i64,
         audit: Option<AuditContext>,
     ) -> Result<EmptiedTrash, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.team_files_lock(&tx, org_id, workspace_id).await?;
         self.team_admit(&tx, org_id, workspace_id, Requirement::Unfrozen).await?;
-        let pinned_clause = "EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
-                             WHERE p.org_id = e.org_id AND v.entry_id = e.id)";
         let skipped: i64 = tx
             .query_one(
                 &format!(
                     "SELECT count(*) FROM team_file_entries e WHERE e.org_id = $1 AND e.workspace_id = $2 \
-                     AND e.trashed_at IS NOT NULL AND {pinned_clause}"
+                     AND e.trashed_at <= $3 AND {PINNED}"
                 ),
-                &[&org_id, &workspace_id],
+                &[&org_id, &workspace_id, &trashed_before],
             )
             .await
             .map_err(db)?
@@ -4856,33 +4947,42 @@ impl TeamFileStore for PgStore {
             .execute(
                 &format!(
                     "DELETE FROM team_file_entries e WHERE e.org_id = $1 AND e.workspace_id = $2 \
-                     AND e.trashed_at IS NOT NULL AND NOT {pinned_clause}"
+                     AND e.trashed_at <= $3 AND NOT {PINNED}"
                 ),
-                &[&org_id, &workspace_id],
+                &[&org_id, &workspace_id, &trashed_before],
             )
             .await
             .map_err(db)?;
         // A folder stays for what is still in it, however deep.
-        let purged_folders = tx
-            .execute(
+        let folders = tx
+            .query_one(
                 "WITH RECURSIVE held AS ( \
-                   SELECT e.folder_id AS id FROM team_file_entries e \
-                   WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NOT NULL AND e.folder_id IS NOT NULL \
+                   SELECT inside.id FROM ( \
+                     SELECT e.folder_id AS id FROM team_file_entries e \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NOT NULL \
+                     UNION ALL \
+                     SELECT later.parent_folder_id FROM team_file_folders later \
+                     WHERE later.org_id = $1 AND later.workspace_id = $2 AND later.trashed_at > $3) inside \
+                   WHERE inside.id IS NOT NULL \
                    UNION \
                    SELECT f.parent_folder_id FROM held JOIN team_file_folders f ON f.org_id = $1 AND f.id = held.id \
-                   WHERE f.parent_folder_id IS NOT NULL) \
-                 DELETE FROM team_file_folders f \
-                 WHERE f.org_id = $1 AND f.workspace_id = $2 AND f.trashed_at IS NOT NULL \
-                   AND NOT EXISTS (SELECT 1 FROM held WHERE held.id = f.id)",
-                &[&org_id, &workspace_id],
+                   WHERE f.parent_folder_id IS NOT NULL), \
+                 gone AS ( \
+                   DELETE FROM team_file_folders f \
+                   WHERE f.org_id = $1 AND f.workspace_id = $2 AND f.trashed_at <= $3 \
+                     AND NOT EXISTS (SELECT 1 FROM held WHERE held.id = f.id) \
+                   RETURNING f.purged_at) \
+                 SELECT count(*) AS removed, count(*) FILTER (WHERE purged_at IS NULL) AS shown FROM gone",
+                &[&org_id, &workspace_id, &trashed_before],
             )
             .await
             .map_err(db)?;
-        if purged > 0 || purged_folders > 0 {
+        if purged > 0 || folders.get::<_, i64>("removed") > 0 {
             self.team_bump_seq(&tx, org_id, workspace_id).await?;
         }
         let emptied = EmptiedTrash {
             purged,
+            purged_folders: folders.get::<_, i64>("shown") as u64,
             skipped_pinned: skipped as u64,
         };
         if let Some(ctx) = audit {
@@ -4891,11 +4991,7 @@ impl TeamFileStore for PgStore {
                 org_id,
                 workspace_id,
                 "workspace.teamFiles.emptyTrash",
-                serde_json::json!({
-                    "resourceType": "team_files_trash",
-                    "purged": emptied.purged,
-                    "skippedPinned": emptied.skipped_pinned,
-                }),
+                emptied.audit_source(trashed_before),
             );
             insert_authorization_audit(&tx, &event).await?;
         }
@@ -5841,6 +5937,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn emptying_the_trash_spares_what_went_there_later_in_memory() {
+        scenarios::emptying_the_trash_spares_what_went_there_later(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_entry_comes_back_only_from_the_deletion_that_was_seen_in_memory() {
+        scenarios::an_entry_comes_back_only_from_the_deletion_that_was_seen(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_trashed_folder_counts_what_goes_with_it_in_memory() {
+        scenarios::a_trashed_folder_counts_what_goes_with_it(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_deleted_for_good_stays_gone_when_the_one_above_returns_in_memory() {
+        scenarios::a_folder_deleted_for_good_stays_gone_when_the_one_above_returns(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_folder_goes_to_the_trash_by_its_path_in_memory() {
+        scenarios::an_empty_folder_goes_to_the_trash_by_its_path(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_listing_names_the_folder_it_lists_in_memory() {
+        scenarios::a_listing_names_the_folder_it_lists(&site()).await;
+    }
+
+    #[tokio::test]
     async fn the_sweep_ends_each_deletion_by_its_own_age_in_memory() {
         scenarios::the_sweep_ends_each_deletion_by_its_own_age(&site()).await;
     }
@@ -5894,7 +6020,7 @@ mod tests {
         let first = f.files.trash(ORG, WS, &reader(), None, 1).await.unwrap();
         assert_eq!(first.folders.len(), 1);
         assert!(first.items.is_empty());
-        let key = (11, first.folders[0].id.clone());
+        let key = (11, first.folders[0].folder.id.clone());
         assert_eq!(first.next_cursor, Some(format!("11:{}", key.1)));
         let last = f.files.trash(ORG, WS, &reader(), Some(key), 1).await.unwrap();
         assert_eq!(last.items[0].id, committed.entry.id);
@@ -6049,9 +6175,18 @@ mod tests {
             .put("NOTES.txt", b"new", Precondition::MustNotExist, 3)
             .await
             .unwrap();
+        let back = |to: Option<&str>, now: i64| RestoreEntry {
+            org_id: ORG.into(),
+            workspace_id: WS.into(),
+            entry_id: old.entry.id.clone(),
+            to: to.map(|to| normalize_path(to).unwrap()),
+            base_revision: None,
+            actor_user_id: USER.into(),
+            now,
+        };
         let refused = f
             .files
-            .restore(ORG, WS, &old.entry.id, None, USER, 4)
+            .restore(back(None, 4))
             .await
             .unwrap_err();
         match refused {
@@ -6063,14 +6198,7 @@ mod tests {
         }
         let restored = f
             .files
-            .restore(
-                ORG,
-                WS,
-                &old.entry.id,
-                Some(normalize_path("notes (old).txt").unwrap()),
-                USER,
-                5,
-            )
+            .restore(back(Some("notes (old).txt"), 5))
             .await
             .unwrap();
         assert_eq!(

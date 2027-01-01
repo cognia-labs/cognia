@@ -2869,6 +2869,8 @@ struct CreateWorkspaceBody {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChangeWorkspaceBody {
+    /// The `updatedAt` of the row the change was decided on.
+    expected_updated_at: i64,
     name: Option<String>,
     state: Option<WorkspaceState>,
     reason: String,
@@ -2954,9 +2956,10 @@ async fn change_shared_workspace(
     }
     let (claims, _) = authorize_org_management(&state, &org_id, &headers).await?;
     let context = authorization_context(&claims, &headers, body.reason.trim().to_owned(), (state.now)());
+    let change = WorkspaceChange { expected_updated_at: body.expected_updated_at, name, state: body.state };
     let workspace = state
         .store
-        .change_workspace(&org_id, &workspace_id, WorkspaceChange { name, state: body.state }, context)
+        .change_workspace(&org_id, &workspace_id, change, context)
         .await?;
     crate::feed::publish(
         &state,
@@ -8765,7 +8768,8 @@ mod tests {
         store
     }
 
-    fn change(workspace: &str, token: &str, body: serde_json::Value) -> Request<Body> {
+    fn change(workspace: &str, token: &str, expected_updated_at: i64, mut body: serde_json::Value) -> Request<Body> {
+        body["expectedUpdatedAt"] = serde_json::json!(expected_updated_at);
         request_with_body("PATCH", &format!("/v1/orgs/{ORG}/workspaces/{workspace}"), token, body)
     }
 
@@ -8806,9 +8810,9 @@ mod tests {
         let store = lifecycle_store();
         let issue_id = create_issue_as_ada(&store).await;
         // A workspace maintainer is not enough; the org's admins decide.
-        let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&ada()), serde_json::json!({"state": "archived", "reason": "done"}))).await;
+        let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&ada()), 0, serde_json::json!({"state": "archived", "reason": "done"}))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, archived) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "done"}))).await;
+        let (status, archived) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 0, serde_json::json!({"state": "archived", "reason": "done"}))).await;
         assert_eq!(status, StatusCode::OK, "{archived}");
         assert_eq!(archived["state"], "archived");
         assert_eq!(archived["archivedAt"], 1_000);
@@ -8832,7 +8836,7 @@ mod tests {
         .await;
         assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")), "{body}");
         // A rename is a write too.
-        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"name": "Mars", "reason": "r"}))).await;
+        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 1_000, serde_json::json!({"name": "Mars", "reason": "r"}))).await;
         assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_archived")));
         // Removing a seat stays possible.
         let (status, _) = call(
@@ -8849,7 +8853,7 @@ mod tests {
         assert!(status.is_success(), "{status}");
 
         // Restore and rename in one change: both apply, in that order.
-        let (status, restored) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "active", "name": "Mars", "reason": "back"}))).await;
+        let (status, restored) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 1_000, serde_json::json!({"state": "active", "name": "Mars", "reason": "back"}))).await;
         assert_eq!(status, StatusCode::OK, "{restored}");
         assert_eq!((restored["state"].as_str(), restored["name"].as_str()), (Some("active"), Some("Mars")));
         assert!(restored.get("archivedAt").is_none());
@@ -8864,39 +8868,92 @@ mod tests {
     #[tokio::test]
     async fn retiring_sets_the_purge_deadline_and_transitions_are_checked() {
         let store = lifecycle_store();
-        let (status, retired) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "retired", "reason": "wind down"}))).await;
+        let (status, retired) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 0, serde_json::json!({"state": "retired", "reason": "wind down"}))).await;
         assert_eq!(status, StatusCode::OK, "{retired}");
         assert_eq!(retired["retiredAt"], 1_000);
         assert_eq!(retired["purgeAfter"], 1_000 + crate::store::RETIRE_GRACE_MS);
         let (status, body) = call(app(store.clone()), post(&format!("/v1/orgs/{ORG}/issues"), &token_for(&ada()), create_body())).await;
         assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("workspace_retired")));
-        // Retired cannot be archived; it is restored first.
-        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "r"}))).await;
+        // One that was never archived has no archive to go back to.
+        let (status, body) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 1_000, serde_json::json!({"state": "archived", "reason": "r"}))).await;
         assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some("invalid_transition")));
         // An empty change and a blank reason are refused before the store.
         for body in [serde_json::json!({"reason": "r"}), serde_json::json!({"state": "active", "reason": " "})] {
-            let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&cat()), body)).await;
+            let (status, _) = call(app(store.clone()), change("proj-1", &token_for(&cat()), 1_000, body)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
-        let (status, _) = call(app(store.clone()), change("missing", &token_for(&cat()), serde_json::json!({"state": "archived", "reason": "r"}))).await;
+        let (status, _) = call(app(store.clone()), change("missing", &token_for(&cat()), 0, serde_json::json!({"state": "archived", "reason": "r"}))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_change_is_made_on_the_row_that_was_seen() {
+        let store = lifecycle_store();
+        let path = format!("/v1/orgs/{ORG}/workspaces");
+        let (_, created) = call(app(store.clone()), json_post(&path, &token_for(&cat()), serde_json::json!({"id": "proj-2", "name": "Venus"}))).await;
+        let (_, listed) = call(app(store.clone()), get(&path, &token_for(&cat()))).await;
+        let grace = serde_json::json!(crate::store::RETIRE_GRACE_MS);
+        for row in listed.as_array().unwrap().iter().chain([&created]) {
+            assert_eq!(row["retireGraceMs"], grace, "{row}");
+        }
+        let (status, _) = call(
+            app(store.clone()),
+            request_with_body("PATCH", &format!("{path}/proj-2"), &token_for(&cat()), serde_json::json!({"name": "Earth", "reason": "r"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "the version it was decided on is part of it");
+
+        // The clock stands still; each change is a later version all the same.
+        let seen = created["updatedAt"].as_i64().unwrap();
+        let (status, archived) = call(app(store.clone()), change("proj-2", &token_for(&cat()), seen, serde_json::json!({"state": "archived", "reason": "done"}))).await;
+        assert_eq!((status, archived["updatedAt"].as_i64()), (StatusCode::OK, Some(seen + 1)));
+        assert_eq!(archived["retireGraceMs"], grace);
+        // Somebody who still sees it active would retire what is an archive now.
+        let (status, refused) = call(app(store.clone()), change("proj-2", &token_for(&cat()), seen, serde_json::json!({"state": "retired", "reason": "r"}))).await;
+        assert_eq!((status, &refused["authoritative"]), (StatusCode::CONFLICT, &archived));
+
+        let (_, retired) = call(app(store.clone()), change("proj-2", &token_for(&cat()), seen + 1, serde_json::json!({"state": "retired", "reason": "r"}))).await;
+        assert_eq!((&retired["state"], &retired["archivedAt"]), (&serde_json::json!("retired"), &archived["archivedAt"]));
+        let (status, back) = call(app(store.clone()), change("proj-2", &token_for(&cat()), seen + 2, serde_json::json!({"state": "archived", "reason": "not yet"}))).await;
+        assert_eq!(status, StatusCode::OK, "{back}");
+        assert_eq!((&back["state"], &back["archivedAt"]), (&serde_json::json!("archived"), &archived["archivedAt"]));
+        assert!(back.get("retiredAt").is_none() && back.get("purgeAfter").is_none());
+        let audit = store.list_authorization_audit(ORG, 20).await.unwrap();
+        let event = audit.iter().find(|event| event.action == "workspace.restored").expect("audited");
+        assert_eq!((&event.source["previousState"], &event.source["state"]), (&serde_json::json!("retired"), &serde_json::json!("archived")));
     }
 
     #[test]
     fn workspace_changes_follow_the_lifecycle() {
-        use crate::store::{apply_workspace_change, Workspace, WorkspaceChange, WorkspaceState as S};
-        let active = Workspace { id: "w".into(), org_id: ORG.into(), name: "W".into(), created_at: 0, updated_at: 0, state: S::Active, archived_at: None, retired_at: None, purge_after: None };
-        let to = |state| WorkspaceChange { name: None, state: Some(state) };
-        let (archived, actions) = apply_workspace_change(&active, &to(S::Archived), 5).unwrap();
+        use crate::store::{apply_workspace_change, Workspace, WorkspaceChange, WorkspaceState as S, RETIRE_GRACE_MS};
+        let active = Workspace { id: "w".into(), org_id: ORG.into(), name: "W".into(), created_at: 0, updated_at: 0, state: S::Active, archived_at: None, retired_at: None, purge_after: None, retire_grace_ms: RETIRE_GRACE_MS };
+        let to = |from: &Workspace, state| WorkspaceChange { expected_updated_at: from.updated_at, name: None, state: Some(state) };
+        let (archived, actions) = apply_workspace_change(&active, &to(&active, S::Archived), 5).unwrap();
         assert_eq!((archived.state, archived.archived_at, actions), (S::Archived, Some(5), vec!["workspace.archived"]));
-        let (retired, _) = apply_workspace_change(&archived, &to(S::Retired), 9).unwrap();
-        assert_eq!((retired.retired_at, retired.purge_after), (Some(9), Some(9 + crate::store::RETIRE_GRACE_MS)));
-        assert!(matches!(apply_workspace_change(&retired, &to(S::Archived), 10), Err(StoreError::Refused("invalid_transition"))));
-        let (restored, _) = apply_workspace_change(&retired, &to(S::Active), 11).unwrap();
+        let (retired, _) = apply_workspace_change(&archived, &to(&archived, S::Retired), 9).unwrap();
+        assert_eq!((retired.archived_at, retired.retired_at, retired.purge_after), (Some(5), Some(9), Some(9 + RETIRE_GRACE_MS)));
+        // A retired one goes back to the archive it came from, or to use.
+        let (shelved, actions) = apply_workspace_change(&retired, &to(&retired, S::Archived), 10).unwrap();
+        assert_eq!((shelved.state, actions), (S::Archived, vec!["workspace.restored"]));
+        assert_eq!((shelved.archived_at, shelved.retired_at, shelved.purge_after), (Some(5), None, None));
+        let (restored, _) = apply_workspace_change(&retired, &to(&retired, S::Active), 11).unwrap();
         assert_eq!((restored.archived_at, restored.retired_at, restored.purge_after), (None, None, None));
+        let (never_archived, _) = apply_workspace_change(&active, &to(&active, S::Retired), 9).unwrap();
+        assert!(matches!(apply_workspace_change(&never_archived, &to(&never_archived, S::Archived), 10), Err(StoreError::Refused("invalid_transition"))));
         // Unchanged is no action at all, and keeps `updated_at`.
-        let (same, actions) = apply_workspace_change(&active, &WorkspaceChange { name: Some("W".into()), state: Some(S::Active) }, 12).unwrap();
+        let same = WorkspaceChange { expected_updated_at: 0, name: Some("W".into()), state: Some(S::Active) };
+        let (same, actions) = apply_workspace_change(&active, &same, 12).unwrap();
         assert!(actions.is_empty());
         assert_eq!(same.updated_at, 0);
+        // Decided on an older version than there is: refused, whatever it asks.
+        for state in [S::Active, S::Archived, S::Retired] {
+            match apply_workspace_change(&archived, &to(&active, state), 12) {
+                Err(StoreError::Conflict(current)) => assert_eq!(current, serde_json::to_value(&archived).unwrap()),
+                other => panic!("{other:?}"),
+            }
+        }
+        // A clock that stands still or goes back does not repeat a version.
+        let (later, _) = apply_workspace_change(&retired, &to(&retired, S::Active), 3).unwrap();
+        assert_eq!(later.updated_at, retired.updated_at + 1);
     }
 }

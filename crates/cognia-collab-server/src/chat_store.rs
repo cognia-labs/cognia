@@ -7,7 +7,7 @@
 
 use crate::admission::{self, Requirement};
 use crate::rollout::FeatureKey;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -34,6 +34,14 @@ pub struct NewSharedSession {
     pub operation_id: String,
 }
 
+/// The operations a session remembers, so that a retry is answered with it:
+/// the one that created it and the last that changed it.
+#[derive(Debug, Clone)]
+pub(crate) struct SessionOperations {
+    created: String,
+    last: String,
+}
+
 /// Input record for appending an event to a shared chat session timeline.
 #[derive(Debug, Clone)]
 pub struct NewSessionEvent {
@@ -49,6 +57,27 @@ pub struct NewSessionEvent {
     pub payload: serde_json::Value,
     pub now: i64,
     pub operation_id: String,
+}
+
+/// What is to change about a member. What is absent stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemberChange {
+    /// The role they have to have now for any of it to happen.
+    pub expected_role: Option<SessionRole>,
+    pub role: Option<SessionRole>,
+    pub approver: Option<bool>,
+    pub guest: Option<bool>,
+}
+
+/// A person's event to store.
+#[derive(Debug, Clone)]
+pub struct PersonEvent {
+    pub event: NewSessionEvent,
+    /// The shared attachments its message names.
+    pub attachment_ids: Vec<String>,
+    /// Checked as a line of its author's import, whose author and role are
+    /// taken as they are: only an importing session takes it.
+    pub imported: bool,
 }
 
 /// Active lease granting one user/device exclusive execution rights for a
@@ -479,6 +508,17 @@ pub trait ChatStore: Send + Sync {
         actor_user_id: &str,
         now: i64,
     ) -> Result<SessionMembership, StoreError>;
+    /// Change one member in place. A member whose role is no longer the expected
+    /// one is a conflict with what they are.
+    async fn change_member(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        user_id: &str,
+        change: MemberChange,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<SessionMembership, StoreError>;
     async fn remove_member(
         &self,
         org_id: &str,
@@ -528,17 +568,23 @@ pub trait ChatStore: Send + Sync {
     ) -> Result<SessionEvent, StoreError> {
         self.append_session_event_with_attachments(input, &[]).await
     }
-    /// Append a person's event and, in the same transaction, bind the shared
-    /// attachments its message names (audit F06): each pending one becomes
-    /// available and points at this event, its object becomes referenced.
-    /// Any attachment that cannot be bound refuses the whole append, so no
-    /// reader ever sees a message whose attachment is not there yet. A
-    /// retried operation returns the original event and binds nothing again.
     async fn append_session_event_with_attachments(
         &self,
         input: NewSessionEvent,
         attachment_ids: &[String],
-    ) -> Result<SessionEvent, StoreError>;
+    ) -> Result<SessionEvent, StoreError> {
+        let input = PersonEvent { event: input, attachment_ids: attachment_ids.to_vec(), imported: false };
+        let mut events = self.append_person_events(vec![input]).await?;
+        events.pop().ok_or(StoreError::NotFound)
+    }
+    /// Append a person's events to one session and, in the same transaction,
+    /// bind the shared attachments their messages name (audit F06): each
+    /// pending one becomes available and points at the first event naming it,
+    /// its object becomes referenced. Events are numbered in the order given.
+    /// An event or an attachment that is refused refuses them all, so no
+    /// reader ever sees a message whose attachment is not there yet. A retried
+    /// operation is answered with the original event and binds nothing again.
+    async fn append_person_events(&self, inputs: Vec<PersonEvent>) -> Result<Vec<SessionEvent>, StoreError>;
     async fn append_session_run_event(
         &self,
         input: NewSessionEvent,
@@ -565,12 +611,22 @@ pub trait ChatStore: Send + Sync {
         session_id: &str,
         targets: Option<&[String]>,
     ) -> Result<Vec<String>, StoreError>;
+    /// The events that created these messages, of those that were.
+    async fn message_events(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        message_ids: &[String],
+    ) -> Result<Vec<SessionEvent>, StoreError>;
     async fn get_message_event(
         &self,
         org_id: &str,
         session_id: &str,
         message_id: &str,
-    ) -> Result<SessionEvent, StoreError>;
+    ) -> Result<SessionEvent, StoreError> {
+        let found = self.message_events(org_id, session_id, &[message_id.to_owned()]).await?;
+        found.into_iter().next().ok_or(StoreError::NotFound)
+    }
     async fn acquire_run_lease(&self, input: NewChatRunLease) -> Result<ChatRunLease, StoreError>;
     async fn claim_run_queue(
         &self,
@@ -788,7 +844,8 @@ pub(crate) struct MemoryTables {
     pub(crate) attachments: HashMap<String, (ChatAttachment, String)>,
     queue: HashMap<String, (ChatRunQueueItem, String, String)>,
     break_glass: HashMap<String, (BreakGlassGrant, String, String)>,
-    operations: HashMap<(String, String), String>,
+    /// By session.
+    operations: HashMap<String, SessionOperations>,
 }
 
 /// Drop a shared conversation and everything that hangs off it, as the
@@ -811,6 +868,7 @@ pub(crate) fn memory_drop_session(tables: &mut crate::store::Tables, session_id:
         .chat.memberships
         .retain(|(stored_session, _), _| stored_session != session_id);
     tables.chat.events.remove(session_id);
+    tables.chat.operations.remove(session_id);
     tables
         .chat.leases
         .retain(|_, (lease, _, _, _)| lease.session_id != session_id);
@@ -897,16 +955,30 @@ fn accept_stored_invite(
     Ok((invite.clone(), membership))
 }
 
-/// The pending attachments a person's message binds, each with its object.
-/// Already available attachments of the same session are fine as they are
-/// (a correction names the original's attachments again).
+/// The attachments the new events name, each with the first event naming it.
+fn attachments_to_bind(inputs: &[PersonEvent], new: &[usize]) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut named = Vec::new();
+    for input in new.iter().map(|&at| &inputs[at]) {
+        for id in &input.attachment_ids {
+            if seen.insert(id) {
+                named.push((id.clone(), input.event.id.clone()));
+            }
+        }
+    }
+    named
+}
+
+/// The pending attachments among those a person's messages name, each with
+/// its object. Already available attachments of the same session are fine as
+/// they are (a correction names the original's attachments again).
 fn memory_bindable_attachments(
     tables: &crate::store::Tables,
     input: &NewSessionEvent,
-    attachment_ids: &[String],
+    named: &[(String, String)],
 ) -> Result<Vec<(String, String)>, StoreError> {
     let mut pending = Vec::new();
-    for id in attachment_ids {
+    for (id, _) in named {
         let (attachment, _) = tables
             .chat.attachments
             .get(id)
@@ -1024,6 +1096,15 @@ fn event_requirement(input: &NewSessionEvent) -> Requirement {
     }
 }
 
+/// A retried creation is answered with the session it made. The same operation
+/// in another workspace or by another person is not that retry.
+fn replay_session(existing: SharedSession, input: &NewSharedSession) -> Result<SharedSession, StoreError> {
+    if existing.workspace_id != input.workspace_id || existing.created_by_user_id != input.created_by_user_id {
+        return Err(StoreError::Refused("operation_reused"));
+    }
+    Ok(existing)
+}
+
 fn replay_event(
     existing: SessionEvent,
     input: &NewSessionEvent,
@@ -1040,6 +1121,83 @@ fn replay_event(
         ));
     }
     Ok(existing)
+}
+
+/// The message an event of `kind` is about, by the field that names it.
+fn message_of<'a>(event: (&str, &'a serde_json::Value), kind: &str, field: &str) -> Option<&'a str> {
+    let (event_kind, payload) = event;
+    if event_kind != kind {
+        return None;
+    }
+    payload.get(field).and_then(serde_json::Value::as_str)
+}
+
+fn created_message<'a>(kind: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
+    message_of((kind, payload), "message.created", "messageId")
+}
+
+fn corrected_message<'a>(kind: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
+    message_of((kind, payload), "message.corrected", "targetMessageId")
+}
+
+/// The event each of `inputs` is answered with when they are stored in order,
+/// and the places of the new ones, which are numbered from `first_sequence`.
+/// The rest are retries. `stored` has to hold the session's events of the same
+/// operations, those that created the same messages, and the redactions of the
+/// messages that are corrected.
+fn plan_append(
+    stored: &[SessionEvent],
+    inputs: &[&NewSessionEvent],
+    first_sequence: i64,
+) -> Result<(Vec<SessionEvent>, Vec<usize>), StoreError> {
+    let mut events: Vec<SessionEvent> = Vec::with_capacity(inputs.len());
+    let mut new: Vec<usize> = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let known = |wanted: &dyn Fn(&SessionEvent) -> bool| {
+            stored.iter().chain(new.iter().map(|&at| &events[at])).find(|event| wanted(event)).cloned()
+        };
+        if let Some(target) = corrected_message(&input.kind, &input.payload) {
+            let redacts = |event: &SessionEvent| {
+                message_of((&event.kind, &event.payload), "message.redacted", "targetMessageId") == Some(target)
+            };
+            if known(&redacts).is_some() {
+                return Err(conflict(serde_json::json!({"reason":"message_redacted"})));
+            }
+        }
+        if let Some(existing) = known(&|event| event.operation_id == input.operation_id) {
+            events.push(replay_event(existing, input)?);
+            continue;
+        }
+        if let Some(message) = created_message(&input.kind, &input.payload) {
+            if let Some(existing) = known(&|event| created_message(&event.kind, &event.payload) == Some(message)) {
+                return Err(conflict(existing));
+            }
+        }
+        let event = SessionEvent {
+            id: input.id.clone(),
+            session_id: input.session_id.clone(),
+            sequence: first_sequence + new.len() as i64,
+            kind: input.kind.clone(),
+            actor_kind: input.actor_kind.clone(),
+            actor_id: input.actor_id.clone(),
+            actor_label: input.actor_label.clone(),
+            payload: input.payload.clone(),
+            created_at: input.now,
+            operation_id: input.operation_id.clone(),
+        };
+        new.push(index);
+        events.push(event);
+    }
+    Ok((events, new))
+}
+
+/// A line of an import is only new while the session is being imported. What
+/// landed before it was activated is still answered to a retry.
+fn require_importing(status: SessionStatus, inputs: &[PersonEvent], new: &[usize]) -> Result<(), StoreError> {
+    if status != SessionStatus::Importing && new.iter().any(|&at| inputs[at].imported) {
+        return Err(StoreError::Refused("session_not_importing"));
+    }
+    Ok(())
 }
 
 fn replay_queue(
@@ -1081,6 +1239,37 @@ fn authorize_member_change(
     Ok(())
 }
 
+/// What a member becomes, decided on what they are while the write's lock is
+/// held.
+fn changed_member(
+    actor: Option<&SessionMembership>, current: Option<SessionMembership>, change: MemberChange, now: i64,
+) -> Result<SessionMembership, StoreError> {
+    if !can_act(actor, SessionAction::ManageMembers) {
+        return Err(StoreError::Policy("session member management revoked".into()));
+    }
+    let current = current.ok_or(StoreError::NotFound)?;
+    if change.expected_role.is_some_and(|expected| expected != current.role) {
+        return Err(conflict(current));
+    }
+    Ok(SessionMembership {
+        role: change.role.unwrap_or(current.role),
+        approver: change.approver.unwrap_or(current.approver),
+        guest: change.guest.unwrap_or(current.guest),
+        updated_at: now,
+        ..current
+    })
+}
+
+/// A member as they are stored: owners and maintainers always approve, and a
+/// guest is neither and never does.
+fn storable_member(member: SessionMembership) -> Result<SessionMembership, StoreError> {
+    let senior = matches!(member.role, SessionRole::Owner | SessionRole::Maintainer);
+    if member.guest && (senior || member.approver) {
+        return Err(StoreError::Policy("guest capability ceiling".into()));
+    }
+    Ok(SessionMembership { approver: member.approver || senior, ..member })
+}
+
 fn authorize_member_removal(
     actor: Option<&SessionMembership>, actor_user_id: &str, target_user_id: &str, existing: Option<SessionRole>,
 ) -> Result<(), StoreError> {
@@ -1091,6 +1280,12 @@ fn authorize_member_removal(
         return Err(StoreError::Policy("session member management revoked".into()));
     }
     Ok(())
+}
+
+/// Whether the write leaves the role a member has now as it is, so that it
+/// grants nothing.
+fn keeps_grant(current: Option<&SessionMembership>, next: &SessionMembership) -> bool {
+    current.is_some_and(|current| (current.role, current.guest) == (next.role, next.guest))
 }
 
 fn grant_role_allowed(
@@ -1125,6 +1320,40 @@ async fn pg_grant_allowed(
 
 fn can_act(member: Option<&SessionMembership>, action: SessionAction) -> bool {
     authorize_session_action(member, action, 0).allowed
+}
+
+/// Store `member` if the actor may make them that.
+fn memory_write_member(
+    tables: &mut crate::store::Tables, org_id: &str, member: SessionMembership, actor_user_id: &str, now: i64,
+) -> Result<SessionMembership, StoreError> {
+    let member = storable_member(member)?;
+    let (session_id, user_id) = (member.session_id.clone(), member.user_id.clone());
+    let workspace_id = tables.chat.sessions.get(&session_id).ok_or(StoreError::NotFound)?.workspace_id.clone();
+    let stored = tables.chat.memberships.get(&(session_id.clone(), user_id.clone())).map(|stored| stored.role);
+    let actor = memory_member(tables, org_id, &session_id, actor_user_id);
+    authorize_member_change(actor.as_ref(), stored, member.role)?;
+    admission::memory_chat(tables, org_id, &session_id, FeatureKey::SharedChat, Requirement::Write)?;
+    if !keeps_grant(memory_member(tables, org_id, &session_id, &user_id).as_ref(), &member)
+        && (tables.member_paused(org_id, &user_id)
+            || !grant_role_allowed(memory_standing(tables, org_id, &workspace_id, &user_id), member.role, member.guest)) {
+        return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
+    }
+    if stored == Some(SessionRole::Owner) && member.role != SessionRole::Owner {
+        let owners = tables
+            .chat.memberships
+            .values()
+            .filter(|other| other.session_id == session_id && other.role == SessionRole::Owner)
+            .count();
+        if owners <= 1 {
+            return Err(StoreError::Policy("last owner cannot be demoted".into()));
+        }
+    }
+    tables.chat.memberships.insert((session_id.clone(), user_id.clone()), member);
+    let session = tables.chat.sessions.get_mut(&session_id).ok_or(StoreError::NotFound)?;
+    session.policy_revision += 1;
+    session.updated_at = now;
+    revoke_member_work(tables, org_id, &session_id, &user_id, now);
+    memory_member(tables, org_id, &session_id, &user_id).ok_or(StoreError::NotFound)
 }
 
 fn revoke_member_work(
@@ -1492,11 +1721,12 @@ impl ChatStore for InMemoryChatStore {
     async fn create_session(&self, input: NewSharedSession) -> Result<SharedSession, StoreError> {
         let mut tables = self.tables.write();
         admission::memory(&tables, FeatureKey::SharedChat, &input.org_id, &input.workspace_id, admission::COLLAB_PROTOCOL_VERSION as i32, Requirement::New)?;
-        if let Some(id) = tables
-            .chat.operations
-            .get(&(input.org_id.clone(), input.operation_id.clone()))
-        {
-            return tables.chat.sessions.get(id).cloned().ok_or(StoreError::NotFound);
+        let made = tables.chat.operations.iter().find_map(|(id, operations)| {
+            let session = tables.chat.sessions.get(id).filter(|session| session.org_id == input.org_id)?;
+            (operations.created == input.operation_id).then_some(session)
+        });
+        if let Some(existing) = made {
+            return replay_session(existing.clone(), &input);
         }
         let session = SharedSession {
             tool_detail: crate::chat::ToolDetail::Summary,
@@ -1527,9 +1757,8 @@ impl ChatStore for InMemoryChatStore {
             created_at: input.now,
             updated_at: input.now,
         };
-        tables
-            .chat.operations
-            .insert((input.org_id, input.operation_id), session.id.clone());
+        let operations = SessionOperations { created: input.operation_id.clone(), last: input.operation_id };
+        tables.chat.operations.insert(session.id.clone(), operations);
         tables
             .chat.memberships
             .insert((session.id.clone(), owner.user_id.clone()), owner);
@@ -1599,17 +1828,15 @@ impl ChatStore for InMemoryChatStore {
                 memory_member(&tables, org_id, session_id, actor).as_ref(),
             )?;
         }
-        if let Some(id) = tables
-            .chat.operations
-            .get(&(org_id.to_owned(), operation_id.to_owned()))
-        {
-            return tables.chat.sessions.get(id).cloned().ok_or(StoreError::NotFound);
-        }
+        let retried = tables.chat.operations.get(session_id).is_some_and(|operations| operations.last == operation_id);
         let session = tables
             .chat.sessions
             .get_mut(session_id)
             .filter(|session| session.org_id == org_id)
             .ok_or(StoreError::NotFound)?;
+        if retried {
+            return Ok(session.clone());
+        }
         if session.revision != base_revision {
             return Err(conflict(session.clone()));
         }
@@ -1631,10 +1858,9 @@ impl ChatStore for InMemoryChatStore {
         session.policy_revision += 1;
         session.updated_at = now;
         let updated = session.clone();
-        tables.chat.operations.insert(
-            (org_id.to_owned(), operation_id.to_owned()),
-            session_id.to_owned(),
-        );
+        if let Some(operations) = tables.chat.operations.get_mut(session_id) {
+            operations.last = operation_id.to_owned();
+        }
         Ok(updated)
     }
 
@@ -1652,17 +1878,15 @@ impl ChatStore for InMemoryChatStore {
         let mut tables = self.tables.write();
         admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::Write)?;
         require_room_settings_manager(memory_member(&tables, org_id, session_id, actor).as_ref())?;
-        if let Some(id) = tables
-            .chat.operations
-            .get(&(org_id.to_owned(), operation_id.to_owned()))
-        {
-            return tables.chat.sessions.get(id).cloned().ok_or(StoreError::NotFound);
-        }
+        let retried = tables.chat.operations.get(session_id).is_some_and(|operations| operations.last == operation_id);
         let session = tables
             .chat.sessions
             .get_mut(session_id)
             .filter(|session| session.org_id == org_id)
             .ok_or(StoreError::NotFound)?;
+        if retried {
+            return Ok(session.clone());
+        }
         if session.revision != base_revision {
             return Err(conflict(session.clone()));
         }
@@ -1679,10 +1903,9 @@ impl ChatStore for InMemoryChatStore {
         session.revision += 1;
         session.updated_at = now;
         let updated = session.clone();
-        tables.chat.operations.insert(
-            (org_id.to_owned(), operation_id.to_owned()),
-            session_id.to_owned(),
-        );
+        if let Some(operations) = tables.chat.operations.get_mut(session_id) {
+            operations.last = operation_id.to_owned();
+        }
         Ok(updated)
     }
 
@@ -1692,7 +1915,7 @@ impl ChatStore for InMemoryChatStore {
         if tables
             .chat.sessions
             .get(session_id)
-            .is_none_or(|session| session.org_id != org_id)
+            .is_none_or(|session| session.org_id != org_id || session.status != SessionStatus::Deleting)
         {
             return Err(StoreError::NotFound);
         }
@@ -1767,9 +1990,6 @@ impl ChatStore for InMemoryChatStore {
         actor_user_id: &str,
         now: i64,
     ) -> Result<SessionMembership, StoreError> {
-        if guest && (matches!(role, SessionRole::Owner | SessionRole::Maintainer) || approver) {
-            return Err(StoreError::Corrupt("guest capability ceiling".into()));
-        }
         let mut tables = self.tables.write();
         tables
             .chat.sessions
@@ -1779,47 +1999,36 @@ impl ChatStore for InMemoryChatStore {
         let existing = tables
             .chat.memberships
             .get(&(session_id.to_owned(), user_id.to_owned()));
-        let actor = memory_member(&tables, org_id, session_id, actor_user_id);
-        authorize_member_change(actor.as_ref(), existing.map(|m| m.role), role)?;
-        admission::memory_chat(&tables, org_id, session_id, FeatureKey::SharedChat, Requirement::Write)?;
-        if tables.member_paused(org_id, user_id)
-            || !grant_role_allowed(memory_standing(&tables, org_id, workspace_id, user_id), role, guest) {
-            return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
-        }
-        if existing.is_some_and(|member| member.role == SessionRole::Owner)
-            && role != SessionRole::Owner
-            && tables
-                .chat.memberships
-                .values()
-                .filter(|member| {
-                    member.session_id == session_id && member.role == SessionRole::Owner
-                })
-                .count()
-                <= 1
-        {
-            return Err(StoreError::Policy("last owner cannot be demoted".into()));
-        }
         let member = SessionMembership {
             session_id: session_id.to_owned(),
             user_id: user_id.to_owned(),
             role,
-            approver: approver || matches!(role, SessionRole::Owner | SessionRole::Maintainer),
+            approver,
             guest,
             display_name: existing.and_then(|member| member.display_name.clone()),
             created_at: existing.map_or(now, |member| member.created_at),
             updated_at: now,
         };
-        tables
-            .chat.memberships
-            .insert((session_id.to_owned(), user_id.to_owned()), member.clone());
-        let session = tables
-            .chat.sessions
-            .get_mut(session_id)
-            .ok_or(StoreError::NotFound)?;
-        session.policy_revision += 1;
-        session.updated_at = now;
-        revoke_member_work(&mut tables, org_id, session_id, user_id, now);
-        Ok(member)
+        memory_write_member(&mut tables, org_id, member, actor_user_id, now)
+    }
+
+    async fn change_member(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        user_id: &str,
+        change: MemberChange,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<SessionMembership, StoreError> {
+        let mut tables = self.tables.write();
+        if tables.chat.sessions.get(session_id).is_none_or(|session| session.org_id != org_id) {
+            return Err(StoreError::NotFound);
+        }
+        let actor = memory_member(&tables, org_id, session_id, actor_user_id);
+        let current = memory_member(&tables, org_id, session_id, user_id);
+        let member = changed_member(actor.as_ref(), current, change, now)?;
+        memory_write_member(&mut tables, org_id, member, actor_user_id, now)
     }
 
     async fn remove_member(
@@ -1996,95 +2205,45 @@ impl ChatStore for InMemoryChatStore {
         Ok(invite.clone())
     }
 
-    async fn append_session_event_with_attachments(
-        &self,
-        input: NewSessionEvent,
-        attachment_ids: &[String],
-    ) -> Result<SessionEvent, StoreError> {
+    async fn append_person_events(&self, inputs: Vec<PersonEvent>) -> Result<Vec<SessionEvent>, StoreError> {
+        let Some(first) = inputs.first().map(|input| &input.event) else { return Ok(Vec::new()) };
         let mut tables = self.tables.write();
-        admission::memory_chat(&tables, &input.org_id, &input.session_id, event_feature(&input), event_requirement(&input))?;
-        tables
+        for PersonEvent { event, .. } in &inputs {
+            admission::memory_chat(&tables, &event.org_id, &event.session_id, event_feature(event), event_requirement(event))?;
+        }
+        let status = tables
             .chat.sessions
-            .get(&input.session_id)
+            .get(&first.session_id)
             .filter(|session| {
-                session.org_id == input.org_id && session.workspace_id == input.workspace_id
+                session.org_id == first.org_id && session.workspace_id == first.workspace_id
             })
-            .ok_or(StoreError::NotFound)?;
-        let events = tables.chat.events.entry(input.session_id.clone()).or_default();
-        if input.kind == "message.corrected" {
-            if let Some(target) = input
-                .payload
-                .get("targetMessageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if events.iter().any(|event| {
-                    event.kind == "message.redacted"
-                        && event
-                            .payload
-                            .get("targetMessageId")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(target)
-                }) {
-                    return Err(conflict(serde_json::json!({"reason":"message_redacted"})));
-                }
-            }
-        }
-        if let Some(existing) = events
-            .iter()
-            .find(|event| event.operation_id == input.operation_id)
-        {
-            return replay_event(existing.clone(), &input);
-        }
-        if input.kind == "message.created" {
-            if let Some(message_id) = input
-                .payload
-                .get("messageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if let Some(existing) = events.iter().find(|event| {
-                    event.kind == "message.created"
-                        && event
-                            .payload
-                            .get("messageId")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(message_id)
-                }) {
-                    return Err(conflict(existing.clone()));
-                }
-            }
-        }
-        let sequence = events.last().map_or(1, |event| event.sequence + 1);
-        let pending = memory_bindable_attachments(&tables, &input, attachment_ids)?;
+            .ok_or(StoreError::NotFound)?
+            .status;
+        let wanted: Vec<&NewSessionEvent> = inputs.iter().map(|input| &input.event).collect();
+        let stored = tables.chat.events.entry(first.session_id.clone()).or_default();
+        let next = stored.last().map_or(1, |event| event.sequence + 1);
+        let (events, new) = plan_append(stored, &wanted, next)?;
+        require_importing(status, &inputs, &new)?;
+        let named = attachments_to_bind(&inputs, &new);
+        let pending = memory_bindable_attachments(&tables, first, &named)?;
         let objects: Vec<String> = pending.iter().map(|(_, object)| object.clone()).collect();
-        if !crate::object_layer::memory::reference(&mut tables, &input.org_id, &objects, input.now) {
+        if !crate::object_layer::memory::reference(&mut tables, &first.org_id, &objects, first.now) {
             let id = pending.first().map_or("", |(id, _)| id.as_str());
             return Err(attachment_refusal("attachment_upload_incomplete", id));
         }
-        let event = SessionEvent {
-            id: input.id,
-            session_id: input.session_id.clone(),
-            sequence,
-            kind: input.kind,
-            actor_kind: input.actor_kind,
-            actor_id: input.actor_id,
-            actor_label: input.actor_label,
-            payload: input.payload,
-            created_at: input.now,
-            operation_id: input.operation_id,
-        };
-        tables
-            .chat.events
-            .entry(input.session_id.clone())
-            .or_default()
-            .push(event.clone());
-        for (attachment_id, _) in &pending {
-            if let Some((attachment, _)) = tables.chat.attachments.get_mut(attachment_id) {
+        let stored = tables.chat.events.entry(first.session_id.clone()).or_default();
+        stored.extend(new.iter().map(|&at| events[at].clone()));
+        for (attachment_id, event_id) in named {
+            if !pending.iter().any(|(id, _)| *id == attachment_id) {
+                continue;
+            }
+            if let Some((attachment, _)) = tables.chat.attachments.get_mut(&attachment_id) {
                 attachment.status = "available".into();
-                attachment.event_id = Some(event.id.clone());
-                attachment.updated_at = input.now;
+                attachment.event_id = Some(event_id);
+                attachment.updated_at = first.now;
             }
         }
-        Ok(event)
+        Ok(events)
     }
 
     async fn append_session_run_event(
@@ -2114,63 +2273,11 @@ impl ChatStore for InMemoryChatStore {
                 session.org_id == input.org_id && session.workspace_id == input.workspace_id
             })
             .ok_or(StoreError::NotFound)?;
-        let events = tables.chat.events.entry(input.session_id.clone()).or_default();
-        if input.kind == "message.corrected" {
-            if let Some(target) = input
-                .payload
-                .get("targetMessageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if events.iter().any(|event| {
-                    event.kind == "message.redacted"
-                        && event
-                            .payload
-                            .get("targetMessageId")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(target)
-                }) {
-                    return Err(conflict(serde_json::json!({"reason":"message_redacted"})));
-                }
-            }
-        }
-        if let Some(existing) = events
-            .iter()
-            .find(|event| event.operation_id == input.operation_id)
-        {
-            return replay_event(existing.clone(), &input);
-        }
-        if input.kind == "message.created" {
-            if let Some(message_id) = input
-                .payload
-                .get("messageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if let Some(existing) = events.iter().find(|event| {
-                    event.kind == "message.created"
-                        && event
-                            .payload
-                            .get("messageId")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(message_id)
-                }) {
-                    return Err(conflict(existing.clone()));
-                }
-            }
-        }
-        let event = SessionEvent {
-            id: input.id,
-            session_id: input.session_id.clone(),
-            sequence: events.last().map_or(1, |event| event.sequence + 1),
-            kind: input.kind,
-            actor_kind: input.actor_kind,
-            actor_id: input.actor_id,
-            actor_label: input.actor_label,
-            payload: input.payload,
-            created_at: input.now,
-            operation_id: input.operation_id,
-        };
-        events.push(event.clone());
-        Ok(event)
+        let stored = tables.chat.events.entry(input.session_id.clone()).or_default();
+        let next = stored.last().map_or(1, |event| event.sequence + 1);
+        let (mut events, new) = plan_append(stored, &[&input], next)?;
+        stored.extend(new.iter().map(|&at| events[at].clone()));
+        events.pop().ok_or(StoreError::NotFound)
     }
 
     async fn list_session_events(
@@ -2230,12 +2337,12 @@ impl ChatStore for InMemoryChatStore {
             .collect())
     }
 
-    async fn get_message_event(
+    async fn message_events(
         &self,
         org_id: &str,
         session_id: &str,
-        message_id: &str,
-    ) -> Result<SessionEvent, StoreError> {
+        message_ids: &[String],
+    ) -> Result<Vec<SessionEvent>, StoreError> {
         let tables = self.tables.read();
         if tables
             .chat.sessions
@@ -2244,21 +2351,15 @@ impl ChatStore for InMemoryChatStore {
         {
             return Err(StoreError::NotFound);
         }
-        tables
+        let wanted: HashSet<&str> = message_ids.iter().map(String::as_str).collect();
+        Ok(tables
             .chat.events
             .get(session_id)
-            .and_then(|events| {
-                events.iter().find(|event| {
-                    event.kind == "message.created"
-                        && event
-                            .payload
-                            .get("messageId")
-                            .and_then(|value| value.as_str())
-                            == Some(message_id)
-                })
-            })
+            .into_iter()
+            .flatten()
+            .filter(|event| created_message(&event.kind, &event.payload).is_some_and(|id| wanted.contains(id)))
             .cloned()
-            .ok_or(StoreError::NotFound)
+            .collect())
     }
 
     async fn acquire_run_lease(&self, input: NewChatRunLease) -> Result<ChatRunLease, StoreError> {
@@ -3284,15 +3385,16 @@ impl ChatStore for InMemoryChatStore {
     }
 }
 
-/// Bind the attachments a person's message names, inside the append's
-/// transaction (audit F06). See [`ChatStore::append_session_event_with_attachments`].
+/// Bind the attachments a person's messages name, each to the event named with
+/// it, inside the append's transaction (audit F06). See
+/// [`ChatStore::append_person_events`].
 async fn pg_bind_attachments(
     tx: &tokio_postgres::Transaction<'_>,
     input: &NewSessionEvent,
-    attachment_ids: &[String],
+    named: &[(String, String)],
 ) -> Result<(), StoreError> {
     let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
-    let ids: Vec<String> = attachment_ids.to_vec();
+    let ids: Vec<&str> = named.iter().map(|(id, _)| id.as_str()).collect();
     // The objects first, then the attachments: the reaper locks in that order.
     tx.query(
         "SELECT o.id FROM objects o JOIN chat_attachments a ON a.object_id = o.id \
@@ -3313,8 +3415,8 @@ async fn pg_bind_attachments(
         .iter()
         .map(|row| (row.get(0), (row.get(1), row.get(2), row.get(3))))
         .collect();
-    let mut pending: Vec<(String, String)> = Vec::new();
-    for id in attachment_ids {
+    let (mut pending, mut events): (Vec<(String, String)>, Vec<&str>) = (Vec::new(), Vec::new());
+    for (id, event) in named {
         let (status, object, creator) = found
             .get(id)
             .ok_or_else(|| attachment_refusal("attachment_unknown", id))?;
@@ -3328,6 +3430,7 @@ async fn pg_bind_attachments(
                     .clone()
                     .ok_or_else(|| attachment_refusal("attachment_upload_incomplete", id))?;
                 pending.push((id.clone(), object));
+                events.push(event);
             }
             _ => return Err(attachment_refusal("attachment_unavailable", id)),
         }
@@ -3352,13 +3455,101 @@ async fn pg_bind_attachments(
     }
     let attachments: Vec<String> = pending.into_iter().map(|(id, _)| id).collect();
     tx.execute(
-        "UPDATE chat_attachments SET status='available', event_id=$3, updated_at=$4 \
-         WHERE org_id=$1 AND id = ANY($2)",
-        &[&input.org_id, &attachments, &input.id, &input.now],
+        "UPDATE chat_attachments a SET status='available', event_id=n.event_id, updated_at=$4 \
+         FROM unnest($2::text[], $3::text[]) AS n(id, event_id) WHERE a.org_id=$1 AND a.id=n.id",
+        &[&input.org_id, &attachments, &events, &input.now],
     )
     .await
     .map_err(db)?;
     Ok(())
+}
+
+/// Store `inputs` of one session in order, its row being locked: the event each
+/// is answered with, and the places of the new ones.
+async fn pg_append_events(
+    tx: &tokio_postgres::Transaction<'_>,
+    inputs: &[&NewSessionEvent],
+) -> Result<(Vec<SessionEvent>, Vec<usize>), StoreError> {
+    let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+    let Some(first) = inputs.first() else { return Ok((Vec::new(), Vec::new())) };
+    let operations: Vec<&str> = inputs.iter().map(|input| input.operation_id.as_str()).collect();
+    let created: Vec<&str> = inputs.iter().filter_map(|input| created_message(&input.kind, &input.payload)).collect();
+    let corrected: Vec<&str> =
+        inputs.iter().filter_map(|input| corrected_message(&input.kind, &input.payload)).collect();
+    let mut stored: Vec<SessionEvent> = Vec::new();
+    for (names, which) in [
+        (operations, "operation_id = ANY($3)"),
+        (created, "kind='message.created' AND payload->>'messageId' = ANY($3)"),
+        (corrected, "kind='message.redacted' AND payload->>'targetMessageId' = ANY($3)"),
+    ] {
+        if names.is_empty() {
+            continue;
+        }
+        let rows = tx
+            .query(
+                &format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND {which} ORDER BY sequence"),
+                &[&first.org_id, &first.session_id, &names],
+            )
+            .await
+            .map_err(db)?;
+        stored.extend(rows.iter().map(event_from_row));
+    }
+    let (mut events, new) = plan_append(&stored, inputs, 0)?;
+    if new.is_empty() {
+        return Ok((events, new));
+    }
+    let count = new.len() as i64;
+    let first_sequence: i64 = tx
+        .query_opt(
+            "UPDATE chat_sessions SET next_sequence=next_sequence+$5, updated_at=$3 \
+             WHERE org_id=$1 AND id=$2 AND workspace_id=$4 RETURNING next_sequence-$5",
+            &[&first.org_id, &first.session_id, &first.now, &first.workspace_id, &count],
+        )
+        .await
+        .map_err(db)?
+        .ok_or(StoreError::NotFound)?
+        .get(0);
+    let column = |of: fn(&NewSessionEvent) -> &str| -> Vec<&str> { new.iter().map(|&at| of(inputs[at])).collect() };
+    let sequences: Vec<i64> = (first_sequence..first_sequence + count).collect();
+    let labels: Vec<Option<&str>> = new.iter().map(|&at| inputs[at].actor_label.as_deref()).collect();
+    let payloads: Vec<&serde_json::Value> = new.iter().map(|&at| &inputs[at].payload).collect();
+    let rows = tx
+        .query(
+            &format!(
+                "INSERT INTO chat_session_events \
+                 (id,org_id,workspace_id,session_id,sequence,kind,actor_kind,actor_id,actor_label,payload,created_at,operation_id) \
+                 SELECT n.id, $1::text, $2::text, $3::text, n.sequence, n.kind, n.actor_kind, n.actor_id, n.actor_label, \
+                        n.payload, $4::bigint, n.operation_id \
+                 FROM unnest($5::text[], $6::bigint[], $7::text[], $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::text[]) \
+                   AS n(id, sequence, kind, actor_kind, actor_id, actor_label, payload, operation_id) \
+                 RETURNING {EVENT_COLUMNS}"
+            ),
+            &[
+                &first.org_id,
+                &first.workspace_id,
+                &first.session_id,
+                &first.now,
+                &column(|input| &input.id),
+                &sequences,
+                &column(|input| &input.kind),
+                &column(|input| &input.actor_kind),
+                &column(|input| &input.actor_id),
+                &labels,
+                &payloads,
+                &column(|input| &input.operation_id),
+            ],
+        )
+        .await
+        .map_err(db)?;
+    // Answered as they are stored, an operation given twice both times.
+    let written: HashMap<String, SessionEvent> =
+        rows.iter().map(event_from_row).map(|event| (event.id.clone(), event)).collect();
+    for event in &mut events {
+        if let Some(written) = written.get(&event.id) {
+            event.clone_from(written);
+        }
+    }
+    Ok((events, new))
 }
 
 fn session_from_row(row: &Row) -> Result<SharedSession, StoreError> {
@@ -3577,7 +3768,71 @@ enum InviteKey<'a> {
     TargetedId(&'a str),
 }
 
+/// Hold the session's row, under which its members change: its workspace.
+async fn pg_lock_session(
+    tx: &tokio_postgres::Transaction<'_>, org_id: &str, session_id: &str,
+) -> Result<String, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT workspace_id FROM chat_sessions WHERE org_id=$1 AND id=$2 FOR UPDATE",
+            &[&org_id, &session_id],
+        )
+        .await
+        .map_err(|error| StoreError::Database(error.to_string()))?
+        .ok_or(StoreError::NotFound)?;
+    Ok(row.get(0))
+}
+
 impl PgStore {
+    /// As [`memory_write_member`], the session's row being locked.
+    async fn pg_write_member(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        member: SessionMembership,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<SessionMembership, StoreError> {
+        let db = |error: tokio_postgres::Error| StoreError::Database(error.to_string());
+        let member = storable_member(member)?;
+        let (session_id, user_id) = (member.session_id.as_str(), member.user_id.as_str());
+        let stored = tx
+            .query_opt(
+                "SELECT role FROM chat_session_memberships WHERE org_id=$1 AND session_id=$2 AND user_id=$3 FOR UPDATE",
+                &[&org_id, &session_id, &user_id],
+            )
+            .await
+            .map_err(db)?;
+        let stored = stored.as_ref().map(|row| SessionRole::parse(&row.get::<_, String>(0)).ok_or_else(|| StoreError::Corrupt("unknown session role".into()))).transpose()?;
+        let actor = pg_member(tx, org_id, session_id, actor_user_id).await?;
+        authorize_member_change(actor.as_ref(), stored, member.role)?;
+        self.admit_chat(tx, org_id, session_id, FeatureKey::SharedChat, Requirement::Write).await?;
+        if !keeps_grant(pg_member(tx, org_id, session_id, user_id).await?.as_ref(), &member)
+            && !pg_grant_allowed(tx, org_id, session_id, user_id, member.role, member.guest).await?
+        {
+            return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
+        }
+        if stored == Some(SessionRole::Owner) && member.role != SessionRole::Owner {
+            let owners: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM chat_session_memberships WHERE org_id=$1 AND session_id=$2 AND role='owner'",
+                    &[&org_id, &session_id],
+                )
+                .await
+                .map_err(db)?
+                .get(0);
+            if owners <= 1 {
+                return Err(StoreError::Policy("last owner cannot be demoted".into()));
+            }
+        }
+        tx.execute("INSERT INTO chat_session_memberships (org_id,workspace_id,session_id,user_id,role,approver,guest,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT (session_id,user_id) DO UPDATE SET role=EXCLUDED.role,approver=EXCLUDED.approver,guest=EXCLUDED.guest,updated_at=EXCLUDED.updated_at", &[&org_id,&workspace_id,&session_id,&user_id,&member.role.as_str(),&member.approver,&member.guest,&now]).await.map_err(db)?;
+        tx.execute("UPDATE chat_sessions SET policy_revision=policy_revision+1,updated_at=$3 WHERE org_id=$1 AND id=$2", &[&org_id,&session_id,&now]).await.map_err(db)?;
+        let effective = pg_member(tx, org_id, session_id, user_id).await?;
+        pg_revoke_member_work(tx, org_id, session_id, user_id, effective.as_ref(), now).await?;
+        effective.ok_or(StoreError::NotFound)
+    }
+
     async fn admit_run_write(
         &self,
         tx: &tokio_postgres::Transaction<'_>,
@@ -3708,10 +3963,12 @@ impl ChatStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, &input.org_id).await?;
         self.admit(&tx, FeatureKey::SharedChat, &input.org_id, &input.workspace_id, admission::COLLAB_PROTOCOL_VERSION as i32, Requirement::New).await?;
-        if let Some(row) = tx.query_opt(&format!("SELECT {SESSION_COLUMNS} FROM chat_sessions WHERE org_id = $1 AND created_operation_id = $2"), &[&input.org_id, &input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))? {
-            return session_from_row(&row);
-        }
-        let row = tx.query_one(&format!("INSERT INTO chat_sessions (id, org_id, workspace_id, title, status, isolation_scope, created_by_user_id, created_at, updated_at, created_operation_id, last_operation_id, contract_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$9,$10) RETURNING {SESSION_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.title,&format!("{:?}", input.status).to_lowercase(),&input.isolation_scope.as_str(),&input.created_by_user_id,&input.now,&input.operation_id,&(admission::COLLAB_PROTOCOL_VERSION as i32)]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        // Of two requests with one operation the second waits here for the first.
+        let made = tx.query_opt(&format!("INSERT INTO chat_sessions (id, org_id, workspace_id, title, status, isolation_scope, created_by_user_id, created_at, updated_at, created_operation_id, last_operation_id, contract_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$9,$10) ON CONFLICT (org_id, created_operation_id) DO NOTHING RETURNING {SESSION_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.title,&format!("{:?}", input.status).to_lowercase(),&input.isolation_scope.as_str(),&input.created_by_user_id,&input.now,&input.operation_id,&(admission::COLLAB_PROTOCOL_VERSION as i32)]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        let Some(row) = made else {
+            let row = tx.query_opt(&format!("SELECT {SESSION_COLUMNS} FROM chat_sessions WHERE org_id = $1 AND created_operation_id = $2"), &[&input.org_id, &input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))?.ok_or(StoreError::NotFound)?;
+            return replay_session(session_from_row(&row)?, &input);
+        };
         tx.execute("INSERT INTO chat_session_memberships (org_id, workspace_id, session_id, user_id, role, approver, guest, created_at, updated_at) VALUES ($1,$2,$3,$4,'owner',true,false,$5,$5)", &[&input.org_id,&input.workspace_id,&input.id,&input.created_by_user_id,&input.now]).await.map_err(|e| StoreError::Database(e.to_string()))?;
         tx.commit()
             .await
@@ -3934,54 +4191,44 @@ impl ChatStore for PgStore {
         actor_user_id: &str,
         now: i64,
     ) -> Result<SessionMembership, StoreError> {
-        if guest && (matches!(role, SessionRole::Owner | SessionRole::Maintainer) || approver) {
-            return Err(StoreError::Corrupt("guest capability ceiling".into()));
-        }
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
-        tx.query_one(
-            "SELECT id FROM chat_sessions WHERE org_id=$1 AND id=$2 FOR UPDATE",
-            &[&org_id, &session_id],
-        )
-        .await
-        .map_err(|error| StoreError::Database(error.to_string()))?;
-        let previous = tx
-            .query_opt(
-                "SELECT role FROM chat_session_memberships WHERE org_id=$1 AND session_id=$2 AND user_id=$3 FOR UPDATE",
-                &[&org_id, &session_id, &user_id],
-            )
+        if pg_lock_session(&tx, org_id, session_id).await? != workspace_id {
+            return Err(StoreError::NotFound);
+        }
+        let member = SessionMembership {
+            session_id: session_id.to_owned(),
+            user_id: user_id.to_owned(),
+            role,
+            approver,
+            guest,
+            display_name: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let member = self.pg_write_member(&tx, org_id, workspace_id, member, actor_user_id, now).await?;
+        tx.commit()
             .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+            .map_err(|e| StoreError::Database(e.to_string()))?;
+        Ok(member)
+    }
+
+    async fn change_member(
+        &self,
+        org_id: &str,
+        session_id: &str,
+        user_id: &str,
+        change: MemberChange,
+        actor_user_id: &str,
+        now: i64,
+    ) -> Result<SessionMembership, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let workspace_id = pg_lock_session(&tx, org_id, session_id).await?;
         let actor = pg_member(&tx, org_id, session_id, actor_user_id).await?;
-        let existing = previous.as_ref().map(|row| SessionRole::parse(&row.get::<_, String>(0)).ok_or_else(|| StoreError::Corrupt("unknown session role".into()))).transpose()?;
-        authorize_member_change(actor.as_ref(), existing, role)?;
-        self.admit_chat(&tx, org_id, session_id, FeatureKey::SharedChat, Requirement::Write).await?;
-        if !pg_grant_allowed(&tx, org_id, session_id, user_id, role, guest).await? {
-            return Err(StoreError::Policy("session role exceeds grant ceiling".into()));
-        }
-        if previous
-            .as_ref()
-            .is_some_and(|row| row.get::<_, String>(0) == "owner")
-            && role != SessionRole::Owner
-        {
-            let owners: i64 = tx
-                .query_one(
-                    "SELECT count(*) FROM chat_session_memberships WHERE org_id=$1 AND session_id=$2 AND role='owner'",
-                    &[&org_id, &session_id],
-                )
-                .await
-                .map_err(|error| StoreError::Database(error.to_string()))?
-                .get(0);
-            if owners <= 1 {
-                return Err(StoreError::Policy("last owner cannot be demoted".into()));
-            }
-        }
-        tx.execute("INSERT INTO chat_session_memberships (org_id,workspace_id,session_id,user_id,role,approver,guest,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT (session_id,user_id) DO UPDATE SET role=EXCLUDED.role,approver=EXCLUDED.approver,guest=EXCLUDED.guest,updated_at=EXCLUDED.updated_at", &[&org_id,&workspace_id,&session_id,&user_id,&role.as_str(),&(approver || matches!(role,SessionRole::Owner|SessionRole::Maintainer)),&guest,&now]).await.map_err(|e| StoreError::Database(e.to_string()))?;
-        tx.execute("UPDATE chat_sessions SET policy_revision=policy_revision+1,updated_at=$3 WHERE org_id=$1 AND id=$2", &[&org_id,&session_id,&now]).await.map_err(|e| StoreError::Database(e.to_string()))?;
-        let row=tx.query_one(&format!("SELECT {MEMBER_COLUMNS} FROM chat_session_memberships m LEFT JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.session_id=$2 AND m.user_id=$3"), &[&org_id,&session_id,&user_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
-        let member = member_from_row(&row)?;
-        let effective = pg_member(&tx, org_id, session_id, user_id).await?;
-        pg_revoke_member_work(&tx, org_id, session_id, user_id, effective.as_ref(), now).await?;
+        let current = pg_member(&tx, org_id, session_id, user_id).await?;
+        let member = changed_member(actor.as_ref(), current, change, now)?;
+        let member = self.pg_write_member(&tx, org_id, &workspace_id, member, actor_user_id, now).await?;
         tx.commit()
             .await
             .map_err(|e| StoreError::Database(e.to_string()))?;
@@ -4117,57 +4364,38 @@ impl ChatStore for PgStore {
         invite_from_row(&row)
     }
 
-    async fn append_session_event_with_attachments(
-        &self,
-        input: NewSessionEvent,
-        attachment_ids: &[String],
-    ) -> Result<SessionEvent, StoreError> {
+    async fn append_person_events(&self, inputs: Vec<PersonEvent>) -> Result<Vec<SessionEvent>, StoreError> {
+        let Some(first) = inputs.first().map(|input| &input.event) else { return Ok(Vec::new()) };
         let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, &input.org_id).await?;
-        self.admit_chat(&tx, &input.org_id, &input.session_id, event_feature(&input), event_requirement(&input)).await?;
-        tx.query_opt(
-            "SELECT id FROM chat_sessions WHERE org_id=$1 AND id=$2 FOR UPDATE",
-            &[&input.org_id, &input.session_id],
-        )
-        .await
-        .map_err(|e| StoreError::Database(e.to_string()))?
-        .ok_or(StoreError::NotFound)?;
-        if input.kind == "message.corrected" {
-            if let Some(target) = input
-                .payload
-                .get("targetMessageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                let redacted = tx.query_opt(
-                        "SELECT id FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.redacted' AND payload->>'targetMessageId'=$3 LIMIT 1",
-                        &[&input.org_id, &input.session_id, &target],
-                    ).await.map_err(|e| StoreError::Database(e.to_string()))?;
-                if redacted.is_some() {
-                    return Err(conflict(serde_json::json!({"reason":"message_redacted"})));
-                }
+        let tx = self.scoped(&mut client, &first.org_id).await?;
+        let mut admitted = Vec::new();
+        for PersonEvent { event, .. } in &inputs {
+            let asked = (event_feature(event), event_requirement(event));
+            if !admitted.contains(&asked) {
+                self.admit_chat(&tx, &first.org_id, &first.session_id, asked.0, asked.1).await?;
+                admitted.push(asked);
             }
         }
-        if let Some(row)=tx.query_opt(&format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND operation_id=$3"), &[&input.org_id,&input.session_id,&input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))? { return replay_event(event_from_row(&row), &input); }
-        if input.kind == "message.created" {
-            if let Some(message_id) = input
-                .payload
-                .get("messageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if let Some(row) = tx.query_opt(&format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.created' AND payload->>'messageId'=$3 LIMIT 1"), &[&input.org_id,&input.session_id,&message_id]).await.map_err(|e| StoreError::Database(e.to_string()))? {
-                    return Err(conflict(event_from_row(&row)));
-                }
-            }
-        }
-        let sequence:i64=tx.query_one("UPDATE chat_sessions SET next_sequence=next_sequence+1,updated_at=$3 WHERE org_id=$1 AND id=$2 AND workspace_id=$4 RETURNING next_sequence-1", &[&input.org_id,&input.session_id,&input.now,&input.workspace_id]).await.map_err(|e| StoreError::Database(e.to_string()))?.get(0);
-        let row=tx.query_one(&format!("INSERT INTO chat_session_events (id,org_id,workspace_id,session_id,sequence,kind,actor_kind,actor_id,actor_label,payload,created_at,operation_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {EVENT_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.session_id,&sequence,&input.kind,&input.actor_kind,&input.actor_id,&input.actor_label,&input.payload,&input.now,&input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
-        if !attachment_ids.is_empty() {
-            pg_bind_attachments(&tx, &input, attachment_ids).await?;
+        let session = tx
+            .query_opt(
+                &format!("SELECT {SESSION_COLUMNS} FROM chat_sessions WHERE org_id=$1 AND id=$2 FOR UPDATE"),
+                &[&first.org_id, &first.session_id],
+            )
+            .await
+            .map_err(|e| StoreError::Database(e.to_string()))?
+            .ok_or(StoreError::NotFound)?;
+        let status = session_from_row(&session)?.status;
+        let wanted: Vec<&NewSessionEvent> = inputs.iter().map(|input| &input.event).collect();
+        let (events, new) = pg_append_events(&tx, &wanted).await?;
+        require_importing(status, &inputs, &new)?;
+        let named = attachments_to_bind(&inputs, &new);
+        if !named.is_empty() {
+            pg_bind_attachments(&tx, first, &named).await?;
         }
         tx.commit()
             .await
             .map_err(|e| StoreError::Database(e.to_string()))?;
-        Ok(event_from_row(&row))
+        Ok(events)
     }
 
     async fn append_session_run_event(
@@ -4188,39 +4416,11 @@ impl ChatStore for PgStore {
         if matches!(input.kind.as_str(), "message.created" | "message.corrected") {
             check_tool_detail(&session, input.tool_detail_revision)?;
         }
-        if input.kind == "message.corrected" {
-            if let Some(target) = input
-                .payload
-                .get("targetMessageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                let redacted = tx.query_opt(
-                        "SELECT id FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.redacted' AND payload->>'targetMessageId'=$3 LIMIT 1",
-                        &[&input.org_id, &input.session_id, &target],
-                    ).await.map_err(|e| StoreError::Database(e.to_string()))?;
-                if redacted.is_some() {
-                    return Err(conflict(serde_json::json!({"reason":"message_redacted"})));
-                }
-            }
-        }
-        if let Some(row)=tx.query_opt(&format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND operation_id=$3"), &[&input.org_id,&input.session_id,&input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))? { return replay_event(event_from_row(&row), &input); }
-        if input.kind == "message.created" {
-            if let Some(message_id) = input
-                .payload
-                .get("messageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                if let Some(row) = tx.query_opt(&format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.created' AND payload->>'messageId'=$3 LIMIT 1"), &[&input.org_id,&input.session_id,&message_id]).await.map_err(|e| StoreError::Database(e.to_string()))? {
-                    return Err(conflict(event_from_row(&row)));
-                }
-            }
-        }
-        let sequence:i64=tx.query_one("UPDATE chat_sessions SET next_sequence=next_sequence+1,updated_at=$3 WHERE org_id=$1 AND id=$2 AND workspace_id=$4 RETURNING next_sequence-1", &[&input.org_id,&input.session_id,&input.now,&input.workspace_id]).await.map_err(|e| StoreError::Database(e.to_string()))?.get(0);
-        let row=tx.query_one(&format!("INSERT INTO chat_session_events (id,org_id,workspace_id,session_id,sequence,kind,actor_kind,actor_id,actor_label,payload,created_at,operation_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING {EVENT_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.session_id,&sequence,&input.kind,&input.actor_kind,&input.actor_id,&input.actor_label,&input.payload,&input.now,&input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        let (mut events, _) = pg_append_events(&tx, &[&input]).await?;
         tx.commit()
             .await
             .map_err(|e| StoreError::Database(e.to_string()))?;
-        Ok(event_from_row(&row))
+        events.pop().ok_or(StoreError::NotFound)
     }
 
     async fn list_session_events(
@@ -4255,23 +4455,22 @@ impl ChatStore for PgStore {
         Ok(rows.iter().map(|row| row.get("message_id")).collect())
     }
 
-    async fn get_message_event(
+    async fn message_events(
         &self,
         org_id: &str,
         session_id: &str,
-        message_id: &str,
-    ) -> Result<SessionEvent, StoreError> {
+        message_ids: &[String],
+    ) -> Result<Vec<SessionEvent>, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
-        let row = tx
-            .query_opt(
-                &format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.created' AND payload->>'messageId'=$3 ORDER BY sequence LIMIT 1"),
-                &[&org_id, &session_id, &message_id],
+        let rows = tx
+            .query(
+                &format!("SELECT {EVENT_COLUMNS} FROM chat_session_events WHERE org_id=$1 AND session_id=$2 AND kind='message.created' AND payload->>'messageId' = ANY($3) ORDER BY sequence"),
+                &[&org_id, &session_id, &message_ids],
             )
             .await
-            .map_err(|error| StoreError::Database(error.to_string()))?
-            .ok_or(StoreError::NotFound)?;
-        Ok(event_from_row(&row))
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(rows.iter().map(event_from_row).collect())
     }
 
     async fn acquire_run_lease(&self, input: NewChatRunLease) -> Result<ChatRunLease, StoreError> {
@@ -5075,6 +5274,7 @@ impl ChatStore for PgStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared_chat_scenarios as scenarios;
 
     fn fixture_store() -> InMemoryChatStore {
         let store = crate::store::InMemoryStore::new();
@@ -5085,6 +5285,61 @@ mod tests {
         InMemoryChatStore::from_store(&store)
     }
 
+    /// One workspace with three maintainers to run the scenarios in.
+    fn site() -> scenarios::Site {
+        use cognia_tenant_auth::{OrgRole, WorkspaceRole};
+        let store = Arc::new(crate::store::InMemoryStore::new());
+        store.add_workspace("org_1", "ws_1", "Design");
+        let names = ["usr_owner", "usr_ann", "usr_ben"];
+        for user in names {
+            store.add_user(user, user);
+            store.add_org_member("org_1", user, if user == "usr_owner" { OrgRole::Owner } else { OrgRole::Member });
+            store.add_workspace_member("org_1", "ws_1", user, WorkspaceRole::Maintainer);
+        }
+        let [owner, ann, ben] = names.map(str::to_owned);
+        let objects = crate::object_layer::ObjectLayer::new(
+            Arc::new(crate::object_storage::ObjectStorage::in_memory()),
+            Arc::new(crate::object_layer::InMemoryObjectRecords::from_store(&store)),
+            crate::object_layer::ObjectLimits::default(),
+        );
+        let chat = Arc::new(InMemoryChatStore::from_store(&store));
+        scenarios::Site { chat, store, objects: Arc::new(objects), org: "org_1".into(), ws: "ws_1".into(), owner, ann, ben }
+    }
+
+    #[tokio::test]
+    async fn a_creation_is_replayed_to_its_own_workspace_and_person_in_memory() {
+        scenarios::a_creation_is_replayed_to_its_own_workspace_and_person(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_import_goes_with_all_that_landed_in_memory() {
+        scenarios::an_abandoned_import_goes_with_all_that_landed(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_import_lands_whole_in_order_and_once_in_memory() {
+        scenarios::an_import_lands_whole_in_order_and_once(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_import_of_a_hundred_lines_is_numbered_without_a_gap_in_memory() {
+        scenarios::an_import_of_a_hundred_lines_is_numbered_without_a_gap(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn an_import_binds_each_attachment_to_its_first_line_in_memory() {
+        scenarios::an_import_binds_each_attachment_to_its_first_line(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_member_change_leaves_the_rest_alone_in_memory() {
+        scenarios::a_member_change_leaves_the_rest_alone(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_member_change_keeps_to_the_seat_they_have_in_memory() {
+        scenarios::a_member_change_keeps_to_the_seat_they_have(&site()).await;
+    }
 
     fn live_write(token: &str, now: i64) -> RunWrite<'_> {
         RunWrite {

@@ -33,7 +33,10 @@ Inside a workspace the page works as it does on your own files, with these diffe
   the workspace's Trash as one deletion, and restoring or permanently deleting it there touches only
   what went with it.
 - **Changes** name the revision they read: a rename, move or trash made over someone else's change
-  is reported as a conflict, never applied on top of it. An upload builds on the current version.
+  is reported as a conflict, never applied on top of it. Undoing a deletion undoes that one, not a
+  later one of the same file. An upload builds on the current version.
+- **Emptying the Trash** asks with the totals of the whole Trash, deletes what they counted and
+  leaves what went there in the meantime. Files a run still holds stay too, with their folders.
 - **Preview and download.** A file previews up to 50 MiB and downloads up to 2 GiB, both as tasks
   in the transfer tray that can be cancelled and retried. Larger files download with
   `cognia-agent files download`. The preview lists every version, downloads any of them (checked

@@ -32,7 +32,7 @@ pub(crate) fn protocol(headers: &HeaderMap) -> Option<u32> {
     headers.get("x-cognia-collab-protocol").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Requirement {
     New,
     Write,
@@ -156,6 +156,7 @@ mod tests {
             tables.workspaces.insert(("o".into(), id.into()), Workspace {
                 id: id.into(), org_id: "o".into(), name: id.into(), created_at: 0, updated_at: 0, state,
                 archived_at: Some(1), retired_at: (state == WorkspaceState::Retired).then_some(1), purge_after: (state == WorkspaceState::Retired).then_some(2),
+                retire_grace_ms: crate::store::RETIRE_GRACE_MS,
             });
         }
         for requirement in [Requirement::New, Requirement::Write, Requirement::Unfrozen] {
@@ -307,7 +308,7 @@ mod tests {
             ("POST", "/events".into(), json!({"kind":"message.created", "operationId":"post", "payload":{"messageId":"new", "role":"user", "parts":[]}})),
             ("POST", "/events".into(), json!({"kind":"message.corrected", "operationId":"edit-message", "payload":{"targetMessageId":"message", "role":"user", "parts":[]}})),
             ("POST", "/members".into(), json!({"userId":OUTSIDER,"role":"member","guest":true})),
-            ("PATCH", format!("/members/{MEMBER}"), json!({"role":"viewer"})),
+            ("PATCH", format!("/members/{MEMBER}"), json!({"role":"viewer", "expectedRole":"member"})),
             ("POST", "/attachments".into(), json!({"fileName":"a.txt","mediaType":"text/plain","byteLength":1,"sha256":"0".repeat(64)})),
             ("PUT", "/file-host".into(), json!({"hostLabel":"Host"})),
         ];
@@ -327,6 +328,14 @@ mod tests {
         f.store.tables.write().chat.sessions.get_mut("s").unwrap().status = SessionStatus::Importing;
         f.policy(FeatureKey::SharedChat, rollout::Phase::Paused, false).await;
         refused(&f.chat("PATCH", "", OWNER, json!({"status":"active", "operationId":"convert", "baseRevision":1})).await, FeatureKey::SharedChat, FeatureReason::FeaturePaused);
+        // Importing into it is writing to a session that is there.
+        let import = |name: &str| json!({"events":[{"kind":"message.created", "operationId":name, "payload":{"messageId":name, "role":"user", "parts":[], "imported":true}}]});
+        let written = f.chat("POST", "/import", OWNER, import("line")).await;
+        assert!(written.0.is_success(), "{written:?}");
+        let f = Fixture::new().await;
+        f.store.tables.write().chat.sessions.get_mut("s").unwrap().status = SessionStatus::Importing;
+        f.policy(FeatureKey::SharedChat, rollout::Phase::Paused, true).await;
+        refused(&f.chat("POST", "/import", OWNER, import("line")).await, FeatureKey::SharedChat, FeatureReason::FeatureKilled);
     }
 
     #[tokio::test]

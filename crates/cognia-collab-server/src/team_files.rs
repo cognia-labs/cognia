@@ -35,7 +35,7 @@
 //! ([`TeamFileToken`]) is a principal of its own, bounded by its scope and by
 //! its issuer's current role, and never Manage.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use cognia_tenant_auth::{membership::EffectiveWorkspaceAccess, WorkspaceCapability};
 use serde::{Deserialize, Serialize};
@@ -510,6 +510,11 @@ pub struct TeamFileListPage {
     /// What the caller may do in the listed place itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<TeamFileAccessLevel>,
+    /// The live folder listed, as the caller sees it. Absent for the whole
+    /// workspace, for a prefix that is no live folder, and on an `unchanged`
+    /// page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<TeamFileFolder>,
 }
 
 /// ADR-0223's views inside the team-files location, decided on each entry's
@@ -902,24 +907,121 @@ pub struct TeamFileActorContext {
     pub now: i64,
 }
 
-/// An actor's level on a resource, and the innermost restricted folder it is
-/// in (or is).
+/// An actor's level on a resource, what gives it, and the innermost restricted
+/// folder the resource is in (or is).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAccess {
     pub level: TeamFileAccessLevel,
     pub restricted: Option<TeamFileFolder>,
+    /// What the actor's place in the workspace gives by itself.
+    pub workspace: TeamFileAccessLevel,
+    /// The grants that reach the resource, strongest first and then nearest.
+    pub grants: Vec<ReachingGrant>,
 }
 
-/// [`resolve_effective_access`], naming the restriction it judged by.
+/// A grant that reaches a resource, and the folder it is on unless it is on
+/// the entry itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachingGrant {
+    pub grant: TeamFileGrant,
+    pub folder_path: Option<String>,
+}
+
+/// [`resolve_effective_access`], naming what it judged by.
 pub fn resolve_access(
     actor: &TeamFileActorContext,
     folder_chain: &[&TeamFileFolder],
     entry_id: Option<&str>,
     grants: &[&TeamFileGrant],
 ) -> ResolvedAccess {
+    let mut reaching: Vec<(Option<usize>, &TeamFileGrant)> =
+        reaching_grants(actor, folder_chain, entry_id, grants).collect();
+    // The entry itself is nearer than the folder it is in.
+    reaching.sort_by_key(|(depth, grant)| std::cmp::Reverse((grant.permission, depth.unwrap_or(usize::MAX))));
     ResolvedAccess {
         level: resolve_effective_access(actor, folder_chain, entry_id, grants),
         restricted: folder_chain.iter().rev().find(|folder| folder.restricted).map(|folder| (*folder).clone()),
+        workspace: workspace_level(actor, folder_chain),
+        grants: reaching
+            .into_iter()
+            .map(|(depth, grant)| ReachingGrant {
+                grant: grant.clone(),
+                folder_path: depth.map(|depth| folder_chain[depth].path.clone()),
+            })
+            .collect(),
+    }
+}
+
+/// What the actor's place in the workspace gives: nothing inside a restricted
+/// folder, unless they manage the workspace.
+fn workspace_level(actor: &TeamFileActorContext, folder_chain: &[&TeamFileFolder]) -> TeamFileAccessLevel {
+    let level = match actor.workspace_capability {
+        Some(WorkspaceCapability::Manage) => return TeamFileAccessLevel::Manage,
+        Some(WorkspaceCapability::Write) => TeamFileAccessLevel::Write,
+        Some(WorkspaceCapability::Read) => TeamFileAccessLevel::Read,
+        None => TeamFileAccessLevel::None,
+    };
+    if folder_chain.iter().any(|folder| folder.restricted) {
+        TeamFileAccessLevel::None
+    } else {
+        level
+    }
+}
+
+/// The actor's current grants that reach the resource: those on the entry, and
+/// those on a folder it is in, unless a restricted folder further in cuts them
+/// off. Each with its folder's place in the chain, `None` for the entry.
+fn reaching_grants<'a>(
+    actor: &'a TeamFileActorContext,
+    folder_chain: &'a [&'a TeamFileFolder],
+    entry_id: Option<&'a str>,
+    grants: &'a [&'a TeamFileGrant],
+) -> impl Iterator<Item = (Option<usize>, &'a TeamFileGrant)> + 'a {
+    let open_from = folder_chain.iter().rposition(|folder| folder.restricted).unwrap_or(0);
+    grants
+        .iter()
+        .copied()
+        .filter(|grant| grant.grantee_user_id == actor.user_id && grant.active_at(actor.now))
+        .filter_map(move |grant| match grant.resource_kind {
+            TeamFileResourceKind::Entry => {
+                (entry_id == Some(grant.resource_id.as_str())).then_some((None, grant))
+            }
+            TeamFileResourceKind::Folder => folder_chain
+                .iter()
+                .skip(open_from)
+                .position(|folder| folder.id == grant.resource_id)
+                .map(|found| (Some(open_from + found), grant)),
+        })
+}
+
+/// One person's grants by what each is on. Judging many resources then reads,
+/// for each, the grants that can matter to it and not all of them.
+pub(crate) struct GrantsByResource<'a>(HashMap<(&'a str, TeamFileResourceKind, &'a str), Vec<&'a TeamFileGrant>>);
+
+impl<'a> GrantsByResource<'a> {
+    pub(crate) fn new(grants: impl IntoIterator<Item = &'a TeamFileGrant>) -> Self {
+        let mut by_resource: HashMap<_, Vec<_>> = HashMap::new();
+        for grant in grants {
+            let on = (grant.workspace_id.as_str(), grant.resource_kind, grant.resource_id.as_str());
+            by_resource.entry(on).or_default().push(grant);
+        }
+        Self(by_resource)
+    }
+
+    /// The grants on the entry and on the folders of its chain.
+    pub(crate) fn around(
+        &self,
+        workspace_id: &str,
+        folder_chain: &[&TeamFileFolder],
+        entry_id: Option<&str>,
+    ) -> Vec<&'a TeamFileGrant> {
+        let folders = folder_chain.iter().map(|folder| (TeamFileResourceKind::Folder, folder.id.as_str()));
+        folders
+            .chain(entry_id.map(|id| (TeamFileResourceKind::Entry, id)))
+            .filter_map(|(kind, id)| self.0.get(&(workspace_id, kind, id)))
+            .flatten()
+            .copied()
+            .collect()
     }
 }
 
@@ -935,42 +1037,9 @@ pub fn resolve_effective_access(
     entry_id: Option<&str>,
     grants: &[&TeamFileGrant],
 ) -> TeamFileAccessLevel {
-    let raw_level = if actor.workspace_capability == Some(WorkspaceCapability::Manage) {
-        TeamFileAccessLevel::Manage
-    } else {
-        let deepest_restricted = folder_chain.iter().rposition(|folder| folder.restricted);
-        let baseline = if deepest_restricted.is_some() {
-            TeamFileAccessLevel::None
-        } else {
-            match actor.workspace_capability {
-                Some(WorkspaceCapability::Manage) => TeamFileAccessLevel::Manage,
-                Some(WorkspaceCapability::Write) => TeamFileAccessLevel::Write,
-                Some(WorkspaceCapability::Read) => TeamFileAccessLevel::Read,
-                None => TeamFileAccessLevel::None,
-            }
-        };
-
-        let mut grant_level = TeamFileAccessLevel::None;
-        for grant in grants {
-            if grant.grantee_user_id != actor.user_id || !grant.active_at(actor.now) {
-                continue;
-            }
-            let applies = match grant.resource_kind {
-                TeamFileResourceKind::Entry => entry_id == Some(grant.resource_id.as_str()),
-                TeamFileResourceKind::Folder => folder_chain
-                    .iter()
-                    .enumerate()
-                    .any(|(idx, folder)| {
-                        folder.id == grant.resource_id
-                            && deepest_restricted.map_or(true, |r| idx >= r)
-                    }),
-            };
-            if applies {
-                grant_level = grant_level.max(grant.permission.into());
-            }
-        }
-        baseline.max(grant_level)
-    };
+    let raw_level = reaching_grants(actor, folder_chain, entry_id, grants)
+        .map(|(_, grant)| grant.permission.into())
+        .fold(workspace_level(actor, folder_chain), TeamFileAccessLevel::max);
 
     match actor.token_scope {
         Some(TokenScope::Read) => raw_level.min(TeamFileAccessLevel::Read),
@@ -1446,9 +1515,8 @@ mod tests {
         assert_ne!(generate_token().0, secret);
     }
 
-    #[test]
-    fn effective_access_enforces_restricted_folders_grants_and_token_caps() {
-        let mk_folder = |id: &str, path: &str, restricted: bool| TeamFileFolder {
+    fn mk_folder(id: &str, path: &str, restricted: bool) -> TeamFileFolder {
+        TeamFileFolder {
             id: id.into(),
             org_id: "org_1".into(),
             workspace_id: "ws_1".into(),
@@ -1467,12 +1535,17 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             access: None,
-        };
-        let mk_grant = |kind: TeamFileResourceKind,
-                        rid: &str,
-                        user: &str,
-                        perm: TeamFileGrantPermission,
-                        expires_at: Option<i64>| TeamFileGrant {
+        }
+    }
+
+    fn mk_grant(
+        kind: TeamFileResourceKind,
+        rid: &str,
+        user: &str,
+        perm: TeamFileGrantPermission,
+        expires_at: Option<i64>,
+    ) -> TeamFileGrant {
+        TeamFileGrant {
             id: format!("g_{rid}_{user}"),
             org_id: "org_1".into(),
             workspace_id: "ws_1".into(),
@@ -1485,8 +1558,11 @@ mod tests {
             expires_at,
             revoked_at: None,
             revoked_by_user_id: None,
-        };
+        }
+    }
 
+    #[test]
+    fn effective_access_enforces_restricted_folders_grants_and_token_caps() {
         let root_open = mk_folder("f_open", "Docs", false);
         let secret = mk_folder("f_sec", "Docs/Secret", true);
         let deeper_secret = mk_folder("f_deep", "Docs/Secret/TopSecret", true);
@@ -1598,5 +1674,95 @@ mod tests {
             resolve_effective_access(&read_token, &[&root_open, &secret], Some("e1"), &[]),
             TeamFileAccessLevel::Read
         );
+    }
+
+    #[test]
+    fn resolved_access_names_what_gives_it_strongest_and_nearest_first() {
+        use TeamFileGrantPermission::{Read, Write};
+        let (docs, vault, inner) = (
+            mk_folder("f_docs", "Docs", false),
+            mk_folder("f_vault", "Docs/Vault", true),
+            mk_folder("f_inner", "Docs/Vault/Inner", false),
+        );
+        let chain = [&docs, &vault, &inner];
+        let mut revoked = mk_grant(TeamFileResourceKind::Folder, "f_inner", "u", Write, None);
+        revoked.revoked_at = Some(50);
+        let grants = [
+            mk_grant(TeamFileResourceKind::Folder, "f_docs", "u", Write, None),
+            mk_grant(TeamFileResourceKind::Folder, "f_vault", "u", Read, None),
+            mk_grant(TeamFileResourceKind::Entry, "e1", "u", Read, Some(200)),
+            mk_grant(TeamFileResourceKind::Folder, "f_inner", "u", Write, None),
+            mk_grant(TeamFileResourceKind::Folder, "f_inner", "somebody", Write, None),
+            mk_grant(TeamFileResourceKind::Entry, "e2", "u", Write, None),
+            mk_grant(TeamFileResourceKind::Folder, "f_inner", "u", Write, Some(100)),
+            revoked,
+        ];
+        let all: Vec<&TeamFileGrant> = grants.iter().collect();
+        let mut actor = TeamFileActorContext {
+            user_id: "u".into(),
+            workspace_capability: Some(WorkspaceCapability::Write),
+            token_scope: None,
+            now: 100,
+        };
+        let named = |access: &ResolvedAccess| -> Vec<(String, Option<String>)> {
+            access.grants.iter().map(|reaching| (reaching.grant.id.clone(), reaching.folder_path.clone())).collect()
+        };
+        let access = resolve_access(&actor, &chain, Some("e1"), &all);
+        assert_eq!((access.level, access.workspace), (TeamFileAccessLevel::Write, TeamFileAccessLevel::None));
+        assert_eq!(named(&access), [
+            ("g_f_inner_u".to_owned(), Some("Docs/Vault/Inner".to_owned())),
+            ("g_e1_u".to_owned(), None),
+            ("g_f_vault_u".to_owned(), Some("Docs/Vault".to_owned())),
+        ]);
+        // Out of the restricted folder both the seat and the outer grant count.
+        let access = resolve_access(&actor, &chain[..1], None, &all);
+        assert_eq!((access.level, access.workspace), (TeamFileAccessLevel::Write, TeamFileAccessLevel::Write));
+        assert_eq!(named(&access), [("g_f_docs_u".to_owned(), Some("Docs".to_owned()))]);
+        // Who manages the workspace is not kept out by a restriction.
+        actor.workspace_capability = Some(WorkspaceCapability::Manage);
+        let access = resolve_access(&actor, &chain, Some("e1"), &[]);
+        assert_eq!((access.level, access.workspace), (TeamFileAccessLevel::Manage, TeamFileAccessLevel::Manage));
+    }
+
+    /// However many grants a person holds, one resource is judged by those on
+    /// it and on its folders, and the same way as by all of them.
+    #[test]
+    fn grants_by_resource_judge_as_all_of_them_do_and_read_only_the_near_ones() {
+        let mut grants = Vec::new();
+        for n in 0..400 {
+            let permission = if n % 3 == 0 { TeamFileGrantPermission::Write } else { TeamFileGrantPermission::Read };
+            let expires_at = (n % 7 == 0).then_some(50);
+            grants.push(mk_grant(TeamFileResourceKind::Entry, &format!("e{n}"), "u", permission, expires_at));
+            grants.push(mk_grant(TeamFileResourceKind::Folder, &format!("f{n}"), "u", permission, expires_at));
+            // The same resource ids in another workspace say nothing here.
+            let mut elsewhere =
+                mk_grant(TeamFileResourceKind::Entry, &format!("e{}", n + 400), "u", TeamFileGrantPermission::Write, None);
+            elsewhere.workspace_id = "ws_2".into();
+            grants.push(elsewhere);
+        }
+        let here: Vec<&TeamFileGrant> = grants.iter().filter(|grant| grant.workspace_id == "ws_1").collect();
+        let by_resource = GrantsByResource::new(&grants);
+        let actor = TeamFileActorContext {
+            user_id: "u".into(),
+            workspace_capability: None,
+            token_scope: None,
+            now: 100,
+        };
+        let mut readable = 0;
+        for n in 0..420 {
+            let folders: Vec<TeamFileFolder> = (n..n + 3)
+                .map(|id| mk_folder(&format!("f{id}"), &format!("F{id}"), id % 5 == 0))
+                .collect();
+            let chain: Vec<&TeamFileFolder> = folders.iter().collect();
+            let entry = format!("e{n}");
+            for entry_id in [None, Some(entry.as_str())] {
+                let near = by_resource.around("ws_1", &chain, entry_id);
+                assert!(near.len() <= chain.len() + 1, "{} grants read for one resource", near.len());
+                let access = resolve_effective_access(&actor, &chain, entry_id, &near);
+                assert_eq!(access, resolve_effective_access(&actor, &chain, entry_id, &here), "{n}");
+                readable += usize::from(access.can_read());
+            }
+        }
+        assert!((1..840).contains(&readable), "{readable}");
     }
 }

@@ -102,6 +102,9 @@ pub mod team_files_store;
 #[cfg(test)]
 extern crate self as cognia_collab_server;
 #[cfg(test)]
+#[path = "../tests/shared_chat_scenarios/mod.rs"]
+mod shared_chat_scenarios;
+#[cfg(test)]
 #[path = "../tests/team_files_scenarios/mod.rs"]
 mod team_files_scenarios;
 

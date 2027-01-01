@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cognia_collab_server::object_layer::{ObjectLayer, ObjectPurpose, Reservation};
 use cognia_collab_server::store::{AuthorizationContext, Store, StoreError, WorkspaceChange, WorkspaceState, RETIRE_GRACE_MS};
 use cognia_collab_server::team_files::{
-    normalize_path, PinHolderKind, Precondition, Retention, TeamFileActorContext, TeamFileEntry,
+    normalize_path, ListCursor, PinHolderKind, Precondition, Retention, TeamFileAccessLevel, TeamFileActorContext, TeamFileEntry,
     TeamFileGrantPermission, TeamFileListItem, TeamFileListPage, TeamFilePin, TeamFileResourceKind, TeamFileView, TeamPath, TokenScope,
     UploadMethod, TRASH_RETENTION_MS,
 };
@@ -19,7 +19,7 @@ use cognia_collab_server::team_files_acl::{
 };
 use cognia_collab_server::team_files_store::{
     CommitUpload, FolderMoved, FolderTrashed, ListQuery, MoveEntry, MoveFolder, NewPin, NewToken, PromoteVersion,
-    PutSettings, TeamFileStore, UploadIntent, UploadSource,
+    PutSettings, RestoreEntry, TeamFileStore, UploadIntent, UploadSource,
 };
 use cognia_tenant_auth::WorkspaceCapability;
 use sha2::{Digest, Sha256};
@@ -252,7 +252,21 @@ impl Site {
     }
 
     pub async fn restore_entry(&self, entry_id: &str) -> Result<TeamFileEntry, StoreError> {
-        self.files.restore(&self.org, &self.ws, entry_id, None, &self.owner, self.now()).await
+        self.restore_entry_seen_at(entry_id, None).await
+    }
+
+    async fn restore_entry_seen_at(&self, entry_id: &str, revision: Option<i64>) -> Result<TeamFileEntry, StoreError> {
+        self.files
+            .restore(RestoreEntry {
+                org_id: self.org.clone(),
+                workspace_id: self.ws.clone(),
+                entry_id: entry_id.into(),
+                to: None,
+                base_revision: revision,
+                actor_user_id: self.owner.clone(),
+                now: self.now(),
+            })
+            .await
     }
 
     pub async fn purge_folder(&self, folder_id: &str) -> Result<u64, StoreError> {
@@ -319,9 +333,22 @@ impl Site {
     pub async fn trashed(&self, capability: WorkspaceCapability) -> Vec<String> {
         let page = self.files.trash(&self.org, &self.ws, &self.actor(capability), None, 1_000).await.unwrap();
         let mut paths: Vec<String> = page.items.iter().map(|entry| entry.path.clone()).collect();
-        paths.extend(page.folders.iter().map(|folder| format!("{}/", folder.path)));
+        paths.extend(page.folders.iter().map(|trashed| format!("{}/", trashed.folder.path)));
         paths.sort();
         paths
+    }
+
+    /// The Trash's totals and up to when they count: files, folders, pinned.
+    async fn trash_totals(&self) -> ((i64, i64, i64), i64) {
+        let trash = self.files.trash_summary(&self.org, &self.ws, self.now()).await.unwrap();
+        ((trash.files, trash.folders, trash.pinned), trash.as_of)
+    }
+
+    /// Empty the Trash up to `trashed_before`: files and folders deleted, and
+    /// files kept for a pin.
+    async fn empty_trash(&self, trashed_before: i64) -> Result<(u64, u64, u64), StoreError> {
+        let emptied = self.files.empty_trash(&self.org, &self.ws, trashed_before, None).await?;
+        Ok((emptied.purged, emptied.purged_folders, emptied.skipped_pinned))
     }
 
     async fn pin(&self, version_id: &str) -> Result<TeamFilePin, StoreError> {
@@ -351,7 +378,9 @@ impl Site {
     }
 
     pub async fn set_state(&self, state: WorkspaceState) {
-        let change = WorkspaceChange { name: None, state: Some(state) };
+        let workspaces = self.store.list_workspaces(&self.org, None).await.unwrap();
+        let expected_updated_at = workspaces.iter().find(|workspace| workspace.id == self.ws).unwrap().updated_at;
+        let change = WorkspaceChange { expected_updated_at, name: None, state: Some(state) };
         self.store.change_workspace(&self.org, &self.ws, change, self.by_owner()).await.unwrap();
     }
 
@@ -465,12 +494,181 @@ pub async fn emptying_the_trash_keeps_only_what_is_pinned_and_its_folders(site: 
     let page = site.files.trash(&site.org, &site.ws, &site.actor(WorkspaceCapability::Manage), None, 1_000).await.unwrap();
     let held = page.items.iter().find(|entry| entry.path == "Plans/Deep/er/still.txt").unwrap();
     site.pin(&held.current_version.id).await.unwrap();
-    let emptied = site.files.empty_trash(&site.org, &site.ws, None).await.unwrap();
-    assert_eq!((emptied.purged, emptied.skipped_pinned), (4, 1));
+    let (totals, as_of) = site.trash_totals().await;
+    assert_eq!(totals, (5, 8, 1));
+    assert_eq!(site.empty_trash(as_of).await.unwrap(), (4, 5, 1));
+    assert_eq!(site.trash_totals().await, ((1, 3, 1), as_of));
     let left = ["Plans/", "Plans/Deep/", "Plans/Deep/er/", "Plans/Deep/er/still.txt"];
     assert_eq!(site.trashed(WorkspaceCapability::Manage).await, left);
     assert!(site.files.folder(&site.org, &site.ws, &first_id).await.unwrap().is_none());
     assert_eq!(site.restore_folder(&second_id).await.unwrap(), 1);
+}
+
+/// Emptying the Trash deletes what was counted for it, and nothing that went
+/// there while somebody was asked.
+pub async fn emptying_the_trash_spares_what_went_there_later(site: &Site) {
+    let asked_at = site.now();
+    assert!(matches!(site.trash_totals().await, ((0, 0, 0), as_of) if as_of > asked_at));
+    let old = site.put("old.txt", "old").await;
+    site.trash_entry(&old.id).await.unwrap();
+    site.put("Plans/Notes/old.txt", "old").await;
+    let notes = site.trash_at("Plans/Notes").await;
+    let (totals, as_of) = site.trash_totals().await;
+    assert_eq!(totals, (2, 1, 0));
+
+    let new = site.put("new.txt", "new").await;
+    site.trash_entry(&new.id).await.unwrap();
+    site.put("Plans/Notes/new.txt", "new").await;
+    let plans = site.trash_at("Plans").await;
+    assert_eq!(site.trash_totals().await.0, (4, 3, 0));
+    assert_eq!(site.empty_trash(as_of).await.unwrap(), (2, 1, 0));
+    assert_eq!(refusal(site.restore_folder(&notes).await), "not_found");
+    let left = ["Plans/", "Plans/Notes/", "Plans/Notes/new.txt", "new.txt"];
+    assert_eq!(site.trashed(WorkspaceCapability::Manage).await, left);
+    assert_eq!(site.empty_trash(as_of).await.unwrap(), (0, 0, 0), "a second click finds nothing more");
+    assert_eq!(site.restore_folder(&plans).await.unwrap(), 1);
+
+    // Whatever clocks stamped them, a folder is not taken from under what
+    // stays in it, be that only another folder.
+    site.folder("Plans/Hollow", false).await;
+    let hollow = site.trash_at("Plans/Hollow").await;
+    let after_hollow = site.now();
+    site.clock.store(as_of + 1, Ordering::SeqCst);
+    let plans = site.trash_at("Plans").await;
+    let before_hollow = site.now();
+    site.clock.store(after_hollow, Ordering::SeqCst);
+    assert_eq!(site.empty_trash(before_hollow).await.unwrap(), (1, 1, 0));
+    assert_eq!(site.trashed(WorkspaceCapability::Manage).await, ["Plans/", "Plans/Hollow/", "new.txt"]);
+    site.restore_folder(&plans).await.unwrap();
+    assert_eq!(site.restore_folder(&hollow).await.unwrap(), 0);
+    assert_eq!(site.tree().await.into_keys().collect::<Vec<_>>(), ["Plans/", "Plans/Hollow/"]);
+}
+
+/// Undoing a deletion undoes that one, not a later one of the same file.
+pub async fn an_entry_comes_back_only_from_the_deletion_that_was_seen(site: &Site) {
+    let entry = site.put("notes.md", "text").await;
+    let seen = site.trash_entry(&entry.id).await.unwrap();
+    site.restore_entry_seen_at(&entry.id, Some(seen.revision)).await.unwrap();
+    assert_eq!(refusal(site.restore_entry_seen_at(&entry.id, Some(seen.revision)).await), "revision_mismatch");
+    let again = site.trash_entry(&entry.id).await.unwrap();
+    match site.restore_entry_seen_at(&entry.id, Some(seen.revision)).await.unwrap_err() {
+        StoreError::Conflict(body) => {
+            assert_eq!(body["reason"], "revision_mismatch");
+            assert_eq!((&body["current"]["id"], &body["current"]["revision"]), (&entry.id.into(), &again.revision.into()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(site.trashed(WorkspaceCapability::Manage).await, ["notes.md"]);
+    let back = site.restore_entry_seen_at(&again.id, Some(again.revision)).await.unwrap();
+    assert!(back.trashed_at.is_none());
+}
+
+/// A folder in the Trash counts what restoring it or deleting it for good
+/// takes along, on whichever page it is.
+pub async fn a_trashed_folder_counts_what_goes_with_it(site: &Site) {
+    site.put("Plans/Alone/alone.txt", "trashed before its folder").await;
+    site.trash_at("Plans/Alone").await;
+    let single = site.put("Plans/single.txt", "single").await;
+    site.trash_entry(&single.id).await.unwrap();
+    let [(first, _), (second, _)] = twice_deleted(site).await;
+    let (actor, mut cursor, mut counts) = (site.actor(WorkspaceCapability::Manage), None, BTreeMap::new());
+    loop {
+        let page = site.files.trash(&site.org, &site.ws, &actor, cursor, 3).await.unwrap();
+        for trashed in page.folders {
+            counts.insert(trashed.folder.id, (trashed.folder.path, trashed.entry_count, trashed.folder_count));
+        }
+        let Some(next) = page.next_cursor else { break };
+        cursor = next.split_once(':').map(|(at, id)| (at.parse().unwrap(), id.to_owned()));
+    }
+    assert_eq!(counts[&first], ("Plans".into(), 2, 2));
+    assert_eq!(counts[&second], ("Plans".into(), 3, 4));
+    let mut all: Vec<_> = counts.values().cloned().collect();
+    all.sort();
+    let expected = [
+        ("Plans", 2, 2),
+        ("Plans", 3, 4),
+        ("Plans/Alone", 1, 0),
+        ("Plans/Deep", 1, 1),
+        ("Plans/Deep/er", 1, 0),
+        ("Plans/Notes", 1, 0),
+        ("Plans/Only first", 0, 0),
+        ("Plans/Only second", 0, 0),
+        ("Plans/notes", 1, 0),
+    ];
+    assert_eq!(all, expected.map(|(path, entries, folders)| (path.to_owned(), entries, folders)));
+    assert_eq!(site.purge_folder(&first).await.unwrap(), 2);
+    assert_eq!(site.restore_folder(&second).await.unwrap(), 3);
+}
+
+/// A folder deleted for good out of a deletion does not come back with the
+/// rest of it, even when something else in the Trash still says it was there.
+pub async fn a_folder_deleted_for_good_stays_gone_when_the_one_above_returns(site: &Site) {
+    let single = site.put("Plans/Notes/single.txt", "single").await;
+    site.trash_entry(&single.id).await.unwrap();
+    site.put("Plans/Notes/note.txt", "note").await;
+    site.put("Plans/plan.txt", "plan").await;
+    let notes = site.folder_id("Plans/Notes").await;
+    let plans = site.trash_at("Plans").await;
+    assert_eq!(site.purge_folder(&notes).await.unwrap(), 1);
+    assert_eq!(site.restore_folder(&plans).await.unwrap(), 1);
+    let live = |tree: BTreeMap<String, String>| tree.into_keys().collect::<Vec<_>>();
+    assert_eq!(live(site.tree().await), ["Plans/", "Plans/plan.txt"]);
+    assert_eq!(refusal(site.restore_folder(&notes).await), "not_found");
+    assert_eq!(site.trashed(WorkspaceCapability::Manage).await, ["Plans/Notes/single.txt"]);
+    site.restore_entry(&single.id).await.unwrap();
+    assert_eq!(live(site.tree().await), ["Plans/", "Plans/Notes/", "Plans/Notes/single.txt", "Plans/plan.txt"]);
+    assert_ne!(site.folder_id("Plans/Notes").await, notes);
+}
+
+/// A folder with nothing in it goes to the Trash by its path as any other
+/// does, and the answer names it.
+pub async fn an_empty_folder_goes_to_the_trash_by_its_path(site: &Site) {
+    let empty = site.folder("Empty", false).await;
+    let trashed = site.files.trash_folder(&site.org, &site.ws, &at("empty"), None, &site.owner, site.now()).await.unwrap();
+    assert_eq!((trashed.trashed, trashed.entry_ids, trashed.folder_id), (0, vec![], Some(empty.clone())));
+    assert!(site.tree().await.is_empty());
+    assert_eq!(site.trashed(WorkspaceCapability::Manage).await, ["Empty/"]);
+    assert_eq!(site.restore_folder(&empty).await.unwrap(), 0);
+    assert_eq!(site.folder_id("Empty").await, empty);
+}
+
+/// A listing of a folder says which one it is, on every page and in every
+/// view, as long as it is there and the reader may see it.
+pub async fn a_listing_names_the_folder_it_lists(site: &Site) {
+    for name in ["a", "b", "c"] {
+        site.put(&format!("Plans/{name}.txt"), name).await;
+    }
+    site.folder("Vault/Open", true).await;
+    let plans = site.folder_id("Plans").await;
+    let read = |prefix: &str, change: fn(&mut ListQuery)| {
+        let mut query = site.everything((!prefix.is_empty()).then(|| at(prefix)), false);
+        query.actor = Some(site.actor(WorkspaceCapability::Write));
+        change(&mut query);
+        site.files.list(query)
+    };
+    let first = read("plans", |query| query.limit = 2).await.unwrap();
+    let folder = first.folder.clone().expect("the folder is live");
+    assert_eq!((&folder.id, folder.path.as_str()), (&plans, "Plans"));
+    assert_eq!(folder.access, Some(TeamFileAccessLevel::Write));
+    let mut next = site.everything(Some(at("Plans")), false);
+    next.actor = Some(site.actor(WorkspaceCapability::Write));
+    next.cursor = Some(ListCursor::parse(first.next_cursor.as_deref().unwrap()).unwrap());
+    let later = site.files.list(next).await.unwrap();
+    assert_eq!((later.items.len(), later.folder.as_ref()), (1, Some(&folder)));
+    for change in [
+        (|query| query.recursive = true) as fn(&mut ListQuery),
+        |query| query.folders_only = true,
+        |query| query.view = TeamFileView::Agent,
+    ] {
+        assert_eq!(read("Plans", change).await.unwrap().folder.as_ref(), Some(&folder));
+    }
+
+    assert!(read("", |_| ()).await.unwrap().folder.is_none(), "the workspace is no folder");
+    assert!(read("Nowhere", |_| ()).await.unwrap().folder.is_none());
+    let hidden = read("Vault/Open", |_| ()).await;
+    assert!(matches!(hidden, Err(StoreError::Forbidden)), "{hidden:?}");
+    site.trash_folder(&plans).await.unwrap();
+    assert!(read("Plans", |_| ()).await.unwrap().folder.is_none());
 }
 
 /// What expires is what was trashed long enough ago, each deletion by itself.
@@ -630,7 +828,7 @@ pub async fn a_frozen_workspace_refuses_every_change(site: &Site) {
             ("restore a folder", refusal(site.restore_folder(&old_folder).await)),
             ("delete a file for good", refusal(files.purge(org, ws, &single.id, None, None).await)),
             ("delete a folder for good", refusal(site.purge_folder(&old_folder).await)),
-            ("empty the trash", refusal(files.empty_trash(org, ws, None).await)),
+            ("empty the trash", refusal(site.empty_trash(i64::MAX).await)),
             ("change the settings", refusal(files.put_settings(settings).await)),
             ("pin a version", refusal(site.pin(&old.current_version.id).await)),
             ("issue a token", refusal(files.issue_token(token("token-two")).await)),

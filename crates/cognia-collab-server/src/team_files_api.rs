@@ -39,7 +39,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use cognia_tenant_auth::membership::{resolve_workspace_access, EffectiveWorkspaceAccess};
-use cognia_tenant_auth::WorkspaceCapability;
+use cognia_tenant_auth::{WorkspaceCapability, WorkspaceRole};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{authorization, AppState};
@@ -68,7 +68,7 @@ use crate::team_files_acl::{
 use crate::team_files_requests::AccessRequestFilter;
 use crate::team_files_store::{
     AuditContext, CommitAuth, CommitUpload, FolderTrashed, ListQuery, MoveEntry, MoveFolder,
-    NewPin, NewToken, PromoteVersion, PutSettings, UploadIntent, UploadSource, VersionsPage,
+    NewPin, NewToken, PromoteVersion, PutSettings, RestoreEntry, UploadIntent, UploadSource, VersionsPage,
     PATH_INVALID,
 };
 
@@ -175,6 +175,7 @@ pub fn routes() -> Router<AppState> {
         .route(&at("/folders/move"), post(move_folder))
         .route(&at("/folders/trash"), post(trash_folder))
         .route(&at("/access"), get(resource_access))
+        .route(&at("/access/people/{user_id}"), get(person_access))
         .route(&at("/grants"), get(list_grants).post(upsert_grant))
         .route(&at("/grants/{grant_id}"), delete(revoke_grant))
         .route(
@@ -192,6 +193,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(&at("/uploads/{upload_id}/complete"), post(complete_upload))
         .route(&at("/trash"), get(trash).delete(empty_trash))
+        .route(&at("/trash/summary"), get(trash_summary))
         .route(&at("/settings"), get(get_settings).put(put_settings))
         .route(&at("/tokens"), get(list_tokens).post(issue_token))
         .route(
@@ -547,6 +549,23 @@ impl ResolvedActor {
     }
 }
 
+/// A person's own access to a workspace, if they have any. Its files are
+/// hidden, grants on them included, from whoever has neither that nor a role
+/// in the organization.
+async fn workspace_access(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    user_id: &str,
+) -> Result<Option<EffectiveWorkspaceAccess>> {
+    let standing = state.store.membership(org_id, user_id, Some(workspace_id)).await?;
+    let access = resolve_workspace_access(standing.org_role, standing.workspace_role);
+    if access.is_none() && standing.org_role.is_none() {
+        return Err(TeamFailure::Hidden);
+    }
+    Ok(access)
+}
+
 /// Authenticate a caller for a workspace resource, allowing BOTH workspace
 /// members and org members who may hold an explicit resource grant.
 async fn resolve_actor(
@@ -601,14 +620,7 @@ async fn resolve_actor(
     if !crate::auth::grant_covers(&claims, Some(workspace_id)) {
         return Err(TeamFailure::Hidden);
     }
-    let standing = state
-        .store
-        .membership(org_id, claims.user_id.as_str(), Some(workspace_id))
-        .await?;
-    let ws_access = resolve_workspace_access(standing.org_role, standing.workspace_role);
-    if ws_access.is_none() && standing.org_role.is_none() {
-        return Err(TeamFailure::Hidden);
-    }
+    let ws_access = workspace_access(state, org_id, workspace_id, claims.user_id.as_str()).await?;
     Ok(ResolvedActor {
         user_id: claims.user_id.to_string(),
         workspace_capability: ws_access.map(|a| a.capability),
@@ -712,19 +724,19 @@ async fn require_path_access(
     require_level(actor, resolved, needed, None)
 }
 
-/// The caller's access to an entry or a folder, live or in the Trash.
+/// Somebody's access to an entry or a folder, live or in the Trash.
 async fn access_to(
     state: &AppState,
     org_id: &str,
     workspace_id: &str,
     kind: TeamFileResourceKind,
     id: &str,
-    actor: &ResolvedActor,
+    actor: &TeamFileActorContext,
 ) -> Result<ResolvedAccess> {
-    let (files, context) = (&state.team_file_store, actor.context());
+    let files = &state.team_file_store;
     match kind {
-        TeamFileResourceKind::Entry => files.entry_access(org_id, workspace_id, id, &context).await?,
-        TeamFileResourceKind::Folder => files.folder_access(org_id, workspace_id, id, &context).await?,
+        TeamFileResourceKind::Entry => files.entry_access(org_id, workspace_id, id, actor).await?,
+        TeamFileResourceKind::Folder => files.folder_access(org_id, workspace_id, id, actor).await?,
     }
     .ok_or(TeamFailure::Hidden)
 }
@@ -737,7 +749,8 @@ async fn require_entry_access(
     actor: &ResolvedActor,
     needed: TeamFileAccessLevel,
 ) -> Result<TeamFileAccessLevel> {
-    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Entry, entry_id, actor).await?;
+    let context = actor.context();
+    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Entry, entry_id, &context).await?;
     require_level(actor, resolved, needed, Some(entry_id))
 }
 
@@ -749,7 +762,8 @@ async fn require_folder_access(
     actor: &ResolvedActor,
     needed: TeamFileAccessLevel,
 ) -> Result<TeamFileAccessLevel> {
-    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Folder, folder_id, actor).await?;
+    let context = actor.context();
+    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Folder, folder_id, &context).await?;
     require_level(actor, resolved, needed, None)
 }
 
@@ -1797,6 +1811,7 @@ async fn trash_folder(
 struct RestoreBody {
     /// Restore here instead of the entry's own path.
     path: Option<String>,
+    base_revision: Option<i64>,
 }
 
 async fn restore(
@@ -1835,14 +1850,15 @@ async fn restore(
     .await?;
     let entry = state
         .team_file_store
-        .restore(
-            &org_id,
-            &workspace_id,
-            &entry_id,
+        .restore(RestoreEntry {
+            org_id,
+            workspace_id,
+            entry_id,
             to,
-            &caller.user_id,
-            (state.now)(),
-        )
+            base_revision: body.base_revision,
+            actor_user_id: caller.user_id.clone(),
+            now: (state.now)(),
+        })
         .await?;
     note_token_write(&caller.as_principal_for_log(), "restore", &entry.id);
     Ok(Json(entry))
@@ -1970,9 +1986,37 @@ async fn trash(
     ))
 }
 
+/// What emptying the Trash would delete, for whoever may empty it.
+async fn trash_summary(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<crate::team_files_store::TrashSummary>> {
+    principal(
+        &state,
+        &headers,
+        &org_id,
+        &workspace_id,
+        WorkspaceCapability::Manage,
+        Bearer::PersonOnly,
+    )
+    .await?;
+    let now = (state.now)();
+    Ok(Json(state.team_file_store.trash_summary(&org_id, &workspace_id, now).await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EmptyTrashParams {
+    /// The `asOf` of the summary that was agreed to. What goes to the Trash
+    /// later stays there.
+    trashed_before: i64,
+}
+
 async fn empty_trash(
     State(state): State<AppState>,
     Path((org_id, workspace_id)): Path<(String, String)>,
+    Query(params): Query<EmptyTrashParams>,
     headers: HeaderMap,
 ) -> Result<Json<crate::team_files_store::EmptiedTrash>> {
     let caller = principal(
@@ -1987,7 +2031,7 @@ async fn empty_trash(
     let audit = audit_context(&state, &headers, &caller);
     let emptied = state
         .team_file_store
-        .empty_trash(&org_id, &workspace_id, Some(audit))
+        .empty_trash(&org_id, &workspace_id, params.trashed_before, Some(audit))
         .await?;
     Ok(Json(emptied))
 }
@@ -2788,7 +2832,7 @@ async fn resource_access(
 ) -> Result<Json<ResourceAccess>> {
     let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
     let (kind, id) = (params.resource_kind, params.resource_id.as_str());
-    let resolved = access_to(&state, &org_id, &workspace_id, kind, id, &caller).await?;
+    let resolved = access_to(&state, &org_id, &workspace_id, kind, id, &caller.context()).await?;
     let entry_id = (kind == TeamFileResourceKind::Entry).then_some(id);
     let access = require_level(&caller, resolved.clone(), TeamFileAccessLevel::Read, entry_id)?;
     let can_share = require_enabled(&state, &org_id).await.is_ok()
@@ -2799,6 +2843,99 @@ async fn resource_access(
         can_manage: caller.is_maintainer(),
         restricted_folder_id: resolved.restricted.map(|folder| folder.id),
     }))
+}
+
+/// One thing that gives a person access to a resource now.
+#[derive(Debug, Serialize)]
+#[serde(tag = "via", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum AccessSource {
+    Workspace {
+        role: WorkspaceRole,
+        access: TeamFileAccessLevel,
+    },
+    Grant {
+        grant_id: String,
+        /// What the grant is on: the resource, or a folder it is in.
+        resource_kind: TeamFileResourceKind,
+        resource_id: String,
+        path: String,
+        access: TeamFileGrantPermission,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expires_at: Option<i64>,
+    },
+}
+
+/// What one person may do with one resource, and why.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonAccess {
+    user_id: String,
+    access: TeamFileAccessLevel,
+    /// Everything that counts, strongest first.
+    sources: Vec<AccessSource>,
+}
+
+/// Somebody else's access, for whoever decides about it: a caller who may
+/// share the resource. Reading it is not sharing, so the organization's
+/// file-sharing policy does not matter.
+async fn person_access(
+    State(state): State<AppState>,
+    Path((org_id, workspace_id, user_id)): Path<(String, String, String)>,
+    Query(params): Query<ResourceAccessParams>,
+    headers: HeaderMap,
+) -> Result<Json<PersonAccess>> {
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
+    let (kind, id) = (params.resource_kind, params.resource_id.as_str());
+    let resolved = access_to(&state, &org_id, &workspace_id, kind, id, &caller.context()).await?;
+    let entry_id = (kind == TeamFileResourceKind::Entry).then_some(id);
+    require_share(&caller, resolved, entry_id).map_err(|error| match error {
+        TeamFailure::Hidden => TeamFailure::Hidden,
+        _ => TeamFailure::Forbidden(Some("maintainer_required")),
+    })?;
+    let place = match workspace_access(&state, &org_id, &workspace_id, &user_id).await {
+        Ok(place) => place,
+        Err(TeamFailure::Hidden) => {
+            return Ok(Json(PersonAccess {
+                user_id,
+                access: TeamFileAccessLevel::None,
+                sources: Vec::new(),
+            }));
+        }
+        Err(error) => return Err(error),
+    };
+    let person = TeamFileActorContext {
+        user_id,
+        workspace_capability: place.map(|place| place.capability),
+        token_scope: None,
+        now: caller.now,
+    };
+    let resolved = access_to(&state, &org_id, &workspace_id, kind, id, &person).await?;
+    let entry_path = match entry_id {
+        Some(id) => state.team_file_store.entry(&org_id, &workspace_id, id).await?.path,
+        None => String::new(),
+    };
+    let stronger = resolved
+        .grants
+        .iter()
+        .take_while(|reaching| TeamFileAccessLevel::from(reaching.grant.permission) > resolved.workspace)
+        .count();
+    let mut sources: Vec<AccessSource> = resolved
+        .grants
+        .into_iter()
+        .map(|reaching| AccessSource::Grant {
+            grant_id: reaching.grant.id,
+            resource_kind: reaching.grant.resource_kind,
+            resource_id: reaching.grant.resource_id,
+            path: reaching.folder_path.unwrap_or_else(|| entry_path.clone()),
+            access: reaching.grant.permission,
+            expires_at: reaching.grant.expires_at,
+        })
+        .collect();
+    if let Some(place) = place.filter(|_| resolved.workspace.can_read()) {
+        let source = AccessSource::Workspace { role: place.role, access: resolved.workspace };
+        sources.insert(stronger, source);
+    }
+    Ok(Json(PersonAccess { user_id: person.user_id, access: resolved.level, sources }))
 }
 
 /// May the caller give somebody access to this resource? Under a restricted
@@ -2854,7 +2991,8 @@ async fn upsert_grant(
         }
     }
     let resolved =
-        access_to(&state, &org_id, &workspace_id, body.resource_kind, &body.resource_id, &caller).await?;
+        access_to(&state, &org_id, &workspace_id, body.resource_kind, &body.resource_id, &caller.context())
+            .await?;
     let entry_id = (body.resource_kind == TeamFileResourceKind::Entry).then_some(body.resource_id.as_str());
     require_share(&caller, resolved, entry_id)?;
     let audit = caller.audit(&state, &headers);
@@ -4458,6 +4596,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_trash_says_what_a_folder_takes_along_and_undo_names_its_deletion() {
+        let f = Fixture::new();
+        let member = f.grant(MEMBER);
+        let id = f.put("Plans/Notes/a.txt", b"a").await["entry"]["id"].as_str().unwrap().to_owned();
+        f.put("Plans/b.txt", b"b").await;
+        let (_, page) = f.call("GET", "?prefix=plans&limit=1", &member, Value::Null).await;
+        let plans = page["folder"]["id"].as_str().unwrap().to_owned();
+        assert_eq!((&page["folder"]["path"], &page["folder"]["access"]), (&json!("Plans"), &json!("write")));
+        let (_, page) = f.call("GET", "", &member, Value::Null).await;
+        assert!(page.get("folder").is_none(), "{page}");
+        let (status, trashed) = f.call("POST", "/folders/trash", &member, json!({"path": "Plans"})).await;
+        assert_eq!((status, &trashed["folderId"]), (StatusCode::OK, &json!(plans)));
+        let (_, trash) = f.call("GET", "/trash", &member, Value::Null).await;
+        let folder = trash["folders"].as_array().unwrap().iter().find(|folder| folder["id"] == plans.as_str()).unwrap();
+        assert_eq!((&folder["entryCount"], &folder["folderCount"]), (&json!(2), &json!(1)));
+        let (status, body) = f.call("POST", &format!("/folders/{plans}/restore"), &member, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (trash, restore) = (format!("/entries/{id}/trash"), format!("/entries/{id}/restore"));
+        let (_, first) = f.call("POST", &trash, &member, json!({"force": true})).await;
+        let undo = json!({"baseRevision": first["revision"]});
+        assert_eq!(f.call("POST", &restore, &member, undo.clone()).await.0, StatusCode::OK);
+        let (_, second) = f.call("POST", &trash, &member, json!({"force": true})).await;
+        let (status, refused) = f.call("POST", &restore, &member, undo).await;
+        assert_eq!((status, &refused["reason"]), (StatusCode::CONFLICT, &json!("revision_mismatch")));
+        assert_eq!((&refused["error"], &refused["current"]["revision"]), (&json!("conflict"), &second["revision"]));
+    }
+
+    #[tokio::test]
     async fn roles_bound_every_route() {
         let f = Fixture::new();
         let entry = f.put("a.txt", b"a").await;
@@ -4501,7 +4668,8 @@ mod tests {
             ),
             ("POST", "/folders/trash".to_owned(), json!({"path": "x"})),
             ("DELETE", format!("/entries/{id}"), Value::Null),
-            ("DELETE", "/trash".to_owned(), Value::Null),
+            ("GET", "/trash/summary".to_owned(), Value::Null),
+            ("DELETE", "/trash?trashedBefore=1".to_owned(), Value::Null),
             (
                 "PUT",
                 "/settings".to_owned(),
@@ -4543,6 +4711,9 @@ mod tests {
         );
         // A Member cannot purge or empty the trash; a Maintainer can purge a trashed entry.
         let member = f.grant(MEMBER);
+        for (method, suffix) in [("GET", "/trash/summary"), ("DELETE", "/trash?trashedBefore=1")] {
+            assert_eq!(f.call(method, suffix, &member, Value::Null).await.0, StatusCode::FORBIDDEN, "{method} {suffix}");
+        }
         assert_eq!(
             f.call("DELETE", &format!("/entries/{id}"), &member, Value::Null)
                 .await
@@ -4601,7 +4772,7 @@ mod tests {
         assert_eq!(
             f.call(
                 "DELETE",
-                "/trash",
+                "/trash?trashedBefore=1",
                 &f.grant("usr_eeeeeeeeeeeeeeeeeeeeeeee"),
                 Value::Null
             )
@@ -4667,9 +4838,25 @@ mod tests {
             (status, body["reason"].as_str()),
             (StatusCode::CONFLICT, Some("pinned"))
         );
-        let (status, emptied) = f.call("DELETE", "/trash", &owner, Value::Null).await;
+        let (status, trash) = f.call("GET", "/trash/summary", &owner, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(emptied, json!({"purged": 1, "skippedPinned": 1}));
+        assert_eq!(trash, json!({"files": 2, "folders": 0, "pinned": 1, "asOf": 1_000_000}));
+        // Without saying up to when, nothing is emptied.
+        let (status, _) = f.call("DELETE", "/trash", &owner, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        f.advance(1);
+        let late = f.put("late.txt", b"late").await["entry"]["id"].as_str().unwrap().to_owned();
+        f.call("POST", &format!("/entries/{late}/trash"), &member, json!({"force": true})).await;
+        let (status, emptied) = f.call("DELETE", "/trash?trashedBefore=1000000", &owner, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(emptied, json!({"purged": 1, "purgedFolders": 0, "skippedPinned": 1}));
+        let (_, trash) = f.call("GET", "/trash/summary", &owner, Value::Null).await;
+        assert_eq!(trash, json!({"files": 2, "folders": 0, "pinned": 1, "asOf": 1_000_001}));
+        let audit = f.store.list_authorization_audit(ORG, 50).await.unwrap();
+        let emptied = audit.iter().find(|event| event.action == "workspace.teamFiles.emptyTrash").unwrap();
+        for (field, value) in [("purged", 1), ("purgedFolders", 0), ("skippedPinned", 1), ("trashedBefore", 1_000_000)] {
+            assert_eq!(emptied.source[field], value, "{field}");
+        }
         // Only its maker or a Maintainer unpins.
         let (status, _) = f
             .call(
@@ -6947,6 +7134,106 @@ mod tests {
         let (_, body) = f.call("GET", &access("folder", &board_id), &owner, Value::Null).await;
         assert_eq!(facts(&body), ("manage".into(), true, true));
         assert_eq!(body["restrictedFolderId"], board_id);
+    }
+
+    #[tokio::test]
+    async fn another_persons_access_says_what_gives_it_now() {
+        let f = Fixture::new();
+        let (owner, member, viewer) = (f.grant(OWNER), f.grant(MEMBER), f.grant(VIEWER));
+        let file = f.put("Board/Plans/minutes.md", b"minutes").await["entry"]["id"].as_str().unwrap().to_owned();
+        let folder = |path: &'static str| {
+            let (f, owner) = (&f, &owner);
+            async move {
+                let (_, page) = f.call("GET", &format!("?prefix={path}"), owner, Value::Null).await;
+                page["folder"].clone()
+            }
+        };
+        let (board, plans) = (folder("Board").await, folder("Board/Plans").await);
+        let (board_id, plans_id) = (board["id"].as_str().unwrap(), plans["id"].as_str().unwrap());
+        let about = |user: &str, kind: &str, id: &str| {
+            format!("/access/people/{user}?resourceKind={kind}&resourceId={id}")
+        };
+        let grant = |kind: &str, id: &str, permission: &str, expires_at: Option<i64>| {
+            json!({
+                "resourceKind": kind,
+                "resourceId": id,
+                "granteeUserId": OUTSIDER,
+                "permission": permission,
+                "expiresAt": expires_at,
+            })
+        };
+        let nobody = |user: &str| json!({"userId": user, "access": "none", "sources": []});
+
+        // A place in the workspace is what gives it, and whoever may share the
+        // file may ask, whatever the organization says about sharing now.
+        let (token, _) = f.token(MEMBER, "read").await;
+        let policy = |allow_team_files: bool, base: i64| {
+            let settings = FileSharingSettings { allow_team_files, ..Default::default() };
+            f.state.file_sharing_store.put_file_sharing_policy(ORG, settings, base, OWNER, 1)
+        };
+        policy(false, 0).await.unwrap();
+        for (user, role, access) in [(OWNER, "maintainer", "manage"), (MEMBER, "member", "write"), (VIEWER, "viewer", "read")] {
+            let (status, body) = f.call("GET", &about(user, "entry", &file), &member, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let source = json!({"via": "workspace", "role": role, "access": access});
+            assert_eq!(body, json!({"userId": user, "access": access, "sources": [source]}));
+        }
+        for user in [OUTSIDER, "usr_ffffffffffffffffffffffff", "nobody"] {
+            let (status, body) = f.call("GET", &about(user, "entry", &file), &member, Value::Null).await;
+            assert_eq!((status, body), (StatusCode::OK, nobody(user)));
+        }
+        let (status, body) = f.call("GET", &about(MEMBER, "entry", &file), &viewer, Value::Null).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::FORBIDDEN, Some("maintainer_required")));
+        let (status, _) = f.call("GET", &about(MEMBER, "entry", &file), &f.grant(OUTSIDER), Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = f.call("GET", &about(MEMBER, "entry", "tfe_unknown"), &owner, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = f.call("GET", &about(MEMBER, "entry", &file), &token, Value::Null).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::FORBIDDEN, Some("person_required")));
+
+        // Grants, each with what it is on.
+        policy(true, 1).await.unwrap();
+        let mut grants = Vec::new();
+        for (kind, id, permission, expires_at) in [
+            ("folder", board_id, "write", None),
+            ("folder", plans_id, "read", Some(1_000_100)),
+            ("entry", file.as_str(), "read", None),
+        ] {
+            let (status, body) = f.call("POST", "/grants", &owner, grant(kind, id, permission, expires_at)).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            grants.push(body["id"].clone());
+        }
+        let from = |grant: usize, kind: &str, id: &str, path: &str, access: &str| {
+            json!({
+                "via": "grant", "grantId": grants[grant], "resourceKind": kind, "resourceId": id, "path": path, "access": access,
+            })
+        };
+        let from_board = from(0, "folder", board_id, "Board", "write");
+        let mut from_plans = from(1, "folder", plans_id, "Board/Plans", "read");
+        from_plans["expiresAt"] = json!(1_000_100);
+        let from_file = from(2, "entry", &file, "Board/Plans/minutes.md", "read");
+        let person = |kind: &'static str, id: String| {
+            let (f, member, suffix) = (&f, &owner, about(OUTSIDER, kind, &id));
+            async move { f.call("GET", &suffix, member, Value::Null).await.1 }
+        };
+        let body = person("entry", file.clone()).await;
+        assert_eq!(body, json!({"userId": OUTSIDER, "access": "write", "sources": [from_board, from_file, from_plans]}));
+        // Ended, and cut off by a restriction further in: neither counts.
+        f.advance(100);
+        let change = json!({"restricted": true, "baseRevision": plans["revision"]});
+        let (status, body) = f.call("PATCH", &format!("/folders/{plans_id}"), &owner, change).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body = person("entry", file.clone()).await;
+        assert_eq!(body, json!({"userId": OUTSIDER, "access": "read", "sources": [from_file]}));
+        assert_eq!(person("folder", plans_id.to_owned()).await, nobody(OUTSIDER));
+        // A place in the workspace stands before a grant that gives no more.
+        f.store.add_workspace_member(ORG, WS, OUTSIDER, WorkspaceRole::Member);
+        let body = person("folder", board_id.to_owned()).await;
+        let seat = json!({"via": "workspace", "role": "member", "access": "write"});
+        assert_eq!(body, json!({"userId": OUTSIDER, "access": "write", "sources": [seat, from_board]}));
+        // In the restricted folder only who manages it may ask.
+        let (status, body) = f.call("GET", &about(OWNER, "entry", &file), &member, Value::Null).await;
+        assert_eq!((status, body["reason"].as_str()), (StatusCode::FORBIDDEN, Some("maintainer_required")));
     }
 
     #[tokio::test]

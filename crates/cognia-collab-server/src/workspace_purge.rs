@@ -158,7 +158,7 @@ mod tests {
         store.create_issue(issue("proj-gone", "iss-gone")).await.unwrap();
         store.create_issue(issue("proj-kept", "iss-kept")).await.unwrap();
         let retired = store
-            .change_workspace(ORG, "proj-gone", WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, admin(1_000))
+            .change_workspace(ORG, "proj-gone", WorkspaceChange { expected_updated_at: 0, name: None, state: Some(WorkspaceState::Retired) }, admin(1_000))
             .await
             .unwrap();
         assert_eq!(retired.purge_after, Some(1_000 + RETIRE_GRACE_MS));
@@ -201,7 +201,7 @@ mod tests {
         store.add_workspace(ORG, "proj-also", "Mars");
         for (workspace, at) in [("proj-kept", 1_000), ("proj-gone", 2_000), ("proj-also", 2_000)] {
             store
-                .change_workspace(ORG, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, admin(at))
+                .change_workspace(ORG, workspace, WorkspaceChange { expected_updated_at: 0, name: None, state: Some(WorkspaceState::Retired) }, admin(at))
                 .await
                 .unwrap();
         }
@@ -218,18 +218,47 @@ mod tests {
         assert_eq!(ids, ["proj-kept", "proj-also", "proj-gone"]);
     }
 
+    /// A page full of workspaces that keep failing holds up none behind it, and
+    /// each of them is tried again when its wait is over.
+    #[tokio::test]
+    async fn workspaces_waiting_after_a_failure_hold_up_none_behind_them() {
+        let store = seeded();
+        let stuck: Vec<String> = (0..SWEEP_BATCH).map(|n| format!("proj-{n:02}")).collect();
+        for workspace in &stuck {
+            store.add_workspace(ORG, workspace, "Stuck");
+        }
+        for (workspace, at) in stuck.iter().map(|id| (id.as_str(), 1_000)).chain([("proj-gone", 2_000)]) {
+            let change = WorkspaceChange { expected_updated_at: 0, name: None, state: Some(WorkspaceState::Retired) };
+            store.change_workspace(ORG, workspace, change, admin(at)).await.unwrap();
+        }
+        let due = 2_000 + RETIRE_GRACE_MS;
+        let mut retries = SweepRetries::new(SWEEP_INTERVAL);
+        for _ in 0..2 {
+            retries.begin_pass();
+            for workspace in store.purgeable_workspaces(due, None, SWEEP_BATCH).await.unwrap() {
+                retries.failed(workspace);
+            }
+            retries.end_pass();
+        }
+        let state = state(store.clone(), due);
+        assert_eq!(sweep_retired_workspaces(&state, &mut retries).await.unwrap(), 1);
+        assert_eq!(store.workspace_state(ORG, "proj-gone").await.unwrap(), None);
+        assert_eq!(store.workspace_state(ORG, &stuck[0]).await.unwrap(), Some(WorkspaceState::Retired));
+        assert_eq!(sweep_retired_workspaces(&state, &mut retries).await.unwrap(), SWEEP_BATCH);
+    }
+
     #[tokio::test]
     async fn a_workspace_restored_before_its_purge_is_kept() {
         let store = seeded();
         store
-            .change_workspace(ORG, "proj-gone", WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, admin(1_000))
+            .change_workspace(ORG, "proj-gone", WorkspaceChange { expected_updated_at: 0, name: None, state: Some(WorkspaceState::Retired) }, admin(1_000))
             .await
             .unwrap();
         let due = 1_000 + RETIRE_GRACE_MS;
         assert_eq!(store.purgeable_workspaces(due, None, 10).await.unwrap().len(), 1);
         // Restored between the finder and the purge.
         store
-            .change_workspace(ORG, "proj-gone", WorkspaceChange { name: None, state: Some(WorkspaceState::Active) }, admin(due - 1))
+            .change_workspace(ORG, "proj-gone", WorkspaceChange { expected_updated_at: 1_000, name: None, state: Some(WorkspaceState::Active) }, admin(due - 1))
             .await
             .unwrap();
         assert_eq!(store.purge_workspace(ORG, "proj-gone", due).await.unwrap(), None);

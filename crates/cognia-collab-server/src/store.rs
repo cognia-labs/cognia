@@ -121,6 +121,9 @@ pub struct Workspace {
     pub retired_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purge_after: Option<i64>,
+    /// How long after it is retired this server purges it, whatever its state:
+    /// what a client tells before asking for it.
+    pub retire_grace_ms: i64,
 }
 
 /// Where a shared workspace stands. Anything but `active` refuses
@@ -165,23 +168,29 @@ impl WorkspaceState {
 pub const RETIRE_GRACE_MS: i64 = 30 * 86_400_000;
 
 /// A rename and/or a state change asked of a workspace.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WorkspaceChange {
+    /// The `updated_at` of the workspace the change was decided on.
+    pub expected_updated_at: i64,
     pub name: Option<String>,
     pub state: Option<WorkspaceState>,
 }
 
 /// Apply a change, returning the workspace as it would be and the
-/// audit actions it is. Archive from active; retire from active or archived
+/// audit actions it is. A workspace changed since it was read is a conflict
+/// with what it is now. Archive from active; retire from active or archived
 /// (`purge_after` = now + [`RETIRE_GRACE_MS`]); restore from either before
-/// the purge. A rename needs the workspace to end up active: an archived or
-/// retired one is read-only, its name included. An unchanged request is no
-/// action at all.
+/// the purge, a retired one also to the archive it was retired from. A rename
+/// needs the workspace to end up active: an archived or retired one is
+/// read-only, its name included. An unchanged request is no action at all.
 pub fn apply_workspace_change(
     current: &Workspace,
     change: &WorkspaceChange,
     now: i64,
 ) -> Result<(Workspace, Vec<&'static str>), StoreError> {
+    if change.expected_updated_at != current.updated_at {
+        return Err(StoreError::Conflict(serde_json::to_value(current).unwrap_or_default()));
+    }
     let mut next = current.clone();
     let mut actions = Vec::new();
     if let Some(state) = change.state.filter(|state| *state != current.state) {
@@ -201,6 +210,11 @@ pub fn apply_workspace_change(
                 next.purge_after = None;
                 actions.push("workspace.restored");
             }
+            (WorkspaceState::Retired, WorkspaceState::Archived) if current.archived_at.is_some() => {
+                next.retired_at = None;
+                next.purge_after = None;
+                actions.push("workspace.restored");
+            }
             _ => return Err(StoreError::Refused("invalid_transition")),
         }
         next.state = state;
@@ -213,7 +227,8 @@ pub fn apply_workspace_change(
         actions.push("workspace.renamed");
     }
     if !actions.is_empty() {
-        next.updated_at = now;
+        // Two changes in one millisecond are still two versions to expect.
+        next.updated_at = now.max(current.updated_at + 1);
     }
     Ok((next, actions))
 }
@@ -2043,6 +2058,7 @@ impl InMemoryStore {
                 archived_at: None,
                 retired_at: None,
                 purge_after: None,
+                retire_grace_ms: RETIRE_GRACE_MS,
             },
         );
     }
@@ -3545,6 +3561,7 @@ impl Store for InMemoryStore {
             archived_at: None,
             retired_at: None,
             purge_after: None,
+            retire_grace_ms: RETIRE_GRACE_MS,
         };
         tables.workspaces.insert(key, workspace.clone());
         tables
@@ -5244,6 +5261,7 @@ fn workspace_from_row(row: &tokio_postgres::Row) -> Result<Workspace, StoreError
         archived_at: row.get("archived_at"),
         retired_at: row.get("retired_at"),
         purge_after: row.get("purge_after"),
+        retire_grace_ms: RETIRE_GRACE_MS,
     })
 }
 

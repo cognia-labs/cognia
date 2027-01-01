@@ -13,14 +13,14 @@ use crate::rollout::FeatureKey;
 use crate::store::{insert_authorization_audit, PgStore, StoreError, Tables};
 use crate::team_files::{
     ancestor_keys, conflict, conflict_body, is_inside, like_prefix, new_id, path_key,
-    resolve_access, resolve_effective_access, ResolvedAccess, SearchCursor, TeamFileAccessLevel,
+    resolve_access, resolve_effective_access, GrantsByResource, ResolvedAccess, SearchCursor, TeamFileAccessLevel,
     TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry, TeamFileFolder, TeamFileGrant,
     TeamFileGrantPermission, TeamFileResourceKind, TeamFileSearchHit, TeamFileSearchPage,
     TeamFileSharedItem, TeamFileSharedPage, TeamPath,
 };
 use crate::team_files_store::{
     make_audit_event, purge_entry, rebase_all, unfrozen, AuditContext, EntryRow, FolderTrashed,
-    MemoryTeamFiles, Placed, TRASHED,
+    MemoryTeamFiles, Placed, TrashedFolder, TRASHED,
 };
 
 const CONTRACT: i32 = admission::COLLAB_PROTOCOL_VERSION as i32;
@@ -298,6 +298,54 @@ fn search_match_field(name: &str, path: &str, needle_lower: &str) -> Option<&'st
 
 // ── In-memory helpers ────────────────────────────────────────────────────────
 
+/// The folders `path` is in that are not among the `existing` live ones, each
+/// before the ones inside it, and the id of the innermost (`None` at the
+/// root). A new folder is spelled below the folder found above it.
+fn missing_folders(
+    existing: &[&TeamFileFolder],
+    org_id: &str,
+    workspace_id: &str,
+    path: &TeamPath,
+    actor_user_id: Option<&str>,
+    now: i64,
+) -> (Vec<TeamFileFolder>, Option<String>) {
+    let mut missing: Vec<TeamFileFolder> = Vec::new();
+    let mut above: Option<(String, String)> = None;
+    for (name, key) in path.path.split('/').zip(path.ancestor_keys()) {
+        if let Some(found) = existing.iter().find(|folder| folder.path_key == key) {
+            above = Some((found.id.clone(), found.path.clone()));
+            continue;
+        }
+        let (parent_folder_id, path) = match above {
+            Some((id, parent)) => (Some(id), format!("{parent}/{name}")),
+            None => (None, name.to_owned()),
+        };
+        let folder = TeamFileFolder {
+            id: new_id("tff_"),
+            org_id: org_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            parent_folder_id,
+            name: name.to_owned(),
+            path,
+            path_key: key,
+            revision: 1,
+            restricted: false,
+            trashed_at: None,
+            trashed_by_user_id: None,
+            trash_batch_id: None,
+            purged_at: None,
+            created_by_user_id: actor_user_id.map(str::to_owned),
+            updated_by_user_id: actor_user_id.map(str::to_owned),
+            created_at: now,
+            updated_at: now,
+            access: None,
+        };
+        above = Some((folder.id.clone(), folder.path.clone()));
+        missing.push(folder);
+    }
+    (missing, above.map(|(id, _)| id))
+}
+
 /// Ensure persistent `team_file_folders` rows exist for every ancestor folder
 /// of `path`, returning the immediate parent folder id (`None` at root).
 pub(crate) fn ensure_folder_chain_memory(
@@ -308,47 +356,9 @@ pub(crate) fn ensure_folder_chain_memory(
     actor_user_id: Option<&str>,
     now: i64,
 ) -> Option<String> {
-    let segments: Vec<&str> = path.path.split('/').collect();
-    if segments.len() <= 1 {
-        return None;
-    }
-    let mut parent_id: Option<String> = None;
-    let mut cur_path = String::new();
-    for seg in &segments[..segments.len() - 1] {
-        if !cur_path.is_empty() {
-            cur_path.push('/');
-        }
-        cur_path.push_str(seg);
-        let cur_key = path_key(&cur_path);
-        if let Some(existing) = files.live_folder_at(org_id, workspace_id, &cur_key) {
-            cur_path = existing.path.clone();
-            parent_id = Some(existing.id.clone());
-        } else {
-            let id = new_id("tff_");
-            let folder = TeamFileFolder {
-                id: id.clone(),
-                org_id: org_id.to_owned(),
-                workspace_id: workspace_id.to_owned(),
-                parent_folder_id: parent_id.clone(),
-                name: (*seg).to_owned(),
-                path: cur_path.clone(),
-                path_key: cur_key,
-                revision: 1,
-                restricted: false,
-                trashed_at: None,
-                trashed_by_user_id: None,
-                trash_batch_id: None,
-                purged_at: None,
-                created_by_user_id: actor_user_id.map(str::to_owned),
-                updated_by_user_id: actor_user_id.map(str::to_owned),
-                created_at: now,
-                updated_at: now,
-                access: None,
-            };
-            files.folders.insert(id.clone(), folder);
-            parent_id = Some(id);
-        }
-    }
+    let existing = folder_chain_memory(files, org_id, workspace_id, &path.key, false);
+    let (missing, parent_id) = missing_folders(&existing, org_id, workspace_id, path, actor_user_id, now);
+    files.folders.extend(missing.into_iter().map(|folder| (folder.id.clone(), folder)));
     parent_id
 }
 
@@ -680,8 +690,9 @@ pub(crate) fn mem_update_folder(
 /// What `folder` went to the Trash with and holds: folders and entries, by
 /// path. Its path may be in the Trash several times over, and what was trashed
 /// on its own before is an item of its own, so restoring the folder and
-/// deleting it for good both take exactly this.
-fn trashed_with_memory(
+/// deleting it for good both take exactly this. A folder inside that was
+/// deleted for good since stays gone.
+pub(crate) fn trashed_with_memory(
     files: &MemoryTeamFiles,
     folder: &TeamFileFolder,
 ) -> (Vec<Placed>, Vec<Placed>) {
@@ -695,6 +706,7 @@ fn trashed_with_memory(
     let mut folders: Vec<Placed> = files
         .folders
         .values()
+        .filter(|f| f.purged_at.is_none())
         .filter(|f| with(&f.org_id, &f.workspace_id, f.trash_batch_id.as_deref(), &f.path_key))
         .map(|f| (f.id.clone(), f.place()))
         .collect();
@@ -1410,52 +1422,26 @@ impl PgStore {
         actor_user_id: Option<&str>,
         now: i64,
     ) -> Result<Option<String>, StoreError> {
-        let segments: Vec<&str> = path.path.split('/').collect();
-        if segments.len() <= 1 {
-            return Ok(None);
-        }
-        let mut parent_id: Option<String> = None;
-        let mut cur_path = String::new();
-        for seg in &segments[..segments.len() - 1] {
-            if !cur_path.is_empty() {
-                cur_path.push('/');
-            }
-            cur_path.push_str(seg);
-            let cur_key = path_key(&cur_path);
-            let existing = tx
-                .query_opt(
-                    "SELECT id, path FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
-                    &[&org_id, &workspace_id, &cur_key],
-                )
-                .await
-                .map_err(db)?;
-            if let Some(row) = existing {
-                cur_path = row.get("path");
-                parent_id = Some(row.get("id"));
-            } else {
-                let id = new_id("tff_");
-                tx.execute(
-                    "INSERT INTO team_file_folders \
-                     (id, org_id, workspace_id, parent_folder_id, name, path, path_key, revision, \
-                      restricted, created_by_user_id, updated_by_user_id, created_at, updated_at) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,1,false,$8,$8,$9,$9)",
-                    &[
-                        &id,
-                        &org_id,
-                        &workspace_id,
-                        &parent_id,
-                        &seg,
-                        &cur_path,
-                        &cur_key,
-                        &actor_user_id,
-                        &now,
-                    ],
-                )
-                .await
-                .map_err(db)?;
-                parent_id = Some(id);
-            }
+        let existing = self.pg_folder_chain_for_key(tx, org_id, workspace_id, &path.key, false).await?;
+        let existing: Vec<&TeamFileFolder> = existing.iter().collect();
+        let (missing, parent_id) = missing_folders(&existing, org_id, workspace_id, path, actor_user_id, now);
+        if !missing.is_empty() {
+            let rows: Vec<Placed> = missing.iter().map(|folder| (folder.id.clone(), folder.place())).collect();
+            let (ids, paths, keys) = columns_of(&rows);
+            let names: Vec<&str> = missing.iter().map(|folder| folder.name.as_str()).collect();
+            let parents: Vec<Option<&str>> = missing.iter().map(|folder| folder.parent_folder_id.as_deref()).collect();
+            tx.execute(
+                "INSERT INTO team_file_folders \
+                 (id, org_id, workspace_id, parent_folder_id, name, path, path_key, revision, \
+                  restricted, created_by_user_id, updated_by_user_id, created_at, updated_at) \
+                 SELECT n.id, $1::text, $2::text, n.parent, n.name, n.path, n.key, 1, false, \
+                        $8::text, $8::text, $9::bigint, $9::bigint \
+                 FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) \
+                   AS n(id, parent, name, path, key)",
+                &[&org_id, &workspace_id, &ids, &parents, &names, &paths, &keys, &actor_user_id, &now],
+            )
+            .await
+            .map_err(db)?;
         }
         Ok(parent_id)
     }
@@ -1818,12 +1804,12 @@ impl PgStore {
         folder: &TeamFileFolder,
     ) -> Result<(Vec<Placed>, Vec<Placed>), StoreError> {
         let mut found = Vec::with_capacity(2);
-        for table in ["team_file_folders", "team_file_entries"] {
+        for (table, kept) in [("team_file_folders", "purged_at IS NULL"), ("team_file_entries", "true")] {
             let rows = tx
                 .query(
                     &format!(
                         "SELECT id, path, path_key FROM {table} \
-                         WHERE org_id = $1 AND workspace_id = $2 AND trash_batch_id = $3 AND path_key LIKE $4 \
+                         WHERE org_id = $1 AND workspace_id = $2 AND trash_batch_id = $3 AND path_key LIKE $4 AND {kept} \
                          ORDER BY path_key COLLATE \"C\" FOR UPDATE"
                     ),
                     &[&folder.org_id, &folder.workspace_id, &folder.trash_batch_id, &like_prefix(&folder.path_key)],
@@ -1834,6 +1820,47 @@ impl PgStore {
         }
         let entries = found.pop().unwrap_or_default();
         Ok((found.pop().unwrap_or_default(), entries))
+    }
+
+    /// The folders with how much of [`trashed_with_memory`] each has, in one
+    /// statement for all of them.
+    pub(crate) async fn pg_trashed_folders(
+        &self,
+        tx: &Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        folders: Vec<TeamFileFolder>,
+    ) -> Result<Vec<TrashedFolder>, StoreError> {
+        if folders.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
+        let batches: Vec<Option<&str>> = folders.iter().map(|folder| folder.trash_batch_id.as_deref()).collect();
+        let insides: Vec<String> = folders.iter().map(|folder| like_prefix(&folder.path_key)).collect();
+        let counts: HashMap<String, (i64, i64)> = tx
+            .query(
+                "SELECT p.id, \
+                   (SELECT count(*) FROM team_file_entries e \
+                    WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trash_batch_id = p.batch \
+                      AND e.path_key LIKE p.inside) AS entries, \
+                   (SELECT count(*) FROM team_file_folders f \
+                    WHERE f.org_id = $1 AND f.workspace_id = $2 AND f.trash_batch_id = p.batch \
+                      AND f.path_key LIKE p.inside AND f.purged_at IS NULL) AS folders \
+                 FROM unnest($3::text[], $4::text[], $5::text[]) AS p(id, batch, inside)",
+                &[&org_id, &workspace_id, &ids, &batches, &insides],
+            )
+            .await
+            .map_err(db)?
+            .iter()
+            .map(|row| (row.get("id"), (row.get("entries"), row.get("folders"))))
+            .collect();
+        Ok(folders
+            .into_iter()
+            .map(|folder| {
+                let (entry_count, folder_count) = counts.get(&folder.id).copied().unwrap_or_default();
+                TrashedFolder { folder, entry_count, folder_count }
+            })
+            .collect())
     }
 
     /// As [`place_folder_memory`].
@@ -2569,8 +2596,7 @@ impl PgStore {
                 (scope.workspace_id.as_str(), (scope, actor))
             })
             .collect();
-        let mut grants: HashMap<String, Vec<TeamFileGrant>> = HashMap::new();
-        for row in tx
+        let grants = tx
             .query(
                 &format!(
                     "SELECT {GRANT_COLUMNS} FROM team_file_grants \
@@ -2581,10 +2607,10 @@ impl PgStore {
             )
             .await
             .map_err(db)?
-        {
-            let grant = grant_from_row(&row)?;
-            grants.entry(grant.workspace_id.clone()).or_default().push(grant);
-        }
+            .iter()
+            .map(grant_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let grants = GrantsByResource::new(&grants);
         let escaped_needle = needle
             .replace('\\', "\\\\")
             .replace('%', "\\%")
@@ -2672,8 +2698,8 @@ impl PgStore {
                             None
                         }
                     };
-                    let held: Vec<&TeamFileGrant> = grants.get(workspace_id).into_iter().flatten().collect();
-                    let access = resolve_effective_access(actor, &chain, entry_id, &held);
+                    let near = grants.around(workspace_id, &chain, entry_id);
+                    let access = resolve_effective_access(actor, &chain, entry_id, &near);
                     if !access.can_read() {
                         continue;
                     }

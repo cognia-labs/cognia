@@ -2,6 +2,7 @@ use cognia_collab_server::{OperatorBootstrap, PgStore};
 use cognia_collab_server::store::{PgConnectOptions, Store};
 use tokio_postgres::{Client, NoTls};
 
+mod shared_chat_scenarios;
 mod team_files_scenarios;
 
 struct TestDatabase {
@@ -5752,13 +5753,18 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
 
     // F01 archive: writes refused by name, under the row's share lock.
     store
-        .change_workspace(org, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Archived) }, context(10))
+        .change_workspace(org, workspace, WorkspaceChange { expected_updated_at: scope.now, name: None, state: Some(WorkspaceState::Archived) }, context(10))
         .await
         .unwrap();
+    // Decided on the version before: refused with the one there is.
+    let stale = store
+        .change_workspace(org, workspace, WorkspaceChange { expected_updated_at: scope.now, name: None, state: Some(WorkspaceState::Retired) }, context(10))
+        .await;
+    assert!(matches!(stale, Err(StoreError::Conflict(current)) if current["state"] == "archived" && current["updatedAt"] == 10));
     assert!(matches!(store.create_issue(issue("iss-1")).await, Err(StoreError::Refused("workspace_archived"))));
     assert!(matches!(
         store
-            .change_workspace(org, workspace, WorkspaceChange { name: Some("Renamed".into()), state: None }, context(11))
+            .change_workspace(org, workspace, WorkspaceChange { expected_updated_at: 10, name: Some("Renamed".into()), state: None }, context(11))
             .await,
         Err(StoreError::Refused("workspace_archived"))
     ));
@@ -5766,7 +5772,7 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
         .change_workspace(
             org,
             workspace,
-            WorkspaceChange { name: Some("Renamed".into()), state: Some(WorkspaceState::Active) },
+            WorkspaceChange { expected_updated_at: 10, name: Some("Renamed".into()), state: Some(WorkspaceState::Active) },
             context(12),
         )
         .await
@@ -5774,9 +5780,21 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
     assert_eq!((restored.state, restored.name.as_str(), restored.archived_at), (WorkspaceState::Active, "Renamed", None));
     store.create_issue(issue("iss-1")).await.unwrap();
 
+    // Retired out of the archive, it can go back there.
+    for (expected_updated_at, state) in
+        [(12, WorkspaceState::Archived), (13, WorkspaceState::Retired), (14, WorkspaceState::Archived), (15, WorkspaceState::Active)]
+    {
+        // One clock reading for all: each is a later version than the last.
+        let change = WorkspaceChange { expected_updated_at, name: None, state: Some(state) };
+        let changed = store.change_workspace(org, workspace, change, context(12)).await.unwrap();
+        assert_eq!((changed.state, changed.updated_at), (state, expected_updated_at + 1));
+        assert_eq!(changed.archived_at.is_some(), state != WorkspaceState::Active);
+        assert_eq!(changed.purge_after.is_some(), state == WorkspaceState::Retired);
+    }
+
     // F01 retire, then purge once the grace passes (0028 finder policy).
     let retired = store
-        .change_workspace(org, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, context(20))
+        .change_workspace(org, workspace, WorkspaceChange { expected_updated_at: 16, name: None, state: Some(WorkspaceState::Retired) }, context(20))
         .await
         .unwrap();
     let due = 20 + RETIRE_GRACE_MS;
@@ -6343,9 +6361,11 @@ async fn shared_with_me_pages_newest_first_without_gaps_in_postgres() {
     database.cleanup().await;
 }
 
-/// One workspace to run `team_files_scenarios` in, under the app role so that
-/// row-level security holds.
-async fn team_files_site(database: &TestDatabase) -> team_files_scenarios::Site {
+/// One workspace to run scenarios in, under the app role so that row-level
+/// security holds.
+async fn scenario_stores(
+    database: &TestDatabase,
+) -> (std::sync::Arc<PgStore>, std::sync::Arc<cognia_collab_server::object_layer::ObjectLayer>, OperatorBootstrap) {
     use cognia_collab_server::{object_layer::{ObjectLayer, ObjectLimits}, object_storage::ObjectStorage};
     use std::sync::Arc;
 
@@ -6355,35 +6375,86 @@ async fn team_files_site(database: &TestDatabase) -> team_files_scenarios::Site 
     let options = PgConnectOptions { migration_database_url: Some(&database.url), ..PgConnectOptions::default() };
     let store = Arc::new(PgStore::connect_with_options(&app_url, 4, options).await.unwrap());
     let objects = ObjectLayer::new(Arc::new(ObjectStorage::in_memory()), store.clone(), ObjectLimits::default());
+    (store, Arc::new(objects), scope)
+}
+
+async fn team_files_site(database: &TestDatabase) -> team_files_scenarios::Site {
+    let (store, objects, scope) = scenario_stores(database).await;
     let place = (scope.org_id.as_str(), scope.workspace_id.as_str(), scope.user_id.as_str());
-    team_files_scenarios::Site::new(store.clone(), store, Arc::new(objects), place)
+    team_files_scenarios::Site::new(store.clone(), store, objects, place)
+}
+
+/// The workspace with two more maintainers.
+async fn shared_chat_site(database: &TestDatabase) -> shared_chat_scenarios::Site {
+    use cognia_tenant_auth::{OrgRole, WorkspaceRole};
+
+    let (store, objects, scope) = scenario_stores(database).await;
+    let admin = PgStore::connect_admin(&database.url, 1).await.unwrap();
+    let [ann, ben] = ["scenario_ann", "scenario_ben"].map(|name| OperatorBootstrap {
+        org_id: scope.org_id.clone(),
+        logto_organization_id: scope.logto_organization_id.clone(),
+        workspace_id: scope.workspace_id.clone(),
+        ..bootstrap(name)
+    });
+    for person in [&ann, &ben] {
+        let by = || standing_context(&scope.user_id);
+        admin.bootstrap_operator(person).await.unwrap();
+        admin.set_org_member(&scope.org_id, &person.user_id, OrgRole::Member, by()).await.unwrap();
+        admin.set_workspace_member(&scope.org_id, &scope.workspace_id, &person.user_id, WorkspaceRole::Maintainer, by()).await.unwrap();
+    }
+    shared_chat_scenarios::Site {
+        chat: store.clone(),
+        store,
+        objects,
+        org: scope.org_id,
+        ws: scope.workspace_id,
+        owner: scope.user_id,
+        ann: ann.user_id,
+        ben: ben.user_id,
+    }
 }
 
 /// The scenarios the in-memory store runs as unit tests, one database each.
-macro_rules! team_files_scenarios_in_postgres {
-    ($($name:ident => $scenario:ident),+ $(,)?) => {$(
+macro_rules! scenarios_in_postgres {
+    ($scenarios:ident on $site:ident { $($name:ident => $scenario:ident),+ $(,)? }) => {$(
         #[tokio::test]
         #[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
         async fn $name() {
             let database = TestDatabase::create().await;
-            team_files_scenarios::$scenario(&team_files_site(&database).await).await;
+            $scenarios::$scenario(&$site(&database).await).await;
             database.cleanup().await;
         }
     )+};
 }
 
-team_files_scenarios_in_postgres! {
+scenarios_in_postgres! { shared_chat_scenarios on shared_chat_site {
+    a_creation_is_replayed_to_its_own_workspace_and_person_in_postgres => a_creation_is_replayed_to_its_own_workspace_and_person,
+    an_abandoned_import_goes_with_all_that_landed_in_postgres => an_abandoned_import_goes_with_all_that_landed,
+    an_import_lands_whole_in_order_and_once_in_postgres => an_import_lands_whole_in_order_and_once,
+    an_import_of_a_hundred_lines_is_numbered_without_a_gap_in_postgres => an_import_of_a_hundred_lines_is_numbered_without_a_gap,
+    an_import_binds_each_attachment_to_its_first_line_in_postgres => an_import_binds_each_attachment_to_its_first_line,
+    a_member_change_leaves_the_rest_alone_in_postgres => a_member_change_leaves_the_rest_alone,
+    a_member_change_keeps_to_the_seat_they_have_in_postgres => a_member_change_keeps_to_the_seat_they_have,
+} }
+
+scenarios_in_postgres! { team_files_scenarios on team_files_site {
     a_folder_deleted_for_good_leaves_the_others_from_its_path_in_postgres => a_folder_deleted_for_good_leaves_the_others_from_its_path,
     what_was_trashed_on_its_own_outlives_its_folder_in_postgres => what_was_trashed_on_its_own_outlives_its_folder,
     a_restriction_outlives_the_folder_deleted_for_good_in_postgres => a_restriction_outlives_the_folder_deleted_for_good,
     emptying_the_trash_keeps_only_what_is_pinned_and_its_folders_in_postgres => emptying_the_trash_keeps_only_what_is_pinned_and_its_folders,
+    emptying_the_trash_spares_what_went_there_later_in_postgres => emptying_the_trash_spares_what_went_there_later,
+    an_entry_comes_back_only_from_the_deletion_that_was_seen_in_postgres => an_entry_comes_back_only_from_the_deletion_that_was_seen,
+    a_trashed_folder_counts_what_goes_with_it_in_postgres => a_trashed_folder_counts_what_goes_with_it,
+    a_folder_deleted_for_good_stays_gone_when_the_one_above_returns_in_postgres => a_folder_deleted_for_good_stays_gone_when_the_one_above_returns,
+    an_empty_folder_goes_to_the_trash_by_its_path_in_postgres => an_empty_folder_goes_to_the_trash_by_its_path,
+    a_listing_names_the_folder_it_lists_in_postgres => a_listing_names_the_folder_it_lists,
     the_sweep_ends_each_deletion_by_its_own_age_in_postgres => the_sweep_ends_each_deletion_by_its_own_age,
     a_purged_workspace_takes_its_trash_and_no_one_elses_in_postgres => a_purged_workspace_takes_its_trash_and_no_one_elses,
     a_frozen_workspace_refuses_every_change_in_postgres => a_frozen_workspace_refuses_every_change,
     a_moved_folder_meets_what_is_already_there_in_postgres => a_moved_folder_meets_what_is_already_there,
     a_folder_change_that_cannot_finish_changes_nothing_in_postgres => a_folder_change_that_cannot_finish_changes_nothing,
     a_listing_held_past_the_end_of_a_grant_is_read_again_in_postgres => a_listing_held_past_the_end_of_a_grant_is_read_again,
-}
+} }
 
 /// The workspace's path lock is held for as long as a folder change takes, so
 /// the number of statements must not grow with the folder.

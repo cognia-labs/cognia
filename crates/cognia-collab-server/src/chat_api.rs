@@ -17,12 +17,12 @@ use uuid::Uuid;
 use crate::api::AppState;
 use crate::auth::{authorize_workspace, verify_grant};
 use crate::chat::{
-    authorize_session_action, can_change_member_role, SessionAction, SessionEvent, SessionRole, SessionStatus,
+    authorize_session_action, SessionAction, SessionEvent, SessionRole, SessionStatus,
 };
 use crate::chat_store::{
-    shared_attachment_ids, ChatAttachment, ChatSessionInvite, NewBreakGlassGrant, NewChatApprovalRequest,
+    shared_attachment_ids, ChatAttachment, ChatSessionInvite, MemberChange, NewBreakGlassGrant, NewChatApprovalRequest,
     NewChatAttachment, NewChatRunLease, NewChatRunQueueItem, NewChatSessionInvite, NewSessionEvent,
-    NewSharedSession, RunWrite,
+    NewSharedSession, PersonEvent, RunWrite,
 };
 use crate::object_layer::{parse_byte_range, ObjectError, ObjectPurpose, ObjectRecord, ObjectStatus, StreamWrite};
 use crate::peers::{PeerLink, PeerMessage};
@@ -44,6 +44,9 @@ pub const DEFAULT_ATTACHMENT_MAX_BYTES: i64 = 52_428_800;
 const MAX_CHAT_JSON_BODY_BYTES: usize = 52_428_800;
 /// Most shared attachments one message may name.
 const MAX_MESSAGE_ATTACHMENTS: usize = 100;
+/// The most messages one import request carries. They share the body limit of
+/// every chat request, so long ones take more requests.
+const MAX_IMPORT_EVENTS: usize = 100;
 /// An attachment found unavailable is checked again at most this often.
 const UNAVAILABLE_RECHECK_MS: i64 = 10 * 60_000;
 const SHARED_CHAT_PROTOCOL_VERSION: u32 = crate::admission::COLLAB_PROTOCOL_VERSION;
@@ -383,6 +386,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/orgs/{org_id}/chat-sessions/{session_id}/events",
             get(list_events).post(append_event),
+        )
+        .route(
+            "/v1/orgs/{org_id}/chat-sessions/{session_id}/import",
+            post(import_events),
         )
         .route(
             "/v1/orgs/{org_id}/chat-sessions/{session_id}/audit",
@@ -1214,26 +1221,6 @@ async fn put_member(
         SessionAction::ManageMembers,
     )
     .await?;
-    let existing_role = state
-        .chat_store
-        .list_members(&org_id, &session_id)
-        .await
-        .map_err(ChatFailure::Store)?
-        .into_iter()
-        .find(|member| member.user_id == body.user_id)
-        .map(|member| member.role);
-    if !can_change_member_role(actor.role, existing_role, body.role) {
-        return Err(ChatFailure::Forbidden);
-    }
-    enforce_member_role_ceiling(
-        &state,
-        &org_id,
-        &session.workspace_id,
-        &body.user_id,
-        body.role,
-        body.guest,
-    )
-    .await?;
     let member = state
         .chat_store
         .put_member(
@@ -1256,22 +1243,23 @@ async fn put_member(
     ));
     Ok((StatusCode::CREATED, Json(member)))
 }
+/// Only what is sent changes. A role is changed from the one the sender saw.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PatchMemberBody {
-    role: SessionRole,
-    #[serde(default)]
-    approver: bool,
-    #[serde(default)]
-    guest: bool,
+    role: Option<SessionRole>,
+    expected_role: Option<SessionRole>,
+    approver: Option<bool>,
+    guest: Option<bool>,
 }
+
 async fn patch_member(
     State(state): State<AppState>,
     Path((org_id, session_id, user_id)): Path<(String, String, String)>,
     headers: HeaderMap,
     Json(body): Json<PatchMemberBody>,
 ) -> Result<Json<crate::chat::SessionMembership>, ChatFailure> {
-    let (session, actor) = visible(
+    let (_, actor) = visible(
         &state,
         &headers,
         &org_id,
@@ -1279,42 +1267,25 @@ async fn patch_member(
         SessionAction::ManageMembers,
     )
     .await?;
-    let existing = state
-        .chat_store
-        .list_members(&org_id, &session_id)
-        .await
-        .map_err(ChatFailure::Store)?
-        .into_iter()
-        .find(|member| member.user_id == user_id)
-        .ok_or(ChatFailure::Hidden)?;
-    if !can_change_member_role(actor.role, Some(existing.role), body.role) {
-        return Err(ChatFailure::Forbidden);
+    if body.role.is_none() && body.approver.is_none() && body.guest.is_none() {
+        return Err(ChatFailure::BadRequest("name a role, approver or guest to change".into()));
     }
-    enforce_member_role_ceiling(
-        &state,
-        &org_id,
-        &session.workspace_id,
-        &user_id,
-        body.role,
-        body.guest,
-    )
-    .await?;
+    if body.role.is_some() && body.expected_role.is_none() {
+        return Err(ChatFailure::BadRequest("a role change names the expectedRole it replaces".into()));
+    }
+    let change = MemberChange {
+        expected_role: body.expected_role,
+        role: body.role,
+        approver: body.approver,
+        guest: body.guest,
+    };
+    let now = (state.now)();
     let member = state
         .chat_store
-        .put_member(
-            &org_id,
-            &session_id,
-            &session.workspace_id,
-            &user_id,
-            body.role,
-            body.approver,
-            body.guest,
-            &actor.user_id,
-            (state.now)(),
-        )
+        .change_member(&org_id, &session_id, &user_id, change, &actor.user_id, now)
         .await
         .map_err(ChatFailure::Store)?;
-    state.chat_hub.publish(&org_id, policy_event(&session_id, &user_id, (state.now)()));
+    state.chat_hub.publish(&org_id, policy_event(&session_id, &user_id, now));
     Ok(Json(member))
 }
 
@@ -2420,6 +2391,11 @@ fn sanitize_imported_message_parts(
     *parts = sanitized;
 }
 
+/// Whose import this session is: its creator's, as its owner.
+fn is_importer(session: &crate::chat::SharedSession, member: &crate::chat::SessionMembership) -> bool {
+    member.role == SessionRole::Owner && session.created_by_user_id == member.user_id
+}
+
 fn normalize_human_message(
     session: &crate::chat::SharedSession,
     member: &crate::chat::SessionMembership,
@@ -2435,10 +2411,7 @@ fn normalize_human_message(
     {
         return Err(ChatFailure::BadRequest("message is incomplete".into()));
     }
-    if session.status == SessionStatus::Importing
-        && member.role == SessionRole::Owner
-        && session.created_by_user_id == member.user_id
-    {
+    if session.status == SessionStatus::Importing && is_importer(session, member) {
         // Preserve historical authors and roles only during the creator's
         // explicit private-transcript import, before activation, while
         // enforcing the room's tool_detail policy and stripping reasoning.
@@ -2460,12 +2433,20 @@ fn normalize_human_message(
     Ok(())
 }
 
+fn message_id(payload: &serde_json::Value) -> Option<&str> {
+    payload.get("messageId").and_then(serde_json::Value::as_str)
+}
+
+fn is_imported(payload: &serde_json::Value) -> bool {
+    payload.get("imported").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// A person's own turn: a fresh `message.created` with the user role, not an
 /// imported transcript line.
-fn is_human_turn(body: &AppendEventBody) -> bool {
-    body.kind == "message.created"
-        && body.payload.get("role").and_then(serde_json::Value::as_str) == Some("user")
-        && body.payload.get("imported").and_then(serde_json::Value::as_bool) != Some(true)
+fn is_human_turn(event: &NewSessionEvent) -> bool {
+    event.kind == "message.created"
+        && event.payload.get("role").and_then(serde_json::Value::as_str) == Some("user")
+        && !is_imported(&event.payload)
 }
 
 fn is_import_replay(
@@ -2477,11 +2458,7 @@ fn is_import_replay(
     if event.kind != "message.created"
         || event.actor_id != actor_id
         || event.operation_id != body.operation_id
-        || event
-            .payload
-            .get("imported")
-            .and_then(serde_json::Value::as_bool)
-            != Some(true)
+        || !is_imported(&event.payload)
     {
         return false;
     }
@@ -2502,11 +2479,124 @@ fn is_import_replay(
     false
 }
 
+/// The stored event of each line of an import that landed before, `None` for
+/// the others. Activation may have succeeded while its response was lost, so
+/// exact durable retries stay readable after the import phase closes.
+async fn stored_imports(
+    state: &AppState,
+    session: &crate::chat::SharedSession,
+    member: &crate::chat::SessionMembership,
+    bodies: &[AppendEventBody],
+) -> Result<Vec<Option<SessionEvent>>, ChatFailure> {
+    let line = |body: &AppendEventBody| {
+        let id = message_id(&body.payload).filter(|_| body.kind == "message.created" && is_imported(&body.payload));
+        id.map(str::to_owned)
+    };
+    let ids: Vec<String> = bodies.iter().filter_map(line).collect();
+    if ids.is_empty() {
+        return Ok(vec![None; bodies.len()]);
+    }
+    let stored = state.chat_store.message_events(&session.org_id, &session.id, &ids).await.map_err(ChatFailure::Store)?;
+    let stored: HashMap<&str, &SessionEvent> =
+        stored.iter().filter_map(|event| Some((message_id(&event.payload)?, event))).collect();
+    Ok(bodies
+        .iter()
+        .map(|body| {
+            let event = *stored.get(line(body)?.as_str())?;
+            is_import_replay(event, body, &member.user_id, session.tool_detail).then(|| event.clone())
+        })
+        .collect())
+}
+
+/// Refuse a write to a session that takes none any more.
+fn require_writable(session: &crate::chat::SharedSession) -> Result<(), ChatFailure> {
+    if matches!(session.status, SessionStatus::Archived | SessionStatus::Deleting) {
+        return Err(ChatFailure::Forbidden);
+    }
+    Ok(())
+}
+
+/// What a person sends, checked and made ready to store: a message in the
+/// shape this session takes from them, and the attachments it names.
+fn person_event(
+    session: &crate::chat::SharedSession,
+    member: &crate::chat::SessionMembership,
+    mut body: AppendEventBody,
+    now: i64,
+) -> Result<PersonEvent, ChatFailure> {
+    let created = body.kind == "message.created";
+    if created {
+        normalize_human_message(session, member, &mut body.payload)?;
+    }
+    let attachment_ids = if created || body.kind == "message.corrected" {
+        shared_attachment_ids(&body.payload)
+    } else {
+        Vec::new()
+    };
+    if attachment_ids.len() > MAX_MESSAGE_ATTACHMENTS {
+        return Err(ChatFailure::BadRequest(format!(
+            "a message names at most {MAX_MESSAGE_ATTACHMENTS} attachments"
+        )));
+    }
+    Ok(PersonEvent {
+        event: NewSessionEvent {
+            tool_detail_revision: None,
+            id: body.id.unwrap_or_else(|| format!("evt_{}", Uuid::new_v4().simple())),
+            org_id: session.org_id.clone(),
+            workspace_id: session.workspace_id.clone(),
+            session_id: session.id.clone(),
+            kind: body.kind,
+            actor_kind: if member.guest { "guest".into() } else { "human".into() },
+            actor_id: member.user_id.clone(),
+            actor_label: body.actor_label,
+            payload: body.payload,
+            now,
+            operation_id: body.operation_id,
+        },
+        attachment_ids,
+        imported: created && session.status == SessionStatus::Importing && is_importer(session, member),
+    })
+}
+
+/// Store a person's events together and tell the session's readers.
+async fn append_person_events(
+    state: &AppState,
+    session: &crate::chat::SharedSession,
+    events: Vec<PersonEvent>,
+) -> Result<Vec<SessionEvent>, ChatFailure> {
+    // Attachments uploaded before the object layer get their object first,
+    // outside the transaction that binds them.
+    let named: HashSet<&str> =
+        events.iter().flat_map(|event| &event.attachment_ids).map(String::as_str).collect();
+    if !named.is_empty() {
+        let attachments =
+            state.chat_store.list_session_attachments(&session.org_id, &session.id).await.map_err(ChatFailure::Store)?;
+        for attachment in &attachments {
+            if named.contains(attachment.id.as_str()) && attachment.object_id.is_none() && attachment.status == "pending" {
+                let _ = attachment_object(state, &session.org_id, &session.workspace_id, attachment).await;
+            }
+        }
+    }
+    let stored = state.chat_store.append_person_events(events).await;
+    if stored.is_err() {
+        state.chat_metrics.event_append_failed();
+    }
+    let stored = stored.map_err(ChatFailure::Store)?;
+    for event in &stored {
+        state
+            .chat_hub
+            .broadcast_event(state.chat_store.as_ref(), &session.org_id, event.clone())
+            .await
+            .map_err(ChatFailure::Store)?;
+    }
+    Ok(stored)
+}
+
 async fn append_event(
     State(state): State<AppState>,
     Path((org_id, session_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(mut body): Json<AppendEventBody>,
+    Json(body): Json<AppendEventBody>,
 ) -> Result<(StatusCode, Json<SessionEvent>), ChatFailure> {
     let (session, member) =
         visible(&state, &headers, &org_id, &session_id, SessionAction::Post).await?;
@@ -2518,45 +2608,13 @@ async fn append_event(
             "event kind is not client-writable".into(),
         ));
     }
-    if matches!(
-        session.status,
-        SessionStatus::Archived | SessionStatus::Deleting
-    ) {
-        return Err(ChatFailure::Forbidden);
-    }
+    require_writable(&session)?;
     if body.operation_id.trim().is_empty() {
         return Err(ChatFailure::BadRequest("operationId is required".into()));
     }
-    if body.kind == "message.created" {
-        // Activation may have succeeded while its response was lost. Exact
-        // durable import retries stay readable after the import phase closes.
-        if body
-            .payload
-            .get("imported")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-        {
-            if let Some(message_id) = body
-                .payload
-                .get("messageId")
-                .and_then(serde_json::Value::as_str)
-            {
-                match state
-                    .chat_store
-                    .get_message_event(&org_id, &session_id, message_id)
-                    .await
-                {
-                    Ok(event)
-                        if is_import_replay(&event, &body, &member.user_id, session.tool_detail) =>
-                    {
-                        return Ok((StatusCode::CREATED, Json(event)));
-                    }
-                    Ok(_) | Err(StoreError::NotFound) => {}
-                    Err(error) => return Err(ChatFailure::Store(error)),
-                }
-            }
-        }
-        normalize_human_message(&session, &member, &mut body.payload)?;
+    let landed = stored_imports(&state, &session, &member, std::slice::from_ref(&body)).await?;
+    if let Some(event) = landed.into_iter().flatten().next() {
+        return Ok((StatusCode::CREATED, Json(event)));
     }
     if matches!(body.kind.as_str(), "message.corrected" | "message.redacted") {
         let target_message_id = body
@@ -2583,108 +2641,83 @@ async fn append_event(
             .await?;
         }
     }
-    // A human turn an asleep room leaves unanswered, decided before the
-    // session moves into the append below. A retried append of a message
-    // already stored had its verdict written the first time.
-    let silenced = if session.reply_mode == crate::chat::RoomReplyMode::Asleep
-        && is_human_turn(&body)
-    {
-        let message_id = body
-            .payload
-            .get("messageId")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let fresh = message_id.is_empty()
-            || match state
-                .chat_store
-                .get_message_event(&org_id, &session_id, &message_id)
-                .await
-            {
-                Ok(_) => false,
-                Err(StoreError::NotFound) => true,
-                Err(error) => return Err(ChatFailure::Store(error)),
-            };
-        fresh.then(|| session.clone())
-    } else {
-        None
-    };
-    let attachment_ids = if matches!(body.kind.as_str(), "message.created" | "message.corrected") {
-        shared_attachment_ids(&body.payload)
-    } else {
-        Vec::new()
-    };
-    if attachment_ids.len() > MAX_MESSAGE_ATTACHMENTS {
-        return Err(ChatFailure::BadRequest(format!(
-            "a message names at most {MAX_MESSAGE_ATTACHMENTS} attachments"
-        )));
-    }
-    // Attachments uploaded before the object layer get their object first,
-    // outside the transaction that binds them.
-    for attachment_id in &attachment_ids {
-        if let Ok(attachment) = state
-            .chat_store
-            .get_attachment(&org_id, &session_id, attachment_id)
-            .await
-        {
-            if attachment.object_id.is_none() && attachment.status == "pending" {
-                let _ = attachment_object(&state, &org_id, &session.workspace_id, &attachment).await;
-            }
-        }
-    }
     let now = (state.now)();
-    let event = state
-        .chat_store
-        .append_session_event_with_attachments(NewSessionEvent {
-            tool_detail_revision: None,
-            id: body
-                .id
-                .unwrap_or_else(|| format!("evt_{}", Uuid::new_v4().simple())),
-            org_id: org_id.clone(),
-            workspace_id: session.workspace_id,
-            session_id: session_id.clone(),
-            kind: body.kind,
-            actor_kind: if member.guest {
-                "guest".into()
-            } else {
-                "human".into()
-            },
-            actor_id: member.user_id,
-            actor_label: body.actor_label,
-            payload: body.payload,
-            now,
-            operation_id: body.operation_id,
-        }, &attachment_ids)
-        .await;
-    if event.is_err() {
-        state.chat_metrics.event_append_failed();
-    }
-    let event = event.map_err(ChatFailure::Store)?;
-    state
-        .chat_hub
-        .broadcast_event(state.chat_store.as_ref(), &org_id, event.clone())
-        .await
-        .map_err(ChatFailure::Store)?;
-    if let Some(session) = silenced {
-        let message_id = event
-            .payload
-            .get("messageId")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(event.id.as_str())
-            .to_owned();
+    let input = person_event(&session, &member, body, now)?;
+    // A human turn an asleep room leaves unanswered, decided before it is
+    // stored: a retried append of a message already there had its verdict
+    // written the first time.
+    let silenced = if session.reply_mode == crate::chat::RoomReplyMode::Asleep
+        && is_human_turn(&input.event)
+    {
+        let id = message_id(&input.event.payload).unwrap_or_default();
+        match state.chat_store.get_message_event(&org_id, &session_id, id).await {
+            Ok(_) => false,
+            Err(StoreError::NotFound) => true,
+            Err(error) => return Err(ChatFailure::Store(error)),
+        }
+    } else {
+        false
+    };
+    let stored = append_person_events(&state, &session, vec![input]).await?;
+    let event = stored.into_iter().next().ok_or(ChatFailure::Hidden)?;
+    if silenced {
         record_silence_verdict(
             &state,
             &headers,
             &org_id,
             &session,
             &event.actor_id,
-            &message_id,
+            message_id(&event.payload).unwrap_or(event.id.as_str()),
             "message",
             now,
         )
         .await?;
     }
     Ok((StatusCode::CREATED, Json(event)))
+}
+
+#[derive(Deserialize)]
+struct ImportEventsBody {
+    events: Vec<AppendEventBody>,
+}
+
+/// Several lines of the creator's import at once: all of them or none, in the
+/// order sent. Each is checked, sanitized and replayed as one appended alone.
+async fn import_events(
+    State(state): State<AppState>,
+    Path((org_id, session_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(ImportEventsBody { events }): Json<ImportEventsBody>,
+) -> Result<(StatusCode, Json<Vec<SessionEvent>>), ChatFailure> {
+    let (session, member) =
+        visible(&state, &headers, &org_id, &session_id, SessionAction::Post).await?;
+    require_writable(&session)?;
+    if !is_importer(&session, &member) {
+        return Err(ChatFailure::Forbidden);
+    }
+    if !(1..=MAX_IMPORT_EVENTS).contains(&events.len()) {
+        return Err(ChatFailure::BadRequest(format!("an import carries 1 to {MAX_IMPORT_EVENTS} events")));
+    }
+    if events.iter().any(|event| event.kind != "message.created") {
+        return Err(ChatFailure::BadRequest("an import carries messages only".into()));
+    }
+    if events.iter().any(|event| event.operation_id.trim().is_empty()) {
+        return Err(ChatFailure::BadRequest("operationId is required".into()));
+    }
+    let landed = stored_imports(&state, &session, &member, &events).await?;
+    if session.status != SessionStatus::Importing && landed.iter().any(Option::is_none) {
+        return Err(ChatFailure::Store(StoreError::Refused("session_not_importing")));
+    }
+    let now = (state.now)();
+    let rest = events
+        .into_iter()
+        .zip(&landed)
+        .filter(|(_, landed)| landed.is_none())
+        .map(|(event, _)| person_event(&session, &member, event, now))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stored = append_person_events(&state, &session, rest).await?.into_iter();
+    let events = landed.into_iter().filter_map(|landed| landed.or_else(|| stored.next())).collect();
+    Ok((StatusCode::CREATED, Json(events)))
 }
 
 #[derive(Serialize)]
@@ -4495,7 +4528,7 @@ mod tests {
 
     #[test]
     fn maintainers_cannot_overwrite_an_owner_through_membership_upsert() {
-        use super::{can_change_member_role, SessionRole};
+        use crate::chat::{can_change_member_role, SessionRole};
         assert!(!can_change_member_role(
             SessionRole::Maintainer,
             Some(SessionRole::Owner),
@@ -5257,6 +5290,187 @@ mod tests {
         assert_eq!(member.role, SessionRole::Owner);
     }
 
+    /// One request to the organization's routes, answered.
+    async fn ask(
+        state: &AppState, authorization: String, method: &str, path: &str, body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        use tower::ServiceExt;
+        let request = axum::http::Request::builder().method(method).uri(format!("/v1/orgs/{NOTICE_ORG}/{path}"))
+            .header("authorization", authorization).header("x-cognia-collab-protocol", "2")
+            .header("content-type", "application/json").body(axum::body::Body::from(body.to_string())).unwrap();
+        let response = routes().with_state(state.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null))
+    }
+
+    /// A new session to import a conversation into.
+    async fn draft(state: &AppState, authorization: String, operation: &str) -> serde_json::Value {
+        let body = serde_json::json!({"title":"Import", "importing":true, "operationId":operation});
+        let (status, session) = ask(state, authorization, "POST", "workspaces/workspace/chat-sessions", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{session}");
+        session
+    }
+
+    fn history(name: &str, parts: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"kind":"message.created", "operationId":format!("op-{name}"), "actorLabel":"Old assistant",
+            "payload":{"messageId":name, "role":"assistant", "author":{"kind":"human","id":ADA}, "parts":parts, "imported":true}})
+    }
+
+    #[tokio::test]
+    async fn an_import_request_treats_each_line_as_one_sent_alone() {
+        use serde_json::json;
+        let (state, grant) = notification_fixture().await;
+        let session = draft(&state, grant(BOB), "draft").await;
+        let id = session["id"].as_str().unwrap().to_owned();
+        let (import, events) = (format!("chat-sessions/{id}/import"), format!("chat-sessions/{id}/events"));
+        let raw = json!([
+            {"type":"text", "text":"Done", "providerMetadata":{"trace":1}},
+            {"type":"reasoning", "text":"private"},
+            {"type":"tool-Read", "toolCallId":"t", "state":"output-available", "input":{"file_path":"src/a.rs", "secret":"x"}, "output":"bytes"},
+        ]);
+        let kept = json!([
+            {"type":"text", "text":"Done"},
+            {"type":"tool-Read", "toolCallId":"t", "state":"output-available", "input":{"file_path":"src/a.rs"}},
+        ]);
+        // Alone, then twice in a request with two more around it.
+        let (status, alone) = ask(&state, grant(BOB), "POST", &events, history("m2", raw.clone())).await;
+        assert_eq!((status, &alone["payload"]["parts"]), (StatusCode::CREATED, &kept));
+        let mut published = state.chat_hub.channels.subscribe(&id);
+        let lines = json!({"events":[history("m1", raw.clone()), history("m2", raw.clone()), history("m3", raw.clone())]});
+        let (status, stored) = ask(&state, grant(BOB), "POST", &import, lines.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{stored}");
+        assert_eq!(stored[1], alone);
+        for (line, message, sequence) in [(0, "m1", 2), (2, "m3", 3)] {
+            let event = &stored[line];
+            assert_eq!((&event["sequence"], &event["payload"]["messageId"]), (&json!(sequence), &json!(message)));
+            assert_eq!((&event["payload"]["parts"], &event["actorLabel"]), (&kept, &json!("Old assistant")));
+            assert_eq!(event["payload"]["author"]["id"], ADA, "whoever wrote it then");
+            assert_eq!(published.try_recv().unwrap().sequence, sequence);
+        }
+        assert!(published.try_recv().is_err());
+
+        let bad = |events: serde_json::Value| {
+            let (state, grant, import) = (state.clone(), grant(BOB), import.clone());
+            async move { ask(&state, grant, "POST", &import, json!({"events":events})).await.0 }
+        };
+        let mut correction = history("m4", json!([]));
+        correction["kind"] = json!("message.corrected");
+        let mut unnamed = history("m4", json!([]));
+        unnamed["operationId"] = json!(" ");
+        let mut incomplete = history("m4", json!([]));
+        incomplete["payload"]["parts"] = serde_json::Value::Null;
+        let many: Vec<_> = (0..=MAX_IMPORT_EVENTS).map(|n| history(&format!("n{n}"), json!([]))).collect();
+        for events in [json!([]), json!(many), json!([history("m5", json!([])), correction]), json!([unnamed]), json!([history("m5", json!([])), incomplete])] {
+            assert_eq!(bad(events).await, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        // A line whose operation stored something else refuses the whole request.
+        let changed = json!({"events":[history("m5", json!([])), history("m2", json!([]))]});
+        let (status, refused) = ask(&state, grant(BOB), "POST", &import, changed).await;
+        assert_eq!((status, &refused["error"], &refused["authoritative"]["reason"]), (StatusCode::CONFLICT, &json!("conflict"), &json!("operation_id_conflict")));
+        assert_eq!(state.chat_store.list_session_events(NOTICE_ORG, &id, 0, 10).await.unwrap().len(), 3);
+
+        // Only whoever makes the import: another member may not, and nobody
+        // else knows of it.
+        let (status, _) = ask(&state, grant(CY), "POST", &import, lines.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        state.store.set_workspace_member(NOTICE_ORG, "workspace", CY, WorkspaceRole::Maintainer, revocation_context()).await.unwrap();
+        state.chat_store.put_member(NOTICE_ORG, &id, "workspace", CY, SessionRole::Owner, true, false, BOB, 2).await.unwrap();
+        let (status, _) = ask(&state, grant(CY), "POST", &import, lines.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Activated while an answer was lost: what landed is still answered.
+        let revision = state.chat_store.admin_session(NOTICE_ORG, &id).await.unwrap().revision;
+        let activate = json!({"status":"active", "baseRevision":revision, "operationId":"activate"});
+        assert_eq!(ask(&state, grant(BOB), "PATCH", &format!("chat-sessions/{id}"), activate).await.0, StatusCode::OK);
+        assert_eq!(ask(&state, grant(BOB), "POST", &import, lines).await, (StatusCode::CREATED, stored));
+        let late = json!({"events":[history("m1", raw), history("m6", json!([]))]});
+        let refused = json!({"error":"session_not_importing", "reason":"session_not_importing"});
+        assert_eq!(ask(&state, grant(BOB), "POST", &import, late).await, (StatusCode::CONFLICT, refused));
+    }
+
+    #[tokio::test]
+    async fn a_hundred_ordinary_messages_fit_one_import_and_more_than_the_limit_says_so() {
+        use serde_json::json;
+        let (state, grant) = notification_fixture().await;
+        let id = draft(&state, grant(BOB), "draft").await["id"].as_str().unwrap().to_owned();
+        let import = format!("chat-sessions/{id}/import");
+        let of = |count: usize, characters: usize| {
+            let text = json!([{"type":"text", "text":"x".repeat(characters)}]);
+            json!({"events":(0..count).map(|n| history(&format!("m{n}"), text.clone())).collect::<Vec<_>>()})
+        };
+        let (status, _) = ask(&state, grant(BOB), "POST", &import, of(2, MAX_CHAT_JSON_BODY_BYTES / 2)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let (status, stored) = ask(&state, grant(BOB), "POST", &import, of(MAX_IMPORT_EVENTS, 64 * 1024)).await;
+        assert_eq!((status, stored.as_array().map(Vec::len)), (StatusCode::CREATED, Some(MAX_IMPORT_EVENTS)));
+    }
+
+    #[tokio::test]
+    async fn a_superseded_draft_is_deleted_by_whoever_made_it() {
+        use serde_json::json;
+        let (state, grant) = notification_fixture().await;
+        let session = draft(&state, grant(BOB), "draft").await;
+        let (id, revision) = (session["id"].as_str().unwrap().to_owned(), session["revision"].clone());
+        let lines = json!({"events":[history("m1", json!([{"type":"text", "text":"Done"}]))]});
+        ask(&state, grant(BOB), "POST", &format!("chat-sessions/{id}/import"), lines).await;
+        let path = format!("chat-sessions/{id}?operationId=give-up&baseRevision={revision}");
+        // Its creator alone has it.
+        let (_, listed) = ask(&state, grant(ADA), "GET", "workspaces/workspace/chat-sessions", json!(null)).await;
+        assert_eq!(listed.as_array().unwrap().iter().map(|session| &session["id"]).collect::<Vec<_>>(), [&json!("session")]);
+        assert_eq!(ask(&state, grant(ADA), "DELETE", &path, json!(null)).await.0, StatusCode::NOT_FOUND);
+
+        assert_eq!(ask(&state, grant(BOB), "DELETE", &path, json!(null)).await.0, StatusCode::ACCEPTED);
+        // The content goes in the background.
+        for _ in 0..100 {
+            if state.chat_store.admin_session(NOTICE_ORG, &id).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(matches!(state.chat_store.admin_session(NOTICE_ORG, &id).await, Err(StoreError::NotFound)));
+        assert!(state.chat_store.list_session_events(NOTICE_ORG, &id, 0, 10).await.is_err());
+        // The first attempt's operation is free for the next.
+        assert_ne!(draft(&state, grant(BOB), "draft").await["id"], id.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_creation_is_not_answered_with_somebody_elses_session() {
+        use serde_json::json;
+        let (state, grant) = notification_fixture().await;
+        let first = draft(&state, grant(BOB), "shared-operation").await;
+        assert_eq!(draft(&state, grant(BOB), "shared-operation").await["id"], first["id"]);
+        let body = json!({"title":"Other", "operationId":"shared-operation"});
+        let refused = json!({"error":"operation_reused", "reason":"operation_reused"});
+        assert_eq!(
+            ask(&state, grant(CY), "POST", "workspaces/workspace/chat-sessions", body).await,
+            (StatusCode::CONFLICT, refused)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_request_changes_what_it_names_from_what_was_seen() {
+        use serde_json::json;
+        let (state, grant) = notification_fixture().await;
+        state.chat_store.put_member(NOTICE_ORG, "session", "workspace", BOB, SessionRole::Member, false, true, ADA, 2).await.unwrap();
+        let path = format!("chat-sessions/session/members/{BOB}");
+        let change = |body: serde_json::Value| {
+            let (state, grant, path) = (state.clone(), grant(ADA), path.clone());
+            async move { ask(&state, grant, "PATCH", &path, body).await }
+        };
+        for body in [json!({}), json!({"role":"viewer"}), json!({"expectedRole":"member"})] {
+            assert_eq!(change(body).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let (status, member) = change(json!({"role":"viewer", "expectedRole":"member"})).await;
+        assert_eq!((status, &member["role"], &member["guest"]), (StatusCode::OK, &json!("viewer"), &json!(true)));
+        let (status, refused) = change(json!({"role":"maintainer", "expectedRole":"member"})).await;
+        assert_eq!((status, &refused["error"]), (StatusCode::CONFLICT, &json!("conflict")));
+        assert_eq!((&refused["authoritative"]["userId"], &refused["authoritative"]["role"]), (&json!(BOB), &json!("viewer")));
+        let (status, refused) = change(json!({"approver":true})).await;
+        assert_eq!((status, &refused["reason"]), (StatusCode::FORBIDDEN, &json!("guest capability ceiling")));
+        let (status, member) = change(json!({"guest":false})).await;
+        assert_eq!((status, &member["role"], &member["guest"]), (StatusCode::OK, &json!("viewer"), &json!(false)));
+    }
+
     fn revocation_context() -> crate::store::AuthorizationContext {
         crate::store::AuthorizationContext {
             actor_user_id: "usr_authorization_admin".into(), reason: "offboard".into(), request_id: "request".into(),
@@ -5324,10 +5538,12 @@ mod tests {
         let again = serde_json::json!({"reason":"Ada left; Bob needs a manager"});
         let response = app.clone().oneshot(send("POST", reclaim.clone(), CY, again.clone())).await.unwrap();
         assert_eq!(refused(response).await, serde_json::json!({"error":"session_has_owner","reason":"session_has_owner"}));
+        let mut seen = 0;
         for (next, reason) in [(crate::store::WorkspaceState::Archived, "workspace_archived"), (crate::store::WorkspaceState::Retired, "workspace_retired")] {
             let mut context = revocation_context();
             context.actor_user_id = CY.into();
-            state.store.change_workspace(NOTICE_ORG, "workspace", crate::store::WorkspaceChange { name: None, state: Some(next) }, context).await.unwrap();
+            let change = crate::store::WorkspaceChange { expected_updated_at: seen, name: None, state: Some(next) };
+            seen = state.store.change_workspace(NOTICE_ORG, "workspace", change, context).await.unwrap().updated_at;
             let response = app.clone().oneshot(send("POST", reclaim.clone(), CY, again.clone())).await.unwrap();
             assert_eq!(refused(response).await, serde_json::json!({"error":reason,"reason":reason}));
         }

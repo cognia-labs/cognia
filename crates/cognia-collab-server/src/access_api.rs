@@ -795,10 +795,14 @@ mod tests {
     /// M08: a reminder says where the seat's workspace stands when it is read.
     async fn reminders(plane: &Plane) {
         crate::seat_reminders::sweep(&plane.state).await.unwrap();
+        let (_, workspaces) = plane.call("GET", "workspaces", OWNER, Value::Null).await;
+        let mut seen = workspaces.as_array().unwrap().iter().find(|row| row["id"] == "w").unwrap()["updatedAt"].clone();
         for (state, expected) in [(None, "active"), (Some("archived"), "archived"), (Some("retired"), "retired")] {
             if let Some(state) = state {
-                let (status, body) = plane.call("PATCH", "workspaces/w", OWNER, json!({"state": state, "reason": "done"})).await;
+                let change = json!({"state": state, "reason": "done", "expectedUpdatedAt": seen});
+                let (status, body) = plane.call("PATCH", "workspaces/w", OWNER, change).await;
                 assert_eq!(status, StatusCode::OK, "{body}");
+                seen = body["updatedAt"].clone();
             }
             let notices = plane.notices(PLAIN).await;
             let seat = notices.iter().find(|row| row["kind"] == "workspace.seat_expiring").unwrap();
