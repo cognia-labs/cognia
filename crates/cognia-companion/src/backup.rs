@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tar::{Archive, Builder};
 use tempfile::Builder as TempBuilder;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use url::Url;
 
 const DESKTOP_KDF_ITERATIONS: u32 = 210_000;
@@ -35,6 +35,18 @@ const BACKUP_SCHEMA: u32 = 1;
 const S3_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// An upload gets this long, and a second more for each MiB.
 const S3_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// An archive larger than this is uploaded in parts. S3 takes at most 5 GiB in
+/// one request, and a broken connection costs one part instead of everything.
+const S3_PARTS_ABOVE: u64 = 1 << 30;
+/// Parts of one upload are equally long, except for the last: some stores
+/// refuse anything else.
+const S3_PART_BYTES: u64 = 256 << 20;
+const S3_MOST_PARTS: u64 = 10_000;
+/// A store may take minutes to put the parts together, and answers only then.
+const S3_COMPLETE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long to wait before each further attempt at one part.
+const S3_PART_RETRIES: [Duration; 3] =
+    [Duration::from_millis(500), Duration::from_secs(5), Duration::from_secs(30)];
 
 // The brain owns its codecs and recovery rules. Tests can inject the verifier
 // while exercising the same archive, envelope and restore verification paths.
@@ -145,6 +157,23 @@ struct S3Config {
     secret_key: String,
     session_token: Option<String>,
     prefix: String,
+    parts_above: u64,
+    part_bytes: u64,
+}
+
+/// What a request to the store carries.
+enum S3Body<'a> {
+    Empty,
+    Text(String),
+    /// Read from the file as it is sent, so its digest has to be known before.
+    Upload(FilePart<'a>),
+}
+
+/// A stretch of a file, and the digest of just that.
+struct FilePart<'a> {
+    path: &'a Path,
+    offset: u64,
+    digest: FileDigest,
 }
 
 impl S3Config {
@@ -175,6 +204,8 @@ impl S3Config {
                 .unwrap_or_else(|| "cognia".into())
                 .trim_matches('/')
                 .to_owned(),
+            parts_above: S3_PARTS_ABOVE,
+            part_bytes: S3_PART_BYTES,
         }))
     }
 
@@ -213,12 +244,121 @@ impl S3Config {
 
     /// Upload the archive at `path`, whose digest and size are `file`.
     async fn put(&self, key: &str, path: &Path, file: &FileDigest) -> Result<(), String> {
+        if file.size_bytes > self.parts_above {
+            return self.put_in_parts(key, path, file.size_bytes).await;
+        }
         let url = self.object_url(key)?;
-        let response = self
-            .signed_request(reqwest::Method::PUT, url, Some((path, file)))
-            .await?;
+        let body = S3Body::Upload(FilePart { path, offset: 0, digest: file.clone() });
+        let response = self.signed_request(reqwest::Method::PUT, url, body).await?;
         if !response.status().is_success() {
             return Err(format!("S3 PUT failed with {}", response.status()));
+        }
+        Ok(())
+    }
+
+    /// The object appears only once every part has arrived. Until then the
+    /// store keeps, and charges for, what it has, so a failed upload is
+    /// withdrawn.
+    async fn put_in_parts(&self, key: &str, path: &Path, size: u64) -> Result<(), String> {
+        let mut url = self.object_url(key)?;
+        url.set_query(Some("uploads="));
+        let response = self.signed_request(reqwest::Method::POST, url, S3Body::Empty).await?;
+        let status = response.status();
+        let answer = response.text().await.map_err(|error| format!("read S3 answer: {error}"))?;
+        if !status.is_success() {
+            return Err(format!("S3 refused an upload in parts with {status}"));
+        }
+        let upload_id = xml_text(&answer, "UploadId")
+            .ok_or("S3 did not name the upload it started")?;
+        let result = self.send_parts(key, path, size, &upload_id).await;
+        if result.is_err() {
+            if let Err(error) = self.withdraw(key, &upload_id).await {
+                tracing::warn!(%error, key, "an unfinished backup upload is left in the object store");
+            }
+        }
+        result
+    }
+
+    async fn send_parts(&self, key: &str, path: &Path, size: u64, upload_id: &str) -> Result<(), String> {
+        let part_bytes = self.part_bytes.max(size.div_ceil(S3_MOST_PARTS));
+        let mut listed = String::from("<CompleteMultipartUpload>");
+        for (index, offset) in (0..size).step_by(usize::try_from(part_bytes).map_err(|_| "backup part is too large")?).enumerate() {
+            let number = index + 1;
+            let length = part_bytes.min(size - offset);
+            let etag = self.send_part(key, path, offset, length, number, upload_id).await?;
+            listed.push_str(&format!(
+                "<Part><PartNumber>{number}</PartNumber><ETag>{}</ETag></Part>",
+                xml_escape(&etag)
+            ));
+        }
+        listed.push_str("</CompleteMultipartUpload>");
+        let mut url = self.object_url(key)?;
+        url.set_query(Some(&format!("uploadId={}", percent_encode(upload_id))));
+        let response = self.signed_request(reqwest::Method::POST, url, S3Body::Text(listed)).await?;
+        let status = response.status();
+        let answer = response.text().await.map_err(|error| format!("read S3 answer: {error}"))?;
+        // S3 may have answered 200 before it found out that it cannot.
+        if !status.is_success() || answer.contains("<Error>") {
+            let code = xml_text(&answer, "Code").unwrap_or_else(|| status.to_string());
+            return Err(format!("S3 could not put the uploaded parts together: {code}"));
+        }
+        Ok(())
+    }
+
+    /// Upload one part and return the tag the store gives it. A part may be
+    /// sent again: the last one under its number counts.
+    async fn send_part(
+        &self,
+        key: &str,
+        path: &Path,
+        offset: u64,
+        length: u64,
+        number: usize,
+        upload_id: &str,
+    ) -> Result<String, String> {
+        let digest = {
+            let path = path.to_owned();
+            tokio::task::spawn_blocking(move || sha256_range(&path, offset, length))
+                .await
+                .map_err(|error| format!("backup hashing worker panicked: {error}"))??
+        };
+        let mut url = self.object_url(key)?;
+        url.set_query(Some(&format!("partNumber={number}&uploadId={}", percent_encode(upload_id))));
+        let mut waits = S3_PART_RETRIES.iter();
+        loop {
+            let body = S3Body::Upload(FilePart { path, offset, digest: digest.clone() });
+            let (error, again) = match self.signed_request(reqwest::Method::PUT, url.clone(), body).await {
+                Ok(response) if response.status().is_success() => {
+                    return response
+                        .headers()
+                        .get(reqwest::header::ETAG)
+                        .and_then(|tag| tag.to_str().ok())
+                        .map(str::to_owned)
+                        .ok_or_else(|| "S3 gave an uploaded part no tag".into());
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    let passing = status.is_server_error() || matches!(status.as_u16(), 408 | 429);
+                    (format!("S3 refused part {number} of the backup with {status}"), passing)
+                }
+                Err(error) => (format!("part {number} of the backup: {error}"), true),
+            };
+            match waits.next().filter(|_| again) {
+                Some(wait) => {
+                    tracing::warn!(%error, retry_in = ?wait, "a backup part was not uploaded");
+                    tokio::time::sleep(*wait).await;
+                }
+                None => return Err(error),
+            }
+        }
+    }
+
+    async fn withdraw(&self, key: &str, upload_id: &str) -> Result<(), String> {
+        let mut url = self.object_url(key)?;
+        url.set_query(Some(&format!("uploadId={}", percent_encode(upload_id))));
+        let response = self.signed_request(reqwest::Method::DELETE, url, S3Body::Empty).await?;
+        if !response.status().is_success() {
+            return Err(format!("S3 DELETE failed with {}", response.status()));
         }
         Ok(())
     }
@@ -226,7 +366,7 @@ impl S3Config {
     async fn get(&self, key: &str) -> Result<reqwest::Response, String> {
         let url = self.object_url(key)?;
         let response = self
-            .signed_request(reqwest::Method::GET, url, None)
+            .signed_request(reqwest::Method::GET, url, S3Body::Empty)
             .await?;
         if !response.status().is_success() {
             return Err(format!("S3 GET failed with {}", response.status()));
@@ -263,7 +403,7 @@ impl S3Config {
     async fn size(&self, key: &str) -> Result<Option<u64>, String> {
         let url = self.object_url(key)?;
         let response = self
-            .signed_request(reqwest::Method::HEAD, url, None)
+            .signed_request(reqwest::Method::HEAD, url, S3Body::Empty)
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -281,18 +421,17 @@ impl S3Config {
         Ok(Some(size))
     }
 
-    /// Send a signed request. An upload's body is read from its file as it is
-    /// sent, so its digest has to be known before.
     async fn signed_request(
         &self,
         method: reqwest::Method,
         url: Url,
-        upload: Option<(&Path, &FileDigest)>,
+        body: S3Body<'_>,
     ) -> Result<reqwest::Response, String> {
         let now = Utc::now();
-        let body_hash = match upload {
-            Some((_, file)) => file.sha256.clone(),
-            None => hex::encode(Sha256::digest([])),
+        let body_hash = match &body {
+            S3Body::Empty => hex::encode(Sha256::digest([])),
+            S3Body::Text(text) => hex::encode(Sha256::digest(text)),
+            S3Body::Upload(part) => part.digest.sha256.clone(),
         };
         let signed = sign_v4(
             &method,
@@ -309,7 +448,7 @@ impl S3Config {
             .no_proxy();
         // reqwest's read timeout also runs while a request body is sent, so it
         // would end every upload longer than itself.
-        if upload.is_none() {
+        if matches!(body, S3Body::Empty) {
             client = client.read_timeout(S3_IDLE_TIMEOUT);
         }
         let mut request = client
@@ -319,15 +458,19 @@ impl S3Config {
             .header("x-amz-date", signed.amz_date)
             .header("x-amz-content-sha256", body_hash)
             .header("authorization", signed.authorization);
-        if let Some((path, file)) = upload {
-            let body = tokio::fs::File::open(path)
-                .await
-                .map_err(|error| format!("read backup for upload: {error}"))?;
-            request = request
-                // S3 refuses an upload that does not say its length.
-                .header(reqwest::header::CONTENT_LENGTH, file.size_bytes)
-                .timeout(S3_UPLOAD_TIMEOUT + Duration::from_secs(file.size_bytes >> 20))
-                .body(body);
+        match body {
+            S3Body::Empty => {}
+            S3Body::Text(text) => request = request.timeout(S3_COMPLETE_TIMEOUT).body(text),
+            S3Body::Upload(FilePart { path, offset, digest }) => {
+                let read = |error| format!("read backup for upload: {error}");
+                let mut file = tokio::fs::File::open(path).await.map_err(read)?;
+                file.seek(std::io::SeekFrom::Start(offset)).await.map_err(read)?;
+                request = request
+                    // S3 refuses an upload that does not say its length.
+                    .header(reqwest::header::CONTENT_LENGTH, digest.size_bytes)
+                    .timeout(S3_UPLOAD_TIMEOUT + Duration::from_secs(digest.size_bytes >> 20))
+                    .body(reqwest::Body::wrap_stream(chunks_of(file, digest.size_bytes)));
+            }
         }
         if let Some(token) = &self.session_token {
             request = request.header("x-amz-security-token", token);
@@ -337,6 +480,36 @@ impl S3Config {
             .await
             .map_err(|error| format!("S3 request: {error}"))
     }
+}
+
+/// The next `length` bytes of `file`, a piece at a time.
+fn chunks_of(
+    file: tokio::fs::File,
+    length: u64,
+) -> impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>> {
+    futures_util::stream::try_unfold(file.take(length), |mut file| async move {
+        let mut chunk = bytes::BytesMut::with_capacity(64 * 1024);
+        let count = file.read_buf(&mut chunk).await?;
+        Ok((count > 0).then(|| (chunk.freeze(), file)))
+    })
+}
+
+/// The text of the first `<name>` in an S3 answer. Their answers are flat and
+/// name each of these once.
+fn xml_text(answer: &str, name: &str) -> Option<String> {
+    let (_, rest) = answer.split_once(&format!("<{name}>"))?;
+    let (text, _) = rest.split_once(&format!("</{name}>"))?;
+    Some(
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 async fn next_chunk(response: &mut reqwest::Response) -> Result<Option<bytes::Bytes>, String> {
@@ -1544,14 +1717,22 @@ fn verify_opened_archive<R: Read + Seek>(
     Ok(())
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct FileDigest {
     sha256: String,
     size_bytes: u64,
 }
 
 fn sha256_file(path: &Path) -> Result<FileDigest, String> {
+    sha256_range(path, 0, u64::MAX)
+}
+
+/// The digest of at most `length` bytes of the file, from `offset` on.
+fn sha256_range(path: &Path, offset: u64, length: u64) -> Result<FileDigest, String> {
     let mut file = File::open(path).map_err(|error| format!("open file for hashing: {error}"))?;
+    file.seek(std::io::SeekFrom::Start(offset))
+        .map_err(|error| format!("open file for hashing: {error}"))?;
+    let mut file = file.take(length);
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut total = 0_u64;
@@ -3261,6 +3442,8 @@ mod tests {
             secret_key: "secret".into(),
             session_token: None,
             prefix: "tenant one".into(),
+            parts_above: S3_PARTS_ABOVE,
+            part_bytes: S3_PART_BYTES,
         };
         assert_eq!(
             base.object_url(&base.object_key("backup-1"))
@@ -3296,6 +3479,14 @@ mod tests {
         status: Option<u16>,
         /// Change one byte of everything that is read back.
         corrupt: bool,
+        /// Uploads in parts that are neither completed nor withdrawn.
+        uploads: std::collections::BTreeMap<String, std::collections::BTreeMap<usize, Vec<u8>>>,
+        /// Refuse this part with this status so many times.
+        refuse_part: Option<(usize, u16, usize)>,
+        /// Answer 200 to a completion and say in the body that it failed.
+        incomplete: bool,
+        /// Every request's method, query and body length.
+        log: Vec<(String, usize)>,
         events: Option<Arc<Mutex<Vec<&'static str>>>>,
     }
 
@@ -3328,6 +3519,13 @@ mod tests {
         ) -> axum::response::Response {
             use axum::http::{Method, StatusCode};
             use axum::response::IntoResponse as _;
+            let query = parts.uri.query().unwrap_or_default().to_owned();
+            state.log.push((format!("{} {query}", parts.method), body.len()));
+            assert_eq!(
+                parts.headers["x-amz-content-sha256"],
+                hex::encode(Sha256::digest(&body)).as_str(),
+                "S3 refuses a body other than the signed one"
+            );
             state.requests.push((parts.method.clone(), parts.headers));
             if let Some(events) = &state.events {
                 events.lock().unwrap().push("publish");
@@ -3336,6 +3534,9 @@ mod tests {
                 return StatusCode::from_u16(status).unwrap().into_response();
             }
             let key = parts.uri.path().to_owned();
+            if !query.is_empty() {
+                return Self::answer_about_parts(state, &parts.method, key, &query, &body);
+            }
             if parts.method == Method::PUT {
                 state.objects.insert(key, body.to_vec());
                 return StatusCode::OK.into_response();
@@ -3349,6 +3550,59 @@ mod tests {
             object.into_response()
         }
 
+        fn answer_about_parts(
+            state: &mut ObjectStoreState,
+            method: &axum::http::Method,
+            key: String,
+            query: &str,
+            body: &[u8],
+        ) -> axum::response::Response {
+            use axum::http::{Method, StatusCode};
+            use axum::response::IntoResponse as _;
+            // An id with characters that mean something in a URL and in XML.
+            const ID: &str = "up/load+1&<2>";
+            if query == "uploads=" {
+                assert_eq!(method, Method::POST);
+                state.uploads.insert(ID.into(), Default::default());
+                return format!("<InitiateMultipartUploadResult><UploadId>{}</UploadId></InitiateMultipartUploadResult>", xml_escape(ID))
+                    .into_response();
+            }
+            let query: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(query.replace('+', "%2B").as_bytes()).into_owned().collect();
+            let id = query["uploadId"].clone();
+            let number = query.get("partNumber").map(|number| number.parse::<usize>().unwrap());
+            if method == Method::DELETE {
+                assert!(state.uploads.remove(&id).is_some());
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            let Some(parts) = state.uploads.get_mut(&id) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if let Some(number) = number {
+                if let Some((refused, status, times)) = &mut state.refuse_part {
+                    if *refused == number && *times > 0 {
+                        *times -= 1;
+                        return StatusCode::from_u16(*status).unwrap().into_response();
+                    }
+                }
+                parts.insert(number, body.to_vec());
+                return ([("etag", format!("\"tag-{number}\""))], "").into_response();
+            }
+            if state.incomplete {
+                return "<?xml version=\"1.0\"?><Error><Code>InternalError</Code></Error>".into_response();
+            }
+            let listed = String::from_utf8(body.to_vec()).unwrap();
+            let expected: String = parts
+                .keys()
+                .map(|number| format!("<Part><PartNumber>{number}</PartNumber><ETag>\"tag-{number}\"</ETag></Part>"))
+                .collect();
+            assert_eq!(listed, format!("<CompleteMultipartUpload>{expected}</CompleteMultipartUpload>"));
+            let object = parts.values().flatten().copied().collect();
+            state.uploads.remove(&id);
+            state.objects.insert(key, object);
+            "<CompleteMultipartUploadResult/>".into_response()
+        }
+
         fn config(&self) -> S3Config {
             S3Config {
                 endpoint: Url::parse(&format!("http://{}", self.address)).unwrap(),
@@ -3359,6 +3613,8 @@ mod tests {
                 secret_key: "secret".into(),
                 session_token: None,
                 prefix: "cognia".into(),
+                parts_above: S3_PARTS_ABOVE,
+                part_bytes: S3_PART_BYTES,
             }
         }
 
@@ -3446,6 +3702,89 @@ mod tests {
             .filter(|name| !name.ends_with(".cgbk"))
             .collect::<Vec<_>>();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn an_archive_too_large_for_one_request_is_uploaded_in_parts() {
+        let folder = tempfile::tempdir().unwrap();
+        let archive = folder.path().join("archive.cgbk");
+        let mut content = vec![0_u8; 250_000];
+        rand::fill(&mut content[..]);
+        fs::write(&archive, &content).unwrap();
+        let store = ObjectStore::start().await;
+        let s3 = S3Config { parts_above: 100_000, part_bytes: 100_000, ..store.config() };
+
+        upload_verified(&s3, "large", &archive).await.unwrap();
+        {
+            let state = store.state();
+            assert_eq!(state.objects["/bucket/cognia/large.cgbk"], content);
+            assert!(state.uploads.is_empty());
+            let id = "uploadId=up%2Fload%2B1%26%3C2%3E";
+            let log: Vec<_> = state.log.iter().map(|(request, length)| (request.as_str(), *length)).collect();
+            assert_eq!(log[0], ("POST uploads=", 0));
+            assert_eq!(log[1], (format!("PUT partNumber=1&{id}").as_str(), 100_000));
+            assert_eq!(log[2], (format!("PUT partNumber=2&{id}").as_str(), 100_000));
+            assert_eq!(log[3], (format!("PUT partNumber=3&{id}").as_str(), 50_000));
+            assert_eq!(log[4].0, format!("POST {id}"));
+            assert_eq!(log[5..], [("GET ", 0)], "it is read back like any other");
+            assert_eq!(state.requests[1].1["content-length"], "100000");
+        }
+
+        // A passing refusal costs one part.
+        store.state().refuse_part = Some((2, 503, 1));
+        store.state().log.clear();
+        upload_verified(&s3, "again", &archive).await.unwrap();
+        assert_eq!(store.state().objects["/bucket/cognia/again.cgbk"], content);
+        assert_eq!(store.state().log.iter().filter(|(request, _)| request.starts_with("PUT")).count(), 4);
+
+        // A lasting one ends the upload, and leaves nothing to pay for.
+        store.state().refuse_part = Some((3, 403, 1));
+        let refused = upload_verified(&s3, "refused", &archive).await.unwrap_err();
+        assert!(refused.contains("part 3") && refused.contains("403"), "{refused}");
+        store.state().incomplete = true;
+        let torn = upload_verified(&s3, "torn", &archive).await.unwrap_err();
+        assert!(torn.contains("InternalError"), "{torn}");
+        let state = store.state();
+        assert!(state.uploads.is_empty(), "both were withdrawn");
+        assert_eq!(state.objects.len(), 2);
+    }
+
+    #[test]
+    fn a_part_grows_when_the_archive_would_need_too_many() {
+        let parts = |size: u64| {
+            let part = S3_PART_BYTES.max(size.div_ceil(S3_MOST_PARTS));
+            (part, size.div_ceil(part))
+        };
+        assert_eq!(parts(5 << 30), (S3_PART_BYTES, 20));
+        assert_eq!(parts(S3_PART_BYTES * S3_MOST_PARTS), (S3_PART_BYTES, S3_MOST_PARTS));
+        let (part, count) = parts(S3_PART_BYTES * S3_MOST_PARTS + 1);
+        assert!(part > S3_PART_BYTES && count <= S3_MOST_PARTS);
+    }
+
+    /// Run against a real store, configured the way the server is:
+    /// `COGNIA_S3_ENDPOINT`, `COGNIA_S3_BUCKET`, `COGNIA_S3_ACCESS_KEY_FILE` …
+    #[tokio::test]
+    #[ignore = "needs a reachable S3-compatible store (COGNIA_S3_*)"]
+    async fn a_real_store_takes_a_backup_in_parts() {
+        cognia_net::proxy_config::ensure_crypto_provider();
+        let folder = tempfile::tempdir().unwrap();
+        let archive = folder.path().join("archive.cgbk");
+        // The smallest part S3 allows before the last one is 5 MiB.
+        let mut content = vec![0_u8; (12 << 20) + 7];
+        rand::fill(&mut content[..]);
+        fs::write(&archive, &content).unwrap();
+        let s3 = S3Config {
+            parts_above: 5 << 20,
+            part_bytes: 5 << 20,
+            ..S3Config::from_env().await.unwrap().expect("COGNIA_S3_ENDPOINT")
+        };
+        upload_verified(&s3, "parts-check", &archive).await.unwrap();
+        assert_eq!(s3.size(&s3.object_key("parts-check")).await.unwrap(), Some(content.len() as u64));
+        // A part below the minimum is refused only at the end, and withdrawn.
+        let small = S3Config { part_bytes: 1 << 20, ..s3 };
+        let refused = upload_verified(&small, "parts-refused", &archive).await.unwrap_err();
+        assert!(refused.contains("EntityTooSmall"), "{refused}");
+        assert_eq!(small.size(&small.object_key("parts-refused")).await.unwrap(), None);
     }
 
     /// The object store may hold the good copy of a recovery point whose local

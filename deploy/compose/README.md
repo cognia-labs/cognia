@@ -127,6 +127,13 @@ destination first, which needs room for the archive and the restored data
 together. The Servers page offers the same choice when it asks to confirm a
 restore.
 
+An archive over 1 GiB is uploaded in parts of 256 MiB, and a part that fails is
+sent again on its own. That needs the same bucket permission as a single upload
+(`s3:PutObject`), plus `s3:AbortMultipartUpload` to take back the parts of an
+upload that failed. A server that is stopped in the middle cannot take them back,
+so give the bucket a lifecycle rule that removes unfinished uploads
+(`AbortIncompleteMultipartUpload`) after a few days.
+
 A personal always-on host at home does not need this overlay: the base `server`
 profile with `init` is the BYO path (ADR-0224).
 
