@@ -88,8 +88,12 @@ axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 base64.workspace = true
 bytes.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+# The two primitives `aes-gcm` is made of: a backup archive is encrypted as a
+# stream (src/backup/envelope.rs). Same releases as aes-gcm 0.11 uses.
+ctr = "0.10"
 flate2.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+ghash = "0.6"
 hex.workspace = true
 hmac.workspace = true
 hyper = { version = "1", features = ["client", "http1"] }
@@ -103,7 +107,7 @@ reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream"
 rusqlite = { workspace = true, features = ["backup", "bundled"] }
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_urlencoded = "0.7"
 sha1 = "0.11"
 sha2.workspace = true

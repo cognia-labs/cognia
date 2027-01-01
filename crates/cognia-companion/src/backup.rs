@@ -3,35 +3,35 @@
 //! The transport speaks the S3 HTTP contract directly with SigV4, so AWS,
 //! MinIO, R2, and other S3-compatible endpoints share one implementation.
 
-use aes_gcm::aead::{AeadInOut, KeyInit as AeadKeyInit};
-use aes_gcm::{Aes256Gcm, Nonce, Tag};
+mod envelope;
+
 use chrono::{DateTime, Utc};
 use cognia_core::process_probe::background_command;
+use envelope::{OpenedArchive, Sealer};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
 use rusqlite::{backup::Backup, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use tar::{Archive, Builder};
 use tempfile::Builder as TempBuilder;
+use tokio::io::AsyncWriteExt as _;
 use url::Url;
 
-const ENVELOPE_MAGIC: &[u8; 5] = b"CGBK1";
-const DESKTOP_ENVELOPE_MAGIC: &[u8; 5] = b"CGDH1";
-const DESKTOP_KDF_SALT_LEN: usize = 16;
 const DESKTOP_KDF_ITERATIONS: u32 = 210_000;
-const DESKTOP_MIN_KDF_ITERATIONS: u32 = 1;
-const DESKTOP_MAX_KDF_ITERATIONS: u32 = 5_000_000;
-const NONCE_LEN: usize = 12;
-const TAG_LEN: usize = 16;
 const RESTORE_STAGING_PREFIX: &str = ".cognia-restore-";
 const BACKUP_SCHEMA: u32 = 1;
+/// A download that sends nothing for this long has stopped. A large archive may
+/// take hours in all.
+const S3_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// An upload gets this long, and a second more for each MiB.
+const S3_UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 // The brain owns its codecs and recovery rules. Tests can inject the verifier
 // while exercising the same archive, envelope and restore verification paths.
@@ -208,38 +208,89 @@ impl S3Config {
         Ok(url)
     }
 
-    async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), String> {
+    /// Upload the archive at `path`, whose digest and size are `file`.
+    async fn put(&self, key: &str, path: &Path, file: &FileDigest) -> Result<(), String> {
         let url = self.object_url(key)?;
-        let response = self.signed_request(reqwest::Method::PUT, url, body).await?;
+        let response = self
+            .signed_request(reqwest::Method::PUT, url, Some((path, file)))
+            .await?;
         if !response.status().is_success() {
             return Err(format!("S3 PUT failed with {}", response.status()));
         }
         Ok(())
     }
 
-    async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
+    async fn get(&self, key: &str) -> Result<reqwest::Response, String> {
         let url = self.object_url(key)?;
         let response = self
-            .signed_request(reqwest::Method::GET, url, Vec::new())
+            .signed_request(reqwest::Method::GET, url, None)
             .await?;
         if !response.status().is_success() {
             return Err(format!("S3 GET failed with {}", response.status()));
         }
-        response
-            .bytes()
-            .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| format!("read S3 object: {error}"))
+        Ok(response)
     }
 
+    /// Read the object back for its digest, without keeping it.
+    async fn digest(&self, key: &str) -> Result<FileDigest, String> {
+        let mut response = self.get(key).await?;
+        let mut hasher = Sha256::new();
+        let mut size_bytes = 0;
+        while let Some(chunk) = next_chunk(&mut response).await? {
+            hasher.update(&chunk);
+            size_bytes += chunk.len() as u64;
+        }
+        Ok(FileDigest {
+            sha256: hex::encode(hasher.finalize()),
+            size_bytes,
+        })
+    }
+
+    async fn download(&self, key: &str, path: &Path) -> Result<(), String> {
+        let mut response = self.get(key).await?;
+        let write = |error: std::io::Error| format!("write downloaded backup: {error}");
+        let mut file = tokio::fs::File::create_new(path).await.map_err(write)?;
+        while let Some(chunk) = next_chunk(&mut response).await? {
+            file.write_all(&chunk).await.map_err(write)?;
+        }
+        file.sync_all().await.map_err(write)
+    }
+
+    /// The object's size, or `None` when the store has no such object.
+    async fn size(&self, key: &str) -> Result<Option<u64>, String> {
+        let url = self.object_url(key)?;
+        let response = self
+            .signed_request(reqwest::Method::HEAD, url, None)
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(format!("S3 HEAD failed with {}", response.status()));
+        }
+        // A HEAD answer has no body, so reqwest's own length is zero.
+        let size = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|length| length.to_str().ok())
+            .and_then(|length| length.parse().ok())
+            .ok_or("S3 HEAD did not give the object's size")?;
+        Ok(Some(size))
+    }
+
+    /// Send a signed request. An upload's body is read from its file as it is
+    /// sent, so its digest has to be known before.
     async fn signed_request(
         &self,
         method: reqwest::Method,
         url: Url,
-        body: Vec<u8>,
+        upload: Option<(&Path, &FileDigest)>,
     ) -> Result<reqwest::Response, String> {
         let now = Utc::now();
-        let body_hash = hex::encode(Sha256::digest(&body));
+        let body_hash = match upload {
+            Some((_, file)) => file.sha256.clone(),
+            None => hex::encode(Sha256::digest([])),
+        };
         let signed = sign_v4(
             &method,
             &url,
@@ -250,18 +301,31 @@ impl S3Config {
             &self.secret_key,
             self.session_token.as_deref(),
         )?;
-        let client = reqwest::Client::builder()
+        let mut client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
-            .no_proxy()
-            .build()
-            .map_err(|error| format!("build S3 client: {error}"))?;
+            .no_proxy();
+        // reqwest's read timeout also runs while a request body is sent, so it
+        // would end every upload longer than itself.
+        if upload.is_none() {
+            client = client.read_timeout(S3_IDLE_TIMEOUT);
+        }
         let mut request = client
+            .build()
+            .map_err(|error| format!("build S3 client: {error}"))?
             .request(method, url)
             .header("x-amz-date", signed.amz_date)
             .header("x-amz-content-sha256", body_hash)
-            .header("authorization", signed.authorization)
-            .body(body);
+            .header("authorization", signed.authorization);
+        if let Some((path, file)) = upload {
+            let body = tokio::fs::File::open(path)
+                .await
+                .map_err(|error| format!("read backup for upload: {error}"))?;
+            request = request
+                // S3 refuses an upload that does not say its length.
+                .header(reqwest::header::CONTENT_LENGTH, file.size_bytes)
+                .timeout(S3_UPLOAD_TIMEOUT + Duration::from_secs(file.size_bytes >> 20))
+                .body(body);
+        }
         if let Some(token) = &self.session_token {
             request = request.header("x-amz-security-token", token);
         }
@@ -270,6 +334,31 @@ impl S3Config {
             .await
             .map_err(|error| format!("S3 request: {error}"))
     }
+}
+
+async fn next_chunk(response: &mut reqwest::Response) -> Result<Option<bytes::Bytes>, String> {
+    response
+        .chunk()
+        .await
+        .map_err(|error| format!("read S3 object: {error}"))
+}
+
+/// Upload the archive at `path`, already verified, and make sure that the store
+/// gives the same bytes back: a copy that differs in none needs no second
+/// verification.
+async fn upload_verified(s3: &S3Config, backup_id: &str, path: &Path) -> Result<(), String> {
+    let local = {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || sha256_file(&path))
+            .await
+            .map_err(|error| format!("backup hashing worker panicked: {error}"))??
+    };
+    let object_key = s3.object_key(backup_id);
+    s3.put(&object_key, path, &local).await?;
+    if s3.digest(&object_key).await? != local {
+        return Err("the object store returned other bytes than the uploaded backup".into());
+    }
+    Ok(())
 }
 
 struct SignedHeaders {
@@ -347,7 +436,8 @@ pub fn preflight_online_backup(backup_id: &str) -> Result<(), String> {
 /// Create a verified backup, invoking `on_snapshot_complete` immediately after
 /// the consistent point-in-time staging snapshot finishes (before archive
 /// verification, compression, encryption, local readback, and S3 upload) so
-/// online backups can release the write-pause barrier early.
+/// online backups can release the write-pause barrier early. Brain binaries are
+/// copied after it: see [`copy_brain_binaries`].
 pub async fn create_backup_with_snapshot_hook<H>(
     data_dir: &Path,
     backup_id: &str,
@@ -372,149 +462,72 @@ where
         backup_id,
         &key_version,
         &key,
-        |envelope| async move {
-            if let Some(s3) = s3 {
-                let object_key = s3.object_key(backup_id);
-                s3.put(&object_key, envelope).await?;
-                Ok(Some(s3.get(&object_key).await?))
-            } else {
-                Ok(None)
-            }
-        },
+        s3.as_ref(),
         Arc::new(verify_brain_root),
         on_snapshot_complete,
     )
     .await
 }
 
-#[cfg(test)]
-async fn create_verified_backup<F, Fut>(
+async fn create_verified_backup_with_hook<H>(
     data_dir: &Path,
     backup_id: &str,
     key_version: &str,
     key: &[u8; 32],
-    publish: F,
-) -> Result<BackupResult, String>
-where
-    F: FnOnce(Vec<u8>) -> Fut,
-    Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
-{
-    create_verified_backup_with_hook(
-        data_dir,
-        backup_id,
-        key_version,
-        key,
-        publish,
-        Arc::new(verify_brain_root),
-        || {},
-    )
-    .await
-}
-
-#[cfg(test)]
-async fn create_verified_backup_with_verifier<F, Fut>(
-    data_dir: &Path,
-    backup_id: &str,
-    key_version: &str,
-    key: &[u8; 32],
-    publish: F,
-    verifier: Arc<BrainVerifier>,
-) -> Result<BackupResult, String>
-where
-    F: FnOnce(Vec<u8>) -> Fut,
-    Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
-{
-    create_verified_backup_with_hook(
-        data_dir,
-        backup_id,
-        key_version,
-        key,
-        publish,
-        verifier,
-        || {},
-    )
-    .await
-}
-
-async fn create_verified_backup_with_hook<F, Fut, H>(
-    data_dir: &Path,
-    backup_id: &str,
-    key_version: &str,
-    key: &[u8; 32],
-    publish: F,
+    s3: Option<&S3Config>,
     verifier: Arc<BrainVerifier>,
     on_snapshot_complete: H,
 ) -> Result<BackupResult, String>
 where
-    F: FnOnce(Vec<u8>) -> Fut,
-    Fut: std::future::Future<Output = Result<Option<Vec<u8>>, String>>,
     H: FnOnce() + Send + 'static,
 {
-    let data_dir_owned = data_dir.to_owned();
+    let data_dir = data_dir.to_owned();
     let backup_id_owned = backup_id.to_owned();
-    let key_version_owned = key_version.to_owned();
-    let key_copy = *key;
-    let verifier_for_build = Arc::clone(&verifier);
-    let (envelope, manifest_hash, size_bytes, created_at) = tokio::task::spawn_blocking(
-        move || -> Result<(Vec<u8>, String, i64, DateTime<Utc>), String> {
-            let cache_dir = data_dir_owned.join("backups");
+    let key_version = key_version.to_owned();
+    let key = *key;
+    let (local_path, manifest_hash, size_bytes, created_at) = tokio::task::spawn_blocking(
+        move || -> Result<(PathBuf, String, u64, DateTime<Utc>), String> {
+            let cache_dir = data_dir.join("backups");
             fs::create_dir_all(&cache_dir)
                 .map_err(|error| format!("create backup cache: {error}"))?;
-            let archive = build_archive_with_roots_and_hook(
-                &data_dir_owned,
+            let local_path = cache_dir.join(format!("{backup_id_owned}.cgbk"));
+            let file = new_archive_file(&local_path)?;
+            let BuiltArchive {
+                archive,
+                manifest_bytes,
+                manifest,
+                ..
+            } = build_archive_with_roots_and_hook(
+                &data_dir,
                 &[],
                 &backup_id_owned,
-                &key_version_owned,
+                &key_version,
                 VerifyMode::HeadlessHost,
-                verifier_for_build.as_ref(),
+                verifier.as_ref(),
+                Sealer::host(file.as_file(), &key, &key_version)?,
                 on_snapshot_complete,
             )?;
-            let manifest_hash = hex::encode(Sha256::digest(&archive.manifest_bytes));
-            let envelope = encrypt_archive(archive.archive_bytes, &key_copy, &key_version_owned)?;
-            let local_path = cache_dir.join(format!("{backup_id_owned}.cgbk"));
-            atomic_write(&local_path, &envelope.parts())?;
-            drop(envelope);
-            let read_written =
-                || fs::read(&local_path).map_err(|error| format!("read written backup: {error}"));
-            let local_bytes = read_written()?;
-            let size_bytes = i64::try_from(local_bytes.len()).unwrap_or(i64::MAX);
-            verify_backup_envelope_with_verifier(
-                local_bytes,
-                &key_copy,
+            archive
+                .finish()
+                .map_err(|error| format!("write backup: {error}"))?;
+            let manifest_hash = hex::encode(Sha256::digest(&manifest_bytes));
+            let size_bytes = verify_backup_file(
+                file.path(),
+                &key,
                 &backup_id_owned,
                 &manifest_hash,
                 VerifyMode::HeadlessHost,
-                verifier_for_build.as_ref(),
+                verifier.as_ref(),
             )?;
-            // Verification decrypted its copy in place. An upload is verified
-            // again from what the object store returns.
-            Ok((
-                read_written()?,
-                manifest_hash,
-                size_bytes,
-                archive.manifest.created_at,
-            ))
+            publish_archive_file(file, &local_path)?;
+            Ok((local_path, manifest_hash, size_bytes, manifest.created_at))
         },
     )
     .await
     .map_err(|error| format!("backup worker panicked: {error}"))??;
 
-    let kind = if let Some(uploaded) = publish(envelope).await? {
-        let backup_id_owned = backup_id.to_owned();
-        let manifest_hash_owned = manifest_hash.clone();
-        let key_copy = *key;
-        tokio::task::spawn_blocking(move || {
-            verify_backup_envelope_with_verifier(
-                uploaded,
-                &key_copy,
-                &backup_id_owned,
-                &manifest_hash_owned,
-                VerifyMode::HeadlessHost,
-                verifier.as_ref(),
-            )
-        })
-        .await
-        .map_err(|error| format!("backup verification worker panicked: {error}"))??;
+    let kind = if let Some(s3) = s3 {
+        upload_verified(s3, backup_id, &local_path).await?;
         "object-store"
     } else {
         "local"
@@ -524,7 +537,7 @@ where
         id: backup_id.to_owned(),
         kind: kind.into(),
         manifest_sha256: manifest_hash,
-        size_bytes,
+        size_bytes: i64::try_from(size_bytes).unwrap_or(i64::MAX),
         verified: true,
         created_at,
     }];
@@ -533,17 +546,53 @@ where
     })
 }
 
+/// Which copy of a recovery point a restore reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RestoreSource {
+    /// The copy in the data directory, or the object store's when there is
+    /// none. A local copy that is there but damaged is refused: taking the
+    /// other one is the operator's decision.
+    #[default]
+    LocalFirst,
+    /// The object store's copy, whatever the data directory holds.
+    ObjectStore,
+}
+
+/// Why a restore failed, so that only a copy at fault sends the operator to
+/// the other one.
+enum RestoreFailure {
+    /// The copy itself is damaged or is not the recovery point it is named as.
+    Copy(String),
+    Other(String),
+}
+
+impl From<String> for RestoreFailure {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl RestoreFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Copy(error) | Self::Other(error) => error,
+        }
+    }
+}
+
 pub async fn restore_backup(
     data_dir: &Path,
     recovery_point_id: &str,
     destination: &Path,
     read_only_smoke: bool,
+    source: RestoreSource,
 ) -> Result<RestoreResult, String> {
     restore_backup_with_verifier(
         data_dir,
         recovery_point_id,
         destination,
         read_only_smoke,
+        source,
         Arc::new(verify_brain_root),
     )
     .await
@@ -554,6 +603,7 @@ async fn restore_backup_with_verifier(
     recovery_point_id: &str,
     destination: &Path,
     read_only_smoke: bool,
+    source: RestoreSource,
     verifier: Arc<BrainVerifier>,
 ) -> Result<RestoreResult, String> {
     validate_identifier(recovery_point_id)?;
@@ -561,23 +611,71 @@ async fn restore_backup_with_verifier(
     let local_path = data_dir
         .join("backups")
         .join(format!("{recovery_point_id}.cgbk"));
-    let envelope = match tokio::fs::read(&local_path).await {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let s3 = S3Config::from_env().await?.ok_or_else(|| {
-                "recovery point is not cached and S3 is not configured".to_string()
-            })?;
-            s3.get(&s3.object_key(recovery_point_id)).await?
-        }
-        Err(error) => return Err(format!("read recovery point: {error}")),
+    let local = match source {
+        RestoreSource::ObjectStore => None,
+        RestoreSource::LocalFirst => match File::open(&local_path) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                let error = format!("read recovery point: {error}");
+                return Err(refuse_local_copy(recovery_point_id, &local_path, error).await);
+            }
+        },
     };
-    let key_version = envelope_key_version(&envelope)?;
+    let from_local = local.is_some();
+    let (file, staging) = if let Some(file) = local {
+        (file, RestoreStaging::new(&destination)?)
+    } else {
+        let s3 = S3Config::from_env().await?.ok_or(match source {
+            RestoreSource::LocalFirst => "recovery point is not cached and S3 is not configured",
+            RestoreSource::ObjectStore => "restoring from the object store needs S3 configured",
+        })?;
+        log::info!("restoring {recovery_point_id} from the object store");
+        let staging = RestoreStaging::new(&destination)?;
+        // Beside the data it unpacks to: this volume is sized for a restore, a
+        // temporary directory may not be.
+        let download = staging.directory.path().join("download.cgbk");
+        s3.download(&s3.object_key(recovery_point_id), &download)
+            .await?;
+        let file = File::open(&download)
+            .map_err(|error| format!("open downloaded backup: {error}"))?;
+        (file, staging)
+    };
+    let restored = restore_archive_file(
+        file,
+        staging,
+        recovery_point_id,
+        &destination,
+        read_only_smoke,
+        verifier,
+    )
+    .await;
+    match restored {
+        Ok(result) => Ok(result),
+        Err(RestoreFailure::Copy(error)) if from_local => {
+            Err(refuse_local_copy(recovery_point_id, &local_path, error).await)
+        }
+        Err(failure) => Err(failure.into_message()),
+    }
+}
+
+async fn restore_archive_file(
+    file: File,
+    staging: RestoreStaging,
+    recovery_point_id: &str,
+    destination: &Path,
+    read_only_smoke: bool,
+    verifier: Arc<BrainVerifier>,
+) -> Result<RestoreResult, RestoreFailure> {
+    let key_version = envelope::host_key_version(&file).map_err(RestoreFailure::Copy)?;
     let key = load_backup_key(&key_version).await?;
     let recovery_point_id = recovery_point_id.to_owned();
+    let destination = destination.to_owned();
     tokio::task::spawn_blocking(move || {
-        let archive_bytes = decrypt_archive(envelope, &key)?;
-        restore_decrypted_archive(
-            &archive_bytes,
+        let mut archive = OpenedArchive::host(file, &key).map_err(RestoreFailure::Copy)?;
+        restore_opened_archive(
+            &mut archive,
+            staging,
             Some(&recovery_point_id),
             &destination,
             read_only_smoke,
@@ -589,8 +687,27 @@ async fn restore_backup_with_verifier(
     .map_err(|error| format!("restore worker panicked: {error}"))?
 }
 
-fn unpack_backup(bytes: &[u8], root: &Path) -> Result<(), String> {
-    let mut archive = Archive::new(GzDecoder::new(bytes));
+/// The refusal of a damaged local copy, with what the object store holds.
+async fn refuse_local_copy(recovery_point_id: &str, path: &Path, error: String) -> String {
+    let remote = match S3Config::from_env().await {
+        Ok(None) => "no object store is configured, so there is no other copy to restore".into(),
+        Ok(Some(s3)) => match s3.size(&s3.object_key(recovery_point_id)).await {
+            Ok(Some(size)) => format!(
+                "the object store holds a copy of it ({size} bytes): to restore that one, run the same command with --from-object-store"
+            ),
+            Ok(None) => "the object store holds no copy of it".into(),
+            Err(error) => format!("the object store did not say whether it holds a copy: {error}"),
+        },
+        Err(error) => format!("the object store is not usable: {error}"),
+    };
+    format!(
+        "the local copy of recovery point {recovery_point_id} ({}) was refused: {error}; {remote}",
+        path.display()
+    )
+}
+
+fn unpack_backup(archive: impl Read, root: &Path) -> Result<(), String> {
+    let mut archive = Archive::new(GzDecoder::new(archive));
     for entry in archive
         .entries()
         .map_err(|e| format!("read backup archive: {e}"))?
@@ -616,35 +733,55 @@ fn unpack_backup(bytes: &[u8], root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn restore_decrypted_archive(
-    archive_bytes: &[u8],
+/// Where a restore unpacks. Inside a destination that already exists (a
+/// mounted volume, whose parent is often a read-only root, as in the
+/// maintenance containers), else beside it. Either way the restored tree moves
+/// into place by rename, never across filesystems.
+struct RestoreStaging {
+    directory: tempfile::TempDir,
+    into_existing: bool,
+}
+
+impl RestoreStaging {
+    fn new(destination: &Path) -> Result<Self, String> {
+        let into_existing = destination.is_dir();
+        let root = if into_existing {
+            destination
+        } else {
+            let parent = destination
+                .parent()
+                .ok_or_else(|| "restore destination must have a parent".to_string())?;
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("create restore parent: {error}"))?;
+            parent
+        };
+        let directory = TempBuilder::new()
+            .prefix(RESTORE_STAGING_PREFIX)
+            .tempdir_in(root)
+            .map_err(|error| format!("create restore staging: {error}"))?;
+        Ok(Self {
+            directory,
+            into_existing,
+        })
+    }
+}
+
+fn restore_opened_archive<R: Read + Seek>(
+    archive: &mut OpenedArchive<R>,
+    staging: RestoreStaging,
     expected_backup_id: Option<&str>,
     destination: &Path,
     read_only_smoke: bool,
     mode: VerifyMode,
     verifier: &BrainVerifier,
-) -> Result<RestoreResult, String> {
-    // Stage where the data lands: inside a destination that already exists
-    // (a mounted volume, whose parent is often a read-only root, as in the
-    // maintenance containers), else beside it. Either way the restored tree
-    // moves into place by rename, never across filesystems.
-    let into_existing = destination.is_dir();
-    let staging_root = if into_existing {
-        destination.to_owned()
-    } else {
-        let parent = destination
-            .parent()
-            .ok_or_else(|| "restore destination must have a parent".to_string())?;
-        fs::create_dir_all(parent).map_err(|error| format!("create restore parent: {error}"))?;
-        parent.to_owned()
-    };
-    let staging = TempBuilder::new()
-        .prefix(RESTORE_STAGING_PREFIX)
-        .tempdir_in(&staging_root)
-        .map_err(|error| format!("create restore staging: {error}"))?;
+) -> Result<RestoreResult, RestoreFailure> {
+    let RestoreStaging {
+        directory: staging,
+        into_existing,
+    } = staging;
     let unpacked = staging.path().join("unpacked");
     fs::create_dir(&unpacked).map_err(|error| format!("create unpack directory: {error}"))?;
-    unpack_backup(archive_bytes, &unpacked)?;
+    archive.read(|archive| unpack_backup(archive, &unpacked))?;
     let manifest_bytes = fs::read(unpacked.join("manifest.json"))
         .map_err(|error| format!("read backup manifest: {error}"))?;
     let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes)
@@ -652,7 +789,9 @@ fn restore_decrypted_archive(
     if manifest.schema != BACKUP_SCHEMA
         || expected_backup_id.is_some_and(|expected| manifest.backup_id != expected)
     {
-        return Err("backup manifest identity or schema does not match".into());
+        return Err(RestoreFailure::Copy(
+            "backup manifest identity or schema does not match".into(),
+        ));
     }
     let restored_data = unpacked.join("data");
     verify_manifest(&restored_data, &manifest, false)?;
@@ -743,7 +882,7 @@ async fn create_desktop_hot_backup_with_iterations(
     if passphrase.len() < 8 {
         return Err("desktop hot backup passphrase must be at least 8 characters".into());
     }
-    if !(DESKTOP_MIN_KDF_ITERATIONS..=DESKTOP_MAX_KDF_ITERATIONS).contains(&iterations) {
+    if !(envelope::MIN_KDF_ITERATIONS..=envelope::MAX_KDF_ITERATIONS).contains(&iterations) {
         return Err("desktop hot backup KDF iteration count is out of bounds".into());
     }
     if !data_dir.is_dir() {
@@ -780,40 +919,50 @@ async fn create_desktop_hot_backup_with_iterations(
             fs::create_dir_all(parent)
                 .map_err(|error| format!("create desktop backup directory: {error}"))?;
         }
-        let archive = build_archive_with_roots(
+        let file = new_archive_file(&destination_file)?;
+        let BuiltArchive {
+            archive,
+            manifest_bytes,
+            manifest,
+            database_count,
+        } = build_archive_with_roots_and_hook(
             &data_dir,
             &extra_roots,
             &backup_id,
             "passphrase-v1",
             VerifyMode::DesktopHost,
             &verify_brain_root,
+            Sealer::desktop(file.as_file(), passphrase.as_bytes(), iterations)?,
+            || {},
         )?;
-        let manifest_sha256 = hex::encode(Sha256::digest(&archive.manifest_bytes));
-        let envelope =
-            encrypt_desktop_archive(archive.archive_bytes, passphrase.as_bytes(), iterations)?;
-        atomic_write(&destination_file, &envelope.parts())?;
-        drop(envelope);
-        let written = fs::read(&destination_file)
+        archive
+            .finish()
+            .map_err(|error| format!("write desktop backup: {error}"))?;
+        let manifest_sha256 = hex::encode(Sha256::digest(&manifest_bytes));
+        let written = File::open(file.path())
             .map_err(|error| format!("read written desktop backup: {error}"))?;
-        let size_bytes = written.len() as u64;
-        let decrypted = decrypt_desktop_archive(written, passphrase.as_bytes())?;
-        verify_decrypted_archive(
-            &decrypted,
+        let size_bytes = written
+            .metadata()
+            .map_err(|error| format!("inspect written desktop backup: {error}"))?
+            .len();
+        verify_opened_archive(
+            &mut OpenedArchive::desktop(written, passphrase.as_bytes())?,
             &backup_id,
             &manifest_sha256,
             "passphrase-v1",
             VerifyMode::DesktopHost,
             &verify_brain_root,
         )?;
+        publish_archive_file(file, &destination_file)?;
         Ok(DesktopHotBackupReport {
             backup_id,
             archive_path: destination_file,
             manifest_sha256,
             size_bytes,
-            file_count: archive.manifest.files.len(),
-            database_count: archive.database_count,
+            file_count: manifest.files.len(),
+            database_count,
             verified: true,
-            created_at: archive.manifest.created_at,
+            created_at: manifest.created_at,
         })
     })
     .await
@@ -841,17 +990,19 @@ pub async fn restore_desktop_hot_backup(
     let archive_file = archive_file.to_owned();
     let passphrase = passphrase.to_owned();
     tokio::task::spawn_blocking(move || -> Result<RestoreResult, String> {
-        let envelope = fs::read(&archive_file)
+        let file = File::open(&archive_file)
             .map_err(|error| format!("read desktop hot backup: {error}"))?;
-        let archive_bytes = decrypt_desktop_archive(envelope, passphrase.as_bytes())?;
-        restore_decrypted_archive(
-            &archive_bytes,
+        let mut archive = OpenedArchive::desktop(file, passphrase.as_bytes())?;
+        restore_opened_archive(
+            &mut archive,
+            RestoreStaging::new(&destination)?,
             None,
             &destination,
             read_only_smoke,
             VerifyMode::DesktopHost,
             &verify_brain_root,
         )
+        .map_err(RestoreFailure::into_message)
     })
     .await
     .map_err(|error| format!("desktop hot backup restore worker panicked: {error}"))?
@@ -929,72 +1080,43 @@ fn verify_data_directory_with_verifier(
     })
 }
 
-struct BuiltArchive {
-    archive_bytes: Vec<u8>,
+struct BuiltArchive<W> {
+    /// The writer the archive went to, with all of it written.
+    archive: W,
     manifest_bytes: Vec<u8>,
     manifest: BackupManifest,
     database_count: usize,
 }
 
-#[cfg(test)]
-fn build_archive_with_verifier(
-    data_dir: &Path,
-    backup_id: &str,
-    key_version: &str,
-    mode: VerifyMode,
-    verifier: &BrainVerifier,
-) -> Result<BuiltArchive, String> {
-    build_archive_with_roots(data_dir, &[], backup_id, key_version, mode, verifier)
-}
-
-fn build_archive_with_roots(
+#[allow(clippy::too_many_arguments)]
+fn build_archive_with_roots_and_hook<W: Write, H: FnOnce()>(
     data_dir: &Path,
     extra_roots: &[(String, PathBuf)],
     backup_id: &str,
     key_version: &str,
     mode: VerifyMode,
     verifier: &BrainVerifier,
-) -> Result<BuiltArchive, String> {
-    build_archive_with_roots_and_hook(
-        data_dir,
-        extra_roots,
-        backup_id,
-        key_version,
-        mode,
-        verifier,
-        || {},
-    )
-}
-
-fn build_archive_with_roots_and_hook<H: FnOnce()>(
-    data_dir: &Path,
-    extra_roots: &[(String, PathBuf)],
-    backup_id: &str,
-    key_version: &str,
-    mode: VerifyMode,
-    verifier: &BrainVerifier,
+    output: W,
     on_snapshot_complete: H,
-) -> Result<BuiltArchive, String> {
+) -> Result<BuiltArchive<W>, String> {
     let staging = tempfile::tempdir().map_err(|error| format!("create backup staging: {error}"))?;
     let staged_data = staging.path().join("data");
     fs::create_dir(&staged_data).map_err(|error| format!("create staged data: {error}"))?;
-    // Fence GC before taking the brain's database snapshot. Binary bytes are
-    // durable before their references commit, so copying them AFTER SQLite
-    // includes every snapshot reference, even as ordinary writes continue.
-    // The lease prevents GC from deleting a snapshot reference dropped later.
+    // Fence GC before taking the brain's database snapshot.
     let brain_fences = snapshot_brain_databases(data_dir, &staged_data)?;
-    copy_consistent_tree(data_dir, data_dir, &staged_data, mode)?;
+    let mut binaries = copy_consistent_tree(data_dir, &staged_data, mode)?;
     for (prefix, root) in extra_roots {
         let extra_dest = staged_data.join(prefix);
         fs::create_dir_all(&extra_dest)
             .map_err(|error| format!("create staged extra root {prefix}: {error}"))?;
-        copy_consistent_tree(root, root, &extra_dest, mode)?;
+        binaries.extend(copy_consistent_tree(root, &extra_dest, mode)?);
     }
     brain_fences.verify_accounts(data_dir)?;
-    drop(brain_fences);
-    // The staged copy is now self-contained and consistent; release online
-    // write-pause barriers before verification, compression, encryption, and S3 I/O.
+    // Everything that can change is staged: release online write-pause barriers
+    // before the brain binaries, verification, compression, encryption and S3.
     on_snapshot_complete();
+    copy_brain_binaries(&binaries)?;
+    drop(brain_fences);
     let verification = verify_data_directory_with_verifier(&staged_data, mode, verifier)?;
     check_plugin_databases(&staged_data, mode)?;
     let database_count = verification
@@ -1017,32 +1139,71 @@ fn build_archive_with_roots_and_hook<H: FnOnce()>(
     let manifest_path = staging.path().join("manifest.json");
     fs::write(&manifest_path, &manifest_bytes)
         .map_err(|error| format!("write manifest: {error}"))?;
-    // Encryption consumes an in-memory archive. Release the consistent
-    // snapshot before the verifier unpacks a second copy of the data.
-    let encoder = GzEncoder::new(Vec::new(), Compression::default());
-    let mut tar = Builder::new(encoder);
+    let mut tar = Builder::new(GzEncoder::new(output, Compression::default()));
     tar.append_path_with_name(&manifest_path, "manifest.json")
         .map_err(|error| format!("archive manifest: {error}"))?;
     tar.append_dir_all("data", &staged_data)
         .map_err(|error| format!("archive data: {error}"))?;
-    let archive_bytes = tar
+    let archive = tar
         .into_inner()
         .map_err(|error| format!("finish tar: {error}"))?
         .finish()
         .map_err(|error| format!("finish gzip: {error}"))?;
     Ok(BuiltArchive {
-        archive_bytes,
+        archive,
         manifest_bytes,
         manifest,
         database_count,
     })
 }
 
+/// A brain's `binary` folder, and where its files go in the snapshot.
+struct BrainBinaries {
+    root: PathBuf,
+    source: PathBuf,
+    target: PathBuf,
+}
+
+/// Stage every file under `root` that can change, and return the brain binary
+/// folders, whose files [`copy_brain_binaries`] copies.
 fn copy_consistent_tree(
+    root: &Path,
+    destination: &Path,
+    mode: VerifyMode,
+) -> Result<Vec<BrainBinaries>, String> {
+    let mut binaries = Vec::new();
+    copy_consistent_folder(root, root, destination, mode, &mut binaries)?;
+    Ok(binaries)
+}
+
+/// Copy the brains' content-addressed side files. Safe while the Host writes,
+/// so a write pause does not have to last for them: a side file appears under
+/// its hash complete and synced before a row refers to it
+/// (`binary-store.ts`), is never changed, and the fences taken before the
+/// database snapshots keep GC from deleting one a snapshot refers to. A file
+/// that appeared since is copied too, and is only unreferenced.
+fn copy_brain_binaries(folders: &[BrainBinaries]) -> Result<(), String> {
+    for folder in folders {
+        let copied = |error: std::io::Error| {
+            format!("stage brain binaries {}: {error}", folder.source.display())
+        };
+        for entry in fs::read_dir(&folder.source).map_err(copied)? {
+            let source = entry.map_err(copied)?.path();
+            if is_brain_binary(&folder.root, &source) {
+                let name = source.file_name().unwrap_or_default();
+                fs::copy(&source, folder.target.join(name)).map_err(copied)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_consistent_folder(
     root: &Path,
     current: &Path,
     destination: &Path,
     mode: VerifyMode,
+    binaries: &mut Vec<BrainBinaries>,
 ) -> Result<(), String> {
     for entry in fs::read_dir(current).map_err(|error| format!("read data directory: {error}"))? {
         let entry = entry.map_err(|error| format!("read data entry: {error}"))?;
@@ -1072,11 +1233,19 @@ fn copy_consistent_tree(
                 continue;
             }
             fs::create_dir_all(&target).map_err(|error| format!("stage directory: {error}"))?;
-            copy_consistent_tree(root, &source, destination, mode)?;
+            copy_consistent_folder(root, &source, destination, mode, binaries)?;
+            if is_brain_binary_folder(root, &source) {
+                binaries.push(BrainBinaries {
+                    root: root.to_owned(),
+                    source,
+                    target,
+                });
+            }
         } else if metadata.is_file() {
             if is_sqlite_sidecar(&source)
                 || is_writer_lease(&source)
                 || is_rebuildable_sqlite(&source)
+                || is_brain_binary(root, &source)
                 || target.is_file()
             {
                 continue;
@@ -1084,7 +1253,7 @@ fn copy_consistent_tree(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|error| format!("stage parent: {error}"))?;
             }
-            if !is_brain_binary(root, &source) && is_sqlite_database(&source)? {
+            if is_sqlite_database(&source)? {
                 sqlite_online_copy(&source, &target)?;
             } else {
                 fs::copy(&source, &target).map_err(|error| format!("stage file: {error}"))?;
@@ -1095,6 +1264,20 @@ fn copy_consistent_tree(
 }
 
 fn is_brain_binary(root: &Path, path: &Path) -> bool {
+    path.parent()
+        .is_some_and(|folder| is_brain_binary_folder(root, folder))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|reference| {
+                reference.len() == 64
+                    && reference
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+}
+
+fn is_brain_binary_folder(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
@@ -1106,13 +1289,7 @@ fn is_brain_binary(root: &Path, path: &Path) -> bool {
     } else {
         &parts[..]
     };
-    let ["serve", "durability", _, "binary", reference] = parts else {
-        return false;
-    };
-    reference.len() == 64
-        && reference
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    matches!(parts, ["serve", "durability", _, "binary"])
 }
 
 fn verify_brain_root(root: &Path) -> Result<(), String> {
@@ -1463,38 +1640,34 @@ fn is_plugin_database(path: &Path) -> bool {
     }
 }
 
-#[cfg(test)]
-fn verify_backup_envelope(
-    envelope: &[u8],
-    key: &[u8; 32],
-    backup_id: &str,
-    manifest_hash: &str,
-) -> Result<(), String> {
-    verify_backup_envelope_with_verifier(
-        envelope.to_vec(),
-        key,
-        backup_id,
-        manifest_hash,
-        VerifyMode::HeadlessHost,
-        &verify_brain_root,
-    )
-}
-
-fn verify_backup_envelope_with_verifier(
-    envelope: Vec<u8>,
+/// Verify a Host backup file in full and return its size.
+fn verify_backup_file(
+    path: &Path,
     key: &[u8; 32],
     backup_id: &str,
     manifest_hash: &str,
     mode: VerifyMode,
     verifier: &BrainVerifier,
-) -> Result<(), String> {
-    let key_version = envelope_key_version(&envelope)?;
-    let bytes = decrypt_archive(envelope, key)?;
-    verify_decrypted_archive(&bytes, backup_id, manifest_hash, &key_version, mode, verifier)
+) -> Result<u64, String> {
+    let file = File::open(path).map_err(|error| format!("read written backup: {error}"))?;
+    let size_bytes = file
+        .metadata()
+        .map_err(|error| format!("inspect written backup: {error}"))?
+        .len();
+    let key_version = envelope::host_key_version(&file)?;
+    verify_opened_archive(
+        &mut OpenedArchive::host(file, key)?,
+        backup_id,
+        manifest_hash,
+        &key_version,
+        mode,
+        verifier,
+    )?;
+    Ok(size_bytes)
 }
 
-fn verify_decrypted_archive(
-    archive_bytes: &[u8],
+fn verify_opened_archive<R: Read + Seek>(
+    archive: &mut OpenedArchive<R>,
     backup_id: &str,
     manifest_hash: &str,
     expected_key_version: &str,
@@ -1503,7 +1676,7 @@ fn verify_decrypted_archive(
 ) -> Result<(), String> {
     let staging = tempfile::tempdir()
         .map_err(|error| format!("create backup verification staging: {error}"))?;
-    unpack_backup(archive_bytes, staging.path())?;
+    archive.read(|archive| unpack_backup(archive, staging.path()))?;
     let manifest_bytes = fs::read(staging.path().join("manifest.json"))
         .map_err(|error| format!("read verification manifest: {error}"))?;
     if hex::encode(Sha256::digest(&manifest_bytes)) != manifest_hash {
@@ -1523,7 +1696,13 @@ fn verify_decrypted_archive(
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<(String, u64), String> {
+#[derive(Debug, PartialEq)]
+struct FileDigest {
+    sha256: String,
+    size_bytes: u64,
+}
+
+fn sha256_file(path: &Path) -> Result<FileDigest, String> {
     let mut file = File::open(path).map_err(|error| format!("open file for hashing: {error}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -1538,7 +1717,10 @@ fn sha256_file(path: &Path) -> Result<(String, u64), String> {
         hasher.update(&buffer[..count]);
         total = total.saturating_add(count as u64);
     }
-    Ok((hex::encode(hasher.finalize()), total))
+    Ok(FileDigest {
+        sha256: hex::encode(hasher.finalize()),
+        size_bytes: total,
+    })
 }
 
 fn manifest_files(root: &Path, skip_volume_metadata: bool) -> Result<Vec<ManifestFile>, String> {
@@ -1551,7 +1733,7 @@ fn manifest_files(root: &Path, skip_volume_metadata: bool) -> Result<Vec<Manifes
             .to_str()
             .ok_or_else(|| "backup paths must be UTF-8".to_string())?
             .replace('\\', "/");
-        let (sha256, size_bytes) = sha256_file(path)?;
+        let FileDigest { sha256, size_bytes } = sha256_file(path)?;
         files.push(ManifestFile {
             path: path_string,
             sha256,
@@ -1622,187 +1804,6 @@ fn is_sqlite_sidecar(path: &Path) -> bool {
     name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal")
 }
 
-/// An encrypted archive. Archives are as large as the user's data, so both
-/// directions work in the buffer that already holds it: `body` is the archive
-/// itself, encrypted in place.
-struct SealedArchive {
-    header: Vec<u8>,
-    body: Vec<u8>,
-    tag: Vec<u8>,
-}
-
-impl SealedArchive {
-    fn seal(
-        header: Vec<u8>,
-        associated_data: &[u8],
-        nonce: [u8; NONCE_LEN],
-        key: &[u8; 32],
-        mut archive: Vec<u8>,
-    ) -> Result<Self, String> {
-        let tag = Aes256Gcm::new_from_slice(key)
-            .map_err(|_| "invalid backup key")?
-            .encrypt_inout_detached(
-                &Nonce::from(nonce),
-                associated_data,
-                archive.as_mut_slice().into(),
-            )
-            .map_err(|_| "encrypt backup archive".to_string())?
-            .to_vec();
-        Ok(Self {
-            header,
-            body: archive,
-            tag,
-        })
-    }
-
-    fn parts(&self) -> [&[u8]; 3] {
-        [&self.header, &self.body, &self.tag]
-    }
-}
-
-/// Decrypt the body of `envelope` in place and return the archive it held.
-/// `None` when it is not authentic.
-fn open_sealed_archive(
-    mut envelope: Vec<u8>,
-    header_len: usize,
-    associated_data: &[u8],
-    nonce: [u8; NONCE_LEN],
-    key: &[u8; 32],
-) -> Option<Vec<u8>> {
-    let body_end = envelope
-        .len()
-        .checked_sub(TAG_LEN)
-        .filter(|end| *end >= header_len)?;
-    let tag = Tag::try_from(&envelope[body_end..]).ok()?;
-    Aes256Gcm::new_from_slice(key)
-        .ok()?
-        .decrypt_inout_detached(
-            &Nonce::from(nonce),
-            associated_data,
-            (&mut envelope[header_len..body_end]).into(),
-            &tag,
-        )
-        .ok()?;
-    envelope.truncate(body_end);
-    envelope.drain(..header_len);
-    Some(envelope)
-}
-
-fn encrypt_archive(
-    archive: Vec<u8>,
-    key: &[u8; 32],
-    key_version: &str,
-) -> Result<SealedArchive, String> {
-    let version = key_version.as_bytes();
-    let version_len = u16::try_from(version.len()).map_err(|_| "key version is too long")?;
-    let mut nonce = [0_u8; NONCE_LEN];
-    rand::fill(&mut nonce);
-    let mut header = Vec::with_capacity(ENVELOPE_MAGIC.len() + 2 + version.len() + NONCE_LEN);
-    header.extend_from_slice(ENVELOPE_MAGIC);
-    header.extend_from_slice(&version_len.to_be_bytes());
-    header.extend_from_slice(version);
-    header.extend_from_slice(&nonce);
-    SealedArchive::seal(header, &[], nonce, key, archive)
-}
-
-fn envelope_key_version(envelope: &[u8]) -> Result<String, String> {
-    if !envelope.starts_with(ENVELOPE_MAGIC) || envelope.len() < ENVELOPE_MAGIC.len() + 2 {
-        return Err("backup envelope has an unsupported format".into());
-    }
-    let offset = ENVELOPE_MAGIC.len();
-    let len = u16::from_be_bytes([envelope[offset], envelope[offset + 1]]) as usize;
-    let end = offset + 2 + len;
-    let version = envelope
-        .get(offset + 2..end)
-        .ok_or_else(|| "backup envelope key version is truncated".to_string())?;
-    let version = std::str::from_utf8(version)
-        .map_err(|_| "backup envelope key version is not UTF-8".to_string())?;
-    validate_identifier(version)?;
-    Ok(version.to_owned())
-}
-
-fn decrypt_archive(envelope: Vec<u8>, key: &[u8; 32]) -> Result<Vec<u8>, String> {
-    let version = envelope_key_version(&envelope)?;
-    let nonce_start = ENVELOPE_MAGIC.len() + 2 + version.len();
-    let nonce_end = nonce_start + NONCE_LEN;
-    let nonce: [u8; NONCE_LEN] = envelope
-        .get(nonce_start..nonce_end)
-        .and_then(|nonce| nonce.try_into().ok())
-        .ok_or_else(|| "backup envelope nonce is truncated".to_string())?;
-    if envelope.len() == nonce_end {
-        return Err("backup envelope ciphertext is empty".into());
-    }
-    open_sealed_archive(envelope, nonce_end, &[], nonce, key)
-        .ok_or_else(|| "backup authentication failed".to_string())
-}
-
-/// RFC 2898 PBKDF2-HMAC-SHA256 deriving a 32-byte key (single block `i = 1`).
-fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> Result<[u8; 32], String> {
-    if iterations == 0 {
-        return Err("PBKDF2 iteration count must be positive".into());
-    }
-    let mut salt_block = Vec::with_capacity(salt.len() + 4);
-    salt_block.extend_from_slice(salt);
-    salt_block.extend_from_slice(&1_u32.to_be_bytes());
-    let mut u = hmac_sha256(password, &salt_block)?;
-    let mut dk = u;
-    for _ in 1..iterations {
-        u = hmac_sha256(password, &u)?;
-        for (dst, src) in dk.iter_mut().zip(u.iter()) {
-            *dst ^= *src;
-        }
-    }
-    Ok(dk)
-}
-
-/// Encrypt a desktop hot-backup archive with a user passphrase:
-/// `CGDH1 || salt[16] || iterations_be[4] || nonce[12] || aes256gcm(msg, aad=header)`.
-fn encrypt_desktop_archive(
-    archive: Vec<u8>,
-    passphrase: &[u8],
-    iterations: u32,
-) -> Result<SealedArchive, String> {
-    let mut salt = [0_u8; DESKTOP_KDF_SALT_LEN];
-    rand::fill(&mut salt);
-    let mut nonce = [0_u8; NONCE_LEN];
-    rand::fill(&mut nonce);
-    let key = pbkdf2_hmac_sha256(passphrase, &salt, iterations)?;
-    let mut header = Vec::with_capacity(
-        DESKTOP_ENVELOPE_MAGIC.len() + DESKTOP_KDF_SALT_LEN + 4 + NONCE_LEN,
-    );
-    header.extend_from_slice(DESKTOP_ENVELOPE_MAGIC);
-    header.extend_from_slice(&salt);
-    header.extend_from_slice(&iterations.to_be_bytes());
-    header.extend_from_slice(&nonce);
-    let associated_data = header.clone();
-    SealedArchive::seal(header, &associated_data, nonce, &key, archive)
-}
-
-fn decrypt_desktop_archive(envelope: Vec<u8>, passphrase: &[u8]) -> Result<Vec<u8>, String> {
-    let header_len = DESKTOP_ENVELOPE_MAGIC.len() + DESKTOP_KDF_SALT_LEN + 4 + NONCE_LEN;
-    if !envelope.starts_with(DESKTOP_ENVELOPE_MAGIC) || envelope.len() <= header_len {
-        return Err("desktop backup envelope has an unsupported or truncated format".into());
-    }
-    let header = envelope[..header_len].to_vec();
-    let salt_start = DESKTOP_ENVELOPE_MAGIC.len();
-    let salt_end = salt_start + DESKTOP_KDF_SALT_LEN;
-    let salt = &header[salt_start..salt_end];
-    let iter_bytes: [u8; 4] = header[salt_end..salt_end + 4]
-        .try_into()
-        .map_err(|_| "desktop backup KDF header is truncated".to_string())?;
-    let iterations = u32::from_be_bytes(iter_bytes);
-    if !(DESKTOP_MIN_KDF_ITERATIONS..=DESKTOP_MAX_KDF_ITERATIONS).contains(&iterations) {
-        return Err("desktop backup KDF iteration count is out of bounds".into());
-    }
-    let nonce: [u8; NONCE_LEN] = header[salt_end + 4..]
-        .try_into()
-        .map_err(|_| "desktop backup nonce has an invalid length".to_string())?;
-    let key = pbkdf2_hmac_sha256(passphrase, salt, iterations)?;
-    open_sealed_archive(envelope, header_len, &header, nonce, &key).ok_or_else(|| {
-        "desktop backup decryption failed (wrong passphrase or corrupted file)".to_string()
-    })
-}
-
 async fn load_backup_key(version: &str) -> Result<[u8; 32], String> {
     let path = if let Some(directory) = env_nonempty("COGNIA_BACKUP_KEY_DIR") {
         PathBuf::from(directory).join(format!("{version}.key"))
@@ -1816,18 +1817,20 @@ async fn load_backup_key(version: &str) -> Result<[u8; 32], String> {
         .map_err(|_| "backup key must decode to 32 bytes".to_string())
 }
 
-fn atomic_write(path: &Path, parts: &[&[u8]]) -> Result<(), String> {
+/// A file beside `path` to write an archive to and verify it in. It is removed
+/// again unless [`publish_archive_file`] gives it its name.
+fn new_archive_file(path: &Path) -> Result<tempfile::NamedTempFile, String> {
     let parent = path
         .parent()
         .ok_or_else(|| "backup path has no parent directory".to_string())?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("create backup: {error}"))?;
-    parts
-        .iter()
-        .try_for_each(|part| temp.as_file_mut().write_all(part))
-        .and_then(|_| temp.as_file().sync_all())
+    tempfile::NamedTempFile::new_in(parent).map_err(|error| format!("create backup: {error}"))
+}
+
+fn publish_archive_file(file: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    file.as_file()
+        .sync_all()
         .map_err(|error| format!("persist backup: {error}"))?;
-    temp.persist(path)
+    file.persist(path)
         .map(|_| ())
         .map_err(|error| format!("publish backup: {}", error.error))
 }
@@ -2168,6 +2171,7 @@ pub mod commands {
 
 #[cfg(test)]
 mod tests {
+    use super::envelope::sealed_host;
     use super::*;
     use std::sync::Mutex;
 
@@ -2201,12 +2205,28 @@ mod tests {
         verify_data_directory_with_verifier(root, VerifyMode::HeadlessHost, &source_brain_verifier)
     }
 
-    fn encrypt_archive(archive: &[u8], key: &[u8; 32], version: &str) -> Result<Vec<u8>, String> {
-        super::encrypt_archive(archive.to_vec(), key, version).map(|sealed| sealed.parts().concat())
+    fn build_archive_with_verifier(
+        root: &Path,
+        id: &str,
+        key: &str,
+        mode: VerifyMode,
+        verifier: &BrainVerifier,
+    ) -> Result<BuiltArchive<Vec<u8>>, String> {
+        build_archive_with_roots_and_hook(root, &[], id, key, mode, verifier, Vec::new(), || {})
     }
 
-    fn build_archive(root: &Path, id: &str, key: &str) -> Result<BuiltArchive, String> {
+    fn build_archive(root: &Path, id: &str, key: &str) -> Result<BuiltArchive<Vec<u8>>, String> {
         build_archive_with_verifier(root, id, key, VerifyMode::HeadlessHost, &source_brain_verifier)
+    }
+
+    async fn create_verified_backup(
+        root: &Path,
+        id: &str,
+        key: &[u8; 32],
+        s3: Option<&S3Config>,
+        verifier: Arc<BrainVerifier>,
+    ) -> Result<BackupResult, String> {
+        create_verified_backup_with_hook(root, id, "key-v1", key, s3, verifier, || {}).await
     }
 
     async fn restore_backup(
@@ -2217,9 +2237,30 @@ mod tests {
             id,
             destination,
             smoke,
+            RestoreSource::LocalFirst,
             Arc::new(source_brain_verifier),
         )
         .await
+    }
+
+    /// Open a sealed Host backup held in memory and restore it.
+    fn restore_sealed(
+        sealed: &[u8],
+        key: &[u8; 32],
+        id: &str,
+        destination: &Path,
+    ) -> Result<RestoreResult, String> {
+        let staging = RestoreStaging::new(destination)?;
+        restore_opened_archive(
+            &mut OpenedArchive::host(std::io::Cursor::new(sealed), key)?,
+            staging,
+            Some(id),
+            destination,
+            false,
+            VerifyMode::HeadlessHost,
+            &verify_brain_root,
+        )
+        .map_err(RestoreFailure::into_message)
     }
 
     struct BackupTestEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
@@ -2325,7 +2366,7 @@ mod tests {
                 let opaque_ref = hex::encode(Sha256::digest(&opaque));
                 fs::write(brain.join("binary").join(&opaque_ref), &opaque).unwrap();
                 let built = build_archive(source.path(), "sqlite-attachment", "v1").unwrap();
-                let archive_bytes = built.archive_bytes;
+                let archive_bytes = built.archive;
                 let staged = tempfile::tempdir().unwrap();
                 Archive::new(GzDecoder::new(archive_bytes.as_slice())).unpack(staged.path()).unwrap();
                 let staged_data = staged.path().join("data");
@@ -2376,9 +2417,10 @@ mod tests {
             Archive::new(GzDecoder::new(archive.as_slice())).unpack(unpacked.path()).unwrap();
             let hash = hex::encode(Sha256::digest(fs::read(unpacked.path().join("manifest.json")).unwrap()));
             let key = [1_u8; 32];
-            let envelope = encrypt_archive(&archive, &key, "key-v1").unwrap();
-            assert!(verify_backup_envelope_with_verifier(
-                envelope,
+            let sealed = unpacked.path().join("damaged.cgbk");
+            fs::write(&sealed, sealed_host(&archive, &key, "key-v1")).unwrap();
+            assert!(verify_backup_file(
+                &sealed,
                 &key,
                 "damaged",
                 &hash,
@@ -2568,19 +2610,19 @@ mod tests {
         fs::write(&key_file, hex::encode(key)).unwrap();
         std::env::set_var("COGNIA_BACKUP_KEY_VERSION", "key-v1");
         std::env::set_var("COGNIA_BACKUP_KEY_FILE", key_file);
-        let refused = create_verified_backup_with_verifier(
-            source.path(), "refused", "key-v1", &key,
-            |_| async { panic!("failed brain verification must prevent publication") },
+        let store = ObjectStore::start().await;
+        let refused = create_verified_backup(
+            source.path(), "refused", &key, Some(&store.config()),
             Arc::new(|_| Err("injected brain fault".into())),
         ).await;
         assert!(refused.unwrap_err().contains("injected brain fault"));
+        assert!(store.requests().is_empty(), "an unverified backup must not be published");
         assert!(!source.path().join("backups/refused.cgbk").exists());
-        let result = create_verified_backup_with_verifier(
+        let result = create_verified_backup(
             source.path(),
             "accepted",
-            "key-v1",
             &key,
-            |_| async { Ok(None) },
+            None,
             Arc::new(source_brain_verifier),
         )
         .await
@@ -2592,6 +2634,7 @@ mod tests {
             "accepted",
             &target,
             true,
+            RestoreSource::LocalFirst,
             Arc::new(|_| Err("injected restore fault".into())),
         ).await.unwrap_err().contains("injected restore fault"));
         assert!(!target.exists());
@@ -2601,7 +2644,9 @@ mod tests {
             calls.lock().unwrap().push(root.to_owned());
             source_brain_verifier(root)
         });
-        restore_backup_with_verifier(source.path(), "accepted", &target, true, verifier).await.unwrap();
+        restore_backup_with_verifier(
+            source.path(), "accepted", &target, true, RestoreSource::LocalFirst, verifier,
+        ).await.unwrap();
         let calls = observed.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls[0].starts_with(destination.path().canonicalize().unwrap()));
@@ -2657,7 +2702,7 @@ mod tests {
             fs::create_dir(source.path().join("backups")).unwrap();
             fs::write(
                 source.path().join("backups").join(format!("{layout}.cgbk")),
-                encrypt_archive(&archive, &key, "key-v1").unwrap(),
+                sealed_host(&archive, &key, "key-v1"),
             )
             .unwrap();
             let target = destination.path().join("restored");
@@ -2836,17 +2881,15 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
         let hook_events = Arc::clone(&events);
         let verify_events = Arc::clone(&events);
-        let publish_events = Arc::clone(&events);
+        let store = ObjectStore::start().await;
+        store.record_into(Arc::clone(&events));
         let key = [7_u8; 32];
         let result = create_verified_backup_with_hook(
             source.path(),
             "hook-order",
             "v1",
             &key,
-            move |envelope| async move {
-                publish_events.lock().unwrap().push("publish");
-                Ok(Some(envelope))
-            },
+            Some(&store.config()),
             Arc::new(move |root| {
                 verify_events.lock().unwrap().push("verify");
                 source_brain_verifier(root)
@@ -2866,6 +2909,46 @@ mod tests {
         );
         assert!(recorded.contains(&"verify"));
         assert!(recorded.contains(&"publish"));
+    }
+
+    /// Attachments are most of a brain's data, and copying them needs no pause:
+    /// one that appears after the pause ended still gets into the archive.
+    #[test]
+    fn the_write_pause_ends_before_the_brain_binaries_are_copied() {
+        for partition in ["", "persons/member-A"] {
+            let source = tempfile::tempdir().unwrap();
+            seed_host(source.path());
+            let brain = seed_brain_account(&source.path().join(partition), "member-A");
+            let binary = brain.join("binary");
+            fs::create_dir_all(&binary).unwrap();
+            let name_of = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+            fs::write(binary.join(name_of(b"before")), b"before").unwrap();
+            let built = build_archive_with_roots_and_hook(
+                source.path(),
+                &[],
+                "pause",
+                "v1",
+                VerifyMode::HeadlessHost,
+                &source_brain_verifier,
+                Vec::new(),
+                || {
+                    fs::write(binary.join(name_of(b"during")), b"during").unwrap();
+                    fs::write(source.path().join("settings.json"), b"{}").unwrap();
+                    assert!(brain_gc(&brain).is_empty(), "GC waits for the copy");
+                },
+            )
+            .unwrap();
+            let holds = |name: &str| {
+                built
+                    .manifest
+                    .files
+                    .iter()
+                    .any(|file| file.path.ends_with(name))
+            };
+            assert!(holds(&name_of(b"before")));
+            assert!(holds(&name_of(b"during")));
+            assert!(!holds("settings.json"), "what can change is staged in the pause");
+        }
     }
 
     #[test]
@@ -2943,13 +3026,16 @@ mod tests {
         fs::write(brain.join("binary").join(&next), b"new bytes").unwrap();
         live.execute("INSERT INTO rows VALUES (?1)", [&next])
             .unwrap();
-        copy_consistent_tree(
-            root.path(),
-            root.path(),
-            destination.path(),
-            VerifyMode::HeadlessHost,
-        )
-        .unwrap();
+        let binaries =
+            copy_consistent_tree(root.path(), destination.path(), VerifyMode::HeadlessHost)
+                .unwrap();
+        // The write pause ends here. Writers go on, and GC still waits.
+        let later = hex::encode(Sha256::digest(b"later bytes"));
+        fs::write(brain.join("binary").join(&later), b"later bytes").unwrap();
+        live.execute("INSERT INTO rows VALUES (?1)", [&later])
+            .unwrap();
+        assert!(brain_gc(&brain).is_empty());
+        copy_brain_binaries(&binaries).unwrap();
         verify_data_directory(destination.path()).unwrap();
         let staged_brain = destination
             .path()
@@ -3011,24 +3097,23 @@ mod tests {
             .all(|file| !file.path.ends_with("-wal")));
 
         let key = [7_u8; 32];
-        let built_bytes = built.archive_bytes;
-        let envelope = encrypt_archive(&built_bytes, &key, "key-v1").unwrap();
-        assert_eq!(envelope_key_version(&envelope).unwrap(), "key-v1");
-        assert_eq!(
-            decrypt_archive(envelope.clone(), &key).unwrap(),
-            built_bytes
-        );
+        let sealed = sealed_host(&built.archive, &key, "key-v1");
         let hash = hex::encode(Sha256::digest(&built.manifest_bytes));
-        verify_backup_envelope(&envelope, &key, "backup-1", &hash).unwrap();
-        let mut wrong_version = envelope.clone();
-        wrong_version[ENVELOPE_MAGIC.len() + 2 + "key-v1".len() - 1] = b'2';
-        assert!(verify_backup_envelope(&wrong_version, &key, "backup-1", &hash).is_err());
-        assert!(verify_backup_envelope(&envelope, &key, "another-backup", &hash).is_err());
-        assert!(verify_backup_envelope(&envelope, &key, "backup-1", "wrong hash").is_err());
-        let mut tampered = envelope;
+        let directory = tempfile::tempdir().unwrap();
+        let verify = |sealed: &[u8], id: &str, hash: &str| {
+            let path = directory.path().join("backup.cgbk");
+            fs::write(&path, sealed).unwrap();
+            verify_backup_file(&path, &key, id, hash, VerifyMode::HeadlessHost, &verify_brain_root)
+        };
+        assert_eq!(verify(&sealed, "backup-1", &hash).unwrap(), sealed.len() as u64);
+        let mut wrong_version = sealed.clone();
+        wrong_version[envelope::HOST_MAGIC.len() + 2 + "key-v1".len() - 1] = b'2';
+        assert!(verify(&wrong_version, "backup-1", &hash).is_err());
+        assert!(verify(&sealed, "another-backup", &hash).is_err());
+        assert!(verify(&sealed, "backup-1", "wrong hash").is_err());
+        let mut tampered = sealed;
         *tampered.last_mut().unwrap() ^= 1;
-        assert!(decrypt_archive(tampered.clone(), &key).is_err());
-        assert!(verify_backup_envelope(&tampered, &key, "backup-1", &hash).is_err());
+        assert!(verify(&tampered, "backup-1", &hash).is_err());
     }
 
     /// F26: the maintenance containers mount the destination volume at
@@ -3042,7 +3127,8 @@ mod tests {
         seed_host(source.path());
         fs::write(source.path().join("config.json"), b"{\"ok\":true}").unwrap();
         let built = build_archive(source.path(), "backup-1", "key-v1").unwrap();
-        let bytes = built.archive_bytes;
+        let key = [7_u8; 32];
+        let sealed = sealed_host(&built.archive, &key, "key-v1");
 
         let root = tempfile::tempdir().unwrap();
         let volume = root.path().join("restore");
@@ -3056,14 +3142,7 @@ mod tests {
         fs::remove_file(volume.join("existing")).unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
         let parent_is_read_only = fs::write(root.path().join("probe"), b"x").is_err();
-        let restored = restore_decrypted_archive(
-            &bytes,
-            Some("backup-1"),
-            &volume,
-            false,
-            VerifyMode::HeadlessHost,
-            &verify_brain_root,
-        );
+        let restored = restore_sealed(&sealed, &key, "backup-1", &volume);
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
         if !parent_is_read_only {
             // Running as root: permissions cannot make the parent read-only.
@@ -3084,14 +3163,7 @@ mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
 
         // A destination that already holds restored data is not overwritten.
-        let again = restore_decrypted_archive(
-            &bytes,
-            Some("backup-1"),
-            &volume,
-            false,
-            VerifyMode::HeadlessHost,
-            &verify_brain_root,
-        );
+        let again = restore_sealed(&sealed, &key, "backup-1", &volume);
         assert!(again.unwrap_err().contains("already holds"));
     }
 
@@ -3176,8 +3248,7 @@ mod tests {
             .files
             .iter()
             .any(|file| file.path == "config.json"));
-        let built_bytes = built.archive_bytes;
-        let decoder = flate2::read::GzDecoder::new(built_bytes.as_slice());
+        let decoder = flate2::read::GzDecoder::new(built.archive.as_slice());
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries().unwrap() {
             let entry = entry.unwrap();
@@ -3220,18 +3291,10 @@ mod tests {
             .unwrap();
         let bytes = archive.into_inner().unwrap().finish().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        assert!(unpack_backup(&bytes, dir.path())
+        assert!(unpack_backup(bytes.as_slice(), dir.path())
             .unwrap_err()
             .contains("regular files"));
         assert!(dir.path().join("data/link").symlink_metadata().is_err());
-    }
-
-    #[test]
-    fn audit_backup_version_must_be_an_identifier() {
-        for invalid in ["", ".", "..", "bad/name", "bad:name"] {
-            let raw = encrypt_archive(b"test", &[0; 32], invalid).unwrap();
-            assert!(envelope_key_version(&raw).is_err());
-        }
     }
 
     #[test]
@@ -3304,50 +3367,267 @@ mod tests {
         );
     }
 
+    /// An S3 stand-in that keeps its objects in memory.
+    #[derive(Clone)]
+    struct ObjectStore {
+        address: std::net::SocketAddr,
+        state: Arc<Mutex<ObjectStoreState>>,
+    }
+
+    #[derive(Default)]
+    struct ObjectStoreState {
+        objects: std::collections::BTreeMap<String, Vec<u8>>,
+        requests: Vec<(axum::http::Method, axum::http::HeaderMap)>,
+        /// Answer every request with this status instead.
+        status: Option<u16>,
+        /// Change one byte of everything that is read back.
+        corrupt: bool,
+        events: Option<Arc<Mutex<Vec<&'static str>>>>,
+    }
+
+    impl ObjectStore {
+        async fn start() -> Self {
+            cognia_net::proxy_config::ensure_crypto_provider();
+            let state = Arc::new(Mutex::new(ObjectStoreState::default()));
+            let answer = {
+                let state = Arc::clone(&state);
+                move |request: axum::extract::Request| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                        Self::answer(&mut state.lock().unwrap(), parts, body)
+                    }
+                }
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let router = axum::Router::new().fallback(answer);
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            Self { address, state }
+        }
+
+        fn answer(
+            state: &mut ObjectStoreState,
+            parts: axum::http::request::Parts,
+            body: bytes::Bytes,
+        ) -> axum::response::Response {
+            use axum::http::{Method, StatusCode};
+            use axum::response::IntoResponse as _;
+            state.requests.push((parts.method.clone(), parts.headers));
+            if let Some(events) = &state.events {
+                events.lock().unwrap().push("publish");
+            }
+            if let Some(status) = state.status {
+                return StatusCode::from_u16(status).unwrap().into_response();
+            }
+            let key = parts.uri.path().to_owned();
+            if parts.method == Method::PUT {
+                state.objects.insert(key, body.to_vec());
+                return StatusCode::OK.into_response();
+            }
+            let Some(mut object) = state.objects.get(&key).cloned() else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if state.corrupt {
+                *object.last_mut().unwrap() ^= 1;
+            }
+            object.into_response()
+        }
+
+        fn config(&self) -> S3Config {
+            S3Config {
+                endpoint: Url::parse(&format!("http://{}", self.address)).unwrap(),
+                region: "auto".into(),
+                bucket: "bucket".into(),
+                path_style: true,
+                access_key: "access".into(),
+                secret_key: "secret".into(),
+                session_token: None,
+                prefix: "cognia".into(),
+            }
+        }
+
+        /// Configure the process as an operator would. Needs `ENV_LOCK`.
+        fn set_env(&self, secrets: &Path) {
+            let secret = secrets.join("s3.secret");
+            fs::write(&secret, "secret").unwrap();
+            std::env::set_var("COGNIA_S3_ENDPOINT", format!("http://{}", self.address));
+            std::env::set_var("COGNIA_S3_BUCKET", "bucket");
+            std::env::set_var("COGNIA_S3_PATH_STYLE", "true");
+            std::env::set_var("COGNIA_S3_ACCESS_KEY_FILE", &secret);
+            std::env::set_var("COGNIA_S3_SECRET_KEY_FILE", &secret);
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, ObjectStoreState> {
+            self.state.lock().unwrap()
+        }
+
+        fn record_into(&self, events: Arc<Mutex<Vec<&'static str>>>) {
+            self.state().events = Some(events);
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.state()
+                .requests
+                .iter()
+                .map(|(method, _)| method.to_string())
+                .collect()
+        }
+    }
+
     #[tokio::test]
-    async fn backup_object_report_requires_verified_readback_and_propagates_upload_failure() {
+    async fn an_object_store_backup_is_read_back_and_its_failures_are_reported() {
         let source = tempfile::tempdir().unwrap();
         seed_host(source.path());
+        // Larger than one chunk of the upload stream and of the envelope.
+        let mut payload = vec![0_u8; 300_000];
+        rand::fill(&mut payload[..]);
+        fs::write(source.path().join("payload.bin"), &payload).unwrap();
         let key = [9_u8; 32];
-        let result = create_verified_backup(
-            source.path(),
-            "remote-1",
-            "key-v1",
-            &key,
-            |uploaded| async { Ok(Some(uploaded)) },
-        )
-        .await
-        .unwrap();
+        let store = ObjectStore::start().await;
+        let s3 = store.config();
+        let verifier: Arc<BrainVerifier> = Arc::new(verify_brain_root);
+        let backup = |id: &'static str| {
+            create_verified_backup(source.path(), id, &key, Some(&s3), Arc::clone(&verifier))
+        };
+        let result = backup("remote-1").await.unwrap();
         assert_eq!(result.recovery_points[0].kind, "object-store");
         assert!(result.recovery_points[0].verified);
-        let corrupt = create_verified_backup(
-            source.path(),
-            "remote-bad",
-            "key-v1",
-            &key,
-            |mut uploaded| async move {
-                *uploaded.last_mut().unwrap() ^= 1;
-                Ok(Some(uploaded))
-            },
-        )
-        .await;
-        assert!(corrupt.is_err());
-        let failed =
-            create_verified_backup(source.path(), "upload-failed", "key-v1", &key, |_| async {
-                Err("S3 PUT failed with 503".into())
-            })
+        assert_eq!(store.requests(), ["PUT", "GET"]);
+        let local = fs::read(source.path().join("backups/remote-1.cgbk")).unwrap();
+        assert_eq!(result.recovery_points[0].size_bytes, local.len() as i64);
+        {
+            let state = store.state();
+            assert_eq!(state.objects["/bucket/cognia/remote-1.cgbk"], local);
+            // S3 refuses an upload in chunks of unsaid length, and one whose
+            // signed digest is not the body's.
+            let upload = &state.requests[0].1;
+            assert_eq!(upload["content-length"], local.len().to_string().as_str());
+            assert!(upload.get("transfer-encoding").is_none());
+            assert_eq!(
+                upload["x-amz-content-sha256"],
+                hex::encode(Sha256::digest(&local)).as_str()
+            );
+        }
+
+        store.state().corrupt = true;
+        assert!(backup("remote-bad").await.unwrap_err().contains("other bytes"));
+        store.state().corrupt = false;
+        store.state().status = Some(503);
+        assert!(backup("upload-failed")
             .await
-            .unwrap_err();
-        assert!(failed.contains("S3 PUT failed with 503"));
+            .unwrap_err()
+            .contains("S3 PUT failed with 503"));
+        store.state().status = None;
+
+        let before = store.requests().len();
         fs::write(source.path().join("cognia-server.sqlite"), b"bad header").unwrap();
-        let published = std::cell::Cell::new(false);
-        let invalid = create_verified_backup(source.path(), "invalid", "key-v1", &key, |_| {
-            published.set(true);
-            async { Ok(None) }
-        })
-        .await;
-        assert!(invalid.is_err());
-        assert!(!published.get());
+        assert!(backup("invalid").await.is_err());
+        assert_eq!(store.requests().len(), before, "nothing unverified is published");
+        assert!(!source.path().join("backups/invalid.cgbk").exists());
+        let leftovers = fs::read_dir(source.path().join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.ends_with(".cgbk"))
+            .collect::<Vec<_>>();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// The object store may hold the good copy of a recovery point whose local
+    /// one is damaged. Taking it is the operator's decision, never ours.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_damaged_local_copy_is_refused_and_the_remote_one_restores_only_when_chosen() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let _env = BackupTestEnv::new();
+        let source = tempfile::tempdir().unwrap();
+        seed_host(source.path());
+        fs::write(source.path().join("state.json"), b"{\"durable\":true}").unwrap();
+        let key = [9_u8; 32];
+        let secrets = tempfile::tempdir().unwrap();
+        let key_file = secrets.path().join("backup.key");
+        fs::write(&key_file, hex::encode(key)).unwrap();
+        std::env::set_var("COGNIA_BACKUP_KEY_FILE", &key_file);
+        let store = ObjectStore::start().await;
+        let verifier: Arc<BrainVerifier> = Arc::new(verify_brain_root);
+        for id in ["point-1", "point-2"] {
+            create_verified_backup(
+                source.path(),
+                id,
+                &key,
+                Some(&store.config()),
+                Arc::clone(&verifier),
+            )
+            .await
+            .unwrap();
+        }
+        let copy_of = |id: &str| source.path().join("backups").join(format!("{id}.cgbk"));
+        let targets = tempfile::tempdir().unwrap();
+        let restore = |name: &str, from: RestoreSource| {
+            let target = targets.path().join(name);
+            let data = source.path();
+            async move { super::restore_backup(data, "point-1", &target, true, from).await }
+        };
+        let mut damaged = fs::read(copy_of("point-1")).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 1;
+        fs::write(copy_of("point-1"), &damaged).unwrap();
+
+        // No object store: the refusal says that there is nothing else.
+        let refused = restore("none", RestoreSource::LocalFirst).await.unwrap_err();
+        assert!(refused.contains("backup authentication failed"), "{refused}");
+        assert!(refused.contains("no object store is configured"), "{refused}");
+
+        store.set_env(secrets.path());
+        let refused = restore("local", RestoreSource::LocalFirst).await.unwrap_err();
+        assert!(refused.contains("backup authentication failed"), "{refused}");
+        assert!(refused.contains("--from-object-store"), "{refused}");
+        assert_eq!(store.requests().last().unwrap(), "HEAD", "it only asks");
+
+        // Another good backup under this name is not this recovery point.
+        fs::copy(copy_of("point-2"), copy_of("point-1")).unwrap();
+        let refused = restore("swapped", RestoreSource::LocalFirst).await.unwrap_err();
+        assert!(refused.contains("identity or schema"), "{refused}");
+        assert!(refused.contains("--from-object-store"), "{refused}");
+
+        // A failure that is not the copy's fault does not point elsewhere.
+        std::env::set_var("COGNIA_BACKUP_KEY_FILE", secrets.path().join("missing.key"));
+        let refused = restore("no-key", RestoreSource::LocalFirst).await.unwrap_err();
+        assert!(!refused.contains("--from-object-store"), "{refused}");
+        std::env::set_var("COGNIA_BACKUP_KEY_FILE", &key_file);
+        assert!(fs::read_dir(targets.path()).unwrap().next().is_none());
+
+        let restored = restore("remote", RestoreSource::ObjectStore).await.unwrap();
+        assert_eq!(restored.recovery_point_id, "point-1");
+        let target = targets.path().join("remote");
+        assert_eq!(fs::read(target.join("state.json")).unwrap(), b"{\"durable\":true}");
+        assert!(!target.join("download.cgbk").exists());
+
+        // The remote copy passes the same checks.
+        store.state().corrupt = true;
+        let refused = restore("bad", RestoreSource::ObjectStore).await.unwrap_err();
+        assert!(refused.contains("backup authentication failed"), "{refused}");
+        store.state().corrupt = false;
+        let swapped = store.state().objects["/bucket/cognia/point-2.cgbk"].clone();
+        store
+            .state()
+            .objects
+            .insert("/bucket/cognia/point-1.cgbk".into(), swapped);
+        let refused = restore("other", RestoreSource::ObjectStore).await.unwrap_err();
+        assert!(refused.contains("identity or schema"), "{refused}");
+
+        // With neither copy, the local refusal says so.
+        store.state().objects.clear();
+        let refused = restore("gone", RestoreSource::LocalFirst).await.unwrap_err();
+        assert!(refused.contains("holds no copy"), "{refused}");
+        let refused = restore("gone", RestoreSource::ObjectStore).await.unwrap_err();
+        assert!(refused.contains("S3 GET failed with 404"), "{refused}");
+        let left: Vec<_> = fs::read_dir(targets.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["remote"], "a refused restore leaves nothing");
     }
 
     #[tokio::test]
@@ -3385,7 +3665,8 @@ mod tests {
         let volume = destination_parent.path().join("new-volume");
         fs::create_dir_all(volume.join("lost+found")).unwrap();
         fs::write(volume.join("lost+found/existing"), b"retained").unwrap();
-        super::restore_backup(source.path(), "recovery-1", &volume, true)
+        let local = RestoreSource::LocalFirst;
+        super::restore_backup(source.path(), "recovery-1", &volume, true, local)
             .await
             .unwrap();
         assert_eq!(
@@ -3394,7 +3675,7 @@ mod tests {
         );
         assert!(!volume.join("lost+found/private").exists());
         assert!(
-            super::restore_backup(source.path(), "recovery-1", &volume, true)
+            super::restore_backup(source.path(), "recovery-1", &volume, true, local)
                 .await
                 .is_err()
         );
@@ -3419,21 +3700,6 @@ mod tests {
             .unwrap_err()
             .contains("requires an S3-compatible object store"));
         assert!(!source.path().join("backups/requires-object.cgbk").exists());
-    }
-
-    #[test]
-    fn pbkdf2_hmac_sha256_matches_standard_test_vectors() {
-        // RFC 7914 / standard PBKDF2-HMAC-SHA256 vectors.
-        let dk1 = pbkdf2_hmac_sha256(b"password", b"salt", 1).unwrap();
-        assert_eq!(
-            hex::encode(dk1),
-            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
-        );
-        let dk2 = pbkdf2_hmac_sha256(b"password", b"salt", 2).unwrap();
-        assert_eq!(
-            hex::encode(dk2),
-            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
-        );
     }
 
     #[tokio::test]
@@ -3658,50 +3924,6 @@ mod tests {
             .path()
             .join("restored/shared-cognia/jobs.sqlite")
             .is_file());
-    }
-
-    #[test]
-    fn sealing_and_opening_reuse_the_archive_buffer() {
-        let archive = (0..100_000_u32).map(|n| n as u8).collect::<Vec<_>>();
-        let buffer = archive.as_ptr();
-        let sealed = encrypt_desktop_archive(archive.clone(), b"passphrase", 1).unwrap();
-        assert_ne!(sealed.body, archive);
-        let written = sealed.parts().concat();
-        let header_len = sealed.header.len();
-        assert_eq!(written.len(), header_len + archive.len() + TAG_LEN);
-        let sealed = super::encrypt_archive(archive, &[1; 32], "key-v1").unwrap();
-        assert_eq!(sealed.body.as_ptr(), buffer);
-
-        let read_back = written.as_ptr();
-        let opened = decrypt_desktop_archive(written.clone(), b"passphrase").unwrap();
-        assert!(opened.iter().copied().eq((0..100_000_u32).map(|n| n as u8)));
-        let opened = decrypt_desktop_archive(written, b"passphrase").unwrap();
-        assert_eq!(opened.as_ptr(), read_back);
-
-        for damage in [0, header_len - 1, header_len, header_len + 100_000] {
-            let mut damaged = sealed_desktop(&opened);
-            damaged[damage] ^= 1;
-            assert!(
-                decrypt_desktop_archive(damaged, b"passphrase").is_err(),
-                "byte {damage}"
-            );
-        }
-        assert!(decrypt_desktop_archive(sealed_desktop(&opened), b"another phrase").is_err());
-        for length in [0, header_len, header_len + TAG_LEN - 1] {
-            let mut cut = sealed_desktop(&opened);
-            cut.truncate(length);
-            assert!(
-                decrypt_desktop_archive(cut, b"passphrase").is_err(),
-                "{length} bytes"
-            );
-        }
-    }
-
-    fn sealed_desktop(archive: &[u8]) -> Vec<u8> {
-        encrypt_desktop_archive(archive.to_vec(), b"passphrase", 1)
-            .unwrap()
-            .parts()
-            .concat()
     }
 
     #[tokio::test]

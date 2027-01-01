@@ -81,6 +81,10 @@ const HEADLESS_LOCAL_ACCOUNT_ID: &str = "local_acct_a";
 /// manifest here (`deploy/docker/Dockerfile.cognia-server`). A manifest in the
 /// data directory takes precedence; neither present leaves provisioning dormant.
 const MANAGED_DESKTOP_RELEASE_DIR: &str = "/usr/share/cognia/managed-desktop";
+/// How often a running server looks for provider profiles another process wrote.
+const PROFILE_STORE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the model gateway lets running requests finish at shutdown.
+const GATEWAY_DRAIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Resolve the bundled managed-desktop release manifest directory for this Host:
 /// prefer the native host archive layout beside the running binary (`<root>/resources/managed-desktop`),
@@ -279,8 +283,16 @@ enum CliCommand {
         destination_volume: PathBuf,
         #[arg(long, default_value_t = false)]
         read_only_smoke: bool,
+        /// Restore the object store's copy even when the data directory holds
+        /// one. Without this, the local copy is used when there is one, and a
+        /// damaged local copy is refused, never replaced by the other.
+        #[arg(long, default_value_t = false)]
+        from_object_store: bool,
     },
-    /// Rotate to a master-key version already provisioned by SecretProvider.
+    /// Rotate a stopped server to a master-key version already provisioned by
+    /// SecretProvider. A running server is rotated with a POST of
+    /// `{"keyVersion":"<version>"}` to `/operator/maintenance/rotate-key` on its
+    /// loopback address.
     RotateKey {
         #[arg(long)]
         version: String,
@@ -1564,11 +1576,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             recovery_point,
             destination_volume,
             read_only_smoke,
+            from_object_store,
         } => {
-            let result =
-                backup::restore_backup(&dir, recovery_point, destination_volume, *read_only_smoke)
-                    .await
-                    .map_err(std::io::Error::other)?;
+            let source = if *from_object_store {
+                backup::RestoreSource::ObjectStore
+            } else {
+                backup::RestoreSource::LocalFirst
+            };
+            let result = backup::restore_backup(
+                &dir,
+                recovery_point,
+                destination_volume,
+                *read_only_smoke,
+                source,
+            )
+            .await
+            .map_err(std::io::Error::other)?;
             println!("{}", serde_json::to_string(&result)?);
             return Ok(());
         }
@@ -1580,10 +1603,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "COGNIA_MASTER_KEY_DIR is required for versioned key rotation",
                     )
                 })?;
-            let key_path = key_dir.join(format!("{version}.key"));
-            let new_key = std::fs::read_to_string(&key_path)
-                .map_err(|error| format!("read master key {}: {error}", key_path.display()))?;
-            return run_rotate_master_key(&dir, Some(new_key.trim()));
+            let new_key = cognia_secrets::secret_store::versioned_master_key(&key_dir, version)?;
+            return run_rotate_master_key(&dir, Some(&hex::encode(new_key)));
         }
         CliCommand::VerifyRestore { data_dir } => {
             let result = backup::verify_data_directory(data_dir).map_err(std::io::Error::other)?;
@@ -2240,7 +2261,11 @@ fn run_profiles(
             let raw = std::fs::read_to_string(&file)?;
             let payload: serde_json::Value = serde_json::from_str(&raw)?;
             let version = store.import(&payload)?;
-            eprintln!("[cognia-server] profiles imported; profileVersion={version}");
+            eprintln!(
+                "[cognia-server] profiles imported; profileVersion={version}. A running server \
+                 uses them within {} s. A credential stored after it started needs a restart.",
+                PROFILE_STORE_POLL.as_secs()
+            );
             Ok(())
         }
         ProfilesCommand::Version => {
@@ -2291,6 +2316,18 @@ fn run_rotate_master_key(
         Some(raw) => (parse_master_key(raw)?, false),
         None => (generate_master_key(), true),
     };
+    // A running server writes the store back under the key it holds.
+    let _stopped = data_dir
+        .join(".cognia/headless-active.lock")
+        .exists()
+        .then(|| cognia_server::tenant_lease::acquire(data_dir, "master-key-rotation"))
+        .transpose()
+        .map_err(|error| {
+            format!(
+                "{error}. Stop it first, or rotate it while it runs with a POST to \
+                 /operator/maintenance/rotate-key on its loopback address"
+            )
+        })?;
     rotate_master_key(data_dir, old_key, new_key)?;
     println!("[cognia-server] secret store re-encrypted.");
     if generated {
@@ -2302,17 +2339,22 @@ fn run_rotate_master_key(
     if let Some(path) = &key_file {
         println!("Wrote the new key to {}.", path.display());
     }
-    let configured = [
-        MASTER_KEY_ENV,
-        cognia_companion_rpc::headless::MASTER_KEY_FILE_ENV,
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
-    if key_file.is_none() || configured {
+    let configured_key = format!(
+        "{MASTER_KEY_ENV} (or the {} file)",
+        cognia_companion_rpc::headless::MASTER_KEY_FILE_ENV
+    );
+    if cognia_secrets::secret_store::configured_key_opens_store(data_dir)? {
+        println!("The configured key opens the store. The rotation is complete.");
+    } else if cognia_secrets::secret_store::check_next_headless_boot(data_dir).is_ok() {
         println!(
-            "Update {MASTER_KEY_ENV} (or the {0} file) to the new key before the next boot — \
-             the old key no longer decrypts the store.",
-            cognia_companion_rpc::headless::MASTER_KEY_FILE_ENV
+            "The next start opens the store with this version from {}. Keep its file there, and \
+             update {configured_key} to the same key.",
+            cognia_secrets::secret_store::MASTER_KEY_DIR_ENV
+        );
+    } else {
+        println!(
+            "NOT COMPLETE: the server cannot start until you update {configured_key} to the new \
+             key. The old key no longer decrypts the store."
         );
     }
     Ok(())
@@ -3361,12 +3403,29 @@ async fn run_serve(
                 }
             }
         };
-        publish();
         let mut version_rx = profiles.subscribe();
+        publish();
         let publish_on_change = publish.clone();
         tokio::spawn(async move {
-            while version_rx.changed().await.is_ok() {
-                publish_on_change();
+            let mut poll = tokio::time::interval(PROFILE_STORE_POLL);
+            poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut readable = true;
+            loop {
+                tokio::select! {
+                    changed = version_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        publish_on_change();
+                    }
+                    _ = poll.tick() => {
+                        let noticed = profiles.notice_other_writers();
+                        if let (true, Err(error)) = (readable, &noticed) {
+                            log::warn!("profile store cannot be read for changes: {error}");
+                        }
+                        readable = noticed.is_ok();
+                    }
+                }
             }
         });
 
@@ -3376,7 +3435,14 @@ async fn run_serve(
                 Arc::new(cognia_companion_rpc::gateway_host::HeadlessGatewayHost {
                     event_bus: Arc::clone(&shared.event_bus),
                 });
-            match gateway.start(host).await {
+            // The environment asks for this run only; it is not the user's
+            // choice for the next one.
+            let started = if gateway.config().enabled {
+                gateway.start(host).await
+            } else {
+                gateway.start_for_process(host).await
+            };
+            match started {
                 Ok(()) => log::info!(
                     "LLM gateway listening on port {:?}",
                     gateway.status().bound_port
@@ -3683,6 +3749,12 @@ async fn run_serve(
             fleet.shutdown_until(drain_deadline).await;
             cognia_companion::person_partition::install(None);
         }
+        // Before the brain: what the last requests used is settled there. The
+        // drain keeps a part of the shared time for what follows.
+        if let Some(services) = headless_services() {
+            let left = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+            services.gateway.shutdown(left.min(GATEWAY_DRAIN)).await;
+        }
         if let Some(supervisor) = brain_supervisor {
             supervisor.shutdown();
             if let Some(task) = brain_task {
@@ -3703,7 +3775,6 @@ async fn run_serve(
                 log::warn!("headless plugin teardown failed: {error}");
             }
             services.code_server.stop_all().await;
-            let _ = services.gateway.stop();
             kill_sidecar(services.sidecar.clone()).await;
         }
         if let Err(error) = cognia_jobs::host::shutdown().await {
@@ -4502,7 +4573,7 @@ mod tests {
             CliCommand::Backup { id } if id == "backup-1"
         ));
 
-        let restore = Cli::try_parse_from([
+        let arguments = [
             "cognia-server",
             "restore",
             "--recovery-point",
@@ -4510,12 +4581,24 @@ mod tests {
             "--destination-volume",
             "/restore/tenant-1",
             "--read-only-smoke",
-        ])
-        .expect("restore arguments");
+        ];
+        // The deploy agent runs exactly this: the other copy is an operator's
+        // choice, so it is never the default.
+        let restore = Cli::try_parse_from(arguments).expect("restore arguments");
         assert!(matches!(
             restore.command,
             CliCommand::Restore {
                 read_only_smoke: true,
+                from_object_store: false,
+                ..
+            }
+        ));
+        let remote = Cli::try_parse_from(arguments.into_iter().chain(["--from-object-store"]))
+            .expect("restore arguments with a source");
+        assert!(matches!(
+            remote.command,
+            CliCommand::Restore {
+                from_object_store: true,
                 ..
             }
         ));
@@ -5122,5 +5205,24 @@ mod tests {
             super::resolve_managed_desktop_release_dir_for(Some(&server_bin)),
             bundled
         );
+    }
+
+    /// A running server holds the key in memory and would write the store back
+    /// under it, so the command does not touch the store beside one.
+    #[test]
+    fn the_master_key_of_a_running_server_is_not_rotated_from_outside() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("master.key"), "ab".repeat(32)).unwrap();
+        let running = cognia_server::tenant_lease::acquire(data.path(), "tenant-a").unwrap();
+        let rotate = || {
+            super::run_rotate_master_key(data.path(), Some(&"cd".repeat(32)))
+                .unwrap_err()
+                .to_string()
+        };
+        let refused = rotate();
+        assert!(refused.contains("/operator/maintenance/rotate-key"), "{refused}");
+        drop(running);
+        let refused = rotate();
+        assert!(refused.contains("nothing to rotate"), "{refused}");
     }
 }
