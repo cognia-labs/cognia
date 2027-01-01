@@ -161,6 +161,7 @@
       "rename": "重命名",
       "archive": "归档",
       "restore": "恢复",
+      "restoreArchived": "恢复为归档（只读）",
       "retire": "停用"
     },
     "createTitle": "新建共享工作区",
@@ -170,7 +171,8 @@
     "nameLabel": "名称",
     "namePlaceholder": "工作区名称",
     "retireTitle": "停用 {name}？",
-    "retireBody": "它会立即变为只读。宽限期结束后，其中的共享对话、画布、文件、事项、计划、运行、邀请和席位将被永久删除。在此之前恢复即可保留。",
+    "retireBody": "它会立即变为只读。宽限期结束后，其中的共享对话、画布、文件、议题、计划、运行记录、邀请和席位将被永久删除。在此之前恢复即可保留。",
+    "retireBodyDated": "它会立即变为只读。{days, plural, other {# 天}}后（{date}），其中的共享对话、画布、文件、议题、计划、运行记录、邀请和席位将被永久删除。在此之前恢复即可保留。",
     "reason": {
       "created": "在组织设置中新建共享工作区",
       "renamed": "在组织设置中重命名共享工作区",
@@ -183,7 +185,9 @@
       "renamed": "已重命名为 {name}。",
       "archive": "已归档 {name}，现在为只读。",
       "restore": "已恢复 {name}。",
+      "restoreArchived": "已恢复 {name}。它之前已归档，仍为只读。",
       "retire": "已停用 {name}，宽限期结束后将清除其内容。",
+      "changed": "其他人刚刚修改了该工作区，本次未做任何更改。请查看最新状态后重试。",
       "failed": "无法修改该工作区。"
     },
     "filterWorkspace": "空间名称或 ID",

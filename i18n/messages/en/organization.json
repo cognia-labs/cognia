@@ -161,6 +161,7 @@
       "rename": "Rename",
       "archive": "Archive",
       "restore": "Restore",
+      "restoreArchived": "Restore as archived (read-only)",
       "retire": "Retire"
     },
     "createTitle": "New shared workspace",
@@ -171,6 +172,7 @@
     "namePlaceholder": "Workspace name",
     "retireTitle": "Retire {name}?",
     "retireBody": "It becomes read-only now. After the grace period its shared conversations, canvases, files, issues, plans, runs, invitations and seats are deleted for good. Restore it before then to keep it.",
+    "retireBodyDated": "It becomes read-only now. After {days, plural, one {# day} other {# days}}, on {date}, its shared conversations, canvases, files, issues, plans, runs, invitations and seats are deleted for good. Restore it before then to keep it.",
     "reason": {
       "created": "Shared workspace created from the organization settings",
       "renamed": "Shared workspace renamed from the organization settings",
@@ -183,7 +185,9 @@
       "renamed": "Renamed to {name}.",
       "archive": "Archived {name}. It is read-only now.",
       "restore": "Restored {name}.",
+      "restoreArchived": "Restored {name}. It was archived before, so it is still read-only.",
       "retire": "Retired {name}. Its content is purged after the grace period.",
+      "changed": "Someone else changed this workspace. Nothing was changed here. Check its current state and try again.",
       "failed": "The workspace could not be changed."
     },
     "filterWorkspace": "Workspace name or ID",

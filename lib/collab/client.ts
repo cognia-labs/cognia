@@ -120,6 +120,8 @@ export interface CollabWorkspace {
   retiredAt?: number
   /** When a retired workspace's content is purged. */
   purgeAfter?: number
+  /** How long after it is retired this server purges a workspace's content. */
+  retireGraceMs?: number
   /** Included when requested with `?include=teamFiles`. */
   workspaceRole?: WorkspaceRole | null
   /** Included when requested with `?include=teamFiles`. */
@@ -1221,6 +1223,17 @@ export interface ListedSharedSession extends SharedSession {
   lastSequence?: number
 }
 
+/** What one import request may hold (`CollabClient.importSessionEvents`). */
+export const SESSION_IMPORT_BATCH_LIMIT = 100
+
+/** One message of an unfinished import. */
+export interface SessionImportEvent {
+  kind: "message.created"
+  payload: Record<string, unknown>
+  operationId: string
+  actorLabel?: string
+}
+
 /** The listings the read-only mirrors are filled from. */
 export type CollabRowResource = "issues" | "plans" | "runs"
 export interface CollabRowOf {
@@ -1428,7 +1441,7 @@ export class CollabClient {
    */
   async createSharedWorkspace(
     orgId: string,
-    input: { id?: string; name: string; reason?: string }
+    input: { id: string; name: string; reason?: string }
   ): Promise<CollabWorkspace> {
     return this.json<CollabWorkspace>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/workspaces`, {
       method: "POST",
@@ -1440,12 +1453,21 @@ export class CollabClient {
    * Rename, archive, restore, or retire a shared workspace. The org's
    * owners and admins only. Refusals carry a reason: `workspace_archived` /
    * `workspace_retired` (a rename needs an active workspace) and
-   * `invalid_transition` (a retired workspace is restored before archiving).
+   * `invalid_transition` (a retired workspace is restored before archiving;
+   * one that was archived when it was retired can go back to `archived`).
+   * `expectedUpdatedAt` is the `updatedAt` of the row the change was decided
+   * on. Another value there by now is a {@link CollabConflictError} with the
+   * current row.
    */
   async changeSharedWorkspace(
     orgId: string,
     workspaceId: string,
-    input: { name?: string; state?: CollabWorkspaceState; reason: string }
+    input: {
+      name?: string
+      state?: CollabWorkspaceState
+      expectedUpdatedAt: number
+      reason: string
+    }
   ): Promise<CollabWorkspace> {
     return this.json<CollabWorkspace>(
       orgId,
@@ -2170,11 +2192,18 @@ export class CollabClient {
     )
   }
 
+  /**
+   * Change the named fields of one membership and leave the others alone. A
+   * role is changed from the one the person saw: another one on the server is a
+   * conflict that answers the membership as it is now.
+   */
   async updateSessionMember(
     orgId: string,
     sessionId: string,
     userId: string,
-    input: { role: SessionRole; approver?: boolean; guest?: boolean }
+    input: { approver?: boolean; guest?: boolean } & (
+      { role: SessionRole; expectedRole: SessionRole } | { role?: undefined }
+    )
   ): Promise<SessionMembership> {
     return this.json<SessionMembership>(
       orgId,
@@ -2282,6 +2311,23 @@ export class CollabClient {
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/events`,
       { method: "POST", body: JSON.stringify(input) }
+    )
+  }
+
+  /**
+   * Store up to {@link SESSION_IMPORT_BATCH_LIMIT} messages of an unfinished
+   * import at once, all or none, in the order given. An `operationId` already
+   * stored answers its event again.
+   */
+  async importSessionEvents(
+    orgId: string,
+    sessionId: string,
+    events: readonly SessionImportEvent[]
+  ): Promise<SessionEvent[]> {
+    return this.json<SessionEvent[]>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/chat-sessions/${encodeURIComponent(sessionId)}/import`,
+      { method: "POST", body: JSON.stringify({ events }) }
     )
   }
 

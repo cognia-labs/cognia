@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
-import { CollabError, type CollabWorkspace } from "@/lib/collab/client"
+import { CollabConflictError, CollabError, type CollabWorkspace } from "@/lib/collab/client"
 
 jest.mock("@/components/workspace/workspace-members", () => ({
   WorkspaceMembers: ({ workspaceId }: { workspaceId: string }) => <div>members-{workspaceId}</div>,
@@ -38,6 +38,7 @@ import {
   MAX_SHARED_WORKSPACE_NAME,
   OrganizationWorkspacesSection,
   orderSharedWorkspaces,
+  stateAfterAction,
   validWorkspaceName,
   workspaceActionsFor,
 } from "./organization-workspaces-section"
@@ -150,6 +151,7 @@ describe("OrganizationWorkspacesSection", () => {
     fireEvent.click(submit)
     await waitFor(() =>
       expect(client.createSharedWorkspace).toHaveBeenCalledWith(ORG, {
+        id: expect.stringMatching(/^ws_/),
         name: "Venus",
         reason: "reason.created",
       })
@@ -171,6 +173,7 @@ describe("OrganizationWorkspacesSection", () => {
     await waitFor(() =>
       expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
         state: "archived",
+        expectedUpdatedAt: 1,
         reason: "reason.archive",
       })
     )
@@ -178,6 +181,7 @@ describe("OrganizationWorkspacesSection", () => {
     await waitFor(() =>
       expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_x", {
         state: "active",
+        expectedUpdatedAt: 1,
         reason: "reason.restore",
       })
     )
@@ -189,6 +193,7 @@ describe("OrganizationWorkspacesSection", () => {
     await waitFor(() =>
       expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
         name: "Zeta Prime",
+        expectedUpdatedAt: 1,
         reason: "reason.renamed",
       })
     )
@@ -211,10 +216,105 @@ describe("OrganizationWorkspacesSection", () => {
     await waitFor(() =>
       expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_a", {
         state: "retired",
+        expectedUpdatedAt: 1,
         reason: "reason.retire",
       })
     )
     expect(toast.success).toHaveBeenCalledWith("toast.retire:Zeta")
+  })
+
+  it("says when the content goes before asking to retire it (O03)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const retireGraceMs = 30 * 86_400_000
+    const client = {
+      listWorkspaces: jest.fn(async () => [workspace({ id: "proj_a", retireGraceMs })]),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByTestId("org-workspace-retire-proj_a"))
+    expect(await screen.findByTestId("org-workspace-retire-confirm")).toHaveTextContent(
+      `retireBodyDated:30,date(${5000 + retireGraceMs})`
+    )
+  })
+
+  it("does not retire a workspace that changed since the confirm opened (O02)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const rows = [workspace({ id: "proj_a", name: "Zeta", updatedAt: 4 })]
+    const client = {
+      listWorkspaces: jest.fn(async () => rows),
+      changeSharedWorkspace: jest.fn(async () => {
+        throw new CollabConflictError("conflict", rows[0])
+      }),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByTestId("org-workspace-retire-proj_a"))
+    await screen.findByTestId("org-workspace-retire-confirm")
+    // Another admin renames it, and this list follows, while the confirm is open.
+    rows[0] = workspace({ id: "proj_a", name: "Renamed", updatedAt: 9 })
+    fireEvent.click(screen.getByTestId("org-workspaces-refresh"))
+    await waitFor(() => expect(client.listWorkspaces).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByTestId("org-workspace-retire-confirm-action"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("toast.changed"))
+    // What was confirmed is what is sent, not whatever the row says by then.
+    expect(client.changeSharedWorkspace).toHaveBeenCalledWith(
+      ORG,
+      "proj_a",
+      expect.objectContaining({ state: "retired", expectedUpdatedAt: 4 })
+    )
+    await waitFor(() =>
+      expect(screen.queryByTestId("org-workspace-retire-confirm")).not.toBeInTheDocument()
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("restores a workspace to the archive it was retired from, and says so (O03)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const retired = workspace({ id: "proj_r", name: "Apollo", state: "retired", archivedAt: 3 })
+    expect(stateAfterAction(retired, "restore")).toBe("archived")
+    expect(stateAfterAction({ ...retired, archivedAt: undefined }, "restore")).toBe("active")
+    expect(stateAfterAction({ ...retired, state: "archived" }, "restore")).toBe("active")
+    const client = {
+      listWorkspaces: jest.fn(async () => [retired]),
+      changeSharedWorkspace: jest.fn(async () => workspace({ state: "archived" })),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByRole("button", { name: "action.restoreArchived" }))
+    await waitFor(() =>
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(
+        ORG,
+        "proj_r",
+        expect.objectContaining({ state: "archived" })
+      )
+    )
+    expect(toast.success).toHaveBeenCalledWith("toast.restoreArchived:Apollo")
+  })
+
+  it("asks for the same workspace again when a create is retried (O01)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(new TypeError("network"))
+      .mockResolvedValue(workspace({ id: "ws_new", name: "Venus" }))
+    const client = { listWorkspaces: jest.fn(async () => list()), createSharedWorkspace: create }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    const open = async () => {
+      fireEvent.click(await screen.findByTestId("org-workspaces-create"))
+      fireEvent.change(await screen.findByTestId("org-workspace-name-input"), {
+        target: { value: "Venus" },
+      })
+    }
+    await open()
+    fireEvent.click(screen.getByTestId("org-workspace-name-submit"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByTestId("org-workspace-name-submit")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("org-workspace-name-submit"))
+    await waitFor(() => expect(toast.success).toHaveBeenCalled())
+    await open()
+    fireEvent.click(screen.getByTestId("org-workspace-name-submit"))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(3))
+    const ids = create.mock.calls.map(([, input]) => (input as { id: string }).id)
+    expect(ids[1]).toBe(ids[0])
+    // A second workspace of the same name is another intent.
+    expect(ids[2]).not.toBe(ids[0])
   })
 
   it("names the lifecycle refusal when the server turns a change down", async () => {

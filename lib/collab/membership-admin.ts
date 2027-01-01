@@ -397,8 +397,11 @@ export async function leaveWorkspace(
 }
 
 export interface CreateSharedWorkspaceInput {
-  /** The local workspace it stands for, when there is one (ADR-0149 §1). */
-  id?: string
+  /**
+   * Chosen once by the surface for one intent, and sent again when the person
+   * retries it: an attempt whose answer was lost is then found, not repeated.
+   */
+  id: string
   name: string
   reason?: string
 }
@@ -409,11 +412,27 @@ export async function createSharedWorkspace(
   input: CreateSharedWorkspaceInput,
   deps: MembershipAdminDeps = {}
 ): Promise<CollabWorkspace> {
-  const workspace = await context.client.createSharedWorkspace(context.orgId, {
-    ...(input.id ? { id: input.id } : {}),
-    name: input.name,
-    ...(input.reason ? { reason: input.reason } : {}),
-  })
+  const { id, name, reason } = input
+  let workspace: CollabWorkspace
+  try {
+    workspace = await context.client.createSharedWorkspace(context.orgId, {
+      id,
+      name,
+      ...(reason ? { reason } : {}),
+    })
+  } catch (error) {
+    if (!(error instanceof CollabError) || error.reason !== "workspace_exists") throw error
+    const landed = (await context.client.listWorkspaces(context.orgId)).find((row) => row.id === id)
+    if (!landed) throw error
+    workspace =
+      landed.name === name
+        ? landed
+        : await context.client.changeSharedWorkspace(context.orgId, id, {
+            name,
+            expectedUpdatedAt: landed.updatedAt,
+            reason: reason ?? "renamed while it was being created",
+          })
+  }
   await refreshAfter(context, deps)
   return workspace
 }
@@ -422,6 +441,8 @@ export interface ChangeSharedWorkspaceInput {
   workspaceId: string
   name?: string
   state?: CollabWorkspaceState
+  /** `updatedAt` of the row the person decided on; a change made since is a conflict. */
+  expectedUpdatedAt: number
   reason: string
 }
 
@@ -438,6 +459,7 @@ export async function changeSharedWorkspace(
   const workspace = await context.client.changeSharedWorkspace(context.orgId, input.workspaceId, {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.state ? { state: input.state } : {}),
+    expectedUpdatedAt: input.expectedUpdatedAt,
     reason: input.reason,
   })
   await refreshAfter(context, deps)
@@ -447,6 +469,7 @@ export async function changeSharedWorkspace(
 /** The client this module needs, for tests that build a bare stub. */
 export type MembershipAdminClient = Pick<
   CollabClient,
+  | "listWorkspaces"
   | "createInvitation"
   | "listInvitations"
   | "revokeInvitation"

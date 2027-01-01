@@ -67,10 +67,11 @@ import {
   useMembershipAdmin,
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
-import type {
-  CollabWorkspace,
-  CollabWorkspaceHolders,
-  CollabWorkspaceState,
+import {
+  CollabConflictError,
+  type CollabWorkspace,
+  type CollabWorkspaceHolders,
+  type CollabWorkspaceState,
 } from "@/lib/collab/client"
 import { sharedWorkspaceStateOf, SHARED_WORKSPACE_STATES } from "@/lib/collab/shared-workspaces"
 
@@ -123,13 +124,26 @@ export function validWorkspaceName(raw: string): string | null {
 type Filters = { term: string; state: string; person: string; role: string }
 const DEFAULT_FILTERS: Filters = { term: "", state: "all", person: "", role: "all" }
 
-type NameDialog = { mode: "create" } | { mode: "rename"; workspace: CollabWorkspace }
+/** `id` is the new workspace's, kept while the dialog is open so a retry makes one workspace. */
+type NameDialog = { mode: "create"; id: string } | { mode: "rename"; workspace: CollabWorkspace }
 
-const STATE_FOR: Record<Exclude<SharedWorkspaceAction, "rename">, CollabWorkspaceState> = {
-  archive: "archived",
-  retire: "retired",
-  restore: "active",
+/**
+ * The state an action leaves a workspace in. One that was archived when it was
+ * retired comes back archived: restoring undoes the retirement, and nobody
+ * decided to open it for writing again.
+ */
+export function stateAfterAction(
+  workspace: Pick<CollabWorkspace, "id" | "state" | "archivedAt">,
+  action: Exclude<SharedWorkspaceAction, "rename">
+): CollabWorkspaceState {
+  if (action === "archive") return "archived"
+  if (action === "retire") return "retired"
+  return sharedWorkspaceStateOf(workspace) === "retired" && workspace.archivedAt
+    ? "archived"
+    : "active"
 }
+
+const DAY_MS = 86_400_000
 
 /** Props for {@link OrganizationWorkspacesSection}. */
 export interface OrganizationWorkspacesSectionProps {
@@ -240,21 +254,34 @@ export function OrganizationWorkspacesSection({
   }
 
   const busy = admin.busy
-  const run = async (write: () => Promise<unknown>, success: string): Promise<boolean> => {
+  /**
+   * `"changed"`: somebody else changed the workspace after the row this was
+   * decided on, so the server did nothing. The rows are read again, and the
+   * person decides on what they show now.
+   */
+  const run = async (
+    write: () => Promise<unknown>,
+    success: string
+  ): Promise<"done" | "changed" | "failed"> => {
     try {
       await write()
       toast.success(success)
       reread()
-      return true
+      return "done"
     } catch (cause) {
+      if (cause instanceof CollabConflictError) {
+        toast.error(t("toast.changed"))
+        reread()
+        return "changed"
+      }
       toast.error(t("toast.failed"), { description: explain(cause) })
-      return false
+      return "failed"
     }
   }
 
   const openCreate = () => {
     setNameDraft("")
-    setNameDialog({ mode: "create" })
+    setNameDialog({ mode: "create", id: `ws_${crypto.randomUUID()}` })
   }
   const openRename = (workspace: CollabWorkspace) => {
     setNameDraft(workspace.name)
@@ -266,34 +293,43 @@ export function OrganizationWorkspacesSection({
     const done =
       nameDialog.mode === "create"
         ? await run(
-            () => admin.createSharedWorkspace({ name, reason: t("reason.created") }),
+            () =>
+              admin.createSharedWorkspace({
+                id: nameDialog.id,
+                name,
+                reason: t("reason.created"),
+              }),
             t("toast.created", { name })
           )
         : await run(
             () =>
               admin.changeSharedWorkspace({
                 workspaceId: nameDialog.workspace.id,
+                expectedUpdatedAt: nameDialog.workspace.updatedAt,
                 name,
                 reason: t("reason.renamed"),
               }),
             t("toast.renamed", { name })
           )
-    if (done) setNameDialog(null)
+    if (done !== "failed") setNameDialog(null)
   }
   const transition = async (
     workspace: CollabWorkspace,
     action: Exclude<SharedWorkspaceAction, "rename">
   ) => {
+    const state = stateAfterAction(workspace, action)
+    const outcome = action === "restore" && state === "archived" ? "restoreArchived" : action
     const done = await run(
       () =>
         admin.changeSharedWorkspace({
           workspaceId: workspace.id,
-          state: STATE_FOR[action],
+          expectedUpdatedAt: workspace.updatedAt,
+          state,
           reason: t(`reason.${action}`),
         }),
-      t(`toast.${action}`, { name: workspace.name })
+      t(`toast.${outcome}`, { name: workspace.name })
     )
-    if (done && action === "retire") setRetireTarget(null)
+    if (done !== "failed" && action === "retire") setRetireTarget(null)
   }
 
   const header = (
@@ -363,6 +399,7 @@ export function OrganizationWorkspacesSection({
   }
 
   const nameValid = validWorkspaceName(nameDraft) !== null
+  const retireGraceMs = retireTarget?.retireGraceMs
   const purgeDate = (workspace: CollabWorkspace) =>
     workspace.purgeAfter
       ? format.dateTime(new Date(workspace.purgeAfter), { dateStyle: "medium" })
@@ -440,6 +477,11 @@ export function OrganizationWorkspacesSection({
             {workspaces.map((workspace) => {
               const actions = workspaceActionsFor(workspace.state)
               const purge = purgeDate(workspace)
+              const restoreLabel = t(
+                stateAfterAction(workspace, "restore") === "archived"
+                  ? "action.restoreArchived"
+                  : "action.restore"
+              )
               const held = lookup ? matches?.get(workspace.id) : undefined
               return (
                 <li
@@ -533,8 +575,8 @@ export function OrganizationWorkspacesSection({
                       variant="ghost"
                       className="size-7"
                       disabled={busy}
-                      title={t("action.restore")}
-                      aria-label={t("action.restore")}
+                      title={restoreLabel}
+                      aria-label={restoreLabel}
                       onClick={() => void transition(workspace, "restore")}
                       data-testid={`org-workspace-restore-${workspace.id}`}
                     >
@@ -634,7 +676,14 @@ export function OrganizationWorkspacesSection({
             <AlertDialogTitle>
               {t("retireTitle", { name: retireTarget?.name || retireTarget?.id || "" })}
             </AlertDialogTitle>
-            <AlertDialogDescription>{t("retireBody")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {retireGraceMs === undefined
+                ? t("retireBody")
+                : t("retireBodyDated", {
+                    days: Math.round(retireGraceMs / DAY_MS),
+                    date: format.dateTime(new Date(now + retireGraceMs), { dateStyle: "medium" }),
+                  })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>

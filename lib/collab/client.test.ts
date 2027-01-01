@@ -111,6 +111,46 @@ describe("CollabClient", () => {
     })
   })
 
+  it("imports a batch in one request and answers its events in order", async () => {
+    const { calls, fetchImpl } = harness()
+    const stored = [{ id: "e1" }, { id: "e2" }]
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "token",
+      fetchImpl: async (url, init) => {
+        const response = await fetchImpl(url, init)
+        return url.endsWith("/import") ? jsonResponse(stored) : response
+      },
+      now: () => 0,
+    })
+    const events = ["m1", "m2"].map((messageId) => ({
+      kind: "message.created" as const,
+      operationId: `import:${messageId}`,
+      payload: { messageId },
+    }))
+    await expect(client.importSessionEvents(ORG, "s/1", events)).resolves.toEqual(stored)
+    expect(calls.at(-1)).toMatchObject({
+      url: `https://collab.test/v1/orgs/${ORG}/chat-sessions/s%2F1/import`,
+      init: { method: "POST", body: JSON.stringify({ events }) },
+    })
+  })
+
+  it("sends only the changed member field, a role with the one it replaces (C06)", async () => {
+    const { calls, fetchImpl } = harness()
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "token",
+      fetchImpl,
+      now: () => 0,
+    })
+    await client.updateSessionMember(ORG, "s", ADA, { approver: true })
+    await client.updateSessionMember(ORG, "s", ADA, { role: "member", expectedRole: "viewer" })
+    const bodies = calls
+      .filter((call) => call.init?.method === "PATCH")
+      .map((call) => JSON.parse(String(call.init?.body)) as unknown)
+    expect(bodies).toEqual([{ approver: true }, { role: "member", expectedRole: "viewer" }])
+  })
+
   it("sends invitation filters and cursors, and audit filters, to the server (F37, F05)", async () => {
     const { calls, fetchImpl } = harness()
     const client = new CollabClient({
@@ -1703,6 +1743,7 @@ describe("membership administration (grant routes)", () => {
     const created = await api.createSharedWorkspace(ORG, { id: "proj_2", name: "Venus" })
     const changed = await api.changeSharedWorkspace(ORG, "proj_2", {
       state: "archived",
+      expectedUpdatedAt: 2,
       reason: "done",
     })
     const [create, change] = seen.filter((call) => !call.url.endsWith("/grants"))
@@ -1711,7 +1752,11 @@ describe("membership administration (grant routes)", () => {
     expect(JSON.parse(String(create!.init?.body))).toEqual({ id: "proj_2", name: "Venus" })
     expect(change!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj_2`)
     expect(change!.init?.method).toBe("PATCH")
-    expect(JSON.parse(String(change!.init?.body))).toEqual({ state: "archived", reason: "done" })
+    expect(JSON.parse(String(change!.init?.body))).toEqual({
+      state: "archived",
+      expectedUpdatedAt: 2,
+      reason: "done",
+    })
     expect(created.name).toBe("Venus")
     expect(changed.state).toBe("archived")
   })

@@ -26,7 +26,7 @@ import {
   transferOrgOwnership,
   type MembershipAdminClient,
 } from "./membership-admin"
-import { CollabError } from "./client"
+import { CollabError, type CollabWorkspace } from "./client"
 import type { CurrentCollabContext } from "./runtime-client"
 
 const ORG = "org_acme00000000000000000"
@@ -56,6 +56,7 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     setOrgMemberPaused: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
+    listWorkspaces: jest.fn(async () => [] as CollabWorkspace[]),
     createSharedWorkspace: jest.fn(async () => ({
       id: "ws_1",
       orgId: ORG,
@@ -242,34 +243,78 @@ describe("membership administration", () => {
     const refresh = jest.fn(async () => null)
     const created = await createSharedWorkspace(
       context(client),
-      { name: "Venus", reason: "new team" },
+      { id: "ws_1", name: "Venus", reason: "new team" },
       { refresh }
     )
     expect(created.id).toBe("ws_1")
     expect(client.createSharedWorkspace).toHaveBeenCalledWith(ORG, {
+      id: "ws_1",
       name: "Venus",
       reason: "new team",
     })
     const changed = await changeSharedWorkspace(
       context(client),
-      { workspaceId: "proj_1", state: "archived", reason: "done" },
+      { workspaceId: "proj_1", state: "archived", expectedUpdatedAt: 1, reason: "done" },
       { refresh }
     )
     expect(changed.state).toBe("archived")
     expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "proj_1", {
       state: "archived",
+      expectedUpdatedAt: 1,
       reason: "done",
     })
     await changeSharedWorkspace(
       context(client),
-      { workspaceId: "proj_1", name: "Mars", reason: "rename" },
+      { workspaceId: "proj_1", name: "Mars", expectedUpdatedAt: 2, reason: "rename" },
       { refresh }
     )
     expect(client.changeSharedWorkspace).toHaveBeenLastCalledWith(ORG, "proj_1", {
       name: "Mars",
+      expectedUpdatedAt: 2,
       reason: "rename",
     })
     expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  describe("a retry of a create whose answer was lost (O01)", () => {
+    const row = { id: "ws_1", orgId: ORG, name: "Venus", createdAt: 1, updatedAt: 7 }
+    const exists = jest.fn(async () => {
+      throw new CollabError(409, "workspace_exists", "workspace_exists")
+    })
+    const create = (client: ReturnType<typeof stubClient>, name = "Venus") =>
+      createSharedWorkspace(
+        context(client),
+        { id: "ws_1", name, reason: "new team" },
+        { refresh: jest.fn(async () => null) }
+      )
+
+    it("answers with the workspace the first attempt made", async () => {
+      const client = stubClient({
+        createSharedWorkspace: exists,
+        listWorkspaces: jest.fn(async () => [{ ...row, id: "ws_0" }, row]),
+      })
+      await expect(create(client)).resolves.toEqual(row)
+      expect(client.changeSharedWorkspace).not.toHaveBeenCalled()
+    })
+
+    it("renames it when the person corrected the name before retrying", async () => {
+      const client = stubClient({
+        createSharedWorkspace: exists,
+        listWorkspaces: jest.fn(async () => [row]),
+      })
+      await create(client, "Mars")
+      expect(client.changeSharedWorkspace).toHaveBeenCalledWith(ORG, "ws_1", {
+        name: "Mars",
+        expectedUpdatedAt: 7,
+        reason: "new team",
+      })
+    })
+
+    it("still refuses an id that is taken by something this person cannot see", async () => {
+      await expect(create(stubClient({ createSharedWorkspace: exists }))).rejects.toMatchObject({
+        reason: "workspace_exists",
+      })
+    })
   })
 
   it("leaves the expiry to the server when the caller does not choose one", async () => {
