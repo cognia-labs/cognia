@@ -20,9 +20,8 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useSettingsStore } from "@/stores/settings"
 import { useChatStore } from "@/stores/chat"
-import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
+import type { JumpToMessage } from "@/stores/chat/chat-viewport-store"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { findMessageAnchor } from "@/lib/chat/message-anchor"
 import { useTimelineTurns, type TimelineTurn } from "./use-timeline-turns"
 import { useTimelineScrollSync } from "./use-timeline-scroll-sync"
 import { formatTurnTime } from "./format-turn-time"
@@ -39,6 +38,12 @@ interface Props {
   virtualize: boolean
   /** Height of the live-tail region — see `useTimelineScrollSync`. */
   getTailSize?: () => number
+  /**
+   * Go to a message of the list this timeline belongs to. Never the published
+   * `jumpToMessage`: that is the focused pane's, and with two panes open it
+   * looks for this one's questions in the other conversation.
+   */
+  onJump: JumpToMessage
   /**
    * Whether this instance owns the anchor chords. False for a split view's
    * unfocused pane — shortcut ids are global and the runtime keeps only the
@@ -127,6 +132,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
   virtualizer,
   virtualize,
   getTailSize,
+  onJump,
   shortcutsEnabled = true,
 }: Props) {
   const t = useTranslations("chat.timeline")
@@ -305,45 +311,21 @@ export const ConversationTimeline = memo(function ConversationTimeline({
     [save, timelineSettings]
   )
 
-  // The list owns the one jump implementation and publishes it; this used to
-  // be a second, near-identical copy. Falls back to its own local scroll only
-  // when no list has registered (e.g. rendered standalone in a story/test).
-  const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
   /**
    * Go to `turn`, or to `messageId` within it when the caller has a more
-   * specific target (a starred reply). The index fast-path only holds for the
-   * turn's own anchor message, so an override falls back to lookup by id.
+   * specific target (a starred reply).
    */
   const jumpTo = useCallback(
     (turn: TimelineTurn, messageId?: string) => {
-      const targetId = messageId ?? turn.id
-      const index = messageId ? undefined : turn.index
       // `start`, not `center`: a timeline anchor is the user's own question,
-      // and the point of going there is to read the reply that follows it. The
-      // shared jump used to force `center` for every caller, which parked the
-      // question mid-screen under the tail of the *previous* turn.
-      if (jumpToMessage) {
-        // `jumpToMessage` returns false for a row it cannot reach. The starred
-        // reply branch passes `index: undefined` — exactly the case that has to
-        // resolve by id and can therefore miss — so swallowing this made the
-        // rail look inert on precisely the rows it was added for.
-        if (!jumpToMessage(targetId, index, { align: "start" })) {
-          toast.error(tJump("notFound"))
-        }
-        return
-      }
-      if (virtualize && virtualizer && index != null) {
-        virtualizer.scrollToIndex(index, { align: "start" })
-        return
-      }
-      const anchor = findMessageAnchor(scrollRef.current, targetId)
-      if (!anchor) {
+      // and the point of going there is to read the reply that follows it.
+      // By id alone: the turns are counted from the rendered window's first
+      // row, so their index is not the list's.
+      if (!onJump(messageId ?? turn.id, undefined, { align: "start" })) {
         toast.error(tJump("notFound"))
-        return
       }
-      anchor.scrollIntoView({ behavior: "smooth", block: "start" })
     },
-    [jumpToMessage, virtualize, virtualizer, scrollRef, tJump]
+    [onJump, tJump]
   )
 
   /**

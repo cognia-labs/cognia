@@ -77,6 +77,7 @@ const virtualizerMock = {
   measure: measureSpy,
   resizeItem: resizeItemSpy,
   scrollToIndex: scrollToIndexSpy,
+  cancelScroll: jest.fn(),
   // Read by the timeline scroll-sync that `ActiveTurnPublisher` runs, to
   // place off-screen turns from the virtualizer's own cache.
   options: { count: 0 },
@@ -255,16 +256,12 @@ jest.mock("@/components/mobile/chat/message-action-sheet", () => ({
   },
 }))
 
-const dbDeleteMock = jest.fn(async (_id: string) => undefined)
-jest.mock("@/lib/db/messages", () => ({
-  ...jest.requireActual("@/lib/db/messages"),
-  deleteStoredMessage: (id: string) => dbDeleteMock(id),
-}))
-
-const desktopDeleteMock = jest.fn(async (_sid: string, _mid: string) => undefined)
-jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
-  ...jest.requireActual("@/lib/ai/agent/execution/sidecar-client"),
-  deleteMessage: (sid: string, mid: string) => desktopDeleteMock(sid, mid),
+// Deleting on the host and in the database has its own suite; what the list
+// owes is what it does with the answer.
+const deleteOneMessageMock = jest.fn<Promise<MessageRemovalPlan>, [string, string]>()
+jest.mock("@/lib/chat/delete-messages", () => ({
+  deleteOneMessage: (sessionId: string, messageId: string) =>
+    deleteOneMessageMock(sessionId, messageId),
 }))
 
 jest.mock("@/lib/capacitor/haptics", () => ({
@@ -274,6 +271,7 @@ jest.mock("@/lib/capacitor/haptics", () => ({
 import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import type { UIMessage } from "ai"
+import type { MessageRemovalPlan } from "@/lib/chat/thread-removal"
 import { useUnreadMarkerStore } from "@/stores/chat/unread-marker-store"
 import { MessageList, TIMELINE_THRESHOLD, VIRTUALIZE_THRESHOLD } from "./message-list"
 import { TIMELINE_MIN_PANE_PX } from "./minimap/timeline-visibility"
@@ -326,6 +324,12 @@ const assistantMsg = (id: string, text: string): UIMessage => ({
 const manyMsgs = (n: number): UIMessage[] =>
   Array.from({ length: n }, (_, i) => userMsg(`vm-${i}`, `Msg ${i}`))
 
+// jsdom lays nothing out, and has no ranges to measure.
+beforeAll(() => {
+  Range.prototype.getClientRects = () => [{}] as unknown as DOMRectList
+  Range.prototype.getBoundingClientRect = () => ({ top: 0, height: 0 }) as DOMRect
+})
+
 const mockAsideSessionGet = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
   onActiveDatabaseChange: jest.fn(() => () => {}),
@@ -334,6 +338,9 @@ jest.mock("@/lib/db/schema", () => ({
 
 beforeEach(() => {
   mockAsideSessionGet.mockReset().mockResolvedValue(undefined)
+  deleteOneMessageMock
+    .mockReset()
+    .mockImplementation(async (_sessionId, id) => ({ ids: [id], adopt: [] }))
   useChatStore.getState().clear()
   useChatStore.getState().setActiveSession("ses_1")
   useVirtualizerCalls.length = 0
@@ -435,6 +442,118 @@ describe("MessageList", () => {
       </Wrapper>
     )
     expect(useVirtualizerCalls.at(-1)!.getItemKey(0)).not.toBe(key)
+  })
+  it("keys rows by what is drawn now, and asks again only when their order changes", () => {
+    const Wrapper = withAdapter(makeAdapter())
+    const messages = [...manyMsgs(49), assistantMsg("reply", "Wri")]
+    const list = (next: UIMessage[]) => (
+      <Wrapper>
+        <MessageList paneSessionId="pane" messages={next} status="idle" />
+      </Wrapper>
+    )
+    const { rerender } = render(list(messages))
+    const keys = () => useVirtualizerCalls.at(-1)!.getItemKey
+    const first = keys()
+    // The virtualizer keys and sizes every row again for a new function.
+    rerender(list([...messages.slice(0, -1), assistantMsg("reply", "Writing")]))
+    expect(keys()).toBe(first)
+
+    // The other version of the last question: as many rows, other ids.
+    const switched = [
+      ...messages.slice(0, 48),
+      userMsg("other", "?"),
+      assistantMsg("other-reply", ""),
+    ]
+    rerender(list(switched))
+    expect(switched.map((_, index) => keys()(index))).toEqual(
+      switched.map(({ id }) => `pane:${id}`)
+    )
+
+    const prepended = [userMsg("older", "?"), ...switched]
+    rerender(list(prepended))
+    expect(keys()(0)).toBe("pane:older")
+    expect(keys()(50)).toBe("pane:other-reply")
+
+    const removed = prepended.filter(({ id }) => id !== "vm-3")
+    rerender(list(removed))
+    expect(keys()(4)).toBe("pane:vm-4")
+  })
+  it.each([200, 2_000, 20_000])(
+    "reads no row off screen among %i for a streamed frame",
+    (count) => {
+      const drawn = 8
+      const virtualItems = jest.spyOn(virtualizerMock, "getVirtualItems").mockImplementation(() =>
+        Array.from({ length: drawn }, (_, i) => {
+          const index = virtualizerMock.count - drawn + i
+          return { index, key: String(index), start: index * 120, size: 120, lane: 0 }
+        })
+      )
+      const read = new Set<string>()
+      const watched = (message: UIMessage) =>
+        new Proxy({ ...message, metadata: { createdAt: 1 } } as UIMessage, {
+          get(target, key, receiver) {
+            read.add(target.id)
+            return Reflect.get(target, key, receiver)
+          },
+        })
+      try {
+        const Wrapper = withAdapter(makeAdapter())
+        const history = Array.from({ length: count }, (_, i) =>
+          watched(i % 2 === 0 ? userMsg(`u${i}`, "question") : assistantMsg(`a${i}`, "answer"))
+        )
+        const list = (reply: string) => (
+          <Wrapper>
+            <MessageList
+              paneSessionId="ses_1"
+              messages={[...history, assistantMsg("live", reply)]}
+              status="streaming"
+            />
+          </Wrapper>
+        )
+        // Everything here was read before this visit, so the divider looks at all of it.
+        useUnreadMarkerStore.getState().setMarker("ses_1", 10)
+        const { rerender, unmount } = render(list("Wri"))
+        read.clear()
+        rerender(list("Writing"))
+        // The rows on screen and the one that names the conversation, and nothing
+        // between them however much there is.
+        const onScreen = history.slice(-drawn)
+        const visited = new Set(read)
+        unmount()
+        expect(visited).toEqual(new Set([history[0]!, ...onScreen].map(({ id }) => id)))
+      } finally {
+        virtualItems.mockRestore()
+        useUnreadMarkerStore.getState().setMarker("ses_1", null)
+      }
+    }
+  )
+  it("draws a refusal that arrives on a row it already shows", () => {
+    const Wrapper = withAdapter(makeAdapter())
+    const placeholder = {
+      ...userMsg("original", "Host placeholder"),
+      metadata: { hostState: { actionId: "a1" } },
+    }
+    const local = (refused: boolean) => ({
+      ...userMsg("host-state-refused:a1", "Local text"),
+      metadata: {
+        hostState: {
+          actionId: "a1",
+          optimistic: true,
+          ...(refused
+            ? { refusal: { code: "model_access_unavailable", at: 100, messageId: "original" } }
+            : {}),
+        },
+      },
+    })
+    const list = (refused: boolean) => (
+      <Wrapper>
+        <MessageList messages={[placeholder, local(refused)]} status="idle" />
+      </Wrapper>
+    )
+    const { rerender } = render(list(false))
+    expect(screen.getByText("Host placeholder")).toBeVisible()
+    rerender(list(true))
+    expect(screen.queryByText("Host placeholder")).not.toBeInTheDocument()
   })
   it("renders messages from the input prop", () => {
     const Wrapper = withAdapter(makeAdapter())
@@ -633,10 +752,8 @@ describe("MessageList", () => {
     ;(usePlatform as jest.Mock).mockReturnValue("desktop")
   })
 
-  it("mobile delete fans out to store, local Dexie, and the desktop RPC", async () => {
+  it("mobile delete takes the message out of its conversation and off the screen", async () => {
     ;(usePlatform as jest.Mock).mockReturnValue("mobile")
-    dbDeleteMock.mockClear()
-    desktopDeleteMock.mockClear()
     const Wrapper = withAdapter(makeAdapter())
     const msgs = [userMsg("m1", "hello"), userMsg("m2", "world")]
     act(() => {
@@ -652,8 +769,7 @@ describe("MessageList", () => {
     fireEvent.click(document.querySelector("[data-test='sheet-delete']")!)
     await act(async () => {})
     expect(useChatStore.getState().sessions["ses_1"]!.messages.map((m) => m.id)).toEqual(["m2"])
-    expect(dbDeleteMock).toHaveBeenCalledWith("m1")
-    expect(desktopDeleteMock).toHaveBeenCalledWith("ses_1", "m1")
+    expect(deleteOneMessageMock).toHaveBeenCalledWith("ses_1", "m1")
     ;(usePlatform as jest.Mock).mockReturnValue("desktop")
   })
 
@@ -1281,6 +1397,16 @@ describe("thinkingMode", () => {
     expect(compact()).toBeInTheDocument()
   })
 
+  it("keeps a compact indicator while a follow-up waits below the reply", () => {
+    const followUp = {
+      ...userMsg("s1", "one more thing"),
+      metadata: { steer: { entryId: "s1", state: "accepted" } },
+    }
+    renderList([userMsg("u1", "hi"), assistantMsg("a1", "Writing"), followUp], "streaming")
+    expect(compact()).toBeInTheDocument()
+    expect(full()).toBeNull()
+  })
+
   it("drops the indicator entirely once the turn settles to idle", () => {
     const msg: UIMessage = { id: "a1", role: "assistant", parts: [{ type: "text", text: "done" }] }
     renderList([msg], "idle")
@@ -1673,6 +1799,61 @@ describe("MessageList — find-in-conversation wiring", () => {
     expect(scrollToIndexSpy).toHaveBeenCalledWith(3, { align: "center" })
   })
 
+  it("steps through the occurrences of one message without jumping to it again", () => {
+    scrollToIndexSpy.mockClear()
+    const messages = manyMsgs(VIRTUALIZE_THRESHOLD + 2)
+    messages[3] = userMsg("vm-3", "needle one, needle two")
+    const { container } = renderWith(messages)
+    act(() => searchShortcut()!(new KeyboardEvent("keydown")))
+    const input = screen.getByTestId("message-search-bar").querySelector("input")!
+    fireEvent.change(input, { target: { value: "needle" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(screen.getByTestId("message-search-count")).toHaveTextContent("2/2")
+    expect(container.querySelector("[data-search-hit]")).toHaveAttribute("data-msg-id", "vm-3")
+    expect(scrollToIndexSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("scrolls to the occurrence itself, not just to the message it is in", async () => {
+    const messages = manyMsgs(VIRTUALIZE_THRESHOLD + 2)
+    messages[3] = userMsg("vm-3", "a message taller than the screen, and then a needle")
+    const { container } = renderWith(messages)
+    const scroller = container.querySelector<HTMLElement>('[role="log"]')!
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 })
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 9_000 })
+    scroller.scrollTop = 1_000
+    const line = jest
+      .spyOn(Range.prototype, "getBoundingClientRect")
+      .mockImplementation(() => ({ top: 3_000 - scroller.scrollTop, height: 20 }) as DOMRect)
+    act(() => searchShortcut()!(new KeyboardEvent("keydown")))
+    fireEvent.change(screen.getByTestId("message-search-bar").querySelector("input")!, {
+      target: { value: "needle" },
+    })
+    // The line's middle at 3010px, in the middle of a 400px viewport.
+    await waitFor(() => expect(scroller.scrollTop).toBe(2_810))
+    expect(virtualizerMock.cancelScroll).toHaveBeenCalled()
+    line.mockRestore()
+  })
+
+  it("does not move the reader when a reply streams another occurrence", () => {
+    scrollToIndexSpy.mockClear()
+    const Wrapper = withAdapter(makeAdapter())
+    const messages = manyMsgs(VIRTUALIZE_THRESHOLD + 2)
+    const list = (reply: string) => (
+      <Wrapper>
+        <MessageList messages={[...messages, assistantMsg("live", reply)]} status="streaming" />
+      </Wrapper>
+    )
+    const { container, rerender } = render(list("Writing"))
+    act(() => searchShortcut()!(new KeyboardEvent("keydown")))
+    const input = screen.getByTestId("message-search-bar").querySelector("input")!
+    fireEvent.change(input, { target: { value: "Msg 41" } })
+    expect(scrollToIndexSpy).toHaveBeenCalledTimes(1)
+    rerender(list("Writing Msg 41"))
+    expect(screen.getByTestId("message-search-count")).toHaveTextContent("1/2")
+    expect(container.querySelector("[data-search-hit]")).toHaveAttribute("data-msg-id", "vm-41")
+    expect(scrollToIndexSpy).toHaveBeenCalledTimes(1)
+  })
+
   it("closing the bar drops the ring", () => {
     const { container } = renderWith([userMsg("vm-0", "deploy the worker")])
     act(() => searchShortcut()!(new KeyboardEvent("keydown")))
@@ -1849,6 +2030,52 @@ describe("MessageList — timeline signature pinning", () => {
     expect(grownRef).not.toBe(firstRef)
     expect(grownRef.at(-1)?.id).toBe("vm-new")
   })
+
+  it("hands the timeline what changed without changing how many messages there are", () => {
+    const { ConversationTimeline } = jest.requireMock("./minimap/conversation-timeline")
+    const timelineMock = ConversationTimeline as jest.Mock
+    const Wrapper = withAdapter(makeAdapter())
+    const list = (messages: UIMessage[]) => (
+      <Wrapper>
+        <MessageList messages={messages} status="idle" />
+      </Wrapper>
+    )
+    const initial = manyMsgs(50)
+    const { rerender } = render(list(initial))
+    const seen = () => (timelineMock.mock.calls.at(-1)![0] as { messages: UIMessage[] }).messages
+
+    // A label generated for a question that is not the last one.
+    const labelled = initial.with(3, {
+      ...initial[3]!,
+      metadata: { minimapLabel: "Deploy plan" },
+    })
+    rerender(list(labelled))
+    expect(seen()[3]!.metadata).toEqual({ minimapLabel: "Deploy plan" })
+
+    // Another version of an earlier question, with as many messages after it.
+    const switched = labelled.with(20, userMsg("other", "the other version"))
+    rerender(list(switched))
+    expect(seen()[20]!.id).toBe("other")
+  })
+
+  it("has the timeline jump in its own list, whichever pane is focused", () => {
+    const { ConversationTimeline } = jest.requireMock("./minimap/conversation-timeline")
+    const timelineMock = ConversationTimeline as jest.Mock
+    const focusedJump = jest.fn(() => true)
+    useChatViewportStore.getState().registerJumpToMessage(focusedJump)
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <MessageList paneSessionId="aside" messages={manyMsgs(50)} status="idle" />
+      </Wrapper>
+    )
+    scrollToIndexSpy.mockClear()
+    const { onJump } = timelineMock.mock.calls.at(-1)![0] as { onJump: (id: string) => boolean }
+    act(() => expect(onJump("vm-7")).toBe(true))
+    expect(scrollToIndexSpy).toHaveBeenCalledWith(7, { align: "center" })
+    expect(focusedJump).not.toHaveBeenCalled()
+    useChatViewportStore.getState().registerJumpToMessage(null)
+  })
 })
 
 describe("MessageList — the published jumpToMessage contract", () => {
@@ -1901,6 +2128,13 @@ describe("MessageList — the published jumpToMessage contract", () => {
       expect(jump()("vm-7")).toBe(true)
     })
     expect(scrollToIndexSpy).toHaveBeenCalledWith(7, { align: "center" })
+  })
+
+  it("goes by the id when the caller's index is someone else's by now", () => {
+    renderMessages(manyMsgs(VIRTUALIZE_THRESHOLD + 2))
+    act(() => expect(jump()("vm-9", 4)).toBe(true))
+    expect(scrollToIndexSpy).toHaveBeenLastCalledWith(9, { align: "center" })
+    act(() => expect(jump()("gone", 4)).toBe(false))
   })
 
   it("reports failure for a message that is not in this conversation", () => {
@@ -2131,6 +2365,28 @@ describe("MessageList — the floating jump offer", () => {
     expect(mode()).toBeUndefined()
   })
 
+  it("does not count older history that arrives above the reader", async () => {
+    const history = manyMsgs(VIRTUALIZE_THRESHOLD * 2)
+    const Wrapper = withAdapter(makeAdapter())
+    const list = (messages: UIMessage[]) => (
+      <Wrapper>
+        <MessageList messages={messages} status="idle" />
+      </Wrapper>
+    )
+    const { container, rerender } = render(list(history.slice(-50)))
+    const scrollEl = container.querySelector('[role="log"]')!
+    const { box } = primeScroller(scrollEl)
+    box.top = 300
+    await act(async () => void fireEvent.scroll(scrollEl))
+    await act(async () => rerender(list(history)))
+    expect(mode()).toBe("toBottom")
+    await act(async () => rerender(list([...history, assistantMsg("new", "one")])))
+    expect(screen.getByTestId("conversation-jump-pill")).toHaveAttribute(
+      "aria-label",
+      "1 new messages"
+    )
+  })
+
   it("does not count messages that arrived before the user scrolled up", async () => {
     // The baseline is taken when they leave the bottom, not at mount — the
     // whole backlog is not "new".
@@ -2218,6 +2474,71 @@ describe("MessageList — following the conversation", () => {
       )
     )
     expect(scroll.box.top).toBe(1700)
+  })
+
+  describe("when the rows change under someone reading further up", () => {
+    const branch = { metadata: { branchGroupId: "g" } }
+    const shown = [
+      userMsg("u1", "hi"),
+      assistantMsg("a1", "hello"),
+      { ...userMsg("u2", "first try"), ...branch },
+      assistantMsg("a2", "first answer"),
+    ]
+    const other = [{ ...userMsg("u2b", "second try"), ...branch }, assistantMsg("a2b", "second")]
+
+    async function readingUp(messages: UIMessage[], stored = messages) {
+      useChatStore.getState().setSessionMessages("ses_1", stored)
+      const view = renderList(messages)
+      const scroll = primeScroller(view.scrollEl)
+      scroll.box.top = 900
+      await act(async () => fireEvent.scroll(view.scrollEl))
+      scroll.box.top = 100
+      await act(async () => fireEvent.scroll(view.scrollEl))
+      const change = (next: UIMessage[], nextStored = next) =>
+        act(async () => {
+          useChatStore.getState().setSessionMessages("ses_1", nextStored)
+          view.rerenderList(next)
+        })
+      return { scroll, change }
+    }
+
+    it("stays for another version of a question, of any length", async () => {
+      const stored = [...shown, ...other, userMsg("u3b", "more")]
+      const { scroll, change } = await readingUp(shown, stored)
+      await change([...shown.slice(0, 2), ...other], stored)
+      expect(scroll.box.top).toBe(100)
+      await change([...shown.slice(0, 2), ...other, userMsg("u3b", "more")], stored)
+      expect(scroll.box.top).toBe(100)
+      await change(shown, stored)
+      expect(scroll.box.top).toBe(100)
+    })
+
+    it("goes to the foot for an edited question, also when it replaces many rows", async () => {
+      const { scroll, change } = await readingUp(shown)
+      const edited = { ...userMsg("u1b", "hi again"), metadata: { branchGroupId: "g0" } }
+      await change([edited], [...shown, edited])
+      expect(scroll.box.top).toBe(1000)
+    })
+
+    it("stays when the older half of the conversation arrives", async () => {
+      // No question among the rows on screen, so the newest one is new to the list.
+      const { scroll, change } = await readingUp(shown.slice(3))
+      await change(shown)
+      expect(scroll.box.top).toBe(100)
+    })
+
+    it("stays for a message someone else wrote", async () => {
+      const { scroll, change } = await readingUp(shown)
+      const peer = { ...userMsg("p1", "me too"), metadata: { senderId: "x", senderName: "Lin" } }
+      await change([...shown, peer])
+      expect(scroll.box.top).toBe(100)
+      const scheduled = {
+        ...userMsg("s1", "daily report"),
+        metadata: { sessionPeerMessage: { fromSessionId: "other" } },
+      }
+      await change([...shown, peer, scheduled])
+      expect(scroll.box.top).toBe(100)
+    })
   })
 
   it("does not snap when the newest user message changes because one was deleted", async () => {
@@ -2326,7 +2647,7 @@ describe("MessageList — following the conversation", () => {
   })
 })
 
-describe("MessageList — best-effort paths that must not surface as failures", () => {
+describe("MessageList — deleting from the long-press sheet", () => {
   const msgs = [userMsg("m1", "hello"), userMsg("m2", "world")]
 
   const renderMobile = () => {
@@ -2346,47 +2667,8 @@ describe("MessageList — best-effort paths that must not surface as failures", 
     ;(usePlatform as jest.Mock).mockReturnValue("desktop")
   })
 
-  it("still removes the message when the local Dexie mirror rejects", async () => {
-    // The row may never have been persisted. The store removal above it has
-    // already updated what the user sees, so a mirror miss is not a failure.
-    dbDeleteMock.mockRejectedValueOnce(new Error("no such row"))
-    desktopDeleteMock.mockClear()
-    renderMobile()
-
-    fireEvent.click(document.querySelector("[data-test='long-press']")!)
-    fireEvent.click(document.querySelector("[data-test='sheet-delete']")!)
-    await act(async () => {})
-
-    expect(useChatStore.getState().sessions["ses_1"]!.messages.map((m) => m.id)).toEqual(["m2"])
-    // The desktop leg still runs — one failing leg must not short-circuit the fan-out.
-    expect(desktopDeleteMock).toHaveBeenCalledWith("ses_1", "m1")
-  })
-
-  it("still removes the message when the desktop is unreachable", async () => {
-    // Standalone mode / offline phone. Sync-down reconciles the missed delete
-    // later; blocking the local removal on it would strand the user.
-    desktopDeleteMock.mockRejectedValueOnce(new Error("no desktop"))
-    renderMobile()
-
-    fireEvent.click(document.querySelector("[data-test='long-press']")!)
-    fireEvent.click(document.querySelector("[data-test='sheet-delete']")!)
-    await act(async () => {})
-
-    expect(useChatStore.getState().sessions["ses_1"]!.messages.map((m) => m.id)).toEqual(["m2"])
-  })
-
-  it("keeps the message everywhere when the host answers that its brain is away", async () => {
-    // ADR-0250 §4: the host refused the delete and wrote nothing. Deleting
-    // locally anyway would make the message vanish here and come back on the
-    // next sync, so nothing is deleted and the sheet gets a reason to show.
-    dbDeleteMock.mockClear()
-    desktopDeleteMock.mockRejectedValueOnce(
-      Object.assign(new Error("the host's brain is not connected"), {
-        code: "HOST_UNAVAILABLE",
-      })
-    )
-    renderMobile()
-
+  /** Press the row and delete it, and hand back what the sheet is told. */
+  async function deleteFirst(): Promise<unknown> {
     fireEvent.click(document.querySelector("[data-test='long-press']")!)
     const sheet = messageActionSheetProps.at(-1) as {
       message: UIMessage
@@ -2396,25 +2678,60 @@ describe("MessageList — best-effort paths that must not surface as failures", 
     await act(async () => {
       outcome = await sheet.onDelete(sheet.message).catch((error: unknown) => error)
     })
+    return outcome
+  }
+  const stored = () => useChatStore.getState().sessions["ses_1"]!.messages
 
-    expect(outcome).toBeInstanceOf(Error)
-    expect((outcome as Error).message).toBe("Your host is offline. Try again once it's back.")
-    expect(useChatStore.getState().sessions["ses_1"]!.messages.map((m) => m.id)).toEqual([
-      "m1",
-      "m2",
-    ])
-    expect(dbDeleteMock).not.toHaveBeenCalled()
+  it("keeps the message and says why when the delete failed", async () => {
+    // Nothing was deleted, here or on the host. Taking the row away would only
+    // have it come back with the next load or sync.
+    const failure = new Error("no connection")
+    deleteOneMessageMock.mockRejectedValueOnce(failure)
+    renderMobile()
+    expect(await deleteFirst()).toBe(failure)
+    expect(stored()).toEqual(msgs)
   })
 
-  it("keeps messages that arrive while the host delete is in flight", async () => {
-    // The removal is applied after the host answers, so it must start from
-    // the store as it is then, not from a snapshot taken before the await.
-    let releaseHost: () => void = () => undefined
-    desktopDeleteMock.mockImplementationOnce(
-      () => new Promise<undefined>((resolve) => (releaseHost = () => resolve(undefined)))
+  it("names the host when its brain is away (ADR-0250 §4)", async () => {
+    deleteOneMessageMock.mockRejectedValueOnce(
+      Object.assign(new Error("the host's brain is not connected"), { code: "HOST_UNAVAILABLE" })
     )
     renderMobile()
+    expect(await deleteFirst()).toEqual(
+      new Error("Your host is offline. Try again once it's back.")
+    )
+    expect(stored()).toEqual(msgs)
+  })
 
+  it("takes the replies of a deleted version along, and re-hangs what stays", async () => {
+    deleteOneMessageMock.mockResolvedValueOnce({
+      ids: ["m1", "m1-reply"],
+      adopt: [{ id: "m2", ownerId: "m0" }],
+    })
+    renderMobile()
+    act(() =>
+      useChatStore
+        .getState()
+        .setSessionMessages("ses_1", [
+          userMsg("m0", "start"),
+          msgs[0]!,
+          assistantMsg("m1-reply", "answer"),
+          { ...msgs[1]!, metadata: { branchOwnerId: "m1" } },
+        ])
+    )
+    await deleteFirst()
+    expect(stored().map(({ id }) => id)).toEqual(["m0", "m2"])
+    expect(stored()[1]!.metadata).toEqual({ branchOwnerId: "m0" })
+  })
+
+  it("keeps messages that arrive while the delete is in flight", async () => {
+    // The removal must start from the store as it is when the answer comes, not
+    // from a snapshot taken before the wait.
+    let finish: () => void = () => undefined
+    deleteOneMessageMock.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({ ids: ["m1"], adopt: [] })))
+    )
+    renderMobile()
     fireEvent.click(document.querySelector("[data-test='long-press']")!)
     const sheet = messageActionSheetProps.at(-1) as {
       message: UIMessage
@@ -2424,20 +2741,16 @@ describe("MessageList — best-effort paths that must not surface as failures", 
     act(() => {
       pending = sheet.onDelete(sheet.message)
     })
-    const arrived = { id: "m3", role: "assistant", parts: [{ type: "text", text: "late" }] }
-    act(() => {
-      const current = useChatStore.getState().sessions["ses_1"]!.messages
-      useChatStore.getState().setSessionMessages("ses_1", [...current, arrived as UIMessage])
-    })
+    act(() =>
+      useChatStore.getState().setSessionMessages("ses_1", [...stored(), assistantMsg("m3", "late")])
+    )
+    // Still there: nothing has been deleted yet.
+    expect(stored().map(({ id }) => id)).toEqual(["m1", "m2", "m3"])
     await act(async () => {
-      releaseHost()
+      finish()
       await pending
     })
-
-    expect(useChatStore.getState().sessions["ses_1"]!.messages.map((m) => m.id)).toEqual([
-      "m2",
-      "m3",
-    ])
+    expect(stored().map(({ id }) => id)).toEqual(["m2", "m3"])
   })
 
   it("disarms the action sheet when it is dismissed", () => {
@@ -2622,40 +2935,43 @@ describe("MessageList — edit & resend from the touch action sheet", () => {
   })
 })
 
-describe("MessageList — deleting a message that belongs to another session", () => {
-  it("routes the delete by the message's own sessionId, not the focused pane's", async () => {
-    // Messages carry their owning session in metadata. A background session can
-    // be visible (split view, the dock's per-resource pane), and routing its
-    // delete to the focused session would remove the wrong row and leave the
-    // real one on disk.
-    ;(usePlatform as jest.Mock).mockReturnValue("mobile")
-    dbDeleteMock.mockClear()
-    desktopDeleteMock.mockClear()
+describe("MessageList — which conversation a delete is for", () => {
+  beforeEach(() => void (usePlatform as jest.Mock).mockReturnValue("mobile"))
+  afterEach(() => void (usePlatform as jest.Mock).mockReturnValue("desktop"))
 
-    const owned = {
-      id: "bg1",
-      role: "user",
-      parts: [{ type: "text", text: "from the background thread" }],
-      metadata: { sessionId: "ses_bg" },
-    } as unknown as UIMessage
-    act(() => {
-      useChatStore.getState().setActiveSession("ses_1")
-      useChatStore.getState().setSessionMessages("ses_bg", [owned, userMsg("bg2", "keep me")])
-    })
-
+  async function deleteShown(messages: UIMessage[], paneSessionId?: string) {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
-        <MessageList messages={[owned]} status="idle" />
+        <MessageList messages={messages} status="idle" paneSessionId={paneSessionId} />
       </Wrapper>
     )
     fireEvent.click(document.querySelector("[data-test='long-press']")!)
     fireEvent.click(document.querySelector("[data-test='sheet-delete']")!)
     await act(async () => {})
+  }
 
+  it("is the pane's own, whichever pane is focused and whatever the message says", async () => {
+    // A forked message can still name the conversation it was copied from.
+    const copied = { ...userMsg("bg1", "copied"), metadata: { sessionId: "ses_origin" } }
+    act(() => {
+      useChatStore.getState().setActiveSession("ses_1")
+      useChatStore.getState().setSessionMessages("ses_bg", [copied, userMsg("bg2", "keep me")])
+    })
+    await deleteShown([copied], "ses_bg")
+    expect(deleteOneMessageMock).toHaveBeenCalledWith("ses_bg", "bg1")
     expect(useChatStore.getState().sessions["ses_bg"]!.messages.map((m) => m.id)).toEqual(["bg2"])
-    expect(desktopDeleteMock).toHaveBeenCalledWith("ses_bg", "bg1")
-    ;(usePlatform as jest.Mock).mockReturnValue("desktop")
+  })
+
+  it("is the message's own in a list bound to no pane", async () => {
+    // Routing it to the focused conversation would delete in the wrong one.
+    const owned = { ...userMsg("bg1", "from the background"), metadata: { sessionId: "ses_bg" } }
+    act(() => {
+      useChatStore.getState().setActiveSession("ses_1")
+      useChatStore.getState().setSessionMessages("ses_bg", [owned, userMsg("bg2", "keep me")])
+    })
+    await deleteShown([owned])
+    expect(deleteOneMessageMock).toHaveBeenCalledWith("ses_bg", "bg1")
   })
 })
 
@@ -3133,5 +3449,27 @@ describe("MessageList — a tail preview of a longer history", () => {
       </Wrapper>
     )
     expect(queryByTestId("history-loading-earlier")).toBeNull()
+  })
+})
+
+describe("MessageList — what a screen reader hears", () => {
+  it("keeps rows that mount and unmount out of the live region", async () => {
+    const Wrapper = withAdapter(makeAdapter())
+    const list = (messages: UIMessage[], status: "idle" | "streaming") => (
+      <Wrapper>
+        <MessageList messages={messages} status={status} />
+      </Wrapper>
+    )
+    const asked = manyMsgs(50)
+    const { rerender } = render(list(asked, "streaming"))
+    const log = screen.getByRole("log")
+    const announcer = screen.getByTestId("transcript-announcer")
+    expect(log).toHaveAttribute("aria-live", "off")
+    expect(log).not.toContainElement(announcer)
+
+    rerender(list([...asked, assistantMsg("a", "All done")], "streaming"))
+    expect(announcer).toBeEmptyDOMElement()
+    rerender(list([...asked, assistantMsg("a", "All done")], "idle"))
+    expect(announcer).not.toBeEmptyDOMElement()
   })
 })

@@ -36,7 +36,9 @@ export function ReplyToQuote({ replyTo, sessionId, className }: ReplyToQuoteProp
       ? state.sessions[sessionId]?.messages.find((message) => message.id === replyTo.messageId)
       : undefined
   )
-  const jump = useChatViewportStore((state) => state.jumpToMessage)
+  const jump = useChatViewportStore((state) =>
+    sessionId ? state.sessionJumps[sessionId] : undefined
+  )
   const speakerLabel = useMemo(() => {
     if (!target) return null
     const speaker = resolveMessageSpeaker(target as unknown as SpeakerSource)

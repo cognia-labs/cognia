@@ -213,6 +213,16 @@ reproduced in jsdom — the source is the only place to catch a regression befor
 the desktop shell. Adding a component to the reading area means adding its path
 there.
 
+## Amendment — 2027-01-01: why the rows changed decides where the reader goes
+
+`transcriptChange` (`lib/chat/transcript-change.ts`) names the reason the rows are no longer the ones drawn before, from the rows themselves: `own-send`, `append`, `prepend`, `branch-switch`, `remove` or `replace`. Length and the last id do not carry it: another version of a question also changes the newest question.
+
+- Only the reader's own new message takes them to the foot. Someone else's message in a shared room does not.
+- A branch switch keeps the place. The rows are measured before the switch is committed and the held edge is put back after each commit until the virtualizer has settled (`hooks/chat/use-reading-place.tsx`).
+- Jumps go by message id. An index is only a hint, checked against the id.
+
+The transcript is a `log` with `aria-live="off"`: rows mounting under a scroll are not news. `TranscriptAnnouncer` says what is: a reply started, ended or failed, an approval is waiting, or someone else wrote.
+
 ## Consequences
 
 - The transcript's scrollable extent is now a function of **settled messages

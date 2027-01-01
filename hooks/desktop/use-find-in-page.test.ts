@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { collectMatchRanges, useFindInPage } from "./use-find-in-page"
 
 afterEach(() => {
@@ -153,7 +153,9 @@ describe("useFindInPage", () => {
     const originalCSS = (globalThis as { CSS?: unknown }).CSS
     const originalHighlight = (globalThis as { Highlight?: unknown }).Highlight
     ;(globalThis as { CSS?: unknown }).CSS = { highlights: { set, delete: del } }
-    ;(globalThis as { Highlight?: unknown }).Highlight = class {}
+    ;(globalThis as { Highlight?: unknown }).Highlight = class {
+      add() {}
+    }
     // jsdom lacks scrollIntoView.
     const scrollSpy = jest.fn()
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -182,7 +184,9 @@ describe("useFindInPage", () => {
     const originalCSS = (globalThis as { CSS?: unknown }).CSS
     const originalHighlight = (globalThis as { Highlight?: unknown }).Highlight
     ;(globalThis as { CSS?: unknown }).CSS = { highlights: { set: jest.fn(), delete: jest.fn() } }
-    ;(globalThis as { Highlight?: unknown }).Highlight = class {}
+    ;(globalThis as { Highlight?: unknown }).Highlight = class {
+      add() {}
+    }
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       value: jest.fn(),
       configurable: true,
@@ -219,5 +223,66 @@ describe("useFindInPage", () => {
     } finally {
       ;(globalThis as { CSS?: unknown }).CSS = originalCSS
     }
+  })
+})
+
+describe("useFindInPage on a page that changes", () => {
+  const paragraphs = () => [...document.querySelectorAll("p")]
+
+  it("finds what arrives, and stays on the match the reader was on", async () => {
+    document.body.innerHTML = `<main><p>foo one</p><p>foo two</p></main>`
+    const { result } = renderHook(() => useFindInPage(true))
+    act(() => result.current.setQuery("foo"))
+    act(() => result.current.next())
+    expect(result.current.activeIndex).toBe(2)
+
+    act(() =>
+      paragraphs()[0]!.before(
+        Object.assign(document.createElement("p"), { textContent: "foo zero" })
+      )
+    )
+    await waitFor(() => expect(result.current.matchCount).toBe(3))
+    expect(result.current.activeIndex).toBe(3)
+  })
+
+  it("keeps the match when the code around it is drawn again", async () => {
+    document.body.innerHTML = `<main><p>foo one</p><pre>const foo = 1</pre><p>foo two</p></main>`
+    const scrollSpy = jest.fn()
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      value: scrollSpy,
+      configurable: true,
+      writable: true,
+    })
+    const { result } = renderHook(() => useFindInPage(true))
+    act(() => result.current.setQuery("foo"))
+    act(() => result.current.next())
+    scrollSpy.mockClear()
+
+    const code = document.querySelector("pre")!
+    act(() => {
+      code.innerHTML = `<span>const</span> <span>foo</span> = 1`
+    })
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+    })
+    expect(result.current.matchCount).toBe(3)
+    expect(result.current.activeIndex).toBe(2)
+    // The page moved under the reader, not the other way round.
+    expect(scrollSpy).not.toHaveBeenCalled()
+    act(() => result.current.next())
+    expect(scrollSpy.mock.contexts).toEqual([paragraphs()[1]])
+  })
+
+  it("does not search again for the bar's own count", async () => {
+    document.body.innerHTML = `<main><p>foo</p></main><div data-find-ignore><span>1 of 1</span></div>`
+    const { result } = renderHook(() => useFindInPage(true))
+    act(() => result.current.setQuery("foo"))
+    const walk = jest.spyOn(document, "createTreeWalker")
+    act(() => {
+      document.querySelector("[data-find-ignore] span")!.textContent = "2 of 2"
+    })
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+    expect(walk).not.toHaveBeenCalled()
+    walk.mockRestore()
   })
 })

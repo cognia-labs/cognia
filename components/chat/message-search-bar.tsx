@@ -9,11 +9,13 @@ import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useSta
 import type { UIMessage } from "ai"
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
-  buildMessageSearchIndex,
-  findIndexedMessageHits,
+  createMessageSearch,
+  hitAt,
+  locateHit,
   stepHitIndex,
   type MessageSearchHit,
 } from "@/lib/chat/message-search"
@@ -22,9 +24,13 @@ interface Props {
   messages: UIMessage[]
   /** Scroll the list to a hit. */
   onJump: (hit: MessageSearchHit) => void
-  /** The message id to highlight, or null when there's no active hit. */
-  onActiveHitChange: (id: string | null) => void
+  /** The occurrence to highlight, or null when there's no active hit. */
+  onActiveHitChange: (hit: MessageSearchHit | null) => void
   onClose: () => void
+}
+
+function sameHit(left: MessageSearchHit | null, right: MessageSearchHit | null): boolean {
+  return left?.id === right?.id && left?.offset === right?.offset && left?.needle === right?.needle
 }
 
 export const MessageSearchBar = memo(function MessageSearchBar({
@@ -35,15 +41,20 @@ export const MessageSearchBar = memo(function MessageSearchBar({
 }: Props) {
   const t = useTranslations("chat.search")
   const [query, setQuery] = useState("")
-  const [cursor, setCursor] = useState(-1)
+  // Where the reader went. Which occurrence that is now is worked out from it
+  // below, so a list that changes around it moves nothing.
+  const [chosen, setChosen] = useState<MessageSearchHit | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const searchIndex = useMemo(() => buildMessageSearchIndex(messages), [messages])
+  const [search] = useState(createMessageSearch)
   const deferredQuery = useDeferredValue(query)
-  const hits = useMemo(
-    () => findIndexedMessageHits(searchIndex, deferredQuery),
-    [searchIndex, deferredQuery]
-  )
+  const result = useMemo(() => search(messages, deferredQuery), [search, messages, deferredQuery])
+  const { needle, total } = result
+  const current = useMemo(() => {
+    if (chosen?.needle === needle) return locateHit(result, chosen)
+    const first = hitAt(result, 0)
+    return first && { hit: first, position: 0 }
+  }, [chosen, needle, result])
 
   // Opening the bar should put the caret in it — otherwise the shortcut that
   // opened it would need a second click to be useful.
@@ -51,49 +62,45 @@ export const MessageSearchBar = memo(function MessageSearchBar({
     inputRef.current?.focus()
   }, [])
 
-  // Held in a ref so the live-find effect below can call the *current* onJump
-  // without taking it as a dependency. The caller's callback closes over the
-  // virtualizer, whose identity churns on every list re-render — and the list
-  // re-renders whenever we report a new highlight. Depending on it directly
-  // makes navigating a hit re-trigger "land on the first hit", pinning the
-  // cursor at 1 forever.
-  const onJumpRef = useRef(onJump)
-  useEffect(() => {
-    onJumpRef.current = onJump
+  const jump = useStableCallback((position: number) => {
+    const hit = hitAt(result, position)
+    if (!hit) return
+    setChosen(hit)
+    onJump(hit)
   })
 
-  // Live find: a new hit set lands on its own first hit, so the readout and the
-  // viewport agree before the user presses anything and Enter can mean plain
-  // "next".
+  // Live find: a new query lands on its own first occurrence, so the readout
+  // and the viewport agree before the user presses anything and Enter can mean
+  // plain "next". Only the query does that: a reply that streams another
+  // occurrence, or older history arriving, must not move the reader.
   useEffect(() => {
-    if (hits.length === 0) {
-      setCursor(-1)
-      return
-    }
-    setCursor(0)
-    onJumpRef.current(hits[0])
-  }, [hits])
+    if (needle) jump(0)
+  }, [jump, needle])
 
-  const active = cursor >= 0 ? hits[cursor] : undefined
-
-  // Report the highlight target as a plain effect rather than inside the
-  // setState callers, so it stays correct however the cursor moved.
+  // Report the highlight target as a plain effect rather than inside `jump`, so
+  // it stays correct when the occurrence moves without the reader.
+  const reported = useRef<MessageSearchHit | null>(null)
   useEffect(() => {
-    onActiveHitChange(active?.id ?? null)
-  }, [active?.id, onActiveHitChange])
+    const hit = current?.hit ?? null
+    if (sameHit(reported.current, hit)) return
+    reported.current = hit
+    onActiveHitChange(hit)
+  }, [current, onActiveHitChange])
 
-  // Clear the highlight when the bar goes away, so a stale ring can't outlive it.
-  useEffect(() => () => onActiveHitChange(null), [onActiveHitChange])
+  // Clear the highlight when the bar goes away, so a stale one can't outlive it.
+  useEffect(
+    () => () => {
+      reported.current = null
+      onActiveHitChange(null)
+    },
+    [onActiveHitChange]
+  )
 
   const go = useCallback(
     (delta: number) => {
-      if (hits.length === 0) return
-      const next = stepHitIndex(cursor, delta, hits.length)
-      setCursor(next)
-      const hit = hits[next]
-      if (hit) onJumpRef.current(hit)
+      if (current) jump(stepHitIndex(current.position, delta, total))
     },
-    [hits, cursor]
+    [current, jump, total]
   )
 
   const onKeyDown = useCallback(
@@ -132,16 +139,16 @@ export const MessageSearchBar = memo(function MessageSearchBar({
       >
         {query.trim() === ""
           ? ""
-          : hits.length === 0
+          : current === null
             ? t("noResults")
-            : t("position", { current: cursor + 1, total: hits.length })}
+            : t("position", { current: current.position + 1, total })}
       </span>
       <Button
         variant="ghost"
         size="icon"
         className="size-6 shrink-0"
         aria-label={t("previous")}
-        disabled={hits.length === 0}
+        disabled={current === null}
         onClick={() => go(-1)}
       >
         <ChevronUpIcon className="size-3.5" />
@@ -151,7 +158,7 @@ export const MessageSearchBar = memo(function MessageSearchBar({
         size="icon"
         className="size-6 shrink-0"
         aria-label={t("next")}
-        disabled={hits.length === 0}
+        disabled={current === null}
         onClick={() => go(1)}
       >
         <ChevronDownIcon className="size-3.5" />

@@ -44,9 +44,9 @@ describe("ThinkingTips", () => {
     expect(getByRole("note").textContent).toContain("alpha")
   })
 
-  it("exposes a polite live region for screen readers", () => {
+  it("does not interrupt a screen reader each time it rotates", () => {
     const { getByRole } = render(<ThinkingTips tips={["alpha"]} index={0} />)
-    expect(getByRole("note")).toHaveAttribute("aria-live", "polite")
+    expect(getByRole("note")).not.toHaveAttribute("aria-live")
   })
 
   it("leads the tip with a quiet label and no icon", () => {

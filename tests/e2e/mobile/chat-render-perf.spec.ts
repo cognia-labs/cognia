@@ -38,14 +38,31 @@
  *                       returns children directly — recorded as null, not
  *                       asserted on.
  *   - `scroll`          worst and median frame gap over a scripted sweep.
+ *   - `opening`         when the message the link names was visible, the rows
+ *                       on screen stopped moving, the Composer took input and
+ *                       the last code block on screen was highlighted, each
+ *                       with the long tasks that began since the phase before
+ *                       (`lib/dev/chat-perf-phases.ts`). `openMs` ends at the
+ *                       first row of any message. A tier with a code block
+ *                       opens that message too (`codeOpening`).
+ *   - `sidebarOpen`     opening it from the list of a running app, three times
+ *                       (web shell). `openMs` starts at the navigation, so it
+ *                       holds the app's own start, which is the same wait for
+ *                       a short conversation as for a long one.
+ *
+ * The `agent` tier is a working session: ten tool calls a turn with long
+ * output, failures and refusals, and screenshots.
  *
  * A second test (`@perf streaming and typing`) opens the same conversation and
- * then plays one long reply into the live store at one commit per frame
- * (`__cogniaStreamReply`), overlapping 50 keystrokes in the Composer. It
- * records frame gaps, long tasks and layout shift while streaming, the
- * transcript's DOM size, key-to-frame latency and React commits per frame
- * (`chat:list`, `chat:message`, `chat:composer`; dev server only). Set the
- * reply length with CHAT_PERF_STREAM_CHARS (default 20000).
+ * then replays one long reply as engine events, at 100 tokens a second, through
+ * the adapter, the frame coalescer, the message table and the turn's completion
+ * (`__cogniaStreamReply`, `lib/dev/replay-turn.ts`), overlapping 50 keystrokes
+ * in the Composer. What lands must equal what was sent: in the store, in the
+ * table and after a reload. It records frame gaps, long tasks and layout shift
+ * while streaming, store commits and DOM commits per frame, the transcript's
+ * DOM size, key-to-frame latency and React commits per frame (`chat:list`,
+ * `chat:message`, `chat:composer`; dev server only). Set the reply length with
+ * CHAT_PERF_STREAM_CHARS (default 20000).
  */
 
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -54,17 +71,36 @@ import { dirname, resolve } from "node:path"
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import {
   CHAT_PERF_FIXTURE_VERSION,
+  STREAMING_REPLY_ENDING,
   resolveChatPerfTier,
   workloadShortfall,
   type ChatPerfTier,
   type PerfWorkload,
   type ResolvedChatPerfTier,
 } from "@/lib/dev/chat-perf-fixtures"
+import {
+  longTasksByPhase,
+  watchOpening,
+  type LongTask,
+  type OpeningMarks,
+} from "@/lib/dev/chat-perf-phases"
 import { bootstrapCogniaMobile, waitForPluginRuntimeReady } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 
 /** The message list's scroll container. */
 const LOG = '[role="log"]'
+
+const OPENING_WATCH = {
+  log: LOG,
+  input: 'textarea[name="message"]:enabled',
+  // A highlighted line is made of tokens; one still waiting is bare text.
+  code: "pre.shiki",
+  plainCode: "pre.shiki .line:not(:empty):not(:has(> *))",
+  quietMs: 500,
+}
+
+/** Calls the streamed reply makes in a tier that has tools: one round of every kind. */
+const STREAM_TOOL_CALLS = 10
 
 /** How this run was started, recorded with its result. */
 const TRIGGER = {
@@ -83,8 +119,9 @@ type LongTaskSummary =
   | { supported: true; count: number; totalMs: number; worstMs: number }
   | { supported: false }
 
-function summarizeLongTasks(durations: number[] | null): LongTaskSummary {
-  if (durations === null) return { supported: false }
+function summarizeLongTasks(tasks: readonly LongTask[] | null): LongTaskSummary {
+  if (tasks === null) return { supported: false }
+  const durations = tasks.map((task) => task.durationMs)
   return {
     supported: true,
     count: durations.length,
@@ -99,8 +136,8 @@ declare global {
       read: (id: string) => { count: number; totalMs: number } | null
       reset: () => void
     }
-    /** Long-task durations since the document loaded; `null` where unsupported. */
-    __chatPerfLongTasks?: number[] | null
+    /** Long tasks since the document loaded; `null` where unsupported. */
+    __chatPerfLongTasks?: LongTask[] | null
     /** Cumulative layout-shift score since the observer started; `null` where unsupported. */
     __chatPerfLayoutShift?: number | null
   }
@@ -115,16 +152,51 @@ async function observeLongTasks(page: Page): Promise<void> {
   await page.addInitScript(() => {
     window.__chatPerfLongTasks = null
     if (!PerformanceObserver.supportedEntryTypes?.includes("longtask")) return
-    const durations: number[] = []
+    const tasks: LongTask[] = []
     new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) durations.push(entry.duration)
+      for (const { startTime, duration } of list.getEntries()) {
+        tasks.push({ startMs: startTime, durationMs: duration })
+      }
     }).observe({ type: "longtask" })
-    window.__chatPerfLongTasks = durations
+    window.__chatPerfLongTasks = tasks
   })
 }
 
-async function readLongTasks(page: Page): Promise<number[] | null> {
+async function readLongTasks(page: Page): Promise<LongTask[] | null> {
   return page.evaluate(() => window.__chatPerfLongTasks ?? null)
+}
+
+/**
+ * The phases of the opening in progress, once all of them are reached. One that
+ * never is stays `null` in the result, for `expectOpened` to refuse after the
+ * snapshot is written.
+ */
+async function readOpening(page: Page) {
+  await page
+    .waitForFunction(() => window.__chatPerfOpening?.done === true, null, { timeout: 60_000 })
+    .catch(() => undefined)
+  const marks = await page.evaluate(() => window.__chatPerfOpening!)
+  const tasks = await readLongTasks(page)
+  const round = (at: number | null) => (at === null ? null : Math.round(at))
+  return {
+    marks,
+    phases: longTasksByPhase(marks, tasks ?? []).map((phase) => ({
+      phase: phase.phase,
+      atMs: round(phase.atMs),
+      longTasks: summarizeLongTasks(tasks && phase.tasks),
+    })),
+  }
+}
+
+/** The reader got what the link named, settled and usable, with its code in colour. */
+function expectOpened({ marks }: { marks: OpeningMarks }): void {
+  expect(marks, `opening ${marks.target} did not finish`).toMatchObject({
+    targetVisible: expect.any(Number),
+    bodySettled: expect.any(Number),
+    inputReady: expect.any(Number),
+    highlightDone: marks.hasCode ? expect.any(Number) : null,
+    done: true,
+  })
 }
 
 /** Cumulative layout shift, collected like long tasks. Chromium-only; `null` elsewhere. */
@@ -347,6 +419,50 @@ async function openSeededConversation(
   return { seeded, seedMs, openMs }
 }
 
+/** Open it from the list of an app that has finished starting, three times. */
+async function measureSidebarOpen(
+  page: Page,
+  { sessionId, messageIds }: { sessionId: string; messageIds: string[] }
+) {
+  const entry = `[data-session-row-select="${sessionId}"]`
+  const opens: Array<{ firstRowMs: number; tailMs: number; longTasks: LongTaskSummary }> = []
+  for (let round = 0; round < 3; round++) {
+    await page.goto("/", { waitUntil: "domcontentloaded" })
+    await expect(page.locator(OPENING_WATCH.input)).toBeVisible({ timeout: 60_000 })
+    await expect(page.locator(entry)).toBeVisible({ timeout: 60_000 })
+    // What the app still does after that is not part of opening a conversation.
+    await page.waitForTimeout(2_000)
+    const { from, ...marks } = await page.evaluate(
+      async ({ entry, log, tail }) => {
+        const from = performance.now()
+        const shown = async (selector: string) => {
+          while (!document.querySelector(selector)?.textContent?.trim()) {
+            if (performance.now() - from > 60_000) throw new Error(`never shown: ${selector}`)
+            await new Promise(requestAnimationFrame)
+          }
+          return Math.round(performance.now() - from)
+        }
+        document.querySelector<HTMLElement>(entry)!.click()
+        return {
+          from,
+          firstRowMs: await shown(`${log} [data-msg-id]`),
+          tailMs: await shown(`${log} [data-msg-id="${tail}"]`),
+        }
+      },
+      { entry, log: LOG, tail: messageIds.at(-1)! }
+    )
+    // The rest of the history arrives after the tail and may block as well.
+    await page.waitForTimeout(1_000)
+    const tasks = await readLongTasks(page)
+    opens.push({
+      ...marks,
+      longTasks: summarizeLongTasks(tasks?.filter(({ startMs }) => startMs >= from) ?? null),
+    })
+  }
+  const medianTailMs = opens.map(({ tailMs }) => tailMs).toSorted((a, b) => a - b)[1]!
+  return { medianTailMs, opens }
+}
+
 /**
  * Fail a named tier's run whose seeded workload is smaller than the tier's own.
  * Called after the result is written, so a refused run still shows its numbers.
@@ -357,6 +473,21 @@ function expectTierWorkload(workload: PerfWorkload, tier: ResolvedChatPerfTier):
     workloadShortfall(workload, tier.minimum),
     `${tier.name} tier seeded less than its own workload; use CHAT_PERF_TIER=custom for smaller runs`
   ).toEqual([])
+}
+
+/** Open the first turn's work as a reader does: every call is there and its output is whole. */
+async function expectToolTurn(page: Page, sessionId: string, tier: ChatPerfTier): Promise<void> {
+  const calls = Math.floor(tier.toolCalls / tier.turns)
+  const row = page.locator(`${LOG} [data-msg-id="seed-a-0"]`)
+  await page.goto(`/?session=${sessionId}&message=seed-a-0`)
+  await row.getByTestId("turn-process-fold-toggle").click({ timeout: 30_000 })
+  await expect(row.locator('[data-testid$="-tool-part"]')).toHaveCount(calls)
+  // Calls 0 and 8 of `toolCallPart`: a command with long output, and a failed one.
+  await row.getByTestId("terminal-tool-part-toggle").first().click()
+  await expect(row.getByTestId("terminal-tool-output").first()).toContainText(
+    `case ${tier.toolOutputLines - 1} of file-0`
+  )
+  await expect(row.locator('[data-status="output-error"]')).toHaveCount(calls > 8 ? 1 : 0)
 }
 
 test.describe("chat render performance", () => {
@@ -372,8 +503,14 @@ test.describe("chat render performance", () => {
 
     await observeLongTasks(page)
     await observeReactCommits(page)
+    await page.addInitScript(watchOpening, OPENING_WATCH)
     const { seeded, seedMs, openMs } = await openSeededConversation(page, TIER.config)
+    // Read before the sweep scrolls the target away.
+    const opening = await readOpening(page)
 
+    // What the app still starts after that is in `opening`; under the sweep it
+    // reads as scroll jank, in a short conversation as in a long one.
+    await page.waitForTimeout(3_000)
     // 40 screens: enough to traverse the perf tier end to end and to get well
     // into the robustness tier, at a fixed cost per step.
     const scroll = await measureScroll(page, 40, seeded.messageIds)
@@ -388,11 +525,22 @@ test.describe("chat render performance", () => {
       minimumWorkload: TIER.minimum,
       seedMs,
       openMs,
+      opening: opening.phases,
+      codeOpening: null as typeof opening.phases | null,
+      sidebarOpen: null as Awaited<ReturnType<typeof measureSidebarOpen>> | null,
       jsHeapUsedBytes: await readJsHeap(page),
       reactCommits: (await readBoundaryCommits(page, ["chat:list"]))["chat:list"],
       longTasks: summarizeLongTasks(await readLongTasks(page)),
       scroll,
     }
+    let codeOpening: typeof opening | null = null
+    if (TIER.config.codeLines > 0) {
+      await page.goto(`/?session=${seeded.sessionId}&message=seed-a-code`)
+      codeOpening = await readOpening(page)
+      snapshot.codeOpening = codeOpening.phases
+    }
+    // On the phone the list is behind a drawer.
+    if (snapshot.shell === "web") snapshot.sidebarOpen = await measureSidebarOpen(page, seeded)
 
     const out = resolve(
       testInfo.project.outputDir,
@@ -414,6 +562,11 @@ test.describe("chat render performance", () => {
     expectTierWorkload(seeded.workload, TIER)
     expect(seeded.workload.messages).toBeGreaterThan(0)
     expect(scroll.samples).toBeGreaterThan(0)
+    expectOpened(opening)
+    if (codeOpening) {
+      expectOpened(codeOpening)
+      expect(codeOpening.marks.hasCode, "the code block was not on screen").toBe(true)
+    }
     // Survived the sweep: the list is still mounted and still has rows.
     await expect(page.locator(`${LOG} [data-msg-id]`).first()).toBeVisible()
     // Check both ends through the real deep-link path after recording timings.
@@ -423,6 +576,9 @@ test.describe("chat render performance", () => {
       await expect(page.locator(`${LOG} [data-msg-id="${messageId}"]`)).toBeInViewport({
         timeout: 30_000,
       })
+    }
+    if (TIER.config.toolCalls >= TIER.config.turns) {
+      await expectToolTurn(page, seeded.sessionId, TIER.config)
     }
     const screenshotPath = testInfo.outputPath("conversation.png")
     await page.screenshot({ path: screenshotPath })
@@ -437,6 +593,9 @@ test.describe("chat render performance", () => {
       const bar = ADR0127_BARS[TIER.name]
       if (bar) {
         if (bar.openMs !== undefined) expect(openMs).toBeLessThan(bar.openMs)
+        if (bar.openMs !== undefined && snapshot.sidebarOpen) {
+          expect(snapshot.sidebarOpen.medianTailMs).toBeLessThan(bar.openMs)
+        }
         if (bar.longTaskTotalMs !== undefined || bar.longTaskWorstMs !== undefined) {
           // A bar this engine cannot measure fails rather than passing on 0.
           const longTasks = snapshot.longTasks
@@ -492,7 +651,7 @@ test.describe("chat render performance", () => {
       if (window.__chatPerfLayoutShift !== null) window.__chatPerfLayoutShift = 0
     })
     const playback = page.evaluate(
-      async ({ sessionId, chars, selector }) => {
+      async ({ selector, ...reply }) => {
         const gaps: number[] = []
         let last = performance.now()
         let sampling = true
@@ -511,13 +670,24 @@ test.describe("chat render performance", () => {
           requestAnimationFrame(() => inputFrames.push(performance.now() - start))
         }
         document.addEventListener("keydown", onKey)
-        const played = await window.__cogniaStreamReply!({ sessionId, chars, deltaChars: 20 })
+        // React writes the DOM once a commit, and an observer hears each commit
+        // once: a count that a production build has as well.
+        let domCommits = 0
+        const mutations = new MutationObserver(() => domCommits++)
+        mutations.observe(document.querySelector(selector)!, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        })
+        const played = await window.__cogniaStreamReply!(reply)
+        mutations.disconnect()
         document.removeEventListener("keydown", onKey)
         sampling = false
         inputFrames.sort((a,b) => a-b)
         const sorted = [...gaps].sort((a, b) => a - b)
         return {
           ...played,
+          domCommits,
           overlappingKeys: inputFrames.length,
           p95KeyFrameMs: inputFrames[Math.floor(inputFrames.length * 0.95)] ?? null,
           medianFrameMs: Math.round(sorted[Math.floor(sorted.length / 2)] ?? 0),
@@ -530,16 +700,23 @@ test.describe("chat render performance", () => {
               : Math.round(window.__chatPerfLayoutShift * 1000) / 1000,
         }
       },
-      { sessionId: seeded.sessionId, chars: streamChars, selector: LOG }
+      {
+        sessionId: seeded.sessionId,
+        chars: streamChars,
+        toolCalls: TIER.config.toolCalls > 0 ? STREAM_TOOL_CALLS : 0,
+        toolOutputLines: TIER.config.toolOutputLines,
+        selector: LOG,
+      }
     )
+    const reply = page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)
     const typing = async () => {
       // Resolve against a real painted reply, after the fixture has started.
-      await expect(page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)).toBeVisible({timeout: 60_000})
+      await expect(reply.first()).toBeVisible({timeout: 60_000})
       const start = Date.now()
       await page.keyboard.type("x".repeat(50), { delay: 30 })
       return Date.now() - start
     }
-    const [stream, typingMs] = await Promise.all([playback, typing()])
+    const [{ replies, landed, ...stream }, typingMs] = await Promise.all([playback, typing()])
     const streamCommits = await readBoundaryCommits(page, boundaries)
     const streamLongTasks = (await readLongTasks(page))?.slice(longTasksBefore) ?? null
 
@@ -584,13 +761,26 @@ test.describe("chat render performance", () => {
     })
     console.log("[chat-render-perf-stream]", JSON.stringify(snapshot))
 
-    // Workload and robustness only: the reply landed and the transcript kept its history.
+    // Workload and robustness only: the reply landed whole and the transcript kept its history.
     expectTierWorkload(seeded.workload, TIER)
     expect(stream.frames).toBeGreaterThan(0)
     expect(stream.overlappingKeys, "typing must overlap a live reply").toBe(50)
     if (TRIGGER.gated) expect(stream.p95KeyFrameMs).toBeLessThan(200)
-    await expect(page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)).toBeVisible()
+    expect(stream.maxStoreCommitsPerFrame, "the store committed twice in one frame").toBe(1)
+    const ending = reply.last().getByText(STREAMING_REPLY_ENDING)
+    await expect(ending).toBeInViewport()
     await expect(composer).toHaveValue(/x{50}/)
+    expect(landed).toEqual(replies)
+    const stored = await page.evaluate(
+      async (sessionId) =>
+        (await window.__cogniaReadMessages!())
+          .filter((row) => row.sessionId === sessionId && row.role === "assistant")
+          .map((row) => row.text),
+      seeded.sessionId
+    )
+    expect(stored).toEqual(expect.arrayContaining(replies.map(({ text }) => text)))
+    await page.goto(`/?session=${seeded.sessionId}`, { waitUntil: "domcontentloaded" })
+    await expect(ending).toBeInViewport({ timeout: 60_000 })
   })
 })
 

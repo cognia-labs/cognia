@@ -156,6 +156,15 @@ describe("on a stage with room beside the chat column", () => {
     expect(screen.queryByTestId("settings-sheet")).toBeNull()
   })
 
+  it("asks the page for no styles while it renders", () => {
+    // It renders with every update of an opening conversation, and each such
+    // read makes the browser restyle the whole page on the spot.
+    const read = jest.spyOn(window, "getComputedStyle")
+    renderWorkspace(1200)
+    expect(read.mock.calls.filter(([element]) => element === document.documentElement)).toEqual([])
+    read.mockRestore()
+  })
+
   it("updates docked placement in the sidebar commit before resize observers", () => {
     renderWorkspace(1600)
     const collapsed = useUIStore.getState().sidebarCollapsed

@@ -1,4 +1,6 @@
+import { isRefusalText } from "@/lib/execution/verification-command"
 import {
+  STREAMING_REPLY_ENDING,
   TRANSPARENT_PIXEL,
   buildCodeBlock,
   buildMarkdownTable,
@@ -7,15 +9,35 @@ import {
   buildStreamingReply,
   createNoiseImageDataUrl,
   dataUrlMediaType,
+  encodedImageSize,
   imageDimensions,
   measurePerfWorkload,
   resolveChatPerfTier,
-  streamReplyFrames,
+  toolCallPart,
   workloadShortfall,
+  type PixelSize,
   type SeededPerfMessage,
 } from "./chat-perf-fixtures"
 
 const makeImage = (index: number) => `data:image/jpeg;base64,IMG${index}`
+
+/** The start of a JPEG of `size`: as much as says how large it decodes. */
+function jpegOfSize({ width, height }: PixelSize): string {
+  const frame = [
+    0xff,
+    0xd8,
+    0xff,
+    0xc0,
+    0,
+    11,
+    8,
+    height >> 8,
+    height & 255,
+    width >> 8,
+    width & 255,
+  ]
+  return `data:image/jpeg;base64,${btoa(String.fromCharCode(...frame, 1, 0, 0, 0))}`
+}
 
 function build(overrides: Partial<Parameters<typeof buildPerfConversation>[0]> = {}) {
   return buildPerfConversation({
@@ -136,20 +158,26 @@ describe("buildPerfConversation", () => {
     expect(partsOf(messages, "seed-a-code")[0].text).toContain("```ts")
   })
 
-  it("appends a recoverable tool burst with distinct call IDs and real tool payloads", () => {
-    const { messages } = build({ turns: 2, media: { toolCalls: 1000 } })
-    expect(messages).toHaveLength(6)
-    const tools = partsOf(messages, "seed-a-tools")
-    expect(tools).toHaveLength(1000)
-    expect(new Set(tools.map((part) => part.toolCallId)).size).toBe(1000)
-    expect(tools[0]).toMatchObject({ type: "tool-Bash", state: "output-available" })
-    expect(tools[999]).toMatchObject({
-      type: "tool-Read",
-      toolCallId: "seed-tool-999",
-      input: { file_path: "/workspace/file-999.ts" },
-      output: "export const value999 = 999\n",
-    })
-    expect(messages.at(-1)?.metadata.createdAt).toBe(1005)
+  it("scatters tool calls over the turns, ahead of the answer, with distinct ids", () => {
+    const { messages } = build({ turns: 4, media: { toolCalls: 10 } })
+    expect(messages).toHaveLength(8)
+    const tools = messages.flatMap((message) =>
+      message.parts.filter((part) => String(part.type).startsWith("tool-"))
+    )
+    expect(tools.map((part) => part.toolCallId)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `seed-tool-${index}`)
+    )
+    // 10 calls over 4 turns: two or three each, and the answer closes the turn.
+    for (let turn = 0; turn < 4; turn++) {
+      const parts = partsOf(messages, `seed-a-${turn}`)
+      expect(parts.length - 1).toBeGreaterThanOrEqual(2)
+      expect(parts.at(-1)).toMatchObject({ type: "text" })
+    }
+  })
+
+  it("holds a thousand calls in one turn", () => {
+    const { messages } = build({ turns: 1, media: { toolCalls: 1000 } })
+    expect(partsOf(messages, "seed-a-0")).toHaveLength(1001)
   })
 
   it("omits the table and code turns when their counts are zero", () => {
@@ -167,23 +195,84 @@ describe("buildPerfConversation", () => {
   })
 })
 
+describe("toolCallPart", () => {
+  const calls = Array.from({ length: 20 }, (_, index) => toolCallPart(index, 300))
+
+  it("mixes long output, reads, a search, an edit, failures and a plugin's tool", () => {
+    expect(calls.slice(0, 10).map((part) => part.type)).toEqual([
+      "tool-Bash",
+      "tool-Read",
+      "tool-Read",
+      "tool-Read",
+      "tool-Read",
+      "tool-Read",
+      "tool-Grep",
+      "tool-Edit",
+      "tool-Bash",
+      "tool-clipboard_history_list",
+    ])
+    expect(String(calls[0]!.output).split("\n")).toHaveLength(300)
+    expect(JSON.parse(String(calls[9]!.output)).entries).toHaveLength(5)
+  })
+
+  it("has one call the command failed and one the person refused", () => {
+    const failed = calls.filter((part) => part.state === "output-error")
+    expect(failed).toHaveLength(2)
+    expect(failed.map((part) => isRefusalText(String(part.errorText)))).toEqual([false, true])
+  })
+})
+
+describe("encodedImageSize", () => {
+  const url = (bytes: number[], type = "image/jpeg") =>
+    `data:${type};base64,${btoa(String.fromCharCode(...bytes))}`
+
+  it("reads a PNG's size from its header", () => {
+    expect(encodedImageSize(TRANSPARENT_PIXEL)).toEqual({ width: 1, height: 1 })
+  })
+
+  it("finds a JPEG's size behind its metadata, and not in a Huffman table", () => {
+    const jpeg = [
+      ...[0xff, 0xd8],
+      ...[0xff, 0xe0, 0x00, 0x04, 0x4a, 0x46],
+      ...[0xff, 0xc4, 0x00, 0x09, 0, 0, 1, 0, 1, 0, 0],
+      ...[0xff, 0xc0, 0x00, 0x0b, 8, 0x03, 0xd4, 0x06, 0x20, 1, 0, 0, 0],
+    ]
+    expect(encodedImageSize(url(jpeg))).toEqual({ width: 1568, height: 980 })
+  })
+
+  it("knows no size for anything else", () => {
+    expect(encodedImageSize("https://example.com/a.png")).toBeNull()
+    expect(encodedImageSize("data:image/jpeg;base64,***")).toBeNull()
+    expect(encodedImageSize(url([0xff, 0xd8, 0xff, 0xd9]))).toBeNull()
+  })
+})
+
 describe("measurePerfWorkload", () => {
   it("counts what the conversation carries, by kind", () => {
     const { messages } = build({
       turns: 2,
-      media: { images: 3, charts: 2, chartNodes: 3, tableRows: 4, codeLines: 5, toolCalls: 6 },
+      media: { images: 3, charts: 2, chartNodes: 3, tableRows: 4, codeLines: 5, toolCalls: 20 },
     })
     const workload = measurePerfWorkload(messages)
     expect(workload).toMatchObject({
-      messages: 10,
+      messages: 8,
       images: 3,
       charts: 2,
       codeBlocks: 1,
       codeBytes: new TextEncoder().encode(buildCodeBlock(5)).length,
       tableRows: 4,
-      toolCalls: 6,
+      toolCalls: 20,
+      failedToolCalls: 2,
     })
     expect(workload.textBytes).toBeGreaterThan(workload.codeBytes)
+    // Two commands of 200 lines each, and every other result.
+    expect(workload.toolOutputBytes).toBeGreaterThan(2 * 200 * 20)
+  })
+
+  it("counts an image by what it decodes to", () => {
+    const makeImage = () => TRANSPARENT_PIXEL
+    const { messages } = build({ media: { images: 3 }, makeImage })
+    expect(measurePerfWorkload(messages)).toMatchObject({ images: 3, decodedImageBytes: 12 })
   })
 
   it("names every field that fell below a minimum, never image bytes", () => {
@@ -235,11 +324,39 @@ describe("resolveChatPerfTier", () => {
         sessionId: "s",
         turns: tier.config.turns,
         media: tier.config,
-        makeImage,
+        makeImage: () => jpegOfSize(imageDimensions(tier.config.imageLongEdge)),
         baseTime: 0,
       }).messages
     )
     expect(workloadShortfall(seeded, tier.minimum!)).toEqual([])
+  })
+
+  it("refuses a run whose images came out as placeholders", () => {
+    const tier = resolveChatPerfTier({ CHAT_PERF_TIER: "perf" })
+    const seeded = measurePerfWorkload(
+      buildPerfConversation({
+        sessionId: "s",
+        turns: tier.config.turns,
+        media: tier.config,
+        makeImage: () => TRANSPARENT_PIXEL,
+        baseTime: 0,
+      }).messages
+    )
+    expect(workloadShortfall(seeded, tier.minimum!)).toEqual([
+      `decodedImageBytes ${40 * 4} < ${40 * 1568 * 980 * 4}`,
+    ])
+  })
+
+  it("carries tool density from a tier and from the environment (audit V03)", () => {
+    const agent = resolveChatPerfTier({ CHAT_PERF_TIER: "agent" })
+    expect(agent.minimum).toMatchObject({ toolCalls: 400, failedToolCalls: 40, images: 12 })
+    expect(agent.minimum!.toolOutputBytes).toBeGreaterThan(500_000)
+    const custom = resolveChatPerfTier({
+      CHAT_PERF_TIER: "custom",
+      CHAT_PERF_TOOL_CALLS: "7",
+      CHAT_PERF_TOOL_OUTPUT_LINES: "9",
+    })
+    expect(custom.config).toMatchObject({ toolCalls: 7, toolOutputLines: 9 })
   })
 
   it("has no minimum for a custom tier, and rejects an unknown tier or a bad size", () => {
@@ -402,26 +519,12 @@ describe("createNoiseImageDataUrl", () => {
   })
 })
 
-describe("streamReplyFrames", () => {
-  it("grows by the delta and ends on the full text", () => {
-    expect(streamReplyFrames("abcdefg", 3)).toEqual(["abc", "abcdef", "abcdefg"])
-  })
-
-  it("emits the text once when it fits in one delta", () => {
-    expect(streamReplyFrames("abc", 10)).toEqual(["abc"])
-  })
-
-  it("returns nothing for empty text and clamps a zero delta to one", () => {
-    expect(streamReplyFrames("", 5)).toEqual([])
-    expect(streamReplyFrames("ab", 0)).toEqual(["a", "ab"])
-  })
-})
-
 describe("buildStreamingReply", () => {
   it("reaches the target length with prose, code and a table", () => {
     const reply = buildStreamingReply(5_000)
     expect(reply.length).toBeGreaterThanOrEqual(5_000)
     expect(reply).toContain("```ts")
     expect(reply).toMatch(/^\| /m)
+    expect(reply.endsWith(`\n\n${STREAMING_REPLY_ENDING}`)).toBe(true)
   })
 })

@@ -106,14 +106,13 @@ export function CompanionTranscriptMessages({
     messages,
     active: drawnReply !== null || status === "streaming" || status === "awaiting_approval",
   })
+  const items = useMemo(
+    () => withoutRefusedHostMessages(transcript.snapshot.items, refused.hiddenIds),
+    [transcript.snapshot.items, refused.hiddenIds]
+  )
   const view = useMemo(
-    () =>
-      withLiveTurn({
-        items: withoutRefusedHostMessages(transcript.snapshot.items, refused.hiddenIds),
-        tail,
-        live: drawnReply,
-      }),
-    [transcript.snapshot.items, tail, drawnReply, refused.hiddenIds]
+    () => withLiveTurn({ items, tail, live: drawnReply }),
+    [items, tail, drawnReply]
   )
   const liveMessages = view.liveMessages
   const mutableMessageIds = useMemo(
@@ -159,6 +158,7 @@ export function CompanionTranscriptMessages({
             items={view.items}
             expandedTurnKeys={transcript.snapshot.expandedTurnKeys}
             getDetail={transcript.getDetail}
+            wholeMessages={transcript.wholeMessages}
             onPageTurn={(turnKey, direction) => void transcript.pageTurn(turnKey, direction)}
             loadingTurnKeys={transcript.snapshot.loadingTurnKeys}
             onExpand={(turnKey, revision, detailRevision) => {

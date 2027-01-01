@@ -23,6 +23,7 @@ import type { OutboundJobRow, ConnectorAuditRow } from "@/lib/db/connector-types
 import type { MobileOutboundCommand, MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { SeededWorkflowKind } from "./workflow-fixtures"
 import type { ChatPerfMediaOptions, PerfWorkload } from "./chat-perf-fixtures"
+import type { ReplayResult } from "./replay-turn"
 import type { StagedConversation, StagedConversationScript } from "./demo-stage-seed"
 import type { ExecutionRun, RunEvent } from "@cognia/plugin-contract/types/execution/run"
 import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
@@ -156,16 +157,19 @@ declare global {
       workload: PerfWorkload
     }>
     /**
-     * Play one assistant reply into the live chat store of an open session, one
-     * commit per animation frame (the stream coalescer's cadence), as a
-     * streaming turn. Nothing is persisted. The chat-surface benchmark uses it
-     * to measure the renderer while a reply streams.
+     * Stream one scripted reply into an open session as a real turn does:
+     * engine events through the adapter, the frame coalescer, the message
+     * table and completion (`replay-turn.ts`). Resolves with what was sent and
+     * what landed once the turn has ended.
      */
     __cogniaStreamReply?: (draft: {
       sessionId: string
       chars: number
-      deltaChars?: number
-    }) => Promise<{ frames: number; durationMs: number }>
+      /** Default 100, the rate ADR-0127 measures at. */
+      tokensPerSecond?: number
+      toolCalls?: number
+      toolOutputLines?: number
+    }) => Promise<ReplayResult>
     __cogniaSeedSkill?: (draft: {
       name: string
       trigger?: string
@@ -808,31 +812,23 @@ export function ExposeTestGlobals(): null {
           }
         }
 
-        window.__cogniaStreamReply = async ({ sessionId, chars, deltaChars = 20 }) => {
-          const [{ useChatStore }, { buildStreamingReply, streamReplyFrames }] = await Promise.all([
-            import("@/stores/chat/chat-store"),
+        window.__cogniaStreamReply = async ({
+          sessionId,
+          chars,
+          tokensPerSecond = 100,
+          ...tools
+        }) => {
+          const [{ playTurn, scriptTurn }, { buildStreamingReply }] = await Promise.all([
+            import("./replay-turn"),
             import("./chat-perf-fixtures"),
           ])
-          const store = useChatStore.getState()
-          const base = store.sessions[sessionId]?.messages ?? []
-          // Replacing an unloaded slice would drop the transcript under test.
-          if (base.length === 0) throw new Error(`Session ${sessionId} has no loaded messages`)
-          const frames = streamReplyFrames(buildStreamingReply(chars), deltaChars)
-          const id = `stream-reply-${Date.now()}`
-          const createdAt = Date.now()
-          const started = performance.now()
-          store.setSessionStatus(sessionId, "streaming")
-          for (const text of frames) {
-            useChatStore
-              .getState()
-              .replaceMessagesForSession(sessionId, [
-                ...base,
-                { id, role: "assistant", parts: [{ type: "text", text }], metadata: { createdAt } },
-              ] as never)
-            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-          }
-          useChatStore.getState().setSessionStatus(sessionId, "idle")
-          return { frames: frames.length, durationMs: Math.round(performance.now() - started) }
+          const turnId = `stream-reply-${Date.now()}`
+          const text = buildStreamingReply(chars)
+          return playTurn(
+            sessionId,
+            scriptTurn({ sessionId, turnId, text, ...tools }),
+            tokensPerSecond
+          )
         }
 
         const seedPlan: NonNullable<Window["__cogniaSeedPlan"]> = async (draft) => {

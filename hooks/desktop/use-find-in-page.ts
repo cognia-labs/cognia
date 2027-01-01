@@ -3,64 +3,24 @@
 /**
  * In-app find. Walks the visible content region (`[data-find-scope]` → `main` →
  * `body`) for case-insensitive matches of the query, exposes a match count +
- * 1-based active index, and cycles through matches. When the browser supports
- * the CSS Custom Highlight API (Chromium WebView2, recent WebKit) matches are
- * painted via `::highlight(cognia-find)` / `::highlight(cognia-find-active)`;
- * the active match is always scrolled into view so navigation works even where
- * the highlight API is unavailable.
+ * 1-based active index, and cycles through matches. Matches are painted through
+ * the CSS Custom Highlight API where there is one; the active match is always
+ * scrolled into view, so navigation works without it too.
+ *
+ * The page keeps changing under an open bar: a reply streams, a list mounts
+ * rows, a code block redraws the lines on screen. The matches are collected
+ * again then, and the reader stays on the one they were on.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 
-const HIGHLIGHT_ALL = "cognia-find"
-const HIGHLIGHT_ACTIVE = "cognia-find-active"
-const HIGHLIGHT_STYLE_ID = "cognia-find-highlight-styles"
+import { revealInBoxes } from "@/lib/ui/reveal-range"
+import { createTextHighlighter } from "@/lib/ui/text-highlight"
 
-interface HighlightLike {
-  readonly _brand?: "highlight"
-}
-interface HighlightRegistry {
-  set(name: string, highlight: HighlightLike): void
-  delete(name: string): void
-}
-type HighlightCtor = new (...ranges: Range[]) => HighlightLike
+const highlighter = createTextHighlighter("cognia-find")
 
-/** Feature-detect the CSS Custom Highlight API without leaning on lib.dom. */
-function highlightApi(): { registry: HighlightRegistry; Ctor: HighlightCtor } | null {
-  const g = globalThis as unknown as {
-    CSS?: { highlights?: HighlightRegistry }
-    Highlight?: HighlightCtor
-  }
-  if (g.CSS?.highlights && typeof g.Highlight === "function") {
-    return { registry: g.CSS.highlights, Ctor: g.Highlight }
-  }
-  return null
-}
-
-/**
- * Inject the `::highlight()` styling for find matches once, at runtime. These
- * rules live here rather than in `globals.css` because the build-time CSS parser
- * (Turbopack/Next.js) rejects the `::highlight()` pseudo-element and drops the
- * rule; the browser's own parser — which only ever sees this injected `<style>`
- * — accepts it. `var(--primary)` / `color-mix(...)` resolve against `:root`.
- * Only called once the Custom Highlight API is confirmed present, so it never
- * runs where the styling would be inert. Idempotent via a stable element id.
- */
-function ensureHighlightStyles(): void {
-  if (document.getElementById(HIGHLIGHT_STYLE_ID)) return
-  const style = document.createElement("style")
-  style.id = HIGHLIGHT_STYLE_ID
-  style.textContent = `
-::highlight(${HIGHLIGHT_ALL}) {
-  background-color: color-mix(in oklch, var(--primary) 25%, transparent);
-  color: inherit;
-}
-::highlight(${HIGHLIGHT_ACTIVE}) {
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-}`
-  document.head.appendChild(style)
-}
+/** The find bar's own chrome: neither searched nor a reason to search again. */
+const IGNORED = "[data-find-ignore]"
 
 function findScopeRoot(): HTMLElement | null {
   if (typeof document === "undefined") return null
@@ -73,8 +33,8 @@ function findScopeRoot(): HTMLElement | null {
 
 /**
  * Collect one `Range` per case-insensitive occurrence of `query` inside `root`,
- * skipping script/style and any subtree marked `[data-find-ignore]` (the find
- * bar's own chrome). Exported for direct unit testing.
+ * skipping script/style and any subtree marked `[data-find-ignore]`. Exported
+ * for direct unit testing.
  */
 export function collectMatchRanges(root: HTMLElement | null, query: string): Range[] {
   if (!root || query.length === 0) return []
@@ -84,7 +44,7 @@ export function collectMatchRanges(root: HTMLElement | null, query: string): Ran
     acceptNode(node) {
       const parent = node.parentElement
       if (!parent) return NodeFilter.FILTER_REJECT
-      if (parent.closest("[data-find-ignore]")) return NodeFilter.FILTER_REJECT
+      if (parent.closest(IGNORED)) return NodeFilter.FILTER_REJECT
       const tag = parent.tagName
       if (tag === "SCRIPT" || tag === "STYLE") return NodeFilter.FILTER_REJECT
       const text = node.textContent
@@ -105,6 +65,46 @@ export function collectMatchRanges(root: HTMLElement | null, query: string): Ran
   return ranges
 }
 
+interface Matches {
+  ranges: readonly Range[]
+  /** 1-based; 0 when there are none. */
+  index: number
+}
+
+const NO_MATCHES: Matches = { ranges: [], index: 0 }
+
+const samePlace = (left: Range, right: Range) =>
+  left.startContainer === right.startContainer && left.startOffset === right.startOffset
+
+/**
+ * The reader's place in a newer result: the match they were on while its text
+ * is still there, otherwise the one that took its number.
+ */
+function carryOver(previous: Matches, ranges: readonly Range[]): Matches {
+  if (
+    previous.ranges.length === ranges.length &&
+    previous.ranges.every((range, at) => samePlace(range, ranges[at]!))
+  ) {
+    return previous
+  }
+  if (ranges.length === 0) return NO_MATCHES
+  const active = previous.ranges[previous.index - 1]
+  const kept = active ? ranges.findIndex((range) => samePlace(range, active)) : -1
+  return {
+    ranges,
+    index: kept === -1 ? Math.min(Math.max(previous.index, 1), ranges.length) : kept + 1,
+  }
+}
+
+function reveal(match: Range | undefined): void {
+  try {
+    match?.startContainer.parentElement?.scrollIntoView?.({ block: "center" })
+  } catch {
+    // scrollIntoView is a no-op in some environments — ignore.
+  }
+  if (match) revealInBoxes(match, document.documentElement)
+}
+
 export interface UseFindInPageResult {
   query: string
   setQuery: (q: string) => void
@@ -117,71 +117,60 @@ export interface UseFindInPageResult {
 
 export function useFindInPage(active: boolean): UseFindInPageResult {
   const [query, setQuery] = useState("")
-  const [ranges, setRanges] = useState<Range[]>([])
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [matches, setMatches] = useState<Matches>(NO_MATCHES)
+  const matchCount = matches.ranges.length
 
-  const matchCount = ranges.length
-
-  // Recompute matches when the query changes (only while the bar is open).
   // Ranges derive from the live DOM, so they must be read in an effect.
   useEffect(() => {
+    const ranges = active ? collectMatchRanges(findScopeRoot(), query) : []
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setRanges(!active || query.length === 0 ? [] : collectMatchRanges(findScopeRoot(), query))
+    setMatches(ranges.length > 0 ? { ranges, index: 1 } : NO_MATCHES)
+    reveal(ranges[0])
+    if (!active || query.length === 0) return
+
+    let frame = 0
+    const observer = new MutationObserver((records) => {
+      const changed = records.some(({ target }) => {
+        const element = target instanceof Element ? target : target.parentElement
+        return !element?.closest(IGNORED)
+      })
+      if (!changed || frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        setMatches((previous) => carryOver(previous, collectMatchRanges(findScopeRoot(), query)))
+      })
+    })
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
   }, [active, query])
 
-  // Reset the active pointer to the first match on every new result set.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setActiveIndex(ranges.length > 0 ? 1 : 0)
-  }, [ranges])
+    const at = matches.index - 1
+    highlighter.paint(
+      matches.ranges[at] ?? null,
+      matches.ranges.filter((_, other) => other !== at)
+    )
+  }, [matches])
+  useEffect(() => highlighter.clear, [])
 
-  // Paint highlights (when supported) and scroll the active match into view.
-  useEffect(() => {
-    const api = highlightApi()
-    if (api) {
-      ensureHighlightStyles()
-      api.registry.delete(HIGHLIGHT_ALL)
-      api.registry.delete(HIGHLIGHT_ACTIVE)
-      if (ranges.length > 0) {
-        api.registry.set(HIGHLIGHT_ALL, new api.Ctor(...ranges))
-      }
-    }
-    const activeRange = ranges[activeIndex - 1]
-    if (api && activeRange) {
-      api.registry.set(HIGHLIGHT_ACTIVE, new api.Ctor(activeRange))
-    }
-    if (activeRange) {
-      const el = activeRange.startContainer.parentElement
-      try {
-        el?.scrollIntoView?.({ block: "center" })
-      } catch {
-        // scrollIntoView is a no-op in some environments — ignore.
-      }
-    }
-  }, [ranges, activeIndex])
-
-  // Clear highlights when the hook unmounts. (Closing the bar sets `active`
-  // false, which empties `ranges` above and the paint effect clears them.)
-  useEffect(() => {
-    return () => {
-      const api = highlightApi()
-      if (api) {
-        api.registry.delete(HIGHLIGHT_ALL)
-        api.registry.delete(HIGHLIGHT_ACTIVE)
-      }
-    }
-  }, [])
-
-  const next = useCallback(() => {
-    setActiveIndex((i) => (matchCount === 0 ? 0 : (i % matchCount) + 1))
-  }, [matchCount])
-
-  const prev = useCallback(() => {
-    setActiveIndex((i) => (matchCount === 0 ? 0 : ((i - 2 + matchCount) % matchCount) + 1))
-  }, [matchCount])
+  const step = useCallback(
+    (delta: 1 | -1) => {
+      const total = matches.ranges.length
+      if (total === 0) return
+      const index = ((matches.index - 1 + delta + total) % total) + 1
+      setMatches({ ranges: matches.ranges, index })
+      reveal(matches.ranges[index - 1])
+    },
+    [matches]
+  )
+  const next = useCallback(() => step(1), [step])
+  const prev = useCallback(() => step(-1), [step])
 
   return useMemo(
-    () => ({ query, setQuery, matchCount, activeIndex, next, prev }),
-    [query, matchCount, activeIndex, next, prev]
+    () => ({ query, setQuery, matchCount, activeIndex: matches.index, next, prev }),
+    [query, matchCount, matches.index, next, prev]
   )
 }

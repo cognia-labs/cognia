@@ -453,4 +453,89 @@ describe("useStickToBottom", () => {
     act(() => result.current.restorePlaceAfterPrepend())
     expect(box.writes).toEqual([])
   })
+
+  it("moves a reader with what they read, which is not them scrolling", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content, { active: false })
+    act(() => result.current.release())
+    box.el.scrollTop = 300
+    act(() => result.current.handleScroll())
+    box.writes.length = 0
+
+    act(() => result.current.shiftPlace(-120))
+    expect(box.writes).toEqual([180])
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+    act(() => result.current.shiftPlace(0.4))
+    expect(box.writes).toEqual([180])
+  })
+
+  it("keeps a jump away from the foot when the last pin's scroll event arrives after it", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content)
+    act(() => result.current.resetToBottom())
+    act(() => result.current.release())
+    box.writes.length = 0
+    // The pin's own event, delivered a frame later: nobody has moved.
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+    box.setHeight(900)
+    act(() => result.current.pinNow())
+    expect(box.writes).toEqual([])
+  })
+
+  it("keeps a jump away from the foot when the browser itself held the place of a prepend", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content)
+    act(() => result.current.resetToBottom())
+    act(() => result.current.release())
+    act(() => result.current.holdPlaceForPrepend())
+    // Native scroll anchoring moved the view with the rows put in above it.
+    const top = box.el.scrollTop
+    box.setHeight(1400)
+    box.el.scrollTop = top + 400
+    act(() => result.current.restorePlaceAfterPrepend())
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+  })
+
+  it("does not take rows growing above a jump for the reader coming back to the foot", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content)
+    box.el.scrollTop = 800
+    act(() => result.current.handleScroll())
+    act(() => result.current.release())
+    box.el.scrollTop = 798
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+    // Scroll anchoring carries the view along with 221px of late layout.
+    box.setHeight(1221)
+    box.el.scrollTop = 1009
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+    // The reader's own way down still follows again, also while it grows.
+    box.setHeight(1260)
+    box.el.scrollTop = 900
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(false)
+    box.setHeight(1300)
+    box.el.scrollTop = 1095
+    act(() => result.current.handleScroll())
+    expect(result.current.following).toBe(true)
+  })
+
+  it("keeps a reader at the foot there, whatever the correction", () => {
+    const box = makeScrollBox()
+    const content = document.createElement("div")
+    const { result } = setup(box, content)
+    box.setHeight(700)
+    box.writes.length = 0
+    act(() => result.current.shiftPlace(-120))
+    expect(box.writes).toEqual([700])
+    expect(result.current.following).toBe(true)
+  })
 })

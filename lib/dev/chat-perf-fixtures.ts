@@ -29,8 +29,10 @@ export interface ChatPerfMediaOptions {
   tableRows?: number
   /** When set, append one assistant turn carrying a fenced code block of N lines. */
   codeLines?: number
-  /** Append a single long agent turn with Read/Bash calls and their full outputs. */
+  /** Total tool calls to scatter across assistant turns, with mixed results (`toolCallPart`). */
   toolCalls?: number
+  /** Lines in the output of every tenth call, a shell command. Default 200. */
+  toolOutputLines?: number
 }
 
 export interface SeededPerfMessage {
@@ -62,8 +64,45 @@ export interface BuildPerfConversationResult {
  */
 const SHORT_EDGE_RATIO = 10 / 16
 
-export function imageDimensions(longEdge: number): { width: number; height: number } {
+export interface PixelSize {
+  width: number
+  height: number
+}
+
+export function imageDimensions(longEdge: number): PixelSize {
   return { width: longEdge, height: Math.round(longEdge * SHORT_EDGE_RATIO) }
+}
+
+const decodedBytes = ({ width, height }: PixelSize) => width * height * 4
+
+/**
+ * The pixel size a PNG or JPEG data URL decodes to, read from its header. A
+ * frame that fell back to a placeholder is the same kind of part with the same
+ * count; only its size tells.
+ */
+export function encodedImageSize(url: string): PixelSize | null {
+  const comma = url.indexOf(",")
+  if (comma < 0) return null
+  // 64 KB of bytes: a JPEG's size sits behind its metadata segments.
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.from(atob(url.slice(comma + 1, comma + 1 + 87_380)), (c) => c.charCodeAt(0))
+  } catch {
+    return null
+  }
+  const view = new DataView(bytes.buffer)
+  if (bytes.length >= 24 && view.getUint32(0) === 0x89504e47) {
+    return { width: view.getUint32(16), height: view.getUint32(20) }
+  }
+  if (bytes.length < 4 || view.getUint16(0) !== 0xffd8) return null
+  for (let at = 2; at + 9 <= bytes.length && bytes[at] === 0xff; at += 2 + view.getUint16(at + 2)) {
+    const marker = bytes[at + 1]!
+    // SOF0–SOF15 name the frame size, except DHT (C4), JPG (C8) and DAC (CC).
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) }
+    }
+  }
+  return null
 }
 
 /**
@@ -89,6 +128,7 @@ export function buildPerfConversation({
     tableRows = 0,
     codeLines = 0,
     toolCalls = 0,
+    toolOutputLines = 200,
   } = media
 
   const messages: SeededPerfMessage[] = []
@@ -109,7 +149,11 @@ export function buildPerfConversation({
       metadata: { sessionId, createdAt: clock++ },
     })
 
+    const [toolFrom, toolTo] = spread(toolCalls, turn)
     const parts: Array<Record<string, unknown>> = [
+      ...Array.from({ length: toolTo - toolFrom }, (_, offset) =>
+        toolCallPart(toolFrom + offset, toolOutputLines)
+      ),
       {
         type: "text",
         // Long enough that a handful of turns overflow the viewport, which is
@@ -175,31 +219,87 @@ export function buildPerfConversation({
     })
   }
 
-  if (toolCalls > 0) {
-    messages.push({
-      id: "seed-u-tools",
-      role: "user",
-      parts: [{ type: "text", text: "Inspect the workspace files" }],
-      metadata: { sessionId, createdAt: clock++ },
-    })
-    messages.push({
-      id: "seed-a-tools",
-      role: "assistant",
-      parts: Array.from({ length: toolCalls }, (_, index) => ({
-        type: index % 10 === 0 ? "tool-Bash" : "tool-Read",
-        toolCallId: `seed-tool-${index}`,
-        state: "output-available",
-        input:
-          index % 10 === 0
-            ? { command: `cat /workspace/file-${index}.ts` }
-            : { file_path: `/workspace/file-${index}.ts` },
-        output: `export const value${index} = ${index}\n`,
-      })),
-      metadata: { sessionId, createdAt: clock++ },
-    })
-  }
-
   return { messages }
+}
+
+/** What the engine answers for a call the person refused (`isRefusalText` reads it). */
+const REFUSED_BY_USER = "The user doesn't want to proceed with this tool use."
+
+const fileLines = (index: number, lines: number) =>
+  Array.from({ length: lines }, (_, line) => `export const value${index}_${line} = ${line}`).join(
+    "\n"
+  )
+
+/**
+ * Call `index` of an agent run, settled, in the shape the engine adapter
+ * stores. Every ten calls hold the mix a working session has: one command with
+ * long output, five reads, a search, an edit, a failed or refused command and
+ * a plugin's tool.
+ */
+export function toolCallPart(index: number, outputLines: number): Record<string, unknown> {
+  const call = (name: string, input: Record<string, unknown>, result: Record<string, unknown>) => ({
+    type: `tool-${name}`,
+    toolCallId: `seed-tool-${index}`,
+    input,
+    ...result,
+  })
+  const done = (output: string) => ({ state: "output-available", output })
+  const failed = (errorText: string) => ({ state: "output-error", errorText })
+  const file = `/workspace/src/file-${index}.ts`
+  switch (index % 10) {
+    case 0:
+      return call(
+        "Bash",
+        { command: `pnpm test -- src/file-${index}.test.ts` },
+        done(
+          Array.from(
+            { length: outputLines },
+            (_, line) => `  ok ${line} - case ${line} of file-${index} (${line % 7} ms)`
+          ).join("\n")
+        )
+      )
+    case 6:
+      return call(
+        "Grep",
+        { pattern: `value${index}`, path: "/workspace/src" },
+        done(
+          Array.from({ length: 12 }, (_, line) => `${file}:${line + 1}: value${index}`).join("\n")
+        )
+      )
+    case 7:
+      return call(
+        "Edit",
+        {
+          file_path: file,
+          old_string: fileLines(index, 6),
+          new_string: fileLines(index + 1, 8),
+        },
+        done(`The file ${file} has been updated.`)
+      )
+    case 8: {
+      const command = { command: `rm -rf build-${index}` }
+      // Alternately the command failed and the person refused it.
+      return index % 20 === 8
+        ? call("Bash", command, failed(`rm: build-${index}: Permission denied`))
+        : call("Bash", command, failed(REFUSED_BY_USER))
+    }
+    case 9:
+      return call(
+        "clipboard_history_list",
+        {},
+        done(
+          JSON.stringify({
+            ok: true,
+            entries: Array.from({ length: 5 }, (_, entry) => ({
+              text: `Clipboard entry ${entry} of call ${index}`,
+              capturedAt: entry,
+            })),
+          })
+        )
+      )
+    default:
+      return call("Read", { file_path: file }, done(fileLines(index, 40)))
+  }
 }
 
 /**
@@ -222,7 +322,13 @@ export interface PerfWorkload {
   images: number
   /** Bytes of image payload embedded; depends on the encoder, so never a minimum. */
   imageBytes: number
+  /** What the images take once decoded, at 4 bytes a pixel. */
+  decodedImageBytes: number
   toolCalls: number
+  /** Calls that failed or were refused. */
+  failedToolCalls: number
+  /** UTF-8 bytes of every tool result, failures included. */
+  toolOutputBytes: number
 }
 
 const FENCE = /```([\w-]*)\n([\s\S]*?)\n```/g
@@ -253,7 +359,10 @@ export function measurePerfWorkload(messages: readonly SeededPerfMessage[]): Per
     tableRows: 0,
     images: 0,
     imageBytes: 0,
+    decodedImageBytes: 0,
     toolCalls: 0,
+    failedToolCalls: 0,
+    toolOutputBytes: 0,
   }
   for (const message of messages) {
     for (const part of message.parts) {
@@ -271,8 +380,13 @@ export function measurePerfWorkload(messages: readonly SeededPerfMessage[]): Per
       } else if (part.type === "file" && typeof part.url === "string") {
         workload.images += 1
         workload.imageBytes += part.url.length
+        const size = encodedImageSize(part.url)
+        if (size) workload.decodedImageBytes += decodedBytes(size)
       } else if (typeof part.type === "string" && part.type.startsWith("tool-")) {
         workload.toolCalls += 1
+        if (part.state === "output-error") workload.failedToolCalls += 1
+        const result = part.output ?? part.errorText
+        if (typeof result === "string") workload.toolOutputBytes += utf8.encode(result).length
       }
     }
   }
@@ -286,8 +400,8 @@ export function workloadShortfall(actual: PerfWorkload, minimum: PerfWorkload): 
     .map((field) => `${field} ${actual[field]} < ${minimum[field]}`)
 }
 
-/** Bumped whenever a builder here changes what a tier seeds. */
-export const CHAT_PERF_FIXTURE_VERSION = 1
+/** Bumped whenever a builder here changes what a tier seeds or what a reply streams. */
+export const CHAT_PERF_FIXTURE_VERSION = 2
 
 export interface ChatPerfTier {
   turns: number
@@ -297,6 +411,8 @@ export interface ChatPerfTier {
   chartNodes: number
   tableRows: number
   codeLines: number
+  toolCalls: number
+  toolOutputLines: number
 }
 
 /**
@@ -315,6 +431,8 @@ export const CHAT_PERF_TIERS: Record<string, ChatPerfTier> = {
     chartNodes: 12,
     tableRows: 0,
     codeLines: 0,
+    toolCalls: 0,
+    toolOutputLines: 0,
   },
   // ADR-0127 §5 — the two seedable acceptance scenarios. The streaming
   // (100 tok/s) and Companion-frames bars are pinned deterministically by
@@ -329,6 +447,8 @@ export const CHAT_PERF_TIERS: Record<string, ChatPerfTier> = {
     chartNodes: 12,
     tableRows: 0,
     codeLines: 0,
+    toolCalls: 0,
+    toolOutputLines: 0,
   },
   "adr0127-codeblock": {
     // One turn carrying a ~200 KB code fence (≈ 80 chars/line × 2600 lines).
@@ -339,6 +459,8 @@ export const CHAT_PERF_TIERS: Record<string, ChatPerfTier> = {
     chartNodes: 0,
     tableRows: 0,
     codeLines: 2600,
+    toolCalls: 0,
+    toolOutputLines: 0,
   },
   robust: {
     turns: 200,
@@ -348,6 +470,21 @@ export const CHAT_PERF_TIERS: Record<string, ChatPerfTier> = {
     chartNodes: 40,
     tableRows: 5000,
     codeLines: 10000,
+    toolCalls: 0,
+    toolOutputLines: 0,
+  },
+  // A working session: ten calls a turn, some of them failed or refused, long
+  // command output and screenshots. The reply it streams runs tools as well.
+  agent: {
+    turns: 40,
+    images: 12,
+    imageLongEdge: 1568,
+    charts: 0,
+    chartNodes: 0,
+    tableRows: 0,
+    codeLines: 0,
+    toolCalls: 400,
+    toolOutputLines: 400,
   },
 }
 
@@ -361,6 +498,8 @@ const ZERO_TIER: ChatPerfTier = {
   chartNodes: 0,
   tableRows: 0,
   codeLines: 0,
+  toolCalls: 0,
+  toolOutputLines: 0,
 }
 
 export interface ResolvedChatPerfTier {
@@ -400,17 +539,22 @@ export function resolveChatPerfTier(env: Record<string, string | undefined>): Re
     chartNodes: num(env.CHAT_PERF_CHART_NODES, base.chartNodes),
     tableRows: num(env.CHAT_PERF_TABLE_ROWS, base.tableRows),
     codeLines: num(env.CHAT_PERF_CODE_LINES, base.codeLines),
+    toolCalls: num(env.CHAT_PERF_TOOL_CALLS, base.toolCalls),
+    toolOutputLines: num(env.CHAT_PERF_TOOL_OUTPUT_LINES, base.toolOutputLines),
   }
   const minimum = named
-    ? measurePerfWorkload(
-        buildPerfConversation({
-          sessionId: "tier",
-          turns: named.turns,
-          media: named,
-          makeImage: () => TRANSPARENT_PIXEL,
-          baseTime: 0,
-        }).messages
-      )
+    ? {
+        ...measurePerfWorkload(
+          buildPerfConversation({
+            sessionId: "tier",
+            turns: named.turns,
+            media: named,
+            makeImage: () => TRANSPARENT_PIXEL,
+            baseTime: 0,
+          }).messages
+        ),
+        decodedImageBytes: named.images * decodedBytes(imageDimensions(named.imageLongEdge)),
+      }
     : null
   return { name, config, minimum }
 }
@@ -498,20 +642,8 @@ export function createNoiseImageDataUrl(longEdge: number, seed: number): string 
   return canvas.toDataURL("image/jpeg", 0.92)
 }
 
-/**
- * A streaming reply cut into the text a frame commit would hold: the first
- * `deltaChars` characters, then each next `deltaChars`, ending on the full
- * text. Used to play one reply into the live store at one commit per frame,
- * the cadence the stream coalescer gives the renderer.
- */
-export function streamReplyFrames(text: string, deltaChars: number): string[] {
-  if (!text) return []
-  const step = Math.max(1, Math.floor(deltaChars))
-  const frames: string[] = []
-  for (let end = step; end < text.length; end += step) frames.push(text.slice(0, end))
-  frames.push(text)
-  return frames
-}
+/** The last words of a streamed reply, in more than one script, to look for on screen. */
+export const STREAMING_REPLY_ENDING = "The reply ends here. 回复到此结束。✅"
 
 /** A long mixed-Markdown reply for the streaming benchmark. */
 export function buildStreamingReply(targetChars: number): string {
@@ -527,5 +659,5 @@ export function buildStreamingReply(targetChars: number): string {
     blocks.push(block)
     length += block.length + 2
   }
-  return blocks.join("\n\n")
+  return [...blocks, STREAMING_REPLY_ENDING].join("\n\n")
 }

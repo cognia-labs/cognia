@@ -6,7 +6,6 @@ import type { UIMessage } from "ai"
 import { ConversationTimeline } from "./conversation-timeline"
 import { useSettingsStore } from "@/stores/settings"
 import { useChatStore } from "@/stores/chat"
-import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 // Right-edge conversation minimap. Collapsed it's a thin rail with proportional
@@ -42,10 +41,8 @@ const DAY = 86_400_000
 const BASE = Date.UTC(2026, 6, 27, 9, 0, 0)
 
 /**
- * Seed the three stores the timeline reads. `save` is stubbed so toggling the
- * grip re-renders without reaching Dexie/Tauri, and `jumpToMessage` returns
- * true so row clicks resolve instead of falling through to the DOM path (in the
- * app it is registered by MessageList).
+ * Seed the two stores the timeline reads. `save` is stubbed so toggling the
+ * grip re-renders without reaching Dexie/Tauri.
  */
 function seed({
   expanded,
@@ -65,7 +62,6 @@ function seed({
       save: async () => {},
     })
     useChatStore.setState({ bookmarkedIds })
-    useChatViewportStore.setState({ jumpToMessage: () => true })
   }
 }
 
@@ -89,6 +85,7 @@ function TimelineHarness({ messages }: { messages: UIMessage[] }) {
         scrollRef={scrollRef}
         virtualizer={NULL_VIRTUALIZER}
         virtualize={false}
+        onJump={() => true}
       />
     </div>
   )
@@ -126,6 +123,7 @@ const meta = {
     scrollRef: { current: null },
     virtualizer: NULL_VIRTUALIZER,
     virtualize: false,
+    onJump: () => true,
   },
   beforeEach: seed({ expanded: false }),
   render: () => <TimelineHarness messages={CONVERSATION} />,

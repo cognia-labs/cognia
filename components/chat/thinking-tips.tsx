@@ -60,7 +60,6 @@ export function ThinkingTips({ tips, index, className }: ThinkingTipsProps) {
     <div
       className={cn("grid min-w-0 px-1 py-1 text-xs text-muted-foreground", className)}
       role="note"
-      aria-live="polite"
     >
       {reduce ? (
         body

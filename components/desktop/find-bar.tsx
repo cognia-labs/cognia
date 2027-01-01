@@ -15,6 +15,7 @@ import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useFindInPage } from "@/hooks/desktop/use-find-in-page"
+import { appShortcutFor } from "@/hooks/shortcuts/use-app-shortcut-dispatcher"
 import { useUIStore } from "@/stores/ui/ui-store"
 
 export function FindBar() {
@@ -25,10 +26,13 @@ export function FindBar() {
   const { query, setQuery, matchCount, activeIndex, next, prev } = useFindInPage(findOpen)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // Global Ctrl/Cmd+F opens the bar (suppressing the webview's native find).
+  // Global Ctrl/Cmd+F opens the bar (suppressing the webview's native find),
+  // unless the view in focus has a find of its own: a conversation, a diff.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return
       if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
+        if (appShortcutFor(e)) return
         e.preventDefault()
         openFind()
       }

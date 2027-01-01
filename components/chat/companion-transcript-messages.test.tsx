@@ -345,5 +345,6 @@ describe("<CompanionTranscriptMessages />", () => {
     const canMutate = context.canMutate as (id: string, kind: string) => boolean
     expect(canMutate("a2", "edit")).toBe(true)
     expect(canMutate("not-synced", "edit")).toBe(false)
+    expect(canMutate("not-synced", "row")).toBe(false)
   })
 })

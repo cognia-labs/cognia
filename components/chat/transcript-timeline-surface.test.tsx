@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
 import {
@@ -39,6 +39,9 @@ jest.mock("./message-renderer", () => ({
       "@/lib/chat/transcript/turn-activity"
     ) as typeof import("@/lib/chat/transcript/turn-activity")
     const stamp = transcriptActivityOf(message)
+    const { useTranscriptSessionId } = jest.requireActual(
+      "./transcript-session-context"
+    ) as typeof import("./transcript-session-context")
     const { expandTurn } = useMessageRenderContext()
     return (
       <div
@@ -46,6 +49,8 @@ jest.mock("./message-renderer", () => ({
         data-editable={Boolean(onEditResend)}
         data-regenerable={Boolean(onRegenerate)}
         data-preset={messageDisplay?.preset}
+        data-session={useTranscriptSessionId() ?? undefined}
+        data-partial={(message.metadata as { transcriptPartial?: boolean })?.transcriptPartial}
       >
         {stamp && expandTurn ? (
           <button
@@ -80,6 +85,7 @@ const sheetMock = jest.fn()
 // The shell's sheet, handed to the surface through the context (D10).
 function SheetStandIn(props: {
   allowedCommands?: ReadonlySet<string>
+  withheldCommands?: ReadonlySet<string>
   message: UIMessage | null
   onRegenerate?: unknown
   onEditResend?: unknown
@@ -94,6 +100,7 @@ function SheetStandIn(props: {
       data-edit={Boolean(props.onEditResend)}
       data-character={props.character?.name}
       data-allowed={props.allowedCommands ? [...props.allowedCommands].join(",") : undefined}
+      data-withheld={props.withheldCommands ? [...props.withheldCommands].join(",") : undefined}
     />
   ) : null
 }
@@ -661,6 +668,73 @@ describe("<TranscriptTimelineSurface />", () => {
     expect(virtualizerMeasureMock).toHaveBeenCalled()
   })
 
+  it.each(["streaming", "awaiting_approval"] as const)(
+    "keeps the reply live above a follow-up typed during it, while the run is %s",
+    (liveStatus) => {
+      const { container } = render(
+        <TranscriptTimelineSurface
+          sessionId="s1"
+          items={[]}
+          expandedTurnKeys={new Set()}
+          getDetail={() => undefined}
+          onExpand={jest.fn()}
+          onCollapse={jest.fn()}
+          onLoadOlder={jest.fn()}
+          onRetry={jest.fn()}
+          hasMore={false}
+          loading={false}
+          loadingOlder={false}
+          error={null}
+          liveMessages={[
+            { id: "live", role: "assistant", parts: [{ type: "text", text: "stream" }] },
+            {
+              id: "steer",
+              role: "user",
+              parts: [{ type: "text", text: "one more thing" }],
+              metadata: { steer: { entryId: "steer", state: "accepted" } },
+            },
+          ]}
+          liveStatus={liveStatus}
+          labels={labels}
+        />
+      )
+      expect(container.querySelectorAll("[data-msg-streaming]")).toHaveLength(1)
+      expect(container.querySelector("[data-msg-streaming]")).toHaveAttribute("data-msg-id", "live")
+    }
+  )
+
+  it("keeps rows out of the live region and says when the reply ended beside it", () => {
+    const surface = (props: Partial<TranscriptTimelineSurfaceProps>) => (
+      <TranscriptTimelineSurface
+        sessionId="s1"
+        items={[]}
+        expandedTurnKeys={new Set()}
+        getDetail={() => undefined}
+        onExpand={jest.fn()}
+        onCollapse={jest.fn()}
+        onLoadOlder={jest.fn()}
+        onRetry={jest.fn()}
+        hasMore={false}
+        loading={false}
+        loadingOlder={false}
+        error={null}
+        liveMessages={[{ id: "live", role: "assistant", parts: [{ type: "text", text: "Done" }] }]}
+        liveStatus="streaming"
+        labels={labels}
+        {...props}
+      />
+    )
+    const { rerender } = render(surface({}))
+    const log = screen.getByRole("log")
+    const announcer = screen.getByTestId("transcript-announcer")
+    expect(log).toHaveAttribute("aria-live", "off")
+    expect(log).not.toContainElement(announcer)
+    expect(announcer).toBeEmptyDOMElement()
+    // The finished turn moves to the history items in the same update.
+    rerender(surface({ liveMessages: [], liveStatus: "idle" }))
+    expect(announcer).not.toBeEmptyDOMElement()
+  })
+
   it("does not expose mutation controls for summary rows outside the writable window", () => {
     render(
       <TranscriptTimelineSurface
@@ -812,6 +886,105 @@ describe("<TranscriptTimelineSurface />", () => {
       fireEvent.click(screen.getAllByTestId("long-press")[0])
       expect(screen.getByTestId("action-sheet")).toHaveAttribute("data-edit", "false")
       expect(screen.getByTestId("action-sheet")).toHaveAttribute("data-regenerate", "false")
+    })
+  })
+
+  describe("a long message", () => {
+    const longItem = {
+      kind: "completed-turn" as const,
+      itemKey: "turn:u1",
+      turnKey: "turn:u1",
+      revision: 1,
+      detailRevision: 1,
+      status: "completed" as const,
+      userMessages: [
+        { id: "u1", role: "user" as const, text: "the begin", createdAt: 1, truncated: true },
+      ],
+      finalResponse: { id: "a1", role: "assistant" as const, text: "done", createdAt: 2 },
+      collapsed: { exists: false, messageCount: 2, trailingCount: 0, mediaCount: 0 },
+      startedAt: 1,
+      completedAt: 2,
+    }
+    const props = (
+      wholeMessages?: TranscriptTimelineSurfaceProps["wholeMessages"]
+    ): TranscriptTimelineSurfaceProps => ({
+      sessionId: "s1",
+      items: [longItem],
+      wholeMessages,
+      expandedTurnKeys: new Set(),
+      getDetail: () => undefined,
+      onExpand: jest.fn(),
+      onCollapse: jest.fn(),
+      onLoadOlder: jest.fn(),
+      onRetry: jest.fn(),
+      hasMore: false,
+      loading: false,
+      loadingOlder: false,
+      error: null,
+      liveMessages: [],
+      liveStatus: "idle",
+      labels,
+    })
+
+    it("hands nothing over until the whole message is here, then draws it", async () => {
+      let arrive!: (value: never) => void
+      const wholeMessages = {
+        getWholeMessage: () => undefined,
+        readWholeMessage: jest.fn(
+          () =>
+            new Promise<never>((resolve) => {
+              arrive = resolve
+            })
+        ),
+      }
+      render(<TranscriptTimelineSurface {...props(wholeMessages)} />, {
+        wrapper: providing({ actionSheet: SheetStandIn, onEditResend: jest.fn() }),
+      })
+      const row = screen.getByTestId("message-u1")
+      expect(row).toHaveAttribute("data-partial", "true")
+      expect(screen.getByTestId("transcript-partial-note")).toBeInTheDocument()
+      fireEvent.click(screen.getAllByTestId("long-press")[0])
+      const withheld = screen.getByTestId("action-sheet").getAttribute("data-withheld")!.split(",")
+      expect(withheld).toEqual(expect.arrayContaining(["edit", "resend", "copy", "quote"]))
+
+      arrive({ id: "u1", role: "user", text: "the beginning and the end", createdAt: 1 } as never)
+      await waitFor(() =>
+        expect(screen.getByTestId("message-u1")).toHaveTextContent("the beginning and the end")
+      )
+      expect(screen.getByTestId("message-u1")).not.toHaveAttribute("data-partial")
+      expect(screen.queryByTestId("transcript-partial-note")).toBeNull()
+      fireEvent.click(screen.getAllByTestId("long-press")[0])
+      expect(screen.getByTestId("action-sheet")).not.toHaveAttribute("data-withheld")
+    })
+
+    it("offers to load the rest again after a failed read", async () => {
+      const readWholeMessage = jest
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({ id: "u1", role: "user", text: "all of it", createdAt: 1 })
+      const reader = { getWholeMessage: () => undefined, readWholeMessage }
+      render(<TranscriptTimelineSurface {...props(reader)} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Load the rest" }))
+      await waitFor(() => expect(screen.getByTestId("message-u1")).toHaveTextContent("all of it"))
+    })
+
+    it("keeps commands on a local copy away from rows this device does not hold", () => {
+      render(<TranscriptTimelineSurface {...props()} />, {
+        wrapper: providing({
+          actionSheet: SheetStandIn,
+          canMutate: (messageId) => messageId !== "a1",
+        }),
+      })
+      fireEvent.click(screen.getAllByTestId("long-press")[1])
+      expect(screen.getByTestId("action-sheet")).toHaveAttribute(
+        "data-withheld",
+        "bookmark,branch,restorePoint,truncate"
+      )
+    })
+
+    it("tells its rows whose conversation they are in", () => {
+      render(<TranscriptTimelineSurface {...props()} />)
+      expect(screen.getByTestId("message-a1")).toHaveAttribute("data-session", "s1")
     })
   })
 

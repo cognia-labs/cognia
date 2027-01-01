@@ -6,7 +6,7 @@ import type { Virtualizer } from "@tanstack/react-virtual"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import { getAppShortcutDescriptor } from "@/lib/shortcuts/app-catalog"
-import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
+import { useChatViewportStore, type JumpToMessage } from "@/stores/chat/chat-viewport-store"
 import { ConversationTimeline, nearestTurnIndex, scrollTopForThumb } from "./conversation-timeline"
 
 /**
@@ -57,9 +57,11 @@ function msg(id: string, role: UIMessage["role"], text: string, extra?: Record<s
   return { id, role, parts: [{ type: "text", text }], ...extra } as unknown as UIMessage
 }
 
-function makeVirtualizer(scrollToIndex = jest.fn()) {
+/** The jump of the list the timeline belongs to. */
+const onJump = jest.fn<boolean, Parameters<JumpToMessage>>()
+
+function makeVirtualizer() {
   return {
-    scrollToIndex,
     getTotalSize: () => 1000,
     measurementsCache: [],
     getOffsetForIndex: () => [0],
@@ -90,6 +92,7 @@ function renderTimeline(opts?: {
         scrollRef={scrollRef}
         virtualizer={virtualizer}
         virtualize={opts?.virtualize ?? false}
+        onJump={onJump}
         {...(opts?.shortcutsEnabled !== undefined
           ? { shortcutsEnabled: opts.shortcutsEnabled }
           : {})}
@@ -119,6 +122,7 @@ function mockRailRect(top = 0, height = 200) {
 
 beforeEach(() => {
   mockSave.mockClear()
+  onJump.mockReset().mockReturnValue(true)
   jest.requireMock("sonner").toast.error.mockClear()
   mockSettings = { conversationTimeline: { expanded: false } }
   mockBookmarkedIds = []
@@ -244,36 +248,26 @@ describe("ConversationTimeline", () => {
     expect(screen.queryByText("First question about the build")).not.toBeInTheDocument()
   })
 
-  it("jumpTo uses the virtualizer when virtualized", () => {
+  it("jumps to a turn through the list it belongs to, by id", () => {
     mockSettings = { conversationTimeline: { expanded: true } }
-    const scrollToIndex = jest.fn()
-    renderTimeline({ virtualize: true, virtualizer: makeVirtualizer(scrollToIndex) })
+    renderTimeline({ virtualize: true })
     fireEvent.click(screen.getAllByRole("button", { name: /^jumpTo:/ })[1])
-    // Second user turn is at message index 2.
-    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "start" })
+    expect(onJump).toHaveBeenCalledWith("u2", undefined, { align: "start" })
   })
 
-  it("jumpTo falls back to DOM scrollIntoView in document-flow mode", () => {
-    mockSettings = { conversationTimeline: { expanded: true } }
-    const scrollIntoView = jest.fn()
-    // The component queries scrollRef.current for the target node; stub it.
-    const node = document.createElement("div")
-    node.scrollIntoView = scrollIntoView
-    const container = document.createElement("div")
-    container.querySelector = jest.fn().mockReturnValue(node) as never
-    const scrollRef = { current: container } as React.RefObject<HTMLDivElement | null>
-    render(
-      <TooltipProvider>
-        <ConversationTimeline
-          messages={[msg("u1", "user", "only turn")]}
-          scrollRef={scrollRef}
-          virtualizer={makeVirtualizer()}
-          virtualize={false}
-        />
-      </TooltipProvider>
-    )
-    fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
-    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" })
+  it("never jumps through the focused pane's list", () => {
+    // Two panes, two timelines, one published jump: the other conversation's.
+    const focusedPaneJump = jest.fn(() => true)
+    useChatViewportStore.setState({ jumpToMessage: focusedPaneJump })
+    try {
+      mockSettings = { conversationTimeline: { expanded: true } }
+      renderTimeline()
+      fireEvent.click(screen.getAllByRole("button", { name: /^jumpTo:/ })[0]!)
+      expect(focusedPaneJump).not.toHaveBeenCalled()
+      expect(onJump).toHaveBeenCalledWith("u1", undefined, { align: "start" })
+    } finally {
+      useChatViewportStore.setState({ jumpToMessage: null })
+    }
   })
 
   it("hovering the collapsed rail shows a scrub card for the nearest turn without expanding", () => {
@@ -398,72 +392,38 @@ describe("ConversationTimeline", () => {
   })
 
   it("next-anchor shortcut jumps forward one user turn", () => {
-    const scrollToIndex = jest.fn()
-    renderTimeline({ virtualize: true, virtualizer: makeVirtualizer(scrollToIndex) })
+    renderTimeline({ virtualize: true })
     shortcutHandler("chat.timeline.nextAnchor")!(new KeyboardEvent("keydown"))
-    // Second user turn sits at message index 2.
-    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "start" })
+    expect(onJump).toHaveBeenCalledWith("u2", undefined, { align: "start" })
   })
 
   it("prev-anchor shortcut clamps at the first turn instead of wrapping", () => {
-    const scrollToIndex = jest.fn()
-    renderTimeline({ virtualize: true, virtualizer: makeVirtualizer(scrollToIndex) })
+    renderTimeline({ virtualize: true })
     shortcutHandler("chat.timeline.prevAnchor")!(new KeyboardEvent("keydown"))
-    expect(scrollToIndex).toHaveBeenCalledWith(0, { align: "start" })
+    expect(onJump).toHaveBeenCalledWith("u1", undefined, { align: "start" })
   })
 
   it("anchor shortcuts are inert when there are no user turns", () => {
-    const scrollToIndex = jest.fn()
     renderTimeline({
       messages: [msg("a1", "assistant", "no user turns here")],
       virtualize: true,
-      virtualizer: makeVirtualizer(scrollToIndex),
     })
     shortcutHandler("chat.timeline.nextAnchor")?.(new KeyboardEvent("keydown"))
-    expect(scrollToIndex).not.toHaveBeenCalled()
+    expect(onJump).not.toHaveBeenCalled()
   })
 
-  it("clicking the collapsed rail jumps to the scrubbed turn (virtualized)", () => {
-    const scrollToIndex = jest.fn()
-    renderTimeline({ virtualize: true, virtualizer: makeVirtualizer(scrollToIndex) })
+  it("clicking the collapsed rail jumps to the scrubbed turn", () => {
+    renderTimeline({ virtualize: true })
     const rail = mockRailRect()
     firePointer(rail, 200)
     fireEvent.click(rail)
-    // Second user turn is at message index 2.
-    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "start" })
-  })
-
-  it("clicking the collapsed rail jumps via scrollIntoView (document-flow)", () => {
-    const scrollIntoView = jest.fn()
-    const node = document.createElement("div")
-    node.scrollIntoView = scrollIntoView
-    const container = document.createElement("div")
-    container.querySelector = jest.fn().mockReturnValue(node) as never
-    const scrollRef = { current: container } as React.RefObject<HTMLDivElement | null>
-    render(
-      <TooltipProvider>
-        <ConversationTimeline
-          messages={[
-            msg("u1", "user", "first", { metadata: { createdAt: 1_700_000_000_000 } }),
-            msg("u2", "user", "second"),
-          ]}
-          scrollRef={scrollRef}
-          virtualizer={makeVirtualizer()}
-          virtualize={false}
-        />
-      </TooltipProvider>
-    )
-    const rail = mockRailRect()
-    firePointer(rail, 0)
-    fireEvent.click(rail)
-    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" })
+    expect(onJump).toHaveBeenCalledWith("u2", undefined, { align: "start" })
   })
 
   it("clicking the rail with no active scrub does nothing", () => {
-    const scrollToIndex = jest.fn()
-    renderTimeline({ virtualize: true, virtualizer: makeVirtualizer(scrollToIndex) })
+    renderTimeline({ virtualize: true })
     fireEvent.click(screen.getByTestId("timeline-rail"))
-    expect(scrollToIndex).not.toHaveBeenCalled()
+    expect(onJump).not.toHaveBeenCalled()
   })
 })
 
@@ -592,6 +552,7 @@ describe("ConversationTimeline — dragging the viewport thumb", () => {
           scrollTargetId={scroller.id}
           virtualizer={virtualizer}
           virtualize={opts?.virtualize ?? false}
+          onJump={onJump}
         />
       </TooltipProvider>
     )
@@ -679,7 +640,7 @@ describe("ConversationTimeline — dragging the viewport thumb", () => {
   })
 
   it("does not jump to an anchor when releasing a dragged thumb generates a click", () => {
-    const view = renderWithScroller({ virtualize: true })
+    renderWithScroller({ virtualize: true })
     const rail = mockRailRect(0, 200)
     firePointer(rail, 100)
     const thumb = grabThumb(0)
@@ -687,13 +648,13 @@ describe("ConversationTimeline — dragging the viewport thumb", () => {
     fireEvent(thumb, new MouseEvent("pointerup", { clientY: 80, bubbles: true }))
     firePointer(rail, 100)
     fireEvent.click(rail)
-    expect(view.virtualizer.scrollToIndex).not.toHaveBeenCalled()
+    expect(onJump).not.toHaveBeenCalled()
     expect(screen.queryByTestId("timeline-scrub-card")).not.toBeInTheDocument()
     // A new, intentional rail press must still be allowed to jump.
     fireEvent.pointerDown(rail)
     firePointer(rail, 100)
     fireEvent.click(rail)
-    expect(view.virtualizer.scrollToIndex).toHaveBeenCalledTimes(1)
+    expect(onJump).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId("timeline-scrub-card")).toBeInTheDocument()
   })
 
@@ -794,6 +755,7 @@ describe("ConversationTimeline — dragging the viewport thumb", () => {
           scrollRef={{ current: scroller as HTMLDivElement }}
           virtualizer={virtualizer}
           virtualize
+          onJump={onJump}
         />
       </TooltipProvider>
     )
@@ -802,7 +764,7 @@ describe("ConversationTimeline — dragging the viewport thumb", () => {
     dragTo(thumb, 100)
     fireEvent.click(rail)
 
-    expect(virtualizer.scrollToIndex).not.toHaveBeenCalled()
+    expect(onJump).not.toHaveBeenCalled()
   })
 })
 
@@ -821,6 +783,7 @@ describe("ConversationTimeline — the expanded panel", () => {
           scrollRef={{ current: scroller as HTMLDivElement }}
           virtualizer={makeVirtualizer()}
           virtualize={false}
+          onJump={onJump}
         />
       </TooltipProvider>
     )
@@ -872,18 +835,12 @@ describe("ConversationTimeline — the expanded panel", () => {
     // The panel only ever jumped to the question that opened the turn, so the
     // one thing you bookmarked was the one thing the bookmark could not reach.
     mockBookmarkedIds = ["a1"]
-    const jump = jest.fn(() => true)
-    useChatViewportStore.setState({ jumpToMessage: jump })
-    try {
-      renderExpanded([
-        msg("u1", "user", "the question"),
-        msg("a1", "assistant", "the answer worth keeping"),
-      ])
-      fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
-      expect(jump).toHaveBeenCalledWith("a1", undefined, { align: "start" })
-    } finally {
-      useChatViewportStore.setState({ jumpToMessage: null })
-    }
+    renderExpanded([
+      msg("u1", "user", "the question"),
+      msg("a1", "assistant", "the answer worth keeping"),
+    ])
+    fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
+    expect(onJump).toHaveBeenCalledWith("a1", undefined, { align: "start" })
   })
 
   it("labels the row so the star is explained rather than just coloured", () => {
@@ -897,47 +854,27 @@ describe("ConversationTimeline — the expanded panel", () => {
 
   it("still jumps to the question when the star is on the question itself", () => {
     mockBookmarkedIds = ["u1"]
-    const jump = jest.fn(() => true)
-    useChatViewportStore.setState({ jumpToMessage: jump })
-    try {
-      renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "reply")])
-      fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
-      // Index fast-path retained: the turn's own anchor knows its row.
-      expect(jump).toHaveBeenCalledWith("u1", 0, { align: "start" })
-      expect(screen.queryByTestId("timeline-starred-reply")).not.toBeInTheDocument()
-    } finally {
-      useChatViewportStore.setState({ jumpToMessage: null })
-    }
+    renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "reply")])
+    fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
+    expect(onJump).toHaveBeenCalledWith("u1", undefined, { align: "start" })
+    expect(screen.queryByTestId("timeline-starred-reply")).not.toBeInTheDocument()
   })
 
   it("reports a jump that cannot resolve instead of looking inert", () => {
-    // `jumpToMessage` returns false for a row it cannot reach, and the store
-    // documents that callers must surface it. The starred-reply branch passes
-    // `index: undefined` — the case that has to resolve by id and can miss — so
-    // swallowing it made the rail look dead on exactly the rows it exists for.
+    // The jump returns false for a row it cannot reach (compacted away, say),
+    // and swallowing that made the rail look dead.
     const { toast } = jest.requireMock("sonner")
     mockBookmarkedIds = ["a1"]
-    const jump = jest.fn(() => false)
-    useChatViewportStore.setState({ jumpToMessage: jump })
-    try {
-      renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "the answer")])
-      fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
-      expect(toast.error).toHaveBeenCalledWith("notFound")
-    } finally {
-      useChatViewportStore.setState({ jumpToMessage: null })
-    }
+    onJump.mockReturnValue(false)
+    renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "the answer")])
+    fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
+    expect(toast.error).toHaveBeenCalledWith("notFound")
   })
 
   it("stays quiet when the jump lands", () => {
     const { toast } = jest.requireMock("sonner")
-    const jump = jest.fn(() => true)
-    useChatViewportStore.setState({ jumpToMessage: jump })
-    try {
-      renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "reply")])
-      fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
-      expect(toast.error).not.toHaveBeenCalled()
-    } finally {
-      useChatViewportStore.setState({ jumpToMessage: null })
-    }
+    renderExpanded([msg("u1", "user", "the question"), msg("a1", "assistant", "reply")])
+    fireEvent.click(screen.getByRole("button", { name: /^jumpTo:/ }))
+    expect(toast.error).not.toHaveBeenCalled()
   })
 })

@@ -8,7 +8,6 @@ import { JumpFlash } from "./jump-flash"
 import { ConversationTimeline } from "./minimap/conversation-timeline"
 import { useSettingsStore } from "@/stores/settings"
 import { useChatStore } from "@/stores/chat"
-import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 /**
@@ -71,7 +70,6 @@ function seed({ expanded = false, reduce = false } = {}) {
       save: async () => {},
     })
     useChatStore.setState({ bookmarkedIds: ["a-3"] })
-    useChatViewportStore.setState({ jumpToMessage: () => true })
   }
 }
 
@@ -182,6 +180,7 @@ function AnchorsHarness({ startAtTop = false }: { startAtTop?: boolean }) {
           scrollRef={scrollRef}
           virtualizer={NULL_VIRTUALIZER}
           virtualize={false}
+          onJump={() => true}
         />
       </div>
     </div>

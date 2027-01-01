@@ -578,7 +578,9 @@ function RunPanelImpl({
   const runInspectBehavior = useUIStore((s) => s.runInspectBehavior)
   const canInspectFocus = useCanInspectConversationFocus()
   const hasActivityExtensions = usePluginSlotHasExtensions("chat.input.activity")
-  const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
+  const jumpToMessage = useChatViewportStore((s) =>
+    sessionId ? s.sessionJumps[sessionId] : undefined
+  )
   const steerInterruptConfirmed = useSettingsStore((s) => s.settings?.steerInterruptConfirmed)
   const saveSettings = useSettingsStore((s) => s.save)
   const [confirmSteerNow, setConfirmSteerNow] = useState(false)

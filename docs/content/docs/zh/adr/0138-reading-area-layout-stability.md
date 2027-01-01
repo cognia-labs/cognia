@@ -117,6 +117,16 @@ Storybook 里的 `Chat/MessageList → JitterProbe` 以大约每帧一次提交�
 
 `components/chat/reading-area-motion.guardrail.test.tsx` 读取阅读区源码，在出现被动画的盒子尺寸、或绘制后的 `scrollTop` 写入时失败。它之所以是源码扫描，正是因为这两类故障在 jsdom 里根本无法复现——在进入桌面壳之前，源码是唯一能拦住回归的地方。往阅读区新增组件，就意味着把它的路径加进去。
 
+## 修订 — 2027-01-01：行为何变化，决定读者停在哪里
+
+`transcriptChange`（`lib/chat/transcript-change.ts`）根据行本身判断它们为什么与上一次绘制的不同：`own-send`、`append`、`prepend`、`branch-switch`、`remove` 或 `replace`。长度和最后一个 id 说明不了原因：切换问题的另一个版本同样会改变最新的问题。
+
+- 只有读者自己发出的新消息会把他们带到底部；共享房间里别人的消息不会。
+- 切换分支时保持位置。切换提交之前先测量各行，之后每次提交都把保持的边缘放回原处，直到虚拟列表稳定（`hooks/chat/use-reading-place.tsx`）。
+- 跳转按消息 id 进行。索引只是提示，使用前会与 id 核对。
+
+对话记录是 `aria-live="off"` 的 `log`：滚动时挂载的行不是新消息。由 `TranscriptAnnouncer` 播报真正的新消息：回复开始、结束或失败，有批准在等待，或其他人发来了消息。
+
 ## 后果
 
 - 转录的可滚动总长现在只是**已完成消息**的函数，因此不会随每个 token 起伏。

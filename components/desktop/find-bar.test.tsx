@@ -36,6 +36,7 @@ jest.mock("@/hooks/desktop/use-find-in-page", () => ({
   }),
 }))
 
+import { registerAppShortcut } from "@/lib/shortcuts/app-runtime"
 import { FindBar } from "./find-bar"
 
 beforeEach(() => {
@@ -68,6 +69,29 @@ describe("FindBar", () => {
     render(<FindBar />)
     fireEvent(window, new KeyboardEvent("keydown", { key: "F", metaKey: true, cancelable: true }))
     expect(openFind).toHaveBeenCalled()
+  })
+
+  it("leaves the key to the view in focus when that has a find of its own", () => {
+    render(<FindBar />)
+    const press = () =>
+      fireEvent(window, new KeyboardEvent("keydown", { key: "f", ctrlKey: true, cancelable: true }))
+    // Asked before the conversation's own listener has run.
+    const unregister = registerAppShortcut({
+      id: "chat.search.toggle",
+      handler: jest.fn(),
+      allowInEditable: true,
+    })
+    press()
+    expect(openFind).not.toHaveBeenCalled()
+    unregister()
+    press()
+    expect(openFind).toHaveBeenCalledTimes(1)
+
+    // A diff answers the key inside itself.
+    const handled = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, cancelable: true })
+    handled.preventDefault()
+    fireEvent(window, handled)
+    expect(openFind).toHaveBeenCalledTimes(1)
   })
 
   it("renders the input and 'no results' when open with no matches", () => {

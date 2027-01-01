@@ -71,10 +71,9 @@ import { registerChatApprovalBridge, registerChatStopBridge } from "./chat-contr
 import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coordinator/renderer-host-adapter"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 
-import { listMessages, persistMessages, persistStreamingMessages } from "@/lib/db/messages"
+import { listMessages, persistMessages } from "@/lib/db/messages"
 
-import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
-import { mergeInboundMessagesForStream } from "@/lib/db/inbound-stored-parts"
+import { createAgentChatCoalescing } from "./agent-chat-coalescing"
 import { getSession } from "@/lib/db/sessions"
 
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
@@ -99,7 +98,6 @@ import type {
   SendOptions,
 } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat"
-import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
 
@@ -416,10 +414,10 @@ export function useAgentChat() {
    */
   const pendingBranchTagRef = useRef<Map<string, { groupId: string; index: number }>>(new Map())
   /**
-   * The replacement user message an edit-as-branch send just appended, keyed by
+   * The version of an edited question the running turn continues, keyed by
    * sessionId. `handleEvent` stamps it as `branchOwnerId` on every message the
-   * turn writes, so flipping the navigator back to the original hides the new
-   * turn's replies along with the variant they answer. Consumed at turn end.
+   * turn writes, so flipping the navigator to another version hides the turn's
+   * replies along with the variant they answer. Consumed at turn end.
    */
   const pendingBranchOwnerRef = useRef<Map<string, string>>(new Map())
 
@@ -539,29 +537,7 @@ export function useAgentChat() {
   const PERSIST_DEBOUNCE_MS = process.env.NODE_ENV === "test" ? 0 : 250
   // Stable across renders (lazy `useState` initializer — created once, never
   // accessed as a ref during render).
-  const [registry] = useState(
-    () =>
-      new SessionCoalescingRegistry({
-        onCommit: (sid, msgs) => {
-          const chat = useChatStore.getState()
-          const messages = mergeInboundMessagesForStream(msgs, chat.sessions[sid]?.messages ?? [])
-          chat.replaceSessionMessages(sid, messages)
-          // Stamp per-tool start/end times off the freshly-committed parts so the
-          // Run Panel can show per-tool elapsed (no-op when nothing transitioned).
-          useChatStore.getState().syncToolTimestamps?.(sid, messages)
-          // Schedule first-visible-text measurement only AFTER the store commit
-          // lands and only when this session actually has an open pane (audit UI01).
-          if (chatTurnPerformance.awaitsFirstVisibleCommit(sid)) {
-            chatTurnPerformance.markFirstTextCommitted(sid)
-          }
-        },
-        onPersist: (sid, msgs, options) =>
-          void persistStreamingMessages(sid, msgs, options).catch((err) =>
-            chatLog.error("debounced persistStreamingMessages failed", err)
-          ),
-        persistDelayMs: PERSIST_DEBOUNCE_MS,
-      })
-  )
+  const [registry] = useState(() => createAgentChatCoalescing(PERSIST_DEBOUNCE_MS))
   useEffect(
     () =>
       subscribeExternalIdleEvents({
@@ -1314,7 +1290,7 @@ export function useAgentChat() {
    * Resend a user message with edited content, keeping the original as a
    * sibling branch.
    *
-   * This used to `truncateAfter(..., { inclusive: true })` — the original
+   * This used to delete from the edited message on — the original
    * question and every reply beneath it were deleted from Dexie outright, so
    * rewording a question halfway up a long thread silently destroyed the rest
    * of it with no undo. Regenerate had kept its alternatives as branches since

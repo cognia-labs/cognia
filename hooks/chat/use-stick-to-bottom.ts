@@ -134,6 +134,12 @@ export interface StickToBottom {
    * layout effect, so the correction lands before the insertion is painted.
    */
   restorePlaceAfterPrepend: () => void
+  /**
+   * Move the viewport by `delta` to keep the reader on the same content after
+   * something around it changed height. It does not count as them scrolling. A
+   * reader following the foot is pinned instead. Call from a layout effect.
+   */
+  shiftPlace: (delta: number) => void
 }
 
 /**
@@ -215,6 +221,9 @@ export function useStickToBottom({
   // or null while the viewport has never been scrollable. Comparing against it
   // is how a scroll event tells the reader moving up from the list growing.
   const lastTopRef = useRef<number | null>(null)
+  // `scrollHeight` at that moment, to tell a move of the reader's from one the
+  // content made: grown above, or collapsed below.
+  const lastHeightRef = useRef(0)
   // Until when scroll events still belong to an upward wheel / touch gesture.
   const gestureUntilRef = useRef(0)
 
@@ -241,6 +250,7 @@ export function useStickToBottom({
       // Read back: the browser clamps, and the clamped value is what the next
       // scroll event will report.
       lastTopRef.current = height > el.clientHeight ? el.scrollTop : null
+      lastHeightRef.current = height
       setNear(true)
     },
     [scrollRef, setNear]
@@ -283,6 +293,24 @@ export function useStickToBottom({
   // paints the content shoved down. Browsers' native scroll anchoring would do
   // this for us, but WebKit (the macOS and iOS shells) has none.
   const prependAnchorRef = useRef<{ top: number; height: number } | null>(null)
+  const shiftPlace = useCallback(
+    (delta: number) => {
+      const el = scrollRef.current
+      if (!el) return
+      if (gateRef.current.enabled && followingRef.current) {
+        pin()
+        return
+      }
+      if (Math.abs(delta) >= 1) el.scrollTop += delta
+      // Recorded as observed, so the scroll event reads as no movement
+      // whichever way the content shifted, also when the browser's own scroll
+      // anchoring did the shifting.
+      lastTopRef.current = el.scrollHeight > el.clientHeight ? el.scrollTop : null
+      lastHeightRef.current = el.scrollHeight
+      setNear(measureNear(el))
+    },
+    [measureNear, pin, scrollRef, setNear]
+  )
   const holdPlaceForPrepend = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
@@ -293,18 +321,10 @@ export function useStickToBottom({
     prependAnchorRef.current = null
     const el = scrollRef.current
     if (!anchor || !el) return
-    if (gateRef.current.enabled && followingRef.current) {
-      pin()
-      return
-    }
-    const grown = el.scrollHeight - anchor.height
-    if (grown === 0) return
-    el.scrollTop = anchor.top + grown
-    // The scroll event this causes moved DOWN, so it can never read as the
-    // reader leaving the foot; record it as observed all the same.
-    lastTopRef.current = el.scrollHeight > el.clientHeight ? el.scrollTop : null
-    setNear(measureNear(el))
-  }, [measureNear, pin, scrollRef, setNear])
+    // Native scroll anchoring may already have moved `scrollTop`, so the
+    // target is counted from where the reader was, not from where they are.
+    shiftPlace(anchor.top + (el.scrollHeight - anchor.height) - el.scrollTop)
+  }, [scrollRef, shiftPlace])
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
@@ -312,6 +332,8 @@ export function useStickToBottom({
     const top = el.scrollTop
     const previous = lastTopRef.current
     lastTopRef.current = el.scrollHeight > el.clientHeight ? top : null
+    const grown = el.scrollHeight - lastHeightRef.current
+    lastHeightRef.current = el.scrollHeight
     const isNear = measureNear(el)
     // A position never observed cannot be compared against, so it counts as a
     // move: the reader is wherever they chose to be.
@@ -320,7 +342,13 @@ export function useStickToBottom({
       // Back at the foot re-arms — unless the reader is in the middle of
       // moving up and simply has not left the threshold yet.
       const movingUpByHand = movedUp && performance.now() < gestureUntilRef.current
-      if (!movingUpByHand) setFollowing(true)
+      // Being near it is not arriving. A pin's own event comes a frame late and
+      // reports no movement, a jump's first step is still within the threshold,
+      // and growth above carries the view down with it: re-arming on any of
+      // them takes back a `release()`, and the next pin the jump with it.
+      const arrived =
+        previous === null || (movedUp ? grown < 0 : top - previous > Math.max(0, grown))
+      if (arrived && !movingUpByHand) setFollowing(true)
     } else if (movedUp) {
       // Up and away from the foot: the reader's choice (or a jump's). Growth
       // can only push the foot further down, never move `scrollTop` up, so it
@@ -452,5 +480,6 @@ export function useStickToBottom({
     release,
     holdPlaceForPrepend,
     restorePlaceAfterPrepend,
+    shiftPlace,
   }
 }

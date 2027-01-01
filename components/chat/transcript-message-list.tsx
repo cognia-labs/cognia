@@ -6,13 +6,17 @@ import type { UIMessage } from "ai"
 import { useTranslations } from "next-intl"
 
 import { PerfBoundary } from "@/lib/perf"
+import { READ_ONLY_MESSAGE_COMMANDS } from "@/lib/chat/message-action-commands"
 import { estimateMessageHeight } from "@/lib/chat/row-height-estimate"
 import { shouldVirtualizeMessages } from "@/lib/chat/virtualization-threshold"
 import { MessageRenderer } from "./message-renderer"
 import { MessageRenderProvider } from "./message-render-context"
 import { TranscriptSessionProvider } from "./transcript-session-context"
+import { activeReplyIndex } from "./active-reply"
+import { TranscriptAnnouncer } from "./transcript-announcer"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
 import { useStickToBottom } from "@/hooks/chat/use-stick-to-bottom"
+import { useTranscriptShape } from "@/hooks/chat/use-transcript-shape"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import type { ResolvedMessageDisplayOptions } from "@/lib/chat/message-display"
 import { transcriptHasMultipleAgents } from "@/lib/chat/transcript-agents"
@@ -38,24 +42,32 @@ export interface TranscriptMessageListProps {
  * while this wrapper contributes only row virtualization and stream pinning.
  */
 export function TranscriptMessageList({
-  messages,
+  messages: inputMessages,
   status,
   sessionId,
   messageDisplay: providedMessageDisplay,
 }: TranscriptMessageListProps) {
+  // See `MessageList`: everything read off the whole history hangs off `ids`
+  // and `structure`, which hold still while a reply only grows.
+  const { messages, ids, structure } = useTranscriptShape(inputMessages)
   const tTimeline = useTranslations("chat.timeline")
   const fallbackMessageDisplay = useMessageDisplay()
   const messageDisplay = providedMessageDisplay ?? fallbackMessageDisplay
-  // Read-only: the rows get the display settings and no actions.
-  const renderContext = useMemo(() => ({ messageDisplay }), [messageDisplay])
+  // Read-only: the rows get the display settings, and the actions that
+  // neither write the conversation nor need it open here.
+  const renderContext = useMemo(
+    () => ({ messageDisplay, allowedCommands: READ_ONLY_MESSAGE_COMMANDS }),
+    [messageDisplay]
+  )
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   // ADR-0127 §3: count OR total-text trigger, shared with the live list.
   const virtualize = shouldVirtualizeMessages(messages)
   const active = status === "streaming" || status === "awaiting_approval"
-  const streamingRowIndex =
-    active && messages.at(-1)?.role === "assistant" ? messages.length - 1 : -1
-  const liveTail = streamingRowIndex >= 0 ? messages[streamingRowIndex] : undefined
+  const streamingRowIndex = activeReplyIndex(messages, status)
+  // Only a reply that is last can leave the measured rows: a follow-up or a
+  // notice below it has to stay below.
+  const hasLiveTail = streamingRowIndex >= 0 && streamingRowIndex === messages.length - 1
   const { handleScroll, handleContentClick, resetToBottom, pinNow } = useStickToBottom({
     scrollRef,
     contentRef,
@@ -65,22 +77,20 @@ export function TranscriptMessageList({
     thresholdPx: BOTTOM_SLOP_PX,
   })
   const getItemKey = useCallback(
-    (index: number) => `${sessionId}:${messages[index]?.id ?? index}`,
-    [messages, sessionId]
+    (index: number) => `${sessionId}:${ids[index] ?? index}`,
+    [ids, sessionId]
   )
 
   // ADR-0218: name each assistant turn once several agents answered here.
-  const multiAgent = useMemo(() => transcriptHasMultipleAgents(messages), [messages])
-  const lastAssistantId = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index]?.role === "assistant") return messages[index]!.id
-    }
-    return null
-  }, [messages])
+  const multiAgent = useMemo(() => transcriptHasMultipleAgents(structure), [structure])
+  const lastAssistantId = useMemo(
+    () => structure.findLast((message) => message.role === "assistant")?.id ?? null,
+    [structure]
+  )
 
   // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns non-memoizable functions by design
   const rowVirtualizer = useVirtualizer({
-    count: messages.length - (liveTail ? 1 : 0),
+    count: messages.length - (hasLiveTail ? 1 : 0),
     getItemKey,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => estimateMessageHeight(messages[index]!),
@@ -102,7 +112,7 @@ export function TranscriptMessageList({
   // scrolled up. The active tail itself uses its real document-flow height.
   useIsomorphicLayoutEffect(() => {
     pinNow()
-  }, [streamingRowIndex, pinNow])
+  }, [hasLiveTail, pinNow])
 
   const renderMessage = (message: UIMessage, index: number) => (
     <TranscriptSessionProvider sessionId={sessionId}>
@@ -120,7 +130,7 @@ export function TranscriptMessageList({
   const rows = virtualize
     ? virtualItems.map((item) => ({ index: item.index, start: item.start, live: false }))
     : messages.map((_, index) => ({ index, start: 0, live: true }))
-  if (virtualize && liveTail) rows.push({ index: streamingRowIndex, start: 0, live: true })
+  if (virtualize && hasLiveTail) rows.push({ index: streamingRowIndex, start: 0, live: true })
 
   return (
     <MessageRenderProvider value={renderContext}>
@@ -129,6 +139,7 @@ export function TranscriptMessageList({
           <div
             ref={scrollRef}
             role="log"
+            aria-live="off"
             aria-label={tTimeline("scrollConversation")}
             tabIndex={0}
             aria-busy={status === "streaming"}
@@ -157,6 +168,7 @@ export function TranscriptMessageList({
                       ref={row.live ? undefined : rowVirtualizer.measureElement}
                       data-index={row.live ? -1 : row.index}
                       data-msg-id={message.id}
+                      data-msg-streaming={row.index === streamingRowIndex ? "true" : undefined}
                       className="px-3 sm:px-5"
                       style={
                         row.live
@@ -177,6 +189,7 @@ export function TranscriptMessageList({
               </div>
             </div>
           </div>
+          <TranscriptAnnouncer messages={messages} status={status} />
         </PerfBoundary>
       </TranscriptAgentsProvider>
     </MessageRenderProvider>

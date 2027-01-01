@@ -8,6 +8,7 @@ import type { UIMessage } from "ai"
 import { RunPanel } from "./run-panel"
 import { useChatStore, makeSessionSlice, type SessionChatSlice } from "@/stores/chat"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
+import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useUIStore } from "@/stores/ui/ui-store"
 import {
@@ -129,6 +130,31 @@ describe("RunPanel — expansion", () => {
     expect(useChatStore.getState().sessions[SID]?.steerQueue).toEqual([])
     expect(useChatStore.getState().sessions[SID]?.messages).toEqual([])
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("goes from a queued follow-up to its bubble in this pane's own list", async () => {
+    const user = userEvent.setup()
+    const jump = jest.fn(() => true)
+    const focusedPane = jest.fn(() => true)
+    useChatViewportStore.setState({ jumpToMessage: focusedPane, sessionJumps: { [SID]: jump } })
+    seed({
+      status: "streaming",
+      steerQueue: [{ id: "e1", text: "first" }],
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          parts: [{ type: "text", text: "first" }],
+          metadata: { steer: { entryId: "e1", state: "queued" } },
+        },
+      ],
+    })
+    render(<RunPanel sessionId={SID} />)
+    await user.click(screen.getByRole("button", { name: "ariaManageSteer" }))
+    await user.click(screen.getByTestId("run-panel-queue-locate"))
+    expect(jump).toHaveBeenCalledWith("m1")
+    expect(focusedPane).not.toHaveBeenCalled()
+    useChatViewportStore.setState({ jumpToMessage: null, sessionJumps: {} })
   })
 
   it("marks a queued steer that could not join the running turn (audit F05)", async () => {

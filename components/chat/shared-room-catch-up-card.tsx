@@ -118,7 +118,7 @@ export function SharedRoomCatchUpCard({
   }
 
   const jump = (messageId: string) => {
-    const jumped = useChatViewportStore.getState().jumpToMessage?.(messageId, undefined, {
+    const jumped = useChatViewportStore.getState().sessionJumps[sessionId]?.(messageId, undefined, {
       align: "center",
     })
     setMissing(jumped ? null : messageId)

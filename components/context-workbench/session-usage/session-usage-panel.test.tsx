@@ -53,7 +53,7 @@ jest.mock("@/hooks/chat/use-session-context-window", () => ({
 const jumpMock = jest.fn(() => true)
 jest.mock("@/stores/chat/chat-viewport-store", () => ({
   useChatViewportStore: (selector: (s: unknown) => unknown) =>
-    selector({ jumpToMessage: jumpMock }),
+    selector({ sessionJumps: { s1: jumpMock } }),
 }))
 
 const resolve = () => ({ promptPer1M: 3, completionPer1M: 15 })

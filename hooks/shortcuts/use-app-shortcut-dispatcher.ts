@@ -19,40 +19,44 @@ import { useEffect } from "react"
 
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { evaluateContextWhen } from "@/lib/plugin/context-keys/context-key-store"
-import { matchingAppShortcuts } from "@/lib/shortcuts/app-runtime"
+import { matchingAppShortcuts, type AppShortcutRegistration } from "@/lib/shortcuts/app-runtime"
 import { isEditableTarget, isInsideEditorSurface } from "@/lib/shortcuts/dom"
 import { normalizeKeyCombo, parseKeyEvent } from "@/lib/shortcuts/utils"
 import { useAppKeybindingStore } from "@/stores/shortcuts/app-keybinding-store"
 
+/**
+ * The registration that takes this key press, if one does. Asked by the
+ * dispatcher, and by a listener outside the catalog that wants the same chord
+ * and has to leave it to a mounted shortcut, whichever of the two runs first.
+ */
+export function appShortcutFor(event: KeyboardEvent): AppShortcutRegistration | undefined {
+  const chord = normalizeKeyCombo(parseKeyEvent(event))
+  if (!chord) return undefined
+  const resolveAcceptedChords = (id: string) =>
+    useAppKeybindingStore.getState().getAcceptedChords(id)
+  return matchingAppShortcuts(chord, resolveAcceptedChords).find((registration) => {
+    // Never steal a chord from a declared code editor — it owns its keymap,
+    // even for shortcuts that otherwise fire while a plain field is focused.
+    if (
+      registration.editorSelectors?.length &&
+      isInsideEditorSurface(event.target, registration.editorSelectors)
+    ) {
+      return false
+    }
+    // Unless opted in, don't hijack a keystroke the user is typing into a field.
+    if (!registration.allowInEditable && isEditableTarget(event.target)) return false
+    return !registration.when || evaluateContextWhen(registration.when)
+  })
+}
+
 export function useAppShortcutDispatcher(): void {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const chord = normalizeKeyCombo(parseKeyEvent(event))
-      if (!chord) return
-
-      const resolveAcceptedChords = (id: string) =>
-        useAppKeybindingStore.getState().getAcceptedChords(id)
-      const hits = matchingAppShortcuts(chord, resolveAcceptedChords)
-      if (hits.length === 0) return
-
-      for (const registration of hits) {
-        // Never steal a chord from a declared code editor — it owns its keymap,
-        // even for shortcuts that otherwise fire while a plain field is focused.
-        if (
-          registration.editorSelectors?.length &&
-          isInsideEditorSurface(event.target, registration.editorSelectors)
-        ) {
-          continue
-        }
-        // Unless opted in, don't hijack a keystroke the user is typing into a field.
-        if (!registration.allowInEditable && isEditableTarget(event.target)) continue
-        if (registration.when && !evaluateContextWhen(registration.when)) continue
-
-        if (registration.preventDefault) event.preventDefault()
-        registration.handler(event)
-        void getPluginEventHooks().dispatchShortcut(registration.commandId ?? registration.id)
-        return
-      }
+      const registration = appShortcutFor(event)
+      if (!registration) return
+      if (registration.preventDefault) event.preventDefault()
+      registration.handler(event)
+      void getPluginEventHooks().dispatchShortcut(registration.commandId ?? registration.id)
     }
 
     window.addEventListener("keydown", onKeyDown)

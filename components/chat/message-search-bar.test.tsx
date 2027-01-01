@@ -31,7 +31,17 @@ function renderBar(overrides?: { messages?: UIMessage[] }) {
       onClose={onClose}
     />
   )
-  return { onJump, onActiveHitChange, onClose, view }
+  /** The list handing the open bar another set of messages. */
+  const receive = (messages: UIMessage[]) =>
+    view.rerender(
+      <MessageSearchBar
+        messages={messages}
+        onJump={onJump}
+        onActiveHitChange={onActiveHitChange}
+        onClose={onClose}
+      />
+    )
+  return { onJump, onActiveHitChange, onClose, view, receive }
 }
 
 const input = () => screen.getByRole("textbox", { name: "label" })
@@ -55,7 +65,7 @@ describe("MessageSearchBar", () => {
     const { onJump } = renderBar()
     type("deploy")
     expect(count()).toBe('position:{"current":1,"total":3}')
-    expect(onJump).toHaveBeenCalledWith({ id: "m0", index: 0, count: 1 })
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ id: "m0", index: 0, offset: 0 }))
   })
 
   it("Enter advances to the next hit", () => {
@@ -63,7 +73,7 @@ describe("MessageSearchBar", () => {
     type("deploy")
     onJump.mockClear()
     fireEvent.keyDown(input(), { key: "Enter" })
-    expect(onJump).toHaveBeenCalledWith({ id: "m2", index: 2, count: 1 })
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ id: "m2", index: 2, offset: 0 }))
     expect(count()).toBe('position:{"current":2,"total":3}')
   })
 
@@ -75,7 +85,7 @@ describe("MessageSearchBar", () => {
     expect(count()).toBe('position:{"current":3,"total":3}')
     onJump.mockClear()
     fireEvent.keyDown(input(), { key: "Enter" })
-    expect(onJump).toHaveBeenCalledWith({ id: "m0", index: 0, count: 1 })
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ id: "m0", index: 0, offset: 0 }))
     expect(count()).toBe('position:{"current":1,"total":3}')
   })
 
@@ -84,7 +94,7 @@ describe("MessageSearchBar", () => {
     type("deploy")
     onJump.mockClear()
     fireEvent.keyDown(input(), { key: "Enter", shiftKey: true })
-    expect(onJump).toHaveBeenCalledWith({ id: "m3", index: 3, count: 1 })
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ id: "m3", index: 3, offset: 15 }))
   })
 
   it("the next/prev buttons mirror the keyboard", () => {
@@ -92,9 +102,11 @@ describe("MessageSearchBar", () => {
     type("deploy")
     onJump.mockClear()
     fireEvent.click(screen.getByRole("button", { name: "next" }))
-    expect(onJump).toHaveBeenCalledWith({ id: "m2", index: 2, count: 1 })
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ id: "m2", index: 2, offset: 0 }))
     fireEvent.click(screen.getByRole("button", { name: "previous" }))
-    expect(onJump).toHaveBeenLastCalledWith({ id: "m0", index: 0, count: 1 })
+    expect(onJump).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "m0", index: 0, offset: 0 })
+    )
   })
 
   it("reports no matches and disables navigation", () => {
@@ -105,12 +117,12 @@ describe("MessageSearchBar", () => {
     expect(screen.getByRole("button", { name: "previous" })).toBeDisabled()
   })
 
-  it("publishes the active hit id for the row highlight", () => {
+  it("publishes the occurrence to highlight", () => {
     const { onActiveHitChange } = renderBar()
     type("deploy")
-    expect(onActiveHitChange).toHaveBeenLastCalledWith("m0")
+    expect(onActiveHitChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m0" }))
     fireEvent.keyDown(input(), { key: "Enter" })
-    expect(onActiveHitChange).toHaveBeenLastCalledWith("m2")
+    expect(onActiveHitChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m2" }))
   })
 
   it("clears the active hit when the query stops matching", () => {
@@ -126,6 +138,68 @@ describe("MessageSearchBar", () => {
     onActiveHitChange.mockClear()
     view.unmount()
     expect(onActiveHitChange).toHaveBeenCalledWith(null)
+  })
+
+  it("stops at every occurrence inside one message", () => {
+    const { onJump, onActiveHitChange } = renderBar({
+      messages: [textMsg("m0", "deploy, then deploy"), textMsg("m1", "deploy")],
+    })
+    type("deploy")
+    expect(count()).toBe('position:{"current":1,"total":3}')
+    fireEvent.keyDown(input(), { key: "Enter" })
+    const second = expect.objectContaining({ id: "m0", offset: 13, ordinal: 1 })
+    expect(onJump).toHaveBeenLastCalledWith(second)
+    expect(onActiveHitChange).toHaveBeenLastCalledWith(second)
+    fireEvent.keyDown(input(), { key: "Enter" })
+    expect(onJump).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m1" }))
+  })
+
+  describe("while the conversation changes around it", () => {
+    function standOnSecond() {
+      const bar = renderBar()
+      type("deploy")
+      fireEvent.keyDown(input(), { key: "Enter" })
+      expect(count()).toBe('position:{"current":2,"total":3}')
+      bar.onJump.mockClear()
+      bar.onActiveHitChange.mockClear()
+      return bar
+    }
+
+    it("stays on its occurrence while a reply streams, and never scrolls", () => {
+      const { receive, onJump, onActiveHitChange } = standOnSecond()
+      for (const text of ["wri", "writing", "writing a deploy", "writing a deploy and a deploy"]) {
+        receive([...MESSAGES, textMsg("reply", text)])
+      }
+      // The new occurrences are counted, and the reader stays where they are.
+      expect(count()).toBe('position:{"current":2,"total":5}')
+      expect(onJump).not.toHaveBeenCalled()
+      expect(onActiveHitChange).not.toHaveBeenCalled()
+      fireEvent.keyDown(input(), { key: "Enter" })
+      expect(onJump).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m3" }))
+    })
+
+    it("stays on its occurrence when older history arrives above", () => {
+      const { receive, onJump } = standOnSecond()
+      receive([textMsg("old", "deploy deploy"), ...MESSAGES])
+      expect(count()).toBe('position:{"current":4,"total":5}')
+      expect(onJump).not.toHaveBeenCalled()
+    })
+
+    it("moves to the nearest occurrence when its own goes, without scrolling", () => {
+      const { receive, onJump, onActiveHitChange } = standOnSecond()
+      receive(MESSAGES.filter(({ id }) => id !== "m2"))
+      expect(count()).toBe('position:{"current":2,"total":2}')
+      expect(onActiveHitChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m3" }))
+      expect(onJump).not.toHaveBeenCalled()
+    })
+
+    it("does not scroll to the first occurrence a query gets after the fact", () => {
+      const { receive, onJump } = renderBar({ messages: [textMsg("m0", "nothing yet")] })
+      type("deploy")
+      receive([textMsg("m0", "nothing yet"), textMsg("m1", "deploy")])
+      expect(count()).toBe('position:{"current":1,"total":1}')
+      expect(onJump).not.toHaveBeenCalled()
+    })
   })
 
   it("Escape closes the bar", () => {

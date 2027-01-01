@@ -67,7 +67,7 @@ beforeEach(() => {
   mockLocale = "en"
   mockUtility.mockReset().mockReturnValue(null)
   mockHeadless.mockReset().mockReturnValue(null)
-  useChatViewportStore.getState().registerJumpToMessage(null)
+  useChatViewportStore.setState({ jumpToMessage: null, sessionJumps: {} })
 })
 
 describe("SharedRoomCatchUpCard", () => {
@@ -81,7 +81,9 @@ describe("SharedRoomCatchUpCard", () => {
 
   it("summarises with cited points that jump to their messages", async () => {
     const jump = jest.fn(() => true)
-    useChatViewportStore.getState().registerJumpToMessage(jump)
+    const focusedPane = jest.fn(() => true)
+    useChatViewportStore.getState().registerSessionJump("local", jump)
+    useChatViewportStore.getState().registerJumpToMessage(focusedPane)
     mockUtility.mockReturnValue(client("- Bo takes auth after two failures. @msg:m3 @msg:m4"))
     render(<SharedRoomCatchUpCard sessionId="local" messages={messages} firstUnreadId="m1" />)
     fireEvent.click(screen.getByTestId("shared-room-catch-up-run"))
@@ -93,6 +95,7 @@ describe("SharedRoomCatchUpCard", () => {
     expect(screen.getByTestId("shared-room-catch-up")).toHaveTextContent('covered:{"count":4}')
     fireEvent.click(citations[1])
     expect(jump).toHaveBeenCalledWith("m4", undefined, { align: "center" })
+    expect(focusedPane).not.toHaveBeenCalled()
   })
 
   it("falls back to one headless turn without a renderer key, and says when neither exists", async () => {
@@ -124,7 +127,7 @@ describe("SharedRoomCatchUpCard", () => {
   })
 
   it("says when a cited message is no longer here", async () => {
-    useChatViewportStore.getState().registerJumpToMessage(() => false)
+    useChatViewportStore.getState().registerSessionJump("local", () => false)
     mockUtility.mockReturnValue(client("- Point. @msg:m2"))
     render(<SharedRoomCatchUpCard sessionId="local" messages={messages} firstUnreadId="m1" />)
     fireEvent.click(screen.getByTestId("shared-room-catch-up-run"))

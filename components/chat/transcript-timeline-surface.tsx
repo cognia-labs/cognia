@@ -37,9 +37,22 @@ import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import type { JumpAlign } from "@/lib/chat/message-anchor"
 import { PerfBoundary } from "@/lib/perf"
 import type { TranscriptRenderStatus } from "./transcript-message-list"
+import { activeReplyIndex } from "./active-reply"
+import { TranscriptAnnouncer } from "./transcript-announcer"
 import { MessageRenderer } from "./message-renderer"
 import { JumpFlash } from "./jump-flash"
 import { MessageRenderProvider, useMessageRenderContext } from "./message-render-context"
+import { TranscriptSessionProvider } from "./transcript-session-context"
+import {
+  useWholePreviews,
+  type CutPreviewState,
+  type WholeMessageReader,
+} from "@/hooks/chat/use-whole-previews"
+import { withheldMessageCommands } from "@/lib/chat/message-action-commands"
+import {
+  isPartialTranscriptMessage,
+  TRANSCRIPT_PARTIAL_METADATA_KEY,
+} from "@/lib/chat/transcript/partial-message"
 import type {
   MessageMutationKind,
   MessageRenderContextValue,
@@ -72,6 +85,8 @@ export interface TranscriptTimelineSurfaceProps {
   getDetail: (turnKey: string) => TranscriptTurnDetail | undefined
   onPageTurn?: (turnKey: string, direction: "previous" | "next") => void
   loadingTurnKeys?: ReadonlySet<string>
+  /** Reads the rest of a message a collapsed turn shows only the beginning of. */
+  wholeMessages?: WholeMessageReader
   onExpand: (turnKey: string, revision: number, detailRevision: number) => void
   onCollapse: (turnKey: string) => void
   onLoadOlder: () => void
@@ -91,7 +106,7 @@ export interface TranscriptTimelineSurfaceProps {
 function previewMessage(
   preview: TranscriptMessagePreview,
   sessionId: string,
-  activity?: TranscriptActivityStamp
+  { activity, partial = false }: { activity?: TranscriptActivityStamp; partial?: boolean } = {}
 ): UIMessage {
   const parts: UIMessage["parts"] = []
   if (preview.text) parts.push({ type: "text", text: preview.text })
@@ -112,6 +127,7 @@ function previewMessage(
       createdAt: preview.createdAt,
       ...preview.petRow,
       ...(activity ? { [TRANSCRIPT_ACTIVITY_METADATA_KEY]: activity } : {}),
+      ...(partial ? { [TRANSCRIPT_PARTIAL_METADATA_KEY]: true } : {}),
     },
   }
 }
@@ -189,11 +205,14 @@ function renderMessages(
   streaming = false,
   allowRegenerate = false,
   onLongPress?: RowLongPress,
-  flash?: FlashState
+  flash?: FlashState,
+  /** What stands under a message, when something does. */
+  note?: (messageId: string) => ReactNode
 ) {
   const lastAssistant = [...messages].reverse().find((message) => message.role === "assistant")?.id
+  const activeIndex = streaming ? activeReplyIndex(messages, "streaming") : -1
   const rows = messages.map((message, index) => {
-    const isStreaming = streaming && index === messages.length - 1 && message.role === "assistant"
+    const isStreaming = index === activeIndex
     const row = (
       <div
         key={message.id}
@@ -207,6 +226,7 @@ function renderMessages(
           isStreaming={isStreaming}
           isLastAssistant={message.id === lastAssistant}
         />
+        {note?.(message.id)}
         {flash && message.id === flash.flashId ? (
           <JumpFlash nonce={flash.flashNonce} holdMs={flash.flashHoldMs} />
         ) : null}
@@ -476,89 +496,101 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     if (el && el.scrollHeight <= el.clientHeight + 1) requestOlder()
   }, [props.items, requestOlder])
 
-  const newestCompletedItemKey = [...props.items]
-    .reverse()
-    .find((item) => item.kind === "completed-turn")?.itemKey
+  const newestCompletedItemKey = useMemo(
+    () => props.items.findLast((item) => item.kind === "completed-turn")?.itemKey,
+    [props.items]
+  )
   // ADR-0218: collapsed turns carry only previews, so the projection stamps
   // `agentKey` on each final response; live turns are full messages.
-  const multiAgent = useMemo(
-    () =>
-      hasMultipleAgentKeys([
-        ...props.items.flatMap((item) =>
+  const historyAgents = useMemo(
+    () => [
+      ...new Set(
+        props.items.flatMap((item) =>
           item.kind === "completed-turn"
             ? [item.finalResponse?.agentKey]
             : item.kind === "active-turn"
               ? item.messages.map(assistantAgentKey)
               : []
-        ),
-        ...props.liveMessages.map(assistantAgentKey),
-      ]),
-    [props.items, props.liveMessages]
+        )
+      ),
+    ],
+    [props.items]
+  )
+  const multiAgent = useMemo(
+    () => hasMultipleAgentKeys([...historyAgents, ...props.liveMessages.map(assistantAgentKey)]),
+    [historyAgents, props.liveMessages]
   )
 
   return (
-    <TranscriptAgentsProvider multiAgent={multiAgent}>
-      <PerfBoundary id="chat:transcript-timeline">
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <div
-            ref={scrollRef}
-            role="log"
-            aria-label={tTimeline("scrollConversation")}
-            tabIndex={0}
-            aria-busy={props.loading || props.liveStatus === "streaming"}
-            data-session-id={props.sessionId}
-            className="conversation-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
-            onScroll={handleScroll}
-          >
+    <TranscriptSessionProvider sessionId={props.sessionId}>
+      <TranscriptAgentsProvider multiAgent={multiAgent}>
+        <PerfBoundary id="chat:transcript-timeline">
+          <div className="relative flex min-h-0 flex-1 flex-col">
             <div
-              ref={contentRef}
-              onClickCapture={handleContentClick}
-              className={`${chatColumnClass} py-5 sm:py-7`}
-              data-slot="conversation-reading-column"
+              ref={scrollRef}
+              role="log"
+              aria-live="off"
+              aria-label={tTimeline("scrollConversation")}
+              tabIndex={0}
+              aria-busy={props.loading || props.liveStatus === "streaming"}
+              data-session-id={props.sessionId}
+              className="conversation-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
+              onScroll={handleScroll}
             >
-              {props.error ? (
-                <div className="pb-3">
-                  <Button type="button" variant="outline" size="sm" onClick={props.onRetry}>
-                    {props.labels.retry}
-                  </Button>
-                </div>
-              ) : null}
-              <MessageRenderProvider value={expandContext}>
-                <TimelineRows
-                  key={`${props.sessionId}:${ready ? "ready" : "empty"}`}
-                  props={props}
-                  scrollRef={scrollRef}
-                  virtualizerScrollRef={virtualizerScrollRef}
-                  newestCompletedItemKey={newestCompletedItemKey}
-                  onLongPress={render.actionSheet ? onLongPress : undefined}
-                  flash={flashState}
-                />
-              </MessageRenderProvider>
+              <div
+                ref={contentRef}
+                onClickCapture={handleContentClick}
+                className={`${chatColumnClass} py-5 sm:py-7`}
+                data-slot="conversation-reading-column"
+              >
+                {props.error ? (
+                  <div className="pb-3">
+                    <Button type="button" variant="outline" size="sm" onClick={props.onRetry}>
+                      {props.labels.retry}
+                    </Button>
+                  </div>
+                ) : null}
+                <MessageRenderProvider value={expandContext}>
+                  <TimelineRows
+                    key={`${props.sessionId}:${ready ? "ready" : "empty"}`}
+                    props={props}
+                    scrollRef={scrollRef}
+                    virtualizerScrollRef={virtualizerScrollRef}
+                    newestCompletedItemKey={newestCompletedItemKey}
+                    onLongPress={render.actionSheet ? onLongPress : undefined}
+                    flash={flashState}
+                  />
+                </MessageRenderProvider>
+              </div>
             </div>
-          </div>
-          {/* Floating over the top edge, so a page arriving or failing moves
+            <TranscriptAnnouncer
+              messages={props.liveMessages}
+              status={props.loading ? "loading" : props.liveStatus}
+            />
+            {/* Floating over the top edge, so a page arriving or failing moves
               nothing in the transcript; the virtualizer keeps the reader's
               place as the page is inserted above them. */}
-          {props.loadingOlder ? (
-            <div
-              className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center"
-              data-testid="transcript-loading-older"
-            >
-              <span
-                role="status"
-                className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-(--elevation-1) backdrop-blur-sm"
+            {props.loadingOlder ? (
+              <div
+                className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center"
+                data-testid="transcript-loading-older"
               >
-                <Loader2Icon className="size-3 animate-spin" aria-hidden />
-                {props.labels.loadingOlder}
-              </span>
-            </div>
+                <span
+                  role="status"
+                  className="flex items-center gap-1.5 rounded-full border border-border/70 bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-(--elevation-1) backdrop-blur-sm"
+                >
+                  <Loader2Icon className="size-3 animate-spin" aria-hidden />
+                  {props.labels.loadingOlder}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          {render.actionSheet ? (
+            <TimelineActionSheet sheet={sheet} idle={!live} onClose={() => setSheet(null)} />
           ) : null}
-        </div>
-        {render.actionSheet ? (
-          <TimelineActionSheet sheet={sheet} idle={!live} onClose={() => setSheet(null)} />
-        ) : null}
-      </PerfBoundary>
-    </TranscriptAgentsProvider>
+        </PerfBoundary>
+      </TranscriptAgentsProvider>
+    </TranscriptSessionProvider>
   )
 }
 
@@ -607,6 +639,14 @@ function TimelineActionSheet({
           : undefined
       }
       allowedCommands={render.allowedCommands}
+      withheldCommands={
+        message
+          ? withheldMessageCommands({
+              stored: allows("row"),
+              partial: isPartialTranscriptMessage(message),
+            })
+          : undefined
+      }
     />
   )
 }
@@ -683,7 +723,7 @@ function TimelineRows({
             {isLive ? (
               renderMessages(
                 props.liveMessages,
-                props.liveStatus === "streaming",
+                props.liveStatus === "streaming" || props.liveStatus === "awaiting_approval",
                 true,
                 onLongPress,
                 flash
@@ -692,6 +732,7 @@ function TimelineRows({
               <TranscriptTimelineRow
                 item={item}
                 sessionId={props.sessionId}
+                wholeMessages={props.wholeMessages}
                 expanded={
                   item.kind === "completed-turn" && props.expandedTurnKeys.has(item.turnKey)
                 }
@@ -722,10 +763,32 @@ function TimelineRows({
   )
 }
 
+const NO_PREVIEWS: readonly TranscriptMessagePreview[] = []
+
+/** Says that a long message goes on, and what is being done about it. */
+function PartialMessageNote({ state, onRetry }: { state: CutPreviewState; onRetry: () => void }) {
+  const t = useTranslations("chat.transcript.partial")
+  return (
+    <p
+      role="status"
+      data-testid="transcript-partial-note"
+      className="flex flex-wrap items-center gap-x-2 pb-2 text-xs text-muted-foreground"
+    >
+      {t(state)}
+      {state === "failed" ? (
+        <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onRetry}>
+          {t("retry")}
+        </Button>
+      ) : null}
+    </p>
+  )
+}
+
 /** Keep canonical message identities stable while adjacent rows stream or scroll. */
 function TranscriptTimelineRow({
   item,
   sessionId,
+  wholeMessages,
   expanded,
   detail,
   onLongPress,
@@ -739,6 +802,7 @@ function TranscriptTimelineRow({
 }: {
   item: TranscriptTimelineItem
   sessionId: string
+  wholeMessages?: WholeMessageReader
   expanded: boolean
   detail?: TranscriptTurnDetail
   onLongPress?: RowLongPress
@@ -751,22 +815,40 @@ function TranscriptTimelineRow({
   loadingDetail: boolean
 }) {
   const t = useTranslations("chat.transcript")
+  const previews = useMemo(() => {
+    if (item.kind === "active-turn" || detail) return NO_PREVIEWS
+    return item.kind === "system" ? [item.message] : collapsedMessages(item)
+  }, [item, detail])
+  const { resolve, cut, retry } = useWholePreviews(
+    previews,
+    item.kind === "completed-turn" ? item : null,
+    wholeMessages
+  )
   const messages = useMemo(() => {
     if (item.kind === "active-turn") return item.messages.map(fullMessage)
-    if (item.kind === "system") return [previewMessage(item.message, sessionId)]
     if (detail) return detail.messages.map(fullMessage)
-    const activity = activityStampOf(item)
-    return collapsedMessages(item).map((message) =>
-      previewMessage(message, sessionId, message === item.finalResponse ? activity : undefined)
+    const activity = item.kind === "completed-turn" ? activityStampOf(item) : undefined
+    return previews.map((preview) =>
+      previewMessage(resolve(preview), sessionId, {
+        partial: cut.has(preview.id),
+        ...(item.kind === "completed-turn" && preview === item.finalResponse ? { activity } : {}),
+      })
     )
-  }, [item, detail, sessionId])
+  }, [item, detail, previews, resolve, cut, sessionId])
+  const note =
+    cut.size > 0
+      ? (messageId: string) => {
+          const state = cut.get(messageId)
+          return state ? <PartialMessageNote state={state} onRetry={retry} /> : null
+        }
+      : undefined
 
   if (item.kind !== "completed-turn") {
-    return renderMessages(messages, item.kind === "active-turn", false, onLongPress, flash)
+    return renderMessages(messages, item.kind === "active-turn", false, onLongPress, flash, note)
   }
   return (
     <div data-turn-key={item.turnKey}>
-      {renderMessages(messages, false, allowRegenerate, onLongPress, flash)}
+      {renderMessages(messages, false, allowRegenerate, onLongPress, flash, note)}
       {expanded && !detail ? (
         <p className="py-2 text-xs text-muted-foreground">{labels.loading}</p>
       ) : null}

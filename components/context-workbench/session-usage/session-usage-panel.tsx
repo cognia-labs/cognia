@@ -132,7 +132,7 @@ export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps)
     [report, session.id]
   )
   const rank = useSessionCostRank(target, openedAt)
-  const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
+  const jumpToMessage = useChatViewportStore((s) => s.sessionJumps[session.id])
   const [insightsOpen, setInsightsOpen] = useState(false)
 
   const onJump = jumpToMessage

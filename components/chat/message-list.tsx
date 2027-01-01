@@ -20,12 +20,11 @@ import { LongPress } from "@/components/interactions/long-press"
 import { MessageActionSheet } from "@/components/mobile/chat/message-action-sheet"
 import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
-import { readPetDelivery } from "@/lib/chat/pet-turns"
 import { selectionFeedback } from "@/lib/capacitor/haptics"
-import { deleteMessage as deleteMessageOnDesktop } from "@/lib/ai/agent/execution/sidecar-client"
 import { isHostUnavailableError } from "@/lib/companion/host-unavailable"
-import { deleteStoredMessage } from "@/lib/db/messages"
-import { useChatStore } from "@/stores/chat"
+import { deleteOneMessage } from "@/lib/chat/delete-messages"
+import { withoutRemoved } from "@/lib/chat/thread-removal"
+import { useChatStore, useSessionMessages } from "@/stores/chat"
 import { useSessionAsideIdentity } from "@/hooks/chat/use-session-aside-identity"
 import { useSettingsStore } from "@/stores/settings"
 import { useUIStore } from "@/stores/ui/ui-store"
@@ -36,6 +35,7 @@ import { useChatViewportStore, type JumpToMessage } from "@/stores/chat/chat-vie
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { MessageSearchBar } from "./message-search-bar"
 import type { MessageSearchHit } from "@/lib/chat/message-search"
+import { useMessageSearchHighlight } from "@/hooks/chat/use-message-search-highlight"
 import { findMessageAnchor } from "@/lib/chat/message-anchor"
 import { FALLBACK_ROW_PX, estimateMessageHeight } from "@/lib/chat/row-height-estimate"
 import { VIRTUALIZE_THRESHOLD, shouldVirtualizeMessages } from "@/lib/chat/virtualization-threshold"
@@ -83,8 +83,13 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { PerfBoundary } from "@/lib/perf"
 import type { RewindFilesResult } from "@/lib/ai/agent/execution/sidecar-client"
 import { transcriptHasMultipleAgents } from "@/lib/chat/transcript-agents"
-import { withoutRefusedHostPlaceholders } from "@/lib/chat/refused-host-message"
-import { streamingReplyIndex } from "@/lib/chat/steer"
+import { refusedHostPlaceholderRows } from "@/lib/chat/refused-host-message"
+import { transcriptChange } from "@/lib/chat/transcript-change"
+import { useTranscriptShape } from "@/hooks/chat/use-transcript-shape"
+import { useReadingPlace } from "@/hooks/chat/use-reading-place"
+import { useCollabSelf } from "@/hooks/issues/use-collab-self"
+import { activeReplyIndex, isTranscriptMarker } from "./active-reply"
+import { TranscriptAnnouncer } from "./transcript-announcer"
 import { TranscriptAgentsProvider } from "@/components/chat/transcript-agents-context"
 
 // Lists at or below this length render in normal document flow (no
@@ -170,7 +175,11 @@ export function MessageList({
   messageDisplayOverride,
   historyTotal,
 }: Props) {
-  const messages = useMemo(() => withoutRefusedHostPlaceholders(inputMessages), [inputMessages])
+  // `messages` is new on every streamed frame and is what gets drawn. What is
+  // worked out from the whole history hangs off `ids` and `structure`, which
+  // stay as they are while a reply only grows, so a frame costs the same
+  // however long the conversation is.
+  const { messages, ids, structure } = useTranscriptShape(inputMessages, refusedHostPlaceholderRows)
   const lastIndex = messages.length - 1
   const sessionId = useChatStore((s) => s.activeSessionId)
   // The conversation a selection here belongs to. Prefer the messages' own
@@ -256,6 +265,7 @@ export function MessageList({
     release: releaseFollow,
     holdPlaceForPrepend,
     restorePlaceAfterPrepend,
+    shiftPlace,
   } = useStickToBottom({
     scrollRef: scrollParentRef,
     contentRef,
@@ -270,93 +280,40 @@ export function MessageList({
   // a switch away drops the marker.
   const unreadMarker = useUnreadMarker(paneSessionId)
   const firstUnreadId = useMemo(
-    () => firstUnreadMessageId(messages, unreadMarker),
-    [messages, unreadMarker]
+    () => firstUnreadMessageId(structure, unreadMarker),
+    [structure, unreadMarker]
   )
   const catchUpSessionId = paneSessionId ?? sessionId
 
-  // The newest message the reader wrote. Sending is the one moment the list
-  // always goes to the foot, wherever the reader had scrolled to: they want to
-  // watch the reply they asked for arrive.
-  const lastUserMessageId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") return messages[i].id
-    }
-    return null
-  }, [messages])
-
   // ADR-0218: the speaker line shows on every assistant turn once more than
   // one agent has answered in this transcript.
-  const multiAgent = useMemo(() => transcriptHasMultipleAgents(messages), [messages])
-  const lastAssistantId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "assistant") return messages[i].id
-    }
-    return null
-  }, [messages])
-
-  // Signature-pinned array ref for the timeline minimap. `deriveTimelineTurns`
-  // only reads user-message text/metadata and the message COUNT (replyCount),
-  // none of which move on a streamed text delta — so pin the ref on
-  // [length, last user message's metadata] and let the memo'd
-  // `ConversationTimeline` skip every streaming frame instead of re-deriving
-  // O(n) turns per frame. The metadata term catches the async `minimapLabel`
-  // patch (which rewrites the last user message without changing the length).
-  const lastUserMetadata = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === "user") {
-        return (messages[i] as { metadata?: Record<string, unknown> }).metadata
-      }
-    }
-    return undefined
-  }, [messages])
-  const timelineMessages = useMemo(
-    () => messages,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- length + last-user metadata are the only inputs the timeline derive reads that can change
-    [messages.length, lastUserMetadata]
+  const multiAgent = useMemo(() => transcriptHasMultipleAgents(structure), [structure])
+  const lastAssistantId = useMemo(
+    () => structure.findLast((message) => message.role === "assistant")?.id ?? null,
+    [structure]
   )
 
-  // Mobile per-message delete (long-press sheet). Three-way fan-out: the
-  // in-memory store slice (what the list renders), the phone's Dexie mirror,
-  // and the desktop's authoritative Dexie via the `message_delete` RPC. The
-  // host leg goes first: when the host answers that its brain is away
-  // (`HOST_UNAVAILABLE`, ADR-0250 §4) nothing was deleted there, so nothing is
-  // deleted here either and the sheet reports it, instead of the message
-  // vanishing locally and coming back on the next sync. Any other failure
-  // (standalone mode, host unreachable) stays best-effort, as before.
+  // Per-message delete, from the long-press sheet. A row leaves the screen once
+  // it is deleted where the conversation lives: taken out earlier, one the host
+  // refused to delete would come back with the next sync. A failure reaches the
+  // sheet, which says so.
   const handleDeleteMessage = useCallback(
     async (message: UIMessage) => {
-      const store = useChatStore.getState()
-      const metaSessionId = (message.metadata as { sessionId?: unknown } | undefined)?.sessionId
-      const sid =
-        typeof metaSessionId === "string" ? metaSessionId : (store.activeSessionId ?? undefined)
+      const owner = (message.metadata as { sessionId?: unknown } | undefined)?.sessionId
+      const sid = paneSessionId ?? (typeof owner === "string" ? owner : sessionId)
       if (!sid) return
-      try {
-        await deleteMessageOnDesktop(sid, message.id)
-      } catch (error) {
-        if (isHostUnavailableError(error)) throw new Error(tActions("hostUnavailable"))
-        // Desktop unreachable / standalone mode — best-effort by design.
-      }
-      // Re-read after the host round trip: messages that arrived, changed or
-      // went while it was in flight must survive this removal.
+      const plan = await deleteOneMessage(sid, message.id).catch((error: unknown) => {
+        throw isHostUnavailableError(error) ? new Error(tActions("hostUnavailable")) : error
+      })
+      // Read again: messages that arrived, changed or went meanwhile must
+      // survive this removal.
       const latest = useChatStore.getState()
-      const slice = latest.sessions[sid]
       const current =
-        slice?.messages ?? (sid === latest.activeSessionId ? latest.messages : undefined)
-      if (current) {
-        latest.setSessionMessages(
-          sid,
-          current.filter((m) => m.id !== message.id)
-        )
-      }
-      try {
-        await deleteStoredMessage(message.id)
-      } catch {
-        // Local mirror miss (e.g. not yet persisted) — the store removal above
-        // already updated the visible list.
-      }
+        latest.sessions[sid]?.messages ??
+        (sid === latest.activeSessionId ? latest.messages : undefined)
+      if (current) latest.setSessionMessages(sid, withoutRemoved(current, plan))
     },
-    [tActions]
+    [paneSessionId, sessionId, tActions]
   )
 
   const thinking = thinkingMode(messages, status)
@@ -479,10 +436,7 @@ export function MessageList({
   // typed mid-reply, or a notice, can land below it. That row is still
   // streaming — not selectable, drawn as streaming — but only a reply that is
   // last can leave the virtual list, since the rows below it must stay below.
-  const streamingIndex =
-    status === "streaming" || status === "awaiting_approval"
-      ? streamingReplyIndex(messages, isListAside)
-      : -1
+  const streamingIndex = activeReplyIndex(messages, status)
   const liveTailIndex = streamingIndex === lastIndex ? streamingIndex : -1
   const hasLiveTail = liveTailIndex >= 0
 
@@ -493,7 +447,9 @@ export function MessageList({
   // entering selection mode, never on a normal streamed render.
   const selectableIds = useCallback(
     () =>
-      messages.filter((m, index) => index !== streamingIndex && !isListAside(m)).map((m) => m.id),
+      messages
+        .filter((m, index) => index !== streamingIndex && !isTranscriptMarker(m))
+        .map((m) => m.id),
     [messages, streamingIndex]
   )
   const selection = useTranscriptSelection({ sessionId: selectionSessionId, selectableIds })
@@ -587,9 +543,11 @@ export function MessageList({
     []
   )
 
+  // A new function here makes the virtualizer key and size every row again, so
+  // it follows the order of the rows and nothing else.
   const getItemKey = useCallback(
-    (index: number) => `${paneSessionId ?? sessionId}:${messages[index]?.id ?? index}`,
-    [messages, paneSessionId, sessionId]
+    (index: number) => `${paneSessionId ?? sessionId}:${ids[index] ?? index}`,
+    [ids, paneSessionId, sessionId]
   )
 
   // TanStack Virtual's useVirtualizer returns non-memoizable functions; the
@@ -684,19 +642,30 @@ export function MessageList({
     resetToBottom()
   }, [listSessionId, hasMessages, rowVirtualizer, resetToBottom])
 
-  // A new user message at the tail is a send (from the composer, a queued
-  // follow-up, a resend): snap to the foot and re-arm following, in the layout
-  // phase so the sent bubble is never painted off-screen first. A delete or a
-  // rewind also changes the newest user message, but shrinks the list — the
-  // reader is tidying, not asking, so they stay where they are.
-  const sendWatchRef = useRef({ id: lastUserMessageId, length: messages.length })
+  // Why the rows changed decides where the reader goes. Their own message: to
+  // the foot, following again, in the layout phase so the sent bubble is never
+  // painted off-screen first. Another version of a question: nowhere, what they
+  // were reading stays where it was. Anything else leaves them alone: someone
+  // else's message is not theirs, and a delete or a rewind is tidying.
+  const { probe: readingPlaceProbe, holdAcrossSwitch } = useReadingPlace({
+    scrollRef: scrollParentRef,
+    ids,
+    shift: shiftPlace,
+  })
+  const ownAuthorId = useOwnAuthorId(structure)
+  const stored = useSessionMessages(listSessionId)
+  const drawnRef = useRef({ ids, structure, stored })
   useIsomorphicLayoutEffect(() => {
-    const previous = sendWatchRef.current
-    sendWatchRef.current = { id: lastUserMessageId, length: messages.length }
-    if (lastUserMessageId === null || lastUserMessageId === previous.id) return
-    if (messages.length < previous.length) return
-    resetToBottom()
-  }, [lastUserMessageId, messages.length, resetToBottom])
+    const previous = drawnRef.current
+    drawnRef.current = { ids, structure, stored }
+    if (previous.ids === ids) return
+    const change = transcriptChange(previous.structure, structure, {
+      ownAuthorId,
+      wasStored: (id) => previous.stored.some((message) => message.id === id),
+    })
+    if (change === "own-send") resetToBottom()
+    else if (change === "branch-switch") holdAcrossSwitch(previous.ids)
+  }, [ids, structure, stored, ownAuthorId, holdAcrossSwitch, resetToBottom])
 
   // Layout and disclosure changes can alter every row's geometry at once.
   // Drop cached measurements without moving a reader who is inspecting older
@@ -719,10 +688,11 @@ export function MessageList({
 
   // The minimap and the active-turn publisher locate turns among the rendered
   // rows (DOM anchors in flow mode), so they see the rendered window; earlier
-  // turns join them as they are revealed.
+  // turns join them as they are revealed. They read questions, metadata and
+  // counts, never the text of a reply, so a streamed frame passes them by.
   const windowedTimelineMessages = useMemo(
-    () => (floor > 0 ? timelineMessages.slice(floor) : timelineMessages),
-    [floor, timelineMessages]
+    () => (floor > 0 ? structure.slice(floor) : structure),
+    [floor, structure]
   )
 
   // ── The one floating offer at the foot of the pane ──────────────────────
@@ -731,7 +701,7 @@ export function MessageList({
     remember: rememberReturn,
     takeReturn,
     forget: forgetReturn,
-  } = useJumpHistory(sessionId)
+  } = useJumpHistory(listSessionId)
   // A jump's own scrolling is indistinguishable from the user's at the event
   // level, so it is fenced off by time instead. Overshooting the settle just
   // keeps the offer a moment longer than needed; undershooting drops it, which
@@ -760,21 +730,16 @@ export function MessageList({
 
   // New replies that landed while the user was reading further up. Reset the
   // moment they return to the bottom — they have seen them.
+  // Counted below the row that was last when they left, so older history
+  // arriving above is not taken for new messages.
   const [newSinceScrollUp, setNewSinceScrollUp] = useState(0)
-  const unreadBaselineRef = useRef<number | null>(null)
+  const lastSeenIdRef = useRef<string | null>(null)
   useEffect(() => {
-    if (isAtBottom) {
-      unreadBaselineRef.current = null
-      setNewSinceScrollUp((prev) => (prev === 0 ? prev : 0))
-      return
-    }
-    if (unreadBaselineRef.current == null) {
-      unreadBaselineRef.current = messages.length
-      return
-    }
-    const next = Math.max(0, messages.length - unreadBaselineRef.current)
-    setNewSinceScrollUp((prev) => (prev === next ? prev : next))
-  }, [isAtBottom, messages.length])
+    const seen =
+      isAtBottom || lastSeenIdRef.current === null ? -1 : ids.lastIndexOf(lastSeenIdRef.current)
+    if (seen === -1) lastSeenIdRef.current = isAtBottom ? null : (ids.at(-1) ?? null)
+    setNewSinceScrollUp(seen === -1 ? 0 : ids.length - 1 - seen)
+  }, [isAtBottom, ids])
 
   // The pill's "back to the latest" re-arms following as it scrolls, so a
   // stream that keeps growing during the smooth scroll is followed to its foot.
@@ -810,7 +775,7 @@ export function MessageList({
   const jumpToMessage: JumpToMessage = useStableCallback<Parameters<JumpToMessage>, boolean>(
     (messageId, index, opts) => {
       const align = opts?.align ?? "center"
-      const resolvedIndex = index ?? messages.findIndex((message) => message.id === messageId)
+      const resolvedIndex = indexOfMessage(ids, messageId, index)
       const from = scrollParentRef.current?.scrollTop ?? 0
 
       // Everything the jump then does emits scroll events. `handleScroll` reads
@@ -870,24 +835,43 @@ export function MessageList({
 
   // ── Find-in-conversation ────────────────────────────────────────────────
   const [searchOpen, setSearchOpen] = useState(false)
-  const [activeHitId, setActiveHitId] = useState<string | null>(null)
+  const [activeHit, setActiveHit] = useState<MessageSearchHit | null>(null)
+  const activeHitId = activeHit?.id ?? null
+  const landOnHit = useMessageSearchHighlight({
+    scrollRef: scrollParentRef,
+    hit: activeHit,
+    message: activeHit ? messages[indexOfMessage(ids, activeHit.id, activeHit.index)] : undefined,
+    shift: useStableCallback((delta: number) => {
+      // The virtualizer may still be steering to the middle of the row.
+      rowVirtualizer.cancelScroll()
+      programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_MS
+      shiftPlace(delta)
+    }),
+  })
 
-  // A search hit is a point of interest, not a reading start — centre it.
-  // A hit comes from the rendered set so it normally resolves, but the index
-  // can go stale between the search and the click (a streaming turn, a
-  // compaction) — and the store's contract is that callers surface `false`.
+  // Bring the message in, then the occurrence itself: a message can hold many
+  // and be taller than the viewport. Stepping within the message on screen is
+  // not a jump to somewhere else, so it leaves no mark and no way back.
+  // A hit comes from the rendered set so it normally resolves, but the message
+  // can go between the search and the click (a compaction), and the store's
+  // contract is that callers surface `false`.
   const jumpToHit = useCallback(
     (hit: MessageSearchHit) => {
-      const landed = jumpToMessage(hit.id, hit.index, { align: "center" })
-      if (!landed) toast.error(tJump("notFound"))
-      return landed
+      const within =
+        hit.id === activeHitId && findMessageAnchor(scrollParentRef.current, hit.id) !== null
+      if (!within && !jumpToMessage(hit.id, hit.index, { align: "center" })) {
+        toast.error(tJump("notFound"))
+        return
+      }
+      releaseFollow()
+      landOnHit(hit)
     },
-    [jumpToMessage, tJump]
+    [activeHitId, jumpToMessage, landOnHit, releaseFollow, tJump]
   )
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false)
-    setActiveHitId(null)
+    setActiveHit(null)
   }, [])
 
   // Toggle rather than re-open: pressing the chord while the bar is up should
@@ -903,7 +887,7 @@ export function MessageList({
   useEffect(() => {
     if (!ownsShortcuts) {
       setSearchOpen(false)
-      setActiveHitId(null)
+      setActiveHit(null)
     }
   }, [ownsShortcuts])
 
@@ -986,7 +970,7 @@ export function MessageList({
             <MessageSearchBar
               messages={messages}
               onJump={jumpToHit}
-              onActiveHitChange={setActiveHitId}
+              onActiveHitChange={setActiveHit}
               onClose={closeSearch}
             />
           </div>
@@ -1015,10 +999,14 @@ export function MessageList({
               id={scrollTargetId}
               className="conversation-scroll relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
               role="log"
+              // A log is a live region by default, and rows mounting under a
+              // scroll are not news. `TranscriptAnnouncer` says what is.
+              aria-live="off"
               aria-label={tTimeline("scrollConversation")}
               tabIndex={0}
               onScroll={handleScroll}
             >
+              {readingPlaceProbe}
               <div
                 ref={contentRef}
                 onClickCapture={handleContentClick}
@@ -1115,6 +1103,7 @@ export function MessageList({
                 </div>
               </div>
             </div>
+            <TranscriptAnnouncer messages={messages} status={status} ownAuthorId={ownAuthorId} />
             {/* Selecting text in the transcript and acting on THAT: reference
                 it, ask in an aside, summarize, explain, translate. Scoped to
                 `contentRef` so a selection that runs into the composer or the
@@ -1204,6 +1193,7 @@ export function MessageList({
               virtualizer={rowVirtualizer}
               virtualize={virtualize}
               getTailSize={getTailSize}
+              onJump={jumpToMessage}
               shortcutsEnabled={ownsShortcuts}
             />
           )}
@@ -1284,16 +1274,6 @@ const ROW_INTERACTIVE_SELECTOR =
  * It sits in the row's own padding from `sm` up so no text moves when the
  * mode starts; a phone's 12px gutter makes room with `max-sm:pl-10` on the row.
  */
-/** Rows the list draws as markers, not as messages someone sent. */
-function isListAside(message: UIMessage): boolean {
-  return (
-    isCompactBoundaryMessage(message) ||
-    isSessionNoticeMessage(message) ||
-    isHookNoticeMessage(message) ||
-    readPetDelivery((message as { metadata?: unknown }).metadata) !== null
-  )
-}
-
 function RowSelectControl({
   checked,
   active,
@@ -1324,6 +1304,34 @@ function RowSelectControl({
       />
     </div>
   )
+}
+
+/**
+ * Where a message is now, or -1. The id is the address. `hint` is where the
+ * caller last saw it, which a prepend, a deletion or a windowed slice turns
+ * into another message's index, so it only saves the lookup.
+ */
+function indexOfMessage(ids: readonly string[], messageId: string, hint?: number): number {
+  return hint !== undefined && ids[hint] === messageId ? hint : ids.indexOf(messageId)
+}
+
+const nobody = async () => null
+
+/**
+ * Who the person using this device is in this conversation, when its rows are
+ * signed. Only a shared room signs them, so nothing is looked up elsewhere.
+ */
+function useOwnAuthorId(rows: readonly UIMessage[]): string | null {
+  const signed = useMemo(
+    () =>
+      rows.some(
+        (message) =>
+          (message as { metadata?: { collaboration?: unknown } }).metadata?.collaboration !==
+          undefined
+      ),
+    [rows]
+  )
+  return useCollabSelf(signed ? undefined : nobody)?.userId ?? null
 }
 
 /**
@@ -1366,11 +1374,10 @@ export function thinkingMode(
   status: "idle" | "streaming" | "awaiting_approval" | "error"
 ): "full" | "compact" | null {
   if (status !== "streaming") return null
-  if (messages.length === 0) return "full"
-  const last = messages[messages.length - 1]
-  if (last.role !== "assistant") return "full"
+  const reply = messages[activeReplyIndex(messages, status)]
+  if (!reply) return "full"
   // Any non-empty text or finished part means content is already visible.
-  for (const part of last.parts) {
+  for (const part of reply.parts) {
     const type = (part as { type?: string }).type
     if (!type) continue
     if (type === "text") {

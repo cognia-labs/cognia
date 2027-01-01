@@ -21,7 +21,7 @@ function seed(messages: UIMessage[]) {
 
 beforeEach(() => {
   toastError.mockReset()
-  useChatViewportStore.getState().registerJumpToMessage(null)
+  useChatViewportStore.setState({ jumpToMessage: null, sessionJumps: {} })
 })
 
 it("renders the stored preview as plain text when the target is not in the pane", () => {
@@ -43,7 +43,7 @@ it("names the target's speaker and jumps to it when the list can", () => {
     } as unknown as UIMessage,
   ])
   const jump = jest.fn(() => true)
-  useChatViewportStore.getState().registerJumpToMessage(jump)
+  useChatViewportStore.getState().registerSessionJump("s1", jump)
   render(<ReplyToQuote replyTo={{ messageId: "m1", preview: "hi" }} sessionId="s1" />)
   const quote = screen.getByTestId("reply-to-quote")
   expect(quote.tagName).toBe("BUTTON")
@@ -53,9 +53,16 @@ it("names the target's speaker and jumps to it when the list can", () => {
   expect(toastError).not.toHaveBeenCalled()
 })
 
+it("leaves the focused pane alone when its own list cannot jump", () => {
+  seed([{ id: "m1", role: "user", parts: [{ type: "text", text: "q" }] } as UIMessage])
+  useChatViewportStore.getState().registerJumpToMessage(() => true)
+  render(<ReplyToQuote replyTo={{ messageId: "m1", preview: "q" }} sessionId="s1" />)
+  expect(screen.getByTestId("reply-to-quote").tagName).toBe("DIV")
+})
+
 it("tells the user when the jump could not resolve a row", () => {
   seed([{ id: "m1", role: "user", parts: [{ type: "text", text: "q" }] } as UIMessage])
-  useChatViewportStore.getState().registerJumpToMessage(() => false)
+  useChatViewportStore.getState().registerSessionJump("s1", () => false)
   render(<ReplyToQuote replyTo={{ messageId: "m1", preview: "q" }} sessionId="s1" />)
   fireEvent.click(screen.getByTestId("reply-to-quote"))
   expect(toastError).toHaveBeenCalledWith("t:jumpFailed")
@@ -92,7 +99,7 @@ describe("in-app references in the quote", () => {
 
   it("keeps them as text inside a quote that is a jump button", () => {
     seed([{ id: "m1", role: "assistant", parts: [{ type: "text", text: "hi" }] } as UIMessage])
-    useChatViewportStore.getState().registerJumpToMessage(() => true)
+    useChatViewportStore.getState().registerSessionJump("s1", () => true)
     render(<ReplyToQuote replyTo={{ messageId: "m1", preview: "fix MERC-3" }} sessionId="s1" />)
     expect(screen.queryByRole("link")).toBeNull()
     expect(screen.getByTestId("reply-to-preview")).toHaveTextContent("fix MERC-3")

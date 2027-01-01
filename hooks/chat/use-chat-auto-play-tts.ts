@@ -109,7 +109,7 @@ export function useChatAutoPlayTTS({
     // final delta can land in the same render as the turn going idle, so this
     // runs before a session is closed, not only while streaming.
     const feedTail = (session: StreamSession) => {
-      const message = messages.find((candidate) => candidate.id === session.id)
+      const message = messages.findLast((candidate) => candidate.id === session.id)
       if (!message) return
       const text = extractText(message)
       if (text.length > session.fedLen) {

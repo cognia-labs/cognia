@@ -59,35 +59,47 @@ export function isHostEnqueuePlaceholder(message: unknown, actionId: unknown): b
   return record(hostState) && typeof actionId === "string" && hostState.actionId === actionId
 }
 
-/** The legacy list also shows one failed copy, rather than its Host placeholder. */
-export function withoutRefusedHostPlaceholders<T extends { id: string; metadata?: unknown }>(
-  messages: T[]
-): T[] {
-  const retained = messages.flatMap((message) => {
-    const refusal = refusedHostMessageOf(message)
-    if (
-      !refusal?.messageId ||
-      !record(message) ||
-      !record(message.metadata) ||
-      !record(message.metadata.hostState)
-    )
-      return []
-    return [
-      { message, originalId: refusal.messageId, actionId: message.metadata.hostState.actionId },
-    ]
+const NO_ROWS: ReadonlySet<number> = new Set()
+
+/**
+ * The rows a local transcript leaves out, by index: a refused message is shown
+ * once, as the failed copy this device kept rather than the Host's queued
+ * placeholder for it. When a real row took the original id after all, that row
+ * is shown and the failed copy goes.
+ */
+export function refusedHostPlaceholderRows(
+  messages: readonly { id: string; metadata?: unknown }[]
+): ReadonlySet<number> {
+  const copies = new Map<number, { originalId: string; actionId: unknown }>()
+  const actionsByOriginal = new Map<string, unknown[]>()
+  messages.forEach((message, index) => {
+    const originalId = refusedHostMessageOf(message)?.messageId
+    if (!originalId) return
+    const { hostState } = message.metadata as { hostState: Record<string, unknown> }
+    const { actionId } = hostState
+    copies.set(index, { originalId, actionId })
+    actionsByOriginal.set(originalId, [...(actionsByOriginal.get(originalId) ?? []), actionId])
   })
-  if (retained.length === 0) return messages
-  return messages.filter((message) => {
-    const archive = retained.find((entry) => entry.message.id === message.id)
-    if (archive) {
-      const original = messages.find((candidate) => candidate.id === archive.originalId)
-      return !original || isHostEnqueuePlaceholder(original, archive.actionId)
+  if (copies.size === 0) return NO_ROWS
+
+  const originals = new Map<string, unknown>()
+  for (const message of messages) {
+    if (actionsByOriginal.has(message.id) && !originals.has(message.id)) {
+      originals.set(message.id, message)
     }
-    return !retained.some(
-      (entry) =>
-        entry.originalId === message.id && isHostEnqueuePlaceholder(message, entry.actionId)
-    )
+  }
+  const hidden = new Set<number>()
+  messages.forEach((message, index) => {
+    const copy = copies.get(index)
+    if (copy) {
+      const original = originals.get(copy.originalId)
+      if (original && !isHostEnqueuePlaceholder(original, copy.actionId)) hidden.add(index)
+      return
+    }
+    const actions = actionsByOriginal.get(message.id)
+    if (actions?.some((actionId) => isHostEnqueuePlaceholder(message, actionId))) hidden.add(index)
   })
+  return hidden.size === 0 ? NO_ROWS : hidden
 }
 
 /** Legacy Host transcript readers can still return a queued placeholder. */

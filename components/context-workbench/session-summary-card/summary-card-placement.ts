@@ -20,8 +20,6 @@ export const SUMMARY_DOCK_WIDTH_PX = 280
 export const SUMMARY_DOCK_MIN_STAGE_PX = 960
 /** Space kept between a popover card and the stage's edges. */
 export const SUMMARY_CARD_MARGIN_PX = 16
-/** The chat column's max width in rem — `chatColumnClass` (`max-w-[52rem]`). */
-export const CHAT_COLUMN_MAX_REM = 52
 
 export type SummaryCardMode = "dock" | "popover"
 
@@ -38,7 +36,6 @@ export interface SummaryCardPlacementOptions {
 
 export function summaryCardPlacement(
   stageWidth: number,
-  _columnMaxWidth: number,
   options?: SummaryCardPlacementOptions
 ): SummaryCardPlacement {
   const popoverWidth = Math.max(

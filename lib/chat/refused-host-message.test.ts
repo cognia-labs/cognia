@@ -3,6 +3,7 @@ import {
   withoutRefusedHostMessages,
   isHostEnqueuePlaceholder,
   refusedHostMessageId,
+  refusedHostPlaceholderRows,
 } from "./refused-host-message"
 import type { TranscriptTimelineItem } from "@cognia/agent-config-types"
 
@@ -108,4 +109,70 @@ it("uses a separate local id and distinguishes an enqueue placeholder from runti
       "a1"
     )
   ).toBe(false)
+})
+
+describe("refusedHostPlaceholderRows", () => {
+  const placeholder = (id: string, actionId: string) => ({
+    id,
+    role: "user",
+    metadata: { hostState: { actionId } },
+  })
+  const failedCopy = (actionId: string, messageId?: string) => ({
+    id: refusedHostMessageId(actionId),
+    role: "user",
+    metadata: {
+      hostState: { actionId, optimistic: true, refusal: { code: "denied", at: 1, messageId } },
+    },
+  })
+  const reply = { id: "r", role: "assistant" }
+
+  it("hides the Host's queued placeholder and keeps the failed copy", () => {
+    expect([
+      ...refusedHostPlaceholderRows([placeholder("m1", "a1"), reply, failedCopy("a1", "m1")]),
+    ]).toEqual([0])
+  })
+
+  it("hides the failed copy once a real row holds the original id", () => {
+    expect([
+      ...refusedHostPlaceholderRows([{ id: "m1", role: "user" }, reply, failedCopy("a1", "m1")]),
+    ]).toEqual([2])
+  })
+
+  it("keeps every row when nothing was refused, or the original is not here", () => {
+    expect(refusedHostPlaceholderRows([placeholder("m1", "a1"), reply]).size).toBe(0)
+    expect(refusedHostPlaceholderRows([reply, failedCopy("a1", "gone")]).size).toBe(0)
+    expect(refusedHostPlaceholderRows([placeholder("m1", "a1"), failedCopy("a1")]).size).toBe(0)
+  })
+
+  it("matches each of several refusals to its own placeholder", () => {
+    expect([
+      ...refusedHostPlaceholderRows([
+        placeholder("m1", "a1"),
+        placeholder("m2", "a2"),
+        placeholder("m3", "someone-else"),
+        failedCopy("a1", "m1"),
+        failedCopy("a2", "m2"),
+        failedCopy("a3", "m3"),
+      ]),
+    ]).toEqual([0, 1, 5])
+  })
+
+  it("reads each row a fixed number of times, however many were refused", () => {
+    const reads = (refused: number) => {
+      let count = 0
+      const rows = Array.from({ length: 400 }, (_, index) => {
+        const row =
+          index < refused ? failedCopy(`a${index}`, `m${index}`) : placeholder(`p${index}`, "x")
+        return new Proxy(row, {
+          get: (target, key) => {
+            count += 1
+            return Reflect.get(target, key)
+          },
+        })
+      })
+      refusedHostPlaceholderRows(rows)
+      return count
+    }
+    expect(reads(200)).toBeLessThan(reads(2) * 4)
+  })
 })

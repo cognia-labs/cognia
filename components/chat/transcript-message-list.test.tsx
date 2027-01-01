@@ -1,11 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { DEFAULT_MESSAGE_DISPLAY_OPTIONS } from "@/lib/chat/message-display"
+import { READ_ONLY_MESSAGE_COMMANDS } from "@/lib/chat/message-action-commands"
 import type { UIMessage } from "ai"
 
 import { TranscriptMessageList } from "./transcript-message-list"
 
 const renderedMessageIds: string[] = []
 const renderedMessageDisplays: unknown[] = []
+const renderedCommands: unknown[] = []
 
 jest.mock("./message-renderer", () => ({
   MessageRenderer: ({
@@ -20,6 +22,11 @@ jest.mock("./message-renderer", () => ({
     messageDisplay?: unknown
   }) => {
     renderedMessageIds.push(message.id)
+    renderedCommands.push(
+      (
+        jest.requireActual("./message-render-context") as typeof import("./message-render-context")
+      ).useMessageRenderContext().allowedCommands
+    )
     // The list supplies display settings through the context (D10).
     renderedMessageDisplays.push(
       messageDisplay ??
@@ -197,6 +204,19 @@ describe("<TranscriptMessageList />", () => {
     virtualizerOptions = null
   })
 
+  it("offers its rows no command that writes the conversation or needs it open", () => {
+    render(
+      <TranscriptMessageList
+        sessionId="s1"
+        status="idle"
+        messages={[message("m1", "user", "hi")]}
+      />
+    )
+    expect(renderedCommands.at(-1)).toBe(READ_ONLY_MESSAGE_COMMANDS)
+    for (const id of ["truncate", "branch", "restorePoint", "bookmark", "quote", "reply"] as const)
+      expect(READ_ONLY_MESSAGE_COMMANDS.has(id)).toBe(false)
+  })
+
   it("renders rich remote messages through the canonical renderer", () => {
     render(
       <TranscriptMessageList
@@ -255,5 +275,85 @@ describe("<TranscriptMessageList />", () => {
     expect(virtualizerOptions).toMatchObject({ count: 50, overscan: 5 })
     expect(renderedMessageIds).toEqual(["m48", "m49"])
     expect(screen.queryByTestId("canonical-message-m0")).not.toBeInTheDocument()
+  })
+
+  it("keeps drawing the reply live while a follow-up typed during it waits below", () => {
+    visibleIndexes = null
+    const followUp = {
+      ...message("s1", "user", "one more thing"),
+      metadata: { steer: { entryId: "s1", state: "accepted" } },
+    }
+    const messages = [
+      ...Array.from({ length: 48 }, (_, i) => message(`m${i}`, "user", "q")),
+      message("reply", "assistant", "Writing"),
+      followUp,
+    ]
+    const { container } = render(
+      <TranscriptMessageList sessionId="s" messages={messages} status="streaming" />
+    )
+    expect(screen.getByTestId("canonical-message-reply")).toHaveAttribute("data-streaming", "true")
+    expect(container.querySelector("[data-msg-streaming]")).toHaveAttribute("data-msg-id", "reply")
+    // It cannot leave the measured rows: the follow-up has to stay below it.
+    expect(virtualizerOptions!.count).toBe(50)
+  })
+
+  it("keys rows by what is drawn now, and asks again only when their order changes", () => {
+    visibleIndexes = [0]
+    const history = Array.from({ length: 50 }, (_, i) => message(`m${i}`, "user", "q"))
+    const list = (next: UIMessage[]) => (
+      <TranscriptMessageList sessionId="s" messages={next} status="streaming" />
+    )
+    const { rerender } = render(list([...history, message("live", "assistant", "Wri")]))
+    const first = virtualizerOptions!.getItemKey
+    rerender(list([...history, message("live", "assistant", "Writing")]))
+    expect(virtualizerOptions!.getItemKey).toBe(first)
+    rerender(
+      list([...history.with(49, message("other", "user", "?")), message("o", "assistant", "")])
+    )
+    expect(virtualizerOptions!.getItemKey(49)).toBe("s:other")
+    expect(virtualizerOptions!.getItemKey(50)).toBe("s:o")
+  })
+
+  it.each([200, 2_000, 20_000])(
+    "reads no row off screen among %i for a streamed frame",
+    (count) => {
+      visibleIndexes = [count - 1]
+      const read = new Set<string>()
+      const history = Array.from(
+        { length: count },
+        (_, i) =>
+          new Proxy(message(`m${i}`, i % 2 ? "assistant" : "user", "text"), {
+            get(target, key, receiver) {
+              read.add(target.id)
+              return Reflect.get(target, key, receiver)
+            },
+          })
+      )
+      const list = (reply: string) => (
+        <TranscriptMessageList
+          sessionId="s"
+          messages={[...history, message("live", "assistant", reply)]}
+          status="streaming"
+        />
+      )
+      const { rerender } = render(list("Wri"))
+      read.clear()
+      rerender(list("Writing"))
+      expect([...read]).toEqual([`m${count - 1}`])
+    }
+  )
+
+  it("keeps rows out of the live region and says what happened beside it", () => {
+    visibleIndexes = null
+    const messages = [message("u1", "user", "q"), message("a1", "assistant", "Done")]
+    const { rerender } = render(
+      <TranscriptMessageList sessionId="s" messages={messages} status="streaming" />
+    )
+    const log = screen.getByRole("log")
+    const announcer = screen.getByTestId("transcript-announcer")
+    expect(log).toHaveAttribute("aria-live", "off")
+    expect(log).not.toContainElement(announcer)
+    rerender(<TranscriptMessageList sessionId="s" messages={messages} status="idle" />)
+    expect(announcer).not.toBeEmptyDOMElement()
   })
 })

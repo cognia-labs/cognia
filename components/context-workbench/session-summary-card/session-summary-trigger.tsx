@@ -23,7 +23,6 @@ import { useUIStore } from "@/stores/ui/ui-store"
 
 import { SessionSummaryCard } from "./session-summary-card"
 import {
-  CHAT_COLUMN_MAX_REM,
   SUMMARY_CARD_WIDTH_PX,
   summaryCardPlacement,
   type SummaryCardPlacement,
@@ -76,11 +75,6 @@ export const useSummaryCardRuntime = create<SummaryCardRuntimeState>()((set) => 
 }))
 
 const POPOVER_PLACEMENT: SummaryCardPlacement = { mode: "popover", width: SUMMARY_CARD_WIDTH_PX }
-
-function remPx(): number {
-  if (typeof document === "undefined") return 16
-  return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-}
 
 const loadSettingsSheet = () =>
   import("@/components/chat/session-settings-sheet").then((m) => m.SessionSettingsSheet)
@@ -250,9 +244,7 @@ export function SessionSummaryStageHost({ session }: { session: ChatSession }) {
     isDesktopDock ? !state.dockCollapsed : state.mobileSheetOpen
   )
   const stageWidth = useElementWidth(stageRef, `${sidebarCollapsed}:${workbenchOpen}`)
-  const placement = summaryCardPlacement(stageWidth, CHAT_COLUMN_MAX_REM * remPx(), {
-    workbenchOpen,
-  })
+  const placement = summaryCardPlacement(stageWidth, { workbenchOpen })
   const hidden = useSummaryCardRuntime((state) => Boolean(state.hidden[session.id]))
   const setHidden = useSummaryCardRuntime((state) => state.setHidden)
   const setPlacement = useSummaryCardRuntime((state) => state.setPlacement)
