@@ -14,6 +14,8 @@
 //! anybody else's. Frames for workspaces the reader cannot see are dropped, not
 //! redacted: an id alone leaks existence.
 
+use std::sync::Arc;
+
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -26,7 +28,9 @@ use tokio::sync::broadcast;
 
 use crate::api::AppState;
 use crate::auth::{readable_scope, verify_grant, AuthError, WorkspaceScope};
-use crate::socket_hub::{Channels, Expiring, TicketBook};
+use crate::peers::{PeerLink, PeerMessage};
+use crate::socket_hub::Channels;
+use crate::stream_tickets::{StreamTicket, TicketBook, TicketError, TicketHolder, TicketStore};
 
 /// Offered alongside the ticket in `Sec-WebSocket-Protocol`, exactly as the
 /// Canvas and shared chat streams do: a browser cannot set headers on a
@@ -246,14 +250,23 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FeedTicket {
     org_id: String,
     claims: GrantClaims,
     expires_at: i64,
 }
 
-impl Expiring for FeedTicket {
+impl StreamTicket for FeedTicket {
+    fn holder(&self) -> TicketHolder<'_> {
+        TicketHolder {
+            org_id: &self.org_id,
+            user_id: self.claims.user_id.as_str(),
+            workspace_id: None,
+            session_id: None,
+        }
+    }
+
     fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -263,27 +276,43 @@ impl Expiring for FeedTicket {
 pub struct FeedHub {
     channels: Channels<String, FeedFrame>,
     tickets: TicketBook<FeedTicket>,
-}
-
-impl Default for FeedHub {
-    fn default() -> Self {
-        Self {
-            channels: Channels::new(FEED_CHANNEL_CAPACITY),
-            tickets: TicketBook::new(FEED_TICKET_PREFIX, MAX_PENDING_FEED_TICKETS),
-        }
-    }
+    peers: Arc<PeerLink>,
 }
 
 impl FeedHub {
-    /// Tell every connected reader in `org_id` that something changed. A
-    /// no-op when nobody is connected.
+    pub(crate) fn new(ticket_store: Arc<dyn TicketStore>, peers: Arc<PeerLink>) -> Self {
+        Self {
+            channels: Channels::new(FEED_CHANNEL_CAPACITY),
+            tickets: TicketBook::new(FEED_TICKET_PREFIX, MAX_PENDING_FEED_TICKETS, ticket_store),
+            peers,
+        }
+    }
+
+    /// Tell every connected reader in `org_id`, on every server, that
+    /// something changed. A no-op when nobody is connected.
     pub fn publish(&self, org_id: &str, frame: FeedFrame) {
+        self.peers.tell(|| PeerMessage::Feed { org_id: org_id.to_owned(), frame: frame.clone() });
+        self.deliver(org_id, frame);
+    }
+
+    /// Tell this server's own readers only.
+    pub(crate) fn deliver(&self, org_id: &str, frame: FeedFrame) {
         self.channels.publish(&org_id.to_owned(), frame);
+    }
+
+    /// Frames may have been missed: every reader is sent `resync`.
+    pub(crate) fn close_streams(&self) {
+        self.channels.close_all();
     }
 
     fn subscribe(&self, org_id: &str) -> broadcast::Receiver<FeedFrame> {
         self.channels.subscribe(&org_id.to_owned())
     }
+    #[cfg(test)]
+    pub(crate) async fn redeem_for_test(&self, org_id: &str, value: &str) -> bool {
+        self.tickets.consume(org_id, value, 0).await.unwrap().is_some()
+    }
+
     /// A raw subscription for handler tests elsewhere in the crate.
     #[cfg(test)]
     pub(crate) fn subscribe_for_test(&self, org_id: &str) -> broadcast::Receiver<FeedFrame> {
@@ -368,14 +397,18 @@ async fn create_ticket(
         .feed_hub
         .tickets
         .issue(
-            FeedTicket {
+            &FeedTicket {
                 org_id,
                 claims,
                 expires_at,
             },
             now,
         )
-        .map_err(|_| FeedFailure::TicketCapacity)?;
+        .await
+        .map_err(|error| match error {
+            TicketError::Capacity => FeedFailure::TicketCapacity,
+            TicketError::Store(_) => FeedFailure::Unavailable,
+        })?;
     Ok(Json(TicketResponse { ticket, expires_at }))
 }
 
@@ -400,11 +433,10 @@ async fn open_feed(
     let ticket = state
         .feed_hub
         .tickets
-        .consume(ticket_value, (state.now)())
+        .consume(&org_id, ticket_value, (state.now)())
+        .await
+        .map_err(|_| FeedFailure::Unavailable)?
         .ok_or(FeedFailure::Gone)?;
-    if ticket.org_id != org_id {
-        return Err(FeedFailure::Forbidden);
-    }
     let scope = readable_scope(state.store.as_ref(), &ticket.claims).await?;
     let receiver = state.feed_hub.subscribe(&org_id);
     let opened_at = (state.now)();
@@ -505,11 +537,11 @@ async fn feed_loop(
             relayed = receiver.recv() => {
                 let frame = match relayed {
                     Ok(frame) => frame,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Fell behind, or frames from another server were lost.
+                    Err(_) => {
                         send_frame(&mut sink, &FeedFrame::Resync).await;
                         break;
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 };
                 match decide(&state, &claims, &mut cached, &frame).await {
                     Delivery::Send => {
@@ -772,7 +804,10 @@ mod tests {
 
     #[tokio::test]
     async fn publishing_reaches_subscribers_of_that_org_only() {
-        let hub = FeedHub::default();
+        let hub = FeedHub::new(
+            Arc::new(crate::stream_tickets::InMemoryTicketStore::default()),
+            Arc::new(PeerLink::default()),
+        );
         let mut a = hub.subscribe("org_a");
         let mut b = hub.subscribe("org_b");
         hub.publish("org_a", FeedFrame::Resync);

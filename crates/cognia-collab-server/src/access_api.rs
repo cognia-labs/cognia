@@ -59,8 +59,8 @@ async fn require_member_management(state: &AppState, claims: &GrantClaims, works
 
 /// A committed seat takes effect everywhere: live tickets minted under the
 /// person's earlier standing end, and every reader of the roster hears of it.
-fn announce_seat(state: &AppState, org_id: &str, workspace_id: &str, user_id: &str) {
-    state.canvas_hub.revoke_user_tickets(org_id, Some(workspace_id), user_id);
+async fn announce_seat(state: &AppState, org_id: &str, workspace_id: &str, user_id: &str) {
+    state.canvas_hub.revoke_user_tickets(org_id, Some(workspace_id), user_id).await;
     crate::feed::publish(state, org_id, FeedFrame::membership(user_id, Some(workspace_id)));
 }
 
@@ -127,10 +127,8 @@ async fn assign_members(
             .await;
         let outcome = match granted {
             Ok(affected) => {
-                for session_id in affected {
-                    state.chat_hub.revoke_user_tickets(&session_id, &user_id);
-                }
-                announce_seat(&state, &org_id, &workspace_id, &user_id);
+                state.chat_hub.revoke_user_tickets(&org_id, &affected, &user_id).await;
+                announce_seat(&state, &org_id, &workspace_id, &user_id).await;
                 BatchOutcome::Assigned { role: body.role, expires_at: body.expires_at }
             }
             Err(error) => refused_seat(&state, &org_id, &workspace_id, &user_id, now, error).await,
@@ -465,7 +463,7 @@ async fn review_request(
     let review = state.store.review_access_request(&org_id, &id, decision, context).await?;
     let request = review.request;
     if review.seated {
-        announce_seat(&state, &org_id, &request.workspace_id, &request.requester_user_id);
+        announce_seat(&state, &org_id, &request.workspace_id, &request.requester_user_id).await;
     }
     publish_request(&state, &org_id, &request);
     // Someone denied still cannot open the workspace, so the answer names it

@@ -438,7 +438,10 @@ async fn main() -> anyhow::Result<()> {
         owner_role_name: args.logto_owner_role,
         member_role_name: args.logto_member_role,
     };
+    let peer_connector = store.peer_connector();
+    let tickets: Arc<dyn cognia_collab_server::stream_tickets::TicketStore> = store.clone();
     let mut state = AppState::new(store.clone(), signer, Arc::new(oidc))
+        .with_ticket_store(tickets.clone())
         .with_canvas_store(store.clone())
         .with_notification_store(store.clone())
         .with_file_sharing_store(store.clone())
@@ -470,6 +473,9 @@ async fn main() -> anyhow::Result<()> {
     let _workspace_purge = cognia_collab_server::workspace_purge::spawn_workspace_purge_sweeper(state.clone());
     // ADR-0253 §2: rows past retention go; a Host behind them resyncs.
     let _retention = cognia_collab_server::standing::spawn_retention(state.clone());
+    let _stream_tickets = cognia_collab_server::stream_tickets::spawn_sweeper(tickets, state.now.clone());
+    // ADR-0291: what the other servers on this database announce.
+    let peers = cognia_collab_server::peers::spawn(peer_connector, state.peer_receiver());
     // ADR-0262 §4: abandoned uploads, orphans and expired bytes go.
     let _reaper = spawn_reaper(objects, state.now.clone());
     // ADR-0262 §2: versions past retention and month-old trash go.
@@ -494,11 +500,25 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&args.bind).await?;
     tracing::info!(bind = %args.bind, "collaboration plane listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let (stopping, told_to_stop) = tokio::sync::oneshot::channel();
+    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    });
+    tokio::select! {
+        ended = async { serving.await } => ended?,
+        () = async {
+            let _ = told_to_stop.await;
+            tokio::time::sleep(DRAIN).await;
+        } => tracing::warn!("stopping while requests are still running"),
+    }
+    peers.stop().await;
     Ok(())
 }
+
+/// How long running requests may take once the server is told to stop. Docker
+/// kills after ten seconds, and the other servers are to hear a goodbye before.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Decode without pulling in `hex` for one call site.
 fn decode_hex(value: &str) -> Option<Vec<u8>> {
@@ -542,8 +562,28 @@ fn audit_database_url<'a>(operator_url: Option<&'a str>, database_url: Option<&'
     ))
 }
 
+/// Ctrl-C, or the SIGTERM a container runtime and systemd stop a service with.
+/// As the first process of a container this one gets no default for SIGTERM:
+/// unhandled, it is ignored, and the server is killed after the grace period.
 async fn shutdown() {
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "SIGTERM is not handled");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
     tracing::info!("shutting down");
 }
 

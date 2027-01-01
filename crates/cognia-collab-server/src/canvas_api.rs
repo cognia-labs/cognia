@@ -28,7 +28,8 @@
 //! who cannot read the workspace is answered 404 rather than 403: telling an
 //! outsider that a document exists somewhere they cannot see is the leak.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
@@ -49,8 +50,10 @@ use crate::canvas_store::{
     decode_payload, CanvasCatchUp, NewCanvasComment, NewCanvasDocument, NewCanvasSnapshot,
     NewCanvasUpdate, NewCanvasVersion, RenameCanvasDocument,
 };
-use crate::socket_hub::{Channels, Expiring, TicketBook};
+use crate::peers::{PeerLink, PeerMessage};
+use crate::socket_hub::Channels;
 use crate::store::StoreError;
+use crate::stream_tickets::{Revocation, StreamTicket, TicketBook, TicketError, TicketHolder, TicketStore};
 
 /// The subprotocol a Canvas socket must offer. Bumping it is how a breaking
 /// frame change is rolled out, because a client offering only the old value
@@ -72,7 +75,7 @@ const SOCKET_CATCH_UP_MAX_PAGES: usize = 64;
 /// connection from using the room as an amplifier.
 const MAX_AWARENESS_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SocketTicket {
     /// Captured on REST ticket issuance: browser handshakes cannot carry the
     /// custom protocol header. None retains the legacy unpinned client mode.
@@ -112,87 +115,224 @@ impl SocketTicket {
     }
 }
 
-impl Expiring for SocketTicket {
+impl StreamTicket for SocketTicket {
+    fn holder(&self) -> TicketHolder<'_> {
+        TicketHolder {
+            org_id: &self.org_id,
+            user_id: &self.user_id,
+            workspace_id: Some(&self.workspace_id),
+            session_id: None,
+        }
+    }
+
     fn expires_at(&self) -> i64 {
         self.expires_at
     }
 }
 
-/// Pending Canvas tickets beyond which minting is refused. Matches the shared
-/// chat bound; before the shared hub, Canvas had none.
+/// Pending Canvas tickets beyond which one organization mints no more. Matches
+/// the shared chat bound.
 const MAX_PENDING_TICKETS: usize = 8_192;
+const TICKET_KIND: &str = "ct_";
 
-/// Live sockets and their presence rosters, per document. Streams and tickets
-/// ride the shared hub pieces (`socket_hub.rs`, ADR-0206).
+/// Somebody in a document, on one socket of one server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonInDocument {
+    document_id: String,
+    /// The socket, not the participant: somebody who reconnects keeps their
+    /// participant id while the old socket is still closing.
+    connection: String,
+    presence: CanvasPresence,
+}
+
+struct Seat {
+    connection: String,
+    presence: CanvasPresence,
+    /// The peer server that holds the socket; `None` for this one.
+    server: Option<String>,
+}
+
+/// Live sockets and their presence rosters, per document. The roster lists
+/// people on every server; the streams are this server's own.
 pub struct CanvasHub {
     channels: Channels<String, CanvasFrame>,
     tickets: TicketBook<SocketTicket>,
-    presence: RwLock<HashMap<String, Vec<CanvasPresence>>>,
-}
-
-impl Default for CanvasHub {
-    fn default() -> Self {
-        Self {
-            channels: Channels::new(512),
-            tickets: TicketBook::new("ct_", MAX_PENDING_TICKETS),
-            presence: RwLock::new(HashMap::new()),
-        }
-    }
+    ticket_store: Arc<dyn TicketStore>,
+    peers: Arc<PeerLink>,
+    presence: RwLock<HashMap<String, Vec<Seat>>>,
 }
 
 impl CanvasHub {
-    fn sender(&self, document_id: &str) -> broadcast::Sender<CanvasFrame> {
-        self.channels.sender(&document_id.to_owned())
+    pub(crate) fn new(ticket_store: Arc<dyn TicketStore>, peers: Arc<PeerLink>) -> Self {
+        Self {
+            channels: Channels::new(512),
+            tickets: TicketBook::new(TICKET_KIND, MAX_PENDING_TICKETS, ticket_store.clone()),
+            ticket_store,
+            peers,
+            presence: RwLock::new(HashMap::new()),
+        }
     }
 
-    /// Mint a ticket; expired ones are swept first, so the book is bounded by
-    /// live tickets.
-    fn issue_ticket(&self, ticket: SocketTicket, now: i64) -> Result<String, CanvasFailure> {
-        self.tickets
-            .issue(ticket, now)
-            .map_err(|_| CanvasFailure::TicketCapacity)
+    fn subscribe(&self, document_id: &str) -> broadcast::Receiver<CanvasFrame> {
+        self.channels.subscribe(&document_id.to_owned())
     }
 
-    pub(crate) fn revoke_user_tickets(&self, org_id: &str, workspace_id: Option<&str>, user_id: &str) {
-        self.tickets.revoke(|ticket| ticket.org_id == org_id && ticket.user_id == user_id
-            && workspace_id.is_none_or(|workspace| ticket.workspace_id == workspace));
+    /// Send to everybody in the document, on every server.
+    fn publish(&self, document_id: &str, frame: CanvasFrame) {
+        self.peers.tell(|| PeerMessage::Canvas { document_id: document_id.to_owned(), frame: frame.clone() });
+        self.deliver(document_id, frame);
     }
 
-    /// Redeem a ticket. Removed on the way out whether or not it was still
-    /// valid, so a leaked ticket cannot be replayed even by the person it was
-    /// minted for.
-    fn consume_ticket(&self, value: &str, now: i64) -> Option<SocketTicket> {
-        self.tickets.consume(value, now)
+    /// Send to this server's sockets only.
+    pub(crate) fn deliver(&self, document_id: &str, frame: CanvasFrame) {
+        self.channels.publish(&document_id.to_owned(), frame);
     }
 
-    fn join(&self, document_id: &str, participant: CanvasPresence) -> Vec<CanvasPresence> {
+    pub(crate) fn close_document(&self, document_id: &str) {
+        self.channels.close(&document_id.to_owned());
+    }
+
+    pub(crate) fn close_streams(&self) {
+        self.channels.close_all();
+    }
+
+    async fn issue_ticket(&self, ticket: SocketTicket, now: i64) -> Result<String, CanvasFailure> {
+        self.tickets.issue(&ticket, now).await.map_err(|error| match error {
+            TicketError::Capacity => CanvasFailure::TicketCapacity,
+            TicketError::Store(error) => CanvasFailure::Store(error),
+        })
+    }
+
+    pub(crate) async fn revoke_user_tickets(&self, org_id: &str, workspace_id: Option<&str>, user_id: &str) {
+        crate::stream_tickets::revoke(
+            self.ticket_store.as_ref(), org_id, &[TICKET_KIND], Revocation::Member { user_id, workspace_id },
+        ).await;
+    }
+
+    async fn consume_ticket(&self, org_id: &str, value: &str, now: i64) -> Result<Option<SocketTicket>, CanvasFailure> {
+        self.tickets.consume(org_id, value, now).await.map_err(CanvasFailure::Store)
+    }
+
+    /// Seat somebody and tell the document. Returns who was already there.
+    fn join(&self, document_id: &str, connection: &str, participant: CanvasPresence, frame: CanvasFrame) -> Vec<CanvasPresence> {
+        let others = self.seat(document_id, Seat {
+            connection: connection.to_owned(),
+            presence: participant.clone(),
+            server: None,
+        });
+        self.peers.tell(|| PeerMessage::Joined {
+            person: PersonInDocument {
+                document_id: document_id.to_owned(),
+                connection: connection.to_owned(),
+                presence: participant,
+            },
+            frame: frame.clone(),
+        });
+        self.deliver(document_id, frame);
+        others
+    }
+
+    fn seat(&self, document_id: &str, seat: Seat) -> Vec<CanvasPresence> {
         let mut presence = self.presence.write();
         let roster = presence.entry(document_id.to_owned()).or_default();
         // A reconnecting participant replaces its old entry rather than
         // appearing twice in the roster.
-        roster.retain(|existing| existing.participant_id != participant.participant_id);
-        let others = roster.clone();
-        roster.push(participant);
+        roster.retain(|held| held.presence.participant_id != seat.presence.participant_id);
+        let others = roster.iter().map(|held| held.presence.clone()).collect();
+        roster.push(seat);
         others
     }
 
-    fn leave(&self, document_id: &str, participant_id: &str) {
-        let mut presence = self.presence.write();
-        if let Some(roster) = presence.get_mut(document_id) {
-            roster.retain(|existing| existing.participant_id != participant_id);
-            if roster.is_empty() {
-                presence.remove(document_id);
+    /// Everybody `gone` matches leaves, and the document is told.
+    fn unseat(&self, gone: impl Fn(&str, &Seat) -> bool) {
+        let mut left = Vec::new();
+        self.presence.write().retain(|document_id, roster| {
+            roster.retain(|seat| {
+                let gone = gone(document_id, seat);
+                if gone {
+                    left.push((document_id.clone(), seat.presence.participant_id.clone()));
+                }
+                !gone
+            });
+            !roster.is_empty()
+        });
+        for (document_id, participant_id) in left {
+            let frame = presence_frame(&document_id, &participant_id, "leave", serde_json::Value::Null);
+            self.deliver(&document_id, frame);
+        }
+    }
+
+    /// A socket ended. Whoever has since come back on another one stays.
+    fn leave(&self, document_id: &str, connection: &str) {
+        self.unseat(|document, seat| document == document_id && seat.server.is_none() && seat.connection == connection);
+        // After, so that a list of the people here made in between cannot name
+        // somebody whose leaving was already told.
+        self.peers.tell(|| PeerMessage::Left { document_id: document_id.to_owned(), connection: connection.to_owned() });
+    }
+
+    fn touch(&self, document_id: &str, connection: &str, now: i64) {
+        self.peers.tell(|| PeerMessage::Active {
+            document_id: document_id.to_owned(), connection: connection.to_owned(), at: now,
+        });
+        self.note_activity(document_id, connection, now);
+    }
+
+    pub(crate) fn note_activity(&self, document_id: &str, connection: &str, at: i64) {
+        if let Some(roster) = self.presence.write().get_mut(document_id) {
+            if let Some(seat) = roster.iter_mut().find(|seat| seat.connection == connection) {
+                seat.presence.last_active = at;
             }
         }
     }
 
-    fn touch(&self, document_id: &str, participant_id: &str, now: i64) {
-        if let Some(roster) = self.presence.write().get_mut(document_id) {
-            if let Some(entry) = roster
-                .iter_mut()
-                .find(|entry| entry.participant_id == participant_id)
-            {
-                entry.last_active = now;
+    pub(crate) fn joined_elsewhere(&self, server: &str, person: PersonInDocument, frame: CanvasFrame) {
+        let PersonInDocument { document_id, connection, presence } = person;
+        self.seat(&document_id, Seat { connection, presence, server: Some(server.to_owned()) });
+        self.deliver(&document_id, frame);
+    }
+
+    pub(crate) fn left_elsewhere(&self, server: &str, document_id: &str, connection: &str) {
+        self.unseat(|document, seat| {
+            document == document_id && seat.server.as_deref() == Some(server) && seat.connection == connection
+        });
+    }
+
+    /// Everybody whose socket this server holds.
+    pub(crate) fn people_here(&self) -> Vec<PersonInDocument> {
+        self.presence
+            .read()
+            .iter()
+            .flat_map(|(document_id, roster)| {
+                roster.iter().filter(|seat| seat.server.is_none()).map(|seat| PersonInDocument {
+                    document_id: document_id.clone(),
+                    connection: seat.connection.clone(),
+                    presence: seat.presence.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Take `people` for everybody `server` has in documents, and tell each
+    /// document who came and went by it.
+    pub(crate) fn set_people_of(&self, server: &str, people: Vec<PersonInDocument>) {
+        let listed: HashSet<(&str, &str)> =
+            people.iter().map(|person| (person.document_id.as_str(), person.connection.as_str())).collect();
+        self.unseat(|document, seat| {
+            seat.server.as_deref() == Some(server) && !listed.contains(&(document, seat.connection.as_str()))
+        });
+        for person in people {
+            let held = self.presence.read().get(&person.document_id).is_some_and(|roster| {
+                roster.iter().any(|seat| {
+                    seat.connection == person.connection
+                        // Came back to another socket since the list was made.
+                        || (seat.presence.participant_id == person.presence.participant_id
+                            && seat.presence.last_active > person.presence.last_active)
+                })
+            });
+            if !held {
+                let frame = join_frame(&person.document_id, &person.presence);
+                self.joined_elsewhere(server, person, frame);
             }
         }
     }
@@ -201,7 +341,7 @@ impl CanvasHub {
         self.presence
             .read()
             .get(document_id)
-            .cloned()
+            .map(|roster| roster.iter().map(|seat| seat.presence.clone()).collect())
             .unwrap_or_default()
     }
 }
@@ -646,7 +786,7 @@ fn broadcast_update(
         }),
         timestamp: record.created_at,
     };
-    let _ = state.canvas_hub.sender(document_id).send(frame);
+    state.canvas_hub.publish(document_id, frame);
 }
 
 #[derive(Deserialize)]
@@ -899,7 +1039,7 @@ async fn create_stream_ticket(
             expires_at,
         },
         now,
-    )?;
+    ).await?;
     Ok(Json(TicketResponse { ticket, expires_at }))
 }
 
@@ -928,7 +1068,7 @@ async fn open_stream(
         .find(|value| value.starts_with("ct_"))
         .ok_or(CanvasFailure::Unauthorized)?;
     let ticket = redeem_stream_ticket(&state, &org_id, &document_id, ticket_value).await?;
-    let receiver = state.canvas_hub.sender(&document_id).subscribe();
+    let receiver = state.canvas_hub.subscribe(&document_id);
     Ok(ws
         .protocols([CANVAS_SUBPROTOCOL])
         .on_upgrade({
@@ -941,8 +1081,8 @@ async fn open_stream(
 async fn redeem_stream_ticket(
     state: &AppState, org_id: &str, document_id: &str, value: &str,
 ) -> Result<SocketTicket, CanvasFailure> {
-    let ticket = state.canvas_hub.consume_ticket(value, (state.now)()).ok_or(CanvasFailure::Gone)?;
-    if ticket.org_id != org_id || ticket.document_id != document_id
+    let ticket = state.canvas_hub.consume_ticket(org_id, value, (state.now)()).await?.ok_or(CanvasFailure::Gone)?;
+    if ticket.document_id != document_id
         || !workspace_access(state, org_id, &ticket.workspace_id, &ticket.user_id, cognia_tenant_auth::WorkspaceCapability::Read).await {
         return Err(CanvasFailure::Hidden);
     }
@@ -956,8 +1096,10 @@ struct Connection {
     document_id: String,
     workspace_id: String,
     user_id: String,
+    /// This socket, as the roster knows it on every server.
+    id: String,
     /// Unknown until the client's first presence frame names it.
-    participant_id: std::sync::Arc<RwLock<Option<String>>>,
+    participant_id: Arc<RwLock<Option<String>>>,
 }
 
 async fn stream_loop(
@@ -973,7 +1115,8 @@ async fn stream_loop(
         document_id: ticket.document_id,
         workspace_id: ticket.workspace_id,
         user_id: ticket.user_id,
-        participant_id: std::sync::Arc::new(RwLock::new(None)),
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        participant_id: Arc::new(RwLock::new(None)),
     };
     let (mut sink, mut stream) = socket.split();
     let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::channel::<CanvasFrame>(256);
@@ -1063,20 +1206,7 @@ async fn stream_loop(
 
     // Whatever ended the loop, the roster must not keep claiming this person
     // is looking at the document.
-    if let Some(participant_id) = connection.participant_id.read().clone() {
-        state
-            .canvas_hub
-            .leave(&connection.document_id, &participant_id);
-        let _ = state
-            .canvas_hub
-            .sender(&connection.document_id)
-            .send(presence_frame(
-                &connection.document_id,
-                &participant_id,
-                "leave",
-                serde_json::Value::Null,
-            ));
-    }
+    state.canvas_hub.leave(&connection.document_id, &connection.id);
     writer.abort();
 }
 
@@ -1099,6 +1229,23 @@ fn presence_frame(
     }
 }
 
+/// How somebody already in the document is introduced to who comes later: the
+/// same shape as a live join, which needs no handling of its own.
+fn join_frame(document_id: &str, presence: &CanvasPresence) -> CanvasFrame {
+    presence_frame(
+        document_id,
+        &presence.participant_id,
+        "join",
+        serde_json::json!({
+            "id": presence.participant_id,
+            "name": presence.name,
+            "color": presence.color,
+            "isOnline": true,
+            "lastActive": presence.last_active,
+        }),
+    )
+}
+
 /// Handle one inbound frame. `false` ends the connection.
 async fn handle_frame(
     state: &AppState,
@@ -1119,7 +1266,7 @@ async fn handle_frame(
         // looking. They are relayed and never stored, so a stale one dies with
         // the socket instead of outliving the session.
         "cursor" | "selection" => {
-            let _ = state.canvas_hub.sender(&connection.document_id).send(frame);
+            state.canvas_hub.publish(&connection.document_id, frame);
             true
         }
         // Awareness is the same kind of fact in y-protocols' own encoding:
@@ -1149,7 +1296,7 @@ fn relay_awareness(state: &AppState, connection: &Connection, mut frame: CanvasF
         return;
     };
     frame.participant_id = participant_id;
-    let _ = state.canvas_hub.sender(&connection.document_id).send(frame);
+    state.canvas_hub.publish(&connection.document_id, frame);
 }
 
 async fn handle_presence(
@@ -1186,36 +1333,14 @@ async fn handle_presence(
                 last_active: now,
             };
             *connection.participant_id.write() = Some(frame.participant_id.clone());
-            let others = state.canvas_hub.join(&connection.document_id, presence);
-            // The joiner is told who is already here, one frame per person,
-            // which is the same shape as a live join and needs no new client
-            // handling.
+            let others = state.canvas_hub.join(&connection.document_id, &connection.id, presence, frame);
             for other in others {
-                let payload = serde_json::json!({
-                    "id": other.participant_id,
-                    "name": other.name,
-                    "color": other.color,
-                    "isOnline": true,
-                    "lastActive": other.last_active,
-                });
-                let _ = outbound
-                    .send(presence_frame(
-                        &connection.document_id,
-                        &other.participant_id,
-                        "join",
-                        payload,
-                    ))
-                    .await;
+                let _ = outbound.send(join_frame(&connection.document_id, &other)).await;
             }
-            let _ = state.canvas_hub.sender(&connection.document_id).send(frame);
             true
         }
         "heartbeat" => {
-            state.canvas_hub.touch(
-                &connection.document_id,
-                &frame.participant_id,
-                (state.now)(),
-            );
+            state.canvas_hub.touch(&connection.document_id, &connection.id, (state.now)());
             true
         }
         "leave" => false,
@@ -1917,6 +2042,7 @@ mod tests {
             document_id: DOCUMENT.into(),
             workspace_id: "proj-1".into(),
             user_id: user.as_str().into(),
+            id: format!("socket-{}", user.as_str()),
             participant_id: Arc::new(RwLock::new(Some("p-self".into()))),
         }
     }
@@ -1958,7 +2084,7 @@ mod tests {
                 client_contract: None,
                 org_id: ORG.into(), document_id: DOCUMENT.into(), workspace_id: "proj-1".into(),
                 user_id: viv().to_string(), expires_at: 31_000,
-            }, 1_000).unwrap();
+            }, 1_000).await.unwrap();
             store.remove_workspace_member(ORG, "proj-1", viv().as_str(), removal_context()).await.unwrap();
             let result = redeem_stream_ticket(&state, ORG, DOCUMENT, &value).await;
             if admin { assert!(result.is_ok()); } else { assert!(matches!(result, Err(CanvasFailure::Hidden))); }
@@ -1981,19 +2107,19 @@ mod tests {
                 org_id: org.into(), document_id: DOCUMENT.into(), workspace_id: workspace.into(),
                 user_id: user.to_string(), expires_at: 31_000,
             };
-            let mine = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-1", ORG), 1_000).unwrap();
-            let other_user = state.canvas_hub.issue_ticket(make_ticket(&ada(), "proj-1", ORG), 1_000).unwrap();
-            let other_workspace = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-2", ORG), 1_000).unwrap();
-            let other_org = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-1", "other-org"), 1_000).unwrap();
+            let mine = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-1", ORG), 1_000).await.unwrap();
+            let other_user = state.canvas_hub.issue_ticket(make_ticket(&ada(), "proj-1", ORG), 1_000).await.unwrap();
+            let other_workspace = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-2", ORG), 1_000).await.unwrap();
+            let other_org = state.canvas_hub.issue_ticket(make_ticket(&viv(), "proj-1", "other-org"), 1_000).await.unwrap();
             let path = if mutation == "offboard" { format!("/v1/orgs/{ORG}/members/{}", viv()) }
                 else { format!("/v1/orgs/{ORG}/workspaces/proj-1/members/{}", viv()) };
             let body = if mutation == "demote" { Some(serde_json::json!({"role":"viewer", "reason":"demote"})) } else { None };
             let (status, _) = call(crate::router(state.clone()), request(if mutation == "demote" { "PATCH" } else { "DELETE" }, &path, &token_for(&ada()), body)).await;
             assert_eq!(status, StatusCode::NO_CONTENT, "{mutation}");
-            assert!(state.canvas_hub.consume_ticket(&mine, 1_000).is_none());
-            assert!(state.canvas_hub.consume_ticket(&other_user, 1_000).is_some());
-            assert_eq!(state.canvas_hub.consume_ticket(&other_workspace, 1_000).is_some(), mutation != "offboard");
-            assert!(state.canvas_hub.consume_ticket(&other_org, 1_000).is_some());
+            assert!(state.canvas_hub.consume_ticket(ORG, &mine, 1_000).await.unwrap().is_none());
+            assert!(state.canvas_hub.consume_ticket(ORG, &other_user, 1_000).await.unwrap().is_some());
+            assert_eq!(state.canvas_hub.consume_ticket(ORG, &other_workspace, 1_000).await.unwrap().is_some(), mutation != "offboard");
+            assert!(state.canvas_hub.consume_ticket("other-org", &other_org, 1_000).await.unwrap().is_some());
         }
     }
 
@@ -2008,7 +2134,7 @@ mod tests {
             client_contract: None,
             org_id: ORG.into(), document_id: DOCUMENT.into(), workspace_id: "proj-1".into(),
             user_id: viv().to_string(), expires_at: 31_000,
-        }, 1_000).unwrap();
+        }, 1_000).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { let _ = axum::serve(listener, crate::router(state)).await; });
@@ -2080,7 +2206,7 @@ mod tests {
     async fn a_relayed_update_names_its_sequence() {
         let (store, canvas) = with_document().await;
         let state = test_state(store, canvas);
-        let mut receiver = state.canvas_hub.sender(DOCUMENT).subscribe();
+        let mut receiver = state.canvas_hub.subscribe(DOCUMENT);
         let (status, _) = call(
             crate::api::router(state.clone()),
             request(
@@ -2107,7 +2233,7 @@ mod tests {
     async fn awareness_is_relayed_to_the_room_and_never_stored() {
         let (store, canvas) = with_document().await;
         let state = test_state(store, canvas.clone());
-        let mut receiver = state.canvas_hub.sender(DOCUMENT).subscribe();
+        let mut receiver = state.canvas_hub.subscribe(DOCUMENT);
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let frame = CanvasFrame {
             kind: "awareness".into(),
@@ -2144,7 +2270,7 @@ mod tests {
     async fn awareness_is_relayed_as_the_participant_the_connection_joined_as() {
         let (store, canvas) = with_document().await;
         let state = test_state(store, canvas);
-        let mut receiver = state.canvas_hub.sender(DOCUMENT).subscribe();
+        let mut receiver = state.canvas_hub.subscribe(DOCUMENT);
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         let spoofed = CanvasFrame {
             kind: "awareness".into(),
@@ -2244,9 +2370,8 @@ mod tests {
 
         // The test runtime is single-threaded, so nothing drains the
         // connection's receiver while these are published: it lags.
-        let sender = state.canvas_hub.sender(DOCUMENT);
-        for index in 0..600 {
-            let _ = sender.send(CanvasFrame {
+                for index in 0..600 {
+            state.canvas_hub.publish(DOCUMENT, CanvasFrame {
                 kind: "cursor".into(),
                 session_id: DOCUMENT.into(),
                 participant_id: "p-other".into(),
@@ -2275,7 +2400,7 @@ mod tests {
     async fn an_oversized_or_empty_awareness_frame_is_dropped() {
         let (store, canvas) = with_document().await;
         let state = test_state(store, canvas);
-        let mut receiver = state.canvas_hub.sender(DOCUMENT).subscribe();
+        let mut receiver = state.canvas_hub.subscribe(DOCUMENT);
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         for update in [String::new(), "A".repeat(MAX_AWARENESS_BYTES + 1)] {
             let frame = CanvasFrame {
@@ -2293,74 +2418,77 @@ mod tests {
         );
     }
 
-    fn ticket(expires_at: i64) -> SocketTicket {
-        SocketTicket {
-            client_contract: None,
-            org_id: ORG.into(),
-            document_id: DOCUMENT.into(),
-            workspace_id: "proj-1".into(),
-            user_id: "usr".into(),
-            expires_at,
+    /// What the tests of the link between servers need of this hub.
+    impl CanvasHub {
+        pub(crate) fn join_for_test(&self, document_id: &str, connection: &str, participant: &str, at: i64) -> Vec<String> {
+            let person = CanvasPresence { participant_id: participant.into(), ..present(at) };
+            let frame = join_frame(document_id, &person);
+            self.join(document_id, connection, person, frame).into_iter().map(|other| other.participant_id).collect()
+        }
+
+        pub(crate) fn leave_for_test(&self, document_id: &str, connection: &str) {
+            self.leave(document_id, connection);
+        }
+
+        pub(crate) fn names_for_test(&self, document_id: &str) -> Vec<String> {
+            self.roster(document_id).into_iter().map(|person| person.participant_id).collect()
+        }
+
+        pub(crate) fn subscribe_for_test(&self, document_id: &str) -> broadcast::Receiver<CanvasFrame> {
+            self.subscribe(document_id)
         }
     }
 
-    #[test]
-    fn socket_tickets_are_single_use_and_expire() {
-        let hub = CanvasHub::default();
-        let value = hub.issue_ticket(ticket(20), 0).unwrap();
-        assert!(hub.consume_ticket(&value, 10).is_some());
-        assert!(
-            hub.consume_ticket(&value, 10).is_none(),
-            "a ticket must not be replayable"
-        );
-        let expired = hub.issue_ticket(ticket(20), 0).unwrap();
-        assert!(hub.consume_ticket(&expired, 20).is_none());
+    fn hub() -> CanvasHub {
+        CanvasHub::new(Arc::new(crate::stream_tickets::InMemoryTicketStore::default()), Arc::new(PeerLink::default()))
     }
 
-    #[test]
-    fn sweeping_drops_expired_tickets_so_the_map_cannot_grow_without_bound() {
-        let hub = CanvasHub::default();
-        let stale = hub.issue_ticket(ticket(10), 0).unwrap();
-        // Minting at 50 sweeps the ticket that expired at 10.
-        hub.issue_ticket(ticket(100), 50).unwrap();
-        assert_eq!(hub.tickets.len(), 1);
-        assert!(hub.consume_ticket(&stale, 5).is_none());
-    }
-
-    #[test]
-    fn a_reconnecting_participant_appears_once_in_the_roster() {
-        let hub = CanvasHub::default();
-        let entry = |last_active| CanvasPresence {
+    fn present(last_active: i64) -> CanvasPresence {
+        CanvasPresence {
             participant_id: "p1".into(),
             user_id: "usr".into(),
             name: "Ada".into(),
             color: "#fff".into(),
             last_active,
-        };
-        assert!(hub.join(DOCUMENT, entry(1)).is_empty());
-        let others = hub.join(DOCUMENT, entry(2));
+        }
+    }
+
+    fn join(hub: &CanvasHub, connection: &str, last_active: i64) -> Vec<CanvasPresence> {
+        hub.join(DOCUMENT, connection, present(last_active), join_frame(DOCUMENT, &present(last_active)))
+    }
+
+    #[test]
+    fn a_reconnecting_participant_appears_once_in_the_roster() {
+        let hub = hub();
+        assert!(join(&hub, "first", 1).is_empty());
         assert!(
-            others.is_empty(),
+            join(&hub, "second", 2).is_empty(),
             "a rejoin must not see its own stale entry as another participant"
         );
-        assert_eq!(hub.roster(DOCUMENT).len(), 1);
+        assert_eq!(hub.roster(DOCUMENT), vec![present(2)]);
     }
 
     #[test]
     fn leaving_empties_the_roster_rather_than_leaving_a_ghost() {
-        let hub = CanvasHub::default();
-        hub.join(
-            DOCUMENT,
-            CanvasPresence {
-                participant_id: "p1".into(),
-                user_id: "usr".into(),
-                name: "Ada".into(),
-                color: "#fff".into(),
-                last_active: 1,
-            },
-        );
-        hub.leave(DOCUMENT, "p1");
+        let hub = hub();
+        let mut room = hub.subscribe(DOCUMENT);
+        join(&hub, "first", 1);
+        assert_eq!(room.try_recv().unwrap().data["action"], "join");
+        hub.leave(DOCUMENT, "first");
         assert!(hub.roster(DOCUMENT).is_empty());
+        let left = room.try_recv().unwrap();
+        assert_eq!((left.data["action"].as_str(), left.participant_id.as_str()), (Some("leave"), "p1"));
+    }
+
+    #[test]
+    fn an_old_socket_closing_late_does_not_take_a_reconnected_person_along() {
+        let hub = hub();
+        join(&hub, "old", 1);
+        join(&hub, "new", 2);
+        let mut room = hub.subscribe(DOCUMENT);
+        hub.leave(DOCUMENT, "old");
+        assert_eq!(hub.roster(DOCUMENT), vec![present(2)]);
+        assert!(room.try_recv().is_err(), "nobody left, so nobody is told so");
     }
 
     #[test]

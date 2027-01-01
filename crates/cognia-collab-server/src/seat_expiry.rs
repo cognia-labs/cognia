@@ -35,10 +35,8 @@ pub async fn sweep_lapsed_seats(state: &AppState, retries: &mut SweepRetries<Lap
             match state.store.expire_workspace_seat(&seat, now).await {
                 Ok(Some(affected)) => {
                     removed += 1;
-                    state.canvas_hub.revoke_user_tickets(&seat.org_id, Some(&seat.workspace_id), &seat.user_id);
-                    for session_id in affected {
-                        state.chat_hub.revoke_user_tickets(&session_id, &seat.user_id);
-                    }
+                    state.canvas_hub.revoke_user_tickets(&seat.org_id, Some(&seat.workspace_id), &seat.user_id).await;
+                    state.chat_hub.revoke_user_tickets(&seat.org_id, &affected, &seat.user_id).await;
                     feed::publish(state, &seat.org_id, FeedFrame::membership(&seat.user_id, None));
                     feed::publish(state, &seat.org_id, FeedFrame::membership(&seat.user_id, Some(&seat.workspace_id)));
                 }

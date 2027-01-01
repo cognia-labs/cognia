@@ -189,11 +189,18 @@ stays readable after the Host that uploaded it goes offline.
 | A small team, production | collab-server on an always-on cloud host, with a managed PostgreSQL and a private S3-compatible bucket in the same region. This is the recommended starting point.                              |
 | On-premises              | An existing internal server or private cloud that reuses the organization's PostgreSQL and S3-compatible storage. First check that desktop Hosts and cloud Runners can all reach collab-server. |
 
-Run one collab-server per database. Live updates, shared chat and Canvas are
-passed on inside one process, so a second replica behind a load balancer
-refuses about half of the connection tickets and leaves its readers without
-the other's changes
-([ADR-0206](../../docs/content/docs/en/adr/0206-a-workspace-streams-its-changes-instead-of-being-polled.md)).
+Several collab-servers may share one database, behind a load balancer without
+sticky sessions
+([ADR-0291](../../docs/content/docs/en/adr/0291-collaboration-servers-tell-each-other-what-they-announced.md)).
+They find each other through PostgreSQL. Each of them needs:
+
+- the same `COLLAB_GRANT_KEY` and the same settings;
+- a `COLLAB_DATABASE_URL` that reaches PostgreSQL itself or a pooler in session
+  mode, because `LISTEN` does not work through a pooler in transaction mode;
+- object storage they all reach: a bucket, or one directory mounted on each.
+
+Give the service a database of its own. PostgreSQL delivers notifications to
+every role that listens in a database, whatever its row policies say.
 
 Put collab-server, PostgreSQL and the bucket in the region where the main
 Runners and people are. When collab-server runs in the bucket's region, use the

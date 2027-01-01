@@ -4314,6 +4314,8 @@ const ISSUE_COLUMNS: &str = "id, org_id, workspace_id, issue_project_id, title, 
 
 pub struct PgStore {
     pool: Pool,
+    /// For the one connection that is not pooled: the one that listens.
+    connector: crate::peers::PeerConnector,
     rls_status: RlsStatus,
 }
 
@@ -4414,6 +4416,11 @@ impl PgStore {
         Ok(store)
     }
 
+    /// How to open the connection that hears the other servers.
+    pub fn peer_connector(&self) -> crate::peers::PeerConnector {
+        self.connector.clone()
+    }
+
     /// Operator queries deliberately bypass RLS and never run migrations.
     pub async fn connect_operator(database_url: &str, max_connections: usize) -> anyhow::Result<Self> {
         let store = Self::query_pool(database_url, max_connections)?;
@@ -4490,6 +4497,7 @@ impl PgStore {
                 .with_root_certificates(root_store)
                 .with_no_client_auth(),
         );
+        let connector = crate::peers::PeerConnector { config: config.clone(), tls: tls.clone() };
         let manager = deadpool_postgres::Manager::from_config(
             config,
             tls,
@@ -4501,7 +4509,7 @@ impl PgStore {
             .max_size(max_connections)
             .build()
             .map_err(|error| anyhow::anyhow!(error))?;
-        Ok(Self { pool, rls_status: RlsStatus::Bypassed })
+        Ok(Self { pool, connector, rls_status: RlsStatus::Bypassed })
     }
 
     async fn migrate(&self, app_role: Option<(&str, Option<&str>)>) -> anyhow::Result<()> {
@@ -4683,6 +4691,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0043_team_file_trash_batches.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0044_stream_tickets.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no

@@ -8,6 +8,7 @@ description: "Adds one WebSocket change feed per organisation. Frames carry inva
 **Status:** Accepted, implemented (2026-09-30)
 **Date:** 2026-09-30
 **Related:** [ADR-0149](./0149-a-person-is-not-a-device) (the collaboration plane), [ADR-0158](./0158-artifacts-and-canvas) (the Canvas stream), [ADR-0207](./0207-a-collaboration-event-reaches-people-who-are-not-in-the-room) (which rides this feed), [ADR-0208](./0208-edits-to-different-fields-merge)
+**Amended by:** [ADR-0291](./0291-collaboration-servers-tell-each-other-what-they-announced) (more than one server)
 **Source study:** `docs/plans/2026-09-30-collaboration-multi-device-gap-analysis.md` (gap A2)
 
 ## Context
@@ -137,8 +138,9 @@ While the feed is down, the 60 s poll resumes unchanged. The stale badge
 - [ADR-0207](./0207-a-collaboration-event-reaches-people-who-are-not-in-the-room)
   can deliver a per-user notification frame over the same socket without a
   fourth stream.
-- `tokio::broadcast` is process-local. Like chat and Canvas today, the feed
-  assumes one collab-server instance per organisation. See "Not decided".
+- `tokio::broadcast` is process-local. Since
+  [ADR-0291](./0291-collaboration-servers-tell-each-other-what-they-announced)
+  servers on one database pass their frames on to each other.
 - New tests:
   - `socket_hub.rs` in-file tests;
   - `feed.rs` tests for per-frame access and memo invalidation;
@@ -152,14 +154,6 @@ While the feed is down, the 60 s poll resumes unchanged. The stale badge
   guarantees rest on there being one. Revisit if a large organisation's
   per-leg pulls become the bottleneck. A `since` cursor on the list routes is
   the cheaper step first.
-- **More than one server instance.** Fanning out across instances needs
-  Postgres `LISTEN/NOTIFY` or an external bus. It would apply to chat and
-  Canvas as much as to the feed, so it belongs to whichever ADR first needs
-  horizontal scale. Until then a second instance on the same database is not
-  supported, and nothing stops one: a ticket opens a stream only on the
-  instance that issued it, and a change written through one instance is not
-  announced on the other, whose clients have stopped polling. They see it on
-  focus, on reconnecting or on the next change announced there.
 - **A feed for a paired phone.** A phone using the collaboration plane talks to
   the server directly, as the desktop does. Relaying the feed through the
   companion Host is not proposed.
@@ -169,7 +163,7 @@ While the feed is down, the 60 s poll resumes unchanged. The stale badge
 - The feed is one stream per **organisation** (`/v1/orgs/{org}/feed`), not per
   workspace: a person in several workspaces holds one socket, and per-frame
   scope filtering does the rest.
-- `socket_hub.rs` (`TicketBook`, `Channels`) now backs shared chat, Canvas and
+- `socket_hub.rs` (`Channels`) and `stream_tickets.rs` (`TicketBook`, since ADR-0291) back shared chat, Canvas and
   the feed. Canvas tickets gained the capacity bound chat already had
   (`429` past 8,192 pending).
 - Handlers publish after the store returns: issues, issue events (named by

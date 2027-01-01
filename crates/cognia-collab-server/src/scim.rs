@@ -305,19 +305,18 @@ fn list(d: &Directory, kind: &str, q: Page) -> Result<Response, Problem> {
     ))
 }
 
-fn announce(state: &AppState, org: &str, changes: &[crate::store::directory::Change]) {
+async fn announce(state: &AppState, org: &str, changes: &[crate::store::directory::Change]) {
     for change in changes {
         if change.withdraw {
-            api::revoke_org_standing_tickets(state, org, &change.user, change.sessions.clone());
+            api::revoke_org_standing_tickets(state, org, &change.user, &change.sessions).await;
         } else {
             for w in &change.removed {
                 state
                     .canvas_hub
-                    .revoke_user_tickets(org, Some(w), &change.user);
+                    .revoke_user_tickets(org, Some(w), &change.user)
+                    .await;
             }
-            for session in &change.sessions {
-                state.chat_hub.revoke_user_tickets(session, &change.user);
-            }
+            state.chat_hub.revoke_user_tickets(org, &change.sessions, &change.user).await;
         }
         api::publish_standing_change(state, org, &change.user, &change.workspaces);
     }
@@ -419,7 +418,7 @@ async fn review_or_apply(
         .apply_directory(&org, &tenant, &before, &next, &ctx, true, preview)
         .await?;
     if !preview {
-        announce(&state, &org, &changes);
+        announce(&state, &org, &changes).await;
     }
     Ok(Json(
         json!({"configured":true,"users":next.users.len(),"groups":next.groups.len(),
@@ -660,7 +659,7 @@ async fn handle(
         .apply_directory(&org, &tenant, &before, &doc, &ctx, reconcile, preview)
         .await?;
     if !preview {
-        announce(&state, &org, &changes);
+        announce(&state, &org, &changes).await;
     }
     if reconcile {
         return Ok(answer(

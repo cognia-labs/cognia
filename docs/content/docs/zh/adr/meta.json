@@ -286,6 +286,7 @@
     "0287-one-github-user-is-one-connection-with-a-key-per-owner",
     "0288-a-person-accepts-the-attempt-they-saw",
     "0289-a-record-goes-only-after-what-it-names-is-gone",
-    "0290-a-call-talks-and-tasks-do-the-work"
+    "0290-a-call-talks-and-tasks-do-the-work",
+    "0291-collaboration-servers-tell-each-other-what-they-announced"
   ]
 }

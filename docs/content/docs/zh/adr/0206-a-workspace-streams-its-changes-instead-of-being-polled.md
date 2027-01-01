@@ -5,7 +5,7 @@ description: "协同平面为每个组织提供 WebSocket 变更流，仅携带�
 
 # ADR 0206 — 工作区推送自己的变更，而不是被轮询
 
-**状态：** 已接受，已实现（2026-09-30）**日期：** 2026-09-30 **相关：** [ADR-0149](./0149-a-person-is-not-a-device)（协同平面）、[ADR-0158](./0158-artifacts-and-canvas)（Canvas 流）、[ADR-0207](./0207-a-collaboration-event-reaches-people-who-are-not-in-the-room)（复用这条推送流）、[ADR-0208](./0208-edits-to-different-fields-merge) **来源研究：** `docs/plans/2026-09-30-collaboration-multi-device-gap-analysis.md`（缺口 A2）
+**状态：** 已接受，已实现（2026-09-30）**日期：** 2026-09-30 **相关：** [ADR-0149](./0149-a-person-is-not-a-device)（协同平面）、[ADR-0158](./0158-artifacts-and-canvas)（Canvas 流）、[ADR-0207](./0207-a-collaboration-event-reaches-people-who-are-not-in-the-room)（复用这条推送流）、[ADR-0208](./0208-edits-to-different-fields-merge) **修订者：** [ADR-0291](./0291-collaboration-servers-tell-each-other-what-they-announced)（多个服务端） **来源研究：** `docs/plans/2026-09-30-collaboration-multi-device-gap-analysis.md`（缺口 A2）
 
 ## 背景
 
@@ -84,7 +84,7 @@ description: "协同平面为每个组织提供 WebSocket 变更流，仅携带�
 - 队友的改动在一秒内到达已打开的客户端，而不是最多 60 秒；空闲客户端不再每分钟重拉所有列表。
 - 聊天、Canvas 和推送流共用一份票据与广播实现，票据过期或吊销的修复只需改一处。
 - [ADR-0207](./0207-a-collaboration-event-reaches-people-who-are-not-in-the-room) 可以在同一连接上投递按用户的通知帧，无需第四条流。
-- `tokio::broadcast` 只在进程内有效。与今天的聊天和 Canvas 一样，推送流假定每个组织只由一个 collab-server 实例服务，见「尚未决定」。
+- `tokio::broadcast` 只在进程内有效。自 [ADR-0291](./0291-collaboration-servers-tell-each-other-what-they-announced) 起，共用一个数据库的服务端会互相转告自己的帧。
 - 新增测试：
   - `socket_hub.rs` 的文件内测试；
   - `feed.rs` 中逐帧权限与缓存失效的测试；
@@ -94,13 +94,12 @@ description: "协同平面为每个组织提供 WebSocket 变更流，仅携带�
 ## 尚未决定
 
 - **增量载荷。** 帧可以携带变更后的行，让客户端省掉一次拉取。但那需要写入镜像的第二条路径，而今天的各项保证都建立在只有一条路径之上。等大型组织的分段拉取真的成为瓶颈时再考虑；在列表路由上加 `since` 游标是更便宜的第一步。
-- **多个服务端实例。** 跨实例扇出需要 Postgres `LISTEN/NOTIFY` 或外部消息总线。这同样适用于聊天和 Canvas，应由第一个需要横向扩展的 ADR 解决。在此之前，不支持在同一个数据库上运行第二个实例，但也没有机制阻止：票据只能在签发它的实例上打开连接；经由一个实例写入的变更不会在另一个实例上通知，而连着那个实例的客户端已经停止轮询，只有在窗口获得焦点、重新连接，或那个实例发布下一次变更时才会看到。
 - **为配对手机提供推送流。** 使用协同平面的手机与桌面端一样直接连服务端；不打算经由 companion Host 中转推送流。
 
 ## 实现说明（2026-09-30）
 
 - 推送流按**组织**建立（`/v1/orgs/{org}/feed`），而不是按工作区：身处多个工作区的人只持有一条连接，其余交给逐帧的范围过滤。
-- `socket_hub.rs`（`TicketBook`、`Channels`）现在同时支撑共享聊天、Canvas 和推送流。Canvas 票据补上了聊天早已有的容量上限（待兑换超过 8,192 张时返回 `429`）。
+- `socket_hub.rs`（`Channels`）和 `stream_tickets.rs`（`TicketBook`，自 ADR-0291 起）同时支撑共享聊天、Canvas 和推送流。Canvas 票据补上了聊天早已有的容量上限（待兑换超过 8,192 张时返回 `429`）。
 - 处理器在存储返回后才发布：议题、议题事件（以所属议题命名）、计划、运行，以及所有成员关系写入。被拒绝的写入不发布任何帧（`api.rs` 中的测试 `a_committed_patch_is_announced_on_the_feed_and_a_refused_one_is_not`）。
 - 客户端：`lib/collab/feed.ts`，由 `components/providers/initializers/issue-tracker-initializer.tsx` 挂载，服务端地址变化时重新绑定。`refreshCollabPlane` 接受 `legs`；身份与读者自己的成员关系始终刷新。无头主机继续轮询（`lib/headless/runtimes/collab-refresh.ts`）。
 - 通知帧按接收者过滤。ADR-0207 落地后，每当为某人写入一行通知，或这个人把通知标为已读，都会发布一帧。客户端收到后拉取通知，而不是刷新镜像。

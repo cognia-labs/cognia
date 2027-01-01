@@ -42,6 +42,7 @@ use crate::store::{
     ProvisioningOperation, ProvisioningState, RunPatch, RunQuery, Store, StoreError, SubjectRef,
     Workspace, WorkspaceChange, WorkspaceMember, WorkspaceState,
 };
+use crate::stream_tickets::TicketStore;
 
 /// How long a minted grant lives.
 ///
@@ -112,6 +113,8 @@ pub struct AppState {
     pub org_status: Arc<crate::standing::OrgStatusCache>,
     /// ADR-0253 §2: the standing streams this server holds open.
     pub standing_streams: Arc<crate::standing::StandingStreams>,
+    /// What this server tells the others on its database (ADR-0291).
+    peers: Arc<crate::peers::PeerLink>,
 }
 
 /// Rollout gate and policy for the account control plane.
@@ -142,6 +145,8 @@ impl AppState {
         let chat_store = Arc::new(store.in_memory_chat_store().unwrap_or_default());
         let session_files_store = Arc::new(store.in_memory_session_file_store().unwrap_or_default());
         let object_records = Arc::new(store.in_memory_object_records().unwrap_or_default());
+        let peers = Arc::new(crate::peers::PeerLink::default());
+        let tickets: Arc<dyn TicketStore> = Arc::new(crate::stream_tickets::InMemoryTicketStore::default());
         Self {
             logto: Arc::new(UnconfiguredLogtoManagement),
             account_control: AccountControlConfig::default(),
@@ -152,15 +157,16 @@ impl AppState {
             standing_streams: Arc::new(crate::standing::StandingStreams::default()),
             store,
             chat_store: chat_store.clone(),
-            chat_hub: Arc::new(ChatHub::default()),
+            chat_hub: Arc::new(ChatHub::new(tickets.clone(), peers.clone())),
             objects: Arc::new(crate::object_layer::ObjectLayer::in_memory(object_records)),
             attachment_max_bytes: crate::chat_api::DEFAULT_ATTACHMENT_MAX_BYTES,
             chat_metrics: Arc::new(crate::chat_metrics::ChatMetrics::default()),
             shared_chat_enabled: true,
             canvas_store: Arc::new(InMemoryCanvasStore::from_tables(chat_store.tables.clone())),
-            canvas_hub: Arc::new(CanvasHub::default()),
+            canvas_hub: Arc::new(CanvasHub::new(tickets.clone(), peers.clone())),
             canvas_enabled: true,
-            feed_hub: Arc::new(crate::feed::FeedHub::default()),
+            feed_hub: Arc::new(crate::feed::FeedHub::new(tickets, peers.clone())),
+            peers,
             feed_enabled: true,
             directories: Arc::default(),
             reminder_relay: None,
@@ -184,6 +190,21 @@ impl AppState {
                     .unwrap_or_default()
             }),
         }
+    }
+
+    /// Keep stream tickets where every server on this database finds them.
+    pub fn with_ticket_store(mut self, tickets: Arc<dyn TicketStore>) -> Self {
+        self.chat_hub = Arc::new(ChatHub::new(tickets.clone(), self.peers.clone()));
+        self.canvas_hub = Arc::new(CanvasHub::new(tickets.clone(), self.peers.clone()));
+        self.feed_hub = Arc::new(crate::feed::FeedHub::new(tickets, self.peers.clone()));
+        self
+    }
+
+    /// The half of the link that hands other servers' frames to these hubs.
+    pub fn peer_receiver(&self) -> crate::peers::PeerReceiver {
+        crate::peers::PeerReceiver::new(
+            self.peers.clone(), self.feed_hub.clone(), self.chat_hub.clone(), self.canvas_hub.clone(),
+        )
     }
 
     pub fn with_chat_store(mut self, chat_store: Arc<dyn ChatStore>) -> Self {
@@ -2523,7 +2544,7 @@ async fn transfer_org_ownership(
     let affected = state.store.transfer_org_ownership(&org_id, &body.to_user_id, previous_role, context).await
         .map_err(|e| Failure::Store(e).into_response())?;
     if previous_role == OrgRole::Member {
-        revoke_org_standing_tickets(&state, &org_id, &actor, affected);
+        revoke_org_standing_tickets(&state, &org_id, &actor, &affected).await;
     }
     for user in [&actor, &body.to_user_id] {
         let seats = seats_of(&state, &org_id, user).await;
@@ -2559,9 +2580,9 @@ pub(crate) fn publish_standing_change(state: &AppState, org_id: &str, user_id: &
     }
 }
 
-pub(crate) fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: Vec<String>) {
-    state.canvas_hub.revoke_user_tickets(org_id, None, user_id);
-    for session_id in affected { state.chat_hub.revoke_user_tickets(&session_id, user_id); }
+pub(crate) async fn revoke_org_standing_tickets(state: &AppState, org_id: &str, user_id: &str, affected: &[String]) {
+    state.canvas_hub.revoke_user_tickets(org_id, None, user_id).await;
+    state.chat_hub.revoke_user_tickets(org_id, affected, user_id).await;
 }
 
 /// The most people one roster answer carries; `truncated` says there were more.
@@ -2652,7 +2673,7 @@ pub(crate) async fn change_member_pause(
     let mut seats = if paused { seats_of(state, org_id, user_id).await } else { Vec::new() };
     let affected = state.store.set_org_member_paused(org_id, user_id, paused, context).await?;
     if paused {
-        revoke_org_standing_tickets(state, org_id, user_id, affected);
+        revoke_org_standing_tickets(state, org_id, user_id, &affected).await;
     } else {
         seats = seats_of(state, org_id, user_id).await;
     }
@@ -2678,7 +2699,7 @@ async fn patch_org_member(
         .set_org_member(&org_id, &user_id, body.role, context)
         .await?;
     if body.role == OrgRole::Member {
-        revoke_org_standing_tickets(&state, &org_id, &user_id, affected);
+        revoke_org_standing_tickets(&state, &org_id, &user_id, &affected).await;
     }
     let seats = seats_of(&state, &org_id, &user_id).await;
     publish_standing_change(&state, &org_id, &user_id, &seats);
@@ -2708,7 +2729,7 @@ async fn delete_org_member(
         .store
         .offboard_org_member(&org_id, &user_id, context)
         .await?;
-    revoke_org_standing_tickets(&state, &org_id, &user_id, affected);
+    revoke_org_standing_tickets(&state, &org_id, &user_id, &affected).await;
     publish_standing_change(&state, &org_id, &user_id, &seats);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2739,10 +2760,8 @@ async fn set_workspace_member(
         .store
         .set_workspace_member(&org_id, &workspace_id, &user_id, body.role, context)
         .await?;
-    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id);
-    for session_id in affected {
-        state.chat_hub.revoke_user_tickets(&session_id, &user_id);
-    }
+    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id).await;
+    state.chat_hub.revoke_user_tickets(&org_id, &affected, &user_id).await;
     crate::feed::publish(
         &state,
         &org_id,
@@ -2768,10 +2787,8 @@ async fn delete_workspace_member(
         .store
         .remove_workspace_member(&org_id, &workspace_id, &user_id, context)
         .await?;
-    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id);
-    for session_id in affected {
-        state.chat_hub.revoke_user_tickets(&session_id, &user_id);
-    }
+    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id).await;
+    state.chat_hub.revoke_user_tickets(&org_id, &affected, &user_id).await;
     crate::feed::publish(
         &state,
         &org_id,
@@ -2986,10 +3003,8 @@ async fn leave_workspace(
         .store
         .leave_workspace(&org_id, &workspace_id, &user_id, successor.as_deref(), context)
         .await?;
-    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id);
-    for session_id in affected {
-        state.chat_hub.revoke_user_tickets(&session_id, &user_id);
-    }
+    state.canvas_hub.revoke_user_tickets(&org_id, Some(&workspace_id), &user_id).await;
+    state.chat_hub.revoke_user_tickets(&org_id, &affected, &user_id).await;
     // The leaver's own frame resyncs their scope; the workspace frame tells
     // the roster's other readers, including a successor whose seat changed.
     crate::feed::publish(&state, &org_id, crate::feed::FeedFrame::membership(&user_id, None));

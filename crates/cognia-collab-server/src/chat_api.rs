@@ -25,8 +25,10 @@ use crate::chat_store::{
     NewSharedSession, RunWrite,
 };
 use crate::object_layer::{parse_byte_range, ObjectError, ObjectPurpose, ObjectRecord, ObjectStatus, StreamWrite};
-use crate::socket_hub::{Channels, Expiring, TicketBook};
+use crate::peers::{PeerLink, PeerMessage};
+use crate::socket_hub::Channels;
 use crate::store::{AuthorizationAuditEvent, StoreError};
+use crate::stream_tickets::{Revocation, StreamTicket, TicketBook, TicketError, TicketHolder, TicketStore};
 use cognia_tenant_auth::{OrgRole, WorkspaceCapability};
 #[cfg(test)]
 use cognia_tenant_auth::WorkspaceRole;
@@ -52,7 +54,7 @@ type LiveFrame = serde_json::Value;
 
 const MAX_PENDING_TICKETS: usize = 8_192;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SocketTicket {
     org_id: String,
     session_id: String,
@@ -60,13 +62,14 @@ struct SocketTicket {
     expires_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum AttachmentTicketAction {
     Upload,
     Download,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AttachmentTicket {
     org_id: String,
     session_id: String,
@@ -76,13 +79,31 @@ struct AttachmentTicket {
     expires_at: i64,
 }
 
-impl Expiring for SocketTicket {
+impl StreamTicket for SocketTicket {
+    fn holder(&self) -> TicketHolder<'_> {
+        TicketHolder {
+            org_id: &self.org_id,
+            user_id: &self.user_id,
+            workspace_id: None,
+            session_id: Some(&self.session_id),
+        }
+    }
+
     fn expires_at(&self) -> i64 {
         self.expires_at
     }
 }
 
-impl Expiring for AttachmentTicket {
+impl StreamTicket for AttachmentTicket {
+    fn holder(&self) -> TicketHolder<'_> {
+        TicketHolder {
+            org_id: &self.org_id,
+            user_id: &self.user_id,
+            workspace_id: None,
+            session_id: Some(&self.session_id),
+        }
+    }
+
     fn expires_at(&self) -> i64 {
         self.expires_at
     }
@@ -91,8 +112,11 @@ impl Expiring for AttachmentTicket {
 type SessionRedactions = Arc<Mutex<Option<HashSet<String>>>>;
 type RunMessages = HashMap<(String, String, String), (HashSet<String>, i64)>;
 
-/// Session streams plus the tickets that open them, on the shared hub pieces
-/// (`socket_hub.rs`, ADR-0206).
+const SOCKET_TICKET_KIND: &str = "st_";
+const ATTACHMENT_TICKET_KIND: &str = "att_";
+const TICKET_KINDS: &[&str] = &[SOCKET_TICKET_KIND, ATTACHMENT_TICKET_KIND];
+
+/// Session streams plus the tickets that open them.
 pub struct ChatHub {
     channels: Channels<String, SessionEvent>,
     live_channels: Channels<String, LiveFrame>,
@@ -100,24 +124,74 @@ pub struct ChatHub {
     redacted: SyncMutex<HashMap<(String, String), SessionRedactions>>,
     tickets: TicketBook<SocketTicket>,
     attachment_tickets: TicketBook<AttachmentTicket>,
+    ticket_store: Arc<dyn TicketStore>,
+    peers: Arc<PeerLink>,
 }
 
-impl Default for ChatHub {
-    fn default() -> Self {
+impl ChatHub {
+    pub(crate) fn new(ticket_store: Arc<dyn TicketStore>, peers: Arc<PeerLink>) -> Self {
         Self {
             channels: Channels::new(256),
             live_channels: Channels::new(32),
             run_messages: SyncMutex::new(HashMap::new()),
             redacted: SyncMutex::new(HashMap::new()),
-            tickets: TicketBook::new("st_", MAX_PENDING_TICKETS),
-            attachment_tickets: TicketBook::new("att_", MAX_PENDING_TICKETS),
+            tickets: TicketBook::new(SOCKET_TICKET_KIND, MAX_PENDING_TICKETS, ticket_store.clone()),
+            attachment_tickets: TicketBook::new(ATTACHMENT_TICKET_KIND, MAX_PENDING_TICKETS, ticket_store.clone()),
+            ticket_store,
+            peers,
         }
     }
-}
 
-impl ChatHub {
-    fn sender(&self, session_id: &str) -> broadcast::Sender<SessionEvent> {
-        self.channels.sender(&session_id.to_owned())
+    /// Send a committed event to everybody in its conversation, on every
+    /// server. A redaction goes through [`ChatHub::broadcast_event`].
+    fn publish(&self, org_id: &str, event: SessionEvent) {
+        self.peers.tell(|| PeerMessage::Chat { org_id: org_id.to_owned(), event: event.clone() });
+        self.deliver_event(event);
+    }
+
+    fn deliver_event(&self, event: SessionEvent) {
+        let session_id = event.session_id.clone();
+        self.channels.publish(&session_id, event);
+    }
+
+    fn publish_live(&self, session_id: &str, frame: LiveFrame) {
+        self.peers.tell(|| PeerMessage::Live { session_id: session_id.to_owned(), frame: frame.clone() });
+        self.deliver_live(session_id, frame);
+    }
+
+    /// Send a typing frame to this server's sockets only.
+    pub(crate) fn deliver_live(&self, session_id: &str, frame: LiveFrame) {
+        self.live_channels.publish(&session_id.to_owned(), frame);
+    }
+
+    /// Send an event committed on another server to this server's sockets.
+    pub(crate) async fn deliver(&self, org_id: &str, event: SessionEvent) {
+        let held = (event.kind == "message.redacted")
+            .then(|| self.redacted.lock().get(&(org_id.to_owned(), event.session_id.clone())).cloned())
+            .flatten();
+        let Some(held) = held else {
+            // Nothing read yet: whoever asks next reads the committed rows.
+            self.deliver_event(event);
+            return;
+        };
+        let mut redacted = held.lock().await;
+        if let (Some(redacted), Some(target)) = (redacted.as_mut(), redaction_target(&event)) {
+            redacted.insert(target.to_owned());
+        }
+        self.deliver_event(event);
+    }
+
+    pub(crate) fn close_session(&self, session_id: &str) {
+        let session_id = session_id.to_owned();
+        self.channels.close(&session_id);
+        self.live_channels.close(&session_id);
+    }
+
+    /// Events may have been missed, redactions among them.
+    pub(crate) fn close_streams(&self) {
+        self.redacted.lock().clear();
+        self.channels.close_all();
+        self.live_channels.close_all();
     }
 
     fn prune_idle(&self) {
@@ -203,64 +277,71 @@ impl ChatHub {
                     store.redacted_message_ids(org_id, &event.session_id),
                 )
                 .await?;
-            if let Some(target) = event
-                .payload
-                .get("targetMessageId")
-                .and_then(serde_json::Value::as_str)
-            {
+            if let Some(target) = redaction_target(&event) {
                 redacted.insert(target.to_owned());
             }
             // Egress takes this same lock, even if the redaction is still queued.
-            let _ = self.sender(&event.session_id).send(event);
+            self.publish(org_id, event);
             drop(redacted);
             self.prune_idle();
         } else {
-            let _ = self.sender(&event.session_id).send(event);
+            self.publish(org_id, event);
         }
         Ok(())
     }
 
-    fn issue_ticket(&self, ticket: SocketTicket) -> Result<String, ChatFailure> {
+    async fn issue_ticket(&self, ticket: SocketTicket) -> Result<String, ChatFailure> {
         // Expiry is assigned by this service, so it also captures issuance time.
         let now = ticket.expires_at.saturating_sub(SOCKET_TICKET_TTL_MS);
-        self.tickets
-            .issue(ticket, now)
-            .map_err(|_| ChatFailure::TicketCapacity)
+        self.tickets.issue(&ticket, now).await.map_err(ticket_failure)
     }
 
-    fn consume_ticket(&self, value: &str, now: i64) -> Option<SocketTicket> {
-        self.tickets.consume(value, now)
+    async fn consume_ticket(&self, org_id: &str, value: &str, now: i64) -> Result<Option<SocketTicket>, ChatFailure> {
+        self.tickets.consume(org_id, value, now).await.map_err(ChatFailure::Store)
     }
 
-    fn issue_attachment_ticket(&self, ticket: AttachmentTicket) -> Result<String, ChatFailure> {
+    async fn issue_attachment_ticket(&self, ticket: AttachmentTicket) -> Result<String, ChatFailure> {
         let now = ticket.expires_at.saturating_sub(ATTACHMENT_TICKET_TTL_MS);
-        self.attachment_tickets
-            .issue(ticket, now)
-            .map_err(|_| ChatFailure::TicketCapacity)
+        self.attachment_tickets.issue(&ticket, now).await.map_err(ticket_failure)
     }
 
-    fn consume_attachment_ticket(
+    /// A ticket for the other action is refused and spent all the same.
+    async fn consume_attachment_ticket(
         &self,
+        org_id: &str,
         value: &str,
         action: AttachmentTicketAction,
         now: i64,
-    ) -> Option<AttachmentTicket> {
-        self.attachment_tickets
-            .consume_if(value, now, |ticket| ticket.action == action)
+    ) -> Result<Option<AttachmentTicket>, ChatFailure> {
+        let ticket = self.attachment_tickets.consume(org_id, value, now).await.map_err(ChatFailure::Store)?;
+        Ok(ticket.filter(|ticket| ticket.action == action))
     }
 
-    pub(crate) fn revoke_user_tickets(&self, session_id: &str, user_id: &str) {
-        self.tickets
-            .revoke(|ticket| ticket.session_id == session_id && ticket.user_id == user_id);
-        self.attachment_tickets
-            .revoke(|ticket| ticket.session_id == session_id && ticket.user_id == user_id);
+    /// Drop somebody's tickets for these conversations.
+    pub(crate) async fn revoke_user_tickets(&self, org_id: &str, session_ids: &[String], user_id: &str) {
+        if session_ids.is_empty() {
+            return;
+        }
+        crate::stream_tickets::revoke(
+            self.ticket_store.as_ref(), org_id, TICKET_KINDS, Revocation::SessionMember { user_id, session_ids },
+        ).await;
     }
 
-    fn revoke_session_tickets(&self, session_id: &str) {
-        self.tickets
-            .revoke(|ticket| ticket.session_id == session_id);
-        self.attachment_tickets
-            .revoke(|ticket| ticket.session_id == session_id);
+    async fn revoke_session_tickets(&self, org_id: &str, session_id: &str) {
+        crate::stream_tickets::revoke(
+            self.ticket_store.as_ref(), org_id, TICKET_KINDS, Revocation::Session { session_id },
+        ).await;
+    }
+}
+
+fn redaction_target(event: &SessionEvent) -> Option<&str> {
+    event.payload.get("targetMessageId").and_then(serde_json::Value::as_str)
+}
+
+fn ticket_failure(error: TicketError) -> ChatFailure {
+    match error {
+        TicketError::Capacity => ChatFailure::TicketCapacity,
+        TicketError::Store(error) => ChatFailure::Store(error),
     }
 }
 
@@ -921,7 +1002,7 @@ async fn patch_session(
             .await
             .map_err(ChatFailure::Store)?;
         if updated.room_settings_revision != before.room_settings_revision {
-            let _ = state.chat_hub.sender(&session_id).send(session_updated_event(
+            state.chat_hub.publish(&org_id, session_updated_event(
                 &session_id,
                 &member.user_id,
                 updated.room_settings_revision,
@@ -953,7 +1034,7 @@ async fn patch_session(
         .await
         .map_err(ChatFailure::Store)?;
     if updated.policy_revision != before.policy_revision {
-        let _ = state.chat_hub.sender(&session_id).send(policy_event(
+        state.chat_hub.publish(&org_id, policy_event(
             &session_id,
             &member.user_id,
             (state.now)(),
@@ -997,8 +1078,8 @@ async fn delete_session(
         )
         .await
         .map_err(ChatFailure::Store)?;
-    state.chat_hub.revoke_session_tickets(&session_id);
-    let _ = state.chat_hub.sender(&session_id).send(policy_event(
+    state.chat_hub.revoke_session_tickets(&org_id, &session_id).await;
+    state.chat_hub.publish(&org_id, policy_event(
         &session_id,
         "session-deleting",
         (state.now)(),
@@ -1168,7 +1249,7 @@ async fn put_member(
         )
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&session_id).send(policy_event(
+    state.chat_hub.publish(&org_id, policy_event(
         &session_id,
         &body.user_id,
         (state.now)(),
@@ -1233,11 +1314,7 @@ async fn patch_member(
         )
         .await
         .map_err(ChatFailure::Store)?;
-    let _ =
-        state
-            .chat_hub
-            .sender(&session_id)
-            .send(policy_event(&session_id, &user_id, (state.now)()));
+    state.chat_hub.publish(&org_id, policy_event(&session_id, &user_id, (state.now)()));
     Ok(Json(member))
 }
 
@@ -1273,12 +1350,8 @@ async fn remove_member(
         .remove_member(&org_id, &session_id, &user_id, &actor.user_id, (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    state.chat_hub.revoke_user_tickets(&session_id, &user_id);
-    let _ =
-        state
-            .chat_hub
-            .sender(&session_id)
-            .send(policy_event(&session_id, &user_id, (state.now)()));
+    state.chat_hub.revoke_user_tickets(&org_id, std::slice::from_ref(&session_id), &user_id).await;
+    state.chat_hub.publish(&org_id, policy_event(&session_id, &user_id, (state.now)()));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1437,7 +1510,7 @@ async fn accept_invite(
         )
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&invite.session_id).send(policy_event(
+    state.chat_hub.publish(&org_id, policy_event(
         &invite.session_id,
         &membership.user_id,
         (state.now)(),
@@ -1463,7 +1536,7 @@ async fn accept_targeted_invite(
         .accept_targeted_invite(&org_id, &invite_id, grant.user_id.as_str(), (state.now)())
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&invite.session_id).send(policy_event(
+    state.chat_hub.publish(&org_id, policy_event(
         &invite.session_id,
         &membership.user_id,
         (state.now)(),
@@ -2161,10 +2234,7 @@ async fn reclaim_session_ownership(
         .reclaim_session_ownership(&org_id, &session_id, actor.user_id.as_str(), now, audit)
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state
-        .chat_hub
-        .sender(&session_id)
-        .send(policy_event(&session_id, actor.user_id.as_str(), now));
+    state.chat_hub.publish(&org_id, policy_event(&session_id, actor.user_id.as_str(), now));
     Ok(Json(member))
 }
 
@@ -2635,7 +2705,7 @@ async fn create_stream_ticket(
         session_id,
         user_id: member.user_id,
         expires_at,
-    })?;
+    }).await?;
     Ok(Json(TicketResponse { ticket, expires_at }))
 }
 
@@ -2656,9 +2726,10 @@ async fn stream_events(
         .ok_or(ChatFailure::Unauthorized)?;
     let ticket = state
         .chat_hub
-        .consume_ticket(ticket_value, (state.now)())
+        .consume_ticket(&org_id, ticket_value, (state.now)())
+        .await?
         .ok_or(ChatFailure::Gone)?;
-    if ticket.org_id != org_id || ticket.session_id != session_id {
+    if ticket.session_id != session_id {
         return Err(ChatFailure::Hidden);
     }
     if state.chat_store.effective_member(&org_id, &session_id, &ticket.user_id).await.map_err(ChatFailure::Store)?.is_none() {
@@ -3161,7 +3232,7 @@ async fn enqueue_run_input(
         .append_session_event(NewSessionEvent {
             tool_detail_revision: None,
             id: format!("evt_{}", Uuid::new_v4().simple()),
-            org_id,
+            org_id: org_id.clone(),
             workspace_id: session.workspace_id,
             session_id: session_id.clone(),
             kind: "run.queued".into(),
@@ -3174,7 +3245,7 @@ async fn enqueue_run_input(
         })
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&session_id).send(event);
+    state.chat_hub.publish(&org_id, event);
     Ok((StatusCode::CREATED, Json(item)))
 }
 
@@ -3231,7 +3302,7 @@ async fn steer_run(
         .append_session_event(NewSessionEvent {
             tool_detail_revision: None,
             id: format!("evt_{}", Uuid::new_v4().simple()),
-            org_id,
+            org_id: org_id.clone(),
             workspace_id: session.workspace_id,
             session_id: session_id.clone(),
             kind: "run.steered".into(),
@@ -3244,7 +3315,7 @@ async fn steer_run(
         })
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&session_id).send(event.clone());
+    state.chat_hub.publish(&org_id, event.clone());
     Ok(Json(event))
 }
 
@@ -3346,10 +3417,7 @@ async fn post_run_live(
         }
         // Cache is filled only by append_run_event. Lookup-only requests cannot grow it.
     }
-    state
-        .chat_hub
-        .live_channels
-        .publish(&session_id, body.frame);
+    state.chat_hub.publish_live(&session_id, body.frame);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3433,7 +3501,7 @@ async fn append_run_event(
             NewSessionEvent {
                 tool_detail_revision: body.tool_detail_revision,
                 id: format!("evt_{}", Uuid::new_v4().simple()),
-                org_id,
+                org_id: org_id.clone(),
                 workspace_id: session.workspace_id,
                 session_id: session_id.clone(),
                 kind: body.kind,
@@ -3466,7 +3534,7 @@ async fn append_run_event(
     } else if matches!(event.kind.as_str(), "run.completed" | "run.failed") {
         state.chat_hub.run_messages.lock().remove(&key);
     }
-    let _ = state.chat_hub.sender(&session_id).send(event.clone());
+    state.chat_hub.publish(&org_id, event.clone());
     Ok((StatusCode::CREATED, Json(event)))
 }
 
@@ -3550,7 +3618,7 @@ async fn create_approval(
         .append_session_event(NewSessionEvent {
             tool_detail_revision: None,
             id: format!("evt_{}", Uuid::new_v4().simple()),
-            org_id,
+            org_id: org_id.clone(),
             workspace_id: session.workspace_id.clone(),
             session_id: session_id.clone(),
             kind: "approval.requested".into(),
@@ -3569,7 +3637,7 @@ async fn create_approval(
         })
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&session_id).send(event);
+    state.chat_hub.publish(&org_id, event);
     deliver_approval_request(&state, &session, &approval).await;
     Ok((StatusCode::CREATED, Json(approval)))
 }
@@ -3694,7 +3762,7 @@ async fn resolve_approval(
         .append_session_event(NewSessionEvent {
             tool_detail_revision: None,
             id: format!("evt_{}", Uuid::new_v4().simple()),
-            org_id,
+            org_id: org_id.clone(),
             workspace_id: session.workspace_id,
             session_id: session_id.clone(),
             kind: "approval.resolved".into(),
@@ -3711,7 +3779,7 @@ async fn resolve_approval(
         })
         .await
         .map_err(ChatFailure::Store)?;
-    let _ = state.chat_hub.sender(&session_id).send(event);
+    state.chat_hub.publish(&org_id, event);
     Ok(Json(resolved))
 }
 
@@ -3777,8 +3845,8 @@ async fn create_attachment(
         user_id: member.user_id.clone(),
         action: AttachmentTicketAction::Upload,
         expires_at,
-    })?;
-    let attachment = state
+    }).await?;
+    let created = state
         .chat_store
         .create_attachment(NewChatAttachment {
             id: attachment_id.clone(),
@@ -3796,11 +3864,14 @@ async fn create_attachment(
             created_by_user_id: member.user_id.clone(),
             now,
         })
-        .await
-        .map_err(|error| {
-            state.chat_hub.attachment_tickets.discard(&ticket);
-            ChatFailure::Store(error)
-        })?;
+        .await;
+    let attachment = match created {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            state.chat_hub.attachment_tickets.discard(&org_id, &ticket).await;
+            return Err(ChatFailure::Store(error));
+        }
+    };
     Ok((
         StatusCode::CREATED,
         Json(AttachmentTicketResponse {
@@ -3986,7 +4057,7 @@ async fn issue_attachment_ticket(
         user_id: member.user_id,
         action,
         expires_at,
-    })?;
+    }).await?;
     Ok(AttachmentTicketResponse {
         attachment,
         ticket,
@@ -4041,11 +4112,13 @@ async fn authorize_attachment_ticket(
     let ticket = state
         .chat_hub
         .consume_attachment_ticket(
+            org_id,
             attachment_ticket_header(headers).unwrap_or_default(),
             action,
             (state.now)(),
         )
-        .filter(|ticket| ticket.org_id == org_id && ticket.attachment_id == attachment_id)
+        .await?
+        .filter(|ticket| ticket.attachment_id == attachment_id)
         .ok_or(ChatFailure::Unauthorized)?;
     let (session, member) = state
         .chat_store
@@ -5080,39 +5153,6 @@ mod tests {
         assert!(rows(CY).await.is_empty());
     }
 
-    #[test]
-    fn issuing_tickets_reclaims_expired_unused_credentials() {
-        let hub = ChatHub::default();
-        hub.issue_ticket(SocketTicket {
-            org_id: "org".into(),
-            session_id: "session".into(),
-            user_id: "user".into(),
-            expires_at: 1,
-        })
-        .unwrap();
-        hub.issue_ticket(SocketTicket {
-            org_id: "org".into(),
-            session_id: "session".into(),
-            user_id: "user".into(),
-            expires_at: SOCKET_TICKET_TTL_MS + 1,
-        })
-        .unwrap();
-        assert_eq!(hub.tickets.len(), 1);
-
-        for expires_at in [1, ATTACHMENT_TICKET_TTL_MS + 1] {
-            hub.issue_attachment_ticket(AttachmentTicket {
-                org_id: "org".into(),
-                session_id: "session".into(),
-                attachment_id: "attachment".into(),
-                user_id: "user".into(),
-                action: AttachmentTicketAction::Upload,
-                expires_at,
-            })
-            .unwrap();
-        }
-        assert_eq!(hub.attachment_tickets.len(), 1);
-    }
-
     #[tokio::test]
     async fn idle_stream_releases_its_subscription_when_the_peer_closes() {
         use std::sync::Arc;
@@ -5123,15 +5163,15 @@ mod tests {
             cognia_tenant_auth::grant::GrantSigner::new(&[7; 32]).unwrap(),
             Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
         );
-        let sender = state.chat_hub.sender("session");
-        let subscription = sender.clone();
+        let hub = state.chat_hub.clone();
+        let session = "session".to_owned();
         let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
         let ended = Arc::new(std::sync::Mutex::new(Some(ended_tx)));
         let app = Router::new().route(
             "/stream",
             get(move |ws: WebSocketUpgrade| {
                 let state = state.clone();
-                let receiver = subscription.subscribe();
+                let receiver = state.chat_hub.channels.subscribe(&"session".to_owned());
                 let ended = ended.clone();
                 async move {
                     ws.on_upgrade(move |socket| async move {
@@ -5162,13 +5202,13 @@ mod tests {
             response.push(client.read_u8().await.unwrap());
         }
         assert!(response.starts_with(b"HTTP/1.1 101"));
-        assert_eq!(sender.receiver_count(), 1);
+        assert!(hub.channels.has_subscribers(&session));
         // A client close frame must be masked, including an empty payload.
         client.write_all(&[0x88, 0x80, 0, 0, 0, 0]).await.unwrap();
         let finished = tokio::time::timeout(std::time::Duration::from_secs(1), ended_rx).await;
         server.abort();
         assert!(finished.is_ok(), "idle socket retained its server task");
-        assert_eq!(sender.receiver_count(), 0);
+        assert!(!hub.channels.has_subscribers(&session));
     }
 
     #[tokio::test]
@@ -5410,8 +5450,8 @@ mod tests {
             let (state, grant) = notification_fixture().await;
             state.store.set_org_member(NOTICE_ORG, ADA, OrgRole::Owner, revocation_context()).await.unwrap();
             state.chat_store.put_member(NOTICE_ORG, "session", "workspace", BOB, SessionRole::Member, false, false, ADA, 2).await.unwrap();
-            let ticket = state.chat_hub.issue_ticket(SocketTicket { org_id: NOTICE_ORG.into(), session_id: "session".into(), user_id: BOB.into(), expires_at: SOCKET_TICKET_TTL_MS + 10 }).unwrap();
-            let attachment_ticket = state.chat_hub.issue_attachment_ticket(AttachmentTicket { org_id: NOTICE_ORG.into(), session_id: "session".into(), user_id: BOB.into(), attachment_id: "attachment".into(), action: AttachmentTicketAction::Download, expires_at: ATTACHMENT_TICKET_TTL_MS + 10 }).unwrap();
+            let ticket = state.chat_hub.issue_ticket(SocketTicket { org_id: NOTICE_ORG.into(), session_id: "session".into(), user_id: BOB.into(), expires_at: SOCKET_TICKET_TTL_MS + 10 }).await.unwrap();
+            let attachment_ticket = state.chat_hub.issue_attachment_ticket(AttachmentTicket { org_id: NOTICE_ORG.into(), session_id: "session".into(), user_id: BOB.into(), attachment_id: "attachment".into(), action: AttachmentTicketAction::Download, expires_at: ATTACHMENT_TICKET_TTL_MS + 10 }).await.unwrap();
             let path = if mutation == "offboard" { format!("/v1/orgs/{NOTICE_ORG}/members/{BOB}") } else { format!("/v1/orgs/{NOTICE_ORG}/workspaces/workspace/members/{BOB}") };
             let body = if mutation == "demote" { Body::from(r#"{"role":"viewer","reason":"demote"}"#) } else { Body::empty() };
             let request = Request::builder().method(if mutation == "demote" { "PATCH" } else { "DELETE" }).uri(path)
@@ -5420,8 +5460,8 @@ mod tests {
             let response = crate::router(state.clone()).oneshot(request).await.unwrap();
             assert_eq!(response.status(), StatusCode::NO_CONTENT, "{mutation}");
             assert_eq!(feed.try_recv().unwrap(), crate::feed::FeedFrame::membership(BOB, if mutation == "offboard" { None } else { Some("workspace") }));
-            assert!(state.chat_hub.consume_ticket(&ticket, 10).is_none());
-            assert!(state.chat_hub.consume_attachment_ticket(&attachment_ticket, AttachmentTicketAction::Download, 10).is_none());
+            assert!(state.chat_hub.consume_ticket(NOTICE_ORG, &ticket, 10).await.unwrap().is_none());
+            assert!(state.chat_hub.consume_attachment_ticket(NOTICE_ORG, &attachment_ticket, AttachmentTicketAction::Download, 10).await.unwrap().is_none());
         }
     }
 
@@ -5477,7 +5517,7 @@ mod tests {
         let app = Router::new().route("/stream", get(move |ws: WebSocketUpgrade| {
             let state = stream_state.clone();
             async move {
-                let receiver = state.chat_hub.sender("session").subscribe();
+                let receiver = state.chat_hub.channels.subscribe(&"session".to_owned());
                 ws.on_upgrade(move |socket| stream_loop(socket, state, SocketTicket {
                     org_id: NOTICE_ORG.into(), session_id: "session".into(), user_id: BOB.into(), expires_at: i64::MAX,
                 }, receiver))
@@ -5494,49 +5534,67 @@ mod tests {
         assert!(matches!(closed, Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))))));
     }
 
-    #[test]
-    fn ticket_capacity_rejects_new_credentials_without_invalidating_live_ones() {
-        let hub = ChatHub::default();
-        let socket = SocketTicket {
-            org_id: "org".into(),
-            session_id: "session".into(),
-            user_id: "user".into(),
-            expires_at: SOCKET_TICKET_TTL_MS + 1,
-        };
-        let attachment = AttachmentTicket {
-            org_id: "org".into(),
-            session_id: "session".into(),
-            user_id: "user".into(),
-            attachment_id: "attachment".into(),
-            action: AttachmentTicketAction::Upload,
-            expires_at: ATTACHMENT_TICKET_TTL_MS + 1,
-        };
-        let first_socket = hub.tickets.issue(socket.clone(), 0).unwrap();
-        let first_attachment = hub.attachment_tickets.issue(attachment.clone(), 0).unwrap();
-        for _ in 1..MAX_PENDING_TICKETS {
-            hub.tickets.issue(socket.clone(), 0).unwrap();
-            hub.attachment_tickets.issue(attachment.clone(), 0).unwrap();
+    /// What the tests of the link between servers need of this hub.
+    impl ChatHub {
+        pub(crate) fn publish_for_test(&self, org_id: &str, event: SessionEvent) {
+            self.publish(org_id, event);
         }
-        assert!(matches!(
-            hub.issue_ticket(socket.clone()),
-            Err(ChatFailure::TicketCapacity)
-        ));
-        assert!(matches!(
-            hub.issue_attachment_ticket(attachment.clone()),
-            Err(ChatFailure::TicketCapacity)
-        ));
-        assert_eq!(
-            ChatFailure::TicketCapacity.into_response().status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-        assert!(hub.consume_ticket(&first_socket, 1).is_some());
-        assert!(hub
-            .consume_attachment_ticket(&first_attachment, AttachmentTicketAction::Upload, 1)
-            .is_some());
-        assert!(hub.issue_ticket(socket).is_ok());
-        assert!(hub.issue_attachment_ticket(attachment).is_ok());
-        assert_eq!(hub.tickets.len(), MAX_PENDING_TICKETS);
-        assert_eq!(hub.attachment_tickets.len(), MAX_PENDING_TICKETS);
+
+        pub(crate) fn publish_live_for_test(&self, session_id: &str, frame: LiveFrame) {
+            self.publish_live(session_id, frame);
+        }
+
+        pub(crate) fn subscribe_live_for_test(&self, session_id: &str) -> broadcast::Receiver<LiveFrame> {
+            self.live_channels.subscribe(&session_id.to_owned())
+        }
+
+        /// What this server holds redacted, read from `stored` if it holds nothing.
+        pub(crate) async fn seed_redactions_for_test(&self, org_id: &str, session_id: &str, stored: &[&str]) -> Vec<String> {
+            let stored = stored.iter().map(|id| (*id).to_owned()).collect();
+            let held = self.redacted_set(org_id, session_id, async { Ok(stored) }).await.unwrap();
+            let mut held: Vec<String> = held.iter().cloned().collect();
+            held.sort();
+            held
+        }
+    }
+
+    fn hub() -> ChatHub {
+        ChatHub::new(Arc::new(crate::stream_tickets::InMemoryTicketStore::default()), Arc::new(PeerLink::default()))
+    }
+
+    #[tokio::test]
+    async fn a_ticket_outlives_its_time_by_nothing_and_the_mint_time_is_its_own() {
+        let hub = hub();
+        let socket = |expires_at| SocketTicket {
+            org_id: "org".into(),
+            session_id: "session".into(),
+            user_id: "user".into(),
+            expires_at,
+        };
+        let value = hub.issue_ticket(socket(20)).await.unwrap();
+        assert!(hub.consume_ticket("org", &value, 20).await.unwrap().is_none());
+        let value = hub.issue_ticket(socket(20)).await.unwrap();
+        assert!(hub.consume_ticket("org", &value, 19).await.unwrap().is_some());
+        assert_eq!(ticket_failure(TicketError::Capacity).into_response().status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn attachment_tickets_are_action_bound_and_single_use() {
+        let hub = hub();
+        let ticket = hub
+            .issue_attachment_ticket(AttachmentTicket {
+                org_id: "org".into(),
+                session_id: "session".into(),
+                attachment_id: "attachment".into(),
+                user_id: "user".into(),
+                action: AttachmentTicketAction::Upload,
+                expires_at: 20,
+            })
+            .await
+            .unwrap();
+        for action in [AttachmentTicketAction::Download, AttachmentTicketAction::Upload] {
+            assert!(hub.consume_attachment_ticket("org", &ticket, action, 10).await.unwrap().is_none());
+        }
     }
 
     #[test]
@@ -5552,30 +5610,6 @@ mod tests {
         assert!(
             !authorize_session_action(None, member_removal_action("member", "member"), 1).allowed
         );
-    }
-
-    #[test]
-    fn socket_tickets_are_single_use_and_expire() {
-        let hub = ChatHub::default();
-        let value = hub
-            .issue_ticket(SocketTicket {
-                org_id: "org".into(),
-                session_id: "ses".into(),
-                user_id: "usr".into(),
-                expires_at: 20,
-            })
-            .unwrap();
-        assert!(hub.consume_ticket(&value, 10).is_some());
-        assert!(hub.consume_ticket(&value, 10).is_none());
-        let expired = hub
-            .issue_ticket(SocketTicket {
-                org_id: "org".into(),
-                session_id: "ses".into(),
-                user_id: "usr".into(),
-                expires_at: 20,
-            })
-            .unwrap();
-        assert!(hub.consume_ticket(&expired, 20).is_none());
     }
 
     #[test]
@@ -5598,27 +5632,6 @@ mod tests {
         ));
         headers.insert("x-cognia-collab-protocol", HeaderValue::from_static("2"));
         assert!(require_shared_chat_protocol(&headers).is_ok());
-    }
-
-    #[test]
-    fn attachment_tickets_are_action_bound_and_single_use() {
-        let hub = ChatHub::default();
-        let ticket = hub
-            .issue_attachment_ticket(AttachmentTicket {
-                org_id: "org".into(),
-                session_id: "session".into(),
-                attachment_id: "attachment".into(),
-                user_id: "user".into(),
-                action: AttachmentTicketAction::Upload,
-                expires_at: 20,
-            })
-            .unwrap();
-        assert!(hub
-            .consume_attachment_ticket(&ticket, AttachmentTicketAction::Download, 10)
-            .is_none());
-        assert!(hub
-            .consume_attachment_ticket(&ticket, AttachmentTicketAction::Upload, 10)
-            .is_none());
     }
 
     #[test]
@@ -5695,7 +5708,7 @@ mod tests {
     #[tokio::test]
     async fn redaction_prune_evicts_idle_sessions_but_keeps_subscribers_and_pending_seeds() {
         let (state, _) = notification_fixture().await;
-        let active = state.chat_hub.sender("active").subscribe();
+        let active = state.chat_hub.channels.subscribe(&"active".to_owned());
         for session in ["active", "idle"] {
             drop(
                 state
@@ -5816,7 +5829,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
             serde_json::to_string(&before).unwrap(),
             serde_json::to_string(&original).unwrap()
         );
-        let mut receiver = state.chat_hub.sender("session").subscribe();
+        let mut receiver = state.chat_hub.channels.subscribe(&"session".to_owned());
         let mut headers = HeaderMap::new();
         headers.insert("authorization", grant(ADA).parse().unwrap());
         headers.insert("x-cognia-collab-protocol", "2".parse().unwrap());
@@ -5840,9 +5853,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         correction.payload = serde_json::json!({"targetMessageId":"secret","parts":[{"type":"text","text":"raw correction"}]});
         state
             .chat_hub
-            .sender("session")
-            .send(correction.clone())
-            .unwrap();
+            .publish(NOTICE_ORG, correction.clone());
         let projected = state
             .chat_hub
             .project_stream_event(state.chat_store.as_ref(), NOTICE_ORG, correction)
@@ -5862,7 +5873,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
             serde_json::json!({"messageId":"secret","redacted":true})
         );
         // A fresh hub seeds persisted tombstones, including events queued before redaction.
-        let restarted = ChatHub::default()
+        let restarted = hub()
             .project_stream_event(state.chat_store.as_ref(), NOTICE_ORG, original)
             .await
             .unwrap();
@@ -6781,6 +6792,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
                 user_id: ADA.into(),
                 expires_at: 30_010,
             })
+            .await
             .unwrap();
         let app = routes().with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6847,9 +6859,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         let event = policy_event("session", ADA, 10);
         state
             .chat_hub
-            .sender("session")
-            .send(event.clone())
-            .unwrap();
+            .publish(NOTICE_ORG, event.clone());
         assert_eq!(
             socket_json(&mut v1).await,
             serde_json::to_value(&event).unwrap()
@@ -6984,9 +6994,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         } else {
             state
                 .chat_hub
-                .sender("session")
-                .send(event.clone())
-                .unwrap();
+                .publish(NOTICE_ORG, event.clone());
         }
         tokio::time::timeout(std::time::Duration::from_secs(1), sending.notified())
             .await
@@ -7148,9 +7156,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         let event = policy_event("session", ADA, 10);
         state
             .chat_hub
-            .sender("session")
-            .send(event.clone())
-            .unwrap();
+            .publish(NOTICE_ORG, event.clone());
         assert_eq!(
             loop_json(&mut v1).await,
             serde_json::to_value(&event).unwrap()
@@ -7231,9 +7237,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         let event = policy_event("session", ADA, 10);
         state
             .chat_hub
-            .sender("session")
-            .send(event.clone())
-            .unwrap();
+            .publish(NOTICE_ORG, event.clone());
         start.notify_one();
         let mut saw_event = false;
         let mut saw_latest = false;
@@ -7253,9 +7257,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
         assert!(saw_event && saw_latest);
         state
             .chat_hub
-            .sender("session")
-            .send(event.clone())
-            .unwrap();
+            .publish(NOTICE_ORG, event.clone());
         assert_eq!(
             loop_json(&mut socket).await,
             serde_json::json!({"type":"event","event":event})
@@ -7281,9 +7283,7 @@ id: "created".into(), org_id: NOTICE_ORG.into(), workspace_id: "workspace".into(
             if notice {
                 state
                     .chat_hub
-                    .sender("session")
-                    .send(policy_event("session", ADA, 11))
-                    .unwrap();
+                    .publish(NOTICE_ORG, policy_event("session", ADA, 11));
             }
             let timeout = if notice {
                 std::time::Duration::from_millis(100)

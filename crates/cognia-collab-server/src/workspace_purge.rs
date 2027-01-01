@@ -40,7 +40,7 @@ pub async fn sweep_retired_workspaces(
                 Ok(Some(seats)) => {
                     purged += 1;
                     for user_id in &seats {
-                        state.canvas_hub.revoke_user_tickets(org_id, Some(workspace_id), user_id);
+                        state.canvas_hub.revoke_user_tickets(org_id, Some(workspace_id), user_id).await;
                         feed::publish(state, org_id, FeedFrame::membership(user_id, None));
                         feed::publish(state, org_id, FeedFrame::membership(user_id, Some(workspace_id)));
                     }
