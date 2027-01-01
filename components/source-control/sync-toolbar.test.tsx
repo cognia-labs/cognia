@@ -117,6 +117,14 @@ describe("SyncToolbar", () => {
     await user.click(screen.getByTestId("sync-menu"))
   }
 
+  it("joins what leads it and the sync button into one control", () => {
+    renderToolbar(makeActions(), { lead: <button data-testid="lead-slot">main</button> })
+    const group = screen.getByTestId("lead-slot").closest("[data-slot=button-group]")
+    expect(group).toContainElement(screen.getByTestId("sync-primary"))
+    expect(group).toContainElement(screen.getByTestId("sync-menu"))
+    expect(group).not.toContainElement(screen.getByTestId("sync-more"))
+  })
+
   describe("primary action", () => {
     it.each([
       [{ ahead: 0, behind: 0 }, "fetch"],

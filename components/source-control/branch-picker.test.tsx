@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { HOVER_REVEAL_REQUIRED_VARIANTS } from "@/lib/ui/hover-reveal"
 import { BranchPicker } from "./branch-picker"
 import { useGitStore } from "@/stores/git/git-store"
 import enSourceControl from "@/i18n/messages/en/sourceControl.json"
@@ -97,6 +98,25 @@ describe("BranchPicker", () => {
   it("does not offer merge for the current branch", () => {
     render(<BranchPicker branches={branches} actions={makeActions()} />)
     expect(screen.queryByTestId("branch-merge-main")).not.toBeInTheDocument()
+  })
+
+  it("marks the branch in use instead of greying it out", () => {
+    render(<BranchPicker branches={branches} actions={makeActions()} />)
+    const current = screen.getByTestId("branch-item-main")
+    expect(within(current).getByRole("img", { name: "Current branch" })).toBeInTheDocument()
+    expect(current.className).toContain("data-[disabled=true]:opacity-100")
+    expect(
+      within(screen.getByTestId("branch-item-feature")).queryByTestId("branch-current")
+    ).not.toBeInTheDocument()
+  })
+
+  it("keeps a row's own actions reachable without a hover", () => {
+    render(<BranchPicker branches={branches} actions={makeActions()} />)
+    const actions = screen.getByTestId("branch-actions-feature")
+    for (const variant of HOVER_REVEAL_REQUIRED_VARIANTS.groupBase)
+      expect(actions.className).toContain(variant)
+    // The arrow keys move the list's own selection, not focus.
+    expect(actions.className).toContain("group-data-[selected=true]/branch:opacity-100")
   })
 
   it("creates a branch from the footer input", async () => {

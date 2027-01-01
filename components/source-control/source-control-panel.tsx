@@ -21,7 +21,7 @@ import {
   GitBranchIcon,
   RefreshCwIcon,
   ScanSearchIcon,
-  SlidersHorizontalIcon,
+  Settings2Icon,
   SparklesIcon,
 } from "lucide-react"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
@@ -343,6 +343,23 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
     setTimelineOpen(true)
   }
 
+  const changeCount = status
+    ? status.merge.length + status.staged.length + status.changes.length
+    : 0
+  const listShown = view === "changes" && status !== null
+  const notices = (
+    <>
+      <SequencerBanner
+        operation={repoState?.operationInProgress ?? null}
+        openConflicts={status?.merge.length ?? 0}
+        actions={actions}
+      />
+      <NetworkOperationBanner actions={actions} />
+      <StaleStatusBanner message={loadError && status ? loadError : null} onRetry={refreshSafely} />
+      <WriteUnavailableBanner />
+    </>
+  )
+
   return (
     <div
       ref={panelRef}
@@ -365,6 +382,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 : candidate === "agents"
                   ? BotIcon
                   : GitBranchIcon,
+            ...(candidate === "changes" && changeCount > 0 ? { count: changeCount } : {}),
             testId: `sc-view-${candidate}`,
           })),
           value: view,
@@ -385,19 +403,46 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
           },
         ]}
         actions={
-          <div className="flex min-w-0 items-center gap-1">
-            {/* Which tree the panel reads, first among the controls and after
-                the title. A panel that silently retargets is worse than one
-                that needs a click: the user reads a diff believing they know
-                which tree it is, so the chip says which folder, whether it is
-                a worktree alias, and whether it is following the conversation
-                or pinned. Both are popovers, so they sit with the actions
-                rather than in the header's (non-interactive) status chip. */}
+          // Which branch, and what it needs next, read as one control: the
+          // branch, its sync, and the rest of what can be done to it.
+          <SyncToolbar
+            dense={isNarrow}
+            actions={actions}
+            lead={
+              <BranchHeader
+                variant="outline"
+                branch={status?.branch ?? null}
+                ahead={status?.ahead ?? 0}
+                behind={status?.behind ?? 0}
+                branches={branches}
+                actions={actions}
+                showCounts={false}
+                className="h-8 max-w-52"
+              />
+            }
+            onOpenStash={() => setStashOpen(true)}
+            onOpenTimeline={() => openTimelineFor(null)}
+            onOpenRemotes={() => setRemoteOpen(true)}
+            onOpenTags={() => setTagOpen(true)}
+            onOpenRecovery={() => setRecoveryOpen(true)}
+            onOpenCompare={() => setCompareOpen(true)}
+            onOpenWorktrees={() => setWorktreesOpen(true)}
+            onOpenStacks={() => setStacksOpen(true)}
+            onRefresh={refreshSafely}
+          />
+        }
+        controls={
+          <>
+            {/* Which tree the panel reads. A panel that silently retargets is
+                worse than one that needs a click: the user reads a diff
+                believing they know which tree it is, so the chip says which
+                folder, whether it is a worktree alias, and whether it is
+                following the conversation or pinned. */}
             <div
-              // Capped against the HEADER's width (it is a size container):
-              // the actions do not shrink, so an uncapped long folder name
-              // would push the rest of the row past the edge.
-              className="flex min-w-0 max-w-[30cqw] items-center gap-1.5 overflow-hidden"
+              // Capped against the HEADER's width (it is a size container), so
+              // a long folder name truncates instead of scrolling the settings
+              // button out of sight.
+              className="flex min-w-0 max-w-[40cqw] items-center gap-1.5 overflow-hidden"
               data-testid="sc-repo-context"
             >
               {rootSwitcher}
@@ -416,29 +461,6 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                     })}
               />
             </div>
-            <span aria-hidden className="mx-0.5 h-4 w-px bg-border/80" />
-            <BranchHeader
-              branch={status?.branch ?? null}
-              ahead={status?.ahead ?? 0}
-              behind={status?.behind ?? 0}
-              branches={branches}
-              actions={actions}
-              showCounts={false}
-              className="max-w-44 border border-border/70 bg-background/60"
-            />
-            <SyncToolbar
-              dense={isNarrow}
-              actions={actions}
-              onOpenStash={() => setStashOpen(true)}
-              onOpenTimeline={() => openTimelineFor(null)}
-              onOpenRemotes={() => setRemoteOpen(true)}
-              onOpenTags={() => setTagOpen(true)}
-              onOpenRecovery={() => setRecoveryOpen(true)}
-              onOpenCompare={() => setCompareOpen(true)}
-              onOpenWorktrees={() => setWorktreesOpen(true)}
-              onOpenStacks={() => setStacksOpen(true)}
-              onRefresh={refreshSafely}
-            />
             <Popover>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -450,7 +472,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                       aria-label={t("viewSettings.label")}
                       data-testid="sc-view-settings-trigger"
                     >
-                      <SlidersHorizontalIcon className="size-3.5" />
+                      <Settings2Icon className="size-3.5" />
                       {!prefsIsDefault && (
                         <Badge
                           className="absolute right-1 top-1 size-1.5 rounded-full p-0"
@@ -466,14 +488,12 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 <SourceControlViewSettings />
               </PopoverContent>
             </Popover>
-          </div>
+          </>
         }
       />
 
-      <SequencerBanner operation={repoState?.operationInProgress ?? null} actions={actions} />
-      <NetworkOperationBanner actions={actions} />
-      <StaleStatusBanner message={loadError && status ? loadError : null} onRetry={refreshSafely} />
-      <WriteUnavailableBanner />
+      {/* With a list on screen the notices head that list: they are about it. */}
+      {listShown ? null : <div className="flex max-w-3xl shrink-0 flex-col">{notices}</div>}
 
       {!status && loadingStatus ? (
         <div
@@ -547,21 +567,27 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 groupResizeBehavior={isNarrow ? undefined : "preserve-pixel-size"}
               >
                 {status && (
-                  <ChangesView
-                    rootDir={rootDir}
-                    status={status}
-                    actions={actions}
-                    committing={committing}
-                    selectedPath={selectedPath}
-                    onSelectFile={(path, staged) => selectFile(path, staged)}
-                    onViewHistory={(path) => openTimelineFor(path)}
-                    onViewBlame={(path) => setBlameTarget({ path })}
-                    onRestore={(path, staged) => setRestoreTarget({ path, staged })}
-                    onOpenHistory={() => openTimelineFor(null)}
-                  />
+                  <div className="flex h-full min-h-0 flex-col">
+                    {notices}
+                    <div className="min-h-0 flex-1">
+                      <ChangesView
+                        rootDir={rootDir}
+                        status={status}
+                        actions={actions}
+                        committing={committing}
+                        compactCommit={isNarrow}
+                        selectedPath={selectedPath}
+                        onSelectFile={(path, staged) => selectFile(path, staged)}
+                        onViewHistory={(path) => openTimelineFor(path)}
+                        onViewBlame={(path) => setBlameTarget({ path })}
+                        onRestore={(path, staged) => setRestoreTarget({ path, staged })}
+                        onOpenHistory={() => openTimelineFor(null)}
+                      />
+                    </div>
+                  </div>
                 )}
               </ResizablePanel>
-              <ResizableHandle withHandle />
+              <ResizableHandle withHandle className="bg-border" />
               {/* Side by side the diff takes whatever the list leaves, so it
                   names no default of its own; stacked, both halves do. */}
               <ResizablePanel

@@ -32,7 +32,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import type { GitStashEntry } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
@@ -100,7 +99,7 @@ export function StashPanel({ open, onOpenChange, rootDir, stashes, actions }: St
               onCheckedChange={(v) => setKeepIndex(Boolean(v))}
               data-testid="stash-keep-index"
             />
-            <Label className="cursor-pointer">{t("stash.keepIndex")}</Label>
+            {t("stash.keepIndex")}
           </label>
           <Button
             onClick={() => void doPush()}
@@ -213,7 +212,7 @@ function StashRow({
         <Button
           size="icon"
           variant="ghost"
-          className="size-6 text-destructive"
+          className="size-6 text-muted-foreground hover:text-destructive"
           aria-label={t("stash.drop")}
           title={t("stash.drop")}
           onClick={onDrop}

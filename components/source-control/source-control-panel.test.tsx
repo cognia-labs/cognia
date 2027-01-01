@@ -311,8 +311,10 @@ jest.mock("./sync-toolbar", () => ({
     onOpenCompare,
     onOpenWorktrees,
     onRefresh,
-  }: Record<string, () => void>) => (
+    lead,
+  }: Record<string, () => void> & { lead?: React.ReactNode }) => (
     <div data-testid="sync-toolbar-stub">
+      {lead}
       <button type="button" onClick={onOpenStash} data-testid="open-stash-stub">
         stash
       </button>
@@ -370,7 +372,7 @@ jest.mock("./clone-repository-dialog", () => ({
     ) : null,
 }))
 
-import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react"
+import { act, fireEvent, render as rtlRender, screen, within } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import userEvent from "@testing-library/user-event"
 import {
@@ -668,6 +670,30 @@ describe("SourceControlPanel", () => {
     expect(screen.getByTestId("sequencer-abort")).toBeInTheDocument()
   })
 
+  it("heads the change list with what stopped, and the page where there is no list", () => {
+    act(() =>
+      useGitStore.getState().setRepoState({
+        isRepo: true,
+        rootDir: "/repo",
+        detachedHead: false,
+        operationInProgress: "merge",
+      })
+    )
+    render(<SourceControlPanel />)
+    const list = screen.getByTestId("resizable-panel-sc-changes")
+    expect(within(list).getByTestId("sequencer-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("sc-view-browse"))
+    expect(screen.getAllByTestId("sequencer-banner")).toHaveLength(1)
+  })
+
+  it("counts the changed files on the tab and keeps the branch with its sync", () => {
+    render(<SourceControlPanel />)
+    expect(screen.getByTestId("sc-view-changes")).toHaveTextContent("2")
+    expect(
+      within(screen.getByTestId("sync-toolbar-stub")).getByTestId("branch-header-stub")
+    ).toBeInTheDocument()
+  })
+
   it("hides the sequencer banner when idle", () => {
     render(<SourceControlPanel />)
     expect(screen.queryByTestId("sequencer-banner")).not.toBeInTheDocument()
@@ -935,6 +961,12 @@ describe("SourceControlPanel", () => {
       })
     )
     render(<SourceControlPanel />)
+    // A file is still conflicted: Git would refuse, so Continue waits for it.
+    expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
+    act(() => {
+      const { status, setStatus } = useGitStore.getState()
+      setStatus({ ...status!, merge: [] })
+    })
     fireEvent.click(screen.getByTestId("sequencer-continue"))
     fireEvent.click(screen.getByTestId("sequencer-abort"))
     expect(actionCfg.sequencerContinue).toHaveBeenCalled()

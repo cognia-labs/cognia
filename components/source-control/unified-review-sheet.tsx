@@ -116,21 +116,24 @@ export function UnifiedReviewSheet({
           <SheetDescription>{t("description")}</SheetDescription>
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1">
-          <div className="space-y-4 p-4">
+          <div className="divide-y">
             {status ? (
-              <section className="space-y-2 rounded-md border p-3">
+              <section className="space-y-2 p-4">
                 <Label className="text-xs">{t("commitSection")}</Label>
-                <CommitBox
-                  rootDir={rootDir}
-                  status={status}
-                  committing={committing}
-                  actions={actions}
-                  openPullRequest={activeSessionId ? { sessionId: activeSessionId } : {}}
-                />
+                {/* It pads itself for the change list; here it lines up with the rest. */}
+                <div className="-mx-2">
+                  <CommitBox
+                    rootDir={rootDir}
+                    status={status}
+                    committing={committing}
+                    actions={actions}
+                    openPullRequest={activeSessionId ? { sessionId: activeSessionId } : {}}
+                  />
+                </div>
               </section>
             ) : null}
 
-            <section className="space-y-3 rounded-md border p-3">
+            <section className="space-y-3 p-4">
               <Label className="text-xs">{t("scope")}</Label>
               <div>
                 <ReviewScopePicker
@@ -149,13 +152,13 @@ export function UnifiedReviewSheet({
               <div className="space-y-2">
                 <Label className="text-xs">{t("roots")}</Label>
                 {needsRefs && (
-                  <p className="text-[10px] text-muted-foreground">{t("perRootRefs")}</p>
+                  <p className="text-[11px] text-muted-foreground">{t("perRootRefs")}</p>
                 )}
                 {workspace.availableRoots.map((repositoryRoot) => {
                   const state = workspace.rootState(repositoryRoot)
                   const selected = workspace.selectedRoots.has(repositoryRoot)
                   return (
-                    <div key={repositoryRoot} className="space-y-1.5 rounded border p-2">
+                    <div key={repositoryRoot} className="space-y-1.5 rounded-lg border bg-card p-2">
                       <label className="flex items-center gap-2 text-xs">
                         <Checkbox
                           checked={selected}
@@ -213,16 +216,16 @@ export function UnifiedReviewSheet({
               </Button>
             </section>
 
-            <section className="space-y-2 rounded-md border p-3">
+            <section className="space-y-2 p-4">
               <Label className="text-xs">{t("files")}</Label>
-              <p className="text-[10px] text-muted-foreground">{t("hunkHint")}</p>
+              <p className="text-[11px] text-muted-foreground">{t("hunkHint")}</p>
               {workspace.unavailableRoots.map((root) => (
-                <p key={root.repositoryRoot} className="text-xs text-amber-600" role="status">
+                <p key={root.repositoryRoot} className="text-xs text-warning-ink" role="status">
                   {t(`unavailable.${root.reason}`, { root: root.repositoryRoot })}
                 </p>
               ))}
               {workspace.staleCommentCount > 0 && (
-                <p className="text-xs text-amber-600" role="status">
+                <p className="text-xs text-warning-ink" role="status">
                   {t("staleComments", { count: workspace.staleCommentCount })}
                 </p>
               )}
@@ -251,7 +254,7 @@ export function UnifiedReviewSheet({
               onDraftPr={setDraftPr}
             />
 
-            <section className="space-y-2 rounded-md border p-3">
+            <section className="space-y-2 p-4">
               <Label className="text-xs">{t("draft")}</Label>
               <Textarea
                 aria-label={t("summary")}
@@ -261,7 +264,7 @@ export function UnifiedReviewSheet({
               />
               {workspace.publishBlock && (
                 <div
-                  className="flex items-center justify-between gap-2 text-xs text-amber-600"
+                  className="flex items-center justify-between gap-2 text-xs text-warning-ink"
                   role="status"
                 >
                   <span>
@@ -297,7 +300,7 @@ export function UnifiedReviewSheet({
 
             {workspace.error && (
               <div
-                className="flex items-center justify-between gap-2 text-xs text-destructive"
+                className="flex items-center justify-between gap-2 px-4 py-3 text-xs text-destructive"
                 role="alert"
               >
                 <span>{t("error", { message: workspace.error })}</span>
@@ -337,7 +340,7 @@ function FileRow({
   const selected = workspace.selectedFiles.has(key)
 
   return (
-    <div className="space-y-2 rounded-md border p-2">
+    <div className="space-y-2 rounded-lg border bg-card p-2">
       <div className="flex items-center gap-2">
         <Checkbox
           checked={selected}
@@ -423,7 +426,7 @@ function RepositoriesSection({
   const roots = [...workspace.selectedRoots]
 
   return (
-    <section className="space-y-2 rounded-md border p-3">
+    <section className="space-y-2 p-4">
       <Label className="text-xs">{t("repositories")}</Label>
       <p className="text-xs text-muted-foreground">
         {t("auth", { state: t(`authStates.${workspace.auth}`) })}
@@ -457,7 +460,7 @@ function RepositoriesSection({
       {roots.map((repositoryRoot) => {
         const state = workspace.rootState(repositoryRoot)
         return (
-          <div key={repositoryRoot} className="space-y-1 rounded border p-2 text-xs">
+          <div key={repositoryRoot} className="space-y-1 rounded-lg border bg-card p-2 text-xs">
             <p className="break-all font-mono">{repositoryRoot}</p>
             <p className="text-muted-foreground">
               {t("auth", { state: t(`authStates.${workspace.authForRoot(repositoryRoot)}`) })}
@@ -528,7 +531,7 @@ function DeliveryReport({ workspace }: { workspace: ReviewWorkspace }) {
   if (!delivery) return null
 
   return (
-    <div className="space-y-1.5 rounded border p-2" role="status">
+    <div className="space-y-1.5 rounded-lg border bg-card p-2" role="status">
       <p className="text-xs font-medium">{t("delivery.title")}</p>
       {delivery.legs.length === 0 && (
         <p className="text-xs text-muted-foreground">{t("delivery.nothingToSend")}</p>
@@ -537,7 +540,7 @@ function DeliveryReport({ workspace }: { workspace: ReviewWorkspace }) {
         <LegRow key={leg.repositoryRoot} leg={leg} />
       ))}
       {workspace.uncertain.length > 0 && (
-        <p className="text-xs text-amber-600">
+        <p className="text-xs text-warning-ink">
           {t("delivery.uncertain", { count: workspace.uncertain.length })}
         </p>
       )}

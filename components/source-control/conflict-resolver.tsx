@@ -13,12 +13,14 @@
  * and hand-written text stays available to copy. The Host checks the same.
  */
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import type { editor as MonacoEditor } from "monaco-editor"
 import { useTheme } from "next-themes"
 import { useTranslations } from "next-intl"
+import { GitCompareIcon, PencilLineIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ButtonGroup } from "@/components/ui/button-group"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useCopy } from "@/hooks/ui/use-copy"
@@ -48,6 +50,8 @@ import type {
   GitConflictStages,
 } from "@cognia/plugin-contract/types/git/index"
 import { ConflictBlocksView } from "./conflict-blocks-view"
+import { DiffLoading } from "./diff-viewer"
+import { FileIdentity } from "./file-identity"
 
 const MonacoDiff = dynamic(
   () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),
@@ -69,7 +73,7 @@ interface ConflictResolverProps {
   conflict: GitConflict
   onResolve?: (resolution: ConflictResolution) => Promise<GitActionResult>
   /**
-   * `touch` for the phone's drawer: the path gets its own line, the three
+   * `touch` for the phone's drawer, which names the file itself: the three
    * accept buttons share the row at a 44px tap height, and the diff renders
    * inline, since two columns of code do not fit in 375px.
    */
@@ -84,6 +88,7 @@ export function ConflictResolver({
 }: ConflictResolverProps) {
   const touch = density === "touch"
   const t = useTranslations("sourceControl")
+  const wholeFileLabel = useId()
   const { resolvedTheme } = useTheme()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null)
@@ -215,52 +220,68 @@ export function ConflictResolver({
     [touch]
   )
 
+  const wholeFile = cn("h-7 px-2.5", touch && "min-h-11 flex-1")
+  const tool = cn("text-muted-foreground hover:text-foreground", touch ? "size-11" : "size-7")
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="conflict-resolver">
-      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
-        <span
-          className={cn("mr-2 truncate text-xs font-medium", touch && "basis-full")}
-          title={conflict.path}
-        >
-          {conflict.path}
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={() => void resolve({ side: "ours" })}
-          disabled={disabled}
-          data-testid="accept-ours"
-        >
-          {oursAbsent ? t("conflicts.acceptOursDelete") : t("conflicts.acceptOurs")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={() => void resolve({ side: "theirs" })}
-          disabled={disabled}
-          data-testid="accept-theirs"
-        >
-          {theirsAbsent ? t("conflicts.acceptTheirsDelete") : t("conflicts.acceptTheirs")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={acceptBoth}
-          disabled={disabled || !canMergeText || view === "text"}
-          data-testid="accept-both"
-        >
-          {t("conflicts.acceptBoth")}
-        </Button>
+      <div
+        className={cn(
+          "@container/diff flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-2 py-1",
+          touch ? "min-h-12" : "min-h-10"
+        )}
+        data-testid="conflict-toolbar"
+      >
+        {/* The phone's drawer already names the file in its title. */}
+        {touch ? null : (
+          <div className="flex min-w-[min(100%,10rem)] flex-1">
+            <FileIdentity path={conflict.path} />
+          </div>
+        )}
+        <div className={cn("flex items-center gap-1.5", touch && "w-full")}>
+          <span id={wholeFileLabel} className="shrink-0 text-xs text-muted-foreground">
+            {t("conflicts.wholeFile")}
+          </span>
+          <ButtonGroup className={cn("gap-px", touch && "flex-1")} aria-labelledby={wholeFileLabel}>
+            <Button
+              size="xs"
+              variant="outline"
+              className={wholeFile}
+              onClick={() => void resolve({ side: "ours" })}
+              disabled={disabled}
+              data-testid="accept-ours"
+            >
+              {oursAbsent ? t("conflicts.acceptOursDelete") : t("conflicts.acceptOurs")}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              className={wholeFile}
+              onClick={() => void resolve({ side: "theirs" })}
+              disabled={disabled}
+              data-testid="accept-theirs"
+            >
+              {theirsAbsent ? t("conflicts.acceptTheirsDelete") : t("conflicts.acceptTheirs")}
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              className={wholeFile}
+              onClick={acceptBoth}
+              disabled={disabled || !canMergeText || view === "text"}
+              data-testid="accept-both"
+            >
+              {t("conflicts.acceptBoth")}
+            </Button>
+          </ButtonGroup>
+        </div>
         {canMergeText && onResolve ? (
-          <>
+          <div className={cn("flex items-center gap-1", touch && "w-full")}>
             {view === "text" ? (
               <Button
-                size="sm"
+                size="xs"
                 variant="ghost"
-                className={cn("text-xs", touch ? "min-h-11" : "h-6")}
+                className={cn(touch && "min-h-11 px-3")}
                 disabled={resolving}
                 onClick={() => updateDraft({ text: null })}
                 data-testid="cancel-edit-merged"
@@ -271,32 +292,36 @@ export function ConflictResolver({
               <>
                 {merge ? (
                   <Button
-                    size="sm"
+                    size="icon"
                     variant="ghost"
-                    className={cn("text-xs", touch ? "min-h-11" : "h-6")}
+                    className={cn(tool, comparing && "bg-accent text-foreground")}
                     aria-pressed={comparing}
+                    aria-label={comparing ? t("conflicts.showSpots") : t("conflicts.compare")}
+                    title={comparing ? t("conflicts.showSpots") : t("conflicts.compare")}
                     onClick={() => setComparing((on) => !on)}
                     data-testid="conflict-compare"
                   >
-                    {comparing ? t("conflicts.showSpots") : t("conflicts.compare")}
+                    <GitCompareIcon className="size-3.5" />
                   </Button>
                 ) : null}
                 <Button
-                  size="sm"
+                  size="icon"
                   variant="ghost"
-                  className={cn("text-xs", touch ? "min-h-11" : "h-6")}
+                  className={tool}
                   disabled={resolving}
+                  aria-label={t("conflicts.editMerged")}
+                  title={t("conflicts.editMerged")}
                   onClick={editText}
                   data-testid="edit-merged"
                 >
-                  {t("conflicts.editMerged")}
+                  <PencilLineIcon className="size-3.5" />
                 </Button>
               </>
             )}
             {merge || view === "text" ? (
               <Button
-                size="sm"
-                className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
+                size="xs"
+                className={cn("h-7 px-3", touch && "min-h-11 flex-1")}
                 disabled={disabled || unfinished}
                 onClick={() =>
                   void resolve({
@@ -308,12 +333,12 @@ export function ConflictResolver({
                 {t("conflicts.saveMerged")}
               </Button>
             ) : null}
-          </>
+          </div>
         ) : null}
       </div>
       {draft.earlier !== null ? (
         <div
-          className="flex flex-wrap items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+          className="flex flex-wrap items-center gap-2 border-b bg-warning/12 px-3 py-1.5 text-xs"
           role="status"
           data-testid="conflict-outdated-draft"
         >
@@ -393,6 +418,7 @@ export function ConflictResolver({
               language={languageFromPath(conflict.path)}
               theme={COGNIA_ACTIVE_THEME_ID}
               options={options}
+              loading={<DiffLoading />}
               onMount={(editor, monaco) => {
                 editorRef.current = editor
                 guardDiffEditorModelDisposal(editor)

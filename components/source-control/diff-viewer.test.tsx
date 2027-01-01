@@ -341,11 +341,10 @@ describe("DiffViewer", () => {
           hunkActions={[{ icon: "stage", label: "Stage Hunk", onClick }]}
         />
       )
-      const stage = screen.getByRole("button", { name: "Stage Hunk" })
-      // Nothing picked yet: the action has no target.
-      expect(stage).toBeDisabled()
+      // Nothing picked yet: the action has no target, so it is not offered.
+      expect(screen.queryByRole("button", { name: "Stage Hunk" })).not.toBeInTheDocument()
       act(() => mockCursorListener?.({ position: { lineNumber: 20 } }))
-      fireEvent.click(stage)
+      fireEvent.click(screen.getByRole("button", { name: "Stage Hunk" }))
       expect(onClick).toHaveBeenCalledWith(hunk2)
     })
 
@@ -358,8 +357,9 @@ describe("DiffViewer", () => {
           hunkActions={[{ icon: "stage", label: "Stage Hunk", onClick: jest.fn() }]}
         />
       )
-      expect(screen.getByTestId("hunk-stage")).toHaveClass("size-11")
       expect(screen.getByTestId("hunk-next")).toHaveClass("size-11")
+      fireEvent.click(screen.getByTestId("hunk-next"))
+      expect(screen.getByTestId("hunk-stage")).toHaveClass("size-11")
       expect(screen.getByTestId("diff-toolbar")).toHaveClass("min-h-12")
     })
 

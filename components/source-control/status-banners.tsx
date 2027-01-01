@@ -1,11 +1,13 @@
 "use client"
 
 /**
- * The strips that sit between the Source Control header and its body.
+ * What Source Control has to say about the repository as a whole: small
+ * blocks at the top of the change list they are about (or of the page, where
+ * there is no list), each with its way out on it.
  *
  *  - `SequencerBanner`: a merge, rebase, cherry-pick or revert stopped
  *    half-way. Continue and Abort are the only ways out, so they live on the
- *    strip itself rather than in a menu.
+ *    notice itself rather than in a menu.
  *  - `NetworkOperationBanner`: a fetch, pull, push or sync that is taking a
  *    while. Says how far Git has got and offers to stop it.
  *  - `StaleStatusBanner`: a refresh failed while an earlier snapshot is still
@@ -18,15 +20,14 @@
  * rebase stopped on a conflict left it with no way to continue or abort and a
  * failed refresh looked identical to a clean one.
  *
- * Both slide open and closed (height + opacity) instead of shoving the body
+ * They slide open and closed (height + opacity) instead of shoving the list
  * down by a full row in one frame; under reduced motion they snap.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion } from "motion/react"
-import { AlertTriangleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { AlertTriangleIcon, GitMergeIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
@@ -40,8 +41,8 @@ import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command
 
 type Density = "compact" | "touch"
 
-/** Height-and-opacity reveal shared by both strips. */
-function Reveal({ show, id, children }: { show: boolean; id: string; children: React.ReactNode }) {
+/** Height-and-opacity reveal shared by every notice. */
+function Reveal({ show, id, children }: { show: boolean; id: string; children: ReactNode }) {
   const transition = useReducedMotionTransition(mobileTransition("fast"))
   return (
     <AnimatePresence initial={false}>
@@ -61,54 +62,134 @@ function Reveal({ show, id, children }: { show: boolean; id: string; children: R
   )
 }
 
+type NoticeTone = "neutral" | "warning" | "danger"
+
+const NOTICE_TONE: Record<NoticeTone, { surface: string; icon: string }> = {
+  neutral: { surface: "bg-(--control-fill)", icon: "text-muted-foreground" },
+  warning: { surface: "bg-warning/12", icon: "text-warning-ink" },
+  danger: { surface: "bg-destructive/8", icon: "text-destructive" },
+}
+
+/**
+ * One notice: a small tinted block that sits with what it is about, instead of
+ * a band across the page. What happened, one line of detail, what to do.
+ */
+function Notice({
+  tone = "neutral",
+  icon,
+  title,
+  detail,
+  detailTitle,
+  actions,
+  role,
+  density,
+  testId,
+}: {
+  tone?: NoticeTone
+  icon: ReactNode
+  title: ReactNode
+  detail?: ReactNode
+  /** The detail in full, for a line that had to be cut. */
+  detailTitle?: string
+  actions?: ReactNode
+  role: "status" | "alert"
+  density: Density
+  testId: string
+}) {
+  const touch = density === "touch"
+  return (
+    <div className={cn("px-2 pt-2", touch && "px-3")}>
+      <div
+        role={role}
+        data-tone={tone}
+        className={cn(
+          "flex items-center gap-2.5 rounded-lg py-1.5 pr-1.5 pl-2.5 text-xs",
+          touch && "flex-wrap",
+          NOTICE_TONE[tone].surface
+        )}
+        data-testid={testId}
+      >
+        <span aria-hidden className={cn("flex shrink-0 [&_svg]:size-3.5", NOTICE_TONE[tone].icon)}>
+          {icon}
+        </span>
+        <div className={cn("min-w-0 flex-1", touch && "basis-32")}>
+          <p className="truncate leading-4 font-medium">{title}</p>
+          {detail ? (
+            <p className="truncate text-[11px] leading-4 text-muted-foreground" title={detailTitle}>
+              {detail}
+            </p>
+          ) : null}
+        </div>
+        {actions ? <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div> : null}
+      </div>
+    </div>
+  )
+}
+
 interface SequencerBannerProps {
   operation: GitOperationKind | null
+  /**
+   * Files still in conflict. Git refuses to continue until there are none, so
+   * Continue waits for it too.
+   */
+  openConflicts: number
   actions: Pick<UseGitActionsResult, "sequencerContinue" | "sequencerAbort"> &
     Partial<Pick<UseGitActionsResult, "can">>
   density?: Density
 }
 
-export function SequencerBanner({ operation, actions, density = "compact" }: SequencerBannerProps) {
+export function SequencerBanner({
+  operation,
+  openConflicts,
+  actions,
+  density = "compact",
+}: SequencerBannerProps) {
   const t = useTranslations("sourceControl")
   const busy = useGitStore((s) => s.ops.sequence)
   const can = actions.can ?? (() => true)
   const touch = density === "touch"
+  const button = touch ? "h-11 px-3.5" : "h-7 px-2.5"
 
   return (
     <Reveal show={operation !== null} id="sequencer">
-      <Alert
-        className={cn("rounded-none border-x-0 border-t-0 px-3", touch ? "py-2" : "py-1.5")}
-        data-testid="sequencer-banner"
-      >
-        <AlertDescription
-          className={cn("flex min-w-0 items-center gap-2 text-xs", touch && "flex-wrap")}
-        >
-          <span className={cn("min-w-0 flex-1", touch ? "basis-full" : "truncate")}>
-            {operation ? t(`sequencer.inProgress.${operation}` as never) : null}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            className={cn("text-xs", touch ? "h-9 flex-1" : "h-6")}
-            onClick={() => void actions.sequencerContinue()}
-            disabled={busy || !can("git_sequencer_continue")}
-            data-testid="sequencer-continue"
-          >
-            {busy ? <Spinner className="size-3" /> : null}
-            {t("sequencer.continue")}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className={cn("text-xs text-destructive", touch ? "h-9 flex-1" : "h-6")}
-            onClick={() => void actions.sequencerAbort()}
-            disabled={busy || !can("git_sequencer_abort")}
-            data-testid="sequencer-abort"
-          >
-            {t("sequencer.abort")}
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <Notice
+        tone="warning"
+        role="status"
+        density={density}
+        testId="sequencer-banner"
+        icon={<GitMergeIcon />}
+        title={operation ? t(`sequencer.inProgress.${operation}` as never) : null}
+        detail={
+          openConflicts > 0
+            ? t("sequencer.openConflicts", { count: openConflicts })
+            : t("sequencer.ready")
+        }
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={cn("text-xs text-muted-foreground hover:text-destructive", button)}
+              onClick={() => void actions.sequencerAbort()}
+              disabled={busy || !can("git_sequencer_abort")}
+              data-testid="sequencer-abort"
+            >
+              {t("sequencer.abort")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className={cn("text-xs", button)}
+              onClick={() => void actions.sequencerContinue()}
+              disabled={busy || openConflicts > 0 || !can("git_sequencer_continue")}
+              data-testid="sequencer-continue"
+            >
+              {busy ? <Spinner className="size-3" /> : null}
+              {t("sequencer.continue")}
+            </Button>
+          </>
+        }
+      />
     </Reveal>
   )
 }
@@ -180,31 +261,27 @@ export function NetworkOperationBanner({
 
   return (
     <Reveal show={visible && entry !== undefined} id="network">
-      <Alert
+      <Notice
         role="status"
-        className={cn("rounded-none border-x-0 border-t-0 px-3", touch ? "py-2" : "py-1.5")}
-        data-testid="sc-network-banner"
-      >
-        <Spinner className="size-3.5" />
-        <AlertDescription className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate">
-            {entry ? t(`sync.running.${entry.op as NetworkOp}`) : null}
-            {activity && status?.percent != null ? (
-              <span
-                className="ml-2 tabular-nums text-muted-foreground"
-                data-testid="sc-network-progress"
-              >
-                {t("sync.progress", {
-                  activity: t(`sync.activity.${activity}` as never),
-                  percent: status.percent,
-                })}
-              </span>
-            ) : null}
-          </span>
+        density={density}
+        testId="sc-network-banner"
+        icon={<Spinner />}
+        title={entry ? t(`sync.running.${entry.op as NetworkOp}`) : null}
+        detail={
+          activity && status?.percent != null ? (
+            <span className="tabular-nums" data-testid="sc-network-progress">
+              {t("sync.progress", {
+                activity: t(`sync.activity.${activity}` as never),
+                percent: status.percent,
+              })}
+            </span>
+          ) : null
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
-            className={cn("shrink-0 px-2 text-xs", touch ? "h-9" : "h-6")}
+            className={cn("shrink-0 px-2.5 text-xs", touch ? "h-11" : "h-7")}
             disabled={stopping || !can("git_operation_cancel")}
             onClick={() => {
               if (!id) return
@@ -215,8 +292,8 @@ export function NetworkOperationBanner({
           >
             {t(stopping ? "sync.stopping" : "sync.stop")}
           </Button>
-        </AlertDescription>
-      </Alert>
+        }
+      />
     </Reveal>
   )
 }
@@ -238,28 +315,28 @@ export function StaleStatusBanner({
 
   return (
     <Reveal show={message !== null} id="stale">
-      <Alert
-        variant="destructive"
-        className={cn("rounded-none border-x-0 border-t-0 px-3", touch ? "py-2" : "py-1.5")}
-        data-testid="sc-load-error-banner"
-      >
-        <AlertTriangleIcon className="size-3.5 shrink-0 text-destructive" />
-        <AlertDescription className="flex min-w-0 items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate text-muted-foreground" title={message ?? ""}>
-            {t("repository.stale", { message: message ?? "" })}
-          </span>
+      <Notice
+        tone="danger"
+        role="alert"
+        density={density}
+        testId="sc-load-error-banner"
+        icon={<AlertTriangleIcon />}
+        title={t("repository.stale")}
+        detail={message}
+        detailTitle={message ?? undefined}
+        actions={
           <Button
             size="sm"
             variant="ghost"
-            className={cn("shrink-0 px-2 text-xs", touch ? "h-9" : "h-6")}
+            className={cn("shrink-0 px-2.5 text-xs", touch ? "h-11" : "h-7")}
             onClick={onRetry}
             data-testid="sc-load-error-retry"
           >
-            <RefreshCwIcon className="size-3" />
+            <RefreshCwIcon className="size-3.5" />
             {t("repository.retry")}
           </Button>
-        </AlertDescription>
-      </Alert>
+        }
+      />
     </Reveal>
   )
 }
@@ -280,19 +357,17 @@ export function WriteUnavailableBanner({ density = "compact" }: { density?: Dens
 
   return (
     <Reveal show={!verdict.available} id="write-unavailable">
-      <Alert
-        role="status"
-        className={cn(
-          "rounded-none border-x-0 border-t-0 bg-muted/40 px-3",
-          touch ? "py-2" : "py-1.5"
-        )}
-        data-testid="sc-write-unavailable-banner"
-      >
-        <LockIcon className="size-3.5 shrink-0" />
-        <AlertDescription className="text-xs text-muted-foreground">
-          {verdict.reason}
-        </AlertDescription>
-      </Alert>
+      <div className={cn("px-2 pt-2", touch && "px-3")}>
+        {/* A sentence, not a title: it is the whole notice, so it may wrap. */}
+        <p
+          role="status"
+          className="flex gap-2.5 rounded-lg bg-(--control-fill) px-2.5 py-2 text-xs text-muted-foreground"
+          data-testid="sc-write-unavailable-banner"
+        >
+          <LockIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+          <span className="min-w-0">{verdict.reason}</span>
+        </p>
+      </div>
     </Reveal>
   )
 }

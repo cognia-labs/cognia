@@ -56,7 +56,8 @@
     "search": "搜索分支…",
     "stackParent": "基于 {name}",
     "switch": "切换分支",
-    "title": "分支"
+    "title": "分支",
+    "current": "当前分支"
   },
   "clone": {
     "authHelp": "请先通过 Git 凭据管理器或 SSH Agent 登录，然后重试。",
@@ -102,7 +103,6 @@
     "commitAll": "全部提交（{count} 个文件）",
     "commitCount": "提交 {count} 个文件",
     "messageLabel": "提交信息",
-    "shortcutHint": "提交",
     "pullRequest": {
       "failed": "无法创建拉取请求：{error}",
       "open": "打开",
@@ -142,15 +142,15 @@
     "title": "对比引用"
   },
   "conflicts": {
-    "acceptBoth": "保留双方更改",
-    "acceptOurs": "采用当前更改",
-    "acceptOursDelete": "采用当前更改（删除）",
-    "acceptTheirs": "采用传入更改",
-    "acceptTheirsDelete": "采用传入更改（删除）",
+    "acceptBoth": "两者",
+    "acceptOurs": "当前",
+    "acceptOursDelete": "当前（删除）",
+    "acceptTheirs": "传入",
+    "acceptTheirsDelete": "传入（删除）",
     "binaryNotice": "二进制文件冲突——请选择当前或传入版本，不支持文本合并。",
-    "editMerged": "编辑合并结果",
+    "editMerged": "编辑文本",
     "oursDeletedNotice": "当前分支删除了此文件，而传入分支修改了它。",
-    "saveMerged": "保存合并结果",
+    "saveMerged": "保存",
     "theirsDeletedNotice": "传入分支删除了此文件，而当前分支修改了它。",
     "compare": "对照整个文件",
     "showSpots": "逐处处理",
@@ -176,11 +176,12 @@
     "nothingHere": "原本没有内容",
     "keepHere": "此处保留",
     "keep": {
-      "ours": "当前",
-      "theirs": "传入",
-      "both": "双方",
-      "bothReversed": "双方，传入在前"
-    }
+      "ours": "用当前",
+      "theirs": "用传入",
+      "both": "两者都留",
+      "bothReversed": "都留，传入在前"
+    },
+    "wholeFile": "整个文件"
   },
   "desktopOnly": {
     "description": "源代码管理需要访问本地文件系统，仅在桌面应用中可用。",
@@ -290,9 +291,9 @@
     "replacesNothing": "无：远端还没有这个分支"
   },
   "groups": {
-    "changes": "更改",
-    "merge": "合并冲突",
-    "staged": "已暂存的更改"
+    "changes": "未暂存",
+    "merge": "冲突",
+    "staged": "已暂存"
   },
   "identity": {
     "description": "Git 需要姓名和邮箱才能创建此次提交。保存后将自动重试提交。",
@@ -353,7 +354,7 @@
     "errorTitle": "无法加载此仓库",
     "loading": "正在加载仓库状态…",
     "retry": "重试",
-    "stale": "当前显示上次获取的状态。刷新失败：{message}"
+    "stale": "刷新失败，当前显示上次获取的状态"
   },
   "reset": {
     "cancel": "取消",
@@ -404,10 +405,10 @@
     "comment": "块评论",
     "commentPlaceholder": "对此块留个备注…",
     "expand": "展开审阅",
-    "hunkLabel": "块 @ 第 {line} 行",
+    "hunkLabel": "第 {line} 行",
     "reject": "拒绝此块",
     "remapNotice": "{count} 条早先的决策与这里的改动不再匹配：",
-    "title": "审阅代码块",
+    "title": "审阅",
     "showInDiff": "在差异中显示",
     "short": "审查",
     "remapDismiss": "清除",
@@ -427,14 +428,16 @@
     "cherryPick": "拣选此提交",
     "continue": "继续",
     "inProgress": {
-      "cherryPick": "拣选进行中——解决冲突后继续。",
-      "merge": "合并进行中——解决冲突后继续。",
-      "rebase": "变基进行中——解决冲突后继续。",
-      "revert": "还原进行中——解决冲突后继续。"
+      "cherryPick": "拣选进行中",
+      "merge": "合并进行中",
+      "rebase": "变基进行中",
+      "revert": "还原进行中"
     },
     "mergeInto": "将此分支合并到当前分支",
     "rebaseOnto": "将当前分支变基到此",
-    "revert": "还原此提交"
+    "revert": "还原此提交",
+    "openConflicts": "还有 {count} 个文件待解决",
+    "ready": "可以继续了"
   },
   "stacks": {
     "title": "栈",
@@ -549,7 +552,8 @@
       "abandonBody": "将删除工作树 {worktree}，以及其中已解决的冲突。没有移动过任何分支。",
       "cancel": "取消",
       "abandoned": "已放弃这次重新堆叠，没有移动任何分支。"
-    }
+    },
+    "pickBranch": "选择分支"
   },
   "stash": {
     "apply": "应用",

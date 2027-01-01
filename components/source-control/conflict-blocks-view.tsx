@@ -1,14 +1,22 @@
 "use client"
 
 /**
- * A conflicted file one spot at a time: what each side has there, what both
- * started from, and which of them to keep. Everything else in the file is
- * already merged, so only a few lines around the spot are shown.
+ * Every spot of a conflicted file, one under the other: the two sides next to
+ * each other, what both started from, and which to keep, decided on the side
+ * itself. Everything else in the file is already merged, so only a few lines
+ * around each spot are shown.
  */
 
-import { useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDownIcon, ChevronUpIcon, CircleCheckIcon } from "lucide-react"
+import {
+  ArrowDownIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  CircleCheckIcon,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
@@ -21,8 +29,6 @@ import { cn } from "@/lib/utils"
 
 /** Settled lines shown on either side of a spot. */
 const CONTEXT_LINES = 3
-
-const CHOICES: readonly ConflictChoice[] = ["ours", "theirs", "both", "bothReversed"]
 
 interface Spot {
   block: ConflictBlock
@@ -78,6 +84,16 @@ export function ConflictBlocksView({
       spots.findIndex((_, index) => isOpen(index))
     )
   )
+  const sections = useRef<Array<HTMLElement | null>>([])
+  const show = (index: number) => {
+    setCurrent(index)
+    sections.current[index]?.scrollIntoView?.({ block: "start" })
+  }
+  // Opened part-way through a file: begin where the work left off.
+  const start = useRef(current)
+  useEffect(() => {
+    if (start.current > 0) sections.current[start.current]?.scrollIntoView?.({ block: "start" })
+  }, [])
   const spot = spots[current]
 
   if (!spot) {
@@ -95,26 +111,32 @@ export function ConflictBlocksView({
   const nextOpen = [...spots.keys()]
     .map((offset) => (current + 1 + offset) % spots.length)
     .find((index) => index !== current && isOpen(index))
-  const choice = choices[current]
-  const iconButton = cn("text-muted-foreground", touch ? "size-11" : "size-7")
+  const iconButton = cn("text-muted-foreground", touch ? "size-11" : "size-6")
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="conflict-blocks">
+    <div className="@container/conflict flex h-full min-h-0 flex-col" data-testid="conflict-blocks">
       <div
         className={cn(
-          "flex shrink-0 flex-wrap items-center gap-1 border-b bg-muted/20 px-2",
+          "flex shrink-0 flex-wrap items-center gap-1 border-b pr-2 pl-3",
           touch ? "min-h-12" : "min-h-9"
         )}
         role="group"
         aria-label={t("spotNav")}
       >
+        <span
+          className="text-xs text-muted-foreground tabular-nums"
+          aria-live="polite"
+          data-testid="conflict-position"
+        >
+          {t("position", { current: current + 1, total: spots.length, line: spot.line })}
+        </span>
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className={iconButton}
+          className={cn("ml-1", iconButton)}
           disabled={current === 0}
-          onClick={() => setCurrent(current - 1)}
+          onClick={() => show(current - 1)}
           aria-label={t("previousSpot")}
           title={t("previousSpot")}
           data-testid="conflict-prev"
@@ -127,135 +149,255 @@ export function ConflictBlocksView({
           size="icon"
           className={iconButton}
           disabled={current === spots.length - 1}
-          onClick={() => setCurrent(current + 1)}
+          onClick={() => show(current + 1)}
           aria-label={t("nextSpot")}
           title={t("nextSpot")}
           data-testid="conflict-next"
         >
           <ChevronDownIcon className="size-4" />
         </Button>
-        <span className="text-xs" aria-live="polite" data-testid="conflict-position">
-          {t("position", { current: current + 1, total: spots.length, line: spot.line })}
-        </span>
-        <span
-          className={cn(
-            "ml-auto flex items-center gap-1 text-xs",
-            openCount > 0 ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground"
-          )}
-          data-testid="conflict-open-count"
-        >
-          {openCount === 0 ? <CircleCheckIcon className="size-3.5" aria-hidden /> : null}
-          {openCount > 0 ? t("openCount", { count: openCount }) : t("allDecided")}
-        </span>
         {nextOpen !== undefined ? (
           <Button
             type="button"
             size="xs"
-            variant="outline"
-            className={cn(touch && "min-h-11 px-3")}
-            onClick={() => setCurrent(nextOpen)}
+            variant="ghost"
+            className={cn(
+              "ml-auto text-warning-ink hover:text-warning-ink",
+              touch && "min-h-11 px-3"
+            )}
+            onClick={() => show(nextOpen)}
+            title={t("nextOpen")}
             data-testid="conflict-next-open"
           >
-            {t("nextOpen")}
+            <span data-testid="conflict-open-count">{t("openCount", { count: openCount })}</span>
+            <span className="sr-only">{t("nextOpen")}</span>
+            <ArrowDownIcon aria-hidden />
           </Button>
-        ) : null}
+        ) : (
+          <span
+            className={cn(
+              "ml-auto flex items-center gap-1 px-2 text-xs font-medium",
+              openCount > 0 ? "text-warning-ink" : "text-success-ink"
+            )}
+            data-testid="conflict-open-count"
+          >
+            {openCount === 0 ? <CircleCheckIcon className="size-3.5" aria-hidden /> : null}
+            {openCount > 0 ? t("openCount", { count: openCount }) : t("allDecided")}
+          </span>
+        )}
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-2 p-3">
-          <CodeLines lines={spot.before} className="text-muted-foreground" />
-          <Side
-            title={t("current")}
-            lines={spot.block.ours}
-            empty={t("removedHere")}
-            kept={choice !== undefined && choice !== "theirs"}
-            testId="conflict-ours"
-          />
-          {spot.block.base ? (
-            <Side
-              title={t("base")}
-              lines={spot.block.base}
-              empty={t("nothingHere")}
-              muted
-              testId="conflict-base"
-            />
-          ) : null}
-          <Side
-            title={t("incoming")}
-            lines={spot.block.theirs}
-            empty={t("removedHere")}
-            kept={choice !== undefined && choice !== "ours"}
-            testId="conflict-theirs"
-          />
-          <CodeLines lines={spot.after} className="text-muted-foreground" />
-        </div>
+        <ol className="divide-y" aria-label={t("spotNav")}>
+          {spots.map((entry, index) => (
+            <li
+              key={index}
+              ref={(node) => {
+                sections.current[index] = node
+              }}
+              aria-current={index === current ? "true" : undefined}
+              className="space-y-2 px-3 py-4"
+              data-testid={`conflict-spot-${index}`}
+            >
+              <ConflictSpot
+                entry={entry}
+                choice={choices[index]}
+                disabled={disabled}
+                touch={touch}
+                onChoose={(choice) => {
+                  setCurrent(index)
+                  onChoose(index, choice)
+                }}
+              />
+            </li>
+          ))}
+        </ol>
       </ScrollArea>
-
-      <div
-        className="flex shrink-0 flex-wrap gap-1.5 border-t p-2"
-        role="group"
-        aria-label={t("keepHere")}
-      >
-        {CHOICES.map((option) => (
-          <Button
-            key={option}
-            type="button"
-            size="sm"
-            variant={choice === option ? "default" : "outline"}
-            aria-pressed={choice === option}
-            className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-7")}
-            disabled={disabled}
-            onClick={() => onChoose(current, option)}
-            data-testid={`conflict-keep-${option}`}
-          >
-            {t(`keep.${option}`)}
-          </Button>
-        ))}
-      </div>
     </div>
   )
 }
 
+function ConflictSpot({
+  entry,
+  choice,
+  disabled,
+  touch,
+  onChoose,
+}: {
+  entry: Spot
+  choice: ConflictChoice | undefined
+  disabled: boolean
+  touch: boolean
+  onChoose: (choice: ConflictChoice) => void
+}) {
+  const t = useTranslations("sourceControl.conflicts")
+  const pick = (option: ConflictChoice) => ({
+    pressed: choice === option,
+    disabled,
+    touch,
+    label: t(`keep.${option}`),
+    onClick: () => onChoose(option),
+    testId: `conflict-keep-${option}`,
+  })
+  return (
+    <>
+      <CodeLines lines={entry.before} faded />
+      <div className="grid gap-2 @2xl/conflict:grid-cols-2">
+        <Side
+          title={t("current")}
+          tone="current"
+          lines={entry.block.ours}
+          empty={t("removedHere")}
+          kept={choice !== undefined && choice !== "theirs"}
+          action={<Keep {...pick("ours")} />}
+          testId="conflict-ours"
+        />
+        <Side
+          title={t("incoming")}
+          tone="incoming"
+          lines={entry.block.theirs}
+          empty={t("removedHere")}
+          kept={choice !== undefined && choice !== "ours"}
+          action={<Keep {...pick("theirs")} />}
+          testId="conflict-theirs"
+        />
+      </div>
+      <div className="flex flex-wrap items-start gap-2">
+        {entry.block.base ? (
+          <details className="group/base min-w-0 flex-1 text-xs" data-testid="conflict-base">
+            <summary
+              className={cn(
+                "flex w-fit cursor-pointer list-none items-center gap-1 rounded-md py-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden",
+                touch && "min-h-11"
+              )}
+            >
+              <ChevronRightIcon
+                aria-hidden
+                className="size-3.5 transition-transform group-open/base:rotate-90"
+              />
+              {t("base")}
+            </summary>
+            {entry.block.base.length > 0 ? (
+              <CodeLines lines={entry.block.base} faded />
+            ) : (
+              <p className="text-muted-foreground italic">{t("nothingHere")}</p>
+            )}
+          </details>
+        ) : null}
+        <div className="ml-auto flex flex-wrap gap-1" role="group" aria-label={t("keepHere")}>
+          <Keep {...pick("both")} />
+          <Keep {...pick("bothReversed")} />
+        </div>
+      </div>
+      <CodeLines lines={entry.after} faded />
+    </>
+  )
+}
+
+/** One way to settle a spot; pressed while it is the one chosen. */
+function Keep({
+  pressed,
+  disabled,
+  touch,
+  label,
+  onClick,
+  testId,
+}: {
+  pressed: boolean
+  disabled: boolean
+  touch: boolean
+  label: string
+  onClick: () => void
+  testId: string
+}) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant={pressed ? "default" : "outline"}
+      aria-pressed={pressed}
+      className={cn(touch && "min-h-11 px-4")}
+      disabled={disabled}
+      onClick={onClick}
+      data-testid={testId}
+    >
+      {pressed ? <CheckIcon /> : null}
+      {label}
+    </Button>
+  )
+}
+
+const SIDE_TONE = {
+  current: { head: "bg-success/12", dot: "bg-success" },
+  incoming: { head: "bg-info/12", dot: "bg-info" },
+} as const
+
 function Side({
   title,
+  tone,
   lines,
   empty,
   kept = false,
-  muted = false,
+  action,
   testId,
 }: {
   title: string
+  tone: keyof typeof SIDE_TONE
   lines: string[]
   empty: string
   kept?: boolean
-  muted?: boolean
+  action: ReactNode
   testId: string
 }) {
   return (
     <section
       className={cn(
-        "overflow-hidden rounded-md border",
-        muted && "border-dashed",
-        kept && "border-primary ring-1 ring-primary/40"
+        "min-w-0 overflow-hidden rounded-lg border bg-card transition-shadow",
+        kept && "border-primary/50 ring-1 ring-primary/30"
       )}
       aria-label={title}
       data-kept={kept ? "true" : undefined}
       data-testid={testId}
     >
-      <p className="border-b bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">{title}</p>
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2 py-1 pr-1 pl-2.5",
+          SIDE_TONE[tone].head
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
+          <span aria-hidden className={cn("size-1.5 rounded-full", SIDE_TONE[tone].dot)} />
+          <span className="truncate">{title}</span>
+        </span>
+        {action}
+      </div>
       {lines.length > 0 ? (
-        <CodeLines lines={lines} className={cn("px-2 py-1", muted && "text-muted-foreground")} />
+        <CodeLines lines={lines} className="px-2.5 py-2" />
       ) : (
-        <p className="px-2 py-1 text-xs text-muted-foreground italic">{empty}</p>
+        <p className="px-2.5 py-2 text-xs text-muted-foreground italic">{empty}</p>
       )}
     </section>
   )
 }
 
-function CodeLines({ lines, className }: { lines: string[]; className?: string }) {
+function CodeLines({
+  lines,
+  faded = false,
+  className,
+}: {
+  lines: string[]
+  faded?: boolean
+  className?: string
+}) {
   if (lines.length === 0) return null
   return (
-    <pre className={cn("font-mono text-xs break-words whitespace-pre-wrap", className)}>
+    <pre
+      className={cn(
+        "font-mono text-xs leading-5 break-words whitespace-pre-wrap",
+        faded && "px-2.5 text-muted-foreground",
+        className
+      )}
+    >
       {lines.join("\n")}
     </pre>
   )

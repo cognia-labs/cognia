@@ -18,20 +18,6 @@ jest.mock("@/stores/settings/settings-store", () => ({
 jest.mock("@/hooks/git/use-ai-diff-review", () => ({
   useAiDiffReview: () => ({ reviewing: false, error: null, review: jest.fn() }),
 }))
-jest.mock("@/hooks/ui/use-resizable-layout", () => ({
-  useResizableLayout: () => ({ defaultLayout: undefined, onLayoutChanged: jest.fn() }),
-}))
-// Stub the resizable wrapper — the real Group measures the DOM, which jsdom
-// can't satisfy. Pass children straight through.
-jest.mock("@/components/ui/resizable", () => ({
-  ResizablePanelGroup: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="resizable-group">{children}</div>
-  ),
-  ResizablePanel: ({ children, id }: { children: React.ReactNode; id?: string }) => (
-    <div data-testid={id ? `resizable-panel-${id}` : "resizable-panel"}>{children}</div>
-  ),
-  ResizableHandle: () => <div data-slot="resizable-handle" />,
-}))
 // Stub the Monaco-backed viewer; expose hunk actions as buttons so we can
 // exercise DiffPane's action routing without mounting Monaco.
 jest.mock("./diff-viewer", () => ({
@@ -292,16 +278,16 @@ describe("DiffPane", () => {
   it("collapses and re-expands the review list via its toggle", async () => {
     render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={makeActions()} />)
     const list = await screen.findByTestId("hunk-review-list")
-    // Expanded by default — the toggle is present and the panel split is used.
+    // Expanded by default, in a strip as tall as its rows: no split to drag.
     expect(list).toHaveAttribute("data-collapsed", "false")
-    expect(screen.getByTestId("resizable-panel-sc-diff-review")).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^hunk-review-item/).length).toBeGreaterThan(0)
 
     await act(async () => {
       await userEvent.click(screen.getByTestId("review-collapse-toggle"))
     })
-    // Collapsed — no resizable split, only the header bar remains.
+    // Collapsed: only the header bar remains.
     expect(screen.getByTestId("hunk-review-list")).toHaveAttribute("data-collapsed", "true")
-    expect(screen.queryByTestId("resizable-panel-sc-diff-review")).not.toBeInTheDocument()
+    expect(screen.queryByTestId(/^hunk-review-item/)).not.toBeInTheDocument()
 
     await act(async () => {
       await userEvent.click(screen.getByTestId("review-collapse-toggle"))
@@ -556,7 +542,7 @@ describe("DiffPane", () => {
     )
     expect(screen.queryByTestId("stub-hunk-stage")).not.toBeInTheDocument()
     expect(screen.queryByTestId("stub-hunk-discard")).not.toBeInTheDocument()
-    expect(screen.getByTestId("apply-accepted")).toBeDisabled()
+    expect(screen.queryByTestId("apply-accepted")).not.toBeInTheDocument()
   })
 })
 
@@ -594,7 +580,7 @@ describe("DiffPane toolbar", () => {
     expect(identity).toHaveTextContent("a.ts")
     expect(identity).toHaveTextContent("src/lib")
     expect(identity).toHaveAttribute("title", "src/lib/a.ts")
-    expect(screen.getByTestId("diff-file-stats")).toHaveTextContent("+2 -1")
+    expect(screen.getByTestId("diff-file-stats")).toHaveTextContent("+2 −1")
   })
 
   it("keeps the leading controls on screen while the first diff loads", () => {

@@ -13,13 +13,13 @@ export interface StatusDecoration {
 }
 
 const DECORATIONS: Record<GitFileStatus, StatusDecoration> = {
-  modified: { letter: "M", colorClass: "text-amber-500", labelKey: "modified" },
-  added: { letter: "A", colorClass: "text-emerald-500", labelKey: "added" },
-  deleted: { letter: "D", colorClass: "text-red-500", labelKey: "deleted" },
-  renamed: { letter: "R", colorClass: "text-sky-500", labelKey: "renamed" },
-  untracked: { letter: "U", colorClass: "text-emerald-600", labelKey: "untracked" },
-  conflicted: { letter: "C", colorClass: "text-red-600", labelKey: "conflicted" },
-  typeChanged: { letter: "T", colorClass: "text-violet-500", labelKey: "typeChanged" },
+  modified: { letter: "M", colorClass: "text-warning-ink", labelKey: "modified" },
+  added: { letter: "A", colorClass: "text-success-ink", labelKey: "added" },
+  deleted: { letter: "D", colorClass: "text-destructive", labelKey: "deleted" },
+  renamed: { letter: "R", colorClass: "text-info-ink", labelKey: "renamed" },
+  untracked: { letter: "U", colorClass: "text-success-ink", labelKey: "untracked" },
+  conflicted: { letter: "C", colorClass: "text-destructive", labelKey: "conflicted" },
+  typeChanged: { letter: "T", colorClass: "text-muted-foreground", labelKey: "typeChanged" },
 }
 
 export function statusDecoration(status: GitFileStatus): StatusDecoration {

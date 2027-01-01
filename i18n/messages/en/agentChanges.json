@@ -1,5 +1,4 @@
 {
-  "title": "Agent changes",
   "refresh": "Refresh",
   "loading": "Loading agent changes…",
   "retry": "Retry",
@@ -12,7 +11,7 @@
   "fileCount": "{count, plural, one {# file} other {# files}}",
   "lineTotals": "+{insertions} / −{deletions}",
   "excluded": "Sensitive files excluded",
-  "integrateSelected": "Integrate selected ({count})",
+  "integrateSelected": "{count, plural, =0 {Integrate selected} other {Integrate selected (#)}}",
   "groups": {
     "open": "Open changesets",
     "done": "Done ({count})"
@@ -174,7 +173,6 @@
   },
   "runs": {
     "title": "Integration runs",
-    "empty": "No integration runs for this repository.",
     "attempt": "Attempt {attempt}",
     "result": "Result commit: {sha}",
     "opLog": "Operation log",

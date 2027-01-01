@@ -2624,7 +2624,7 @@
       "targetTip": "Target branch tip",
       "title": "Integrate agent changes"
     },
-    "integrateSelected": "Integrate selected ({count})",
+    "integrateSelected": "{count, plural, =0 {Integrate selected} other {Integrate selected (#)}}",
     "integrationReasons": {
       "aborted": "The integration was cancelled.",
       "attempts_exhausted": "The retry limit was reached. Refresh before starting again.",
@@ -2724,7 +2724,6 @@
     },
     "runs": {
       "attempt": "Attempt {attempt}",
-      "empty": "No integration runs for this repository.",
       "opLog": "Operation log",
       "operation": "{reason, select, publish {Published to the target} rollbackSwap {Rolled back by restoring the previous commit} rollbackRevert {Rolled back with a revert commit} other {Host operation}}",
       "result": "Result commit: {sha}",
@@ -2750,7 +2749,6 @@
       "ready": "Ready for review",
       "rolledBack": "Rolled back"
     },
-    "title": "Agent changes",
     "unknownAgent": "Unknown agent",
     "verdicts": {
       "approve": "Approved",
@@ -72216,6 +72214,7 @@
       "agentBranch": "Cut by an isolated agent run",
       "create": "Create Branch",
       "createTracking": "Create a local branch tracking this",
+      "current": "Current branch",
       "delete": "Delete Branch",
       "detached": "Detached HEAD",
       "empty": "No branches found",
@@ -72293,7 +72292,6 @@
           "push_repository_mismatch": "This checkout pushes to a different repository than it fetches from, so no pull request was opened."
         }
       },
-      "shortcutHint": "to commit",
       "signoff": "Sign Off"
     },
     "commitDetail": {
@@ -72318,11 +72316,11 @@
       "title": "Compare refs"
     },
     "conflicts": {
-      "acceptBoth": "Accept Both",
-      "acceptOurs": "Accept Current",
-      "acceptOursDelete": "Accept Current (Delete)",
-      "acceptTheirs": "Accept Incoming",
-      "acceptTheirsDelete": "Accept Incoming (Delete)",
+      "acceptBoth": "Both",
+      "acceptOurs": "Current",
+      "acceptOursDelete": "Current (delete)",
+      "acceptTheirs": "Incoming",
+      "acceptTheirsDelete": "Incoming (delete)",
       "allDecided": "All decided",
       "base": "Before both changes",
       "binaryNotice": "Binary conflict — choose Current or Incoming. Text merge is unavailable.",
@@ -72332,13 +72330,13 @@
       "current": "Current",
       "dropDraft": "Discard",
       "dropText": "Discard my text",
-      "editMerged": "Edit Merged",
+      "editMerged": "Edit as text",
       "incoming": "Incoming",
       "keep": {
-        "both": "Both",
+        "both": "Keep both",
         "bothReversed": "Both, incoming first",
-        "ours": "Current",
-        "theirs": "Incoming"
+        "ours": "Use current",
+        "theirs": "Use incoming"
       },
       "keepHere": "Keep here",
       "nextOpen": "Next undecided",
@@ -72352,11 +72350,12 @@
       "position": "Conflict {current} of {total}, line {line}",
       "previousSpot": "Previous conflict",
       "removedHere": "This side removed these lines",
-      "saveMerged": "Save Merged",
+      "saveMerged": "Save",
       "showSpots": "Spot by spot",
       "spotNav": "Conflicts in this file",
       "theirsDeletedNotice": "Incoming branch deleted this file while current modified it.",
-      "tooDifferent": "These two versions are too different to line up. Take one side, or write the result by hand."
+      "tooDifferent": "These two versions are too different to line up. Take one side, or write the result by hand.",
+      "wholeFile": "Whole file"
     },
     "description": "Stage, commit and sync the repository this workspace is working in.",
     "desktopOnly": {
@@ -72467,9 +72466,9 @@
       "to": "To"
     },
     "groups": {
-      "changes": "Changes",
-      "merge": "Merge Changes",
-      "staged": "Staged Changes"
+      "changes": "Unstaged",
+      "merge": "Conflicts",
+      "staged": "Staged"
     },
     "identity": {
       "description": "Git needs a name and email before it can create this commit. Save them and the commit will be retried automatically.",
@@ -72577,7 +72576,7 @@
       "errorTitle": "Could not load this repository",
       "loading": "Loading repository status…",
       "retry": "Retry",
-      "stale": "Showing the last known state. Refresh failed: {message}"
+      "stale": "Showing the last known state"
     },
     "reset": {
       "cancel": "Cancel",
@@ -72629,13 +72628,13 @@
       "commentPlaceholder": "Leave a note on this hunk…",
       "cut": "This change is longer than what was loaded. Load the whole file to review or stage it.",
       "expand": "Expand review",
-      "hunkLabel": "Hunk @ line {line}",
+      "hunkLabel": "Line {line}",
       "reject": "Reject hunk",
       "remapDismiss": "Dismiss",
       "remapNotice": "{count, plural, one {# earlier decision does} other {# earlier decisions do}} not match a change here any more:",
       "short": "Review",
       "showInDiff": "Show in diff",
-      "title": "Review hunks"
+      "title": "Review"
     },
     "roots": {
       "originals": "Original checkouts",
@@ -72651,12 +72650,14 @@
       "cherryPick": "Cherry-pick this commit",
       "continue": "Continue",
       "inProgress": {
-        "cherryPick": "Cherry-pick in progress — resolve conflicts, then continue.",
-        "merge": "Merge in progress — resolve conflicts, then continue.",
-        "rebase": "Rebase in progress — resolve conflicts, then continue.",
-        "revert": "Revert in progress — resolve conflicts, then continue."
+        "cherryPick": "Cherry-pick in progress",
+        "merge": "Merge in progress",
+        "rebase": "Rebase in progress",
+        "revert": "Revert in progress"
       },
       "mergeInto": "Merge this branch into the current branch",
+      "openConflicts": "{count, plural, one {# file to resolve} other {# files to resolve}}",
+      "ready": "Ready to continue",
       "rebaseOnto": "Rebase current branch onto this",
       "revert": "Revert this commit"
     },
@@ -72720,6 +72721,7 @@
         "resolved": "A restack stopped at {branch}. Every conflict in {worktree} is resolved.",
         "unresolved": "A restack stopped at {branch}. {count, plural, =1 {# file is} other {# files are}} still in conflict in {worktree}."
       },
+      "pickBranch": "Choose a branch",
       "problem": {
         "behindParent": "{branch} no longer contains {parent} — its pull request would include the layer below it.",
         "checkedOut": "{branch} is checked out in a worktree, so moving it would leave that worktree out of step.",
@@ -77090,7 +77092,7 @@
     "lookupAll": "Find pull requests",
     "noHunks": "This file has no text hunks to comment on.",
     "noPullRequest": "No pull request found for this repository's branch.",
-    "open": "Open unified review",
+    "open": "Unified review",
     "perRootRefs": "Each repository is asked about its own refs — a commit or branch from one is meaningless in another.",
     "prBody": "Pull request description",
     "prTitle": "Pull request title",

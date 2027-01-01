@@ -40,6 +40,8 @@ interface BranchHeaderProps {
    * because its sync button, one control to the right, already carries them.
    */
   showCounts?: boolean
+  /** `outline` gives the chip a fill, for a host that joins it to other buttons. */
+  variant?: "ghost" | "outline"
 }
 
 export function BranchHeader({
@@ -51,6 +53,7 @@ export function BranchHeader({
   className,
   side = "bottom",
   showCounts = true,
+  variant = "ghost",
 }: BranchHeaderProps) {
   const t = useTranslations("sourceControl")
   const [open, setOpen] = useState(false)
@@ -59,7 +62,7 @@ export function BranchHeader({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
-          variant="ghost"
+          variant={variant}
           size="sm"
           className={cn("h-7 max-w-[60%] gap-1.5 px-2", className)}
           data-testid="branch-header"

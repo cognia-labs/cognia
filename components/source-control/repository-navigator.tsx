@@ -26,9 +26,14 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon, LayersIcon } from "lucide-react"
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FolderGit2Icon,
+  GitBranchIcon,
+  LayersIcon,
+} from "lucide-react"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { NewWorktreeForm } from "@/components/workspace/new-worktree-form"
@@ -79,25 +84,21 @@ function NavigatorSectionHeader({
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon
   return (
     <section data-testid={`navigator-section-${id}`} data-open={open ? "true" : "false"}>
-      <div className="flex h-7 items-center gap-1 px-1">
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={onToggle}
-          aria-expanded={open}
-          className="h-auto min-w-0 flex-1 justify-start gap-1 rounded px-1 py-0 text-[11px] uppercase tracking-wide text-muted-foreground"
-          data-testid={`navigator-toggle-${id}`}
-        >
-          <Chevron aria-hidden className="size-3 shrink-0" />
-          {icon}
-          <span className="min-w-0 truncate">{label}</span>
-        </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="h-8 w-full justify-start gap-1.5 rounded-md px-2 py-0 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground has-[>svg]:px-2 aria-expanded:text-foreground pointer-coarse:h-11 dark:hover:bg-transparent"
+        data-testid={`navigator-toggle-${id}`}
+      >
+        <Chevron aria-hidden className="size-3.5 shrink-0" />
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
         {count !== undefined && (
-          <Badge variant="secondary" className="shrink-0 text-[10px] font-normal tabular-nums">
-            {count}
-          </Badge>
+          <span className="text-[11px] font-normal tabular-nums opacity-80">{count}</span>
         )}
-      </div>
+      </Button>
       {open ? <div className="pb-2">{children}</div> : null}
     </section>
   )
@@ -122,11 +123,13 @@ export function RepositoryNavigator({
 
   return (
     <ScrollArea className="h-full">
-      <div className="flex flex-col gap-1 p-1" data-testid="repository-navigator">
+      {/* A list of names gains nothing from a wide window: past this width the
+          actions only move further away from what they act on. */}
+      <div className="flex max-w-3xl flex-col p-2" data-testid="repository-navigator">
         <NavigatorSectionHeader
           id="branches"
           label={t("branches.title")}
-          icon={<GitBranchIcon aria-hidden className="size-3 shrink-0" />}
+          icon={<GitBranchIcon aria-hidden className="size-3.5 shrink-0" />}
           count={branches.length}
           open={open === "branches"}
           onToggle={toggle("branches")}
@@ -135,17 +138,21 @@ export function RepositoryNavigator({
               popover. `w-72` is the popover's width and would pin this column
               open at 288px, so it is overridden here rather than parameterised
               on the picker, which has four other mounts that all want it. */}
-          <BranchPicker branches={branches} actions={actions} className="w-full" />
+          <BranchPicker
+            branches={branches}
+            actions={actions}
+            className="w-full overflow-hidden rounded-lg border bg-card **:data-[slot=command]:bg-transparent **:data-[slot=command-list]:max-h-[55vh]"
+          />
         </NavigatorSectionHeader>
 
         <NavigatorSectionHeader
           id="worktrees"
           label={t("worktrees.title")}
-          icon={<GitBranchIcon aria-hidden className="size-3 shrink-0" />}
+          icon={<FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />}
           open={open === "worktrees"}
           onToggle={toggle("worktrees")}
         >
-          <div className="flex flex-col gap-2 px-1">
+          <div className="flex flex-col gap-3 px-2">
             <NewWorktreeForm
               rootDir={rootDir}
               canMutate={canMutate}
@@ -164,7 +171,7 @@ export function RepositoryNavigator({
         <NavigatorSectionHeader
           id="stacks"
           label={t("stacks.title")}
-          icon={<LayersIcon aria-hidden className="size-3 shrink-0" />}
+          icon={<LayersIcon aria-hidden className="size-3.5 shrink-0" />}
           open={open === "stacks"}
           onToggle={toggle("stacks")}
         >
@@ -172,7 +179,7 @@ export function RepositoryNavigator({
             active={open === "stacks"}
             rootDir={rootDir}
             branches={branches}
-            className="max-h-[32rem]"
+            className="px-2 pb-0"
             {...(stackDeps ? { deps: stackDeps } : {})}
             {...(stackForgeDeps ? { forgeDeps: stackForgeDeps } : {})}
           />

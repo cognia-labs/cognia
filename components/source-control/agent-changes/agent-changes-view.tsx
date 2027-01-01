@@ -2,8 +2,15 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { BotIcon, RefreshCwIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  BotIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  RefreshCwIcon,
+} from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -74,43 +81,56 @@ function AgentChangesRepository({
   )
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-changes-view">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
-        <h2 className="flex items-center gap-2 text-sm font-medium">
-          <BotIcon className="size-4" aria-hidden />
-          {t("title")}
+      <div className="flex min-h-10 max-w-3xl shrink-0 items-center gap-1 pr-2 pl-4">
+        <h2 className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="truncate">{t("groups.open")}</span>
+          {open.length > 0 && <span className="text-[11px] tabular-nums">{open.length}</span>}
         </h2>
-        <div className="flex items-center gap-2">
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+          disabled={data.loading || data.busy}
+          onClick={() => void data.refresh()}
+          aria-label={t("refresh")}
+          title={t("refresh")}
+          data-testid="agent-changes-refresh"
+        >
+          <RefreshCwIcon className="size-3.5" aria-hidden />
+        </Button>
+        {/* Nothing open, nothing to integrate. */}
+        {open.length > 0 && (
           <Button
             size="sm"
-            variant="ghost"
-            disabled={data.loading || data.busy}
-            onClick={() => void data.refresh()}
-            aria-label={t("refresh")}
-            data-testid="agent-changes-refresh"
-          >
-            <RefreshCwIcon className="size-3.5" aria-hidden />
-          </Button>
-          <Button
-            size="sm"
+            className="h-7 px-2.5 text-xs pointer-coarse:h-11"
             disabled={data.busy || selection.length === 0}
             onClick={() => setIntegrationSelection(selection)}
             data-testid="agent-changes-integrate"
           >
             {t("integrateSelected", { count: selection.length })}
           </Button>
-        </div>
+        )}
       </div>
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-4 p-3">
+        <div className="max-w-3xl space-y-4 px-2 pb-4">
           {data.error && (
-            <div role="alert" className="space-y-2 rounded border border-destructive p-3 text-sm">
-              <p>{t(`errors.${data.error.kind}`)}</p>
-              {data.error.code && (
-                <p>{t(integrationReasonKey(data.error.code), { code: data.error.code })}</p>
-              )}
+            <div
+              role="alert"
+              className="flex items-center gap-2.5 rounded-lg bg-destructive/8 py-1.5 pr-1.5 pl-2.5 text-xs"
+            >
+              <AlertTriangleIcon aria-hidden className="size-3.5 shrink-0 text-destructive" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{t(`errors.${data.error.kind}`)}</p>
+                {data.error.code && (
+                  <p className="text-muted-foreground">
+                    {t(integrationReasonKey(data.error.code), { code: data.error.code })}
+                  </p>
+                )}
+              </div>
               <Button
                 size="sm"
-                variant="outline"
+                variant="ghost"
+                className="h-7 shrink-0 px-2.5 text-xs pointer-coarse:h-11"
                 disabled={data.loading || data.busy}
                 onClick={() => void data.refresh()}
               >
@@ -119,34 +139,55 @@ function AgentChangesRepository({
             </div>
           )}
           {data.loading && (
-            <p role="status" className="text-sm text-muted-foreground">
+            <p role="status" className="px-2 text-xs text-muted-foreground">
               {t("loading")}
             </p>
           )}
           {!data.loading && !data.error && data.changesets.length === 0 && (
-            <p
-              data-testid="agent-changes-empty"
-              className="py-8 text-center text-sm text-muted-foreground"
-            >
-              {t("empty")}
-            </p>
+            <Empty className="border-0 py-16" data-testid="agent-changes-empty">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <BotIcon aria-hidden />
+                </EmptyMedia>
+                <EmptyDescription>{t("empty")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           )}
-          <section aria-label={t("groups.open")} data-testid="agent-changes-open">
-            <h3 className="mb-2 text-sm font-medium">{t("groups.open")}</h3>
-            <ul className="space-y-2">{open.map(row)}</ul>
-          </section>
-          <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
-            <CollapsibleTrigger asChild>
-              <Button variant="ghost" size="sm" data-testid="agent-changes-done-toggle">
-                {t("groups.done", { count: done.length })}
-              </Button>
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <ul className="space-y-2 pt-2" data-testid="agent-changes-done">
-                {done.map(row)}
-              </ul>
-            </CollapsibleContent>
-          </Collapsible>
+          {open.length > 0 && (
+            <ul
+              className="divide-y overflow-hidden rounded-lg border bg-card"
+              aria-label={t("groups.open")}
+              data-testid="agent-changes-open"
+            >
+              {open.map(row)}
+            </ul>
+          )}
+          {done.length > 0 && (
+            <Collapsible open={doneOpen} onOpenChange={setDoneOpen}>
+              <CollapsibleTrigger asChild>
+                <Button
+                  variant="ghost"
+                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground has-[>svg]:px-2 pointer-coarse:h-11"
+                  data-testid="agent-changes-done-toggle"
+                >
+                  {doneOpen ? (
+                    <ChevronDownIcon aria-hidden className="size-3.5" />
+                  ) : (
+                    <ChevronRightIcon aria-hidden className="size-3.5" />
+                  )}
+                  {t("groups.done", { count: done.length })}
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul
+                  className="mt-1 divide-y overflow-hidden rounded-lg border bg-card"
+                  data-testid="agent-changes-done"
+                >
+                  {done.map(row)}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           {detail && (
             <ChangesetDetail
               key={`${detail.changesetId}:${detail.headSha}`}
@@ -156,7 +197,9 @@ function AgentChangesRepository({
               actions={data}
             />
           )}
-          <IntegrationRunList integrations={data.integrations} actions={data} />
+          {data.integrations.length > 0 && (
+            <IntegrationRunList integrations={data.integrations} actions={data} />
+          )}
         </div>
       </ScrollArea>
       {integrationSelection && (

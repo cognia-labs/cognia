@@ -206,8 +206,9 @@ export function TimelineView({
         className="flex w-full flex-col sm:max-w-md"
         data-testid="timeline-view"
       >
-        <SheetHeader>
-          <div className="flex items-center justify-between gap-2">
+        <SheetHeader className="pb-2">
+          {/* Clear of the sheet's own close button in the corner. */}
+          <div className="flex min-h-7 items-center justify-between gap-2 pr-8">
             <SheetTitle>{t("timeline.title")}</SheetTitle>
             {allowGraph && effectiveScope === "repo" && (
               <div className="flex items-center gap-0.5" data-testid="timeline-view-toggle">

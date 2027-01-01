@@ -73,7 +73,7 @@ export function ChangesetDetail({ changeset, host, projectId, actions, readOnly 
   return (
     <section
       aria-label={t("detail.title")}
-      className="space-y-4 rounded-md border p-4"
+      className="space-y-4 rounded-lg border bg-card p-4"
       data-testid="changeset-detail"
     >
       <div className="space-y-1">

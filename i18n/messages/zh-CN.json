@@ -2624,7 +2624,7 @@
       "targetTip": "目标分支最新提交",
       "title": "集成 Agent 更改"
     },
-    "integrateSelected": "集成所选更改（{count}）",
+    "integrateSelected": "{count, plural, =0 {集成所选更改} other {集成所选更改（#）}}",
     "integrationReasons": {
       "aborted": "集成已取消。",
       "attempts_exhausted": "已达到重试次数上限，请刷新后重新开始。",
@@ -2724,7 +2724,6 @@
     },
     "runs": {
       "attempt": "第 {attempt} 次尝试",
-      "empty": "此仓库还没有集成记录。",
       "opLog": "操作日志",
       "operation": "{reason, select, publish {已发布到目标} rollbackSwap {已通过恢复先前提交回滚} rollbackRevert {已通过还原提交回滚} other {主机操作}}",
       "result": "结果提交：{sha}",
@@ -2750,7 +2749,6 @@
       "ready": "待审查",
       "rolledBack": "已回滚"
     },
-    "title": "Agent 更改",
     "unknownAgent": "未知 Agent",
     "verdicts": {
       "approve": "通过",
@@ -72216,6 +72214,7 @@
       "agentBranch": "隔离运行留下的分支",
       "create": "创建分支",
       "createTracking": "建立本地跟踪分支",
+      "current": "当前分支",
       "delete": "删除分支",
       "detached": "游离 HEAD",
       "empty": "未找到分支",
@@ -72293,7 +72292,6 @@
           "push_repository_mismatch": "这个仓库目录推送和拉取的不是同一个仓库，因此没有创建拉取请求。"
         }
       },
-      "shortcutHint": "提交",
       "signoff": "添加签署"
     },
     "commitDetail": {
@@ -72318,11 +72316,11 @@
       "title": "对比引用"
     },
     "conflicts": {
-      "acceptBoth": "保留双方更改",
-      "acceptOurs": "采用当前更改",
-      "acceptOursDelete": "采用当前更改（删除）",
-      "acceptTheirs": "采用传入更改",
-      "acceptTheirsDelete": "采用传入更改（删除）",
+      "acceptBoth": "两者",
+      "acceptOurs": "当前",
+      "acceptOursDelete": "当前（删除）",
+      "acceptTheirs": "传入",
+      "acceptTheirsDelete": "传入（删除）",
       "allDecided": "已全部决定",
       "base": "双方更改之前",
       "binaryNotice": "二进制文件冲突——请选择当前或传入版本，不支持文本合并。",
@@ -72332,13 +72330,13 @@
       "current": "当前",
       "dropDraft": "丢弃",
       "dropText": "放弃手写内容",
-      "editMerged": "编辑合并结果",
+      "editMerged": "编辑文本",
       "incoming": "传入",
       "keep": {
-        "both": "双方",
-        "bothReversed": "双方，传入在前",
-        "ours": "当前",
-        "theirs": "传入"
+        "both": "两者都留",
+        "bothReversed": "都留，传入在前",
+        "ours": "用当前",
+        "theirs": "用传入"
       },
       "keepHere": "此处保留",
       "nextOpen": "下一处未决定",
@@ -72352,11 +72350,12 @@
       "position": "第 {current} / {total} 处冲突，第 {line} 行",
       "previousSpot": "上一处冲突",
       "removedHere": "这一侧删除了这些行",
-      "saveMerged": "保存合并结果",
+      "saveMerged": "保存",
       "showSpots": "逐处处理",
       "spotNav": "此文件中的冲突",
       "theirsDeletedNotice": "传入分支删除了此文件，而当前分支修改了它。",
-      "tooDifferent": "两个版本差异过大，无法逐行对齐。请采用其中一侧，或手工编写结果。"
+      "tooDifferent": "两个版本差异过大，无法逐行对齐。请采用其中一侧，或手工编写结果。",
+      "wholeFile": "整个文件"
     },
     "description": "暂存、提交并同步当前工作区所在的仓库。",
     "desktopOnly": {
@@ -72467,9 +72466,9 @@
       "to": "目标"
     },
     "groups": {
-      "changes": "更改",
-      "merge": "合并冲突",
-      "staged": "已暂存的更改"
+      "changes": "未暂存",
+      "merge": "冲突",
+      "staged": "已暂存"
     },
     "identity": {
       "description": "Git 需要姓名和邮箱才能创建此次提交。保存后将自动重试提交。",
@@ -72577,7 +72576,7 @@
       "errorTitle": "无法加载此仓库",
       "loading": "正在加载仓库状态…",
       "retry": "重试",
-      "stale": "当前显示上次获取的状态。刷新失败：{message}"
+      "stale": "刷新失败，当前显示上次获取的状态"
     },
     "reset": {
       "cancel": "取消",
@@ -72629,13 +72628,13 @@
       "commentPlaceholder": "对此块留个备注…",
       "cut": "这处改动比已加载的内容更长。加载整个文件后才能审阅或暂存。",
       "expand": "展开审阅",
-      "hunkLabel": "块 @ 第 {line} 行",
+      "hunkLabel": "第 {line} 行",
       "reject": "拒绝此块",
       "remapDismiss": "清除",
       "remapNotice": "{count} 条早先的决策与这里的改动不再匹配：",
       "short": "审查",
       "showInDiff": "在差异中显示",
-      "title": "审阅代码块"
+      "title": "审阅"
     },
     "roots": {
       "originals": "原始工作目录",
@@ -72651,12 +72650,14 @@
       "cherryPick": "拣选此提交",
       "continue": "继续",
       "inProgress": {
-        "cherryPick": "拣选进行中——解决冲突后继续。",
-        "merge": "合并进行中——解决冲突后继续。",
-        "rebase": "变基进行中——解决冲突后继续。",
-        "revert": "还原进行中——解决冲突后继续。"
+        "cherryPick": "拣选进行中",
+        "merge": "合并进行中",
+        "rebase": "变基进行中",
+        "revert": "还原进行中"
       },
       "mergeInto": "将此分支合并到当前分支",
+      "openConflicts": "还有 {count} 个文件待解决",
+      "ready": "可以继续了",
       "rebaseOnto": "将当前分支变基到此",
       "revert": "还原此提交"
     },
@@ -72720,6 +72721,7 @@
         "resolved": "重新堆叠停在 {branch}。{worktree} 中的冲突已全部解决。",
         "unresolved": "重新堆叠停在 {branch}。{worktree} 中还有 {count} 个文件存在冲突。"
       },
+      "pickBranch": "选择分支",
       "problem": {
         "behindParent": "{branch} 已不再包含 {parent}——它的 PR 会把下面一层的改动也带上。",
         "checkedOut": "{branch} 正被某个工作树检出，移动它会让那个工作树与自身 HEAD 不一致。",
@@ -77090,14 +77092,14 @@
     "lookupAll": "查找各仓库的 PR",
     "noHunks": "此文件没有可评论的文本 hunk。",
     "noPullRequest": "没有找到该仓库当前分支对应的 PR。",
-    "open": "打开统一审查",
+    "open": "统一审查",
     "perRootRefs": "每个仓库都按自己的引用来取——一个仓库的提交或分支，在另一个仓库里没有意义。",
     "prBody": "拉取请求描述",
     "prTitle": "拉取请求标题",
     "publish": "发布反馈审查",
     "publishBlocked": {
-      "loadFailed": "审阅内容未能加载，当前显示的可能已过期，请重新加载后再发布。",
-      "stale": "加载后审阅范围或引用已改动，请重新加载后再发布。",
+      "loadFailed": "审查内容未能加载，当前显示的可能已过期，请重新加载后再发布。",
+      "stale": "加载后审查范围或引用已改动，请重新加载后再发布。",
       "unreadFiles": "有 {count} 个带已存评论的文件未能读取。请重新读取，或取消勾选后再发布。"
     },
     "push": "推送分支",
@@ -77140,7 +77142,7 @@
       "missing-patch": "{root} 已无法读取这一轮保存的 patch。",
       "missing-refs": "{root} 需要填写自己的基准与目标引用。",
       "missing-root": "{root} 在磁盘上已不存在，无法对比其改动。",
-      "missing-run": "{root} 在这个回合中没有可审阅的智能体运行。",
+      "missing-run": "{root} 在这个回合中没有可审查的智能体运行。",
       "missing-session": "{root} 需要关联对话才能查看其净改动。"
     }
   },

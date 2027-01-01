@@ -36,15 +36,12 @@ export function IntegrationRunList({ integrations, actions }: Props) {
   const heldRun = integrations.find((run) => run.integrationId === stoppedId && isExecutorHeld(run))
   return (
     <section className="space-y-2" aria-label={t("runs.title")}>
-      <h3 className="text-sm font-medium">{t("runs.title")}</h3>
-      {integrations.length === 0 && (
-        <p className="text-sm text-muted-foreground">{t("runs.empty")}</p>
-      )}
+      <h3 className="px-2 text-xs font-medium text-muted-foreground">{t("runs.title")}</h3>
       <ul className="space-y-2">
         {integrations.map((run) => (
           <li
             key={run.integrationId}
-            className="space-y-2 rounded-md border p-3 text-xs"
+            className="space-y-2 rounded-lg border bg-card p-3 text-xs"
             data-testid={`integration-run-${run.integrationId}`}
           >
             <div className="flex flex-wrap items-center gap-2">

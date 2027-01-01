@@ -23,6 +23,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   BotIcon,
+  CheckIcon,
   ExternalLinkIcon,
   GitBranchIcon,
   GitCompareArrowsIcon,
@@ -52,6 +53,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import type { GitBranch } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
@@ -243,57 +245,69 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
           </CommandGroup>
         </CommandList>
       </Command>
-      <div className="border-t p-2">
-        <div className="mb-1 flex gap-2 text-[11px]">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setMode("create")}
-            aria-pressed={mode === "create"}
-            className={cn("h-6 px-1 text-[11px]", mode === "create" && "bg-accent")}
-            data-testid="branch-mode-create"
-          >
-            {t("branches.create")}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setMode("rename")}
-            aria-pressed={mode === "rename"}
-            className={cn("h-6 px-1 text-[11px]", mode === "rename" && "bg-accent")}
-            data-testid="branch-mode-rename"
-          >
-            {t("branches.rename")}
-          </Button>
-        </div>
-        <div className="flex gap-1">
-          <Input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault()
-                void submit()
+      <div className="@container/branch-form border-t p-2">
+        <div className="flex flex-col gap-1.5 @md/branch-form:flex-row @md/branch-form:items-center">
+          <div className="flex shrink-0 gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setMode("create")}
+              aria-pressed={mode === "create"}
+              className={cn(
+                "h-7 px-2 text-xs text-muted-foreground",
+                mode === "create" && "bg-(--control-fill) text-foreground"
+              )}
+              data-testid="branch-mode-create"
+            >
+              {t("branches.create")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setMode("rename")}
+              aria-pressed={mode === "rename"}
+              className={cn(
+                "h-7 px-2 text-xs text-muted-foreground",
+                mode === "rename" && "bg-(--control-fill) text-foreground"
+              )}
+              data-testid="branch-mode-rename"
+            >
+              {t("branches.rename")}
+            </Button>
+          </div>
+          <div className="flex min-w-0 flex-1 gap-1">
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  void submit()
+                }
+              }}
+              placeholder={mode === "create" ? t("branches.newName") : t("branches.renameTo")}
+              className="h-7 text-xs"
+              data-testid="branch-name-input"
+            />
+            <Button
+              size="icon"
+              className="size-7 shrink-0"
+              disabled={
+                !name.trim() || !can(mode === "create" ? "git_create_branch" : "git_rename_branch")
               }
-            }}
-            placeholder={mode === "create" ? t("branches.newName") : t("branches.renameTo")}
-            className="h-7 text-xs"
-            data-testid="branch-name-input"
-          />
-          <Button
-            size="icon"
-            className="size-7 shrink-0"
-            disabled={
-              !name.trim() || !can(mode === "create" ? "git_create_branch" : "git_rename_branch")
-            }
-            onClick={() => void submit()}
-            aria-label={mode === "create" ? t("branches.create") : t("branches.rename")}
-            data-testid="branch-submit"
-          >
-            <PlusIcon className="size-3.5" />
-          </Button>
+              onClick={() => void submit()}
+              aria-label={mode === "create" ? t("branches.create") : t("branches.rename")}
+              data-testid="branch-submit"
+            >
+              {mode === "create" ? (
+                <PlusIcon className="size-3.5" />
+              ) : (
+                <CheckIcon className="size-3.5" />
+              )}
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -333,6 +347,10 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
   )
 }
 
+/** One of a row's own actions; a finger gets a bigger target than a pointer. */
+const ROW_ACTION =
+  "size-6 shrink-0 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
+
 interface BranchRowItemProps {
   row: BranchRow
   can: (command: string) => boolean
@@ -367,15 +385,32 @@ function BranchRowItem({
     <CommandItem
       value={branch.name}
       onSelect={onPrimary}
-      className="flex flex-col items-stretch gap-0.5"
+      className={cn(
+        "group/branch flex flex-col items-stretch gap-0.5",
+        // Nothing to switch to, but not out of use: it is the one in use.
+        branch.isCurrent && "data-[disabled=true]:opacity-100"
+      )}
       data-testid={`branch-item-${branch.name}`}
       data-placement={placement.kind}
       disabled={disabled}
       aria-label={label}
     >
       <div className="flex w-full items-center gap-2">
-        <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className={cn("min-w-0 flex-1 truncate", branch.isCurrent && "font-semibold")}>
+        {branch.isCurrent ? (
+          <CheckIcon
+            className="size-3.5 shrink-0 text-foreground"
+            role="img"
+            aria-label={t("branches.current")}
+            data-testid="branch-current"
+          >
+            <title>{t("branches.current")}</title>
+          </CheckIcon>
+        ) : (
+          <GitBranchIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <span
+          className={cn("min-w-0 flex-1 truncate text-[13px]", branch.isCurrent && "font-medium")}
+        >
           {branch.name}
         </span>
         {/*
@@ -394,72 +429,79 @@ function BranchRowItem({
           </BotIcon>
         )}
         {branch.behind > 0 && (
-          <span className="flex shrink-0 items-center text-[10px] text-muted-foreground">
+          <span className="flex shrink-0 items-center text-[11px] text-muted-foreground tabular-nums">
             <ArrowDownIcon className="size-2.5" />
             {branch.behind}
           </span>
         )}
         {branch.ahead > 0 && (
-          <span className="flex shrink-0 items-center text-[10px] text-muted-foreground">
+          <span className="flex shrink-0 items-center text-[11px] text-muted-foreground tabular-nums">
             <ArrowUpIcon className="size-2.5" />
             {branch.ahead}
           </span>
         )}
-        {!branch.isCurrent && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-5 shrink-0 text-muted-foreground"
-            aria-label={t("sequencer.mergeInto")}
-            title={t("sequencer.mergeInto")}
-            onClick={(e) => {
-              e.stopPropagation()
-              onMerge()
-            }}
-            data-testid={`branch-merge-${branch.name}`}
-            disabled={!can("git_merge")}
+        {branch.isCurrent ? null : (
+          <span
+            className={cn(
+              "flex shrink-0 items-center",
+              HOVER_REVEAL_GROUP_BASE_CLASS,
+              "group-hover/branch:opacity-100 group-data-[selected=true]/branch:opacity-100"
+            )}
+            data-testid={`branch-actions-${branch.name}`}
           >
-            <GitMergeIcon className="size-3" />
-          </Button>
-        )}
-        {!branch.isCurrent && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-5 shrink-0 text-muted-foreground"
-            aria-label={t("sequencer.rebaseOnto")}
-            title={t("sequencer.rebaseOnto")}
-            onClick={(e) => {
-              e.stopPropagation()
-              onRebase()
-            }}
-            data-testid={`branch-rebase-${branch.name}`}
-            disabled={!can("git_rebase")}
-          >
-            <GitCompareArrowsIcon className="size-3" />
-          </Button>
-        )}
-        {/*
+            <Button
+              variant="ghost"
+              size="icon"
+              className={ROW_ACTION}
+              aria-label={t("sequencer.mergeInto")}
+              title={t("sequencer.mergeInto")}
+              onClick={(e) => {
+                e.stopPropagation()
+                onMerge()
+              }}
+              data-testid={`branch-merge-${branch.name}`}
+              disabled={!can("git_merge")}
+            >
+              <GitMergeIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={ROW_ACTION}
+              aria-label={t("sequencer.rebaseOnto")}
+              title={t("sequencer.rebaseOnto")}
+              onClick={(e) => {
+                e.stopPropagation()
+                onRebase()
+              }}
+              data-testid={`branch-rebase-${branch.name}`}
+              disabled={!can("git_rebase")}
+            >
+              <GitCompareArrowsIcon className="size-3.5" />
+            </Button>
+            {/*
           Delete is offered only where git would accept it. A branch a worktree
           holds, and a remote-tracking ref, both refuse `branch -d`, and a
           button that always fails is worse than no button.
         */}
-        {canDeleteBranch(branch) && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-5 shrink-0 text-destructive"
-            aria-label={t("branches.delete")}
-            title={t("branches.delete")}
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete()
-            }}
-            data-testid={`branch-delete-${branch.name}`}
-            disabled={!can("git_delete_branch")}
-          >
-            <Trash2Icon className="size-3" />
-          </Button>
+            {canDeleteBranch(branch) && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn(ROW_ACTION, "hover:text-destructive")}
+                aria-label={t("branches.delete")}
+                title={t("branches.delete")}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDelete()
+                }}
+                data-testid={`branch-delete-${branch.name}`}
+                disabled={!can("git_delete_branch")}
+              >
+                <Trash2Icon className="size-3.5" />
+              </Button>
+            )}
+          </span>
         )}
       </div>
 
@@ -519,7 +561,7 @@ function BranchRowMeta({ row }: { row: BranchRow }) {
 
   if (parts.length === 0) return null
   return (
-    <div className="flex min-w-0 items-center gap-2 pl-5 text-[10px] text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-2 pl-5.5 text-[11px] text-muted-foreground">
       {parts}
     </div>
   )

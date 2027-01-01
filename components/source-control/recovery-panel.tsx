@@ -47,6 +47,7 @@ import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import { gitRecoveryList, gitReflog } from "@/lib/git/commands"
 import { repoFolderName } from "@/lib/git/repo-label"
+import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import type {
   GitRecoveryEntry,
@@ -69,6 +70,9 @@ type RecoveryActions = Pick<
   "restoreDiscarded" | "dropRecovery" | "createBranch"
 > &
   Partial<Pick<UseGitActionsResult, "can">>
+
+/** "Create a branch here" for a commit; `quiet` shows it with its row's hover. */
+type BranchAtSlot = (oid: string, suggestion: string, quiet?: boolean) => ReactNode
 
 interface RecoveryPanelProps {
   open: boolean
@@ -104,8 +108,9 @@ export function RecoveryPanel({
   const entries = kept.data ?? []
   const places = reflog.data ?? []
 
-  const branchAt = (oid: string, suggestion: string) => (
+  const branchAt: BranchAtSlot = (oid, suggestion, quiet = false) => (
     <BranchAt
+      quiet={quiet}
       oid={oid}
       suggestion={suggestion}
       actions={actions}
@@ -272,7 +277,7 @@ function KeptEntry({
   canForget: boolean
   onRestore: (paths?: string[]) => Promise<void>
   onForget: () => void
-  branchAt: (oid: string, suggestion: string) => ReactNode
+  branchAt: BranchAtSlot
   ago: (at: number) => string
   density: "compact" | "touch"
 }) {
@@ -295,13 +300,13 @@ function KeptEntry({
 
   return (
     <li
-      className="rounded px-2 py-1.5 text-sm hover:bg-accent/50"
+      className="rounded-lg px-2 py-1.5 text-[13px] hover:bg-accent/50"
       data-testid={`recovery-entry-${entry.id}`}
       data-kind={entry.kind}
     >
-      <div className="flex items-start gap-2">
-        <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-start gap-x-1">
+        <Icon className="mt-0.5 mr-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="min-w-0 flex-1 basis-40">
           <p className="break-words">{title}</p>
           {entry.subject ? (
             <p className="truncate text-xs text-muted-foreground" title={entry.subject}>
@@ -332,28 +337,30 @@ function KeptEntry({
           >
             {t("recovery.putBack")}
           </Button>
+        ) : entry.oid ? (
+          branchAt(
+            entry.oid,
+            entry.kind === "branchDelete" && entry.branch
+              ? entry.branch
+              : `recovered-${entry.oid.slice(0, 7)}`
+          )
         ) : null}
         <Button
           size="icon"
           variant="ghost"
-          className={cn("text-destructive", touch ? "size-11" : "size-6")}
+          className={cn(
+            "text-muted-foreground hover:text-destructive",
+            touch ? "size-11" : "size-6"
+          )}
           aria-label={t("recovery.forget")}
           title={t("recovery.forget")}
           disabled={!canForget || busy}
           onClick={onForget}
           data-testid={`recovery-forget-${entry.id}`}
         >
-          <Trash2Icon className="size-3" />
+          <Trash2Icon className="size-3.5" />
         </Button>
       </div>
-      {!isFiles && entry.kind !== "stashDrop" && entry.oid
-        ? branchAt(
-            entry.oid,
-            entry.kind === "branchDelete" && entry.branch
-              ? entry.branch
-              : `recovered-${entry.oid.slice(0, 7)}`
-          )
-        : null}
       {isFiles ? (
         <>
           <Button
@@ -408,25 +415,28 @@ function Place({
   place: GitReflogEntry
   ago: (at: number) => string
   onPickCommit?: (sha: string) => void
-  branchAt: (oid: string, suggestion: string) => ReactNode
+  branchAt: BranchAtSlot
 }) {
   const t = useTranslations("sourceControl")
   const short = place.oid.slice(0, 7)
   const text = (
     <>
-      <span className="line-clamp-1 text-sm">{place.subject ?? t("recovery.commitGone")}</span>
+      <span className="line-clamp-1 text-[13px]">{place.subject ?? t("recovery.commitGone")}</span>
       <span className="line-clamp-1 text-[11px] text-muted-foreground">
         {[short, place.action, ago(place.atMs)].filter(Boolean).join(" · ")}
       </span>
     </>
   )
   return (
-    <li className="rounded px-2 py-1" data-testid="recovery-place">
+    <li
+      className="group flex flex-wrap items-center gap-x-1 rounded-lg px-2 py-1 hover:bg-accent/50"
+      data-testid="recovery-place"
+    >
       {onPickCommit && place.subject !== null ? (
         <Button
           type="button"
           variant="ghost"
-          className="h-auto w-full flex-col items-start gap-0 rounded px-0 py-0.5 text-left font-normal"
+          className="h-auto min-w-0 flex-1 basis-40 flex-col items-start gap-0 rounded px-0 py-0.5 text-left font-normal hover:bg-transparent dark:hover:bg-transparent"
           aria-label={t("recovery.showCommit", { commit: short })}
           onClick={() => onPickCommit(place.oid)}
           data-testid={`recovery-show-${short}`}
@@ -434,9 +444,9 @@ function Place({
           {text}
         </Button>
       ) : (
-        <div className="flex flex-col py-0.5">{text}</div>
+        <div className="flex min-w-0 flex-1 flex-col py-0.5">{text}</div>
       )}
-      {place.subject !== null ? branchAt(place.oid, `recovered-${short}`) : null}
+      {place.subject !== null ? branchAt(place.oid, `recovered-${short}`, true) : null}
     </li>
   )
 }
@@ -448,12 +458,14 @@ function BranchAt({
   actions,
   disabled,
   density,
+  quiet,
 }: {
   oid: string
   suggestion: string
   actions: RecoveryActions
   disabled: boolean
   density: "compact" | "touch"
+  quiet: boolean
 }) {
   const t = useTranslations("sourceControl")
   const [name, setName] = useState<string | null>(null)
@@ -467,7 +479,11 @@ function BranchAt({
         type="button"
         variant="ghost"
         size="xs"
-        className={cn("gap-1 px-1 text-xs text-muted-foreground", touch && "min-h-11")}
+        className={cn(
+          "gap-1 px-1.5 text-xs text-muted-foreground",
+          touch && "min-h-11",
+          quiet && HOVER_REVEAL_CONTROL_CLASS
+        )}
         disabled={disabled}
         onClick={() => setName(suggestion)}
         data-testid={`recovery-branch-${short}`}
@@ -487,7 +503,8 @@ function BranchAt({
   }
   return (
     <form
-      className="flex items-center gap-1 py-1"
+      // On a line of its own, under the row it opened from.
+      className="order-last flex basis-full items-center gap-1 py-1"
       onSubmit={(event) => {
         event.preventDefault()
         void create()

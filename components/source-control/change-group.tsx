@@ -1,13 +1,12 @@
 "use client"
 
 /**
- * A collapsible group header (Merge / Staged / Changes) with a count badge and
+ * A collapsible group header (Merge / Staged / Changes) with its count and
  * hover-reveal group-level actions (e.g. stage-all / unstage-all / discard-all).
  */
 
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { HOVER_REVEAL_GROUP_BASE_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
@@ -48,7 +47,7 @@ export function ChangeGroup({
     <section data-testid={`change-group-${group}`}>
       <div
         className={cn(
-          "group/header flex h-7 items-center gap-1 px-1",
+          "group/header flex h-7 items-center gap-1",
           density === "touch" && "h-auto min-h-11"
         )}
       >
@@ -58,16 +57,14 @@ export function ChangeGroup({
           onClick={onToggle}
           aria-expanded={expanded}
           className={cn(
-            "h-auto min-w-0 flex-1 justify-start gap-1 rounded px-1 py-0 text-[11px] uppercase tracking-wide text-muted-foreground",
+            "h-6 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-2 py-0 text-xs text-muted-foreground has-[>svg]:px-2 hover:bg-transparent hover:text-foreground dark:hover:bg-transparent",
             density === "touch" && "min-h-11"
           )}
           data-testid={`group-toggle-${group}`}
         >
           <Chevron className="size-3.5 shrink-0" />
           <span className="truncate">{t(`groups.${group}`)}</span>
-          <Badge variant="secondary" className="ml-1 h-4 px-1.5 text-[10px]">
-            {count}
-          </Badge>
+          <span className="text-[11px] font-normal tabular-nums opacity-80">{count}</span>
         </Button>
         <span
           className={cn(
@@ -83,7 +80,7 @@ export function ChangeGroup({
               variant="ghost"
               size="icon"
               className={cn(
-                "size-5",
+                "size-6",
                 density === "touch" && "size-11",
                 action.destructive && "text-destructive"
               )}

@@ -171,7 +171,7 @@ function StackCard({
   return (
     <Surface
       layer="raised"
-      className="space-y-2 rounded-md border p-3"
+      className="space-y-2 rounded-lg border bg-card p-3"
       data-testid={`stack-${row.stack.id}`}
       data-ok={ready ? "true" : "false"}
     >
@@ -181,7 +181,7 @@ function StackCard({
             <LayersIcon className="size-3.5 shrink-0 text-muted-foreground" />
             {row.stack.layers[row.stack.layers.length - 1]?.branch}
           </p>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-[11px] text-muted-foreground">
             {t("trunk", { branch: row.stack.trunk })} ·{" "}
             {t("layerCount", { count: row.stack.layers.length })}
           </p>
@@ -211,7 +211,7 @@ function StackCard({
             return (
               <li
                 key={layer.branch}
-                className="flex items-center justify-between gap-2 rounded bg-background/70 px-2 py-1"
+                className="flex items-center justify-between gap-2 rounded-md bg-(--control-fill) px-2 py-1"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -221,7 +221,7 @@ function StackCard({
                       href={pullRequest.url}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:underline"
+                      className="flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
                       data-testid={`stack-pr-${layer.branch}`}
                     >
                       <GitPullRequestIcon className="size-3" />
@@ -230,7 +230,7 @@ function StackCard({
                     </a>
                   ) : null}
                   {state?.checkedOutIn ? (
-                    <Badge variant="secondary" className="shrink-0 text-[9px] font-normal">
+                    <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">
                       {t("checkedOutAt", { path: state.checkedOutIn })}
                     </Badge>
                   ) : null}
@@ -240,7 +240,7 @@ function StackCard({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-5 shrink-0 gap-1 px-1.5 text-[10px]"
+                      className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
                       disabled={anyBusy || !can("undo")}
                       title={t("undoTitle", { ref: pinned.ref })}
                       onClick={() => actions.onUndo(layer.branch, pinned.ref)}
@@ -253,7 +253,7 @@ function StackCard({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-5 shrink-0 px-1.5 text-[10px]"
+                    className="h-5 shrink-0 px-1.5 text-[11px]"
                     disabled={anyBusy || !can("record")}
                     onClick={() => actions.onUnstack(layer.branch)}
                     data-testid={`stack-unstack-${layer.branch}`}
@@ -267,27 +267,24 @@ function StackCard({
       </ol>
 
       {row.historyError ? (
-        <p className="text-[10px] text-muted-foreground" data-testid="stack-history-error">
+        <p className="text-[11px] text-muted-foreground" data-testid="stack-history-error">
           {t("historyFailed", { message: row.historyError })}
         </p>
       ) : null}
       {!verdict ? (
-        <p className="text-[10px] text-destructive" data-testid="stack-row-error">
+        <p className="text-[11px] text-destructive" data-testid="stack-row-error">
           {t("rowReadFailed", { message: row.readError ?? "" })}
         </p>
       ) : ready ? (
-        <p className="text-[10px] text-muted-foreground">{t("healthy")}</p>
+        <p className="text-[11px] text-muted-foreground">{t("healthy")}</p>
       ) : (
         <div className="space-y-1" data-testid={`stack-problems-${row.stack.id}`}>
           {verdict.problems.map((problem, index) => (
-            <p
-              key={`${problem.kind}-${index}`}
-              className="text-[10px] text-amber-600 dark:text-amber-500"
-            >
+            <p key={`${problem.kind}-${index}`} className="text-[11px] text-warning-ink">
               {t(`problem.${problem.kind}`, problemValues(problem))}
             </p>
           ))}
-          <p className="text-[10px] font-medium">{t(`remedy.${verdict.remedy}`)}</p>
+          <p className="text-[11px] font-medium">{t(`remedy.${verdict.remedy}`)}</p>
         </div>
       )}
 
@@ -351,7 +348,7 @@ function PendingRestackNotice({
             : t("resolved", { branch, worktree })}
         </p>
         {unresolved.length > 0 ? (
-          <ul className="max-h-24 overflow-y-auto font-mono text-[10px]">
+          <ul className="max-h-24 overflow-y-auto font-mono text-[11px]">
             {unresolved.map((path) => (
               <li key={path} className="truncate">
                 {path}
@@ -359,7 +356,7 @@ function PendingRestackNotice({
             ))}
           </ul>
         ) : null}
-        <p className="text-[10px] text-muted-foreground">{t("explain")}</p>
+        <p className="text-[11px] text-muted-foreground">{t("explain")}</p>
         <div className="flex items-center gap-1.5">
           <Button
             size="sm"
@@ -665,7 +662,7 @@ export function StackList({
 
   return (
     <ScrollArea className={cn("px-4 pb-4", className)}>
-      <div className="space-y-3" data-testid="stack-panel-body">
+      <div className="@container/stack space-y-3" data-testid="stack-panel-body">
         {error ? (
           <Alert variant="destructive" className="px-3 py-2" data-testid="stack-read-error">
             <AlertDescription className="flex items-center gap-2 text-xs">
@@ -703,7 +700,7 @@ export function StackList({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-5 shrink-0 px-1.5 text-[10px]"
+                    className="h-5 shrink-0 px-1.5 text-[11px]"
                     disabled={busy !== null || !can("record")}
                     onClick={() => void runUnstack(branch)}
                     data-testid={`stack-unstack-${branch}`}
@@ -723,7 +720,7 @@ export function StackList({
           error || loops.length > 0 ? null : (
             <div className="space-y-1" data-testid="stack-panel-empty">
               <p className="text-xs text-muted-foreground">{t("empty")}</p>
-              <p className="text-[10px] text-muted-foreground">{t("emptyHint")}</p>
+              <p className="text-[11px] text-muted-foreground">{t("emptyHint")}</p>
             </div>
           )
         ) : (
@@ -750,14 +747,14 @@ export function StackList({
           ))
         )}
 
-        <div className={cn("space-y-2 rounded-md border border-dashed p-3")}>
-          <p className="text-[11px] font-medium">{t("stackOn")}</p>
-          <div className="grid gap-2">
+        <div className="space-y-2 rounded-lg border p-3">
+          <p className="text-xs font-medium">{t("stackOn")}</p>
+          <div className="grid gap-2 @md/stack:grid-cols-[1fr_1fr_auto] @md/stack:items-end">
             <div className="space-y-1">
-              <Label className="text-[10px]">{t("branch")}</Label>
+              <Label className="text-[11px] font-normal text-muted-foreground">{t("branch")}</Label>
               <Select value={child} onValueChange={setChild}>
-                <SelectTrigger className="h-8 text-xs" aria-label={t("branch")}>
-                  <SelectValue />
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("branch")}>
+                  <SelectValue placeholder={t("pickBranch")} />
                 </SelectTrigger>
                 <SelectContent>
                   {local.map((branch) => (
@@ -769,10 +766,10 @@ export function StackList({
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-[10px]">{t("parent")}</Label>
+              <Label className="text-[11px] font-normal text-muted-foreground">{t("parent")}</Label>
               <Select value={parent} onValueChange={setParent_}>
-                <SelectTrigger className="h-8 text-xs" aria-label={t("parent")}>
-                  <SelectValue />
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("parent")}>
+                  <SelectValue placeholder={t("pickBranch")} />
                 </SelectTrigger>
                 <SelectContent>
                   {local
@@ -788,7 +785,7 @@ export function StackList({
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-[11px]"
+              className="h-8 px-3 text-xs"
               disabled={!child || !parent || child === parent || busy !== null || !can("record")}
               onClick={() => void record()}
               data-testid="stack-record-parent"
@@ -798,14 +795,16 @@ export function StackList({
           </div>
         </div>
 
-        <div className="space-y-2 rounded-md border border-dashed p-3">
-          <p className="text-[11px] font-medium">{t("newLayer")}</p>
-          <div className="grid gap-2">
+        <div className="space-y-2 rounded-lg border p-3">
+          <p className="text-xs font-medium">{t("newLayer")}</p>
+          <div className="grid gap-2 @md/stack:grid-cols-2 @md/stack:items-end">
             <div className="space-y-1">
-              <Label className="text-[10px]">{t("newLayerBase")}</Label>
+              <Label className="text-[11px] font-normal text-muted-foreground">
+                {t("newLayerBase")}
+              </Label>
               <Select value={newBase} onValueChange={setNewBase}>
-                <SelectTrigger className="h-8 text-xs" aria-label={t("newLayerBase")}>
-                  <SelectValue />
+                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("newLayerBase")}>
+                  <SelectValue placeholder={t("pickBranch")} />
                 </SelectTrigger>
                 <SelectContent>
                   {local.map((branch) => (
@@ -817,7 +816,9 @@ export function StackList({
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-[10px]">{t("newLayerTitle")}</Label>
+              <Label className="text-[11px] font-normal text-muted-foreground">
+                {t("newLayerTitle")}
+              </Label>
               <Input
                 className="h-8 text-xs"
                 value={newTitle}
@@ -827,7 +828,9 @@ export function StackList({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-[10px]">{t("newLayerBranch")}</Label>
+              <Label className="text-[11px] font-normal text-muted-foreground">
+                {t("newLayerBranch")}
+              </Label>
               <Input
                 className="h-8 font-mono text-xs"
                 value={branchName}
@@ -841,7 +844,7 @@ export function StackList({
             <Button
               size="sm"
               variant="outline"
-              className="h-7 text-[11px]"
+              className="h-8 px-3 text-xs @md/stack:justify-self-start"
               disabled={!newBase || !branchName || busy !== null || !can("newLayer")}
               onClick={() => void addLayer()}
               data-testid="stack-add-layer"
@@ -851,7 +854,9 @@ export function StackList({
             {/* Both authoring models are in the type; only this one can be
                     produced. Saying so here is the difference between a missing
                     feature and one somebody assumes is switched on. */}
-            <p className="text-[10px] text-muted-foreground">{t("model.branchPerLayer")}</p>
+            <p className="text-[11px] text-muted-foreground @md/stack:col-span-2">
+              {t("model.branchPerLayer")}
+            </p>
           </div>
         </div>
       </div>

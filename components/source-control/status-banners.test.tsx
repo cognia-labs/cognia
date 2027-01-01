@@ -39,13 +39,13 @@ beforeEach(() => {
 
 describe("SequencerBanner", () => {
   it("renders nothing while no operation is in progress", () => {
-    render(<SequencerBanner operation={null} actions={sequencerActions()} />)
+    render(<SequencerBanner openConflicts={0} operation={null} actions={sequencerActions()} />)
     expect(screen.queryByTestId("sequencer-banner")).not.toBeInTheDocument()
   })
 
   it("names the operation and wires continue and abort", () => {
     const actions = sequencerActions()
-    render(<SequencerBanner operation="rebase" actions={actions} />)
+    render(<SequencerBanner openConflicts={0} operation="rebase" actions={actions} />)
     expect(screen.getByTestId("sequencer-banner")).toHaveTextContent(/Rebase in progress/)
     fireEvent.click(screen.getByTestId("sequencer-continue"))
     fireEvent.click(screen.getByTestId("sequencer-abort"))
@@ -53,37 +53,57 @@ describe("SequencerBanner", () => {
     expect(actions.sequencerAbort).toHaveBeenCalledTimes(1)
   })
 
+  it("says how many files are left and holds Continue back until there are none", () => {
+    const { rerender } = render(
+      <SequencerBanner openConflicts={2} operation="merge" actions={sequencerActions()} />
+    )
+    expect(screen.getByTestId("sequencer-banner")).toHaveTextContent("2 files to resolve")
+    expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
+    expect(screen.getByTestId("sequencer-abort")).toBeEnabled()
+    rerender(<SequencerBanner openConflicts={0} operation="merge" actions={sequencerActions()} />)
+    expect(screen.getByTestId("sequencer-continue")).toBeEnabled()
+  })
+
   it("disables both while a sequencer step is running", () => {
     act(() => void useGitStore.getState().beginOp("sequence", "/r"))
-    render(<SequencerBanner operation="merge" actions={sequencerActions()} />)
+    render(<SequencerBanner openConflicts={0} operation="merge" actions={sequencerActions()} />)
     expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
     expect(screen.getByTestId("sequencer-abort")).toBeDisabled()
   })
 
   it("disables both when the host does not offer the commands", () => {
-    render(<SequencerBanner operation="merge" actions={sequencerActions(false)} />)
+    render(
+      <SequencerBanner openConflicts={0} operation="merge" actions={sequencerActions(false)} />
+    )
     expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
     expect(screen.getByTestId("sequencer-abort")).toBeDisabled()
   })
 
   it("treats a host without a capability probe as offering both commands", () => {
     const { can: _can, ...withoutProbe } = sequencerActions()
-    render(<SequencerBanner operation="cherryPick" actions={withoutProbe} />)
+    render(<SequencerBanner openConflicts={0} operation="cherryPick" actions={withoutProbe} />)
     expect(screen.getByTestId("sequencer-continue")).toBeEnabled()
     expect(screen.getByTestId("sequencer-abort")).toBeEnabled()
   })
 
   it("shows a spinner on continue while a sequencer step is running", () => {
     act(() => void useGitStore.getState().beginOp("sequence", "/r"))
-    render(<SequencerBanner operation="merge" actions={sequencerActions()} />)
+    render(<SequencerBanner openConflicts={0} operation="merge" actions={sequencerActions()} />)
     expect(
       screen.getByTestId("sequencer-continue").querySelector("[role='status'], svg")
     ).not.toBeNull()
   })
 
   it("grows its buttons to touch size on a phone", () => {
-    render(<SequencerBanner operation="revert" actions={sequencerActions()} density="touch" />)
-    expect(screen.getByTestId("sequencer-continue").className).toMatch(/\bh-9\b/)
+    render(
+      <SequencerBanner
+        openConflicts={0}
+        operation="revert"
+        actions={sequencerActions()}
+        density="touch"
+      />
+    )
+    expect(screen.getByTestId("sequencer-continue").className).toMatch(/\bh-11\b/)
   })
 })
 

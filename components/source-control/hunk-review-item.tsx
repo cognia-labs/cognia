@@ -1,15 +1,16 @@
 "use client"
 
 /**
- * One hunk in the source-control review list: Accept / Reject toggles, an
- * optional comment, and the same direct actions (Stage / Discard) the diff
- * toolbar offers for the change the reader is on — one list of actions, two
- * places to reach it, never two meanings. Decisions are advisory UI state
+ * One hunk in the source-control review list, on one line: where it is and how
+ * much it changes, the same direct actions (Stage / Discard) the diff toolbar
+ * offers for the change the reader is on — one list of actions, two
+ * places to reach it, never two meanings — then Comment, Accept and Reject. A
+ * note or an AI finding opens below the line. Decisions are advisory UI state
  * (persisted in the diff-review store) until the user stages the accepted
  * ones; a direct action applies now.
  *
  * The hunk's lines are not drawn here. They are in the diff right above, and
- * "Show in diff" takes the reader there; the item the reader is on in the
+ * pressing the line takes the reader there; the item the reader is on in the
  * diff is marked and scrolled into view, so list and diff stay one place.
  * UX adapted from `components/artifacts/review-hunk-item.tsx`, driven by the
  * Rust-parsed {@link GitHunk}.
@@ -17,7 +18,7 @@
 
 import { memo, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Check, LocateFixedIcon, MessageSquarePlus, SparklesIcon, X } from "lucide-react"
+import { Check, MessageSquare, SparklesIcon, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -27,6 +28,7 @@ import type {
   HunkAiFinding,
   HunkFindingSeverity,
 } from "@cognia/plugin-contract/types/git/index"
+import { hunkStats } from "@/lib/git/diff-presentation"
 import type { HunkDecision } from "@/lib/git/hunk-review"
 import { HUNK_ACTION_ICON, type HunkAction } from "./hunk-actions"
 
@@ -57,6 +59,16 @@ const SEVERITY_CLASS: Record<HunkFindingSeverity, string> = {
   critical: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
 }
 
+/** How much a change adds and takes away. */
+function HunkCounts({ added, removed }: { added: number; removed: number }) {
+  return (
+    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+      <span className="text-success-ink">+{added}</span>{" "}
+      <span className="text-destructive">−{removed}</span>
+    </span>
+  )
+}
+
 export const HunkReviewItem = memo(function HunkReviewItem({
   hunk,
   index,
@@ -79,7 +91,12 @@ export const HunkReviewItem = memo(function HunkReviewItem({
   useEffect(() => {
     if (current) rootRef.current?.scrollIntoView?.({ block: "nearest" })
   }, [current])
-  const touchTarget = density === "touch" && "h-11 min-w-11"
+  const touch = density === "touch"
+  const control = cn(
+    "size-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+    touch && "h-11 min-w-11"
+  )
+  const stats = hunkStats([hunk])
   const disabled = busy || cut
 
   // Toggling an already-set decision clears it back to undecided.
@@ -93,78 +110,46 @@ export const HunkReviewItem = memo(function HunkReviewItem({
       data-current={current ? "true" : undefined}
       aria-current={current ? "true" : undefined}
       className={cn(
-        "space-y-2 rounded-lg border border-transparent bg-card shadow-(--card-shadow) p-3 transition-all",
-        decision === "accepted" && "border-success/40",
-        decision === "rejected" && "border-destructive/40 opacity-80",
-        current && "ring-1 ring-primary/60"
+        "space-y-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-accent",
+        current && "bg-accent",
+        decision === "accepted" && "bg-success/10 hover:bg-success/15",
+        decision === "rejected" && "bg-destructive/8 hover:bg-destructive/12"
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <div
+        className={cn(
+          "flex min-h-7 items-center justify-between gap-2",
+          touch && "min-h-11 flex-wrap"
+        )}
+      >
         {onReveal ? (
           <Button
             type="button"
             variant="ghost"
             size="sm"
             className={cn(
-              "h-auto min-w-0 justify-start gap-1 px-1 py-0.5 font-mono text-xs text-muted-foreground hover:text-foreground",
-              density === "touch" && "min-h-11 px-2"
+              "h-6 min-w-0 flex-1 justify-start gap-2 px-1.5 text-xs font-normal hover:bg-transparent has-[>svg]:px-1.5 dark:hover:bg-transparent",
+              touch && "min-h-11 px-2"
             )}
             title={`${t("showInDiff")} · ${hunk.header}`}
             onClick={() => onReveal(index)}
             data-testid="hunk-reveal"
           >
-            <LocateFixedIcon className="size-3 shrink-0" />
             <span className="truncate">{t("hunkLabel", { line: hunk.newStart })}</span>
+            <HunkCounts added={stats.added} removed={stats.removed} />
           </Button>
         ) : (
-          <span className="truncate font-mono text-xs text-muted-foreground" title={hunk.header}>
-            {t("hunkLabel", { line: hunk.newStart })}
+          <span className="flex min-w-0 items-center gap-2 px-1.5 text-xs" title={hunk.header}>
+            <span className="truncate">{t("hunkLabel", { line: hunk.newStart })}</span>
+            <HunkCounts added={stats.added} removed={stats.removed} />
           </span>
         )}
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            size="sm"
-            variant={decision === "accepted" ? "default" : "outline"}
-            aria-pressed={decision === "accepted"}
-            aria-label={t("accept")}
-            disabled={disabled}
-            className={cn(touchTarget)}
-            onClick={() => toggle("accepted")}
-            data-testid="hunk-accept"
-          >
-            <Check className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={decision === "rejected" ? "destructive" : "outline"}
-            aria-pressed={decision === "rejected"}
-            aria-label={t("reject")}
-            disabled={disabled}
-            className={cn(touchTarget)}
-            onClick={() => toggle("rejected")}
-            data-testid="hunk-reject"
-          >
-            <X className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            aria-label={t("addComment")}
-            disabled={disabled}
-            className={cn(touchTarget)}
-            onClick={() => setCommenting((v) => !v)}
-            data-testid="hunk-comment-toggle"
-          >
-            <MessageSquarePlus className="size-3.5" />
-          </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
           {(() => {
             const visibleActions = actions.filter((action) => !action.when || action.when(hunk))
             if (visibleActions.length === 0) return null
             return (
-              <div className="ml-0.5 flex items-center gap-0.5 border-l pl-1">
+              <div className="mr-1 flex items-center gap-0.5 border-r pr-1.5">
                 {visibleActions.map((action) => {
                   const Icon = HUNK_ACTION_ICON[action.icon]
                   return (
@@ -176,17 +161,63 @@ export const HunkReviewItem = memo(function HunkReviewItem({
                       aria-label={action.label}
                       title={action.label}
                       disabled={disabled}
-                      className={cn(touchTarget)}
+                      className={control}
                       onClick={() => action.onClick(hunk)}
                       data-testid={`hunk-review-${action.icon}`}
                     >
-                      <Icon className="size-3.5" />
+                      <Icon />
                     </Button>
                   )
                 })}
               </div>
             )
           })()}
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-pressed={decision === "accepted"}
+            aria-label={t("accept")}
+            disabled={disabled}
+            className={cn(
+              control,
+              decision === "accepted" &&
+                "bg-success/20 text-success-ink hover:bg-success/25 hover:text-success-ink"
+            )}
+            onClick={() => toggle("accepted")}
+            data-testid="hunk-accept"
+          >
+            <Check />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-pressed={decision === "rejected"}
+            aria-label={t("reject")}
+            disabled={disabled}
+            className={cn(
+              control,
+              decision === "rejected" &&
+                "bg-destructive/15 text-destructive hover:bg-destructive/20 hover:text-destructive"
+            )}
+            onClick={() => toggle("rejected")}
+            data-testid="hunk-reject"
+          >
+            <X />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-label={t("addComment")}
+            disabled={disabled}
+            className={control}
+            onClick={() => setCommenting((v) => !v)}
+            data-testid="hunk-comment-toggle"
+          >
+            <MessageSquare />
+          </Button>
         </div>
       </div>
 

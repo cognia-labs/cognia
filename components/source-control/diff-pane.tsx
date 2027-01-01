@@ -28,7 +28,6 @@ import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
 import { MessageSquarePlusIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { gitDiffFile } from "@/lib/git/commands"
 import { hunkStats } from "@/lib/git/diff-presentation"
 import { isWholeHunk } from "@/lib/git/hunk-review"
@@ -50,7 +49,6 @@ import {
 } from "@cognia/plugin-contract/types/git/index"
 import { diffEditKey, useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { useResizableLayout } from "@/hooks/ui/use-resizable-layout"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import { cn } from "@/lib/utils"
@@ -65,6 +63,7 @@ import {
 } from "./diff-viewer"
 import { sendHunkToChatAction, type DiffChatPayload } from "./hunk-actions"
 import { canPickLines, LineStageDialog } from "./line-stage-dialog"
+import { FileIdentity } from "./file-identity"
 import { HunkReviewList } from "./hunk-review-list"
 import { AiExplainPopover } from "./ai-explain-popover"
 import { useDiscardFlow, type DiscardActions } from "./use-discard-flow"
@@ -114,42 +113,6 @@ interface DiffPaneProps {
   editable?: boolean
 }
 
-/** The file's name, its folder dimmed after it, and the change counts. */
-function FileIdentity({
-  path,
-  added,
-  removed,
-}: {
-  path: string
-  added: number | null
-  removed: number | null
-}) {
-  const slash = path.lastIndexOf("/")
-  const name = slash === -1 ? path : path.slice(slash + 1)
-  const dir = slash === -1 ? "" : path.slice(0, slash)
-  return (
-    <div
-      className="flex min-w-0 items-baseline gap-1.5 px-1"
-      title={path}
-      data-testid="diff-file-identity"
-    >
-      {/* The name keeps a readable minimum; the folder gives way first. */}
-      <span className="min-w-[8ch] truncate text-xs font-medium">{name}</span>
-      {dir ? (
-        <span className="hidden min-w-0 shrink-[100] truncate text-[11px] text-muted-foreground @xl/diff:inline">
-          {dir}
-        </span>
-      ) : null}
-      {added !== null && removed !== null ? (
-        <span className="shrink-0 font-mono text-[11px] tabular-nums" data-testid="diff-file-stats">
-          <span className="text-green-600 dark:text-green-400">+{added}</span>{" "}
-          <span className="text-red-600 dark:text-red-400">-{removed}</span>
-        </span>
-      ) : null}
-    </div>
-  )
-}
-
 export function DiffPane({
   rootDir,
   path,
@@ -172,7 +135,6 @@ export function DiffPane({
   const viewerRef = useRef<DiffViewerHandle | null>(null)
   const [currentHunk, setCurrentHunk] = useState(-1)
   const revealHunk = useCallback((index: number) => viewerRef.current?.revealHunk(index), [])
-  const reviewLayout = useResizableLayout("cognia-git-diff-review")
   const fade = useReducedMotionTransition(mobileTransition("fast"))
   const can = actions.can ?? (() => true)
   const { requestDiscard, discardDialog } = useDiscardFlow({
@@ -520,34 +482,13 @@ export function DiffPane({
     />
   )
 
-  // Collapsed: the review shrinks to its header bar so the diff keeps the space.
-  if (reviewCollapsed) {
-    return (
-      <div className="flex h-full flex-col">
-        <div className="min-h-0 flex-1">{viewer}</div>
-        {review}
-        {dialogs}
-      </div>
-    )
-  }
-
-  // Expanded: a persisted vertical split so the review can be resized instead of
-  // squeezing the diff above it.
+  // The review takes the height its rows need, up to two fifths of the pane,
+  // where it starts to scroll: one change is one row, not a third of the view.
   return (
-    <ResizablePanelGroup
-      orientation="vertical"
-      defaultLayout={reviewLayout.defaultLayout}
-      onLayoutChanged={reviewLayout.onLayoutChanged}
-      className="h-full"
-    >
-      <ResizablePanel id="sc-diff-body" defaultSize="65%" minSize="25%">
-        {viewer}
-        {dialogs}
-      </ResizablePanel>
-      <ResizableHandle withHandle />
-      <ResizablePanel id="sc-diff-review" defaultSize="35%" minSize="15%">
-        {review}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1">{viewer}</div>
+      {review}
+      {dialogs}
+    </div>
   )
 }

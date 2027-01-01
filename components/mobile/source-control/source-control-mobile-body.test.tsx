@@ -194,7 +194,7 @@ jest.mock("@/components/source-control/stash-panel", () => ({
 }))
 
 function status(overrides: Record<string, unknown> = {}) {
-  return { branch: "dev", ahead: 2, behind: 3, staged: ["a.ts"], changes: [], ...overrides }
+  return { branch: "dev", ahead: 2, behind: 3, staged: ["a.ts"], changes: [], merge: [], ...overrides }
 }
 
 beforeEach(() => {
@@ -367,11 +367,20 @@ describe("a stopped merge or rebase", () => {
     storeState.repoState = { isRepo: true, operationInProgress: "rebase" }
     render(<SourceControlMobileBody />)
     expect(screen.getByTestId("sequencer-banner")).toBeInTheDocument()
-    expect(screen.getByTestId("sequencer-continue").className).toMatch(/\bh-9\b/)
+    expect(screen.getByTestId("sequencer-continue").className).toMatch(/\bh-11\b/)
     fireEvent.click(screen.getByTestId("sequencer-continue"))
     fireEvent.click(screen.getByTestId("sequencer-abort"))
     expect(actions.sequencerContinue).toHaveBeenCalled()
     expect(actions.sequencerAbort).toHaveBeenCalled()
+  })
+
+  it("holds Continue back while a file is still in conflict", () => {
+    storeState.repoState = { isRepo: true, operationInProgress: "merge" }
+    storeState.status = status({ merge: [{ path: "a.ts" }] })
+    render(<SourceControlMobileBody />)
+    expect(screen.getByTestId("sequencer-banner")).toHaveTextContent(/1/)
+    expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
+    expect(screen.getByTestId("sequencer-abort")).toBeEnabled()
   })
 
   it("opens a conflicted file in the resolver, and closes the drawer once resolved", async () => {

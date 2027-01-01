@@ -11,7 +11,7 @@
  *
  * The message box carries its own footer: the AI "Generate" action, which runs
  * the agent the composer has selected (`useAiCommitMessage`) and names it, and
- * the platform's commit chord. While a message streams in it is shown in the
+ * the commit button, labelled with what it takes and the platform's chord. While a message streams in it is shown in the
  * box, read-only, with a Stop control in place of Generate.
  *
  * A commit is one flow bound to what was on screen when it was started: the
@@ -46,7 +46,6 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
-import { Kbd } from "@/components/ui/kbd"
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -305,33 +304,31 @@ export function CommitBox({
   const aiControl = aiEnabled ? (
     ai.generating ? (
       <InputGroupButton
-        size={collapsed ? "icon-xs" : "xs"}
-        className={cn("text-muted-foreground", touch && !collapsed && "h-9 px-3")}
+        size="xs"
+        className={cn("h-7 min-w-0 text-xs text-muted-foreground", touch && "h-11 px-3")}
         aria-label={t("commit.ai.stop")}
         onClick={ai.cancel}
         data-testid="commit-ai-stop"
       >
         <Spinner className="size-3.5" />
-        {!collapsed && (
-          <span className="truncate">
-            {ai.agentName
-              ? t("commit.ai.writingWith", { agent: ai.agentName })
-              : t("commit.ai.generating")}
-          </span>
-        )}
-        {!collapsed && <SquareIcon aria-hidden className="size-3 fill-current" />}
+        <span className="truncate">
+          {ai.agentName
+            ? t("commit.ai.writingWith", { agent: ai.agentName })
+            : t("commit.ai.generating")}
+        </span>
+        <SquareIcon aria-hidden className="size-3 fill-current" />
       </InputGroupButton>
     ) : (
       <Tooltip>
         <TooltipTrigger asChild>
           {/* A disabled button fires no pointer events, so the tooltip that
               says WHY it is disabled hangs off this wrapper instead. */}
-          <span className="inline-flex" tabIndex={aiBlocked ? 0 : undefined}>
+          <span className="inline-flex min-w-0" tabIndex={aiBlocked ? 0 : undefined}>
             <InputGroupButton
-              size={collapsed ? "icon-xs" : "xs"}
+              size="xs"
               className={cn(
-                "text-muted-foreground hover:text-foreground",
-                touch && !collapsed && "h-9 px-3"
+                "h-7 min-w-0 text-xs text-muted-foreground hover:text-foreground",
+                touch && "h-11 px-3"
               )}
               disabled={aiBlocked}
               aria-label={aiLabel}
@@ -339,8 +336,8 @@ export function CommitBox({
               data-testid="commit-ai-generate"
             >
               <SparklesIcon className="size-3.5" />
-              {!collapsed && <span>{t("commit.ai.generate")}</span>}
-              {!collapsed && ai.agentName && (
+              <span>{t("commit.ai.generate")}</span>
+              {ai.agentName && (
                 <span
                   className="max-w-28 truncate text-muted-foreground/80"
                   data-testid="commit-ai-agent"
@@ -357,26 +354,28 @@ export function CommitBox({
   ) : null
 
   return (
-    <div className="flex flex-col gap-2 p-2" data-testid="commit-box">
-      {amendOid ? (
-        <p
-          className="truncate px-1 text-xs text-muted-foreground"
-          title={amended.data?.[0]?.summary}
-          data-testid="commit-amend-target"
-        >
-          {t("commit.amending", {
-            sha: amendOid.slice(0, 7),
-            subject: amended.data?.[0]?.summary ?? "",
-          })}
-        </p>
-      ) : null}
+    <div className="p-2" data-testid="commit-box">
       <InputGroup
         className={cn(
-          "bg-background",
+          "rounded-lg border-border bg-card shadow-(--card-shadow)",
           ai.generating && "border-primary/40 ring-[3px] ring-primary/10"
         )}
         data-generating={ai.generating ? "true" : undefined}
       >
+        {amendOid ? (
+          <InputGroupAddon align="block-start" className="px-3 pt-2 pb-0 text-xs font-normal">
+            <span
+              className="truncate"
+              title={amended.data?.[0]?.summary}
+              data-testid="commit-amend-target"
+            >
+              {t("commit.amending", {
+                sha: amendOid.slice(0, 7),
+                subject: amended.data?.[0]?.summary ?? "",
+              })}
+            </span>
+          </InputGroupAddon>
+        ) : null}
         <InputGroupTextarea
           value={shownMessage}
           readOnly={ai.generating}
@@ -401,115 +400,109 @@ export function CommitBox({
           aria-keyshortcuts={toAriaKeyShortcuts(COMMIT_SHORTCUT)}
           aria-busy={ai.generating || undefined}
           className={cn(
-            "max-h-60 px-3 py-2.5",
-            touch ? "text-base" : "text-sm",
+            "max-h-60 min-h-12 px-3 pt-2.5 pb-1",
+            touch ? "text-base" : "text-[13px] md:text-[13px]",
             // One fixed line while collapsed; the base field grows with content.
-            collapsed && "[field-sizing:fixed] min-h-0 py-1.5",
+            collapsed && "[field-sizing:fixed] min-h-0 pt-2",
             collapsed && (touch ? "h-11" : "h-8")
           )}
           data-testid="commit-message"
           data-expanded={collapsed ? "false" : "true"}
         />
-        {collapsed ? (
-          aiControl && (
-            <InputGroupAddon align="inline-end" className="self-start py-1">
-              {aiControl}
-            </InputGroupAddon>
-          )
-        ) : (
-          <InputGroupAddon
-            align="block-end"
-            className="cursor-default justify-between gap-2 px-1.5 pt-0 pb-1.5"
-          >
-            <div className="flex min-w-0 items-center">{aiControl}</div>
-            {!touch && (
-              <span
-                className="flex shrink-0 items-center gap-1 pr-1 text-[11px] font-normal text-muted-foreground/80"
-                data-testid="commit-shortcut-hint"
-              >
-                <Kbd className="h-4 px-1 text-[10px]">{formatKeybinding(COMMIT_SHORTCUT)}</Kbd>
-                {t("commit.shortcutHint")}
-              </span>
-            )}
-          </InputGroupAddon>
-        )}
-      </InputGroup>
-      {/* One control in two halves. Both share the primary look, and the
-          chevron only dims (it stays usable: amend and sign-off live there)
-          when the commit half is disabled, so the pair never reads as two
-          unrelated buttons. */}
-      <ButtonGroup className="w-full">
-        <Button
-          className={cn("min-w-0 flex-1 gap-1.5", touch && "h-11")}
-          size="sm"
-          disabled={!canCommit}
-          onClick={() => doCommit()}
-          data-testid="commit-button"
+        {/* The message and what is done with it are one thing, so the buttons
+            live in its card rather than as a bar underneath. */}
+        <InputGroupAddon
+          align="block-end"
+          className={cn("cursor-default justify-between gap-2 p-1.5 pt-1", touch && "p-2")}
         >
-          {committing ? <Spinner className="size-3.5" /> : <CheckIcon className="size-3.5" />}
-          <span className="truncate">{commitLabel}</span>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+          <div className="flex min-w-0 items-center">{aiControl}</div>
+          {/* One control in two halves. Both share the primary look, and the
+              chevron only dims (it stays usable: amend and sign-off live
+              there) when the commit half is disabled, so the pair never reads
+              as two unrelated buttons. */}
+          <ButtonGroup className="ml-auto min-w-0">
             <Button
+              className={cn("h-7 min-w-0 gap-1.5 px-2.5 text-xs", touch && "h-11 px-4 text-sm")}
               size="sm"
-              className={cn(
-                "border-l border-primary-foreground/20 px-2",
-                !canCommit && "opacity-50 hover:opacity-100",
-                touch && "h-11 min-w-11"
+              disabled={!canCommit}
+              onClick={() => doCommit()}
+              data-testid="commit-button"
+            >
+              {committing ? <Spinner className="size-3.5" /> : <CheckIcon className="size-3.5" />}
+              <span className="truncate">{commitLabel}</span>
+              {!touch && (
+                <span
+                  aria-hidden
+                  className="shrink-0 font-normal opacity-60"
+                  data-testid="commit-shortcut-hint"
+                >
+                  {formatKeybinding(COMMIT_SHORTCUT)}
+                </span>
               )}
-              aria-label={t("commit.more")}
-              data-testid="commit-more"
-            >
-              <ChevronDownIcon className="size-3.5" />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-52">
-            <DropdownMenuItem
-              disabled={!canCommit || !can("git_push")}
-              onSelect={() => doCommit("push")}
-              data-testid="commit-and-push"
-            >
-              <ArrowUpFromLineIcon className="size-3.5" />
-              {t("commit.commitAndPush")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!canCommit || !can("git_sync")}
-              onSelect={() => doCommit("sync")}
-              data-testid="commit-and-sync"
-            >
-              <RefreshCwIcon className="size-3.5" />
-              {t("commit.commitAndSync")}
-            </DropdownMenuItem>
-            {openPullRequest ? (
-              <DropdownMenuItem
-                disabled={!canCommit || amend || !can("git_push")}
-                onSelect={() => doCommit("pull-request")}
-                data-testid="commit-and-pull-request"
-              >
-                <GitPullRequestIcon className="size-3.5" />
-                {t("commit.commitAndPullRequest")}
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuCheckboxItem
-              checked={amend}
-              disabled={!status.headOid}
-              onCheckedChange={setAmend}
-              data-testid="commit-amend-toggle"
-            >
-              {t("commit.amend")}
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem
-              checked={signoff}
-              onCheckedChange={(v) => setSignoff(Boolean(v))}
-              data-testid="commit-signoff-toggle"
-            >
-              {t("commit.signoff")}
-            </DropdownMenuCheckboxItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </ButtonGroup>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  className={cn(
+                    "h-7 border-l border-primary-foreground/20 px-1.5 has-[>svg]:px-1.5",
+                    !canCommit && "opacity-50 hover:opacity-100",
+                    touch && "h-11 min-w-11"
+                  )}
+                  aria-label={t("commit.more")}
+                  data-testid="commit-more"
+                >
+                  <ChevronDownIcon className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem
+                  disabled={!canCommit || !can("git_push")}
+                  onSelect={() => doCommit("push")}
+                  data-testid="commit-and-push"
+                >
+                  <ArrowUpFromLineIcon className="size-3.5" />
+                  {t("commit.commitAndPush")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!canCommit || !can("git_sync")}
+                  onSelect={() => doCommit("sync")}
+                  data-testid="commit-and-sync"
+                >
+                  <RefreshCwIcon className="size-3.5" />
+                  {t("commit.commitAndSync")}
+                </DropdownMenuItem>
+                {openPullRequest ? (
+                  <DropdownMenuItem
+                    disabled={!canCommit || amend || !can("git_push")}
+                    onSelect={() => doCommit("pull-request")}
+                    data-testid="commit-and-pull-request"
+                  >
+                    <GitPullRequestIcon className="size-3.5" />
+                    {t("commit.commitAndPullRequest")}
+                  </DropdownMenuItem>
+                ) : null}
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem
+                  checked={amend}
+                  disabled={!status.headOid}
+                  onCheckedChange={setAmend}
+                  data-testid="commit-amend-toggle"
+                >
+                  {t("commit.amend")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={signoff}
+                  onCheckedChange={(v) => setSignoff(Boolean(v))}
+                  data-testid="commit-signoff-toggle"
+                >
+                  {t("commit.signoff")}
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </ButtonGroup>
+        </InputGroupAddon>
+      </InputGroup>
       <GitIdentityDialog
         open={identityRetry !== null}
         repoPath={identityRetry?.rootDir ?? rootDir}

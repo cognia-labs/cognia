@@ -1,12 +1,16 @@
 "use client"
 
 /**
- * A single changed-file row: status letter + path, hover-reveal inline actions,
- * and a right-click context menu. Click selects the file (opens its diff).
+ * A single changed-file row: type icon, name, folder and status letter, with a
+ * right-click context menu. Click selects the file (opens its diff).
+ *
+ * The inline actions float over the end of the path while the row is hovered,
+ * so a resting row spends no width on buttons nobody is reaching for. Where
+ * there is no hover (a finger) they have a place of their own.
  */
 
 import { useTranslations } from "next-intl"
-import { CheckIcon, MinusIcon, Undo2Icon } from "lucide-react"
+import { MinusIcon, PlusIcon, Undo2Icon } from "lucide-react"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -15,6 +19,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { Button } from "@/components/ui/button"
+import { FileTypeIcon } from "@/components/shared/file-type-icon"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
@@ -55,6 +60,8 @@ export function ChangeItem({
   const { dir, name } = splitPath(change.path)
   // Renames carry the pre-rename path; surface it as "old → new".
   const origName = change.origPath ? splitPath(change.origPath).name : null
+  const touch = density === "touch"
+  const actionClass = cn("size-6", touch && "size-11")
 
   return (
     <ContextMenu>
@@ -71,38 +78,54 @@ export function ChangeItem({
           }}
           data-testid={`change-item-${change.path}`}
           className={cn(
-            "group flex h-7 cursor-pointer items-center gap-1.5 rounded px-2 text-xs",
-            density === "touch" && "h-auto min-h-11 py-1",
+            "group relative flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] transition-colors",
+            touch && "h-auto min-h-11 py-1",
             "hover:bg-accent",
-            selected && "bg-accent"
+            selected &&
+              "bg-accent before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
           )}
         >
+          <FileTypeIcon path={change.path} className="size-4 shrink-0" />
           <span
-            className="min-w-0 flex-1 truncate"
-            title={change.origPath ? `${change.origPath} → ${change.path}` : undefined}
+            className="flex min-w-0 flex-1 items-baseline gap-1.5"
+            title={change.origPath ? `${change.origPath} → ${change.path}` : change.path}
           >
-            {origName && (
-              <span className="text-muted-foreground" data-testid={`orig-${change.path}`}>
-                {origName}
-                {" → "}
+            {/* The name is what a row is found by: the folder gives way first. */}
+            <span
+              className={cn(
+                "min-w-0 truncate",
+                change.status === "deleted" && "text-muted-foreground line-through"
+              )}
+            >
+              {origName && (
+                <span className="text-muted-foreground" data-testid={`orig-${change.path}`}>
+                  {origName}
+                  {" → "}
+                </span>
+              )}
+              {name}
+            </span>
+            {dir && (
+              <span className="min-w-0 shrink-[100] truncate text-[11px] text-muted-foreground">
+                {dir}
               </span>
             )}
-            <span className="text-foreground">{name}</span>
-            {dir && <span className="ml-1.5 text-[10px] text-muted-foreground">{dir}</span>}
           </span>
 
           <span
             className={cn(
               "flex shrink-0 items-center",
               HOVER_REVEAL_GROUP_CLASS,
-              density === "touch" && "opacity-100"
+              touch
+                ? "opacity-100"
+                : "pointer-fine:absolute pointer-fine:right-7 pointer-fine:rounded-md pointer-fine:bg-accent"
             )}
           >
             {onStage && (
               <Button
                 variant="ghost"
                 size="icon"
-                className={cn("size-5", density === "touch" && "size-11")}
+                className={actionClass}
                 aria-label={t("actions.stage")}
                 title={t("actions.stage")}
                 onClick={(e) => {
@@ -111,14 +134,14 @@ export function ChangeItem({
                 }}
                 data-testid={`stage-${change.path}`}
               >
-                <CheckIcon className="size-3" />
+                <PlusIcon className="size-3.5" />
               </Button>
             )}
             {onUnstage && (
               <Button
                 variant="ghost"
                 size="icon"
-                className={cn("size-5", density === "touch" && "size-11")}
+                className={actionClass}
                 aria-label={t("actions.unstage")}
                 title={t("actions.unstage")}
                 onClick={(e) => {
@@ -127,14 +150,14 @@ export function ChangeItem({
                 }}
                 data-testid={`unstage-${change.path}`}
               >
-                <MinusIcon className="size-3" />
+                <MinusIcon className="size-3.5" />
               </Button>
             )}
             {onDiscard && (
               <Button
                 variant="ghost"
                 size="icon"
-                className={cn("size-5", density === "touch" && "size-11")}
+                className={actionClass}
                 aria-label={t("actions.discard")}
                 title={t("actions.discard")}
                 onClick={(e) => {
@@ -143,13 +166,16 @@ export function ChangeItem({
                 }}
                 data-testid={`discard-${change.path}`}
               >
-                <Undo2Icon className="size-3" />
+                <Undo2Icon className="size-3.5" />
               </Button>
             )}
           </span>
 
           <span
-            className={cn("w-4 shrink-0 text-center font-mono font-semibold", deco.colorClass)}
+            className={cn(
+              "w-4 shrink-0 text-center font-mono text-[11px] font-medium",
+              deco.colorClass
+            )}
             title={t(`status.${deco.labelKey}`)}
             aria-label={t(`status.${deco.labelKey}`)}
           >

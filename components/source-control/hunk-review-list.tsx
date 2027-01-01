@@ -134,40 +134,31 @@ export function HunkReviewList({
 
   if (diff.hunks.length === 0) return null
 
+  const touch = density === "touch"
   const header = (
-    <div className="flex items-center justify-between gap-2 px-3 py-2">
+    <div
+      className={cn(
+        "flex min-h-9 items-center justify-between gap-2 pr-2 pl-3",
+        touch && "min-h-12"
+      )}
+    >
       <div className="flex min-w-0 items-center gap-1.5">
-        {onToggleCollapse && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className={cn(
-              "size-5 text-muted-foreground hover:text-foreground",
-              density === "touch" && "size-11"
-            )}
-            aria-label={collapsed ? t("expand") : t("collapse")}
-            aria-expanded={!collapsed}
-            onClick={onToggleCollapse}
-            data-testid="review-collapse-toggle"
-          >
-            {collapsed ? (
-              <ChevronUpIcon className="size-3.5" />
-            ) : (
-              <ChevronDownIcon className="size-3.5" />
-            )}
-          </Button>
-        )}
-        <p className="truncate text-[10px] uppercase text-muted-foreground">{t("title")}</p>
+        <p className="truncate text-xs font-medium">{t("title")}</p>
+        <span
+          className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
+          data-testid="accepted-count"
+        >
+          {t("acceptedCount", { accepted: acceptedCount, total: diff.hunks.length })}
+        </span>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1">
         {aiEnabled && (
           <>
             <Button
               type="button"
-              variant="outline"
-              size="sm"
-              className={cn("h-6 gap-1 px-1.5 text-[11px]", density === "touch" && "h-11 px-3")}
+              variant="ghost"
+              size="xs"
+              className={cn("text-muted-foreground", touch && "h-11 px-3")}
               disabled={reviewing}
               onClick={() => void review()}
               data-testid="ai-review-run"
@@ -182,7 +173,7 @@ export function HunkReviewList({
                 size="icon"
                 className={cn(
                   "size-6 text-muted-foreground hover:text-foreground",
-                  density === "touch" && "size-11"
+                  touch && "size-11"
                 )}
                 aria-label={t("ai.clear")}
                 disabled={reviewing}
@@ -194,108 +185,114 @@ export function HunkReviewList({
             )}
           </>
         )}
-        <span className="text-[11px] text-muted-foreground" data-testid="accepted-count">
-          {t("acceptedCount", { accepted: acceptedCount, total: diff.hunks.length })}
-        </span>
+        {/* Nothing accepted, nothing to stage: the button comes with the first
+            accepted change, collapsed or not. */}
+        {acceptedCount > 0 && (
+          <Button
+            type="button"
+            size="xs"
+            className={cn(touch && "h-11 px-4")}
+            disabled={!canStage || applying}
+            onClick={() => void applyAccepted()}
+            data-testid="apply-accepted"
+          >
+            {applying ? <Spinner className="size-3" /> : null}
+            {t("applyAccepted", { count: acceptedCount })}
+          </Button>
+        )}
+        {onToggleCollapse && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn("size-6 text-muted-foreground hover:text-foreground", touch && "size-11")}
+            aria-label={collapsed ? t("expand") : t("collapse")}
+            aria-expanded={!collapsed}
+            onClick={onToggleCollapse}
+            data-testid="review-collapse-toggle"
+          >
+            {collapsed ? (
+              <ChevronUpIcon className="size-3.5" />
+            ) : (
+              <ChevronDownIcon className="size-3.5" />
+            )}
+          </Button>
+        )}
       </div>
     </div>
   )
 
-  // Collapsed: render the header bar only so the diff viewer above keeps its
-  // full height (this container is shrink-0 in the parent flex column).
-  if (collapsed) {
-    return (
-      <div className="shrink-0 border-t" data-testid="hunk-review-list" data-collapsed="true">
-        {header}
-      </div>
-    )
-  }
-
-  // Expanded: fill the resizable panel; the hunk list scrolls internally so it
-  // never grows past its allotted height and squeezes the diff above.
   return (
     <div
-      className="flex h-full min-h-0 flex-col border-t"
+      className="flex max-h-2/5 shrink-0 flex-col border-t"
       data-testid="hunk-review-list"
-      data-collapsed="false"
+      data-collapsed={collapsed ? "true" : "false"}
     >
-      <div className="shrink-0">{header}</div>
+      {header}
+      {collapsed ? null : (
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-1.5">
+          {diff.hunks.map((hunk, index) => {
+            const d = remapped.get(index)
+            return (
+              <HunkReviewItem
+                key={`${index}-${hunkContentHash(hunk)}`}
+                hunk={hunk}
+                index={index}
+                decision={d?.decision ?? "undecided"}
+                comment={d?.comment}
+                ai={d?.ai}
+                onDecision={handleDecision}
+                onComment={handleComment}
+                actions={hunkActions}
+                onReveal={onReveal}
+                current={index === currentIndex}
+                disabled={applying}
+                cut={!isWholeHunk(hunk)}
+                density={density}
+              />
+            )
+          })}
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-2">
-        {diff.hunks.map((hunk, index) => {
-          const d = remapped.get(index)
-          return (
-            <HunkReviewItem
-              key={`${index}-${hunkContentHash(hunk)}`}
-              hunk={hunk}
-              index={index}
-              decision={d?.decision ?? "undecided"}
-              comment={d?.comment}
-              ai={d?.ai}
-              onDecision={handleDecision}
-              onComment={handleComment}
-              actions={hunkActions}
-              onReveal={onReveal}
-              current={index === currentIndex}
-              disabled={applying}
-              cut={!isWholeHunk(hunk)}
-              density={density}
-            />
-          )
-        })}
-
-        {unplaced.length > 0 && (
-          <div
-            className="space-y-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
-            data-testid="remap-notice"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <p className="min-w-0">{t("remapNotice", { count: unplaced.length })}</p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={cn(
-                  "h-5 shrink-0 px-1.5 text-[11px]",
-                  density === "touch" && "h-11 px-3"
-                )}
-                onClick={() =>
-                  dropDecisions(
-                    rootDir,
-                    reviewKey,
-                    unplaced.map((decision) => decision.hash)
-                  )
-                }
-                data-testid="remap-dismiss"
-              >
-                {t("remapDismiss")}
-              </Button>
+          {unplaced.length > 0 && (
+            <div
+              className="space-y-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+              data-testid="remap-notice"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="min-w-0">{t("remapNotice", { count: unplaced.length })}</p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className={cn(
+                    "h-5 shrink-0 px-1.5 text-[11px]",
+                    density === "touch" && "h-11 px-3"
+                  )}
+                  onClick={() =>
+                    dropDecisions(
+                      rootDir,
+                      reviewKey,
+                      unplaced.map((decision) => decision.hash)
+                    )
+                  }
+                  data-testid="remap-dismiss"
+                >
+                  {t("remapDismiss")}
+                </Button>
+              </div>
+              <ul className="space-y-0.5">
+                {unplaced
+                  .filter((decision) => decision.comment || decision.ai)
+                  .map((decision) => (
+                    <li key={decision.hash} className="break-words whitespace-pre-wrap">
+                      {decision.comment || decision.ai?.note}
+                    </li>
+                  ))}
+              </ul>
             </div>
-            <ul className="space-y-0.5">
-              {unplaced
-                .filter((decision) => decision.comment || decision.ai)
-                .map((decision) => (
-                  <li key={decision.hash} className="break-words whitespace-pre-wrap">
-                    {decision.comment || decision.ai?.note}
-                  </li>
-                ))}
-            </ul>
-          </div>
-        )}
-      </div>
-
-      <div className="shrink-0 border-t p-3">
-        <Button
-          type="button"
-          size="sm"
-          className={cn("w-full", density === "touch" && "h-11")}
-          disabled={!canStage || applying || acceptedCount === 0}
-          onClick={() => void applyAccepted()}
-          data-testid="apply-accepted"
-        >
-          {t("applyAccepted", { count: acceptedCount })}
-        </Button>
-      </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -8,10 +8,10 @@
 
 import {
   ArrowDownToLineIcon,
-  CheckIcon,
   ListChecksIcon,
   MessageSquarePlusIcon,
   MinusIcon,
+  PlusIcon,
   RotateCcwIcon,
   Undo2Icon,
 } from "lucide-react"
@@ -27,7 +27,7 @@ export interface HunkAction {
 
 /** One glyph per hunk action, wherever the action is offered. */
 export const HUNK_ACTION_ICON = {
-  stage: CheckIcon,
+  stage: PlusIcon,
   unstage: MinusIcon,
   lines: ListChecksIcon,
   discard: Undo2Icon,

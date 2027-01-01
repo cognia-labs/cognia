@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import type { AgentChangeset } from "@/lib/scm/types"
+import { cn } from "@/lib/utils"
 import { changesetActions } from "./presentation"
 
 interface Props {
@@ -23,25 +24,25 @@ export function ChangesetRow({ changeset, selected, onSelect, onOpen, disabled }
   const deletions = included.reduce((sum, file) => sum + (file.deletions ?? 0), 0)
   return (
     <li
-      className="flex items-start gap-2 rounded-md border p-3"
+      className={cn("flex items-start gap-2.5 px-3 py-2.5", selected && "bg-primary/5")}
       data-testid={`changeset-${changeset.changesetId}`}
     >
       <Checkbox
-        className="mt-1.5"
+        className="mt-0.5"
         checked={selected}
         disabled={disabled || !changesetActions(changeset.state).select}
         onCheckedChange={(checked) => onSelect(checked === true)}
         aria-label={t("selectChangeset", { title: changeset.title })}
       />
-      <div className="min-w-0 flex-1 space-y-1.5">
+      <div className="min-w-0 flex-1 space-y-1">
         <Button
           variant="link"
-          className="h-auto max-w-full justify-start whitespace-normal p-0 text-left"
+          className="h-auto max-w-full justify-start p-0 text-left text-[13px] whitespace-normal text-foreground"
           onClick={onOpen}
         >
           {changeset.title}
         </Button>
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1 break-all">
             <BotIcon className="size-3.5 shrink-0" aria-hidden />
             {changeset.agentId ?? changeset.agentKind ?? t("unknownAgent")}
@@ -51,7 +52,7 @@ export function ChangesetRow({ changeset, selected, onSelect, onOpen, disabled }
             {changeset.review ? t(`risk.${changeset.review.riskTier}`) : t("risk.unassessed")}
           </Badge>
           <span>{t("fileCount", { count: changeset.files.length })}</span>
-          <span>{t("lineTotals", { insertions, deletions })}</span>
+          <span className="tabular-nums">{t("lineTotals", { insertions, deletions })}</span>
           {changeset.files.some((file) => file.excluded) && (
             <Badge variant="outline">
               <ShieldAlertIcon className="size-3" aria-hidden />

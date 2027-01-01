@@ -19,7 +19,7 @@ import { Fragment, useMemo, useRef, type ReactNode } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react"
-import { CheckIcon, CircleCheckIcon, HistoryIcon, MinusIcon, Trash2Icon } from "lucide-react"
+import { CircleCheckIcon, HistoryIcon, MinusIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { MOBILE_EASE, MOBILE_DURATION } from "@/lib/ui/motion"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Button } from "@/components/ui/button"
@@ -129,6 +129,8 @@ interface ChangesViewProps {
   onRestore?: (path: string, staged: boolean) => void
   /** Opens the repository's history; offered from the clean-tree state. */
   onOpenHistory?: () => void
+  /** Start the commit box at one line, where the list has little height. */
+  compactCommit?: boolean
 }
 
 export function ChangesView({
@@ -144,6 +146,7 @@ export function ChangesView({
   onViewBlame,
   onRestore,
   onOpenHistory,
+  compactCommit = false,
 }: ChangesViewProps) {
   const t = useTranslations("sourceControl")
   const expandedGroups = useGitStore((s) => s.expandedGroups)
@@ -171,7 +174,7 @@ export function ChangesView({
         {
           key: "unstage-all",
           label: t("actions.unstageAll"),
-          icon: <MinusIcon className="size-3" />,
+          icon: <MinusIcon className="size-3.5" />,
           onClick: () => void actions.unstage(collectPaths(status.staged)),
           disabled: !can("git_unstage"),
         },
@@ -182,14 +185,14 @@ export function ChangesView({
         {
           key: "stage-all",
           label: t("actions.stageAll"),
-          icon: <CheckIcon className="size-3" />,
+          icon: <PlusIcon className="size-3.5" />,
           onClick: () => void actions.stage(collectPaths(status.changes)),
           disabled: !can("git_stage"),
         },
         {
           key: "discard-all",
           label: t("actions.discardAll"),
-          icon: <Trash2Icon className="size-3" />,
+          icon: <Trash2Icon className="size-3.5" />,
           destructive: true,
           onClick: () => requestDiscard({ paths: collectPaths(status.changes) }),
           disabled: !can("git_discard"),
@@ -258,6 +261,7 @@ export function ChangesView({
           committing={committing}
           actions={actions}
           openPullRequest={{}}
+          compact={compactCommit}
         />
       )}
       {windowed ? (
@@ -276,7 +280,7 @@ export function ChangesView({
           className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
           data-testid="changes-scroll"
         >
-          <div className="flex flex-col gap-1 px-1 pb-4">
+          <div className="flex flex-col gap-1.5 px-2 pt-1 pb-4">
             {GROUP_ORDER.map((group) =>
               status[group].length > 0 ? (
                 <Fragment key={group}>
@@ -388,7 +392,7 @@ function WindowedChanges({
   return (
     <div
       ref={scrollRef}
-      className="min-h-0 flex-1 overflow-y-auto px-1 pb-4"
+      className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-4"
       data-testid="changes-windowed"
     >
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>

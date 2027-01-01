@@ -1,9 +1,9 @@
 import {
   ArrowDownToLineIcon,
-  CheckIcon,
   ListChecksIcon,
   MessageSquarePlusIcon,
   MinusIcon,
+  PlusIcon,
   RotateCcwIcon,
   Undo2Icon,
 } from "lucide-react"
@@ -26,7 +26,7 @@ function hunk(partial: Partial<GitHunk>): GitHunk {
 describe("HUNK_ACTION_ICON", () => {
   it("draws every hunk action with its own glyph", () => {
     expect(HUNK_ACTION_ICON).toEqual({
-      stage: CheckIcon,
+      stage: PlusIcon,
       unstage: MinusIcon,
       lines: ListChecksIcon,
       discard: Undo2Icon,

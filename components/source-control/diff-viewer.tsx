@@ -118,9 +118,9 @@ export function DiffLoading() {
     // message, so a second live region on the spinner would say it twice.
     <div
       role="status"
-      className="flex h-full items-center justify-center bg-muted/20 text-sm text-muted-foreground"
+      className="flex h-full items-center justify-center text-xs text-muted-foreground"
     >
-      <Spinner className="mr-2 size-4" />
+      <Spinner className="mr-2 size-3.5" />
       {t("diff.loading")}
     </div>
   )
@@ -613,6 +613,20 @@ export function DiffViewer({
       scrollBeyondLastLine: false,
       fontSize: 13,
       renderOverviewRuler: false,
+      overviewRulerLanes: 0,
+      overviewRulerBorder: false,
+      hideCursorInOverviewRuler: true,
+      scrollbar: { verticalScrollbarSize: 8, horizontalScrollbarSize: 8 },
+      // Nothing is ever drawn in the glyph margin or the gutter menu here (the
+      // toolbar and the review row carry the actions), so the code starts next
+      // to its line numbers instead of behind two empty columns.
+      glyphMargin: false,
+      renderGutterMenu: false,
+      renderMarginRevertIcon: false,
+      folding: false,
+      lineNumbersMinChars: 3,
+      lineDecorationsWidth: 12,
+      padding: { top: 8, bottom: 8 },
     }),
     [editable, prefs.diffView, prefs.ignoreWhitespace, prefs.collapseUnchanged, prefs.diffWordWrap]
   )
@@ -724,9 +738,11 @@ export function DiffViewer({
         <ChevronDownIcon className="size-4" />
       </Button>
       {(() => {
-        const visibleHunkActions = hunkActions.filter(
-          (action) => !action.when || !currentHunk || action.when(currentHunk)
-        )
+        // They act on the change the reader is on. Before one is picked there
+        // is nothing to act on, and a row of dead icons says nothing.
+        const visibleHunkActions = currentHunk
+          ? hunkActions.filter((action) => !action.when || action.when(currentHunk))
+          : []
         if (visibleHunkActions.length === 0 && !onOpenLine) return null
         return (
           <div
@@ -745,7 +761,6 @@ export function DiffViewer({
                   className={iconButton}
                   aria-label={action.label}
                   title={action.label}
-                  disabled={!currentHunk}
                   onClick={() => currentHunk && action.onClick(currentHunk)}
                   data-testid={`hunk-${action.icon}`}
                 >
@@ -1049,6 +1064,9 @@ export function DiffViewer({
               language={diff.language ?? "plaintext"}
               theme={themeId}
               options={options}
+              // The editor fetches itself after its chunk has landed, and
+              // would say so in its own untranslated words.
+              loading={<DiffLoading />}
               onMount={onMount}
             />
           </Suspense>
@@ -1079,8 +1097,8 @@ export function DiffToolbar({
   return (
     <div
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-x-1 border-b bg-muted/20 px-1.5",
-        touch ? "min-h-12 py-0.5" : "min-h-9 py-0.5"
+        "flex shrink-0 flex-wrap items-center gap-x-1 border-b px-2",
+        touch ? "min-h-12 py-0.5" : "min-h-10 py-1"
       )}
       data-testid="diff-toolbar"
     >

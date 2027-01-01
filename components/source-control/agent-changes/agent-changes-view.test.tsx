@@ -64,7 +64,10 @@ it("selects only approved/queued changes and opens detail", async () => {
   await waitFor(() => expect(host.changesetEligibility).toHaveBeenCalledWith("cs-1"))
   host.listChangesets.mockResolvedValue([makeChangeset({ state: "merged" })])
   await userEvent.click(screen.getByTestId("agent-changes-refresh"))
-  await waitFor(() => expect(screen.getByTestId("agent-changes-integrate")).toBeDisabled())
+  // Merged: nothing is open any more, so there is nothing to integrate.
+  await waitFor(() =>
+    expect(screen.queryByTestId("agent-changes-integrate")).not.toBeInTheDocument()
+  )
 })
 
 it("renders load errors, retries and refreshes on focus", async () => {
@@ -87,7 +90,7 @@ it("clears selection and details when the repository changes", async () => {
   await userEvent.click(within(row).getByRole("button"))
   rerender(<AgentChangesView rootDir="/other" projectId={null} host={host} />)
   await screen.findByTestId("agent-changes-empty")
-  expect(screen.getByTestId("agent-changes-integrate")).toBeDisabled()
+  expect(screen.queryByTestId("agent-changes-integrate")).not.toBeInTheDocument()
   expect(screen.queryByTestId("changeset-detail")).not.toBeInTheDocument()
 })
 
@@ -118,4 +121,14 @@ it("lists the branches to integrate into through the repository's own backend", 
   await waitFor(() => expect(screen.getByTestId("integration-target")).toHaveValue("trunk"))
   expect(service.branches).toHaveBeenCalledWith("/repo")
   expect(gitBranches).not.toHaveBeenCalled()
+})
+
+it("shows nothing but the empty state while there are no changesets or runs", async () => {
+  render(<AgentChangesView rootDir="/repo" projectId={null} host={makeHost([], [])} />)
+  await screen.findByTestId("agent-changes-empty")
+  for (const id of ["agent-changes-open", "agent-changes-done-toggle", "agent-changes-integrate"])
+    expect(screen.queryByTestId(id)).not.toBeInTheDocument()
+  expect(screen.queryByText("runs.title")).not.toBeInTheDocument()
+  // Still there: a changeset may have arrived since.
+  expect(screen.getByTestId("agent-changes-refresh")).toBeEnabled()
 })

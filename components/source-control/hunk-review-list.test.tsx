@@ -235,7 +235,7 @@ describe("HunkReviewList", () => {
     expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toHaveLength(1)
   })
 
-  it("disables Apply when nothing is accepted", () => {
+  it("offers Apply once something is accepted, with how many", async () => {
     render(
       <HunkReviewList
         rootDir="/r"
@@ -245,7 +245,10 @@ describe("HunkReviewList", () => {
         onInvalidate={jest.fn()}
       />
     )
-    expect(screen.getByTestId("apply-accepted")).toBeDisabled()
+    expect(screen.queryByTestId("apply-accepted")).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId("item-0"))
+    expect(screen.getByTestId("apply-accepted")).toBeEnabled()
+    expect(screen.getByTestId("apply-accepted")).toHaveTextContent("1")
   })
 
   it("renders only the header (no hunk items) when collapsed", () => {

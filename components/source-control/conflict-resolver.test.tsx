@@ -48,7 +48,7 @@ jest.mock("@/lib/canvas/monaco-diff-disposal", () => ({
   guardDiffEditorModelDisposal: jest.fn(),
 }))
 
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import { copyTextToClipboard } from "@/hooks/ui/use-copy"
 import { useGitStore } from "@/stores/git/git-store"
@@ -95,6 +95,9 @@ function renderResolver(
 
 /** Clicks and lets the answer of `onResolve` land. */
 const click = (id: string) => act(async () => void fireEvent.click(screen.getByTestId(id)))
+const spot = (index: number) => within(screen.getByTestId(`conflict-spot-${index}`))
+const keep = (index: number, choice: string) =>
+  act(async () => void fireEvent.click(spot(index).getByTestId(`conflict-keep-${choice}`)))
 
 beforeEach(() => {
   act(() => useGitStore.setState({ conflictDrafts: {} }))
@@ -124,16 +127,18 @@ describe("ConflictResolver", () => {
   it("decides spot by spot and saves only once every spot is decided", async () => {
     const onResolve = resolved()
     renderResolver({ onResolve })
-    expect(screen.getByTestId("conflict-base")).toHaveTextContent("base")
+    expect(spot(0).getByTestId("conflict-base")).toHaveTextContent("base")
     expect(screen.getByTestId("conflict-open-count")).toHaveTextContent("2")
     expect(screen.getByTestId("save-merged")).toBeDisabled()
 
-    await click("conflict-keep-theirs")
-    expect(screen.getByTestId("conflict-theirs")).toHaveAttribute("data-kept", "true")
-    expect(screen.getByTestId("conflict-ours")).not.toHaveAttribute("data-kept")
-    await click("conflict-next-open")
-    expect(screen.getByTestId("conflict-ours")).toHaveTextContent("ours two")
-    await click("conflict-keep-bothReversed")
+    await keep(0, "theirs")
+    expect(spot(0).getByTestId("conflict-theirs")).toHaveAttribute("data-kept", "true")
+    expect(spot(0).getByTestId("conflict-ours")).not.toHaveAttribute("data-kept")
+    // The pick settles that spot only.
+    expect(spot(1).getByTestId("conflict-ours")).toHaveTextContent("ours two")
+    expect(spot(1).getByTestId("conflict-theirs")).not.toHaveAttribute("data-kept")
+    expect(screen.getByTestId("save-merged")).toBeDisabled()
+    await keep(1, "bothReversed")
     expect(screen.queryByTestId("conflict-next-open")).not.toBeInTheDocument()
 
     await click("save-merged")
@@ -145,7 +150,7 @@ describe("ConflictResolver", () => {
 
   it("keeps the picks when another file is looked at, and drops them once resolved", async () => {
     const first = renderResolver()
-    await click("conflict-keep-ours")
+    await keep(0, "ours")
     first.unmount()
     renderResolver()
     expect(screen.getByTestId("conflict-open-count")).toHaveTextContent("1")
@@ -157,7 +162,7 @@ describe("ConflictResolver", () => {
     renderResolver({
       onResolve: jest.fn(async () => ({ kind: "targetChanged" as const, detail: "moved" })),
     })
-    await click("conflict-keep-ours")
+    await keep(0, "ours")
     await click("accept-both")
     expect(screen.getByTestId("conflict-open-count")).toHaveTextContent("1")
   })
@@ -165,7 +170,7 @@ describe("ConflictResolver", () => {
   it("edits the merged text by hand, blocked while a spot is still marked", async () => {
     const onResolve = resolved()
     renderResolver({ onResolve })
-    await click("conflict-keep-ours")
+    await keep(0, "ours")
     await click("edit-merged")
     const editor = screen.getByTestId("merged-content-editor")
     expect(editor).toHaveValue(
@@ -198,7 +203,7 @@ describe("ConflictResolver", () => {
     expect(screen.queryByTestId("merged-content-editor")).not.toBeInTheDocument()
     expect(screen.getByTestId("conflict-outdated-draft")).toBeInTheDocument()
     // Starting on the new one does not throw the old text away either.
-    await click("conflict-keep-ours")
+    await keep(0, "ours")
     await click("conflict-copy-draft")
     expect(copyTextToClipboard).toHaveBeenCalledWith("for the first conflict\n")
     await click("conflict-drop-draft")
@@ -237,9 +242,10 @@ describe("ConflictResolver", () => {
 
   it("fails closed when conflict resolution is unavailable", () => {
     renderResolver({ onResolve: undefined })
-    for (const id of ["accept-ours", "accept-theirs", "accept-both", "conflict-keep-ours"]) {
+    for (const id of ["accept-ours", "accept-theirs", "accept-both"]) {
       expect(screen.getByTestId(id)).toBeDisabled()
     }
+    for (const button of screen.getAllByTestId(/^conflict-keep-/)) expect(button).toBeDisabled()
     expect(screen.queryByTestId("save-merged")).not.toBeInTheDocument()
   })
 

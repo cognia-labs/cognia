@@ -422,6 +422,7 @@ export function SourceControlMobileBody({
 
       <SequencerBanner
         operation={repoState?.operationInProgress ?? null}
+        openConflicts={status?.merge.length ?? 0}
         actions={actions}
         density="touch"
       />
@@ -563,6 +564,8 @@ export function SourceControlMobileBody({
                   status={status}
                   committing={committing}
                   actions={actions}
+                  density="touch"
+                  compact
                 />
               </div>
             ) : null}

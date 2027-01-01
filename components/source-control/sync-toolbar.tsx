@@ -17,7 +17,7 @@
  * tell apart.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArchiveIcon,
@@ -96,6 +96,8 @@ interface SyncToolbarProps {
   onOpenStacks?: () => void
   onOpenRecovery?: () => void
   onRefresh: () => void
+  /** What is synced (the branch), joined to the front of the sync button. */
+  lead?: ReactNode
   /**
    * Drop the sync button's word and keep its icon and counts.
    *
@@ -127,6 +129,7 @@ export function SyncToolbar({
   onOpenStacks = () => {},
   onOpenRecovery = () => {},
   onRefresh,
+  lead,
   dense = false,
 }: SyncToolbarProps) {
   const t = useTranslations("sourceControl")
@@ -216,14 +219,16 @@ export function SyncToolbar({
   }
 
   return (
-    <div className="flex items-center gap-1" data-testid="sync-toolbar">
-      <ButtonGroup>
+    <div className="flex min-w-0 items-center gap-1" data-testid="sync-toolbar">
+      {/* Borderless halves: the 1px gap is what tells them apart. */}
+      <ButtonGroup className="min-w-0 gap-px">
+        {lead}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               variant="outline"
               size="sm"
-              className="h-7 gap-1.5 px-2 text-xs"
+              className="h-8 gap-1.5 px-2.5"
               aria-label={intentDescription}
               disabled={networkBusy || !can(intentCommand[intent])}
               onClick={runIntent[intent]}
@@ -263,7 +268,7 @@ export function SyncToolbar({
             <Button
               variant="outline"
               size="sm"
-              className="h-7 px-1.5"
+              className="h-8 px-1.5 has-[>svg]:px-1.5"
               aria-label={t("sync.menu")}
               data-testid="sync-menu"
             >
@@ -361,11 +366,11 @@ export function SyncToolbar({
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-7 text-muted-foreground hover:text-foreground"
+                className="size-8 text-muted-foreground hover:text-foreground"
                 aria-label={t("actions.more")}
                 data-testid="sync-more"
               >
-                <MoreHorizontalIcon className="size-3.5" />
+                <MoreHorizontalIcon className="size-4" />
               </Button>
             </DropdownMenuTrigger>
           </TooltipTrigger>

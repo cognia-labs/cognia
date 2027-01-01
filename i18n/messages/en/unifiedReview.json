@@ -40,7 +40,7 @@
   "lookupAll": "Find pull requests",
   "noHunks": "This file has no text hunks to comment on.",
   "noPullRequest": "No pull request found for this repository's branch.",
-  "open": "Open unified review",
+  "open": "Unified review",
   "perRootRefs": "Each repository is asked about its own refs — a commit or branch from one is meaningless in another.",
   "prBody": "Pull request description",
   "prTitle": "Pull request title",

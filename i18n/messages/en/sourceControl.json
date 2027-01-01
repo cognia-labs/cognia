@@ -56,7 +56,8 @@
     "search": "Search branches…",
     "stackParent": "on {name}",
     "switch": "Switch Branch",
-    "title": "Branches"
+    "title": "Branches",
+    "current": "Current branch"
   },
   "clone": {
     "authHelp": "Sign in with your Git credential manager or SSH agent, then retry.",
@@ -102,7 +103,6 @@
     "commitAll": "Commit all {count, plural, one {# file} other {# files}}",
     "commitCount": "Commit {count, plural, one {# file} other {# files}}",
     "messageLabel": "Commit message",
-    "shortcutHint": "to commit",
     "pullRequest": {
       "failed": "The pull request could not be opened: {error}",
       "open": "Open",
@@ -142,15 +142,15 @@
     "title": "Compare refs"
   },
   "conflicts": {
-    "acceptBoth": "Accept Both",
-    "acceptOurs": "Accept Current",
-    "acceptOursDelete": "Accept Current (Delete)",
-    "acceptTheirs": "Accept Incoming",
-    "acceptTheirsDelete": "Accept Incoming (Delete)",
+    "acceptBoth": "Both",
+    "acceptOurs": "Current",
+    "acceptOursDelete": "Current (delete)",
+    "acceptTheirs": "Incoming",
+    "acceptTheirsDelete": "Incoming (delete)",
     "binaryNotice": "Binary conflict — choose Current or Incoming. Text merge is unavailable.",
-    "editMerged": "Edit Merged",
+    "editMerged": "Edit as text",
     "oursDeletedNotice": "Current branch deleted this file while incoming modified it.",
-    "saveMerged": "Save Merged",
+    "saveMerged": "Save",
     "theirsDeletedNotice": "Incoming branch deleted this file while current modified it.",
     "compare": "Compare files",
     "showSpots": "Spot by spot",
@@ -176,11 +176,12 @@
     "nothingHere": "Nothing was here",
     "keepHere": "Keep here",
     "keep": {
-      "ours": "Current",
-      "theirs": "Incoming",
-      "both": "Both",
+      "ours": "Use current",
+      "theirs": "Use incoming",
+      "both": "Keep both",
       "bothReversed": "Both, incoming first"
-    }
+    },
+    "wholeFile": "Whole file"
   },
   "desktopOnly": {
     "description": "Source control runs against the local filesystem and is available only in the desktop app.",
@@ -290,9 +291,9 @@
     "replacesNothing": "Nothing: the remote does not have this branch yet"
   },
   "groups": {
-    "changes": "Changes",
-    "merge": "Merge Changes",
-    "staged": "Staged Changes"
+    "changes": "Unstaged",
+    "merge": "Conflicts",
+    "staged": "Staged"
   },
   "identity": {
     "description": "Git needs a name and email before it can create this commit. Save them and the commit will be retried automatically.",
@@ -353,7 +354,7 @@
     "errorTitle": "Could not load this repository",
     "loading": "Loading repository status…",
     "retry": "Retry",
-    "stale": "Showing the last known state. Refresh failed: {message}"
+    "stale": "Showing the last known state"
   },
   "reset": {
     "cancel": "Cancel",
@@ -404,10 +405,10 @@
     "comment": "Hunk comment",
     "commentPlaceholder": "Leave a note on this hunk…",
     "expand": "Expand review",
-    "hunkLabel": "Hunk @ line {line}",
+    "hunkLabel": "Line {line}",
     "reject": "Reject hunk",
     "remapNotice": "{count, plural, one {# earlier decision does} other {# earlier decisions do}} not match a change here any more:",
-    "title": "Review hunks",
+    "title": "Review",
     "showInDiff": "Show in diff",
     "short": "Review",
     "remapDismiss": "Dismiss",
@@ -427,14 +428,16 @@
     "cherryPick": "Cherry-pick this commit",
     "continue": "Continue",
     "inProgress": {
-      "cherryPick": "Cherry-pick in progress — resolve conflicts, then continue.",
-      "merge": "Merge in progress — resolve conflicts, then continue.",
-      "rebase": "Rebase in progress — resolve conflicts, then continue.",
-      "revert": "Revert in progress — resolve conflicts, then continue."
+      "cherryPick": "Cherry-pick in progress",
+      "merge": "Merge in progress",
+      "rebase": "Rebase in progress",
+      "revert": "Revert in progress"
     },
     "mergeInto": "Merge this branch into the current branch",
     "rebaseOnto": "Rebase current branch onto this",
-    "revert": "Revert this commit"
+    "revert": "Revert this commit",
+    "openConflicts": "{count, plural, one {# file to resolve} other {# files to resolve}}",
+    "ready": "Ready to continue"
   },
   "stacks": {
     "title": "Stacks",
@@ -549,7 +552,8 @@
       "abandonBody": "The worktree at {worktree} is removed, along with every conflict resolved in it. No branch has moved.",
       "cancel": "Cancel",
       "abandoned": "The restack was given up. No branch moved."
-    }
+    },
+    "pickBranch": "Choose a branch"
   },
   "stash": {
     "apply": "Apply",
