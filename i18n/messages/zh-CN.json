@@ -72293,6 +72293,7 @@
         "generating": "正在生成提交信息…",
         "hostAgent": "主机 Agent",
         "noStaged": "请先暂存更改再生成信息",
+        "noText": "这些文件没有可以描述的文本改动",
         "redacted": "已脱敏敏感数据后再发送给模型",
         "stop": "停止生成",
         "truncated": "已暂存的差异较长，生成提交消息时只读取了开头部分。",
@@ -72546,6 +72547,11 @@
       "linesLabel": "{path} 中改动的行",
       "none": "清除",
       "removed": "删除第 {line} 行：{text}",
+      "restore": {
+        "action": "取回部分行…",
+        "confirm": "取回 {count} 行",
+        "title": "取回选中的行"
+      },
       "selected": "已选择 {total} 个改动行中的 {count} 个",
       "stage": {
         "action": "暂存部分行…",
@@ -72557,6 +72563,37 @@
         "confirm": "取消暂存 {count} 行",
         "title": "取消暂存选中的行"
       }
+    },
+    "lists": {
+      "cancel": "取消",
+      "commit": "提交 {name}…",
+      "create": {
+        "confirm": "创建",
+        "description": "{count, plural, =0 {把同一项工作的文件放在一起，单独提交。列表只保存在这台设备上。} one {文件会移入这个列表。列表只保存在这台设备上。} other {# 个文件会移入这个列表。列表只保存在这台设备上。}}",
+        "title": "新建变更列表"
+      },
+      "discard": "放弃 {name} 中的全部更改",
+      "empty": "这个列表中没有更改的文件。在文件的右键菜单中选择“移到列表”。",
+      "full": "每个仓库最多 {count} 个列表。",
+      "merging": "合并只能整体提交。",
+      "more": "{name} 的更多操作",
+      "moveTo": "移到列表",
+      "nameLabel": "列表名称",
+      "namePlaceholder": "这项工作是做什么的",
+      "new": "新建列表…",
+      "none": "不在列表中",
+      "partlyStaged": "其中 {count} 个文件还有部分内容已暂存，提交时会包含整个文件。",
+      "remove": "移除列表，保留文件",
+      "rename": {
+        "action": "重命名…",
+        "confirm": "重命名",
+        "description": "列表中的文件保持不变。",
+        "title": "重命名变更列表"
+      },
+      "stage": "暂存 {name} 中的全部文件",
+      "staged": "已暂存的更改",
+      "taken": "已有同名列表。",
+      "unlisted": "不在列表中的文件"
     },
     "read": {
       "failed": "加载失败：{message}",
@@ -72828,6 +72865,7 @@
       "pushMessage": "贮藏信息（可选）",
       "replaces": "所选文件中有 {count} 个目前存在更改，将被取代，并在 更多操作 → 恢复 中保留 14 天。",
       "restoreFiles": "{count, plural, =0 {取回所选文件} other {取回 # 个文件}}",
+      "restoreHunk": "取回此块",
       "title": "贮藏"
     },
     "status": {

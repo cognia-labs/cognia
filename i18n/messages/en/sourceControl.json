@@ -89,7 +89,8 @@
       "stop": "Stop generating",
       "writingWith": "{agent} is writing…",
       "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model",
-      "truncated": "The staged diff is long, so only its first part was read for the message."
+      "truncated": "The staged diff is long, so only its first part was read for the message.",
+      "noText": "These files have no text changes to describe"
     },
     "amend": "Commit (Amend)",
     "autoGenerateAI": "Generate message with AI",
@@ -294,6 +295,37 @@
     "changes": "Unstaged",
     "merge": "Conflicts",
     "staged": "Staged"
+  },
+  "lists": {
+    "moveTo": "Move to List",
+    "none": "No list",
+    "new": "New List…",
+    "more": "More actions for {name}",
+    "commit": "Commit {name}…",
+    "stage": "Stage everything in {name}",
+    "discard": "Discard everything in {name}",
+    "remove": "Remove List, Keep Files",
+    "empty": "No changed files in this list. Use “Move to List” in a file's menu.",
+    "staged": "Staged changes",
+    "unlisted": "Files in no list",
+    "merging": "A merge is committed as a whole.",
+    "partlyStaged": "{count, plural, one {# file is also partly staged. The whole file is committed.} other {# files are also partly staged. The whole files are committed.}}",
+    "nameLabel": "List name",
+    "namePlaceholder": "What this work is about",
+    "taken": "Another list has this name.",
+    "full": "A repository can have {count} lists at most.",
+    "cancel": "Cancel",
+    "create": {
+      "title": "New change list",
+      "description": "{count, plural, =0 {Keep the files of one piece of work together and commit them on their own. Lists stay on this device.} one {The file moves into it. Lists stay on this device.} other {# files move into it. Lists stay on this device.}}",
+      "confirm": "Create"
+    },
+    "rename": {
+      "action": "Rename…",
+      "title": "Rename change list",
+      "description": "The files in it stay where they are.",
+      "confirm": "Rename"
+    }
   },
   "identity": {
     "description": "Git needs a name and email before it can create this commit. Save them and the commit will be retried automatically.",
@@ -572,7 +604,8 @@
     "onlyRenamed": "Renamed without changes",
     "pickFile": "Select {path}",
     "replaces": "{count, plural, one {# selected file has} other {# selected files have}} changes now. They will be replaced, and kept for 14 days under More actions → Recovery.",
-    "restoreFiles": "{count, plural, =0 {Bring back selected files} one {Bring back # file} other {Bring back # files}}"
+    "restoreFiles": "{count, plural, =0 {Bring back selected files} one {Bring back # file} other {Bring back # files}}",
+    "restoreHunk": "Bring back"
   },
   "status": {
     "added": "Added",
@@ -756,6 +789,11 @@
       "action": "Unstage Lines…",
       "title": "Unstage selected lines",
       "confirm": "{count, plural, one {Unstage # line} other {Unstage # lines}}"
+    },
+    "restore": {
+      "action": "Bring Back Lines…",
+      "title": "Bring back selected lines",
+      "confirm": "{count, plural, one {Bring back # line} other {Bring back # lines}}"
     },
     "description": "{path} — lines you leave out stay where they are. Shift-click selects a range.",
     "linesLabel": "Changed lines of {path}",

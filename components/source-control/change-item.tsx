@@ -15,7 +15,12 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { Button } from "@/components/ui/button"
@@ -38,8 +43,21 @@ export interface ChangeItemProps {
   onRestore?: () => void
   /** Untracked files only: append the path to the repo-root .gitignore. */
   onAddToGitignore?: () => void
+  /** Put the file into a named list, into a new one, or out of all of them. */
+  listChoice?: ListChoice
   density?: "compact" | "touch"
 }
+
+export interface ListChoice {
+  lists: readonly { id: string; name: string }[]
+  /** The list it is in. */
+  current: string | null
+  onMove: (listId: string | null) => void
+  onMoveToNew: () => void
+}
+
+/** The radio value of being in no list: an id is never empty. */
+const NO_LIST = ""
 
 export function ChangeItem({
   change,
@@ -53,6 +71,7 @@ export function ChangeItem({
   onViewBlame,
   onRestore,
   onAddToGitignore,
+  listChoice,
   density = "compact",
 }: ChangeItemProps) {
   const t = useTranslations("sourceControl")
@@ -212,6 +231,40 @@ export function ChangeItem({
           <ContextMenuItem onSelect={onAddToGitignore} data-testid={`gitignore-${change.path}`}>
             {t("actions.addToGitignore")}
           </ContextMenuItem>
+        )}
+        {listChoice && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger data-testid={`list-menu-${change.path}`}>
+              {t("lists.moveTo")}
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="max-w-64">
+              {listChoice.lists.length > 0 && (
+                <>
+                  <ContextMenuRadioGroup
+                    value={listChoice.current ?? NO_LIST}
+                    onValueChange={(id) => listChoice.onMove(id === NO_LIST ? null : id)}
+                  >
+                    <ContextMenuRadioItem value={NO_LIST}>{t("lists.none")}</ContextMenuRadioItem>
+                    {listChoice.lists.map((list) => (
+                      <ContextMenuRadioItem key={list.id} value={list.id}>
+                        <span className="truncate">{list.name}</span>
+                      </ContextMenuRadioItem>
+                    ))}
+                  </ContextMenuRadioGroup>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              <ContextMenuItem
+                onSelect={(e) => {
+                  e.preventDefault()
+                  listChoice.onMoveToNew()
+                }}
+                data-testid={`list-new-${change.path}`}
+              >
+                {t("lists.new")}
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
         )}
         <ContextMenuSeparator />
         {onCopyPath && (

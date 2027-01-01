@@ -89,7 +89,8 @@
       "stop": "停止生成",
       "writingWith": "{agent} 正在撰写…",
       "withheld": "敏感数据无法安全脱敏，未发送给模型",
-      "truncated": "已暂存的差异较长，生成提交消息时只读取了开头部分。"
+      "truncated": "已暂存的差异较长，生成提交消息时只读取了开头部分。",
+      "noText": "这些文件没有可以描述的文本改动"
     },
     "amend": "提交（修订）",
     "autoGenerateAI": "用 AI 生成信息",
@@ -294,6 +295,37 @@
     "changes": "未暂存",
     "merge": "冲突",
     "staged": "已暂存"
+  },
+  "lists": {
+    "moveTo": "移到列表",
+    "none": "不在列表中",
+    "new": "新建列表…",
+    "more": "{name} 的更多操作",
+    "commit": "提交 {name}…",
+    "stage": "暂存 {name} 中的全部文件",
+    "discard": "放弃 {name} 中的全部更改",
+    "remove": "移除列表，保留文件",
+    "empty": "这个列表中没有更改的文件。在文件的右键菜单中选择“移到列表”。",
+    "staged": "已暂存的更改",
+    "unlisted": "不在列表中的文件",
+    "merging": "合并只能整体提交。",
+    "partlyStaged": "其中 {count} 个文件还有部分内容已暂存，提交时会包含整个文件。",
+    "nameLabel": "列表名称",
+    "namePlaceholder": "这项工作是做什么的",
+    "taken": "已有同名列表。",
+    "full": "每个仓库最多 {count} 个列表。",
+    "cancel": "取消",
+    "create": {
+      "title": "新建变更列表",
+      "description": "{count, plural, =0 {把同一项工作的文件放在一起，单独提交。列表只保存在这台设备上。} one {文件会移入这个列表。列表只保存在这台设备上。} other {# 个文件会移入这个列表。列表只保存在这台设备上。}}",
+      "confirm": "创建"
+    },
+    "rename": {
+      "action": "重命名…",
+      "title": "重命名变更列表",
+      "description": "列表中的文件保持不变。",
+      "confirm": "重命名"
+    }
   },
   "identity": {
     "description": "Git 需要姓名和邮箱才能创建此次提交。保存后将自动重试提交。",
@@ -572,7 +604,8 @@
     "onlyRenamed": "仅重命名，内容未变",
     "pickFile": "选择 {path}",
     "replaces": "所选文件中有 {count} 个目前存在更改，将被取代，并在 更多操作 → 恢复 中保留 14 天。",
-    "restoreFiles": "{count, plural, =0 {取回所选文件} other {取回 # 个文件}}"
+    "restoreFiles": "{count, plural, =0 {取回所选文件} other {取回 # 个文件}}",
+    "restoreHunk": "取回此块"
   },
   "status": {
     "added": "已添加",
@@ -756,6 +789,11 @@
       "action": "取消暂存部分行…",
       "title": "取消暂存选中的行",
       "confirm": "取消暂存 {count} 行"
+    },
+    "restore": {
+      "action": "取回部分行…",
+      "title": "取回选中的行",
+      "confirm": "取回 {count} 行"
     },
     "description": "{path} — 未选中的行保持原状。按住 Shift 点击可选择一段。",
     "linesLabel": "{path} 中改动的行",

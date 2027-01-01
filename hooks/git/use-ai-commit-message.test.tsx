@@ -7,6 +7,7 @@ import {
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
+import type { GitFileChange } from "@cognia/plugin-contract/types/git/index"
 import { useAiCommitMessage } from "./use-ai-commit-message"
 
 let mockSettings: { gitSettings?: unknown }
@@ -21,6 +22,7 @@ const mockSetCommitDraft = jest.fn()
 const mockExecuteExternal = jest.fn()
 const mockExecuteHost = jest.fn()
 const mockGitDiffStagedAll = jest.fn<Promise<string>, unknown[]>()
+const mockGitDiffFile = jest.fn<Promise<{ hunks: { patch: string }[] }>, unknown[]>()
 const mockComplete = jest.fn().mockResolvedValue("feat: add thing")
 const mockBuildClient = jest.fn((_arg?: unknown) => mockClient)
 const mockRedactText = jest.fn((t: string) => ({ redacted: `REDACTED(${t})`, map: {} }))
@@ -31,6 +33,7 @@ jest.mock("@/lib/db/projects", () => ({
 }))
 jest.mock("@/lib/git/commands", () => ({
   gitDiffStagedAll: (...args: unknown[]) => mockGitDiffStagedAll(...args),
+  gitDiffFile: (...args: unknown[]) => mockGitDiffFile(...args),
 }))
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
@@ -137,6 +140,7 @@ beforeEach(() => {
   mockClient = { complete: mockComplete }
   mockRefusal = null
   mockComplete.mockResolvedValue("feat: add thing")
+  mockGitDiffFile.mockReset()
   mockGitDiffStagedAll.mockResolvedValue("diff --git a/a.ts b/a.ts\n+x")
 })
 
@@ -542,5 +546,28 @@ describe("useAiCommitMessage", () => {
     const [prompt, callOpts] = mockComplete.mock.calls[0] as [string, { system: string }]
     expect(prompt).toContain("REDACTED(users/jane@example.com/secret.ts)")
     expect(callOpts.system).toContain("REDACTED(cc jane@example.com)")
+  })
+
+  it("describes the files of a list as they are on disk, into the list's own draft", async () => {
+    mockGitDiffFile.mockImplementation(async (_root, path) => ({
+      hunks: [{ patch: `diff of ${path}\n` }],
+    }))
+    const scope = {
+      draftKey: "/repo#list",
+      changes: [
+        { path: "b.ts", origPath: null, status: "modified", staged: false, group: "changes" },
+        { path: "c.ts", origPath: "old.ts", status: "renamed", staged: false, group: "changes" },
+      ] as GitFileChange[],
+    }
+    const { result } = renderHook(() => useAiCommitMessage("/repo", scope))
+    await act(async () => void (await result.current.generate()))
+    expect(mockGitDiffStagedAll).not.toHaveBeenCalled()
+    expect(mockGitDiffFile.mock.calls).toEqual([
+      ["/repo", "b.ts", false, { origPath: null }],
+      ["/repo", "c.ts", false, { origPath: "old.ts" }],
+    ])
+    expect(JSON.stringify(mockComplete.mock.calls)).toContain("diff of c.ts")
+    expect(JSON.stringify(mockComplete.mock.calls)).not.toContain("a.ts")
+    expect(mockSetCommitDraft).toHaveBeenCalledWith("/repo#list", "feat: add thing")
   })
 })

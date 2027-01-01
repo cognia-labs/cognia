@@ -131,10 +131,15 @@ export interface UseGitActionsResult {
    */
   restoreDiscarded: (id: string, paths?: string[]) => Promise<GitActionResult>
   dropRecovery: (id: string) => Promise<GitActionResult>
-  /** Answers the new commit. */
+  /** Answers the new commit. With `paths` it takes these files and nothing else. */
   commit: (
     message: string,
-    options?: { amend?: boolean; signoff?: boolean; expected?: GitHeadExpectation }
+    options?: {
+      amend?: boolean
+      signoff?: boolean
+      expected?: GitHeadExpectation
+      paths?: string[]
+    }
   ) => Promise<GitActionOutcome<string>>
   checkout: (
     name: string,
@@ -437,7 +442,8 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
             message,
             options?.amend ?? false,
             options?.signoff ?? false,
-            options?.expected
+            options?.expected,
+            options?.paths
           )
         ),
       checkout: (name, options) =>

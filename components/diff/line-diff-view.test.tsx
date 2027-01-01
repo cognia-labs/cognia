@@ -139,6 +139,21 @@ describe("LineDiffView", () => {
     expect(screen.getByText("added")).toHaveClass("sr-only")
   })
 
+  it("draws the host's controls at the end of a header row", () => {
+    render(
+      <LineDiffView
+        rows={[
+          { kind: "header", key: "h0", text: "@@ -1 +1 @@" },
+          { kind: "line", index: 0, line: { type: "added", content: "b", newLineNum: 1 } },
+        ]}
+        headerActions={(key) => <button type="button">{`take ${key}`}</button>}
+      />
+    )
+    expect(screen.getByTestId("line-diff-header")).toContainElement(
+      screen.getByRole("button", { name: "take h0" })
+    )
+  })
+
   it("opens the file at a line from the gutter, preferring the new side", () => {
     const onOpenLine = jest.fn()
     render(<LineDiffView lines={diff} onOpenLine={onOpenLine} />)

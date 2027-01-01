@@ -72293,6 +72293,7 @@
         "generating": "Generating message…",
         "hostAgent": "Host agent",
         "noStaged": "Stage changes first to generate a message",
+        "noText": "These files have no text changes to describe",
         "redacted": "Sensitive data was redacted before sending to the model",
         "stop": "Stop generating",
         "truncated": "The staged diff is long, so only its first part was read for the message.",
@@ -72546,6 +72547,11 @@
       "linesLabel": "Changed lines of {path}",
       "none": "Clear",
       "removed": "Removed line {line}: {text}",
+      "restore": {
+        "action": "Bring Back Lines…",
+        "confirm": "{count, plural, one {Bring back # line} other {Bring back # lines}}",
+        "title": "Bring back selected lines"
+      },
       "selected": "{count} of {total} changed lines selected",
       "stage": {
         "action": "Stage Lines…",
@@ -72557,6 +72563,37 @@
         "confirm": "{count, plural, one {Unstage # line} other {Unstage # lines}}",
         "title": "Unstage selected lines"
       }
+    },
+    "lists": {
+      "cancel": "Cancel",
+      "commit": "Commit {name}…",
+      "create": {
+        "confirm": "Create",
+        "description": "{count, plural, =0 {Keep the files of one piece of work together and commit them on their own. Lists stay on this device.} one {The file moves into it. Lists stay on this device.} other {# files move into it. Lists stay on this device.}}",
+        "title": "New change list"
+      },
+      "discard": "Discard everything in {name}",
+      "empty": "No changed files in this list. Use “Move to List” in a file's menu.",
+      "full": "A repository can have {count} lists at most.",
+      "merging": "A merge is committed as a whole.",
+      "more": "More actions for {name}",
+      "moveTo": "Move to List",
+      "nameLabel": "List name",
+      "namePlaceholder": "What this work is about",
+      "new": "New List…",
+      "none": "No list",
+      "partlyStaged": "{count, plural, one {# file is also partly staged. The whole file is committed.} other {# files are also partly staged. The whole files are committed.}}",
+      "remove": "Remove List, Keep Files",
+      "rename": {
+        "action": "Rename…",
+        "confirm": "Rename",
+        "description": "The files in it stay where they are.",
+        "title": "Rename change list"
+      },
+      "stage": "Stage everything in {name}",
+      "staged": "Staged changes",
+      "taken": "Another list has this name.",
+      "unlisted": "Files in no list"
     },
     "read": {
       "failed": "Could not load: {message}",
@@ -72828,6 +72865,7 @@
       "pushMessage": "Stash message (optional)",
       "replaces": "{count, plural, one {# selected file has} other {# selected files have}} changes now. They will be replaced, and kept for 14 days under More actions → Recovery.",
       "restoreFiles": "{count, plural, =0 {Bring back selected files} one {Bring back # file} other {Bring back # files}}",
+      "restoreHunk": "Bring back",
       "title": "Stashes"
     },
     "status": {

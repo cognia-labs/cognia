@@ -37,7 +37,7 @@ import {
   type BuildUtilityClientArgs,
 } from "@/lib/ai/generation/utility-client"
 import { gateTextForModel, type GatedText } from "@cognia/redact"
-import { gitDiffStagedAll } from "@/lib/git/commands"
+import { gitDiffFile, gitDiffStagedAll } from "@/lib/git/commands"
 import {
   DEFAULT_DIFF_CHAR_BUDGET,
   STAGED_DIFF_READ_BYTES,
@@ -62,7 +62,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useChatStore } from "@/stores/chat"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
-import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
+import { DEFAULT_GIT_SETTINGS, type GitFileChange } from "@cognia/plugin-contract/types/git/index"
 
 export interface UseAiCommitMessageResult {
   generating: boolean
@@ -78,6 +78,30 @@ export interface UseAiCommitMessageResult {
   generate: () => Promise<string | null>
   /** Stop a generation in flight. The draft is left as it was. */
   cancel: () => void
+}
+
+/** A commit that takes some files as they are on disk, not what is staged. */
+export interface CommitMessageScope {
+  /** Where the draft lives (`commitDraftKey`). */
+  draftKey: string
+  /** The unstaged changes it takes. */
+  changes: readonly GitFileChange[]
+}
+
+/** The patches of these files one after the other, until `maxBytes` are read. */
+async function readListedDiff(
+  rootDir: string,
+  changes: readonly GitFileChange[],
+  maxBytes: number
+): Promise<string> {
+  let text = ""
+  for (const change of changes) {
+    if (text.length >= maxBytes) break
+    const diff = await gitDiffFile(rootDir, change.path, false, { origPath: change.origPath })
+    // One that has no text to show is still named in the list of files.
+    text += diff.hunks.map((hunk) => hunk.patch).join("")
+  }
+  return text.slice(0, maxBytes)
 }
 
 /** The heavy executors, loaded the first time an agent lane is used. */
@@ -98,7 +122,10 @@ function gate(text: string): GatedText {
   return text ? gateTextForModel(text) : { ok: true, text, redacted: false }
 }
 
-export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
+export function useAiCommitMessage(
+  rootDir: string,
+  scope?: CommitMessageScope
+): UseAiCommitMessageResult {
   const t = useTranslations("sourceControl")
   const [generating, setGenerating] = useState(false)
   const [preview, setPreview] = useState("")
@@ -143,9 +170,14 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
     setPreview("")
     setGenerating(true)
     try {
-      const diffText = await gitDiffStagedAll(rootDir, STAGED_DIFF_READ_BYTES)
+      const draftKey = scope?.draftKey ?? rootDir
+      const changes = scope?.changes ?? useGitStore.getState().status?.staged ?? []
+      const diffText = await (scope
+        ? readListedDiff(rootDir, changes, STAGED_DIFF_READ_BYTES)
+        : gitDiffStagedAll(rootDir, STAGED_DIFF_READ_BYTES))
+      if (controller.signal.aborted) return null
       if (!diffText.trim()) {
-        toast.info(t("commit.ai.noStaged"))
+        toast.info(t(scope ? "commit.ai.noText" : "commit.ai.noStaged"))
         return null
       }
 
@@ -154,10 +186,10 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
       // PII gate: redact-and-send across diff, draft, staged file paths, and
       // custom instructions so nothing unredacted reaches the outbound prompt.
       const diff = gate(diffText)
-      const draft = gate(useGitStore.getState().commitDraft[rootDir] ?? "")
+      const draft = gate(useGitStore.getState().commitDraft[draftKey] ?? "")
       const customInstructions =
         config.customInstructions !== undefined ? gate(config.customInstructions) : undefined
-      const staged = (useGitStore.getState().status?.staged ?? []).map((f) => ({
+      const staged = changes.map((f) => ({
         gate: gate(f.path),
         status: f.status,
       }))
@@ -236,7 +268,7 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
         toast.error(t("commit.ai.failed"))
         return null
       }
-      setCommitDraft(rootDir, message)
+      setCommitDraft(draftKey, message)
       return message
     } catch (err) {
       if (
@@ -255,7 +287,7 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
         setPreview("")
       }
     }
-  }, [rootDir, settings, config, target, setCommitDraft, t])
+  }, [rootDir, scope, settings, config, target, setCommitDraft, t])
 
   return { generating, preview, error, agentName, generate, cancel }
 }

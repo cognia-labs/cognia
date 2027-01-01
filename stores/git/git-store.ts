@@ -27,6 +27,12 @@ import type {
   GitStatus,
   GitStatusGroup,
 } from "@cognia/plugin-contract/types/git/index"
+import {
+  CHANGE_LIST_BOUNDS,
+  NO_CHANGE_LISTS,
+  pruneCommitted,
+  type GitChangeLists,
+} from "@/lib/git/change-lists"
 import { conflictId, type ConflictChoice } from "@/lib/git/conflict-merge"
 import { fileDiffKey, isWorkingDiffKey } from "@cognia/plugin-contract/types/git/index"
 
@@ -171,6 +177,20 @@ function withDraft<T>(drafts: Record<string, T>, key: string, draft: T | null): 
   return next
 }
 
+/** The record with `key` set as the newest entry, and the oldest beyond `max` gone. */
+function withRecent<T>(
+  record: Record<string, T>,
+  key: string,
+  value: T | null,
+  max: number
+): Record<string, T> {
+  const next = { ...record }
+  delete next[key]
+  if (value !== null) next[key] = value
+  for (const stale of Object.keys(next).slice(0, -max)) delete next[stale]
+  return next
+}
+
 /**
  * Whether two worktree lists describe the same thing, for the identity guard
  * in `setWorktrees`. Compares only the fields the UI reads; `head` moves on
@@ -201,7 +221,10 @@ function sameChange(a: GitFileChange, b: GitFileChange): boolean {
     a.status === b.status &&
     a.staged === b.staged &&
     a.group === b.group &&
-    a.stamp === b.stamp
+    a.stamp === b.stamp &&
+    a.submodule?.commitChanged === b.submodule?.commitChanged &&
+    a.submodule?.modified === b.submodule?.modified &&
+    a.submodule?.untracked === b.submodule?.untracked
   )
 }
 
@@ -332,7 +355,9 @@ export interface GitState {
   conflictDrafts: Record<string, ConflictDraft>
 
   // --- commit box ---
-  commitDraft: Record<string, string> // rootDir -> message (persisted)
+  commitDraft: Record<string, string> // commitDraftKey -> message (persisted)
+  /** Named lists of changed files, by repository (persisted, on this device). */
+  changeLists: Record<string, GitChangeLists>
   /**
    * The commit an amend replaces, or `null` when committing normally. Cleared
    * as soon as the repository is on another branch or commit: amending is a
@@ -401,7 +426,9 @@ export interface GitState {
   setDiffEdit: (key: string, draft: DiffEditDraft | null) => void
   setConflictDraft: (key: string, draft: ConflictDraft | null) => void
   toggleGroup: (group: GitStatusGroup) => void
-  setCommitDraft: (rootDir: string, message: string) => void
+  setCommitDraft: (key: string, message: string) => void
+  /** Change the named lists of one repository, with the functions of `change-lists`. */
+  updateChangeLists: (rootDir: string, update: (lists: GitChangeLists) => GitChangeLists) => void
   setAmend: (amend: boolean) => void
   setBranches: (branches: GitBranch[]) => void
   setStashes: (stashes: GitStashEntry[]) => void
@@ -438,6 +465,7 @@ export const useGitStore = create<GitState>()(
       conflictDrafts: {},
       expandedGroups: { ...DEFAULT_EXPANDED },
       commitDraft: {},
+      changeLists: {},
       amendTarget: null,
       branches: [],
       stashes: [],
@@ -491,9 +519,21 @@ export const useGitStore = create<GitState>()(
             (status === null ||
               status.branch !== amend.branch ||
               (status.headOid ?? null) !== amend.head)
+          const lists = s.rootDir ? s.changeLists[s.rootDir] : undefined
+          const pruned =
+            lists && status
+              ? pruneCommitted(lists, status.headOid ?? null, [
+                  ...status.merge,
+                  ...status.staged,
+                  ...status.changes,
+                ])
+              : lists
           return {
             status,
             ...(moved ? { amendTarget: null } : {}),
+            ...(pruned && pruned !== lists
+              ? { changeLists: { ...s.changeLists, [s.rootDir!]: pruned } }
+              : {}),
             ...withoutOutdatedDiffs(
               s.diffCache,
               s.diffCacheOrder,
@@ -547,25 +587,35 @@ export const useGitStore = create<GitState>()(
           return conflictDrafts === s.conflictDrafts ? s : { conflictDrafts }
         }),
 
-      setCommitDraft: (rootDir, message) =>
+      setCommitDraft: (key, message) =>
         set((s) => {
-          if (message === "") {
-            if (!(rootDir in s.commitDraft)) return s
-            const commitDraft = { ...s.commitDraft }
-            delete commitDraft[rootDir]
-            return { commitDraft }
+          if ((s.commitDraft[key] ?? "") === message) return s
+          return {
+            commitDraft: withRecent(
+              s.commitDraft,
+              key,
+              message === "" ? null : message,
+              GIT_BOUNDS.commitDraftMax
+            ),
           }
-          if (s.commitDraft[rootDir] === message) return s
-          const commitDraft = { ...s.commitDraft }
-          delete commitDraft[rootDir]
-          commitDraft[rootDir] = message
-          const keys = Object.keys(commitDraft)
-          if (keys.length > GIT_BOUNDS.commitDraftMax) {
-            for (const stale of keys.slice(0, keys.length - GIT_BOUNDS.commitDraftMax)) {
-              delete commitDraft[stale]
-            }
+        }),
+
+      updateChangeLists: (rootDir, update) =>
+        set((s) => {
+          const before = s.changeLists[rootDir] ?? {
+            ...NO_CHANGE_LISTS,
+            head: (s.rootDir === rootDir ? s.status?.headOid : null) ?? null,
           }
-          return { commitDraft }
+          const after = update(before)
+          if (after === before) return s
+          return {
+            changeLists: withRecent(
+              s.changeLists,
+              rootDir,
+              after.lists.length === 0 ? null : after,
+              CHANGE_LIST_BOUNDS.repositoryMax
+            ),
+          }
         }),
 
       setAmend: (amend) =>
@@ -620,6 +670,7 @@ export const useGitStore = create<GitState>()(
       partialize: (s) => ({
         expandedGroups: s.expandedGroups,
         commitDraft: s.commitDraft,
+        changeLists: s.changeLists,
         timelineScope: s.timelineScope,
         selectedStaged: s.selectedStaged,
       }),

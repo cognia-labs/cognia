@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * The left pane: commit box on top, then the Merge / Staged / Changes groups
- * with per-file and group-level actions.
+ * The left pane: commit box on top, then the Merge / Staged groups, the named
+ * lists and the Changes in none of them, with per-file and group-level actions.
  *
  * Rows enter and leave with a short height-and-fade, so staging a file reads
  * as the row moving from Changes to Staged rather than two lists redrawing.
@@ -15,14 +15,29 @@
  * roots.
  */
 
-import { Fragment, useMemo, useRef, type ReactNode } from "react"
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react"
-import { CircleCheckIcon, HistoryIcon, MinusIcon, PlusIcon, Trash2Icon } from "lucide-react"
+import {
+  CircleCheckIcon,
+  EllipsisIcon,
+  GitCommitHorizontalIcon,
+  HistoryIcon,
+  ListPlusIcon,
+  MinusIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react"
 import { MOBILE_EASE, MOBILE_DURATION } from "@/lib/ui/motion"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   Empty,
   EmptyContent,
@@ -36,11 +51,15 @@ import type {
   GitStatus,
   GitStatusGroup,
 } from "@cognia/plugin-contract/types/git/index"
+import { useChangeLists } from "@/hooks/git/use-change-lists"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useGitStore } from "@/stores/git/git-store"
+import { groupChangesByList, type GitChangeList } from "@/lib/git/change-lists"
 import { changePaths, collectPaths } from "@/lib/git/change-paths"
+import { cn } from "@/lib/utils"
 import { ChangeGroup, type GroupAction } from "./change-group"
 import { ChangeItem } from "./change-item"
+import { ChangeListDialog, type ChangeListDialogTarget } from "./change-list-dialog"
 import { CommitBox } from "./commit-box"
 import { useDiscardFlow } from "./use-discard-flow"
 
@@ -50,11 +69,18 @@ export const ROW_MOTION_LIMIT = 150
 /** Row height estimates for the windowed list; real heights are measured. */
 const ESTIMATED_ROW_HEIGHT = { compact: 24, touch: 44 } as const
 
-type FlatEntry =
-  | { kind: "group"; group: GitStatusGroup; count: number }
-  | { kind: "row"; group: GitStatusGroup; change: GitFileChange }
+/** One heading and its rows. A named list is a part of the unstaged changes. */
+interface ChangeSection {
+  id: GitStatusGroup | `list:${string}`
+  group: GitStatusGroup
+  list?: GitChangeList
+  changes: GitFileChange[]
+  expanded: boolean
+}
 
-const GROUP_ORDER: readonly GitStatusGroup[] = ["merge", "staged", "changes"]
+type FlatEntry =
+  | { kind: "section"; section: ChangeSection }
+  | { kind: "row"; section: ChangeSection; change: GitFileChange }
 
 /**
  * Height + fade. `overflow` is hidden only while the height moves and released
@@ -162,47 +188,86 @@ export function ChangesView({
     void navigator.clipboard?.writeText(path)
   }
 
-  const isExpanded = (g: GitStatusGroup) => expandedGroups[g]
+  const changeLists = useChangeLists(rootDir)
+  const [listDialog, setListDialog] = useState<ChangeListDialogTarget | null>(null)
+  const { lists } = changeLists
+  const sections = useMemo<ChangeSection[]>(() => {
+    const { listed, rest } = groupChangesByList(status.changes, lists)
+    const plain = (group: GitStatusGroup, changes: GitFileChange[]): ChangeSection => ({
+      id: group,
+      group,
+      changes,
+      expanded: expandedGroups[group],
+    })
+    return [
+      plain("merge", status.merge),
+      plain("staged", status.staged),
+      // An empty list stays, so that files can be put in it.
+      ...listed.map(({ list, changes }): ChangeSection => ({
+        id: `list:${list.id}`,
+        group: "changes",
+        list,
+        changes,
+        expanded: !list.collapsed,
+      })),
+      plain("changes", rest),
+    ].filter((section) => section.list || section.changes.length > 0)
+  }, [expandedGroups, lists, status.changes, status.merge, status.staged])
+
   const total = status.merge.length + status.staged.length + status.changes.length
   const hasChanges = total > 0
   const reduceMotion = useReducedMotion()
   const animateRows = !reduceMotion && total <= ROW_MOTION_LIMIT
 
-  const groupActions = (group: GitStatusGroup): GroupAction[] => {
+  const groupActions = ({ group, list, changes }: ChangeSection): GroupAction[] => {
     if (group === "staged") {
       return [
         {
           key: "unstage-all",
           label: t("actions.unstageAll"),
           icon: <MinusIcon className="size-3.5" />,
-          onClick: () => void actions.unstage(collectPaths(status.staged)),
+          onClick: () => void actions.unstage(collectPaths(changes)),
           disabled: !can("git_unstage"),
         },
       ]
     }
     if (group === "changes") {
       return [
+        list
+          ? {
+              key: "commit",
+              label: t("lists.commit", { name: list.name }),
+              icon: <GitCommitHorizontalIcon className="size-3.5" />,
+              onClick: () => changeLists.setTarget(list.id),
+              disabled: changes.length === 0 || !can("git_commit"),
+            }
+          : {
+              key: "new-list",
+              label: t("lists.new"),
+              icon: <ListPlusIcon className="size-3.5" />,
+              onClick: () => setListDialog({ kind: "create", paths: [] }),
+            },
         {
           key: "stage-all",
-          label: t("actions.stageAll"),
+          label: list ? t("lists.stage", { name: list.name }) : t("actions.stageAll"),
           icon: <PlusIcon className="size-3.5" />,
-          onClick: () => void actions.stage(collectPaths(status.changes)),
-          disabled: !can("git_stage"),
+          onClick: () => void actions.stage(collectPaths(changes)),
+          disabled: changes.length === 0 || !can("git_stage"),
         },
         {
           key: "discard-all",
-          label: t("actions.discardAll"),
+          label: list ? t("lists.discard", { name: list.name }) : t("actions.discardAll"),
           icon: <Trash2Icon className="size-3.5" />,
           destructive: true,
-          onClick: () => requestDiscard({ paths: collectPaths(status.changes) }),
-          disabled: !can("git_discard"),
+          onClick: () => requestDiscard({ paths: collectPaths(changes) }),
+          disabled: changes.length === 0 || !can("git_discard"),
         },
       ]
     }
     return []
   }
 
-  const renderItem = (group: GitStatusGroup, c: GitFileChange) => {
+  const renderItem = ({ group, list }: ChangeSection, c: GitFileChange) => {
     const shared = {
       change: c,
       selected: selectedPath === c.path,
@@ -233,18 +298,37 @@ export function ChangesView({
         }
         onRestore={onRestore ? () => onRestore(c.path, false) : undefined}
         onAddToGitignore={can("git_ignore_add") ? () => void actions.ignorePath(c.path) : undefined}
+        listChoice={{
+          lists,
+          current: list?.id ?? null,
+          onMove: (listId) => changeLists.move(changePaths(c), listId),
+          onMoveToNew: () => setListDialog({ kind: "create", paths: changePaths(c) }),
+        }}
       />
     )
   }
 
-  const groupHeader = (group: GitStatusGroup, children: ReactNode) => (
+  const sectionHeader = (section: ChangeSection, children: ReactNode) => (
     <ChangeGroup
-      group={group}
-      count={status[group].length}
-      expanded={isExpanded(group)}
-      onToggle={() => toggleGroup(group)}
+      group={section.id}
+      label={section.list?.name}
+      count={section.changes.length}
+      expanded={section.expanded}
+      onToggle={() =>
+        section.list ? changeLists.toggle(section.list.id) : toggleGroup(section.group)
+      }
       density={density}
-      actions={groupActions(group)}
+      actions={groupActions(section)}
+      menu={
+        section.list ? (
+          <ListMenu
+            list={section.list}
+            density={density}
+            onRename={(listId) => setListDialog({ kind: "rename", listId })}
+            onRemove={changeLists.remove}
+          />
+        ) : undefined
+      }
     >
       {children}
     </ChangeGroup>
@@ -266,10 +350,9 @@ export function ChangesView({
       )}
       {windowed ? (
         <WindowedChanges
-          status={status}
-          expandedGroups={expandedGroups}
+          sections={sections}
           density={density}
-          renderHeader={(group) => groupHeader(group, null)}
+          renderHeader={(section) => sectionHeader(section, null)}
           renderItem={renderItem}
         />
       ) : (
@@ -281,22 +364,26 @@ export function ChangesView({
           data-testid="changes-scroll"
         >
           <div className="flex flex-col gap-1.5 px-2 pt-1 pb-4">
-            {GROUP_ORDER.map((group) =>
-              status[group].length > 0 ? (
-                <Fragment key={group}>
-                  {groupHeader(
-                    group,
+            {sections.map((section) => (
+              <Fragment key={section.id}>
+                {sectionHeader(
+                  section,
+                  section.changes.length > 0 ? (
                     <ChangeRows
                       animate={animateRows}
-                      rows={status[group].map((c) => ({
-                        key: `${group}:${c.path}`,
-                        node: renderItem(group, c),
+                      rows={section.changes.map((c) => ({
+                        key: `${section.id}:${c.path}`,
+                        node: renderItem(section, c),
                       }))}
                     />
-                  )}
-                </Fragment>
-              ) : null
-            )}
+                  ) : (
+                    <p className="px-2 pb-1 text-[11px] text-muted-foreground">
+                      {t("lists.empty")}
+                    </p>
+                  )
+                )}
+              </Fragment>
+            ))}
 
             {/* A clean tree is a result, not an absence: say so, say what
                 will appear here, and offer the one useful next step. */}
@@ -332,28 +419,77 @@ export function ChangesView({
       )}
 
       {discardDialog}
+      <ChangeListDialog
+        target={listDialog}
+        lists={changeLists}
+        density={density}
+        onClose={() => setListDialog(null)}
+      />
     </div>
   )
 }
 
+/** What is rarely needed of a named list. */
+function ListMenu({
+  list,
+  density,
+  onRename,
+  onRemove,
+}: {
+  list: GitChangeList
+  density: "compact" | "touch"
+  onRename: (listId: string) => void
+  onRemove: (listId: string) => void
+}) {
+  const t = useTranslations("sourceControl.lists")
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={cn("size-6", density === "touch" && "size-11")}
+          aria-label={t("more", { name: list.name })}
+          data-testid={`list-more-${list.id}`}
+        >
+          <EllipsisIcon className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-48">
+        <DropdownMenuItem
+          onSelect={(event) => {
+            // See change-item: an overlay from a closing menu races its focus.
+            event.preventDefault()
+            onRename(list.id)
+          }}
+          data-testid={`list-rename-${list.id}`}
+        >
+          {t("rename.action")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onRemove(list.id)} data-testid={`list-remove-${list.id}`}>
+          {t("remove")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /**
- * The windowed list: Merge / Staged / Changes headers and their rows (rows of
- * a collapsed group left out) flattened into one virtualizer. Rows are
+ * The windowed list: section headers and their rows (rows of a collapsed
+ * section left out) flattened into one virtualizer. Rows are
  * measured, so a wrapped path or a touch-height row never overlaps its
  * neighbour.
  */
 function WindowedChanges({
-  status,
-  expandedGroups,
+  sections,
   density,
   renderHeader,
   renderItem,
 }: {
-  status: GitStatus
-  expandedGroups: Record<GitStatusGroup, boolean>
+  sections: readonly ChangeSection[]
   density: "compact" | "touch"
-  renderHeader: (group: GitStatusGroup) => ReactNode
-  renderItem: (group: GitStatusGroup, change: GitFileChange) => ReactNode
+  renderHeader: (section: ChangeSection) => ReactNode
+  renderItem: (section: ChangeSection, change: GitFileChange) => ReactNode
 }) {
   "use no memo"
   // TanStack Virtual's mutable instance is incompatible with compiler memoization.
@@ -361,22 +497,20 @@ function WindowedChanges({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const entries = useMemo<FlatEntry[]>(() => {
     const out: FlatEntry[] = []
-    for (const group of GROUP_ORDER) {
-      const changes = status[group]
-      if (changes.length === 0) continue
-      out.push({ kind: "group", group, count: changes.length })
-      if (!expandedGroups[group]) continue
-      for (const change of changes) out.push({ kind: "row", group, change })
+    for (const section of sections) {
+      out.push({ kind: "section", section })
+      if (!section.expanded) continue
+      for (const change of section.changes) out.push({ kind: "row", section, change })
     }
     return out
-  }, [status, expandedGroups])
+  }, [sections])
 
   // eslint-disable-next-line react-hooks/incompatible-library -- This list explicitly opts out of compiler memoization above; keep the mutable virtualizer reactive.
   const virtualizer = useVirtualizer({
     count: entries.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) =>
-      entries[index]?.kind === "group"
+      entries[index]?.kind === "section"
         ? density === "touch"
           ? 44
           : 28
@@ -385,7 +519,9 @@ function WindowedChanges({
     getItemKey: (index) => {
       const entry = entries[index]
       if (!entry) return index
-      return entry.kind === "group" ? `group:${entry.group}` : `${entry.group}:${entry.change.path}`
+      return entry.kind === "section"
+        ? `section:${entry.section.id}`
+        : `${entry.section.id}:${entry.change.path}`
     },
   })
 
@@ -407,9 +543,9 @@ function WindowedChanges({
               className="absolute left-0 w-full"
               style={{ transform: `translateY(${item.start}px)` }}
             >
-              {entry.kind === "group"
-                ? renderHeader(entry.group)
-                : renderItem(entry.group, entry.change)}
+              {entry.kind === "section"
+                ? renderHeader(entry.section)
+                : renderItem(entry.section, entry.change)}
             </div>
           )
         })}

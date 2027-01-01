@@ -20,6 +20,7 @@ jest.mock("@tanstack/react-virtual", () => ({
 }))
 
 import { act, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ChangesView, ROW_MOTION_LIMIT } from "./changes-view"
 import { useGitStore } from "@/stores/git/git-store"
@@ -528,6 +529,86 @@ describe("ChangesView", () => {
       } finally {
         spy.mockRestore()
       }
+    })
+  })
+
+  describe("named change lists", () => {
+    const tree: GitStatus = {
+      ...status,
+      merge: [],
+      isMerging: false,
+      changes: ["a.ts", "b.ts"].map((path) => ({
+        path,
+        origPath: null,
+        status: "modified" as const,
+        staged: false,
+        group: "changes" as const,
+      })),
+    }
+    const lists = () => useGitStore.getState().changeLists["/r"]
+
+    beforeEach(() => act(() => useGitStore.setState({ changeLists: {} })))
+
+    const useLists = () =>
+      act(() =>
+        useGitStore.setState({
+          changeLists: {
+            "/r": {
+              head: null,
+              target: null,
+              lists: [{ id: "l", name: "Login", paths: ["a.ts"] }],
+            },
+          },
+        })
+      )
+
+    it("puts a file into a new list from its menu", async () => {
+      renderView(makeActions(), tree)
+      const user = userEvent.setup()
+      await user.pointer({
+        keys: "[MouseRight]",
+        target: screen.getByTestId("change-item-a.ts"),
+      })
+      await user.click(await screen.findByTestId("list-menu-a.ts"))
+      // jsdom has no layout, so the pointer's way into the submenu closes it.
+      fireEvent.click(await screen.findByTestId("list-new-a.ts"))
+      await user.type(await screen.findByTestId("change-list-name"), "Login")
+      await user.click(screen.getByTestId("change-list-confirm"))
+      expect(lists().lists).toMatchObject([{ name: "Login", paths: ["a.ts"] }])
+    })
+
+    it("acts on the files of a list, and on the others without them", async () => {
+      useLists()
+      const actions = makeActions()
+      renderView(actions, tree)
+      fireEvent.click(screen.getByTestId("group-action-list:l-stage-all"))
+      expect(actions.stage).toHaveBeenLastCalledWith(["a.ts"])
+      fireEvent.click(screen.getByTestId("group-action-changes-stage-all"))
+      expect(actions.stage).toHaveBeenLastCalledWith(["b.ts"])
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("group-action-list:l-discard-all"))
+      })
+      expect(actions.previewDiscard).toHaveBeenCalledWith(["a.ts"])
+    })
+
+    it("sets the commit box to a list, folds it and removes it without its files", async () => {
+      useLists()
+      renderView(makeActions(), tree)
+      fireEvent.click(screen.getByTestId("group-action-list:l-commit"))
+      expect(screen.getByTestId("commit-target")).toHaveTextContent("Login")
+      fireEvent.click(screen.getByTestId("group-toggle-list:l"))
+      await waitFor(() => expect(screen.queryByTestId("change-item-a.ts")).not.toBeInTheDocument())
+      const user = userEvent.setup()
+      await user.click(screen.getByTestId("list-more-l"))
+      await user.click(await screen.findByTestId("list-remove-l"))
+      expect(lists()).toBeUndefined()
+      expect(screen.getByTestId("change-item-a.ts")).toBeInTheDocument()
+    })
+
+    it("keeps an empty list on screen", () => {
+      useLists()
+      renderView(makeActions(), { ...tree, changes: [] })
+      expect(screen.getByTestId("change-group-list:l")).toHaveTextContent("No changed files")
     })
   })
 })

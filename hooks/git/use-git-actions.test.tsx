@@ -153,7 +153,7 @@ describe("useGitActions", () => {
     await act(async () => {
       outcome = await result.current.commit("msg", { amend: true, signoff: true, expected })
     })
-    expect(commands.gitCommit).toHaveBeenCalledWith("/repo", "msg", true, true, expected)
+    expect(commands.gitCommit).toHaveBeenCalledWith("/repo", "msg", true, true, expected, undefined)
     expect(outcome).toEqual({ error: null, value: "new-oid" })
   })
 

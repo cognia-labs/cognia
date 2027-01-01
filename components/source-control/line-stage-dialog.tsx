@@ -1,8 +1,9 @@
 "use client"
 
 /**
- * LineStageDialog — stage (or unstage) chosen lines of one hunk, for a hunk
- * that mixes two pieces of work. The lines left out stay where they are.
+ * LineStageDialog — stage, unstage or bring back from a stash chosen lines of
+ * one hunk, for a hunk that mixes two pieces of work. The lines left out stay
+ * where they are.
  *
  * It works on the hunk as it was when it opened. If the file or the index moved
  * on since, Git refuses the patch and the dialog stays open with the choice.
@@ -36,11 +37,14 @@ export function canPickLines(hunk: GitHunk): boolean {
   return changes > 1 && changes <= MAX_PICKABLE_LINES
 }
 
+/** `restore` takes lines of another version into the working tree. */
+export type LinePickDirection = PartialPatchDirection | "restore"
+
 interface LineStageDialogProps {
   path: string
   /** The hunk to pick from; `null` keeps the dialog closed. */
   hunk: GitHunk | null
-  direction: PartialPatchDirection
+  direction: LinePickDirection
   density?: "compact" | "touch"
   /** Hand the cut patch to Git. Resolves truthy when that failed. */
   onApply: (patch: string) => Promise<unknown>
@@ -124,7 +128,12 @@ function LinePicker({
   }, [])
 
   const apply = async () => {
-    const patch = partialHunkPatch(hunk.patch, picked, direction)
+    // Bringing lines back applies the patch forwards, as staging does.
+    const patch = partialHunkPatch(
+      hunk.patch,
+      picked,
+      direction === "unstage" ? "unstage" : "stage"
+    )
     if (!patch) return
     setBusy(true)
     try {

@@ -838,4 +838,105 @@ describe("CommitBox", () => {
     expect(await screen.findByTestId("commit-and-push")).toHaveAttribute("data-disabled")
     expect(screen.getByTestId("commit-and-sync")).toHaveAttribute("data-disabled")
   })
+
+  describe("with named change lists", () => {
+    const LISTS = {
+      head: HEAD,
+      target: null,
+      lists: [
+        { id: "a", name: "Login", paths: ["a.ts"] },
+        { id: "b", name: "Docs", paths: ["old.md"] },
+      ],
+    }
+    const working = (over: Partial<GitStatus> = {}) =>
+      repoStatus(0, {
+        changes: [
+          change("a.ts"),
+          change("new.md", { origPath: "old.md", status: "renamed" }),
+          change("c.ts"),
+        ],
+        ...over,
+      })
+
+    const choose = async (id: string) => {
+      const user = userEvent.setup()
+      await user.click(screen.getByTestId("commit-target"))
+      await user.click(await screen.findByTestId(`commit-target-${id}`))
+    }
+
+    beforeEach(() => act(() => useGitStore.setState({ changeLists: { "/r": LISTS } })))
+
+    it("commits the files of the chosen list and nothing else, both names of a moved one", async () => {
+      const actions = makeActions()
+      render(<CommitBox rootDir="/r" status={working()} committing={false} actions={actions} />)
+      await choose("b")
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "docs: y" } })
+      await act(async () => void fireEvent.click(screen.getByTestId("commit-button")))
+      expect(actions.stage).not.toHaveBeenCalled()
+      expect(actions.commit).toHaveBeenCalledWith("docs: y", {
+        amend: false,
+        signoff: false,
+        expected: ON_HEAD,
+        paths: ["old.md", "new.md"],
+      })
+    })
+
+    it("keeps one message per list", async () => {
+      render(
+        <CommitBox rootDir="/r" status={working()} committing={false} actions={makeActions()} />
+      )
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "the rest" } })
+      await choose("a")
+      expect(screen.getByTestId("commit-message")).toHaveValue("")
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "login" } })
+      await choose("staged")
+      expect(screen.getByTestId("commit-message")).toHaveValue("the rest")
+      await choose("a")
+      expect(screen.getByTestId("commit-message")).toHaveValue("login")
+    })
+
+    it("leaves listed files out of a smart commit", async () => {
+      setPanelPrefs({ smartCommit: true })
+      const actions = makeActions()
+      render(<CommitBox rootDir="/r" status={working()} committing={false} actions={actions} />)
+      expect(screen.getByTestId("commit-target")).toHaveTextContent("Files in no list")
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "rest" } })
+      await act(async () => void fireEvent.click(screen.getByTestId("commit-button")))
+      expect(actions.stage).toHaveBeenCalledWith(["c.ts"])
+    })
+
+    it("says that a partly staged file goes along whole", async () => {
+      const status = working({ staged: [change("a.ts", { staged: true, group: "staged" })] })
+      render(<CommitBox rootDir="/r" status={status} committing={false} actions={makeActions()} />)
+      expect(screen.queryByTestId("commit-partly-staged")).not.toBeInTheDocument()
+      await choose("a")
+      expect(screen.getByTestId("commit-partly-staged")).toHaveTextContent("whole file")
+    })
+
+    it("commits a merge as a whole, whatever list was chosen", async () => {
+      act(() => useGitStore.setState({ changeLists: { "/r": { ...LISTS, target: "a" } } }))
+      const actions = makeActions()
+      const status = working({
+        isMerging: true,
+        staged: [change("m.ts", { staged: true, group: "staged" })],
+      })
+      render(<CommitBox rootDir="/r" status={status} committing={false} actions={actions} />)
+      expect(screen.getByTestId("commit-target")).toHaveTextContent("Staged changes")
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "merge" } })
+      await act(async () => void fireEvent.click(screen.getByTestId("commit-button")))
+      expect(actions.commit).toHaveBeenCalledWith(
+        "merge",
+        expect.not.objectContaining({ paths: expect.anything() })
+      )
+    })
+
+    it("cannot commit an empty list", async () => {
+      render(
+        <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+      )
+      await choose("a")
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "x" } })
+      expect(screen.getByTestId("commit-button")).toBeDisabled()
+    })
+  })
 })

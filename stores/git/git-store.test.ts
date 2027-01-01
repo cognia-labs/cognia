@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
+import { addList, removeList } from "@/lib/git/change-lists"
 import {
   GIT_BOUNDS,
   diffEditKey,
@@ -436,5 +437,53 @@ describe("git-store", () => {
       useGitStore.getState().setCommitDraft("/repo-a", "")
     })
     expect("/repo-a" in useGitStore.getState().commitDraft).toBe(false)
+  })
+
+  describe("named change lists", () => {
+    const row = (path: string) =>
+      ({ path, origPath: path, status: "modified", staged: false, group: "changes" }) as const
+    const read = (headOid: string, paths: string[]) =>
+      useGitStore.getState().setStatus({
+        branch: "main",
+        headOid,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        merge: [],
+        staged: [],
+        changes: paths.map(row),
+        isRebasing: false,
+        isMerging: false,
+      })
+
+    beforeEach(() => {
+      useGitStore.getState().reset()
+      useGitStore.setState({ rootDir: "/lists", changeLists: {} })
+      read("one", ["a", "b"])
+      useGitStore
+        .getState()
+        .updateChangeLists("/lists", (now) => addList(now, { id: "l", name: "L" }, ["a", "b"]))
+    })
+
+    const paths = () => useGitStore.getState().changeLists["/lists"].lists[0].paths
+
+    it("keeps a file that stopped being changed until a commit took it", () => {
+      read("one", ["b"])
+      expect(paths()).toEqual(["a", "b"])
+      read("two", ["b"])
+      expect(paths()).toEqual(["b"])
+    })
+
+    it("changes nothing for a failed read or an update that says the same", () => {
+      const before = useGitStore.getState().changeLists
+      useGitStore.getState().setStatus(null)
+      useGitStore.getState().updateChangeLists("/lists", (now) => now)
+      expect(useGitStore.getState().changeLists).toBe(before)
+    })
+
+    it("forgets a repository with its last list", () => {
+      useGitStore.getState().updateChangeLists("/lists", (now) => removeList(now, "l"))
+      expect(useGitStore.getState().changeLists).toEqual({})
+    })
   })
 })

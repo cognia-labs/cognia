@@ -20,13 +20,17 @@
  * committing from the first step to the last, so a second commit cannot start
  * in between, and only what it committed itself is pushed afterwards.
  *
+ * With named change lists the box also says what it commits: what is staged, or
+ * one list, whose files are taken as they are on disk while everything staged
+ * for the others stays staged. Each list keeps its own message.
+ *
  * `compact` is the dock review's footer: the message box is one line until
  * it is focused or holds a message, so the list above keeps its height, and
  * `density="touch"` sizes every control for a finger (and the text at 16px,
  * which keeps iOS from zooming into the field).
  */
 
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -34,6 +38,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   GitPullRequestIcon,
+  ListIcon,
   RefreshCwIcon,
   SparklesIcon,
   SquareIcon,
@@ -51,6 +56,8 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -58,11 +65,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Spinner } from "@/components/ui/spinner"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useAiCommitMessage } from "@/hooks/git/use-ai-commit-message"
+import { useChangeLists } from "@/hooks/git/use-change-lists"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useCommandHistory, handleHistoryArrowKey } from "@/hooks/use-command-history"
 import { GIT_DEFAULTS, useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { commitDraftKey, groupChangesByList } from "@/lib/git/change-lists"
 import { collectPaths } from "@/lib/git/change-paths"
 import { gitLog } from "@/lib/git/commands"
 import { expectedHead } from "@/lib/git/expectation"
@@ -83,6 +92,9 @@ import { GitIdentityDialog } from "./git-identity-dialog"
 /** The chord that commits from the message box, in the stored-chord form. */
 const COMMIT_SHORTCUT = "Ctrl+Enter"
 
+/** The choice that is no list: what is staged. A list's id is never empty. */
+const INDEX_TARGET = ""
+
 /** What follows a commit: the configured post-commit action, or a pull request. */
 type CommitFollowUp = PostCommitAction | "pull-request"
 
@@ -96,6 +108,10 @@ interface CommitAttempt {
   hasUpstream: boolean
   /** Staged first; empty when the index is committed as it is. */
   stagePaths: string[]
+  /** Committed on their own, whatever is staged; `null` commits the index. */
+  onlyPaths: string[] | null
+  /** Where the message is kept until it is committed. */
+  draftKey: string
   followUp: CommitFollowUp
 }
 
@@ -105,7 +121,8 @@ interface CommitBoxProps {
   status: GitStatus
   /**
    * The unstaged changes the surface lists, when it lists only some of them.
-   * Smart commit stages these and leaves the rest alone.
+   * Smart commit stages these, except the ones in a named list, and leaves the
+   * rest alone.
    */
   listedChanges?: readonly GitFileChange[]
   committing: boolean
@@ -131,11 +148,21 @@ export function CommitBox({
   const t = useTranslations("sourceControl")
   const [focused, setFocused] = useState(false)
   const touch = density === "touch"
-  const draft = useGitStore((s) => s.commitDraft[rootDir] ?? "")
+  const changeLists = useChangeLists(rootDir)
+  const { listed, rest } = useMemo(
+    () => groupChangesByList(listedChanges, changeLists.lists),
+    [changeLists.lists, listedChanges]
+  )
+  // Git takes no part of a merge: that commit is the whole index.
+  const picked = status.isMerging
+    ? null
+    : (listed.find(({ list }) => list.id === changeLists.target) ?? null)
+  const draftKey = commitDraftKey(rootDir, picked?.list.id ?? null)
+  const draft = useGitStore((s) => s.commitDraft[draftKey] ?? "")
   const collapsed = compact && !focused && draft === ""
   const setCommitDraft = useGitStore((s) => s.setCommitDraft)
   const amendTarget = useGitStore((s) =>
-    s.amendTarget?.rootDir === rootDir ? s.amendTarget : null
+    s.amendTarget?.rootDir === rootDir && !picked ? s.amendTarget : null
   )
   const amend = amendTarget !== null
   const setAmend = useGitStore((s) => s.setAmend)
@@ -156,15 +183,21 @@ export function CommitBox({
       s.settings?.gitSettings?.commitMessageAI?.enabled ??
       DEFAULT_GIT_SETTINGS.commitMessageAI.enabled
   )
-  const ai = useAiCommitMessage(rootDir)
+  const ai = useAiCommitMessage(rootDir, picked ? { draftKey, changes: picked.changes } : undefined)
   const { prefs } = useSourceControlPrefs()
   const stagedCount = status.staged.length
-  const unstagedCount = listedChanges.length
-  const listsPart = unstagedCount < status.changes.length
+  const unstagedCount = rest.length
+  const listsPart = listedChanges.length < status.changes.length
+  // A list takes whole files, so what was staged of one of them goes along.
+  const partlyStaged = picked
+    ? picked.changes.filter((change) => status.staged.some((other) => other.path === change.path))
+        .length
+    : 0
   // Smart commit (VSCode parity): when nothing is staged but there are
   // working-tree changes, the primary Commit stages them all first. An amend
   // never does: "nothing staged" there means rewording the commit.
-  const smartWillStage = prefs.smartCommit && !amend && stagedCount === 0 && unstagedCount > 0
+  const smartWillStage =
+    prefs.smartCommit && !picked && !amend && stagedCount === 0 && unstagedCount > 0
   // ↑/↓ recall of prior commit messages for THIS repo (multi-line aware: the
   // arrows only step history on the first/last line, leaving normal caret
   // movement inside a multi-line message intact). Persisted per repo root.
@@ -173,7 +206,7 @@ export function CommitBox({
 
   const canCommit =
     (draft.trim().length > 0 || amend) &&
-    (stagedCount > 0 || amend || smartWillStage) &&
+    (picked ? picked.changes.length > 0 : stagedCount > 0 || amend || smartWillStage) &&
     !committing &&
     !ai.generating &&
     can("git_commit") &&
@@ -223,14 +256,19 @@ export function CommitBox({
       const finish = store.beginOp("commit", rootDir)
       try {
         if (attempt.stagePaths.length > 0 && (await actions.stage(attempt.stagePaths))) return
-        const { message, amend, signoff, expected, branch } = attempt
-        const { value: sha, error } = await actions.commit(message, { amend, signoff, expected })
+        const { message, amend, signoff, expected, branch, draftKey } = attempt
+        const { value: sha, error } = await actions.commit(message, {
+          amend,
+          signoff,
+          expected,
+          ...(attempt.onlyPaths ? { paths: attempt.onlyPaths } : {}),
+        })
         if (error) {
           return error.kind === "identityRequired" ? "identityRequired" : undefined
         }
         // Whatever was typed while this one was under way is the next message.
         const { commitDraft, amendTarget } = useGitStore.getState()
-        if (commitDraft[rootDir] === message) setCommitDraft(rootDir, "")
+        if (commitDraft[draftKey] === message) setCommitDraft(draftKey, "")
         if (amendTarget?.rootDir === rootDir) setAmend(false)
 
         if (attempt.followUp === "none") return
@@ -279,7 +317,9 @@ export function CommitBox({
         : expectedHead(status),
       branch: status.branch,
       hasUpstream: status.upstream !== null,
-      stagePaths: smartWillStage ? collectPaths(listedChanges) : [],
+      stagePaths: smartWillStage ? collectPaths(rest) : [],
+      onlyPaths: picked ? collectPaths(picked.changes) : null,
+      draftKey,
       followUp,
     })
   }
@@ -288,15 +328,17 @@ export function CommitBox({
   // is about to stage the working tree, or an amend.
   const commitLabel = amend
     ? t("commit.amend")
-    : smartWillStage
-      ? t(listsPart ? "commit.commitListed" : "commit.commitAll", { count: unstagedCount })
+    : picked || smartWillStage
+      ? picked || changeLists.lists.length > 0
+        ? t("commit.commitCount", { count: picked ? picked.changes.length : unstagedCount })
+        : t(listsPart ? "commit.commitListed" : "commit.commitAll", { count: unstagedCount })
       : stagedCount > 0
         ? t("commit.commitCount", { count: stagedCount })
         : t("commit.commit")
   const aiLabel = ai.agentName
     ? t("commit.ai.generateWith", { agent: ai.agentName })
     : t("commit.autoGenerateAI")
-  const aiBlocked = stagedCount === 0
+  const aiBlocked = picked ? picked.changes.length === 0 : stagedCount === 0
   // While a message streams in, the box shows it and cannot be edited: two
   // writers into one draft is how a half-typed sentence gets overwritten.
   const shownMessage = ai.generating ? ai.preview : draft
@@ -348,7 +390,9 @@ export function CommitBox({
             </InputGroupButton>
           </span>
         </TooltipTrigger>
-        <TooltipContent>{aiBlocked ? t("commit.ai.noStaged") : aiLabel}</TooltipContent>
+        <TooltipContent>
+          {aiBlocked ? t(picked ? "lists.empty" : "commit.ai.noStaged") : aiLabel}
+        </TooltipContent>
       </Tooltip>
     )
   ) : null
@@ -362,6 +406,65 @@ export function CommitBox({
         )}
         data-generating={ai.generating ? "true" : undefined}
       >
+        {changeLists.lists.length > 0 ? (
+          <InputGroupAddon
+            align="block-start"
+            className="flex-col items-start gap-0.5 px-1.5 pt-1.5 pb-0 text-xs font-normal"
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <InputGroupButton
+                  size="xs"
+                  className={cn("h-6 max-w-full min-w-0 text-xs", touch && "h-11 px-3")}
+                  disabled={committing || ai.generating}
+                  data-testid="commit-target"
+                >
+                  <ListIcon className="size-3.5 text-muted-foreground" />
+                  <span className="truncate">
+                    {picked
+                      ? picked.list.name
+                      : t(stagedCount > 0 || !smartWillStage ? "lists.staged" : "lists.unlisted")}
+                  </span>
+                  <ChevronDownIcon className="size-3 text-muted-foreground" />
+                </InputGroupButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-60">
+                <DropdownMenuRadioGroup
+                  value={picked?.list.id ?? INDEX_TARGET}
+                  onValueChange={(id) => changeLists.setTarget(id === INDEX_TARGET ? null : id)}
+                >
+                  <DropdownMenuRadioItem value={INDEX_TARGET} data-testid="commit-target-staged">
+                    <span className="min-w-0 flex-1 truncate">{t("lists.staged")}</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {stagedCount}
+                    </span>
+                  </DropdownMenuRadioItem>
+                  {listed.map(({ list, changes }) => (
+                    <DropdownMenuRadioItem
+                      key={list.id}
+                      value={list.id}
+                      disabled={status.isMerging}
+                      data-testid={`commit-target-${list.id}`}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{list.name}</span>
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {changes.length}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                {status.isMerging ? (
+                  <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("lists.merging")}</p>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {partlyStaged > 0 ? (
+              <span className="px-1.5" data-testid="commit-partly-staged">
+                {t("lists.partlyStaged", { count: partlyStaged })}
+              </span>
+            ) : null}
+          </InputGroupAddon>
+        ) : null}
         {amendOid ? (
           <InputGroupAddon align="block-start" className="px-3 pt-2 pb-0 text-xs font-normal">
             <span
@@ -380,7 +483,7 @@ export function CommitBox({
           value={shownMessage}
           readOnly={ai.generating}
           onChange={(e) => {
-            setCommitDraft(rootDir, e.target.value)
+            setCommitDraft(draftKey, e.target.value)
             history.noteEdit()
           }}
           onKeyDown={(e) => {
@@ -390,7 +493,7 @@ export function CommitBox({
               return
             }
             if (ai.generating) return
-            handleHistoryArrowKey(e, history, (v) => setCommitDraft(rootDir, v))
+            handleHistoryArrowKey(e, history, (v) => setCommitDraft(draftKey, v))
           }}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
@@ -485,7 +588,7 @@ export function CommitBox({
                 <DropdownMenuSeparator />
                 <DropdownMenuCheckboxItem
                   checked={amend}
-                  disabled={!status.headOid}
+                  disabled={!status.headOid || picked !== null}
                   onCheckedChange={setAmend}
                   data-testid="commit-amend-toggle"
                 >

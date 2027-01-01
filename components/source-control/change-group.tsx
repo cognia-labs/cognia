@@ -1,8 +1,9 @@
 "use client"
 
 /**
- * A collapsible group header (Merge / Staged / Changes) with its count and
- * hover-reveal group-level actions (e.g. stage-all / unstage-all / discard-all).
+ * A collapsible group header (Merge / Staged / Changes, or a named list) with
+ * its count and hover-reveal group-level actions (e.g. stage-all /
+ * unstage-all / discard-all).
  */
 
 import { useTranslations } from "next-intl"
@@ -22,21 +23,27 @@ export interface GroupAction {
 }
 
 interface ChangeGroupProps {
-  group: GitStatusGroup
+  /** What it is, or the id of a list that has a `label` of its own. */
+  group: GitStatusGroup | `list:${string}`
+  label?: string
   count: number
   expanded: boolean
   onToggle: () => void
   actions?: GroupAction[]
+  /** Drawn after the actions: a menu with what is rarely needed. */
+  menu?: React.ReactNode
   children: React.ReactNode
   density?: "compact" | "touch"
 }
 
 export function ChangeGroup({
   group,
+  label,
   count,
   expanded,
   onToggle,
   actions = [],
+  menu,
   children,
   density = "compact",
 }: ChangeGroupProps) {
@@ -63,7 +70,9 @@ export function ChangeGroup({
           data-testid={`group-toggle-${group}`}
         >
           <Chevron className="size-3.5 shrink-0" />
-          <span className="truncate">{t(`groups.${group}`)}</span>
+          <span className="truncate" title={label}>
+            {label ?? t(`groups.${group as GitStatusGroup}`)}
+          </span>
           <span className="text-[11px] font-normal tabular-nums opacity-80">{count}</span>
         </Button>
         <span
@@ -93,6 +102,7 @@ export function ChangeGroup({
               {action.icon}
             </Button>
           ))}
+          {menu}
         </span>
       </div>
       {expanded && <div className="flex flex-col">{children}</div>}

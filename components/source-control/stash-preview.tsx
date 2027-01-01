@@ -9,7 +9,7 @@
  * list is by then.
  */
 
-import { useState } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { LineDiffView } from "@/components/diff/line-diff-view"
 import { Button } from "@/components/ui/button"
@@ -22,7 +22,9 @@ import { gitCommitFiles, gitDiffCommit } from "@/lib/git/commands"
 import { gitHunksToDiffRows } from "@/lib/git/diff-presentation"
 import { cn } from "@/lib/utils"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitFileChange, GitStashEntry } from "@cognia/plugin-contract/types/git/index"
+import type { GitFileChange, GitHunk, GitStashEntry } from "@cognia/plugin-contract/types/git/index"
+import { isWholeHunk } from "@/lib/git/hunk-review"
+import { canPickLines, LineStageDialog } from "./line-stage-dialog"
 import { ReadError } from "./read-error"
 import { splitPath, statusDecoration } from "./status-decoration"
 
@@ -32,6 +34,8 @@ interface StashedFile {
   change: GitFileChange
 }
 
+type StashActions = Pick<UseGitActionsResult, "restore"> & Partial<Pick<UseGitActionsResult, "can">>
+
 export function StashPreview({
   rootDir,
   entry,
@@ -39,7 +43,7 @@ export function StashPreview({
 }: {
   rootDir: string
   entry: GitStashEntry & { oid: string }
-  actions: Pick<UseGitActionsResult, "restore"> & Partial<Pick<UseGitActionsResult, "can">>
+  actions: StashActions
 }) {
   const t = useTranslations("sourceControl")
   const status = useGitStore((s) => s.status)
@@ -140,7 +144,7 @@ export function StashPreview({
                   <span className={cn("font-mono", deco.colorClass)}>{deco.letter}</span>
                 </Button>
               </div>
-              {open ? <StashedFileDiff rootDir={rootDir} file={file} /> : null}
+              {open ? <StashedFileDiff rootDir={rootDir} file={file} actions={actions} /> : null}
             </li>
           )
         })}
@@ -176,13 +180,32 @@ export function StashPreview({
   )
 }
 
-function StashedFileDiff({ rootDir, file }: { rootDir: string; file: StashedFile }) {
+function StashedFileDiff({
+  rootDir,
+  file,
+  actions,
+}: {
+  rootDir: string
+  file: StashedFile
+  actions: StashActions
+}) {
   const t = useTranslations("sourceControl")
-  const { path, origPath } = file.change
+  const { path, origPath, status } = file.change
   const read = useGitRead(`${rootDir}\u0000stash-diff\u0000${file.oid}\u0000${path}`, () =>
     gitDiffCommit(rootDir, file.oid, path, origPath && origPath !== path ? origPath : undefined)
   )
+  const [busy, setBusy] = useState(false)
+  const [lines, setLines] = useState<GitHunk | null>(null)
   const diff = read.data
+  const rows = useMemo(() => (diff ? gitHunksToDiffRows(diff.hunks) : []), [diff])
+
+  /** One part of the file goes in as a patch: the rest of the file stays. */
+  const bringBack = useCallback(
+    (hunkPatch: string) =>
+      actions.restore([path], { source: file.oid, worktree: true, hunkPatch }, rootDir),
+    [actions, file.oid, path, rootDir]
+  )
+
   if (read.error) {
     return <ReadError message={read.error} onRetry={read.retry} testId="stash-diff-error" />
   }
@@ -200,6 +223,46 @@ function StashedFileDiff({ rootDir, file }: { rootDir: string; file: StashedFile
       </p>
     )
   }
+
+  // A file that came or went is one change, taken whole from the list above.
+  const inParts = status === "modified" && (actions.can?.("git_restore") ?? true)
+  const hunkActions = (key: string): ReactNode => {
+    const index = Number(key.replace("hunk-", ""))
+    const hunk = diff.hunks[index]
+    if (!hunk || !isWholeHunk(hunk)) return null
+    return (
+      <>
+        {canPickLines(hunk) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="h-5 px-1.5 text-[11px]"
+            disabled={busy}
+            onClick={() => setLines(hunk)}
+            data-testid={`stash-hunk-lines-${index}`}
+          >
+            {t("lines.restore.action")}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-5 px-1.5 text-[11px]"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            void bringBack(hunk.patch).finally(() => setBusy(false))
+          }}
+          data-testid={`stash-hunk-restore-${index}`}
+        >
+          {t("stash.restoreHunk")}
+        </Button>
+      </>
+    )
+  }
+
   return (
     <div className="h-64 overflow-hidden rounded border" data-testid="stash-diff">
       {diff.hunksTruncated ? (
@@ -207,7 +270,20 @@ function StashedFileDiff({ rootDir, file }: { rootDir: string; file: StashedFile
           {t("diff.large.truncated")}
         </p>
       ) : null}
-      <LineDiffView rows={gitHunksToDiffRows(diff.hunks)} layout="unified" wrap aria-label={path} />
+      <LineDiffView
+        rows={rows}
+        layout="unified"
+        wrap
+        aria-label={path}
+        headerActions={inParts ? hunkActions : undefined}
+      />
+      <LineStageDialog
+        path={path}
+        hunk={lines}
+        direction="restore"
+        onApply={bringBack}
+        onClose={() => setLines(null)}
+      />
     </div>
   )
 }

@@ -36,6 +36,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -138,6 +139,8 @@ export interface LineDiffViewProps {
    * new-side number, or the old-side one for a removed line).
    */
   onOpenLine?: (line: DiffLine) => void
+  /** Controls drawn at the end of a header row, by the row's `key`. */
+  headerActions?: (key: string) => ReactNode
   /** Touch sizes the find bar's controls for a finger. */
   density?: "compact" | "touch"
   className?: string
@@ -154,6 +157,7 @@ export const LineDiffView = memo(function LineDiffView({
   layout = "unified",
   maxHeight,
   onOpenLine,
+  headerActions,
   density = "compact",
   className,
   "aria-label": ariaLabel,
@@ -562,12 +566,15 @@ export const LineDiffView = memo(function LineDiffView({
                 ) : row.kind === "header" ? (
                   <div
                     className={cn(
-                      "bg-muted/60 px-2 text-[11px] text-muted-foreground",
-                      wraps ? "break-all" : "truncate"
+                      "flex items-center gap-1 bg-muted/60 px-2 text-[11px] text-muted-foreground",
+                      density === "touch" && headerActions && "min-h-11"
                     )}
                     data-testid="line-diff-header"
                   >
-                    {row.text}
+                    <span className={cn("min-w-0 flex-1", wraps ? "break-all" : "truncate")}>
+                      {row.text}
+                    </span>
+                    {headerActions?.(row.key)}
                   </div>
                 ) : row.kind === "pair" ? (
                   <div

@@ -138,9 +138,9 @@ describe("canPickLines", () => {
   })
 })
 
-it("has the texts of both directions in both locales", () => {
+it("has the texts of every direction in both locales", () => {
   for (const messages of [en, zh]) {
-    for (const direction of ["stage", "unstage"] as const) {
+    for (const direction of ["stage", "unstage", "restore"] as const) {
       for (const key of ["action", "title", "confirm"] as const) {
         expect(messages.lines[direction][key]).toBeTruthy()
       }
