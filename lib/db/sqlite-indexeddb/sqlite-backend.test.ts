@@ -329,6 +329,42 @@ describe("sqlite-indexeddb sqlite-backend", () => {
     expect(verifySqliteIdbFile(filePath, root).recordCount).toBe(1)
   })
 
+  it("checkpoints what it can without waiting for a snapshot another process reads", () => {
+    const filePath = path.join(root, "sqlite", "store.sqlite")
+    const engine = new SqliteDbEngine({ mode: "disk", filePath, binaryRoot: root })
+    // The Host backup copies the store from a transaction like this one.
+    const backup = new DatabaseSync(filePath)
+    const commit = (name: string) => {
+      const tx = engine.beginWrite()
+      engine.ensureDatabaseRecord(tx, name, 1)
+      engine.commitWrite()
+    }
+    try {
+      commit("before")
+      backup.exec("BEGIN")
+      backup.prepare("SELECT count(*) FROM idb_databases").get()
+      commit("after")
+      const started = performance.now()
+      const held = engine.maintain()
+      expect(performance.now() - started).toBeLessThan(1_000)
+      expect(held.busy).toBe(true)
+      expect(held.checkpointedFrames).toBeLessThan(held.logFrames)
+
+      backup.exec("COMMIT")
+      expect(engine.maintain()).toMatchObject({ busy: false, logFrames: 0 })
+      expect(fs.statSync(`${filePath}-wal`).size).toBe(0)
+
+      // Another writer is still waited for.
+      const timeout = (engine as unknown as { writer: { db: DatabaseSync } }).writer.db
+        .prepare("PRAGMA busy_timeout")
+        .get()
+      expect(timeout).toEqual({ timeout: 5_000 })
+    } finally {
+      backup.close()
+      engine.close()
+    }
+  })
+
   describe("verifySqliteIdbFile", () => {
     let filePath: string
 

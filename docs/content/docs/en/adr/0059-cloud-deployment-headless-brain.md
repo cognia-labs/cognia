@@ -292,11 +292,21 @@ catch-up, the parity gate, `serve --flush-debounce`, and the
   it seals the archive. Point-in-time rollback within one store was only ever
   possible across rungs; a default `sqlite-v5` account never had a generation
   to roll back to.
-  An online backup pauses writes while it stages the databases and every other
-  file that can change. The binary side files are copied after the pause: they
-  are complete before a row refers to them, never change, and the lease keeps
-  GC away. The archive is compressed, encrypted, uploaded and restored as a
-  stream, so its size does not set the memory the Host needs.
+  An online backup pauses writes only to fix one moment, so the pause does not
+  grow with the data. Files that have not changed for a minute are copied before
+  it, and a copy is kept only if its file is still the same one in the pause.
+  In the pause every database with a write-ahead log gets a read transaction,
+  and is copied from it afterwards while the Host writes again. The binary side
+  files are copied then too: they are complete before a row refers to them,
+  never change, and the lease keeps GC away. The pause itself copies what is
+  left: files that changed in the last minute, databases without a write-ahead
+  log, and, when the process may open few files, the smallest databases. The
+  Host logs how long it lasted. A backup goes on when its caller disconnects, and
+  a second one is refused until it is done. The archive is compressed, encrypted, uploaded
+  and restored as a stream, so its size does not set the memory the Host needs.
+- **A checkpoint does not wait for a reader.** The brain folds its write-ahead
+  log as far as the oldest reader allows and goes on. Waiting for the backup's
+  read transaction would stop its only thread for the whole busy timeout.
 - **A restore reads the local copy, or the object store's when there is none.**
   A local copy that is damaged, or is another recovery point, is refused, and
   the error says whether the object store holds a copy. Only the operator can

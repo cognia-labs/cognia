@@ -4,16 +4,19 @@
 //! MinIO, R2, and other S3-compatible endpoints share one implementation.
 
 mod envelope;
+mod snapshot;
 
 use chrono::{DateTime, Utc};
 use cognia_core::process_probe::background_command;
 use envelope::{OpenedArchive, Sealer};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use hmac::{Hmac, KeyInit as HmacKeyInit, Mac};
-use rusqlite::{backup::Backup, Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use snapshot::Staging;
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -422,7 +425,9 @@ fn hmac_sha256(key: &[u8], input: &[u8]) -> Result<[u8; 32], String> {
 }
 
 pub async fn create_backup(data_dir: &Path, backup_id: &str) -> Result<BackupResult, String> {
-    create_backup_with_snapshot_hook(data_dir, backup_id, || {}).await
+    let target = BackupTarget::from_env(backup_id).await?;
+    let verifier: Arc<BrainVerifier> = Arc::new(verify_brain_root);
+    write_backup(data_dir, backup_id, &target, verifier, Staging::new()?, || {}).await
 }
 
 /// Fail-fast validation before pausing live Host writes on `/maintenance/backup`.
@@ -433,58 +438,96 @@ pub fn preflight_online_backup(backup_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Create a verified backup, invoking `on_snapshot_complete` immediately after
-/// the consistent point-in-time staging snapshot finishes (before archive
-/// verification, compression, encryption, local readback, and S3 upload) so
-/// online backups can release the write-pause barrier early. Brain binaries are
-/// copied after it: see [`copy_brain_binaries`].
-pub async fn create_backup_with_snapshot_hook<H>(
+/// Back up a Host that goes on serving. `pause` stops its writes and answers
+/// with the guard that lets them go on. It is asked once the files at rest are
+/// copied, and the guard is dropped as soon as the snapshot is taken: every
+/// database is copied from there, and verification, compression, encryption and
+/// the upload follow while the Host writes again.
+pub async fn create_online_backup<P, F, G>(
     data_dir: &Path,
     backup_id: &str,
-    on_snapshot_complete: H,
+    pause: P,
 ) -> Result<BackupResult, String>
 where
-    H: FnOnce() + Send + 'static,
+    P: FnOnce() -> F,
+    F: Future<Output = Result<G, String>>,
+    G: Send + 'static,
 {
-    validate_identifier(backup_id)?;
-    let key_version = required_env("COGNIA_BACKUP_KEY_VERSION")?;
-    validate_identifier(&key_version)?;
-    let key = load_backup_key(&key_version).await?;
-    let s3 = S3Config::from_env().await?;
-    if s3.is_none()
-        && env_nonempty("COGNIA_REQUIRE_OBJECT_BACKUP")
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    {
-        return Err("production backup requires an S3-compatible object store".into());
-    }
-    create_verified_backup_with_hook(
-        data_dir,
-        backup_id,
-        &key_version,
-        &key,
-        s3.as_ref(),
-        Arc::new(verify_brain_root),
-        on_snapshot_complete,
-    )
+    let target = BackupTarget::from_env(backup_id).await?;
+    let verifier: Arc<BrainVerifier> = Arc::new(verify_brain_root);
+    write_online_backup(data_dir, backup_id, &target, verifier, pause).await
+}
+
+async fn write_online_backup<P, F, G>(
+    data_dir: &Path,
+    backup_id: &str,
+    target: &BackupTarget,
+    verifier: Arc<BrainVerifier>,
+    pause: P,
+) -> Result<BackupResult, String>
+where
+    P: FnOnce() -> F,
+    F: Future<Output = Result<G, String>>,
+    G: Send + 'static,
+{
+    let root = data_dir.to_owned();
+    let staging = tokio::task::spawn_blocking(move || {
+        Staging::ahead_of_pause(&root, VerifyMode::HeadlessHost, snapshot::AT_REST)
+    })
+    .await
+    .map_err(|error| format!("backup worker panicked: {error}"))??;
+    let pause = pause().await?;
+    write_backup(data_dir, backup_id, target, verifier, staging, move || {
+        drop(pause);
+    })
     .await
 }
 
-async fn create_verified_backup_with_hook<H>(
+/// The key a Host backup is encrypted with, and the object store it goes to.
+struct BackupTarget {
+    key_version: String,
+    key: [u8; 32],
+    s3: Option<S3Config>,
+}
+
+impl BackupTarget {
+    async fn from_env(backup_id: &str) -> Result<Self, String> {
+        validate_identifier(backup_id)?;
+        let key_version = required_env("COGNIA_BACKUP_KEY_VERSION")?;
+        validate_identifier(&key_version)?;
+        let key = load_backup_key(&key_version).await?;
+        let s3 = S3Config::from_env().await?;
+        if s3.is_none()
+            && env_nonempty("COGNIA_REQUIRE_OBJECT_BACKUP")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        {
+            return Err("production backup requires an S3-compatible object store".into());
+        }
+        Ok(Self {
+            key_version,
+            key,
+            s3,
+        })
+    }
+}
+
+/// Write, verify and publish the backup of a snapshot of `data_dir`.
+/// `on_snapshot` runs once the snapshot is taken, or is dropped when it fails.
+async fn write_backup<H>(
     data_dir: &Path,
     backup_id: &str,
-    key_version: &str,
-    key: &[u8; 32],
-    s3: Option<&S3Config>,
+    target: &BackupTarget,
     verifier: Arc<BrainVerifier>,
-    on_snapshot_complete: H,
+    staging: Staging,
+    on_snapshot: H,
 ) -> Result<BackupResult, String>
 where
     H: FnOnce() + Send + 'static,
 {
     let data_dir = data_dir.to_owned();
     let backup_id_owned = backup_id.to_owned();
-    let key_version = key_version.to_owned();
-    let key = *key;
+    let key_version = target.key_version.clone();
+    let key = target.key;
     let (local_path, manifest_hash, size_bytes, created_at) = tokio::task::spawn_blocking(
         move || -> Result<(PathBuf, String, u64, DateTime<Utc>), String> {
             let cache_dir = data_dir.join("backups");
@@ -497,7 +540,8 @@ where
                 manifest_bytes,
                 manifest,
                 ..
-            } = build_archive_with_roots_and_hook(
+            } = build_archive(
+                staging,
                 &data_dir,
                 &[],
                 &backup_id_owned,
@@ -505,7 +549,7 @@ where
                 VerifyMode::HeadlessHost,
                 verifier.as_ref(),
                 Sealer::host(file.as_file(), &key, &key_version)?,
-                on_snapshot_complete,
+                on_snapshot,
             )?;
             archive
                 .finish()
@@ -526,7 +570,7 @@ where
     .await
     .map_err(|error| format!("backup worker panicked: {error}"))??;
 
-    let kind = if let Some(s3) = s3 {
+    let kind = if let Some(s3) = &target.s3 {
         upload_verified(s3, backup_id, &local_path).await?;
         "object-store"
     } else {
@@ -925,7 +969,8 @@ async fn create_desktop_hot_backup_with_iterations(
             manifest_bytes,
             manifest,
             database_count,
-        } = build_archive_with_roots_and_hook(
+        } = build_archive(
+            Staging::new()?,
             &data_dir,
             &extra_roots,
             &backup_id,
@@ -1088,8 +1133,11 @@ struct BuiltArchive<W> {
     database_count: usize,
 }
 
+/// Archive a snapshot of `data_dir`. `on_snapshot` runs as soon as the moment it
+/// holds is fixed, which is where a write pause ends.
 #[allow(clippy::too_many_arguments)]
-fn build_archive_with_roots_and_hook<W: Write, H: FnOnce()>(
+fn build_archive<W: Write, H: FnOnce()>(
+    staging: Staging,
     data_dir: &Path,
     extra_roots: &[(String, PathBuf)],
     backup_id: &str,
@@ -1097,26 +1145,12 @@ fn build_archive_with_roots_and_hook<W: Write, H: FnOnce()>(
     mode: VerifyMode,
     verifier: &BrainVerifier,
     output: W,
-    on_snapshot_complete: H,
+    on_snapshot: H,
 ) -> Result<BuiltArchive<W>, String> {
-    let staging = tempfile::tempdir().map_err(|error| format!("create backup staging: {error}"))?;
-    let staged_data = staging.path().join("data");
-    fs::create_dir(&staged_data).map_err(|error| format!("create staged data: {error}"))?;
-    // Fence GC before taking the brain's database snapshot.
-    let brain_fences = snapshot_brain_databases(data_dir, &staged_data)?;
-    let mut binaries = copy_consistent_tree(data_dir, &staged_data, mode)?;
-    for (prefix, root) in extra_roots {
-        let extra_dest = staged_data.join(prefix);
-        fs::create_dir_all(&extra_dest)
-            .map_err(|error| format!("create staged extra root {prefix}: {error}"))?;
-        binaries.extend(copy_consistent_tree(root, &extra_dest, mode)?);
-    }
-    brain_fences.verify_accounts(data_dir)?;
-    // Everything that can change is staged: release online write-pause barriers
-    // before the brain binaries, verification, compression, encryption and S3.
-    on_snapshot_complete();
-    copy_brain_binaries(&binaries)?;
-    drop(brain_fences);
+    let snapshot = staging.snapshot(data_dir, extra_roots, mode)?;
+    on_snapshot();
+    let staged = snapshot.finish()?;
+    let staged_data = staged.data();
     let verification = verify_data_directory_with_verifier(&staged_data, mode, verifier)?;
     check_plugin_databases(&staged_data, mode)?;
     let database_count = verification
@@ -1136,7 +1170,7 @@ fn build_archive_with_roots_and_hook<W: Write, H: FnOnce()>(
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("serialize manifest: {error}"))?;
-    let manifest_path = staging.path().join("manifest.json");
+    let manifest_path = staged.folder().join("manifest.json");
     fs::write(&manifest_path, &manifest_bytes)
         .map_err(|error| format!("write manifest: {error}"))?;
     let mut tar = Builder::new(GzEncoder::new(output, Compression::default()));
@@ -1155,112 +1189,6 @@ fn build_archive_with_roots_and_hook<W: Write, H: FnOnce()>(
         manifest,
         database_count,
     })
-}
-
-/// A brain's `binary` folder, and where its files go in the snapshot.
-struct BrainBinaries {
-    root: PathBuf,
-    source: PathBuf,
-    target: PathBuf,
-}
-
-/// Stage every file under `root` that can change, and return the brain binary
-/// folders, whose files [`copy_brain_binaries`] copies.
-fn copy_consistent_tree(
-    root: &Path,
-    destination: &Path,
-    mode: VerifyMode,
-) -> Result<Vec<BrainBinaries>, String> {
-    let mut binaries = Vec::new();
-    copy_consistent_folder(root, root, destination, mode, &mut binaries)?;
-    Ok(binaries)
-}
-
-/// Copy the brains' content-addressed side files. Safe while the Host writes,
-/// so a write pause does not have to last for them: a side file appears under
-/// its hash complete and synced before a row refers to it
-/// (`binary-store.ts`), is never changed, and the fences taken before the
-/// database snapshots keep GC from deleting one a snapshot refers to. A file
-/// that appeared since is copied too, and is only unreferenced.
-fn copy_brain_binaries(folders: &[BrainBinaries]) -> Result<(), String> {
-    for folder in folders {
-        let copied = |error: std::io::Error| {
-            format!("stage brain binaries {}: {error}", folder.source.display())
-        };
-        for entry in fs::read_dir(&folder.source).map_err(copied)? {
-            let source = entry.map_err(copied)?.path();
-            if is_brain_binary(&folder.root, &source) {
-                let name = source.file_name().unwrap_or_default();
-                fs::copy(&source, folder.target.join(name)).map_err(copied)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn copy_consistent_folder(
-    root: &Path,
-    current: &Path,
-    destination: &Path,
-    mode: VerifyMode,
-    binaries: &mut Vec<BrainBinaries>,
-) -> Result<(), String> {
-    for entry in fs::read_dir(current).map_err(|error| format!("read data directory: {error}"))? {
-        let entry = entry.map_err(|error| format!("read data entry: {error}"))?;
-        let source = entry.path();
-        let relative = source
-            .strip_prefix(root)
-            .map_err(|_| "data path escaped backup root".to_string())?;
-        if relative
-            .components()
-            .next()
-            .is_some_and(|component| {
-                let name = component.as_os_str();
-                // ADR-0233: owner-private acceptance evidence has no implicit
-                // backup/export destination, including encrypted Host backups.
-                name == "backups" || name == "managed-desktop-evidence"
-            })
-        {
-            continue;
-        }
-        let metadata = entry
-            .file_type()
-            .map_err(|error| format!("inspect data entry: {error}"))?;
-        let target = destination.join(relative);
-        if metadata.is_dir() {
-            // Filesystem recovery metadata belongs to the volume, not the Host.
-            if mode == VerifyMode::HeadlessHost && relative == Path::new("lost+found") {
-                continue;
-            }
-            fs::create_dir_all(&target).map_err(|error| format!("stage directory: {error}"))?;
-            copy_consistent_folder(root, &source, destination, mode, binaries)?;
-            if is_brain_binary_folder(root, &source) {
-                binaries.push(BrainBinaries {
-                    root: root.to_owned(),
-                    source,
-                    target,
-                });
-            }
-        } else if metadata.is_file() {
-            if is_sqlite_sidecar(&source)
-                || is_writer_lease(&source)
-                || is_rebuildable_sqlite(&source)
-                || is_brain_binary(root, &source)
-                || target.is_file()
-            {
-                continue;
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|error| format!("stage parent: {error}"))?;
-            }
-            if is_sqlite_database(&source)? {
-                sqlite_online_copy(&source, &target)?;
-            } else {
-                fs::copy(&source, &target).map_err(|error| format!("stage file: {error}"))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn is_brain_binary(root: &Path, path: &Path) -> bool {
@@ -1345,28 +1273,6 @@ fn only_indexes_are_inconsistent(record: &serde_json::Value) -> bool {
                 .iter()
                 .all(|fault| fault["code"] == "index-inconsistent")
     })
-}
-
-fn sqlite_online_copy(source: &Path, destination: &Path) -> Result<(), String> {
-    let source = Connection::open_with_flags(
-        source,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("open SQLite source {}: {error}", source.display()))?;
-    source
-        .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
-        .map_err(|error| format!("checkpoint SQLite source: {error}"))?;
-    let mut destination = Connection::open(destination)
-        .map_err(|error| format!("open SQLite destination: {error}"))?;
-    let backup = Backup::new(&source, &mut destination)
-        .map_err(|error| format!("start SQLite backup: {error}"))?;
-    backup
-        .run_to_completion(128, Duration::from_millis(5), None)
-        .map_err(|error| format!("copy SQLite database: {error}"))?;
-    drop(backup);
-    destination
-        .execute_batch("PRAGMA journal_mode=DELETE;")
-        .map_err(|error| format!("seal SQLite backup: {error}"))
 }
 
 // Server initialization creates the first two stores; serve creates the
@@ -1470,64 +1376,6 @@ fn expected_databases(root: &Path, mode: VerifyMode) -> Result<Vec<PathBuf>, Str
         databases.push(sqlite);
     }
     Ok(databases)
-}
-
-struct BrainCopyFences {
-    accounts: Vec<PathBuf>,
-    _ledgers: Vec<Connection>,
-}
-
-impl BrainCopyFences {
-    fn verify_accounts(&self, root: &Path) -> Result<(), String> {
-        if brain_roots(root)? != self.accounts {
-            return Err("brain account stores changed during backup; retry the backup".into());
-        }
-        Ok(())
-    }
-}
-
-fn snapshot_brain_databases(root: &Path, destination: &Path) -> Result<BrainCopyFences, String> {
-    let mut leases = BrainCopyFences {
-        accounts: brain_roots(root)?,
-        _ledgers: Vec::new(),
-    };
-    for brain in &leases.accounts {
-        let source = brain.join("sqlite/store.sqlite");
-        if !source.is_file() {
-            return Err(format!(
-                "missing expected brain database: {}",
-                source.display()
-            ));
-        }
-        // This is the exact writer-lock.ts kernel-lock protocol. The backup
-        // lease keeps binary GC from deleting a side file the SQLite snapshot
-        // references; SQLite writers use a different lease and remain online.
-        let file = brain.join(".backup-writer.sqlite");
-        let lease = Connection::open(&file)
-            .map_err(|error| format!("open backup fence {}: {error}", file.display()))?;
-        lease
-            .busy_timeout(Duration::ZERO)
-            .map_err(|error| format!("set backup fence timeout: {error}"))?;
-        lease
-            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
-            .map_err(|error| {
-                format!(
-                    "brain account {} ({}) backup store is busy; wait for the other backup or GC sweep, then retry the backup: {error}",
-                    brain.file_name().unwrap_or_default().to_string_lossy(),
-                    brain.strip_prefix(root).unwrap_or(brain).display()
-                )
-            })?;
-        leases._ledgers.push(lease);
-        let target = destination.join(
-            source
-                .strip_prefix(root)
-                .map_err(|_| "brain path escaped backup root")?,
-        );
-        fs::create_dir_all(target.parent().ok_or("brain snapshot has no parent")?)
-            .map_err(|error| format!("create brain snapshot directory: {error}"))?;
-        sqlite_online_copy(&source, &target)?;
-    }
-    Ok(leases)
 }
 
 fn is_writer_lease(path: &Path) -> bool {
@@ -1782,11 +1630,12 @@ fn visit_files(
 }
 
 fn is_sqlite_database(path: &Path) -> Result<bool, String> {
-    let mut file = File::open(path).map_err(|error| format!("inspect file: {error}"))?;
+    has_sqlite_header(path).map_err(|error| format!("inspect file: {error}"))
+}
+
+fn has_sqlite_header(path: &Path) -> std::io::Result<bool> {
     let mut header = [0_u8; 16];
-    let read = file
-        .read(&mut header)
-        .map_err(|error| format!("inspect file header: {error}"))?;
+    let read = File::open(path)?.read(&mut header)?;
     Ok(read == header.len() && &header == b"SQLite format 3\0")
 }
 
@@ -2212,7 +2061,8 @@ mod tests {
         mode: VerifyMode,
         verifier: &BrainVerifier,
     ) -> Result<BuiltArchive<Vec<u8>>, String> {
-        build_archive_with_roots_and_hook(root, &[], id, key, mode, verifier, Vec::new(), || {})
+        let staging = Staging::new()?;
+        super::build_archive(staging, root, &[], id, key, mode, verifier, Vec::new(), || {})
     }
 
     fn build_archive(root: &Path, id: &str, key: &str) -> Result<BuiltArchive<Vec<u8>>, String> {
@@ -2226,7 +2076,16 @@ mod tests {
         s3: Option<&S3Config>,
         verifier: Arc<BrainVerifier>,
     ) -> Result<BackupResult, String> {
-        create_verified_backup_with_hook(root, id, "key-v1", key, s3, verifier, || {}).await
+        let target = target(key, s3);
+        write_backup(root, id, &target, verifier, Staging::new()?, || {}).await
+    }
+
+    fn target(key: &[u8; 32], s3: Option<&S3Config>) -> BackupTarget {
+        BackupTarget {
+            key_version: "key-v1".into(),
+            key: *key,
+            s3: s3.cloned(),
+        }
     }
 
     async fn restore_backup(
@@ -2725,7 +2584,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_discovers_person_and_host_accounts_and_notices_partition_changes() {
+    fn backup_discovers_person_and_host_accounts() {
         let root = tempfile::tempdir().unwrap();
         seed_host(root.path());
         let host = seed_brain(root.path());
@@ -2738,15 +2597,6 @@ mod tests {
             host.display(),
             member.display()
         );
-        let staged = tempfile::tempdir().unwrap();
-        let fences = snapshot_brain_databases(root.path(), staged.path()).unwrap();
-        fences.verify_accounts(root.path()).unwrap();
-        seed_brain_account(&root.path().join("persons/member-B"), "member-B");
-        assert_ne!(brain_roots(root.path()).unwrap(), before);
-        assert!(fences
-            .verify_accounts(root.path())
-            .unwrap_err()
-            .contains("stores changed during backup"));
     }
 
     #[test]
@@ -2873,29 +2723,49 @@ mod tests {
             .contains("missing expected brain database"));
     }
 
+    struct OnDrop<F: FnMut()>(F);
+
+    impl<F: FnMut()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
     #[tokio::test]
-    async fn online_backup_releases_snapshot_hook_before_verification_and_object_store_publish() {
+    async fn an_online_backup_ends_the_pause_before_it_copies_databases_and_publishes() {
         let source = tempfile::tempdir().unwrap();
         seed_host(source.path());
-        seed_brain(source.path());
+        let brain = seed_brain(source.path());
+        let writer = Connection::open(brain.join("sqlite/store.sqlite")).unwrap();
+        writer.busy_timeout(Duration::ZERO).unwrap();
         let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-        let hook_events = Arc::clone(&events);
-        let verify_events = Arc::clone(&events);
+        let (begin_events, end_events, verify_events) =
+            (Arc::clone(&events), Arc::clone(&events), Arc::clone(&events));
         let store = ObjectStore::start().await;
         store.record_into(Arc::clone(&events));
-        let key = [7_u8; 32];
-        let result = create_verified_backup_with_hook(
+        let result = write_online_backup(
             source.path(),
-            "hook-order",
-            "v1",
-            &key,
-            Some(&store.config()),
+            "pause-order",
+            &target(&[7_u8; 32], Some(&store.config())),
             Arc::new(move |root| {
                 verify_events.lock().unwrap().push("verify");
                 source_brain_verifier(root)
             }),
-            move || {
-                hook_events.lock().unwrap().push("snapshot_complete");
+            || async move {
+                begin_events.lock().unwrap().push("pause");
+                Ok(OnDrop(move || {
+                    // Only a reader makes this checkpoint busy: the databases
+                    // are still being read from, so they were not copied yet.
+                    writer.execute_batch("INSERT INTO rows VALUES ('after');").unwrap();
+                    let busy: i64 = writer
+                        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                        .unwrap();
+                    let mut events = end_events.lock().unwrap();
+                    events.push("resume");
+                    if busy == 1 {
+                        events.push("still to copy");
+                    }
+                }))
             },
         )
         .await
@@ -2903,18 +2773,53 @@ mod tests {
         assert_eq!(result.recovery_points.len(), 1);
         let recorded = events.lock().unwrap().clone();
         assert_eq!(
-            recorded.first().copied(),
-            Some("snapshot_complete"),
-            "write-pause release hook must run before verification and publish: {recorded:?}"
+            recorded[..4],
+            ["pause", "resume", "still to copy", "verify"],
+            "{recorded:?}"
         );
-        assert!(recorded.contains(&"verify"));
         assert!(recorded.contains(&"publish"));
     }
 
-    /// Attachments are most of a brain's data, and copying them needs no pause:
-    /// one that appears after the pause ended still gets into the archive.
+    #[tokio::test]
+    async fn an_online_backup_that_fails_resumes_writes_and_leaves_no_archive() {
+        let source = tempfile::tempdir().unwrap();
+        seed_host(source.path());
+        let brain = seed_brain(source.path());
+        let target = target(&[7_u8; 32], None);
+        let refused = write_online_backup(
+            source.path(),
+            "refused",
+            &target,
+            Arc::new(source_brain_verifier),
+            || async { Err::<(), _>("the Host is busy".to_string()) },
+        )
+        .await;
+        assert_eq!(refused.unwrap_err(), "the Host is busy");
+
+        // Another backup or a GC sweep holds the fence.
+        let lease = Connection::open(brain.join(".backup-writer.sqlite")).unwrap();
+        lease.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let resumed = Arc::new(Mutex::new(false));
+        let on_resume = Arc::clone(&resumed);
+        let busy = write_online_backup(
+            source.path(),
+            "busy",
+            &target,
+            Arc::new(source_brain_verifier),
+            || async move { Ok(OnDrop(move || *on_resume.lock().unwrap() = true)) },
+        )
+        .await;
+        assert!(busy.unwrap_err().contains("busy"));
+        assert!(*resumed.lock().unwrap());
+        assert!(fs::read_dir(source.path().join("backups"))
+            .map_or(true, |mut left| left.next().is_none()));
+    }
+
+    /// What the archive holds is the moment the pause ended, although most of it
+    /// is copied later. Attachments are the exception: they never change, and one
+    /// that appears since is only unreferenced.
     #[test]
-    fn the_write_pause_ends_before_the_brain_binaries_are_copied() {
+    fn writes_after_the_pause_are_not_in_the_archive() {
         for partition in ["", "persons/member-A"] {
             let source = tempfile::tempdir().unwrap();
             seed_host(source.path());
@@ -2923,7 +2828,11 @@ mod tests {
             fs::create_dir_all(&binary).unwrap();
             let name_of = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
             fs::write(binary.join(name_of(b"before")), b"before").unwrap();
-            let built = build_archive_with_roots_and_hook(
+            let host = Connection::open(source.path().join("cognia-server.sqlite")).unwrap();
+            host.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO fixture VALUES ('before');")
+                .unwrap();
+            let built = super::build_archive(
+                Staging::new().unwrap(),
                 source.path(),
                 &[],
                 "pause",
@@ -2934,20 +2843,31 @@ mod tests {
                 || {
                     fs::write(binary.join(name_of(b"during")), b"during").unwrap();
                     fs::write(source.path().join("settings.json"), b"{}").unwrap();
+                    host.execute_batch("INSERT INTO fixture VALUES ('during');").unwrap();
                     assert!(brain_gc(&brain).is_empty(), "GC waits for the copy");
                 },
             )
             .unwrap();
-            let holds = |name: &str| {
-                built
-                    .manifest
-                    .files
-                    .iter()
-                    .any(|file| file.path.ends_with(name))
-            };
-            assert!(holds(&name_of(b"before")));
-            assert!(holds(&name_of(b"during")));
-            assert!(!holds("settings.json"), "what can change is staged in the pause");
+            let unpacked = tempfile::tempdir().unwrap();
+            Archive::new(GzDecoder::new(built.archive.as_slice()))
+                .unpack(unpacked.path())
+                .unwrap();
+            let data = unpacked.path().join("data");
+            let staged_binary = data
+                .join(brain.strip_prefix(source.path()).unwrap())
+                .join("binary");
+            assert!(staged_binary.join(name_of(b"before")).is_file());
+            assert!(staged_binary.join(name_of(b"during")).is_file());
+            assert!(!data.join("settings.json").exists());
+            let values: Vec<String> = Connection::open(data.join("cognia-server.sqlite"))
+                .unwrap()
+                .prepare("SELECT value FROM fixture")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(values, ["before"]);
         }
     }
 
@@ -3003,7 +2923,6 @@ mod tests {
 
     fn backup_snapshot_interleaving(partition: &str) {
         let root = tempfile::tempdir().unwrap();
-        let destination = tempfile::tempdir().unwrap();
         seed_host(root.path());
         let account = if partition.is_empty() {
             "local-account"
@@ -3017,7 +2936,11 @@ mod tests {
         let live = Connection::open(brain.join("sqlite/store.sqlite")).unwrap();
         live.execute("INSERT INTO rows VALUES (?1)", [&reference])
             .unwrap();
-        let leases = snapshot_brain_databases(root.path(), destination.path()).unwrap();
+        let snapshot = Staging::new()
+            .unwrap()
+            .snapshot(root.path(), &[], VerifyMode::HeadlessHost)
+            .unwrap();
+        // The write pause ends here. Writers go on, and GC waits.
         // Drop the reference AFTER the snapshot, and try to collect its bytes.
         live.execute_batch("DELETE FROM rows;").unwrap();
         assert!(brain_gc(&brain).is_empty());
@@ -3026,19 +2949,11 @@ mod tests {
         fs::write(brain.join("binary").join(&next), b"new bytes").unwrap();
         live.execute("INSERT INTO rows VALUES (?1)", [&next])
             .unwrap();
-        let binaries =
-            copy_consistent_tree(root.path(), destination.path(), VerifyMode::HeadlessHost)
-                .unwrap();
-        // The write pause ends here. Writers go on, and GC still waits.
-        let later = hex::encode(Sha256::digest(b"later bytes"));
-        fs::write(brain.join("binary").join(&later), b"later bytes").unwrap();
-        live.execute("INSERT INTO rows VALUES (?1)", [&later])
-            .unwrap();
         assert!(brain_gc(&brain).is_empty());
-        copy_brain_binaries(&binaries).unwrap();
-        verify_data_directory(destination.path()).unwrap();
-        let staged_brain = destination
-            .path()
+        let staged = snapshot.finish().unwrap();
+        verify_data_directory(&staged.data()).unwrap();
+        let staged_brain = staged
+            .data()
             .join(brain.strip_prefix(root.path()).unwrap());
         let staged_db = Connection::open(staged_brain.join("sqlite/store.sqlite")).unwrap();
         let references: Vec<String> = staged_db
@@ -3054,7 +2969,6 @@ mod tests {
             b"snapshot bytes"
         );
         assert!(!staged_brain.join(".backup-writer.sqlite").exists());
-        drop(leases);
         assert!(brain_gc(&brain).contains(&reference));
     }
 

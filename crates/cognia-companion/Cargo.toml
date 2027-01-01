@@ -125,6 +125,10 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7"] }
 webrtc = "0.21.0"
 
+[target.'cfg(unix)'.dependencies]
+# The open-file limit, for the databases a backup holds open.
+libc.workspace = true
+
 [dev-dependencies]
 cognia-external-agent = { path = "../cognia-external-agent", features = ["test-support"] }
 cognia-agents = { path = "../cognia-agents" }

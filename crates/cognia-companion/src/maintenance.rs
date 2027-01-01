@@ -3,12 +3,13 @@
 use axum::{extract::Json, http::StatusCode, response::IntoResponse};
 use serde::Deserialize;
 use serde_json::json;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// Dedicated backup mutual-exclusion flag so releasing `WritePauseGuard` early
-/// after staging still serializes concurrent `/maintenance/backup` calls.
+/// Set while a `/maintenance/backup` call runs. The write pause covers only its
+/// snapshot, so it does not keep a second call away.
 static BACKUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 struct BackupFlightGuard;
@@ -35,7 +36,7 @@ pub struct BackupRequest {
 }
 
 pub async fn backup_handler(Json(request): Json<BackupRequest>) -> impl IntoResponse {
-    match coordinated_backup(request).await {
+    match to_its_end(coordinated_backup(request)).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -43,6 +44,17 @@ pub async fn backup_handler(Json(request): Json<BackupRequest>) -> impl IntoResp
         )
             .into_response(),
     }
+}
+
+/// Run a backup in a task of its own. When the caller goes away the copying
+/// cannot be stopped, and the next request has to be told so instead of
+/// starting a second copy.
+async fn to_its_end<T: Send + 'static>(
+    backup: impl Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    tokio::spawn(backup)
+        .await
+        .unwrap_or_else(|error| Err(format!("the backup did not finish: {error}")))
 }
 
 #[derive(Deserialize)]
@@ -85,18 +97,57 @@ fn rotate_key(request: &RotateKeyRequest) -> Result<serde_json::Value, String> {
     }))
 }
 
+/// A backup's write pause. Its length is what the backup costs the people using
+/// the Host, so it is logged.
+struct BackupPause {
+    _writes: super::server::WritePauseGuard,
+    began: Instant,
+}
+
+impl BackupPause {
+    async fn begin() -> Result<Self, String> {
+        let began = Instant::now();
+        Ok(Self {
+            _writes: super::server::pause_writes().await?,
+            began,
+        })
+    }
+}
+
+impl Drop for BackupPause {
+    fn drop(&mut self) {
+        log::info!("backup: writes were paused for {:?}", self.began.elapsed());
+    }
+}
+
 async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value, String> {
     let data_dir = std::env::var_os("COGNIA_DATA_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| "COGNIA_DATA_DIR is required for online backup".to_string())?;
     super::backup::preflight_online_backup(&request.backup_id)?;
     let _flight = BackupFlightGuard::acquire()?;
-    let write_pause = Arc::new(parking_lot::Mutex::new(Some(
-        super::server::pause_writes().await?,
-    )));
-    // After RPC writes drain, confirm no long-running Brain turns or
-    // worker slots are actively mutating SQLite stores under `data_dir`.
-    if !super::ws_bridge::refresh_brain_activities(std::time::Duration::from_secs(3)).await {
+    // Asked again in the pause. Here it spares a busy Host the copying that
+    // comes before one.
+    refuse_while_working().await?;
+    let result = super::backup::create_online_backup(
+        &data_dir,
+        &request.backup_id,
+        pause_for_snapshot,
+    )
+    .await?;
+    serde_json::to_value(result).map_err(|error| format!("serialize backup result: {error}"))
+}
+
+async fn pause_for_snapshot() -> Result<BackupPause, String> {
+    let pause = BackupPause::begin().await?;
+    refuse_while_working().await?;
+    Ok(pause)
+}
+
+/// Refuse a backup while brain turns or worker slots are running: they write to
+/// the stores under the data directory without passing the write barrier.
+async fn refuse_while_working() -> Result<(), String> {
+    if !super::ws_bridge::refresh_brain_activities(Duration::from_secs(3)).await {
         return Err("backup deferred: connected brain did not report idle state in time".into());
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -117,24 +168,13 @@ async fn coordinated_backup(request: BackupRequest) -> Result<serde_json::Value,
             "backup deferred: active background work in progress (brain_runs={active_brain_runs:?}, worker_slots={busy_workers})"
         ));
     }
-    // Release the write-pause barrier as soon as consistent staging finishes so
-    // verification, archive compression, encryption, and S3 upload do not block writes.
-    let release_pause = Arc::clone(&write_pause);
-    let result = super::backup::create_backup_with_snapshot_hook(
-        &data_dir,
-        &request.backup_id,
-        move || {
-            drop(release_pause.lock().take());
-        },
-    )
-    .await?;
-    drop(write_pause);
-    serde_json::to_value(result).map_err(|error| format!("serialize backup result: {error}"))
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn backup_request_rejects_unknown_fields() {
@@ -163,5 +203,60 @@ mod tests {
         drop(first);
         let third = BackupFlightGuard::acquire().expect("flight guard released on drop");
         drop(third);
+    }
+
+    #[tokio::test]
+    async fn a_backup_pause_refuses_writes_until_it_is_dropped() {
+        let pause = BackupPause::begin().await.unwrap();
+        assert!(!crate::server::is_accepting_writes());
+        // The blocking thread that takes the snapshot ends it.
+        tokio::task::spawn_blocking(move || drop(pause)).await.unwrap();
+        assert!(crate::server::is_accepting_writes());
+    }
+
+    #[tokio::test]
+    async fn a_backup_goes_on_when_its_caller_disconnects() {
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let mut request = Box::pin(to_its_end(async move {
+            released.await.map_err(|error| error.to_string())?;
+            finish.send(()).map_err(|()| "nobody waits".to_string())
+        }));
+        tokio::select! {
+            _ = &mut request => panic!("the backup is not released yet"),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(request);
+        release.send(()).unwrap();
+        finished.await.unwrap();
+    }
+
+    fn state() -> crate::SharedState {
+        Arc::new(crate::CompanionState {
+            secret: parking_lot::RwLock::new(b"maintenance-test-secret-32-bytes".to_vec()),
+            deny_list: Arc::new(crate::deny_list::DenyList::new()),
+            renderer: None,
+            runtime: crate::runtime::unwired(),
+            idempotency: Arc::new(crate::idempotency::IdempotencyCache::new()),
+            event_bus: crate::event_bus::EventBus::new(),
+            sync_bridge: crate::sync_bridge::SyncBridge::new(),
+            desktop_messages_bridge: crate::desktop_messages_bridge::DesktopMessagesBridge::new(),
+            desktop_writes_bridge: crate::desktop_writes_bridge::DesktopWritesBridge::new(),
+            sync_registry: crate::sync_registry::SyncTableRegistry::with_defaults(),
+            rate_limiter: crate::rate_limit::RateLimiter::with_defaults(),
+            push_tokens: crate::push::PushTokenRegistry::new(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brain_that_does_not_say_it_is_idle_defers_the_backup_and_writes_go_on() {
+        use crate::ws_bridge::test_support;
+        let _slot = test_support::lock_slot().await;
+        test_support::clear_socket_for_testing();
+        let _silent = test_support::install_socket_for_testing(&state());
+        let deferred = pause_for_snapshot().await;
+        test_support::clear_socket_for_testing();
+        assert!(deferred.err().unwrap().contains("did not report idle state"));
+        assert!(crate::server::is_accepting_writes());
     }
 }

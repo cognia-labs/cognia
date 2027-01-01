@@ -113,6 +113,10 @@ Secrets come from files, never from `.env`:
 
 and `SHARE_UPLOAD_SECRET_FILE` names the share service's upload secret.
 
+A backup the controller starts on a running server refuses writes only while it
+fixes the moment to copy. The server logs how long that took
+(`backup: writes were paused for …`).
+
 `cognia-server backup --id <id>` keeps each recovery point in the data volume
 (`backups/<id>.cgbk`) and in the object store. `cognia-server restore
 --recovery-point <id> --destination-volume <empty directory>` uses the local

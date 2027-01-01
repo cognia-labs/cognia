@@ -41,6 +41,7 @@ const DEFAULT_IDLE_READERS = 4
 const DEFAULT_CACHE_KIB = 16_000
 const DEFAULT_READER_CACHE_KIB = 4_000
 const DEFAULT_CHECKPOINT_EVERY_COMMITS = 500
+const BUSY_TIMEOUT_MS = 5_000
 
 const SCHEMA_DDL = `
 CREATE TABLE IF NOT EXISTS idb_meta (
@@ -337,7 +338,7 @@ export class SqliteDbEngine {
         raw.exec("PRAGMA temp_store = MEMORY;")
         raw.exec(`PRAGMA cache_size = -${this.cacheKiB};`)
         raw.exec("PRAGMA mmap_size = 0;")
-        raw.exec("PRAGMA busy_timeout = 5000;")
+        raw.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`)
         this.writer = wrapConnection(raw, true)
         this.initSchema()
         restrictPermissions(this.filePath)
@@ -559,7 +560,7 @@ export class SqliteDbEngine {
       raw.exec("PRAGMA temp_store = MEMORY;")
       raw.exec(`PRAGMA cache_size = -${this.readerCacheKiB};`)
       raw.exec("PRAGMA mmap_size = 0;")
-      raw.exec("PRAGMA busy_timeout = 5000;")
+      raw.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`)
       conn = wrapConnection(raw, false)
     }
     this.activeReaders += 1
@@ -1526,16 +1527,35 @@ export class SqliteDbEngine {
     if (this.writeOpen) return { busy: true, logFrames: 0, checkpointedFrames: 0, prunedBinaries }
     // Use TRUNCATE only when no readers hold WAL read-marks; otherwise PASSIVE.
     const mode = this.activeReaders === 0 ? "TRUNCATE" : "PASSIVE"
-    const res = this.writer.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as {
-      busy: number
-      log: number
-      checkpointed: number
-    }
+    const res = this.checkpoint(mode)
     return {
       busy: res.busy !== 0,
       logFrames: Number(res.log ?? 0),
       checkpointedFrames: Number(res.checkpointed ?? 0),
       prunedBinaries,
+    }
+  }
+
+  /**
+   * Fold the WAL into the database as far as readers allow right now. Another
+   * process may read one snapshot for a while (the Host backup copies the store
+   * from one). Waiting for it would stop this process's only thread for the
+   * whole busy timeout, at every checkpoint until that reader is done.
+   */
+  private checkpoint(mode: "TRUNCATE" | "PASSIVE"): {
+    busy: number
+    log: number
+    checkpointed: number
+  } {
+    this.writer.db.exec("PRAGMA busy_timeout = 0;")
+    try {
+      return this.writer.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as {
+        busy: number
+        log: number
+        checkpointed: number
+      }
+    } finally {
+      this.writer.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`)
     }
   }
 
@@ -1554,7 +1574,7 @@ export class SqliteDbEngine {
     try {
       if (this.mode === "disk" && this.activeReaders === 0 && this.isWritable()) {
         try {
-          this.writer.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")
+          this.checkpoint("TRUNCATE")
         } catch {
           // Best-effort final checkpoint.
         }
