@@ -14,7 +14,7 @@ import {
   type FilesQuery,
 } from "./filter"
 import type { FilesEntry } from "./types"
-import type { FilesSection } from "@/types/files-library/places"
+import type { FilesLens, FilesSection } from "@/types/files-library/places"
 
 function entry(overrides: Partial<FilesEntry> & Pick<FilesEntry, "key">): FilesEntry {
   return {
@@ -667,10 +667,40 @@ describe("team files (ADR-0262 S5)", () => {
     expect(inSection({ kind: "folder", folderId: "root" })).toEqual(["local"])
   })
 
-  it("leaves the lens to the server for a team listing", () => {
-    for (const lens of ["favorites", "mine", "ai", "shared"] as const) {
-      expect(matchesLens(atRoot, lens)).toBe(true)
-    }
+  it("holds a file that did not come from the lens's own listing to the lens", () => {
+    const others = team("t6", "b.txt", { sharedWithMe: true })
+    const agents = team("t7", "c.txt", { creator: "ai" })
+    const shown = (lens: FilesLens) =>
+      [atRoot, others, agents].filter((e) => matchesLens(e, lens)).map((e) => e.key)
+    expect(shown("suggested")).toEqual(["t1", "t6", "t7"])
+    expect(shown("mine")).toEqual(["t1"])
+    expect(shown("shared")).toEqual(["t6"])
+    expect(shown("ai")).toEqual(["t7"])
+  })
+
+  it("lists everything given to the person, whatever the lens", () => {
+    const given = team("t8", "Docs/given.txt", { sharedWithMe: true })
+    given.team!.sharedGrant = { grantId: "g1", permission: "read", grantedByUserId: "usr_ada" }
+    expect(matchesLens(given, "mine")).toBe(true)
+  })
+
+  it("shows a search's answer and nothing else once the server has given one", () => {
+    const searched = (contentMatches?: ReadonlySet<string>) =>
+      keys(
+        filterFilesEntries(
+          [atRoot, deeper, inDocs],
+          query({
+            section: { kind: "team", workspaceId: "ws_a", path: "" },
+            search: "t1",
+            ...(contentMatches ? { contentMatches } : {}),
+          })
+        )
+      )
+    // Until then, what the folder in view has that matches.
+    expect(searched()).toEqual(["t1"])
+    // It is listed here under that name still, and the answer has it no more.
+    expect(searched(new Set(["t3"]))).toEqual(["t3"])
+    expect(searched(new Set())).toEqual([])
   })
 
   it("lists a team folder by last change: it has no suggestion ranking", () => {

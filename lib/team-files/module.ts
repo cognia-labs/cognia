@@ -15,7 +15,9 @@ import { defineHostModule } from "@/lib/modules/define"
 // and the composer's team file picker. It also provides the
 // `team-file-run-inputs` port (`types/modules/ports/team-file-run-inputs.ts`,
 // S6): the Host side of a chat turn's team file inputs, which the chat send
-// path asks for before the agent starts (`./run-inputs`).
+// path asks for before the agent starts (`./run-inputs`). Modules that only
+// read team files ask the `team-files-queries` port
+// (`types/modules/ports/team-files-queries.ts`, `./queries`).
 export default defineHostModule({
   id: "team-files",
   kind: "module",
@@ -25,6 +27,7 @@ export default defineHostModule({
   provides: [
     { port: "team-files", load: () => import("./ports/team-files") },
     { port: "team-file-run-inputs", load: () => import("./ports/run-inputs") },
+    { port: "team-files-queries", load: () => import("./ports/queries") },
   ],
   searchProviders: () => import("./search-provider"),
   // The agent's tools (S6, `./agent-tools`). Writes reach everyone in the
@@ -49,6 +52,7 @@ export default defineHostModule({
     "lib/team-files/client.ts",
     "lib/team-files/download.ts",
     "lib/team-files/errors.ts",
+    "lib/team-files/folders.ts",
     "lib/team-files/location.ts",
     "lib/team-files/upload.ts",
   ],

@@ -155,17 +155,17 @@ describe("TeamFilesClient routes", () => {
     },
     {
       name: "restore to its own path",
-      call: (c) => c.restore(WS, "tfe_1"),
+      call: (c) => c.restore(WS, "tfe_1", { baseRevision: 4 }),
       method: "POST",
       path: `${BASE}/entries/tfe_1/restore`,
-      body: {},
+      body: { baseRevision: 4 },
     },
     {
       name: "restore elsewhere",
-      call: (c) => c.restore(WS, "tfe_1", "old.txt"),
+      call: (c) => c.restore(WS, "tfe_1", { path: "old.txt", baseRevision: 4 }),
       method: "POST",
       path: `${BASE}/entries/tfe_1/restore`,
-      body: { path: "old.txt" },
+      body: { path: "old.txt", baseRevision: 4 },
     },
     {
       name: "purge",
@@ -188,10 +188,22 @@ describe("TeamFilesClient routes", () => {
       path: `${BASE}/trash?cursor=c&limit=2`,
     },
     {
+      name: "trash summary",
+      call: (c) => c.trashSummary(WS),
+      method: "GET",
+      path: `${BASE}/trash/summary`,
+    },
+    {
       name: "empty trash",
-      call: (c) => c.emptyTrash(WS),
+      call: (c) => c.emptyTrash(WS, 1_700_000_000_000),
       method: "DELETE",
-      path: `${BASE}/trash`,
+      path: `${BASE}/trash?trashedBefore=1700000000000`,
+    },
+    {
+      name: "another person's access",
+      call: (c) => c.personAccess(WS, "usr_1", { resourceKind: "folder", resourceId: "tff_1" }),
+      method: "GET",
+      path: `${BASE}/access/people/usr_1?resourceKind=folder&resourceId=tff_1`,
     },
     {
       name: "settings",

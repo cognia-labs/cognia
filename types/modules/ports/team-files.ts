@@ -30,6 +30,8 @@ export interface TeamFilesLocationProps {
   search?: string
   /** Scope of server-side search in Team Files (`workspace` or `org`, F10a). */
   searchScope?: "workspace" | "org"
+  /** The item the page shows a preview of, which the location has even past its loaded pages. */
+  selectedKey?: string | null
   /**
    * The page body, rendered inside the location's backend
    * (`hooks/files-library/files-backend.tsx`).

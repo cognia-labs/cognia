@@ -17,7 +17,6 @@ import {
   planDownloadTree,
   planUpload,
   stopsTheBatch,
-  teamFolderExists,
   uploadOne,
   type UploadContext,
   type UploadMode,
@@ -380,16 +379,7 @@ describe("transfers", () => {
     })
   })
 
-  it("knows whether a folder exists and which failures stop a batch", async () => {
-    server.seed(WS, "Docs/a.txt", bytes("a"))
-    expect(await teamFolderExists(client, WS, "docs")).toBe(true)
-    expect(await teamFolderExists(client, WS, "nope")).toBe(false)
-    expect(await teamFolderExists(client, WS, "")).toBe(true)
-    server.seedFolder(WS, "Empty")
-    server.seedFolder(WS, "Docs/Drafts")
-    expect(await teamFolderExists(client, WS, "empty")).toBe(true)
-    expect(await teamFolderExists(client, WS, "docs/drafts")).toBe(true)
-    expect(await teamFolderExists(client, WS, "docs/draft")).toBe(false)
+  it("knows which failures stop a batch", () => {
     const err = (kind: TeamFilesError["kind"]) => new TeamFilesError(kind, { status: 0, kind })
     expect(stopsTheBatch(err("quota"))).toBe(true)
     expect(stopsTheBatch(err("unauthorized"))).toBe(true)

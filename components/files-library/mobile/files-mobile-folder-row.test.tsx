@@ -80,3 +80,26 @@ it("opens a team folder as its team place, without an item count (ADR-0262 S5)",
     path: "Docs",
   })
 })
+
+it("says where a folder that a search found is, and goes into it out of the search (F07)", () => {
+  useFilesLibraryStore.setState({ search: "docs" })
+  render(
+    <ul>
+      <FilesMobileFolderRow
+        folder={{ ...folder, id: "team-folder:ws_a:Sales%2FDocs", name: "Docs" }}
+        itemCount={0}
+        actions={{ setFolderStyle: jest.fn(async () => {}) }}
+        now={NOW}
+        location="Sales"
+        restricted
+      />
+    </ul>
+  )
+  expect(screen.getByText("Sales")).toBeInTheDocument()
+  expect(screen.getByRole("img", { name: "Restricted" })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Open folder Docs" }))
+  expect(useFilesLibraryStore.getState()).toMatchObject({
+    section: { kind: "team", workspaceId: "ws_a", path: "Sales/Docs" },
+    search: "",
+  })
+})

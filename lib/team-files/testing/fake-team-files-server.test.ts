@@ -284,6 +284,105 @@ describe("FakeTeamFilesServer", () => {
     await expect(signedOut.list(WS)).rejects.toMatchObject({ kind: "unauthorized" })
   })
 
+  it("counts the whole Trash and empties only what was in it at that moment", async () => {
+    const { server, client } = setup()
+    server.workspaces[0]!.role = "maintainer"
+    server.seed(WS, "Docs/a.txt", new Uint8Array([1]))
+    server.seed(WS, "Docs/Old/b.txt", new Uint8Array([2]))
+    const held = server.seed(WS, "held.txt", new Uint8Array([3]))
+    await client.pin(WS, held.currentVersion.id, "run_1")
+    await client.trash(WS, held.id, { baseRevision: 1 })
+    await client.trashFolderById(WS, server.liveFolder(WS, "Docs")!.id)
+
+    const listed = (await client.trashList(WS)).folders!
+    expect(listed.map((f) => [f.path, f.entryCount, f.folderCount])).toEqual(
+      expect.arrayContaining([
+        ["Docs", 2, 1],
+        ["Docs/Old", 1, 0],
+      ])
+    )
+    const summary = await client.trashSummary(WS)
+    expect(summary).toMatchObject({ files: 3, folders: 2, pinned: 1 })
+
+    const late = server.seed(WS, "late.txt", new Uint8Array([4]))
+    await client.trash(WS, late.id, { baseRevision: 1 })
+    expect(await client.emptyTrash(WS, summary.asOf)).toEqual({
+      purged: 2,
+      purgedFolders: 2,
+      skippedPinned: 1,
+    })
+    expect((await client.trashList(WS)).items.map((entry) => entry.path)).toEqual([
+      "late.txt",
+      "held.txt",
+    ])
+  })
+
+  it("restores a file only as it was seen in the Trash", async () => {
+    const { server, client } = setup()
+    const entry = server.seed(WS, "a.txt", new Uint8Array([1]))
+    const trashed = await client.trash(WS, entry.id, { baseRevision: entry.revision })
+    await expect(
+      client.restore(WS, entry.id, { baseRevision: entry.revision })
+    ).rejects.toMatchObject({ kind: "conflict", reason: "revision_mismatch" })
+    await client.restore(WS, entry.id, { baseRevision: trashed.revision })
+    expect(server.live(WS, "a.txt")).not.toBeNull()
+  })
+
+  it("answers a listing with the folder it is of, and nothing where there is none", async () => {
+    const { server, client } = setup()
+    const empty = server.seedFolder(WS, "Empty")
+    expect((await client.list(WS, { prefix: "empty" })).folder).toMatchObject({
+      id: empty.id,
+      path: "Empty",
+      access: "write",
+    })
+    expect(await client.list(WS, { prefix: "Nowhere" })).not.toHaveProperty("folder")
+    expect(await client.list(WS)).not.toHaveProperty("folder")
+  })
+
+  it("tells what gives somebody else access, and only to who may share it", async () => {
+    const { server, client } = setup()
+    server.workspaces[0]!.members = { usr_bob: "viewer" }
+    const file = server.seed(WS, "Docs/Plans/a.txt", new Uint8Array([1]))
+    const target = { resourceKind: "entry", resourceId: file.id } as const
+    const docs = server.liveFolder(WS, "Docs")!
+    const grant = await client.upsertGrant(WS, {
+      resourceKind: "folder",
+      resourceId: docs.id,
+      granteeUserId: "usr_bob",
+      permission: "write",
+    })
+    expect(await client.personAccess(WS, "usr_bob", target)).toEqual({
+      userId: "usr_bob",
+      access: "write",
+      sources: [
+        {
+          via: "grant",
+          grantId: grant.id,
+          resourceKind: "folder",
+          resourceId: docs.id,
+          path: "Docs",
+          access: "write",
+        },
+        { via: "workspace", role: "viewer", access: "read" },
+      ],
+    })
+    expect(await client.personAccess(WS, "usr_gone", target)).toEqual({
+      userId: "usr_gone",
+      access: "none",
+      sources: [],
+    })
+    // A restriction below the grant cuts what was inherited.
+    server.liveFolder(WS, "Docs/Plans")!.restricted = true
+    server.workspaces[0]!.role = "maintainer"
+    expect(await client.personAccess(WS, "usr_bob", target)).toMatchObject({ access: "none" })
+    server.workspaces[0]!.role = "viewer"
+    server.liveFolder(WS, "Docs/Plans")!.restricted = false
+    await expect(client.personAccess(WS, "usr_bob", target)).rejects.toMatchObject({
+      reason: "maintainer_required",
+    })
+  })
+
   it("lists the trash newest first, paged, and restores from it", async () => {
     const { server, client } = setup()
     const a = server.seed(WS, "a.txt", new Uint8Array([1]))
@@ -294,7 +393,7 @@ describe("FakeTeamFilesServer", () => {
     expect(first.items.map((item) => item.path)).toEqual(["b.txt"])
     const rest = await client.trashList(WS, { cursor: first.nextCursor })
     expect(rest).toEqual({ items: [expect.objectContaining({ path: "a.txt" })] })
-    await client.restore(WS, a.id)
+    await client.restore(WS, a.id, { baseRevision: a.revision + 1 })
     expect((await client.trashList(WS)).items.map((item) => item.path)).toEqual(["b.txt"])
   })
 

@@ -26,7 +26,7 @@ import {
   LIBRARY_FOLDER_ICONS,
   type LibraryFolder,
 } from "@/lib/db/files-library-types"
-import { useFilesBackendContext, useFilesOps } from "@/hooks/files-library/files-backend"
+import { useFilesFolderRef, useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { usePort } from "@/hooks/modules/use-port"
 import {
@@ -54,10 +54,10 @@ export function useFilesFolderMenu(
   const openTeamAccess = useFilesLibraryStore((s) => s.openTeamAccess)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
   const capabilities = capabilitiesFor(useFilesOps(), { folderId: folder.id })
-  const backend = useFilesBackendContext()
+  const ref = useFilesFolderRef(folder)
   const teamFiles = usePort("team-files")
   const parsedTeamFolder = parseTeamFolderId(folder.id)
-  const teamFolderMeta = backend?.source.folderMeta?.get(folder.id)
+  const teamFolderMeta = ref.seen
   const hint = useFilesHeldBackHint()
   const gate = (heldBack: FilesHeldBack | null) =>
     heldBack ? { disabled: true, hint: hint(heldBack) } : {}
@@ -84,7 +84,7 @@ export function useFilesFolderMenu(
       label: t("folders.rename"),
       icon: PencilIcon,
       ...relocate,
-      onSelect: () => openFolderDialog({ mode: "rename", folderId: folder.id, name: folder.name }),
+      onSelect: () => openFolderDialog({ mode: "rename", folder: ref }),
     },
     {
       type: "item",
@@ -92,9 +92,9 @@ export function useFilesFolderMenu(
       label: t("folders.move"),
       icon: FolderInputIcon,
       ...relocate,
-      onSelect: () => openMoveFolder(folder.id),
+      onSelect: () => openMoveFolder(ref),
     },
-    ...(parsedTeamFolder && teamFolderMeta?.serverId && teamFiles?.ShareAccessDialog
+    ...(parsedTeamFolder && teamFolderMeta && teamFiles?.ShareAccessDialog
       ? [
           {
             type: "item",
@@ -165,7 +165,7 @@ export function useFilesFolderMenu(
       icon: Trash2Icon,
       destructive: true,
       ...write,
-      onSelect: () => openDeleteFolder(folder.id),
+      onSelect: () => openDeleteFolder(ref),
     },
   ]
 }

@@ -1,10 +1,15 @@
-import { FilesBackendError, type FilesCapabilities } from "@/lib/files-library/ops"
-import { parseTeamFolderId, teamFolderId } from "@/lib/files-library/team-section"
+import {
+  FilesBackendError,
+  type FilesCapabilities,
+  type FilesFolderRef,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
+import { teamFolderId } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
 
 import { TeamFilesClient } from "./client"
 import { TEAM_FILES_HELD_BACK, teamFileToFilesEntry } from "./files-entries"
-import { createTeamFilesOps, type TeamPendingFolders } from "./files-ops"
+import { createTeamFilesOps } from "./files-ops"
 import { FakeTeamFilesServer } from "./testing/fake-team-files-server"
 
 const ORG = "org_acme00000000000000000"
@@ -22,26 +27,12 @@ const CAPABILITIES: FilesCapabilities = {
   useInChat: true,
 }
 
-function pendingSet(): TeamPendingFolders & { ids: Set<string> } {
-  const ids = new Set<string>()
-  return {
-    ids,
-    has: (id) => ids.has(id),
-    add: (id) => void ids.add(id),
-    remove: (id) => void ids.delete(id),
-    settle: (path) => {
-      for (const id of [...ids]) {
-        const folder = decodeURIComponent(id.slice(id.lastIndexOf(":") + 1))
-        if (path === folder || path.startsWith(`${folder}/`)) ids.delete(id)
-      }
-    },
-  }
-}
-
 function setup(capabilities: Partial<FilesCapabilities> = {}, withClient = true) {
-  const server = new FakeTeamFilesServer({ orgId: ORG, workspaces: [{ id: WS, name: "Design" }] })
+  const server = new FakeTeamFilesServer({
+    orgId: ORG,
+    workspaces: [{ id: WS, name: "Design", role: "maintainer" }],
+  })
   const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
-  const pending = pendingSet()
   const onChanged = jest.fn()
   const resolveChatTarget = jest.fn(async (_title: string) => ({ session: { id: "chat_1" } }))
   const stageInChat = jest.fn((_sessionId: string, _inputs: unknown[]) => 0)
@@ -50,27 +41,29 @@ function setup(capabilities: Partial<FilesCapabilities> = {}, withClient = true)
     workspaceId: WS,
     workspaceName: "Design",
     capabilities: { ...CAPABILITIES, ...capabilities },
-    pending,
-    getFolderMeta: (folderId) => {
-      const parsed = parseTeamFolderId(folderId)
-      if (!parsed || parsed.workspaceId !== WS || !parsed.path) return undefined
-      const folder = server.liveFolder(WS, parsed.path)
-      if (!folder) return undefined
-      return {
-        serverId: folder.id,
-        path: folder.path,
-        revision: folder.revision,
-        restricted: folder.restricted,
-        canAccess: true,
-      }
-    },
     onChanged,
     resolveChatTarget,
     stageInChat,
   })
   const card = (path: string) =>
     teamFileToFilesEntry(server.live(WS, path)!, { userId: server.userId })
-  return { server, client, pending, onChanged, ops, card, resolveChatTarget, stageInChat }
+  /** The folder at `path` as a listing shows it now. */
+  const seen = (path: string): FilesFolderRef => {
+    const folder = server.liveFolder(WS, path)!
+    return {
+      id: teamFolderId(WS, folder.path),
+      name: folder.name,
+      seen: {
+        serverId: folder.id,
+        path: folder.path,
+        revision: folder.revision,
+        listedSeq: server.currentSeq(WS),
+        restricted: folder.restricted,
+        canAccess: true,
+      },
+    }
+  }
+  return { server, client, onChanged, ops, card, seen, resolveChatTarget, stageInChat }
 }
 
 const codeOf = async (promise: Promise<unknown>) => {
@@ -87,10 +80,9 @@ describe("createTeamFilesOps", () => {
   })
 
   describe("upload", () => {
-    it("puts a new file in the folder, reporting progress, and settles pending folders on its way", async () => {
-      const { server, ops, pending, onChanged } = setup()
+    it("puts a new file in the folder, reporting progress", async () => {
+      const { server, ops, onChanged } = setup()
       const folderId = teamFolderId(WS, "New")
-      pending.add(folderId)
       const progress: number[] = []
       await ops.upload(new File(["hello"], "a.txt", { type: "text/plain" }), {
         folderId,
@@ -99,7 +91,6 @@ describe("createTeamFilesOps", () => {
       expect(new TextDecoder().decode(server.read(WS, "New/a.txt")!)).toBe("hello")
       expect(progress[0]).toBe(0)
       expect(progress.at(-1)).toBe(5)
-      expect(pending.ids.has(folderId)).toBe(false)
       expect(onChanged).toHaveBeenCalled()
     })
 
@@ -174,12 +165,16 @@ describe("createTeamFilesOps", () => {
     it("trashes, restores and purges", async () => {
       const { server, client, ops, card } = setup()
       const seeded = server.seed(WS, "a.txt", bytesOf("a"))
-      await ops.trash([card("a.txt")])
+      const [trashed] = (await ops.trash([card("a.txt")])) as [FilesEntry]
       expect(server.live(WS, "a.txt")).toBeNull()
-      const trashed = teamFileToFilesEntry(await client.entry(WS, seeded.id), {
+      // What Undo gets is the entry as the Trash holds it, down to the revision.
+      const inTrash = teamFileToFilesEntry(await client.entry(WS, seeded.id), {
         userId: server.userId,
       })
-      expect(trashed.trashedAt).toBeDefined()
+      expect(trashed).toMatchObject({
+        trashedAt: inTrash.trashedAt,
+        team: { entryId: seeded.id, revision: inTrash.team!.revision },
+      })
       await ops.restore([trashed])
       expect(server.live(WS, "a.txt")).not.toBeNull()
       // A04: purging a restored live file (or with a stale revision) is refused.
@@ -190,6 +185,25 @@ describe("createTeamFilesOps", () => {
       })
       await expect(ops.purge([trashedAgain])).resolves.toEqual({ retired: 0 })
       expect(server.entries.has(seeded.id)).toBe(false)
+    })
+
+    it("does not undo a deletion that somebody has undone and made again (F05)", async () => {
+      const { server, ops, card } = setup()
+      server.seed(WS, "a.txt", bytesOf("a"))
+      server.seed(WS, "b.txt", bytesOf("b"))
+      const undo = await ops.trash([card("a.txt"), card("b.txt")])
+      const a = undo.find((entry) => entry.title === "a.txt")!
+      // A teammate restores it, changes it and deletes it on purpose.
+      await ops.restore([a])
+      server.seed(WS, "a.txt", bytesOf("theirs"))
+      await ops.trash([card("a.txt")])
+      const error = await ops.restore(undo).catch((caught: unknown) => caught)
+      expect(error).toMatchObject({
+        code: "team_files_changed_since_trashed",
+        succeeded: [expect.objectContaining({ title: "b.txt" })],
+      })
+      expect(server.live(WS, "a.txt")).toBeNull()
+      expect(server.live(WS, "b.txt")).not.toBeNull()
     })
 
     it("holds purge back for anyone but a Maintainer", async () => {
@@ -222,7 +236,6 @@ describe("createTeamFilesOps", () => {
       workspaceId: WS,
       workspaceName: "Design",
       capabilities: CAPABILITIES,
-      pending: pendingSet(),
       onChanged: jest.fn(),
     })
     const [there, here] = [other, mine].map((entry) =>
@@ -239,14 +252,14 @@ describe("createTeamFilesOps", () => {
     })
     expect(server.live("ws_other", "a.txt")).not.toBeNull()
 
-    await ops.trash([there])
+    const trashed = await ops.trash([there])
     expect(server.live("ws_other", "a.txt")).toBeNull()
-    await ops.restore([there])
+    await ops.restore(trashed)
     expect(server.live("ws_other", "a.txt")).not.toBeNull()
   })
 
   it("refuses the items that do not take a change and makes it to the rest (F04)", async () => {
-    const { server, client, pending, onChanged, card } = setup()
+    const { server, client, onChanged, card } = setup()
     server.seed(WS, "read.txt", bytesOf("r"))
     server.seed(WS, "write.txt", bytesOf("w"))
     const readAccess = TEAM_FILES_HELD_BACK.readAccess
@@ -263,7 +276,6 @@ describe("createTeamFilesOps", () => {
             ? { write: readAccess, relocate: readAccess, deleteForever: readAccess }
             : {}),
       }),
-      pending,
       onChanged,
     })
     await expect(ops.trash([card("read.txt"), card("write.txt")])).rejects.toMatchObject({
@@ -278,7 +290,9 @@ describe("createTeamFilesOps", () => {
     expect(await codeOf(ops.rename(card("read.txt"), "x.txt"))).toBe("team_files_held_back")
     expect(await codeOf(ops.moveToFolder([card("read.txt")], locked))).toBe("team_files_held_back")
     expect(await codeOf(ops.createFolder("New", locked))).toBe("team_files_held_back")
-    expect(await codeOf(ops.deleteFolder(locked, "cascade"))).toBe("team_files_held_back")
+    expect(await codeOf(ops.deleteFolder({ id: locked, name: "Locked" }, "cascade"))).toBe(
+      "team_files_held_back"
+    )
     expect(await codeOf(ops.upload(new File(["x"], "x"), { folderId: locked }))).toBe(
       "team_files_held_back"
     )
@@ -342,45 +356,65 @@ describe("createTeamFilesOps", () => {
 
   describe("folders", () => {
     it("creates persistent folders on the server and supports rename, move, trash, restore and purge (F09)", async () => {
-      const { ops, server } = setup()
+      const { ops, server, seen } = setup()
       const id = await ops.createFolder("Plans", teamFolderId(WS, ""))
       expect(id).toBe(teamFolderId(WS, "Plans"))
-      const created = server.liveFolder(WS, "Plans")
-      expect(created).not.toBeNull()
+      expect(server.liveFolder(WS, "Plans")).not.toBeNull()
 
-      await ops.renameFolder(id, "Roadmap")
+      await ops.renameFolder(seen("Plans"), "Roadmap")
       expect(server.liveFolder(WS, "Roadmap")).not.toBeNull()
-      await ops.moveFolder(teamFolderId(WS, "Roadmap"), teamFolderId(WS, "Q1"))
+      await ops.moveFolder(seen("Roadmap"), teamFolderId(WS, "Q1"))
       expect(server.liveFolder(WS, "Q1/Roadmap")).not.toBeNull()
       server.seed(WS, "Q1/Roadmap/a.txt", bytesOf("hello"))
 
-      const beforeTrash = server.liveFolder(WS, "Q1/Roadmap")!
-      await ops.deleteFolder(teamFolderId(WS, "Q1/Roadmap"), "trash-contents" as never)
+      const serverId = server.liveFolder(WS, "Q1/Roadmap")!.id
+      const undo = (await ops.deleteFolder(seen("Q1/Roadmap"), "reparent")) as FilesTrashedFolder
       expect(server.live(WS, "Q1/Roadmap/a.txt")).toBeNull()
-
-      const trashed = server.folders.get(beforeTrash.id)!
-      expect(trashed.trashedAt).not.toBeNull()
-      const restored = await ops.restoreFolder!({
-        id: trashed.id,
-        name: trashed.name,
-        path: trashed.path,
-        trashedAt: trashed.trashedAt!,
-        revision: trashed.revision,
+      expect(undo).toMatchObject({
+        id: serverId,
+        path: "Q1/Roadmap",
+        trashedBy: server.userId,
+        revision: server.folders.get(serverId)!.revision,
       })
-      expect(restored.restoredEntries).toBe(1)
+      expect(await ops.restoreFolder!(undo)).toEqual({ restoredEntries: 1 })
       expect(server.live(WS, "Q1/Roadmap/a.txt")).not.toBeNull()
+      // The deletion it would undo is over, and so is the next one somebody made.
+      expect(await codeOf(ops.restoreFolder!(undo))).toBe("team_files_changed_since_trashed")
 
-      await ops.deleteFolder(teamFolderId(WS, "Q1/Roadmap"), "trash-contents" as never)
-      const trashedAgain = server.folders.get(beforeTrash.id)!
-      const purged = await ops.purgeFolder!({
-        id: trashedAgain.id,
-        name: trashedAgain.name,
-        path: trashedAgain.path,
-        trashedAt: trashedAgain.trashedAt!,
-        revision: trashedAgain.revision,
-      })
-      expect(purged.purgedEntries).toBe(1)
-      expect(server.folders.has(beforeTrash.id)).toBe(false)
+      const again = (await ops.deleteFolder(seen("Q1/Roadmap"), "reparent")) as FilesTrashedFolder
+      expect(await codeOf(ops.restoreFolder!(undo))).toBe("team_files_changed_since_trashed")
+      expect(await ops.purgeFolder!(again)).toEqual({ purgedEntries: 1 })
+      expect(server.folders.has(serverId)).toBe(false)
+    })
+
+    it("acts on the folder that was chosen, never on another one at its path (F02)", async () => {
+      const { ops, server, client, seen } = setup()
+      server.seed(WS, "Docs/old.txt", bytesOf("old"))
+      const chosen = seen("Docs")
+      // Before the person confirms, a teammate renames it and makes a new folder of that name.
+      await client.updateFolder(WS, chosen.seen!.serverId, { path: "Archive", baseRevision: 1 })
+      server.seed(WS, "Docs/new.txt", bytesOf("new"))
+
+      expect(await codeOf(ops.deleteFolder(chosen, "reparent"))).toBe("team_files_folder_changed")
+      expect(await codeOf(ops.renameFolder(chosen, "Papers"))).toBe("team_files_folder_changed")
+      expect(await codeOf(ops.moveFolder(chosen, teamFolderId(WS, "Archive")))).toBe(
+        "team_files_folder_changed"
+      )
+      expect(server.live(WS, "Docs/new.txt")).not.toBeNull()
+      expect(server.live(WS, "Archive/old.txt")).not.toBeNull()
+      // A folder nobody has seen the identity of is not guessed from its path.
+      const unseen = { id: chosen.id, name: chosen.name }
+      expect(await codeOf(ops.deleteFolder(unseen, "reparent"))).toBe("team_files_folder_changed")
+      expect(server.live(WS, "Docs/new.txt")).not.toBeNull()
+    })
+
+    it("does not delete a folder that got a file the person has not seen (F02)", async () => {
+      const { ops, server, seen } = setup()
+      server.seed(WS, "Docs/a.txt", bytesOf("a"))
+      const chosen = seen("Docs")
+      server.seed(WS, "Docs/b.txt", bytesOf("b"))
+      expect(await codeOf(ops.deleteFolder(chosen, "reparent"))).toBe("team_files_folder_changed")
+      expect(server.live(WS, "Docs/b.txt")).not.toBeNull()
     })
 
     it("resolves upload collisions via onConflict: new-version, keep-both, and skip (F08)", async () => {
@@ -410,17 +444,17 @@ describe("createTeamFilesOps", () => {
     })
 
     it("renames, moves and trashes a folder that holds files on the server", async () => {
-      const { ops, server } = setup()
+      const { ops, server, seen } = setup()
       server.seed(WS, "Docs/a.txt", bytesOf("a"))
-      await ops.renameFolder(teamFolderId(WS, "Docs"), "Papers")
+      await ops.renameFolder(seen("Docs"), "Papers")
       expect(server.live(WS, "Papers/a.txt")).not.toBeNull()
-      await ops.moveFolder(teamFolderId(WS, "Papers"), teamFolderId(WS, "Old"))
+      await ops.moveFolder(seen("Papers"), teamFolderId(WS, "Old"))
       expect(server.live(WS, "Old/Papers/a.txt")).not.toBeNull()
       // Moving into its own parent changes nothing.
       const before = server.requests.length
-      await ops.moveFolder(teamFolderId(WS, "Old/Papers"), teamFolderId(WS, "Old"))
+      await ops.moveFolder(seen("Old/Papers"), teamFolderId(WS, "Old"))
       expect(server.requests.length).toBe(before)
-      await ops.deleteFolder(teamFolderId(WS, "Old/Papers"), "trash-contents" as never)
+      await ops.deleteFolder(seen("Old/Papers"), "reparent")
       expect(server.live(WS, "Old/Papers/a.txt")).toBeNull()
     })
 
@@ -528,14 +562,21 @@ describe("createTeamFilesOps", () => {
       expect(onChanged).toHaveBeenCalled()
     })
 
-    it("empties Trash atomically via DELETE /trash and reports skipped pinned entries (A04/F02)", async () => {
-      const { ops, server, client, card } = setup()
+    it("empties the Trash it counted: folders too, not what came later nor what a run pins (F03)", async () => {
+      const { ops, server, client, card, seen } = setup()
       const a = server.seed(WS, "a.txt", bytesOf("a"))
       const b = server.seed(WS, "b.txt", bytesOf("b"))
       await client.pin(WS, a.currentVersion.id, "run_1")
       await ops.trash([card("a.txt"), card("b.txt")])
-      const emptied = await ops.emptyTrash!()
-      expect(emptied).toEqual({ purged: 1, skippedPinned: 1 })
+      server.seedFolder(WS, "Hollow")
+      await ops.deleteFolder(seen("Hollow"), "reparent")
+      const summary = await ops.trashSummary!()
+      expect(summary).toMatchObject({ files: 2, folders: 1, pinned: 1 })
+      const late = server.seed(WS, "late.txt", bytesOf("l"))
+      await ops.trash([card("late.txt")])
+      const emptied = await ops.emptyTrash!(summary)
+      expect(emptied).toEqual({ purged: 1, purgedFolders: 1, skippedPinned: 1 })
+      expect(server.entries.has(late.id)).toBe(true)
       expect(server.entries.has(a.id)).toBe(true)
       expect(server.entries.has(b.id)).toBe(false)
     })

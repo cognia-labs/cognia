@@ -4,7 +4,9 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { createLocalFilesOps, type FilesFolderMeta } from "@/lib/files-library/ops"
 import { teamFolderId } from "@/lib/files-library/team-section"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBreadcrumb, placeTitle } from "./files-breadcrumb"
@@ -44,7 +46,7 @@ it("walks back up the path and offers the current folder's menu", async () => {
   const user = userEvent.setup()
   await user.click(screen.getByRole("button", { name: "Folder actions for Drafts" }))
   await user.click(screen.getByRole("menuitem", { name: "Rename folder" }))
-  expect(useFilesLibraryStore.getState().folderDialog).toMatchObject({ folderId: "b" })
+  expect(useFilesLibraryStore.getState().folderDialog).toMatchObject({ folder: { id: "b" } })
   await user.click(screen.getByTestId("files-breadcrumb-a"))
   expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "a" })
   await user.click(screen.getByTestId("files-breadcrumb-root"))
@@ -70,6 +72,48 @@ describe("a team files place (ADR-0262 S5)", () => {
     expect(
       placeTitle({ kind: "team", workspaceId: "ws_a", path: "", trash: true }, teamFolders, tt)
     ).toBe('t:team.trashTitle:{"workspace":"Design"}')
+  })
+
+  it("offers the current folder's menu once the server has said which folder it is", async () => {
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
+      deleteFolderTarget: null,
+    })
+    const breadcrumb = (
+      <FilesBreadcrumb folders={teamFolders} actions={{ setFolderStyle: jest.fn() }} />
+    )
+    const { unmount } = render(breadcrumb)
+    expect(screen.queryByTestId("files-breadcrumb-menu")).toBeNull()
+    unmount()
+
+    const id = teamFolderId("ws_a", "Docs/Old")
+    const seen: FilesFolderMeta = {
+      serverId: "tff_2",
+      path: "Docs/Old",
+      revision: 3,
+      restricted: false,
+      canAccess: true,
+    }
+    render(
+      <FilesBackendProvider
+        backend={{
+          source: {
+            entries: [],
+            imagesTruncated: false,
+            loadMoreImages: () => {},
+            folders: teamFolders,
+            folderMeta: new Map([[id, seen]]),
+          },
+          ops: createLocalFilesOps(),
+        }}
+      >
+        {breadcrumb}
+      </FilesBackendProvider>
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("files-breadcrumb-menu"))
+    await user.click(screen.getByRole("menuitem", { name: "Delete folder" }))
+    expect(useFilesLibraryStore.getState().deleteFolderTarget).toEqual({ id, name: "Old", seen })
   })
 
   it("walks a team path from its workspace", async () => {

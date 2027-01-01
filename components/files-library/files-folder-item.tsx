@@ -7,8 +7,8 @@
  * opens the same folder menu as the sidebar tree.
  *
  * A team files folder (ADR-0262) opens its team place. Its item count is
- * not known (a listing holds one folder), so it shows none; a folder made
- * here that holds nothing yet says it is kept only once something is put in.
+ * not known (a listing holds one folder), so it shows none. One that a search
+ * found says where it is, since folders in different places share names.
  */
 
 import type { ReactNode } from "react"
@@ -24,9 +24,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TableCell, TableRow } from "@/components/ui/table"
+import { useFilesFolderRef } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import { folderSection, parseTeamFolderId } from "@/lib/files-library/team-section"
+import { parseTeamFolderId } from "@/lib/files-library/team-section"
 import { relativeCompact } from "@/lib/notifications/functional-toast/relative-time"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
@@ -43,42 +44,45 @@ export interface FilesFolderItemProps {
   itemCount: number
   actions: Pick<FilesActions, "setFolderStyle">
   now: number
-  /** Made on this page and still empty: it exists only here until something is put in it. */
-  pending?: boolean
   /** Team folder marked as restricted. */
   restricted?: boolean
+  /** Where the folder is, when a search found it. */
+  location?: string
 }
 
-/** The line under a folder's name: its item count, or what is special about it. */
+/** Beside a folder's name: where it is, what is special about it, or its item count. */
 function FolderMeta({
   folder,
   itemCount,
-  pending,
   restricted,
-}: Pick<FilesFolderItemProps, "folder" | "itemCount" | "pending" | "restricted">) {
+  location,
+}: Pick<FilesFolderItemProps, "folder" | "itemCount" | "restricted" | "location">) {
   const t = useTranslations("files")
-  if (pending) {
+  if (parseTeamFolderId(folder.id)) {
+    if (!restricted && !location) return null
     return (
-      <span
-        className="text-xs text-muted-foreground"
-        data-testid={`files-folder-pending-${folder.id}`}
-      >
-        {t("folders.pendingHint")}
+      <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        {location ? (
+          <span
+            className="truncate"
+            title={location}
+            data-testid={`files-folder-location-${folder.id}`}
+          >
+            {location}
+          </span>
+        ) : null}
+        {restricted ? (
+          <span
+            className="inline-flex shrink-0 items-center gap-1"
+            data-testid={`files-folder-restricted-${folder.id}`}
+          >
+            <LockIcon className="size-3" aria-hidden />
+            {t("folders.restrictedBadge")}
+          </span>
+        ) : null}
       </span>
     )
   }
-  if (restricted) {
-    return (
-      <span
-        className="inline-flex items-center gap-1 text-xs text-muted-foreground"
-        data-testid={`files-folder-restricted-${folder.id}`}
-      >
-        <LockIcon className="size-3" aria-hidden />
-        {t("folders.restrictedBadge")}
-      </span>
-    )
-  }
-  if (parseTeamFolderId(folder.id)) return null
   return (
     <span className="text-xs text-muted-foreground">
       {t("folders.itemCount", { count: itemCount })}
@@ -87,16 +91,11 @@ function FolderMeta({
 }
 
 function useFolderItem(folder: LibraryFolder, actions: Pick<FilesActions, "setFolderStyle">) {
-  const setSection = useFilesLibraryStore((s) => s.setSection)
-  const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
+  const openFolder = useFilesLibraryStore((s) => s.openFolder)
   const menu = useFilesFolderMenu(folder, actions)
   const drop = useFilesFolderDrop(folder.id)
-  const drag = useFilesFolderDrag(folder.id)
-  const open = () => {
-    setFolderExpanded(folder.id, true)
-    setSection(folderSection(folder.id))
-  }
-  return { menu, drop, drag, open }
+  const drag = useFilesFolderDrag(useFilesFolderRef(folder))
+  return { menu, drop, drag, open: () => openFolder(folder.id) }
 }
 
 function FolderMenuButton({
@@ -156,8 +155,8 @@ export function FilesFolderTile({
   folder,
   itemCount,
   actions,
-  pending,
   restricted,
+  location,
 }: FilesFolderItemProps) {
   const t = useTranslations("files")
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
@@ -196,8 +195,8 @@ export function FilesFolderTile({
             <FolderMeta
               folder={folder}
               itemCount={itemCount}
-              pending={pending}
               restricted={restricted}
+              location={location}
             />
           </p>
         </div>
@@ -208,7 +207,14 @@ export function FilesFolderTile({
 }
 
 /** The list's folder row; it spans the item columns it has nothing for. */
-export function FilesFolderRow({ folder, itemCount, actions, now, pending }: FilesFolderItemProps) {
+export function FilesFolderRow({
+  folder,
+  itemCount,
+  actions,
+  now,
+  restricted,
+  location,
+}: FilesFolderItemProps) {
   const t = useTranslations("files")
   const locale = useLocale()
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
@@ -247,8 +253,13 @@ export function FilesFolderRow({ folder, itemCount, actions, now, pending }: Fil
               <FilesFolderGlyph folder={folder} className="size-5" />
             </div>
             <span className="min-w-0 truncate font-medium">{folder.name}</span>
-            <span className="shrink-0">
-              <FolderMeta folder={folder} itemCount={itemCount} pending={pending} />
+            <span className={location ? "min-w-0" : "shrink-0"}>
+              <FolderMeta
+                folder={folder}
+                itemCount={itemCount}
+                restricted={restricted}
+                location={location}
+              />
             </span>
           </div>
         </TableCell>

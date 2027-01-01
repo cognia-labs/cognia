@@ -28,11 +28,11 @@
  * branch on which backend they draw.
  */
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { FolderIcon, FolderOpenIcon, RotateCcwIcon, SettingsIcon, Trash2Icon } from "lucide-react"
+import { FolderOpenIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { FeaturePageShell } from "@/components/feature-shell/feature-page-shell"
@@ -52,12 +52,7 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { isFilesLens } from "@/lib/files-library/deep-link"
-import {
-  capabilitiesFor,
-  heldBackOf,
-  type FilesHeldBack,
-  type FilesTrashedFolder,
-} from "@/lib/files-library/ops"
+import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { settingsHref } from "@/lib/settings/deep-link"
 import {
@@ -86,7 +81,7 @@ import { FilesRemoteNotice } from "./files-remote-notice"
 import { FilesSidebar } from "./files-sidebar"
 import { FilesTemplateStrip } from "./files-template-strip"
 import { FilesToolbar } from "./files-toolbar"
-import { FilesFolderDeleteDialog } from "./files-trash-dialogs"
+import { FilesTrashedFolders } from "./files-trashed-folders"
 import { FilesMobileLibrary } from "./mobile/files-mobile-library"
 
 export { FILES_PAGE_SIZE } from "@/hooks/files-library/use-files-page"
@@ -143,7 +138,6 @@ function FilesLibraryBody() {
   // Mounted with the page, not the bar: a selection cleared while a zip is
   // being read must not answer its question with a no.
   const zipConfirm = useFilesZipConfirm()
-  const [folderToDelete, setFolderToDelete] = useState<FilesTrashedFolder | null>(null)
   const {
     entries,
     folders,
@@ -246,9 +240,7 @@ function FilesLibraryBody() {
                 label: t("trash.empty"),
                 icon: Trash2Icon,
                 destructive: true,
-                disabled:
-                  (view.trashCount === 0 && files.trashedFolders.length === 0) ||
-                  heldBackOf(files.ops.capabilities.deleteForever) !== null,
+                disabled: !files.canEmptyTrash,
                 onSelect: () => setEmptyTrashOpen(true),
                 testId: "files-empty-trash",
               },
@@ -372,63 +364,13 @@ function FilesLibraryBody() {
                 <FilesTemplateStrip actions={actions} />
               </div>
             ) : null}
-            {trash && files.trashedFolders.length > 0 ? (
-              <section className="px-4 pt-4" data-testid="files-trashed-folders">
-                <h2 className="mb-2 text-xs font-medium text-muted-foreground">
-                  {t("trash.trashedFolders")}
-                </h2>
-                <ul className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-2">
-                  {files.trashedFolders.map((folder) => {
-                    const allowed = capabilitiesFor(files.ops, { trashedFolder: folder })
-                    const deleteHeldBack = heldBackOf(allowed.deleteForever)
-                    const writeHeldBack = heldBackOf(allowed.write)
-                    return (
-                      <li
-                        key={folder.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-sm"
-                        data-testid={`files-trashed-folder-${folder.id}`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <FolderIcon
-                            className="size-4 shrink-0 text-muted-foreground"
-                            aria-hidden
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate font-medium">{folder.name}</p>
-                            <p className="truncate text-xs text-muted-foreground">{folder.path}</p>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            disabled={writeHeldBack !== null}
-                            title={writeHeldBack ? heldBackHint(writeHeldBack) : undefined}
-                            onClick={() => void actions.restoreFolder(folder)}
-                            data-testid={`files-restore-folder-${folder.id}`}
-                          >
-                            <RotateCcwIcon className="mr-1 size-3" aria-hidden />
-                            {t("trash.restoreFolder")}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                            disabled={deleteHeldBack !== null}
-                            title={deleteHeldBack ? heldBackHint(deleteHeldBack) : undefined}
-                            onClick={() => setFolderToDelete(folder)}
-                            aria-label={t("trash.deleteFolderForever")}
-                            data-testid={`files-purge-folder-${folder.id}`}
-                          >
-                            <Trash2Icon className="size-3.5" aria-hidden />
-                          </Button>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </section>
+            {trash ? (
+              <FilesTrashedFolders
+                folders={files.trashedFolders}
+                ops={files.ops}
+                actions={actions}
+                className="px-4 pt-4"
+              />
             ) : null}
             {visible === undefined ? (
               files.error ? null : (
@@ -451,7 +393,7 @@ function FilesLibraryBody() {
                 searchError={files.searchError}
                 onRetrySearch={files.retrySearch}
               />
-            ) : viewMode === "grid" ? (
+            ) : visible.length === 0 && childFolders.length === 0 ? null : viewMode === "grid" ? (
               <div className="flex flex-col gap-4 p-4">
                 {childFolders.length > 0 ? (
                   <ul
@@ -466,8 +408,8 @@ function FilesLibraryBody() {
                           itemCount={folderItemCounts.get(folder.id) ?? 0}
                           actions={actions}
                           now={view.now}
-                          pending={files.pendingFolderIds.has(folder.id)}
                           restricted={files.folderMeta.get(folder.id)?.restricted}
+                          location={searchSnippets.get(folder.id)}
                         />
                       </li>
                     ))}
@@ -496,7 +438,7 @@ function FilesLibraryBody() {
                 entries={page}
                 folders={childFolders}
                 folderItemCounts={folderItemCounts}
-                pendingFolderIds={files.pendingFolderIds}
+                folderMeta={files.folderMeta}
                 totalInView={visible.length}
                 selectedCount={selection.selected.size}
                 isSelected={selection.isSelected}
@@ -545,11 +487,6 @@ function FilesLibraryBody() {
         folders={folders}
         actions={actions}
         onDeleted={selection.clear}
-      />
-      <FilesFolderDeleteDialog
-        folder={folderToDelete}
-        actions={actions}
-        onClose={() => setFolderToDelete(null)}
       />
       {zipConfirm.dialog}
     </FilesDndProvider>

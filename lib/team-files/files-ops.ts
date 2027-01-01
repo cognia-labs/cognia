@@ -7,9 +7,11 @@
  *   (or requires the path to stay empty), a rename, move or trash names the
  *   entry's revision. A change made elsewhere in between is a conflict the
  *   page reports, never something silently overwritten.
- * - A folder is a path prefix. A folder made here exists only on the page
- *   (`pending`) until a file is put in it; renaming or deleting one that holds
- *   nothing never reaches the server.
+ * - A folder is named by its server id, revision and the listing it was seen
+ *   in, taken when the action was chosen. Its path is never looked up again: by
+ *   then another folder can be there.
+ * - Undoing a deletion names the revision that deletion made, so it never
+ *   brings back what somebody changed or deleted since.
  * - A change is made in the workspace its item is in, which a match from
  *   another one or *Shared with me* names for itself, and is refused here
  *   when that item does not take it.
@@ -31,6 +33,7 @@ import {
   type FilesBatchItemFailure,
   type FilesCapabilities,
   type FilesFolderMeta,
+  type FilesFolderRef,
   type FilesHeldBack,
   type FilesOps,
   type FilesTarget,
@@ -51,23 +54,13 @@ import {
   inFilesTerms,
   sortVersionsNewestFirst,
   teamFilesErrorCode,
+  teamTrashedFolder,
   teamVersionToFilesVersion,
 } from "./files-entries"
 import { joinTeamPath, normalizeTeamPath, teamPathName } from "./location"
 import { streamDownloadTeamFile, type NativeDownloadDeps } from "./native-download"
 import { freeTeamPath, teamSavePath } from "./save"
 import { blobByteSource, TeamFileSourceChangedError, uploadTeamFile } from "./upload"
-
-/** Folders made on the page that hold nothing yet (see the header). */
-export interface TeamPendingFolders {
-  has(folderId: string): boolean
-  add(folderId: string): void
-  remove(folderId: string): void
-  /** Cascade rename/move to nested pending subfolders. */
-  renamePrefix?(fromPath: string, toPath: string): void
-  /** A file landed at or under this path: its pending folders are real now. */
-  settle(path: string): void
-}
 
 export interface TeamFilesOpsDeps {
   /** Null until the person's collaboration session resolves (or when there is none): every call refuses. */
@@ -78,11 +71,6 @@ export interface TeamFilesOpsDeps {
   capabilities: FilesCapabilities
   /** What one item takes (`teamTargetCapabilities`); what the place does when absent. */
   capabilitiesOf?: (target: FilesTarget) => FilesCapabilities
-  pending: TeamPendingFolders
-  /** Workspace sequence observed when listing the current view, used as `baseSeq` for folder ops. */
-  getFolderSnapshotSeq?: () => number | undefined
-  /** Persistent folder metadata for a team folder id, enabling ID + revision operations. */
-  getFolderMeta?: (folderId: string) => FilesFolderMeta | undefined
   /** Read the place again after a change. */
   onChanged: () => void
   /** The conversation "Use in chat" stages into; defaults to the active one or a new one. */
@@ -125,8 +113,29 @@ function folderPath(workspaceId: string, folderId: string | null | undefined): s
   return folder.path
 }
 
+/** The folder as the person saw it. Without that there is nothing safe to act on. */
+function seenFolder(workspaceId: string, folder: FilesFolderRef): FilesFolderMeta {
+  folderPath(workspaceId, folder.id)
+  if (!folder.seen) throw new FilesBackendError("team_files_folder_changed")
+  return folder.seen
+}
+
 /** A path from a name the person typed, refused (not repaired) when it is not a valid segment. */
 const childPath = teamSavePath
+
+/** A restore of something that is not as it was deleted any more says just that. */
+function restoring<T>(call: () => Promise<T>): Promise<T> {
+  return inFilesTerms(async () => {
+    try {
+      return await call()
+    } catch (error) {
+      if (isTeamFilesError(error) && error.reason === "revision_mismatch") {
+        throw new FilesBackendError("team_files_changed_since_trashed", { cause: error })
+      }
+      throw error
+    }
+  })
+}
 
 /** Integrity and changed-source failures have their own wording. */
 async function transfer<T>(call: () => Promise<T>): Promise<T> {
@@ -144,7 +153,7 @@ async function transfer<T>(call: () => Promise<T>): Promise<T> {
 }
 
 export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
-  const { workspaceId, capabilities, pending } = deps
+  const { workspaceId, capabilities } = deps
   const api = (): TeamFilesClient => {
     if (!deps.client) throw new FilesBackendError("team_files_signed_out")
     return deps.client
@@ -206,42 +215,53 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     return { blob: sink.blob(version.mediaType), filename: entry.title || teamPathName(team.path) }
   }
 
+  /** A change, and the place read again after it: a refusal too means the list is behind. */
+  const changing = async <T>(call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call()
+    } finally {
+      deps.onChanged()
+    }
+  }
+
   const moveEntry = async (entry: FilesEntry, path: string) => {
     const team = teamOf(entry)
     if (path === team.path) return
     await inFilesTerms(() =>
       api().move(team.workspaceId, team.entryId, path, { baseRevision: team.revision })
     )
-    pending.settle(path)
+  }
+
+  const putFolderAt = async (folder: FilesFolderMeta, path: string) => {
+    if (path === folder.path) return
+    await changing(() =>
+      inFilesTerms(() =>
+        api().updateFolder(workspaceId, folder.serverId, { path, baseRevision: folder.revision })
+      )
+    )
   }
 
   /**
    * Run a multi-item operation over every entry so one failure does not leave
-   * earlier successes hidden or skip the remaining items. Always triggers
-   * `deps.onChanged()` when anything ran, and surfaces partial results via
-   * `FilesBatchError`.
+   * earlier successes hidden or skip the remaining items; partial results
+   * surface as a `FilesBatchError`. A step that answers leaves the entry as it
+   * now is.
    */
   const runBatch = async (
     entries: readonly FilesEntry[],
-    step: (entry: FilesEntry) => Promise<void>
-  ): Promise<void> => {
+    step: (entry: FilesEntry) => Promise<FilesEntry | void>
+  ): Promise<readonly FilesEntry[]> => {
     const succeeded: FilesEntry[] = []
     const failed: FilesBatchItemFailure[] = []
-    try {
-      for (const entry of entries) {
-        try {
-          await step(entry)
-          succeeded.push(entry)
-        } catch (error) {
-          failed.push({ entry, code: teamFilesErrorCode(error), error })
-        }
-      }
-    } finally {
-      if (succeeded.length > 0 || entries.length === 0) {
-        deps.onChanged()
+    for (const entry of entries) {
+      try {
+        succeeded.push((await step(entry)) ?? entry)
+      } catch (error) {
+        failed.push({ entry, code: teamFilesErrorCode(error), error })
       }
     }
-    if (failed.length === 0) return
+    deps.onChanged()
+    if (failed.length === 0) return succeeded
     if (entries.length === 1) throw failed[0]!.error
     throw new FilesBatchError(failed[0]!.code, succeeded, failed, { cause: failed[0]!.error })
   }
@@ -297,25 +317,31 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
 
     rename: async (entry, name) => {
       allowRelocate({ entries: [entry] })
-      await moveEntry(entry, childPath(teamParentPath(teamOf(entry).path), name))
-      deps.onChanged()
+      const path = childPath(teamParentPath(teamOf(entry).path), name)
+      await changing(() => moveEntry(entry, path))
     },
 
-    trash: async (entries) => {
-      await runBatch(entries, async (entry) => {
+    trash: (entries) =>
+      runBatch(entries, async (entry) => {
         const team = teamOf(entry)
         allowWrite({ entries: [entry] })
-        await inFilesTerms(() =>
+        const trashed = await inFilesTerms(() =>
           api().trash(team.workspaceId, team.entryId, { baseRevision: team.revision })
         )
-      })
-    },
+        return {
+          ...entry,
+          trashedAt: trashed.trashedAt ?? trashed.updatedAt,
+          team: { ...team, revision: trashed.revision },
+        }
+      }),
 
     restore: async (entries) => {
       await runBatch(entries, async (entry) => {
         const team = teamOf(entry)
         allowWrite({ entries: [entry] })
-        await inFilesTerms(() => api().restore(team.workspaceId, team.entryId))
+        await restoring(() =>
+          api().restore(team.workspaceId, team.entryId, { baseRevision: team.revision })
+        )
       })
     },
 
@@ -332,13 +358,14 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       return { retired: 0 }
     },
 
-    emptyTrash: async () => {
+    trashSummary: (options = {}) => {
       refuseHeldBack(heldBackOf(capabilities.deleteForever))
-      try {
-        return await inFilesTerms(() => api().emptyTrash(workspaceId))
-      } finally {
-        deps.onChanged()
-      }
+      return inFilesTerms(() => api().trashSummary(workspaceId, options))
+    },
+
+    emptyTrash: async (summary) => {
+      refuseHeldBack(heldBackOf(capabilities.deleteForever))
+      return changing(() => inFilesTerms(() => api().emptyTrash(workspaceId, summary.asOf)))
     },
 
     // The server keeps no "last opened"; recency is the last change.
@@ -412,7 +439,6 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
           )
           state.uploadId = uploaded.uploadId
           state.sha256 = uploaded.sha256
-          pending.settle(currentPath)
           deps.onChanged()
           return
         } catch (error) {
@@ -468,110 +494,67 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     createFolder: async (name, parentId) => {
       refuseNewPath(createHeldBackIn(inFolder(parentId)))
       const path = childPath(folderPath(workspaceId, parentId), name)
-      const created = await inFilesTerms(() => api().createFolder(workspaceId, { path }))
-      const id = teamFolderId(workspaceId, created.path)
-      pending.remove(id)
-      deps.onChanged()
-      return id
-    },
-
-    renameFolder: async (folderId, name) => {
-      const from = folderPath(workspaceId, folderId)
-      allowRelocate({ folderId })
-      const to = childPath(teamParentPath(from), name)
-      const meta = deps.getFolderMeta?.(folderId)
-      if (meta?.serverId) {
-        await inFilesTerms(() =>
-          api().updateFolder(workspaceId, meta.serverId, { path: to, baseRevision: meta.revision })
-        )
-        pending.renamePrefix?.(from, to)
-      } else if (pending.has(folderId)) {
-        if (pending.renamePrefix) pending.renamePrefix(from, to)
-        else {
-          pending.remove(folderId)
-          pending.add(teamFolderId(workspaceId, to))
-        }
-      } else {
-        const baseSeq = deps.getFolderSnapshotSeq?.()
-        await inFilesTerms(() =>
-          api().moveFolder(workspaceId, from, to, baseSeq !== undefined ? { baseSeq } : {})
-        )
-        pending.renamePrefix?.(from, to)
-      }
-      deps.onChanged()
-    },
-
-    moveFolder: async (folderId, parentId) => {
-      const from = folderPath(workspaceId, folderId)
-      const to = normalizeTeamPath(
-        joinTeamPath(folderPath(workspaceId, parentId), teamPathName(from))
+      const created = await changing(() =>
+        inFilesTerms(() => api().createFolder(workspaceId, { path }))
       )
-      if (to === from) return
-      allowRelocate({ folderId })
+      return teamFolderId(workspaceId, created.path)
+    },
+
+    renameFolder: async (folder, name) => {
+      allowRelocate({ folderId: folder.id })
+      const seen = seenFolder(workspaceId, folder)
+      await putFolderAt(seen, childPath(teamParentPath(seen.path), name))
+    },
+
+    moveFolder: async (folder, parentId) => {
+      allowRelocate({ folderId: folder.id })
       allowWrite(inFolder(parentId))
-      const meta = deps.getFolderMeta?.(folderId)
-      if (meta?.serverId) {
-        await inFilesTerms(() =>
-          api().updateFolder(workspaceId, meta.serverId, { path: to, baseRevision: meta.revision })
-        )
-        pending.renamePrefix?.(from, to)
-      } else if (pending.has(folderId)) {
-        if (pending.renamePrefix) pending.renamePrefix(from, to)
-        else {
-          pending.remove(folderId)
-          pending.add(teamFolderId(workspaceId, to))
-        }
-      } else {
-        const baseSeq = deps.getFolderSnapshotSeq?.()
-        await inFilesTerms(() =>
-          api().moveFolder(workspaceId, from, to, baseSeq !== undefined ? { baseSeq } : {})
-        )
-        pending.renamePrefix?.(from, to)
-      }
-      deps.onChanged()
+      const seen = seenFolder(workspaceId, folder)
+      await putFolderAt(
+        seen,
+        normalizeTeamPath(joinTeamPath(folderPath(workspaceId, parentId), teamPathName(seen.path)))
+      )
     },
 
     // A team folder's files go to the Trash with it, whatever the mode asks:
     // there is no "parent folder" to move them up into (`files-delete-folder-dialog`).
-    deleteFolder: async (folderId) => {
-      const path = folderPath(workspaceId, folderId)
-      allowWrite({ folderId })
-      const meta = deps.getFolderMeta?.(folderId)
-      const baseSeq = deps.getFolderSnapshotSeq?.()
-      if (meta?.serverId) {
-        await inFilesTerms(() =>
-          api().trashFolderById(workspaceId, meta.serverId, {
-            baseRevision: meta.revision,
-            ...(baseSeq !== undefined ? { baseSeq } : {}),
+    deleteFolder: async (folder) => {
+      allowWrite({ folderId: folder.id })
+      const seen = seenFolder(workspaceId, folder)
+      const { trashBatchId } = await changing(() =>
+        inFilesTerms(() =>
+          api().trashFolderById(workspaceId, seen.serverId, {
+            baseRevision: seen.revision,
+            ...(seen.listedSeq !== undefined ? { baseSeq: seen.listedSeq } : {}),
           })
         )
-        pending.remove(folderId)
-      } else if (pending.has(folderId)) {
-        pending.remove(folderId)
-      } else {
-        await inFilesTerms(() =>
-          api().trashFolder(workspaceId, path, baseSeq !== undefined ? { baseSeq } : {})
-        )
-        pending.remove(folderId)
-      }
-      deps.onChanged()
+      )
+      // The answer names the deletion, not the revision it left: the folder does.
+      const trashed = await api()
+        .folder(workspaceId, seen.serverId)
+        .catch(() => null)
+      return trashed && trashBatchId !== undefined && trashed.trashBatchId === trashBatchId
+        ? teamTrashedFolder({ ...trashed, access: trashed.access ?? seen.access })
+        : null
     },
 
     restoreFolder: async (folder: FilesTrashedFolder) => {
       allowWrite({ trashedFolder: folder })
-      const restored = await inFilesTerms(() =>
-        api().restoreFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+      const restored = await changing(() =>
+        restoring(() =>
+          api().restoreFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+        )
       )
-      deps.onChanged()
       return { restoredEntries: restored.restoredEntries }
     },
 
     purgeFolder: async (folder: FilesTrashedFolder) => {
       allowDeleteForever({ trashedFolder: folder })
-      const purged = await inFilesTerms(() =>
-        api().purgeFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+      const purged = await changing(() =>
+        inFilesTerms(() =>
+          api().purgeFolder(workspaceId, folder.id, { baseRevision: folder.revision })
+        )
       )
-      deps.onChanged()
       return { purgedEntries: purged.purgedEntries }
     },
 
@@ -610,12 +593,13 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     promoteVersion: async (entry, version) => {
       const team = teamOf(entry)
       allowWrite({ entries: [entry] })
-      await inFilesTerms(() =>
-        api().promote(team.workspaceId, team.entryId, version.id, {
-          baseVersionId: team.version.id,
-        })
+      await changing(() =>
+        inFilesTerms(() =>
+          api().promote(team.workspaceId, team.entryId, version.id, {
+            baseVersionId: team.version.id,
+          })
+        )
       )
-      deps.onChanged()
     },
   }
 }

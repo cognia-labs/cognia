@@ -187,6 +187,17 @@ describe("reading team files", () => {
       ["folder", "reports/old/"],
       ["file", "reports/q3.csv"],
     ])
+    // An empty folder is a folder; a path with none at it is a mistake to name.
+    server.seedFolder(DESIGN.id, "hollow")
+    expect(await call(T.list, { location: "team:Design/hollow/" })).toMatchObject({
+      ok: true,
+      folder: "hollow/",
+      items: [],
+    })
+    expect(await call(T.list, { location: "team:Design/nowhere/" })).toMatchObject({
+      ok: false,
+      code: "not_found",
+    })
     const agents = await call(T.list, { location: "team:ws_design/reports/", view: "agent" })
     expect(
       (agents.items as { path: string; uploadedBy: string }[]).map((item) => item.path)

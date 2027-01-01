@@ -386,7 +386,7 @@ it("has no pull to refresh over this device's own live library", () => {
 
 describe("in a team files place (ADR-0262 S5)", () => {
   const held = (reason: string, remedy: "none" | "desktop" = "none") => ({ reason, remedy })
-  function renderTeam(trash = false) {
+  function renderTeam(trash = false, source: Partial<FilesBackend["source"]> = {}, deletes = false) {
     const team: FilesBackend = {
       source: {
         entries: [
@@ -415,6 +415,7 @@ describe("in a team files place (ADR-0262 S5)", () => {
             updatedAt: 1,
           },
         ],
+        ...source,
       },
       ops: {
         ...createRemoteFilesOps({ client: {} as never, imageLimit: () => 60, onChanged: () => {} }),
@@ -425,7 +426,7 @@ describe("in a team files place (ADR-0262 S5)", () => {
           open: "preview",
           workspaceFiles: true,
           write: held("team-files-phone", "desktop"),
-          deleteForever: held("team-files-phone", "desktop"),
+          deleteForever: deletes || held("team-files-phone", "desktop"),
         },
       },
     }
@@ -445,6 +446,15 @@ describe("in a team files place (ADR-0262 S5)", () => {
     expect(list().getByText("plan.pdf")).toBeInTheDocument()
     expect(list().queryByText("artifact:local")).toBeNull()
     expect(screen.getByTestId("files-breadcrumb")).toHaveTextContent("DesignDocs")
+  })
+
+  it("lists the folders in a Trash, and lets one that holds nothing else be emptied (F11)", () => {
+    const folder = { id: "f_1", name: "Plans", path: "Plans", trashedAt: 5, revision: 2 }
+    renderTeam(true, { entries: [], trashedFolders: [folder] }, true)
+    expect(screen.getByTestId("files-trashed-folder-f_1")).toHaveTextContent("Plans")
+    expect(screen.queryByTestId("files-empty")).toBeNull()
+    expect(screen.queryByTestId("files-mobile-list")).toBeNull()
+    expect(screen.getByRole("button", { name: "Empty Trash" })).toBeEnabled()
   })
 
   it("keeps Empty Trash inert on a phone", () => {

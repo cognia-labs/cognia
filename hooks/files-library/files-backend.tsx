@@ -31,6 +31,7 @@ import { documentDraftOf } from "@/lib/files-library/document-draft"
 import {
   createLocalFilesOps,
   type FilesFolderMeta,
+  type FilesFolderRef,
   type FilesOps,
   type FilesTrashedFolder,
 } from "@/lib/files-library/ops"
@@ -56,7 +57,7 @@ export interface FilesSource {
    * disk content, or a paired device's titles-only entries.
    */
   contentMatches?: ReadonlySet<string>
-  /** Match snippets (`entry.key -> snippet`) for the active search query. */
+  /** What a match is shown with, by entry key or folder id: a snippet, or where it is. */
   searchSnippets?: ReadonlyMap<string, string>
   /** True when the host's body search stopped at its hit ceiling (`limit`). */
   searchTruncated?: boolean
@@ -75,10 +76,11 @@ export interface FilesSource {
   /** The last read failed; the page offers Retry. */
   error?: string
   /**
-   * Folders made here that hold nothing yet and so exist only on this page
-   * (a team folder is a path prefix, ADR-0262); the page labels them.
+   * The folders the search matched, wherever they are; the view lists these in
+   * place of the subfolders of the place. Absent where the search is not the
+   * library's own.
    */
-  pendingFolderIds?: ReadonlySet<string>
+  foundFolders?: readonly LibraryFolder[]
   /** Persistent folder metadata keyed by `LibraryFolder.id`. */
   folderMeta?: ReadonlyMap<string, FilesFolderMeta>
   /** Trashed persistent folders available for whole-folder restore or purge. */
@@ -142,6 +144,15 @@ export function useFilesOps(): FilesOps {
 
 export function useFilesBackendContext(): FilesBackend | null {
   return useContext(FilesBackendContext)
+}
+
+/** `folder` as it is listed now, for an action to hold on to from here on. */
+export function useFilesFolderRef({
+  id,
+  name,
+}: Pick<LibraryFolder, "id" | "name">): FilesFolderRef {
+  const seen = useContext(FilesBackendContext)?.source.folderMeta?.get(id)
+  return useMemo(() => ({ id, name, ...(seen ? { seen } : {}) }), [id, name, seen])
 }
 
 /** The loader for one entry's image bytes, when they live on another device. */

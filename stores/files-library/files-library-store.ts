@@ -9,6 +9,8 @@ import { persist } from "zustand/middleware"
 import { DEFAULT_FILES_LENS, DEFAULT_FILES_SECTION } from "@/lib/files-library/deep-link"
 import type { LibrarySmartCollection } from "@/lib/db/files-library-types"
 import { FILES_FORMATS, type FilesFormat } from "@/lib/files-library/format"
+import type { FilesFolderRef } from "@/lib/files-library/ops"
+import { folderSection } from "@/lib/files-library/team-section"
 import {
   FILES_LENSES,
   FILES_MODIFIED_WITHIN,
@@ -25,9 +27,9 @@ import type { TeamShareAccessTarget } from "@/types/modules/ports/team-files"
 
 export type FilesViewMode = "grid" | "list"
 
-/** A folder dialog: create under `parentId`, or rename `folderId`. */
+/** A folder dialog: create under `parentId`, or rename `folder`. */
 export type FilesFolderDialog =
-  { mode: "create"; parentId: string } | { mode: "rename"; folderId: string; name: string } | null
+  { mode: "create"; parentId: string } | { mode: "rename"; folder: FilesFolderRef } | null
 
 /** A Smart Collection dialog: save current query as new, or rename/update an existing one. */
 export type FilesCollectionDialog =
@@ -87,10 +89,10 @@ interface FilesLibraryState {
   deleteForeverTarget: string[] | null
   emptyTrashOpen: boolean
   folderDialog: FilesFolderDialog
-  /** Folder id the move-folder dialog acts on. */
-  moveFolderTarget: string | null
-  /** Folder id the delete-folder confirmation acts on. */
-  deleteFolderTarget: string | null
+  /** The folder the move-folder dialog acts on, as it was when that opened. */
+  moveFolderTarget: FilesFolderRef | null
+  /** The folder the delete-folder confirmation acts on, as it was when that opened. */
+  deleteFolderTarget: FilesFolderRef | null
   /** Entry key the "Save as template" dialog saves. */
   saveTemplateTarget: string | null
   /** Entry keys the share dialog shares as one link. */
@@ -112,6 +114,8 @@ interface FilesLibraryState {
   setTemplatesCollapsed: (collapsed: boolean) => void
   /** Changing place closes the preview. */
   setSection: (section: FilesSection) => void
+  /** Go into a folder from the list, and out of the search that found it. */
+  openFolder: (folderId: string) => void
   setLens: (lens: FilesLens) => void
   setSearch: (search: string) => void
   setTeamSearchScope: (scope: "workspace" | "org") => void
@@ -127,9 +131,9 @@ interface FilesLibraryState {
   setEmptyTrashOpen: (open: boolean) => void
   openFolderDialog: (dialog: Exclude<FilesFolderDialog, null>) => void
   closeFolderDialog: () => void
-  openMoveFolder: (folderId: string) => void
+  openMoveFolder: (folder: FilesFolderRef) => void
   closeMoveFolder: () => void
-  openDeleteFolder: (folderId: string) => void
+  openDeleteFolder: (folder: FilesFolderRef) => void
   closeDeleteFolder: () => void
   openSaveTemplate: (key: string) => void
   closeSaveTemplate: () => void
@@ -167,7 +171,7 @@ const PERSISTED_DEFAULTS: Persisted = {
 
 export const useFilesLibraryStore = create<FilesLibraryState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...PERSISTED_DEFAULTS,
 
       section: DEFAULT_FILES_SECTION,
@@ -218,6 +222,11 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
             ? { lens: DEFAULT_FILES_LENS }
             : {}),
         })),
+      openFolder: (folderId) => {
+        get().setFolderExpanded(folderId, true)
+        get().setSection(folderSection(folderId))
+        set({ search: "" })
+      },
       setLens: (lens) =>
         set((state) =>
           (state.section.kind === "team" && lens === "favorites") || state.lens === lens

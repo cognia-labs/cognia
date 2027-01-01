@@ -101,7 +101,7 @@ export function createRemoteFilesOps({
     },
     moveToFolder: (entries, folderId) =>
       changed(client.move(keysOf(entries), folderId, imageLimit())),
-    trash: (entries) => changed(client.trash(keysOf(entries), imageLimit())),
+    trash: (entries) => changed(client.trash(keysOf(entries), imageLimit())).then(() => entries),
     restore: (entries) => changed(client.restore(entries, imageLimit())),
     purge: (entries) => changed(client.purge(entries, imageLimit())),
     touch: (entry) => client.touch(entry.key, imageLimit()),
@@ -199,10 +199,11 @@ export function createRemoteFilesOps({
       return { sessionId: result.sessionId, how: result.how }
     },
     createFolder: (name, parentId) => changed(client.createFolder(name, parentId)),
-    renameFolder: (folderId, name) => changed(client.renameFolder(folderId, name)),
-    moveFolder: (folderId, parentId) => changed(client.moveFolder(folderId, parentId)),
+    renameFolder: (folder, name) => changed(client.renameFolder(folder.id, name)),
+    moveFolder: (folder, parentId) => changed(client.moveFolder(folder.id, parentId)),
     setFolderStyle: (folderId, style) => changed(client.setFolderStyle(folderId, style)),
-    deleteFolder: (folderId, mode) => changed(client.deleteFolder(folderId, mode === "cascade")),
+    deleteFolder: (folder, mode) =>
+      changed(client.deleteFolder(folder.id, mode === "cascade")).then(() => null),
     saveCollection: (draft) => {
       if (!client.saveCollection) throw new FilesRemoteError("files_remote_invalid_request")
       return changed(client.saveCollection(draft))

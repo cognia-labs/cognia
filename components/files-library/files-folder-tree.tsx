@@ -21,6 +21,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useFilesFolderRef } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { childLibraryFolders } from "@/lib/files-library/folder-tree"
@@ -97,7 +98,7 @@ function FilesFolderTreeNode({
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
   const menu = useFilesFolderMenu(folder, actions)
   const drop = useFilesFolderDrop(folder.id)
-  const drag = useFilesFolderDrag(folder.id)
+  const drag = useFilesFolderDrag(useFilesFolderRef(folder))
   const hasChildren = folders.some((candidate) => candidate.parentFolderId === folder.id)
   const current = section.kind === "folder" && section.folderId === folder.id
 

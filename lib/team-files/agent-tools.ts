@@ -45,6 +45,7 @@ import type {
 import { retryingTransport, TeamFilesClient } from "./client"
 import { downloadTeamFile, TeamFileIntegrityError } from "./download"
 import { isTeamFilesError } from "./errors"
+import { teamFolderExists } from "./folders"
 import {
   joinTeamPath,
   parseTeamLocation,
@@ -538,6 +539,9 @@ export async function runTeamFilesTool(
           limit,
           ...(cursor ? { cursor } : {}),
         })
+        if (!(await teamFolderExists(client, workspace.id, at.path, { listed: page }))) {
+          throw new ToolFailure("not_found", `no folder at ${at.path}`)
+        }
         return {
           ok: true,
           workspace: { id: workspace.id, name: workspace.name },

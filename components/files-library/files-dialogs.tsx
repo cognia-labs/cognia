@@ -354,7 +354,7 @@ export function FilesDialogs({ entries, folders, actions, onDeleted }: FilesDial
       <FilesTrashDialogs entries={entries} actions={actions} onDeleted={onDeleted} />
       <FilesFolderDialog />
       <FilesMoveFolderDialog folders={folders} actions={actions} />
-      <FilesDeleteFolderDialog folders={folders} />
+      <FilesDeleteFolderDialog folders={folders} actions={actions} />
       <FilesTagsDialog entries={entries} actions={actions} />
       <FilesCollectionDialog actions={actions} />
       <FilesUploadConflictDialog />

@@ -108,6 +108,27 @@ it("keeps the dialog open when the rename is refused, and closes on an unchanged
   expect(a.rename).toHaveBeenCalledTimes(1)
 })
 
+it("renames the item it was opened on, as it was then", async () => {
+  const a = actions()
+  const team = {
+    workspaceId: "ws_a",
+    entryId: "tfe_1",
+    path: "Docs/Parser",
+    revision: 3,
+    version: { id: "tfv_1", byteLength: 1, sha256: "", mediaType: "text/plain" },
+  }
+  const atOpen = entry({ key: "team:ws_a:tfe_1", kind: "upload", ownedByFiles: true, team })
+  useFilesLibraryStore.setState({ renameTarget: atOpen.key })
+  const { rerender } = render(<FilesRenameDialog entries={[atOpen]} actions={a} />)
+  // Somebody else changes it, then a narrowed list drops it: the dialog stays.
+  const since = { ...atOpen, title: "Other", team: { ...team, revision: 4 } }
+  rerender(<FilesRenameDialog entries={[since]} actions={a} />)
+  rerender(<FilesRenameDialog entries={[]} actions={a} />)
+  const user = userEvent.setup()
+  await user.type(screen.getByLabelText("Name"), " 2{Enter}")
+  await waitFor(() => expect(a.rename).toHaveBeenCalledWith(atOpen, "Parser 2"))
+})
+
 it("cannot save an empty name", async () => {
   const e = entry()
   useFilesLibraryStore.setState({ renameTarget: e.key })

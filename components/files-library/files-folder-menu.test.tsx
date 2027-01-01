@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
-import { createLocalFilesOps } from "@/lib/files-library/ops"
+import { createLocalFilesOps, type FilesFolderMeta } from "@/lib/files-library/ops"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useFilesFolderMenu } from "./files-folder-menu"
 import { FilesMenuNodes } from "./files-menu"
@@ -68,15 +68,20 @@ it("renames, moves, and asks before deleting (G02)", async () => {
   await user.click(screen.getByRole("menuitem", { name: "Rename folder" }))
   expect(useFilesLibraryStore.getState().folderDialog).toEqual({
     mode: "rename",
-    folderId: "lbf_a",
-    name: "Specs",
+    folder: { id: "lbf_a", name: "Specs" },
   })
   user = await open()
   await user.click(screen.getByRole("menuitem", { name: "Move folder…" }))
-  expect(useFilesLibraryStore.getState().moveFolderTarget).toBe("lbf_a")
+  expect(useFilesLibraryStore.getState().moveFolderTarget).toEqual({
+    id: "lbf_a",
+    name: "Specs",
+  })
   user = await open()
   await user.click(screen.getByRole("menuitem", { name: "Delete folder" }))
-  expect(useFilesLibraryStore.getState().deleteFolderTarget).toBe("lbf_a")
+  expect(useFilesLibraryStore.getState().deleteFolderTarget).toEqual({
+    id: "lbf_a",
+    name: "Specs",
+  })
 })
 
 it("picks a color (marking the current one) and an icon", async () => {
@@ -114,9 +119,23 @@ describe("a team folder (ADR-0262 S5)", () => {
     createdAt: 1,
     updatedAt: 1,
   }
+  const seen: FilesFolderMeta = {
+    serverId: "tff_1",
+    path: "Docs",
+    revision: 4,
+    listedSeq: 9,
+    restricted: false,
+    canAccess: true,
+  }
   function TeamMenu({ write = true }: { write?: true | Held }) {
     const backend = {
-      source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+      source: {
+        entries: [],
+        imagesTruncated: false,
+        loadMoreImages: () => {},
+        folders: [],
+        folderMeta: new Map([[teamFolder.id, seen]]),
+      },
       ops: {
         ...createLocalFilesOps(),
         mode: "team" as const,
@@ -152,9 +171,20 @@ describe("a team folder (ADR-0262 S5)", () => {
     expect(color).toHaveAttribute("aria-disabled", "true")
     expect(color).toHaveTextContent("Not for team files yet")
     await user.click(screen.getByRole("menuitem", { name: "Rename folder" }))
-    expect(useFilesLibraryStore.getState().folderDialog).toMatchObject({
+    expect(useFilesLibraryStore.getState().folderDialog).toEqual({
       mode: "rename",
-      folderId: "team-folder:ws_a:Docs",
+      folder: { id: "team-folder:ws_a:Docs", name: "Docs", seen },
+    })
+  })
+
+  it("asks to delete the folder as it is listed when it is chosen (F02)", async () => {
+    render(<TeamMenu />)
+    const user = await open()
+    await user.click(screen.getByRole("menuitem", { name: "Delete folder" }))
+    expect(useFilesLibraryStore.getState().deleteFolderTarget).toEqual({
+      id: "team-folder:ws_a:Docs",
+      name: "Docs",
+      seen,
     })
   })
 

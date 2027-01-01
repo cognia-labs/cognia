@@ -16,6 +16,7 @@ import path from "node:path"
 import { type TeamFilesClient } from "@/lib/team-files/client"
 import { downloadTeamFile, TeamFileIntegrityError } from "@/lib/team-files/download"
 import { TeamFilesError } from "@/lib/team-files/errors"
+import { teamFolderExists } from "@/lib/team-files/folders"
 import { joinTeamPath, normalizeTeamPath, teamPathKey } from "@/lib/team-files/location"
 import {
   hashTeamFileSource,
@@ -70,27 +71,6 @@ export interface UploadPlan {
   skipped: LocalTreeSkip[]
   /** Local names the server would refuse (a control character, too long, …). */
   invalid: { localPath: string; error: Error }[]
-}
-
-/** Whether there is a folder at `folder`, with or without anything in it. */
-export async function teamFolderExists(
-  client: TeamFilesClient,
-  workspaceId: string,
-  folder: string
-): Promise<boolean> {
-  if (!folder) return true
-  const page = await client.list(workspaceId, { prefix: folder, limit: 1 })
-  if (page.items.length > 0) return true
-  // A listing says nothing about an empty folder; the folder around it does.
-  const key = teamPathKey(folder)
-  const parent = folder.slice(0, Math.max(folder.lastIndexOf("/"), 0))
-  for await (const item of client.listAll(workspaceId, {
-    foldersOnly: true,
-    ...(parent ? { prefix: parent } : {}),
-  })) {
-    if (item.kind === "folder" && teamPathKey(item.path) === key) return true
-  }
-  return false
 }
 
 /**

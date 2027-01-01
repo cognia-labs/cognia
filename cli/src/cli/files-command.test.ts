@@ -425,6 +425,15 @@ describe("filesCommand", () => {
       expect(text(server.read(DESIGN, "copy.txt"))).toBe("first")
       expect((await run(["restore", "team:Design/a.txt"])).code).toBe(FILES_EXIT.notFound)
 
+      // What it restores is the copy it read, not one a teammate changed since.
+      const copy = server.live(DESIGN, "copy.txt")!
+      await run(["rm", "team:Design/copy.txt"])
+      server.beforeNext(/\/restore$/, () => {
+        server.entries.get(copy.id)!.entry.revision += 1
+      })
+      expect((await run(["restore", "team:Design/copy.txt"])).code).toBe(FILES_EXIT.conflict)
+      expect(server.live(DESIGN, "copy.txt")).toBeNull()
+
       server.seed(DESIGN, "Docs/x.txt", bytes("x"))
       expect((await run(["rm", "team:Design/Docs"])).code).toBe(FILES_EXIT.usage)
       const folder = await run(["rm", "team:Design/Docs", "--recursive"])
@@ -436,6 +445,13 @@ describe("filesCommand", () => {
     it("treats a folder with nothing in it as the folder it is", async () => {
       server.seedFolder(DESIGN, "Empty")
       expect((await run(["stat", "team:Design/empty"])).code).toBe(FILES_EXIT.ok)
+      const listed = await run(["ls", "team:Design/Empty"])
+      expect(listed.code).toBe(FILES_EXIT.ok)
+      expect(listed.out()).toContain("team:Design/Empty has no files.")
+      expect((await run(["ls", "team:Design/Empty/", "--json"])).json()).toMatchObject({
+        prefix: "Empty",
+        items: [],
+      })
       server.seed(DESIGN, "a.txt", bytes("a"))
       await run(["mv", "team:Design/a.txt", "team:Design/Empty"])
       expect(server.live(DESIGN, "Empty/a.txt")).not.toBeNull()

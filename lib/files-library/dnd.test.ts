@@ -9,12 +9,16 @@ import {
   resolveFilesDrop,
   snapChipToPointer,
 } from "./dnd"
+import type { FilesFolderRef } from "./ops"
 import { teamFolderId } from "./team-section"
 import type { FilesEntry } from "./types"
 
 function folder(id: string, parentFolderId = "root"): LibraryFolder {
   return { id, name: id, parentFolderId, createdAt: 1, updatedAt: 1 }
 }
+
+/** A folder as the drag took it. */
+const ref = (id: string): FilesFolderRef => ({ id, name: id })
 
 // root ─ a ─ b ─ c
 //      └ d
@@ -67,7 +71,7 @@ describe("resolveFilesDrop", () => {
     expect(resolveFilesDrop({ type: "items", keys: ["artifact:1"] }, null, context)).toEqual({
       action: "none",
     })
-    expect(resolveFilesDrop({ type: "folder", folderId: "a" }, null, context)).toEqual({
+    expect(resolveFilesDrop({ type: "folder", folder: ref("a") }, null, context)).toEqual({
       action: "none",
     })
   })
@@ -138,27 +142,27 @@ describe("resolveFilesDrop", () => {
     it("re-parents a folder onto another folder", () => {
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "c" },
+          { type: "folder", folder: ref("c") },
           { type: "folder", folderId: "d" },
           context
         )
-      ).toEqual({ action: "move-folder", folderId: "c", parentId: "d" })
+      ).toEqual({ action: "move-folder", folder: ref("c"), parentId: "d" })
     })
 
     it("moves a nested folder to the root", () => {
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "b" },
+          { type: "folder", folder: ref("b") },
           { type: "folder", folderId: "root" },
           context
         )
-      ).toEqual({ action: "move-folder", folderId: "b", parentId: "root" })
+      ).toEqual({ action: "move-folder", folder: ref("b"), parentId: "root" })
     })
 
     it("refuses a drop onto itself", () => {
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "a" },
+          { type: "folder", folder: ref("a") },
           { type: "folder", folderId: "a" },
           context
         )
@@ -168,14 +172,14 @@ describe("resolveFilesDrop", () => {
     it("refuses a no-op onto its current parent", () => {
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "b" },
+          { type: "folder", folder: ref("b") },
           { type: "folder", folderId: "a" },
           context
         )
       ).toEqual({ action: "none" })
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "a" },
+          { type: "folder", folder: ref("a") },
           { type: "folder", folderId: "root" },
           context
         )
@@ -185,14 +189,14 @@ describe("resolveFilesDrop", () => {
     it("refuses a move into its own subtree", () => {
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "a" },
+          { type: "folder", folder: ref("a") },
           { type: "folder", folderId: "c" },
           context
         )
       ).toEqual({ action: "none" })
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "a" },
+          { type: "folder", folder: ref("a") },
           { type: "folder", folderId: "b" },
           context
         )
@@ -201,11 +205,11 @@ describe("resolveFilesDrop", () => {
 
     it("does nothing for the Trash or an unknown folder", () => {
       expect(
-        resolveFilesDrop({ type: "folder", folderId: "a" }, { type: "trash" }, context)
+        resolveFilesDrop({ type: "folder", folder: ref("a") }, { type: "trash" }, context)
       ).toEqual({ action: "none" })
       expect(
         resolveFilesDrop(
-          { type: "folder", folderId: "missing" },
+          { type: "folder", folder: ref("missing") },
           { type: "folder", folderId: "d" },
           context
         )
@@ -320,22 +324,49 @@ describe("resolveFilesDrop across team files (ADR-0262 S5)", () => {
     const docs = teamFolderId("ws_a", "Docs")
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: docs },
+        { type: "folder", folder: ref(docs) },
         { type: "folder", folderId: teamFolderId("ws_a", "Media") },
         teamContext
       )
-    ).toEqual({ action: "move-folder", folderId: docs, parentId: teamFolderId("ws_a", "Media") })
+    ).toEqual({ action: "move-folder", folder: ref(docs), parentId: teamFolderId("ws_a", "Media") })
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: docs },
+        { type: "folder", folder: ref(docs) },
         { type: "folder", folderId: teamFolderId("ws_a", "Docs/Old") },
         teamContext
       )
     ).toEqual({ action: "none" })
+    // It is in the workspace's root already.
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folder: ref(docs) },
+        { type: "folder", folderId: teamFolderId("ws_a", "") },
+        teamContext
+      )
+    ).toEqual({ action: "none" })
+    // One that a search found is in no listed folder, and still moves as it was seen.
+    const found: FilesFolderRef = {
+      id: teamFolderId("ws_a", "Deep/Found"),
+      name: "Found",
+      seen: {
+        serverId: "tff_1",
+        path: "Deep/Found",
+        revision: 3,
+        restricted: false,
+        canAccess: true,
+      },
+    }
+    expect(
+      resolveFilesDrop(
+        { type: "folder", folder: found },
+        { type: "folder", folderId: docs },
+        teamContext
+      )
+    ).toEqual({ action: "move-folder", folder: found, parentId: docs })
     // A path under it that is not listed is still below it.
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: docs },
+        { type: "folder", folder: ref(docs) },
         { type: "folder", folderId: teamFolderId("ws_a", "Docs/Unlisted") },
         teamContext
       )
@@ -345,21 +376,21 @@ describe("resolveFilesDrop across team files (ADR-0262 S5)", () => {
   it("never moves a folder between a workspace and this library or another workspace", () => {
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: teamFolderId("ws_a", "Docs") },
+        { type: "folder", folder: ref(teamFolderId("ws_a", "Docs")) },
         { type: "folder", folderId: "d" },
         teamContext
       )
     ).toEqual({ action: "none" })
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: "d" },
+        { type: "folder", folder: ref("d") },
         { type: "folder", folderId: teamFolderId("ws_a", "Media") },
         teamContext
       )
     ).toEqual({ action: "none" })
     expect(
       resolveFilesDrop(
-        { type: "folder", folderId: teamFolderId("ws_b", "Docs") },
+        { type: "folder", folder: ref(teamFolderId("ws_b", "Docs")) },
         { type: "folder", folderId: teamFolderId("ws_a", "Media") },
         teamContext
       )

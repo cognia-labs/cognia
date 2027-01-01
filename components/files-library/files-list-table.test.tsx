@@ -145,10 +145,28 @@ it("disables select-all for an empty view", () => {
   expect(screen.getByRole("checkbox", { name: "Select all" })).toBeDisabled()
 })
 
-it("says a folder made on the page is kept once a file is in it (ADR-0262 S5)", () => {
-  const teamFolder = { ...folder, id: "team-folder:ws_a:New", name: "New" }
-  renderTable({ folders: [teamFolder], pendingFolderIds: new Set([teamFolder.id]) })
-  expect(screen.getByTestId("files-folder-pending-team-folder:ws_a:New")).toHaveTextContent(
-    "Kept once a file is in it"
-  )
+it("says where each folder a search found is, and which are restricted (F07)", () => {
+  const found = (path: string) => ({
+    ...folder,
+    id: `team-folder:ws_a:${encodeURIComponent(path)}`,
+    name: "Archive",
+  })
+  const [design, sales] = [found("Design/Archive"), found("Sales/Archive")]
+  renderTable({
+    folders: [design, sales],
+    searchSnippets: new Map([
+      [design.id, "Design"],
+      [sales.id, "Sales"],
+    ]),
+    folderMeta: new Map([
+      [
+        sales.id,
+        { serverId: "f2", path: "Sales/Archive", revision: 1, restricted: true, canAccess: true },
+      ],
+    ]),
+  })
+  const rows = screen.getAllByRole("row").slice(1)
+  expect(rows[0]).toHaveTextContent("ArchiveDesign")
+  expect(rows[0]).not.toHaveTextContent("Restricted")
+  expect(rows[1]).toHaveTextContent("ArchiveSalesRestricted")
 })

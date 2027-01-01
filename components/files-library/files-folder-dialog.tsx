@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -35,9 +34,8 @@ export function folderErrorKey(error: unknown, has: (key: string) => boolean): s
  * Create a folder (at the top level or inside another), or rename one, in
  * the library the page manages (this device's, or a paired host's).
  *
- * In a team files place (ADR-0262) a new folder exists only on this page
- * until something is put in it, and the dialog says so. Renaming the team
- * folder in view keeps the view on it at its new path.
+ * Renaming the team folder in view (ADR-0262) keeps the view on it at its new
+ * path.
  */
 export function FilesFolderDialog() {
   const t = useTranslations("files")
@@ -48,10 +46,11 @@ export function FilesFolderDialog() {
   const dialogKey = dialog
     ? dialog.mode === "create"
       ? `c:${dialog.parentId}`
-      : `r:${dialog.folderId}`
+      : `r:${dialog.folder.id}`
     : ""
   const [draft, setDraft] = useState<{ for: string; name: string } | null>(null)
-  const name = draft?.for === dialogKey ? draft.name : dialog?.mode === "rename" ? dialog.name : ""
+  const name =
+    draft?.for === dialogKey ? draft.name : dialog?.mode === "rename" ? dialog.folder.name : ""
   const [busy, setBusy] = useState(false)
 
   const submit = async () => {
@@ -63,8 +62,8 @@ export function FilesFolderDialog() {
         // The new folder shows under its parent in the sidebar tree.
         if (dialog.parentId !== ROOT_LIBRARY_FOLDER_ID) setFolderExpanded(dialog.parentId, true)
       } else {
-        await ops.renameFolder(dialog.folderId, name)
-        const team = parseTeamFolderId(dialog.folderId)
+        await ops.renameFolder(dialog.folder, name)
+        const team = parseTeamFolderId(dialog.folder.id)
         if (team) {
           const parent = teamParentPath(team.path)
           const to = parent ? `${parent}/${name.trim()}` : name.trim()
@@ -77,6 +76,8 @@ export function FilesFolderDialog() {
       setDraft(null)
     } catch (error) {
       toast.error(t(folderErrorKey(error, (key) => t.has(key))))
+      // The folder is not as it was when this opened: trying again here cannot work.
+      if ((error as { code?: unknown } | null)?.code === "team_files_folder_changed") close()
     } finally {
       setBusy(false)
     }
@@ -98,11 +99,6 @@ export function FilesFolderDialog() {
                 ? t("folderDialog.renameTitle")
                 : t("folderDialog.createTitle")}
             </DialogTitle>
-            {dialog?.mode === "create" && parseTeamFolderId(dialog.parentId) ? (
-              <DialogDescription data-testid="files-folder-team-hint">
-                {t("team.newFolderHint")}
-              </DialogDescription>
-            ) : null}
           </DialogHeader>
           <div className="flex flex-col gap-2">
             <Label htmlFor="files-folder-name">{t("folderDialog.nameLabel")}</Label>

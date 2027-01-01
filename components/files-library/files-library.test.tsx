@@ -514,41 +514,6 @@ describe("in a team files place (ADR-0262 S5)", () => {
     expect(screen.getByRole("button", { name: "Empty Trash" })).toBeDisabled()
   })
 
-  it("offers on each trashed folder what that folder takes (F04)", () => {
-    const folder = { name: "Old", path: "Old", trashedAt: 1, revision: 1 }
-    const locked = { ...folder, id: "f_read", access: "read" as const }
-    const open = { ...folder, id: "f_write", access: "write" as const }
-    __setPortForTesting(
-      "team-files",
-      teamPort(
-        {},
-        {
-          source: { trashedFolders: [locked, open] },
-          ops: {
-            capabilitiesOf: (target) => ({
-              ...createLocalFilesOps().capabilities,
-              ...("trashedFolder" in target && target.trashedFolder.access === "read"
-                ? { write: held("team-files-read-access") }
-                : {}),
-              deleteForever: held("team-files-maintainer"),
-            }),
-          },
-        }
-      )
-    )
-    useFilesLibraryStore.setState({
-      section: { kind: "team", workspaceId: "ws_a", path: "", trash: true },
-    })
-    render(<FilesLibrary />)
-    expect(screen.getByTestId("files-restore-folder-f_read")).toBeDisabled()
-    expect(screen.getByTestId("files-restore-folder-f_read")).toHaveAttribute(
-      "title",
-      "You can read this but not change it"
-    )
-    expect(screen.getByTestId("files-restore-folder-f_write")).toBeEnabled()
-    expect(screen.getByTestId("files-purge-folder-f_write")).toBeDisabled()
-  })
-
   it("asks before a trashed folder is deleted for everyone", async () => {
     const folder = { id: "f_old", name: "Old", path: "Old", trashedAt: 1, revision: 1 }
     __setPortForTesting("team-files", teamPort({}, { source: { trashedFolders: [folder] } }))
@@ -557,7 +522,11 @@ describe("in a team files place (ADR-0262 S5)", () => {
     })
     render(<FilesLibrary />)
     const user = userEvent.setup()
-    await user.click(screen.getByTestId("files-purge-folder-f_old"))
+    expect(screen.getByRole("button", { name: "Empty Trash" })).toBeEnabled()
+    // By the keyboard: without layout the pane's resize handle takes every pointer press.
+    screen.getByTestId("files-trashed-folder-menu-f_old").focus()
+    await user.keyboard("{Enter}")
+    await user.click(await screen.findByTestId("files-purge-folder-f_old"))
     expect(actions.purgeFolder).not.toHaveBeenCalled()
     await user.click(await screen.findByTestId("files-delete-folder-confirm"))
     expect(actions.purgeFolder).toHaveBeenCalledWith(folder)

@@ -127,6 +127,11 @@ export interface TeamFileListPage {
   unchanged?: boolean
   /** What the reader may do in the listed place itself. */
   access?: TeamFileAccess
+  /**
+   * The folder at `prefix` itself. Absent at the workspace root, where no live
+   * folder is there, and where the reader may not see it.
+   */
+  folder?: TeamFileFolder
 }
 
 export interface TeamFileVersionsPage {
@@ -204,14 +209,32 @@ export interface TeamFileFolderMoved {
   moved: number
 }
 
+/** A folder in the Trash, with what restoring or deleting it takes along (itself not counted). */
+export interface TeamFileTrashedFolder extends TeamFileFolder {
+  entryCount: number
+  folderCount: number
+}
+
 export interface TeamFileTrashPage {
   items: TeamFileEntry[]
-  folders?: TeamFileFolder[]
+  folders?: TeamFileTrashedFolder[]
   nextCursor?: string
+}
+
+/** What a workspace's whole Trash holds at one moment, loaded pages or not. */
+export interface TeamFileTrashSummary {
+  /** Every trashed file, the pinned ones included. */
+  files: number
+  folders: number
+  /** Trashed files a run still pins: emptying the Trash keeps them. */
+  pinned: number
+  /** The moment it was counted. Emptying names it, so nothing trashed later goes too. */
+  asOf: number
 }
 
 export interface TeamFileEmptiedTrash {
   purged: number
+  purgedFolders: number
   /** Trashed entries a run still pins; they stay until unpinned. */
   skippedPinned: number
 }
@@ -342,6 +365,32 @@ export interface TeamFileResourceAccess {
   canManage: boolean
   /** The innermost restricted folder it is in, or is. */
   restrictedFolderId?: string
+}
+
+/** One thing that gives a person access to a file or folder right now. */
+export type TeamFileAccessSource =
+  | {
+      via: "workspace"
+      role: "viewer" | "member" | "maintainer"
+      access: Exclude<TeamFileAccess, "none">
+    }
+  | {
+      via: "grant"
+      grantId: string
+      /** What the grant was given on: the resource itself, or a folder above it. */
+      resourceKind: TeamFileResourceKind
+      resourceId: string
+      path: string
+      access: TeamFileGrantPermission
+      expiresAt?: number
+    }
+
+/** What one person may do with a file or folder, and why. */
+export interface TeamFilePersonAccess {
+  userId: string
+  access: TeamFileAccess
+  /** Strongest first; empty when they have no access. */
+  sources: TeamFileAccessSource[]
 }
 
 /** `closed`: what was asked for was deleted for good before anybody decided. */

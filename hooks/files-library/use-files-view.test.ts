@@ -200,6 +200,27 @@ it("lists child folders only while a folder is in view", () => {
   expect(result.current.childFolders).toEqual([])
 })
 
+it("narrows the folders in view to what a search matches", () => {
+  const folders = [folder("lbf_a", "lbf_root_x", "Alpha"), folder("lbf_b", "lbf_root_x", "Beta")]
+  const { result } = view([], folders)
+  act(() => {
+    useFilesLibraryStore.getState().setSection({ kind: "folder", folderId: "lbf_root_x" })
+    useFilesLibraryStore.getState().setSearch("alp")
+  })
+  expect(result.current.childFolders.map((f) => f.id)).toEqual(["lbf_a"])
+})
+
+it("shows the folders a whole-library search matched in place of the ones in view", () => {
+  const inView = [folder("lbf_plans_here", "lbf_root_x", "Plans")]
+  const found = [folder("lbf_plans_deep", "lbf_deep", "Plans")]
+  const { result } = renderHook(() => useFilesView([], inView, undefined, found))
+  act(() => useFilesLibraryStore.getState().setSection({ kind: "folder", folderId: "lbf_root_x" }))
+  // Until something is searched for, the place shows what is in it.
+  expect(result.current.childFolders).toEqual(inView)
+  act(() => useFilesLibraryStore.getState().setSearch("plans"))
+  expect(result.current.childFolders).toEqual(found)
+})
+
 it("lists the newest few live items as recents", () => {
   const entries = Array.from({ length: FILES_SIDEBAR_RECENTS + 2 }, (_, i) =>
     entry(`artifact:n${i}`, { updatedAt: NOW - (i + 1) * DAY })

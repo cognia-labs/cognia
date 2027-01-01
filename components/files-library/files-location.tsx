@@ -24,6 +24,7 @@ export function FilesLocation({ children }: { children: ReactNode }) {
   const lens = useFilesLibraryStore((s) => s.lens)
   const search = useFilesLibraryStore((s) => s.search)
   const teamSearchScope = useFilesLibraryStore((s) => s.teamSearchScope)
+  const selectedKey = useFilesLibraryStore((s) => s.selectedKey)
   const teamFiles = usePort("team-files")
 
   if (section.kind !== "team") return children
@@ -37,6 +38,7 @@ export function FilesLocation({ children }: { children: ReactNode }) {
       lens={lens}
       search={search}
       searchScope={teamSearchScope}
+      selectedKey={selectedKey}
     >
       {children}
     </teamFiles.Location>

@@ -32,6 +32,7 @@ import path from "node:path"
 
 import { downloadTeamFile, TeamFileIntegrityError } from "@/lib/team-files/download"
 import { TeamFilesError } from "@/lib/team-files/errors"
+import { teamFolderExists } from "@/lib/team-files/folders"
 import {
   formatTeamLocation,
   isTeamLocation,
@@ -76,7 +77,6 @@ import {
   planDownloadTree,
   planUpload,
   stopsTheBatch,
-  teamFolderExists,
   uploadOne,
   type DownloadOutcome,
   type UploadMode,
@@ -743,7 +743,7 @@ async function lsSub(ctx: Ctx): Promise<number> {
   })) {
     items.push(item)
   }
-  if (items.length === 0 && loc.path) {
+  if (items.length === 0 && !(await teamFolderExists(conn.client, ws.id, loc.path))) {
     throw new FilesNotFoundError(t("notFound.folder", { location: where(ws, loc.path) }))
   }
   if (ctx.json) {
@@ -1266,7 +1266,10 @@ async function restoreSub(ctx: Ctx): Promise<number> {
     chosen = matches[0]
     others = matches.slice(1)
   }
-  const restored = await client.restore(ws.id, chosen.id, to)
+  const restored = await client.restore(ws.id, chosen.id, {
+    ...(to ? { path: to } : {}),
+    baseRevision: chosen.revision,
+  })
   if (ctx.json) {
     out.json({ workspace: ws, entry: restored, otherTrashed: others.map((other) => other.id) })
     return FILES_EXIT.ok

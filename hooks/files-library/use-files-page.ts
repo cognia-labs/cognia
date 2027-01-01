@@ -17,8 +17,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import type { LibraryFolder, LibrarySmartCollection } from "@/lib/db/files-library-types"
 import { extractMatchSnippet } from "@/lib/files-library/text-index"
-import { matchesLens, matchesProject, matchesSection } from "@/lib/files-library/filter"
-import type { FilesFolderMeta, FilesOps, FilesTrashedFolder } from "@/lib/files-library/ops"
+import {
+  folderMatchesSearch,
+  matchesLens,
+  matchesProject,
+  matchesSection,
+} from "@/lib/files-library/filter"
+import {
+  heldBackOf,
+  type FilesFolderMeta,
+  type FilesOps,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import { isTrashSection, type FilesEntry } from "@/lib/files-library/types"
 import { type FilesLens, type FilesSection } from "@/types/files-library/places"
 import { hasLocalWorkspaceFiles } from "@/lib/files-library/workspace-files-io"
@@ -102,24 +112,23 @@ export interface FilesPage {
   retrySearch?: () => void
   /** True when the remote body search hit its result cap. */
   searchTruncated?: boolean
-  /** Match snippets (`entry.key -> snippet`) for the active search query. */
+  /** What each match of the active search is shown with, by entry key or folder id. */
   searchSnippets: ReadonlyMap<string, string>
   /**
    * True while searching a place that contains unextracted binary uploads or
    * workspace files whose disk contents cannot be searched from this device.
    */
   searchBounded: boolean
-  /** Folders that exist only on this page until something is put in them. */
-  pendingFolderIds: ReadonlySet<string>
   /** Persistent folder metadata keyed by `LibraryFolder.id`. */
   folderMeta: ReadonlyMap<string, FilesFolderMeta>
   /** Trashed persistent folders for whole-folder restore/purge. */
   trashedFolders: readonly FilesTrashedFolder[]
+  /** The Trash in view holds something, and this person may end it. */
+  canEmptyTrash: boolean
   /** Present when the current folder returned 403 restricted_folder. */
   restrictedFolder?: { workspaceId: string; folderId: string; path: string }
 }
 
-const NO_PENDING: ReadonlySet<string> = new Set()
 const NO_FOLDER_META: ReadonlyMap<string, FilesFolderMeta> = new Map()
 const NO_TRASHED_FOLDERS: readonly FilesTrashedFolder[] = []
 
@@ -160,7 +169,7 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     }),
     [homeFolders, homeCollections, sidebarFacts, away, homeActions, actions]
   )
-  const view = useFilesView(entries, folders, source.contentMatches)
+  const view = useFilesView(entries, folders, source.contentMatches, source.foundFolders)
   const selection = useFilesSelection(view.visible)
 
   const section = useFilesLibraryStore((s) => s.section)
@@ -268,7 +277,13 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     section.kind === "all" ||
     section.kind === "recent" ||
     (section.kind === "group" && section.group === "images")
-  const trashedFolders = source.trashedFolders ?? NO_TRASHED_FOLDERS
+  const trashedFolders = useMemo(
+    () =>
+      (source.trashedFolders ?? NO_TRASHED_FOLDERS).filter((folder) =>
+        folderMatchesSearch(folder, search)
+      ),
+    [source.trashedFolders, search]
+  )
   const hasMore = (visible !== undefined && visible.length > shown) || hasMoreServer
 
   return {
@@ -305,9 +320,11 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
     ops,
     searchBounded,
     searchSnippets,
-    pendingFolderIds: source.pendingFolderIds ?? NO_PENDING,
     folderMeta: source.folderMeta ?? NO_FOLDER_META,
     trashedFolders,
+    canEmptyTrash:
+      (view.trashCount > 0 || (source.trashedFolders ?? NO_TRASHED_FOLDERS).length > 0) &&
+      heldBackOf(ops.capabilities.deleteForever) === null,
     ...(source.restrictedFolder ? { restrictedFolder: source.restrictedFolder } : {}),
     ...(source.refresh ? { refresh: source.refresh } : {}),
     ...(source.error ? { error: source.error } : {}),

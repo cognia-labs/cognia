@@ -15,6 +15,7 @@ import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { entryRecency } from "@/lib/files-library/aggregate"
 import {
   filterFilesEntries,
+  folderMatchesSearch,
   hasActiveFilters,
   matchesSection,
   sortFilesEntries,
@@ -77,8 +78,11 @@ export function placeChildFolders(
 export interface FilesView {
   /** Every entry the view holds, in order (undefined while loading). */
   visible: FilesEntry[] | undefined
-  /** Subfolders of the folder in view; empty outside a folder place. */
-  childFolders: LibraryFolder[]
+  /**
+   * Subfolders of the folder in view, or during a search the ones it matched;
+   * empty outside a folder place.
+   */
+  childFolders: readonly LibraryFolder[]
   /** Newest few by activity, for the sidebar (nothing trashed or removed). */
   recents: FilesEntry[]
   /** A search or filter is narrowing the view. */
@@ -92,7 +96,9 @@ export function useFilesView(
   entries: readonly FilesEntry[] | undefined,
   folders: readonly LibraryFolder[],
   /** Content matches for the search the entries cannot answer themselves. */
-  contentMatches?: ReadonlySet<string>
+  contentMatches?: ReadonlySet<string>,
+  /** The folders a search of the whole library matched, wherever they are. */
+  foundFolders?: readonly LibraryFolder[]
 ): FilesView {
   const now = useMinuteClock()
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
@@ -129,7 +135,14 @@ export function useFilesView(
     contentMatches,
   ])
 
-  const childFolders = useMemo(() => placeChildFolders(folders, section), [folders, section])
+  const childFolders = useMemo(() => {
+    const searching = deferredSearch.trim().length > 0
+    if (searching && foundFolders) return foundFolders
+    const children = placeChildFolders(folders, section)
+    return searching
+      ? children.filter((folder) => folderMatchesSearch(folder, deferredSearch))
+      : children
+  }, [folders, section, foundFolders, deferredSearch])
 
   const { recents, trashCount } = useMemo(() => filesSidebarFacts(entries), [entries])
 

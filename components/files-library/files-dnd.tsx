@@ -40,6 +40,7 @@ import {
   type FilesDragData,
   type FilesDropTarget,
 } from "@/lib/files-library/dnd"
+import type { FilesFolderRef } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 
 interface FilesDndContextValue {
@@ -62,7 +63,7 @@ function dragData(value: unknown): FilesDragData | null {
   if (data.type === "items" && Array.isArray((data as { keys?: unknown }).keys)) {
     return data as FilesDragData
   }
-  if (data.type === "folder" && typeof (data as { folderId?: unknown }).folderId === "string") {
+  if (data.type === "folder" && typeof (data as { folder?: unknown }).folder === "object") {
     return data as FilesDragData
   }
   return null
@@ -95,17 +96,17 @@ export function FilesDndProvider({
         ? ""
         : data.type === "items"
           ? t("items", { count: data.keys.length })
-          : t("folder", {
-              name: folders.find((folder) => folder.id === data.folderId)?.name ?? "",
-            }),
-    [folders, t]
+          : t("folder", { name: data.folder.name }),
+    [t]
   )
 
   const onDragStart = (event: DragStartEvent) => setActive(dragData(event.active.data.current))
 
   const onDragEnd = (event: DragEndEvent) => {
     setActive(null)
-    const drag = dragData(event.active.data.current)
+    // What was picked up, not what its row has become meanwhile: dnd-kit's own
+    // data follows the row's every render.
+    const drag = active
     if (!drag) return
     const outcome = resolveFilesDrop(drag, dropTarget(event.over?.data.current), {
       entries: byKey,
@@ -122,7 +123,7 @@ export function FilesDndProvider({
         void actions.trash(outcome.keys.map((key) => byKey.get(key)!))
         break
       case "move-folder":
-        void actions.moveFolder(outcome.folderId, outcome.parentId)
+        void actions.moveFolder(outcome.folder, outcome.parentId)
         break
       case "none":
         break
@@ -191,10 +192,10 @@ export function useFilesItemDrag(key: string, disabled = false) {
   })
 }
 
-export function useFilesFolderDrag(folderId: string) {
+export function useFilesFolderDrag(folder: FilesFolderRef) {
   return useDraggable({
-    id: `files-drag:folder:${folderId}`,
-    data: { type: "folder", folderId } satisfies FilesDragData,
+    id: `files-drag:folder:${folder.id}`,
+    data: { type: "folder", folder } satisfies FilesDragData,
   })
 }
 

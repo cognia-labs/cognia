@@ -26,7 +26,7 @@ import {
 } from "@/lib/db/files-library-folders"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
-import type { FilesOps } from "@/lib/files-library/ops"
+import { FilesBackendError, type FilesFolderRef, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { FilesFolderDialog } from "./files-folder-dialog"
 
@@ -65,7 +65,7 @@ it("creates a folder under the requested parent and opens the parent in the tree
 
 it("renames, prefilled with the current name", async () => {
   useFilesLibraryStore.setState({
-    folderDialog: { mode: "rename", folderId: "lbf_a", name: "Old" },
+    folderDialog: { mode: "rename", folder: { id: "lbf_a", name: "Old" } },
   })
   const user = userEvent.setup()
   render(<FilesFolderDialog />)
@@ -109,16 +109,19 @@ it("creates in the library the page manages, mapping the host's refusals", async
 })
 
 describe("in a team files place (ADR-0262 S5)", () => {
-  it("says a new team folder stays on the page until a file is put in it", async () => {
+  const docs: FilesFolderRef = {
+    id: "team-folder:ws_a:Docs",
+    name: "Docs",
+    seen: { serverId: "tff_1", path: "Docs", revision: 4, restricted: false, canAccess: true },
+  }
+
+  it("creates a folder in the one in view", async () => {
     const createFolder = jest.fn(async () => "team-folder:ws_a:Docs/New")
     useFilesLibraryStore.setState({
       folderDialog: { mode: "create", parentId: "team-folder:ws_a:Docs" },
       section: { kind: "team", workspaceId: "ws_a", path: "Docs" },
     })
     render(<FilesFolderDialog />, { wrapper: withOps({ createFolder }) })
-    expect(screen.getByTestId("files-folder-team-hint")).toHaveTextContent(
-      "A team folder exists only while it holds a file."
-    )
     const user = userEvent.setup()
     await user.type(screen.getByLabelText("Name"), "New{Enter}")
     await waitFor(() => expect(createFolder).toHaveBeenCalledWith("New", "team-folder:ws_a:Docs"))
@@ -127,7 +130,7 @@ describe("in a team files place (ADR-0262 S5)", () => {
   it("follows the place in view to its new path after a rename", async () => {
     const renameFolder = jest.fn(async () => {})
     useFilesLibraryStore.setState({
-      folderDialog: { mode: "rename", folderId: "team-folder:ws_a:Docs", name: "Docs" },
+      folderDialog: { mode: "rename", folder: docs },
       section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
     })
     render(<FilesFolderDialog />, { wrapper: withOps({ renameFolder }) })
@@ -142,6 +145,19 @@ describe("in a team files place (ADR-0262 S5)", () => {
         path: "Papers/Old",
       })
     )
-    expect(renameFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "Papers")
+    expect(renameFolder).toHaveBeenCalledWith(docs, "Papers")
+  })
+
+  it("closes when the folder it was opened on is not as it was (F02)", async () => {
+    const renameFolder = jest.fn(async () => {
+      throw new FilesBackendError("team_files_folder_changed")
+    })
+    useFilesLibraryStore.setState({ folderDialog: { mode: "rename", folder: docs } })
+    render(<FilesFolderDialog />, { wrapper: withOps({ renameFolder }) })
+    await userEvent.setup().type(screen.getByLabelText("Name"), "2{Enter}")
+    await waitFor(() => expect(useFilesLibraryStore.getState().folderDialog).toBeNull())
+    expect(toast.error).toHaveBeenLastCalledWith(
+      "This folder changed in the meantime, so nothing was done. Review it and try again."
+    )
   })
 })

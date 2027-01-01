@@ -7,6 +7,8 @@
  * - It offers what the server says this person may do (`resourceAccess`).
  *   Somebody who can only read sees who has access and why they cannot add
  *   anyone; a grant can be revoked by whoever gave it, or a Maintainer.
+ * - Taking a grant away ends that grant alone: the dialog then says what the
+ *   person may still do, and through what.
  * - A list that could not be read says so and offers Retry. One that was read
  *   before stays, marked with when it was true.
  */
@@ -48,6 +50,7 @@ import type { TeamShareAccessDialogProps } from "@/types/modules/ports/team-file
 import type { TeamFileGrant, TeamFileGrantPermission, TeamFileRecipient } from "@/types/team-files"
 
 import { AccessRequestReview, type AccessRequestDecision } from "./access-request-review"
+import { RemainingAccess } from "./remaining-access"
 import { ServerList } from "./server-list"
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -170,6 +173,29 @@ export function TeamShareAccessDialog({
       [resource, isMaintainer]
     )
   )
+  /** Whose grant was just taken away, and from what. */
+  const [revoked, setRevoked] = useState<{
+    from: NonNullable<typeof resource>
+    userId: string
+    person: string
+  } | null>(null)
+  const shownRevoked = revoked !== null && revoked.from === resource ? revoked : null
+  const remaining = useServerRead(
+    useMemo(
+      () =>
+        shownRevoked &&
+        (() =>
+          shownRevoked.from.client.personAccess(
+            shownRevoked.from.workspaceId,
+            shownRevoked.userId,
+            {
+              resourceKind: shownRevoked.from.resourceKind,
+              resourceId: shownRevoked.from.resourceId,
+            }
+          )),
+      [shownRevoked]
+    )
+  )
   /** Say why a write failed; a refusal means what it was offered on is out of date. */
   const failed = (error: unknown) => {
     toast.error(errorText(error))
@@ -218,6 +244,7 @@ export function TeamShareAccessDialog({
       toast.success(
         updated.restricted ? t("access.restrictedEnabled") : t("access.restrictedDisabled")
       )
+      remaining.reload()
       onChanged?.()
     } catch (error) {
       failed(error)
@@ -244,6 +271,7 @@ export function TeamShareAccessDialog({
       setRecipientQuery("")
       toast.success(t("access.grantSaved"))
       grants.reload()
+      remaining.reload()
       onChanged?.()
     } catch (error) {
       failed(error)
@@ -252,11 +280,13 @@ export function TeamShareAccessDialog({
     }
   }
 
-  const revoke = async (grantId: string) => {
-    if (!session || !target) return
+  const revoke = async (grant: TeamFileGrant) => {
+    if (!resource) return
+    const userId = grant.granteeUserId
     try {
-      await session.client.revokeGrant(target.workspaceId, grantId)
+      await resource.client.revokeGrant(resource.workspaceId, grant.id)
       toast.success(t("access.grantRevoked"))
+      setRevoked({ from: resource, userId, person: granteeNames.get(userId) ?? userId })
       grants.reload()
       onChanged?.()
     } catch (error) {
@@ -278,6 +308,7 @@ export function TeamShareAccessDialog({
       )
       requests.reload()
       grants.reload()
+      remaining.reload()
       onChanged?.()
     } catch (error) {
       failed(error)
@@ -445,6 +476,14 @@ export function TeamShareAccessDialog({
               </div>
             )}
 
+            {shownRevoked ? (
+              <RemainingAccess
+                person={shownRevoked.person}
+                read={remaining}
+                resourceId={shownRevoked.from.resourceId}
+              />
+            ) : null}
+
             <ServerList
               read={grants}
               testId="team-access-grants"
@@ -482,7 +521,7 @@ export function TeamShareAccessDialog({
                           size="sm"
                           variant="ghost"
                           className="text-destructive hover:text-destructive"
-                          onClick={() => void revoke(grant.id)}
+                          onClick={() => void revoke(grant)}
                           aria-label={t("access.revokeButton")}
                           data-testid={`team-access-grant-revoke-${grant.id}`}
                         >

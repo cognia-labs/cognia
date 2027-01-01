@@ -6,6 +6,7 @@ describe("the team-files manifest", () => {
       "lib/team-files/client.ts",
       "lib/team-files/download.ts",
       "lib/team-files/errors.ts",
+      "lib/team-files/folders.ts",
       "lib/team-files/location.ts",
       "lib/team-files/upload.ts",
     ])
@@ -19,6 +20,7 @@ describe("the team-files manifest", () => {
     expect(teamFilesModule.provides).toEqual([
       { port: "team-files", load: expect.any(Function) },
       { port: "team-file-run-inputs", load: expect.any(Function) },
+      { port: "team-files-queries", load: expect.any(Function) },
     ])
     const loaded = (await teamFilesModule.provides![0]!.load()) as { port: unknown }
     expect(loaded.port).toEqual(
@@ -35,6 +37,13 @@ describe("the team-files manifest", () => {
   it("provides the run inputs port the chat send path asks before the agent starts (S6)", async () => {
     const loaded = (await teamFilesModule.provides![1]!.load()) as { port: { prepare: unknown } }
     expect(loaded.port.prepare).toEqual(expect.any(Function))
+  })
+
+  it("provides the queries port for modules that only read team files (X05)", async () => {
+    const loaded = (await teamFilesModule.provides![2]!.load()) as { port: unknown }
+    expect(loaded.port).toEqual(
+      expect.objectContaining({ get: expect.any(Function), subscribe: expect.any(Function) })
+    )
   })
 
   it("declares the agent's tools: reads allowed and over the network, a download a write, changes outbound and asked", async () => {

@@ -13,7 +13,7 @@
       "never": "永不过期"
     },
     "grantButton": "授予权限",
-    "grantRevoked": "已撤销访问权限。",
+    "grantRevoked": "已移除直接授权。",
     "grantSaved": "已授予访问权限。",
     "listFailed": "无法加载此列表",
     "listRetry": "重试",
@@ -21,10 +21,28 @@
     "noGrants": "暂无定向授权。",
     "noRequests": "暂无待审批的访问申请。",
     "permissions": {
+      "manage": "可管理",
       "read": "只读",
       "write": "可写"
     },
     "recipientPlaceholder": "搜索同事或输入用户 ID…",
+    "remaining": {
+      "checking": "正在检查 {person} 还能访问什么…",
+      "manage": "{person} 仍可管理此内容：",
+      "none": "{person} 已无法再打开此内容。",
+      "read": "{person} 仍可查看此内容：",
+      "roles": {
+        "maintainer": "维护者",
+        "member": "成员",
+        "viewer": "查看者"
+      },
+      "unknown": "已移除直接授权，但无法确认 {person} 是否还能通过其他途径打开此内容。",
+      "until": "有效期至 {date}",
+      "viaDirect": "直接授予",
+      "viaFolder": "通过文件夹「{path}」的授权",
+      "viaRole": "工作区角色：{role}",
+      "write": "{person} 仍可编辑此内容："
+    },
     "requestAccessButton": "申请访问",
     "requestApproved": "已批准访问申请。",
     "requestDenied": "已拒绝访问申请。",
@@ -37,7 +55,7 @@
     "restrictedEnabled": "已将文件夹设为受限。",
     "restrictedHint": "仅工作区维护者和被明确授权的人员可以打开此文件夹。",
     "restrictedTitle": "设为受限文件夹",
-    "revokeButton": "撤销权限",
+    "revokeButton": "移除直接授权",
     "tabs": {
       "people": "已授权人员",
       "requests": "访问申请"

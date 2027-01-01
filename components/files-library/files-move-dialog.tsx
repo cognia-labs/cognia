@@ -27,11 +27,12 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Label } from "@/components/ui/label"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
+import { useEntriesAtOpen } from "@/hooks/files-library/use-entries-at-open"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
 import { flattenLibraryFolders, libraryFolderDescendants } from "@/lib/files-library/folder-tree"
 import { capabilitiesFor, heldBackOf } from "@/lib/files-library/ops"
-import { teamFolderId } from "@/lib/files-library/team-section"
+import { parseTeamFolderId, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { cn } from "@/lib/utils"
 import type { FilesSection } from "@/types/files-library/places"
@@ -76,7 +77,7 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
   const section = useFilesLibraryStore((s) => s.section)
   const root = moveRoot(section, folders, t("moveDialog.root"))
   const open = target !== null
-  const moving = entries.filter((entry) => target?.includes(entry.key))
+  const moving = useEntriesAtOpen(target, entries)
   const initial = moving.length === 1 ? (moving[0]!.folderId ?? root.id) : root.id
   const [choice, setChoice] = useState<{ for: string; value: string } | null>(null)
   const key = target?.join("\n") ?? ""
@@ -208,18 +209,21 @@ export interface FilesMoveFolderDialogProps {
 /**
  * Re-parent a folder via menu/keyboard or touch without requiring desktop pointer drag.
  * Excludes the folder itself and all of its descendants so cycles are impossible.
+ * It moves the folder it was opened on, whatever the list shows by then.
  */
 export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialogProps) {
   const t = useTranslations("files")
-  const targetId = useFilesLibraryStore((s) => s.moveFolderTarget)
+  const moving = useFilesLibraryStore((s) => s.moveFolderTarget)
   const close = useFilesLibraryStore((s) => s.closeMoveFolder)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
   const section = useFilesLibraryStore((s) => s.section)
   const root = moveRoot(section, folders, t("moveFolderDialog.root"))
-  const moving = targetId ? folders.find((folder) => folder.id === targetId) : undefined
-  const initial = moving?.parentFolderId ?? root.id
+  const team = moving ? parseTeamFolderId(moving.id) : null
+  const initial = team
+    ? teamFolderId(team.workspaceId, teamParentPath(team.path))
+    : (folders.find((folder) => folder.id === moving?.id)?.parentFolderId ?? root.id)
   const [choice, setChoice] = useState<{ for: string; value: string } | null>(null)
-  const key = targetId ?? ""
+  const key = moving?.id ?? ""
   const value = choice?.for === key ? choice.value : initial
   const excluded = moving ? libraryFolderDescendants(folders, moving.id) : new Set<string>()
   if (moving) excluded.add(moving.id)
@@ -229,7 +233,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
   )
 
   return (
-    <Dialog open={targetId !== null} onOpenChange={(next) => (next ? undefined : close())}>
+    <Dialog open={moving !== null} onOpenChange={(next) => (next ? undefined : close())}>
       <DialogContent
         className="max-h-[85vh] overflow-y-auto"
         data-testid="files-move-folder-dialog"
@@ -279,7 +283,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
               if (!moving) return
               close()
               if (value !== root.id) setFolderExpanded(value, true)
-              void actions.moveFolder(moving.id, value)
+              void actions.moveFolder(moving, value)
             }}
             data-testid="files-move-folder-confirm"
           >

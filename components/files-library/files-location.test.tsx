@@ -18,11 +18,12 @@ const team = { kind: "team" as const, workspaceId: "ws_a", path: "Docs" }
 function teamPort(): TeamFilesPort {
   return {
     Places: () => null,
-    Location: ({ section, lens, children }) => (
+    Location: ({ section, lens, selectedKey, children }) => (
       <div
         data-testid="team-location"
         data-workspace={section.kind === "team" ? section.workspaceId : ""}
         data-lens={lens}
+        data-selected={selectedKey}
       >
         {children}
       </div>
@@ -52,7 +53,7 @@ describe("FilesLocation", () => {
 
   it("wraps the body in the team module's location for a team place", () => {
     jest.mocked(usePort).mockReturnValue(teamPort())
-    useFilesLibraryStore.setState({ section: team, lens: "mine" })
+    useFilesLibraryStore.setState({ section: team, lens: "mine", selectedKey: "team:ws_a:tfe_1" })
     render(
       <FilesLocation>
         <p>body</p>
@@ -61,6 +62,7 @@ describe("FilesLocation", () => {
     const location = screen.getByTestId("team-location")
     expect(location).toHaveAttribute("data-workspace", "ws_a")
     expect(location).toHaveAttribute("data-lens", "mine")
+    expect(location).toHaveAttribute("data-selected", "team:ws_a:tfe_1")
     expect(location).toHaveTextContent("body")
   })
 

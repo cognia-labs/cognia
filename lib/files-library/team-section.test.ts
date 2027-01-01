@@ -1,5 +1,6 @@
 import {
   folderSection,
+  parseTeamEntryKey,
   parseTeamFolderId,
   rebaseTeamSection,
   TEAM_FILES_FAVORITES_HELD_BACK,
@@ -41,6 +42,21 @@ describe("team folder ids", () => {
     expect(teamSectionFolderId({ kind: "team", workspaceId: "ws_a", path: "a/b" })).toBe(
       teamFolderId("ws_a", "a/b")
     )
+  })
+})
+
+describe("team entry keys", () => {
+  it("round-trips the workspace and the entry", () => {
+    expect(parseTeamEntryKey(teamEntryKey("ws_a", "tfe_1"))).toEqual({
+      workspaceId: "ws_a",
+      entryId: "tfe_1",
+    })
+  })
+
+  it("refuses the keys of other items and team keys with a part missing", () => {
+    for (const key of ["upload:u1", "artifact:a", "team:ws_a", "team:ws_a:", "team::tfe_1"]) {
+      expect(parseTeamEntryKey(key)).toBeNull()
+    }
   })
 })
 

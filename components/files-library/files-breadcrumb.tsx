@@ -20,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useFilesBackendContext } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import {
   ROOT_LIBRARY_FOLDER_ID,
@@ -193,11 +194,13 @@ function TeamBreadcrumb({
 }) {
   const t = useTranslations("files")
   const setSection = useFilesLibraryStore((s) => s.setSection)
+  const folderMeta = useFilesBackendContext()?.source.folderMeta
   const segments = section.trash === true || !section.path ? [] : section.path.split("/")
-  const current =
-    segments.length > 0
-      ? folders.find((folder) => folder.id === teamFolderId(section.workspaceId, section.path))
-      : undefined
+  const currentId = teamFolderId(section.workspaceId, section.path)
+  // A path alone names no folder to act on: the menu waits for the server to.
+  const current = folderMeta?.has(currentId)
+    ? folders.find((folder) => folder.id === currentId)
+    : undefined
   const open = (path: string) =>
     setSection({ kind: "team", workspaceId: section.workspaceId, path })
 

@@ -71,6 +71,24 @@ describe("files library store", () => {
     expect(useFilesLibraryStore.getState().expandedFolderIds).toEqual(["lbf_b"])
   })
 
+  it("goes into a folder from the list, and out of the search that found it", () => {
+    const s = useFilesLibraryStore.getState()
+    useFilesLibraryStore.setState({ search: "spec", selectedKey: "artifact:a" })
+    s.openFolder("lbf_a")
+    expect(useFilesLibraryStore.getState()).toMatchObject({
+      section: { kind: "folder", folderId: "lbf_a" },
+      expandedFolderIds: expect.arrayContaining(["lbf_a"]),
+      search: "",
+      selectedKey: null,
+    })
+    s.openFolder("team-folder:ws_a:Docs%2FOld")
+    expect(useFilesLibraryStore.getState().section).toEqual({
+      kind: "team",
+      workspaceId: "ws_a",
+      path: "Docs/Old",
+    })
+  })
+
   it("opens a team place on All instead of Favorites, which it holds back (ADR-0262 S5)", () => {
     const s = useFilesLibraryStore.getState()
     s.setLens("favorites")
@@ -102,8 +120,8 @@ describe("files library store", () => {
     s.openDeleteForever(["a"])
     s.setEmptyTrashOpen(true)
     s.openFolderDialog({ mode: "create", parentId: "root" })
-    s.openMoveFolder("lbf_b")
-    s.openDeleteFolder("lbf_a")
+    s.openMoveFolder({ id: "lbf_b", name: "B" })
+    s.openDeleteFolder({ id: "lbf_a", name: "A" })
     s.openSaveTemplate("canvas:c1")
     s.openShare(["canvas:c1", "image:h"])
     expect(useFilesLibraryStore.getState()).toMatchObject({
@@ -112,8 +130,8 @@ describe("files library store", () => {
       deleteForeverTarget: ["a"],
       emptyTrashOpen: true,
       folderDialog: { mode: "create", parentId: "root" },
-      moveFolderTarget: "lbf_b",
-      deleteFolderTarget: "lbf_a",
+      moveFolderTarget: { id: "lbf_b", name: "B" },
+      deleteFolderTarget: { id: "lbf_a", name: "A" },
       saveTemplateTarget: "canvas:c1",
       shareTarget: ["canvas:c1", "image:h"],
     })

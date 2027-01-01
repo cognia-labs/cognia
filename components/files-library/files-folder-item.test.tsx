@@ -84,13 +84,27 @@ describe("team folders (ADR-0262 S5)", () => {
     })
   })
 
-  it("says a folder made on the page is kept once a file is in it", () => {
+  it("says where a folder that a search found is, and goes into it out of the search (F07)", async () => {
+    useFilesLibraryStore.setState({ search: "docs" })
+    const found = { ...teamFolder, id: "team-folder:ws_a:Sales%2FDocs" }
     render(
-      <FilesFolderTile folder={teamFolder} itemCount={0} actions={actions} now={NOW} pending />
+      <FilesFolderTile
+        folder={found}
+        itemCount={0}
+        actions={actions}
+        now={NOW}
+        location="Sales"
+        restricted
+      />
     )
-    expect(screen.getByTestId("files-folder-pending-team-folder:ws_a:Docs")).toHaveTextContent(
-      "Kept once a file is in it"
-    )
+    const tile = screen.getByRole("button", { name: "Open folder Docs" })
+    expect(tile).toHaveTextContent("Sales")
+    expect(tile).toHaveTextContent("Restricted")
+    await userEvent.setup().click(tile)
+    expect(useFilesLibraryStore.getState()).toMatchObject({
+      section: { kind: "team", workspaceId: "ws_a", path: "Sales/Docs" },
+      search: "",
+    })
   })
 
   it("draws no change time in a list row: a team folder has none of its own", () => {

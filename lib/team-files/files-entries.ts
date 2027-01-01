@@ -11,6 +11,7 @@ import {
   type FilesCapabilities,
   type FilesHeldBack,
   type FilesTarget,
+  type FilesTrashedFolder,
   type FilesVersion,
 } from "@/lib/files-library/ops"
 import {
@@ -21,7 +22,12 @@ import {
 } from "@/lib/files-library/team-section"
 import type { FilesAccess, FilesEntry } from "@/lib/files-library/types"
 import type { WorkspaceRole } from "@/types/identity"
-import type { TeamFileEntry, TeamFileVersionWithPins } from "@/types/team-files"
+import type {
+  TeamFileEntry,
+  TeamFileFolder,
+  TeamFileTrashedFolder,
+  TeamFileVersionWithPins,
+} from "@/types/team-files"
 
 import { isTeamFilesError, type TeamFilesErrorKind } from "./errors"
 
@@ -113,6 +119,26 @@ export function teamFolderChain(
   return chain
 }
 
+/** A folder in the Trash as the page lists it, with its contents where a Trash listing counted them. */
+export function teamTrashedFolder(
+  folder: TeamFileFolder & Partial<Pick<TeamFileTrashedFolder, "entryCount" | "folderCount">>
+): FilesTrashedFolder {
+  const { entryCount, folderCount } = folder
+  return {
+    id: folder.id,
+    name: folder.name,
+    path: folder.path,
+    trashedAt: folder.trashedAt ?? folder.updatedAt,
+    ...(folder.trashedByUserId ? { trashedBy: folder.trashedByUserId } : {}),
+    revision: folder.revision,
+    ...(entryCount !== undefined && folderCount !== undefined
+      ? { contents: { files: entryCount, folders: folderCount } }
+      : {}),
+    ...(folder.restricted ? { restricted: true } : {}),
+    ...(folder.access !== undefined ? { access: folder.access } : {}),
+  }
+}
+
 /** A version as the preview's version list shows it. */
 export function teamVersionToFilesVersion(version: TeamFileVersionWithPins): FilesVersion {
   return {
@@ -168,6 +194,8 @@ const CONFLICT_CODES: Record<string, string> = {
 export function teamFilesErrorCode(error: unknown): string {
   if (error instanceof FilesBackendError) return error.code
   if (isTeamFilesError(error)) {
+    // Only a folder write answers with a folder: it was renamed, moved or deleted since.
+    if (error.reason === "revision_mismatch" && error.folder) return "team_files_folder_changed"
     if (error.kind === "conflict" && error.reason && CONFLICT_CODES[error.reason]) {
       return CONFLICT_CODES[error.reason]!
     }
@@ -177,6 +205,22 @@ export function teamFilesErrorCode(error: unknown): string {
     return ERROR_CODES[error.kind]
   }
   return "team_files_unavailable"
+}
+
+/** Refusals after which nothing read from the place or item may stay on screen. */
+const DENIED_CODES = new Set([
+  "team_files_forbidden",
+  "team_files_restricted_folder",
+  "team_files_unauthorized",
+  "team_files_disabled",
+  "team_files_feature_unavailable",
+  "team_files_not_found",
+  "team_files_signed_out",
+])
+
+/** Whether a failure takes away what was read before it, and is not just a failed try. */
+export function teamFilesDenied(code: string): boolean {
+  return DENIED_CODES.has(code)
 }
 
 /** Run a team files call; its failure comes out as a `FilesBackendError` the page can word. */

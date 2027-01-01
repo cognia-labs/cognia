@@ -37,6 +37,7 @@ import type {
   TeamFileGrantPermission,
   TeamFileIssuedToken,
   TeamFileListPage,
+  TeamFilePersonAccess,
   TeamFilePin,
   TeamFilePrecondition,
   TeamFileRecipient,
@@ -51,6 +52,7 @@ import type {
   TeamFileTokenScope,
   TeamFileTokenSelf,
   TeamFileTrashPage,
+  TeamFileTrashSummary,
   TeamFileUploadPart,
   TeamFileUploadSource,
   TeamFileUploadView,
@@ -550,12 +552,19 @@ export class TeamFilesClient {
     })
   }
 
-  /** Restore to the entry's own path, or to `path`; an occupied target is a conflict. */
-  restore(workspaceId: string, entryId: string, path?: string): Promise<TeamFileEntry> {
-    return this.post(
-      `${this.base(workspaceId)}/entries/${seg(entryId)}/restore`,
-      path ? { path } : {}
-    )
+  /**
+   * Restore to the entry's own path, or to `path`; an occupied target is a
+   * conflict, and so is an entry that changed since `baseRevision`.
+   */
+  restore(
+    workspaceId: string,
+    entryId: string,
+    options: { path?: string; baseRevision: number }
+  ): Promise<TeamFileEntry> {
+    return this.post(`${this.base(workspaceId)}/entries/${seg(entryId)}/restore`, {
+      ...(options.path ? { path: options.path } : {}),
+      baseRevision: options.baseRevision,
+    })
   }
 
   /** Delete a trashed entry and all its versions now (Maintainers; refused while live or pinned). */
@@ -600,8 +609,22 @@ export class TeamFilesClient {
     )
   }
 
-  emptyTrash(workspaceId: string): Promise<TeamFileEmptiedTrash> {
-    return this.json(`${this.base(workspaceId)}/trash`, { method: "DELETE" })
+  /** What emptying the Trash now would take and keep (Maintainers, as emptying it is). */
+  trashSummary(
+    workspaceId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFileTrashSummary> {
+    return this.json(
+      `${this.base(workspaceId)}/trash/summary`,
+      options.signal ? { signal: options.signal } : {}
+    )
+  }
+
+  /** Delete for good what was in the Trash at `trashedBefore`, a summary's `asOf`. */
+  emptyTrash(workspaceId: string, trashedBefore: number): Promise<TeamFileEmptiedTrash> {
+    return this.json(`${this.base(workspaceId)}/trash${query({ trashedBefore })}`, {
+      method: "DELETE",
+    })
   }
 
   // ── Settings ─────────────────────────────────────────────────────────────
@@ -783,6 +806,25 @@ export class TeamFilesClient {
       if (isTeamFilesError(error) && error.kind === "not_found") return null
       throw error
     }
+  }
+
+  /**
+   * What somebody else may do with a file or folder now, and what gives it to
+   * them. For those who may share or manage it.
+   */
+  personAccess(
+    workspaceId: string,
+    userId: string,
+    input: { resourceKind: TeamFileResourceKind; resourceId: string },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<TeamFilePersonAccess> {
+    return this.json(
+      `${this.base(workspaceId)}/access/people/${seg(userId)}${query({
+        resourceKind: input.resourceKind,
+        resourceId: input.resourceId,
+      })}`,
+      options.signal ? { signal: options.signal } : {}
+    )
   }
 
   listGrants(

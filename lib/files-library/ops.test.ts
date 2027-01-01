@@ -96,7 +96,9 @@ describe("local Files ops", () => {
   })
 
   it("write through the library's own writers", async () => {
-    await ops.trash([entry()])
+    ;(trashLibraryItems as jest.Mock).mockResolvedValueOnce([{ trashedAt: 14 }])
+    // Undo restores this very deletion: the store refuses another one by its time.
+    expect(await ops.trash([entry()])).toEqual([entry({ trashedAt: 14 })])
     expect((trashLibraryItems as jest.Mock).mock.calls[0][0][0]).toMatchObject({
       kind: "artifact",
       sourceId: "a",
@@ -116,7 +118,8 @@ describe("local Files ops", () => {
     })
     expect(await ops.createFolder("New", "root")).toBe("lbf_new")
     expect(createLibraryFolder).toHaveBeenCalledWith({ name: "New", parentFolderId: "root" })
-    await ops.deleteFolder("lbf_1", "reparent")
+    const folder = { id: "lbf_1", name: "Docs" }
+    expect(await ops.deleteFolder(folder, "reparent")).toBeNull()
     expect(deleteLibraryFolder).toHaveBeenCalledWith("lbf_1", "reparent")
   })
 

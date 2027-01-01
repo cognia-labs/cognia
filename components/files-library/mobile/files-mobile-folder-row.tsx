@@ -11,11 +11,11 @@
  * subfolder, rename, color, icon, delete. Folders are not selectable and not
  * dragged here; re-parenting a folder is a desktop gesture. A team files folder
  * (ADR-0262) opens its team place and shows no item count (a listing holds
- * one folder).
+ * one folder), but where it is when a search found it.
  */
 
 import { useLocale, useTranslations } from "next-intl"
-import { ChevronRightIcon, MoreHorizontalIcon } from "lucide-react"
+import { ChevronRightIcon, LockIcon, MoreHorizontalIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import { folderSection, parseTeamFolderId } from "@/lib/files-library/team-section"
+import { parseTeamFolderId } from "@/lib/files-library/team-section"
 import { relativeCompact } from "@/lib/notifications/functional-toast/relative-time"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -39,6 +39,10 @@ export interface FilesMobileFolderRowProps {
   itemCount: number
   actions: Pick<FilesActions, "setFolderStyle">
   now: number
+  /** Team folder marked as restricted. */
+  restricted?: boolean
+  /** Where the folder is, when a search found it. */
+  location?: string
 }
 
 export function FilesMobileFolderRow({
@@ -46,16 +50,13 @@ export function FilesMobileFolderRow({
   itemCount,
   actions,
   now,
+  restricted,
+  location,
 }: FilesMobileFolderRowProps) {
   const t = useTranslations("files")
   const locale = useLocale()
-  const setSection = useFilesLibraryStore((s) => s.setSection)
-  const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
+  const openFolder = useFilesLibraryStore((s) => s.openFolder)
   const nodes = useFilesFolderMenu(folder, actions)
-  const open = () => {
-    setFolderExpanded(folder.id, true)
-    setSection(folderSection(folder.id))
-  }
 
   return (
     <li
@@ -64,7 +65,7 @@ export function FilesMobileFolderRow({
     >
       <button
         type="button"
-        onClick={open}
+        onClick={() => openFolder(folder.id)}
         aria-label={t("folders.open", { name: folder.name })}
         className="flex min-h-14 min-w-0 flex-1 items-center gap-3 py-2 pl-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 active:bg-muted/50"
         data-testid={`files-mobile-folder-open-${folder.id}`}
@@ -75,17 +76,24 @@ export function FilesMobileFolderRow({
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-medium">{folder.name}</span>
+            {restricted ? (
+              <LockIcon
+                className="size-3 shrink-0 text-muted-foreground"
+                role="img"
+                aria-label={t("folders.restrictedBadge")}
+              />
+            ) : null}
             {parseTeamFolderId(folder.id) ? null : (
               <span className="ml-auto shrink-0 pl-2 text-[11px] text-muted-foreground tabular-nums">
                 {relativeCompact(Math.min(folder.updatedAt, now), now, locale)}
               </span>
             )}
           </span>
-          {parseTeamFolderId(folder.id) ? null : (
-            <span className="block text-[11px] text-muted-foreground">
-              {t("folders.itemCount", { count: itemCount })}
+          {location || !parseTeamFolderId(folder.id) ? (
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {location ?? t("folders.itemCount", { count: itemCount })}
             </span>
-          )}
+          ) : null}
         </span>
         <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       </button>

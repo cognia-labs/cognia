@@ -15,15 +15,13 @@ export function TeamFilesLocation({
   lens,
   search,
   searchScope,
+  selectedKey,
   children,
 }: TeamFilesLocationProps) {
-  const deps =
-    search !== undefined || searchScope !== undefined
-      ? {
-          ...(search !== undefined ? { search } : {}),
-          ...(searchScope !== undefined ? { searchScope } : {}),
-        }
-      : undefined
-  const backend = useTeamFilesBackend(section, lens, deps)
+  const backend = useTeamFilesBackend(section, lens, {
+    ...(search !== undefined ? { search } : {}),
+    ...(searchScope !== undefined ? { searchScope } : {}),
+    ...(selectedKey !== undefined ? { selectedKey } : {}),
+  })
   return <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
 }

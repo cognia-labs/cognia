@@ -2,7 +2,6 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { toast } from "sonner"
 
 import {
   AlertDialog,
@@ -16,11 +15,10 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
-import { useFilesOps } from "@/hooks/files-library/files-backend"
+import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { folderDescendants } from "@/lib/files-library/dnd"
 import { parseTeamFolderId, rebaseTeamSection } from "@/lib/files-library/team-section"
-import { folderErrorKey } from "./files-folder-dialog"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 /**
@@ -31,16 +29,40 @@ import { useFilesLibraryStore } from "@/stores/files-library"
  * A team files folder (ADR-0262) is a path prefix, so there is no level to
  * move its files up to: the folder and every file under it go to the
  * workspace's Trash, which the dialog says instead of offering the checkbox.
+ *
+ * It deletes the folder it was opened on, whatever the list shows by then.
  */
-export function FilesDeleteFolderDialog({ folders }: { folders: readonly LibraryFolder[] }) {
+export function FilesDeleteFolderDialog({
+  folders,
+  actions,
+}: {
+  folders: readonly LibraryFolder[]
+  actions: Pick<FilesActions, "deleteFolder">
+}) {
   const t = useTranslations("files")
   const target = useFilesLibraryStore((s) => s.deleteFolderTarget)
   const close = useFilesLibraryStore((s) => s.closeDeleteFolder)
   const setSection = useFilesLibraryStore((s) => s.setSection)
-  const ops = useFilesOps()
-  const folder = folders.find((candidate) => candidate.id === target)
-  const team = target ? parseTeamFolderId(target) : null
+  const team = target ? parseTeamFolderId(target.id) : null
   const [cascade, setCascade] = useState(false)
+
+  const submit = async () => {
+    if (!target) return
+    const parent = folders.find((folder) => folder.id === target.id)?.parentFolderId
+    // A cascade also deletes every folder under this one.
+    const gone = cascade ? folderDescendants(folders, target.id) : new Set<string>()
+    gone.add(target.id)
+    close()
+    setCascade(false)
+    if (!(await actions.deleteFolder(target, cascade ? "cascade" : "reparent"))) return
+    const { section } = useFilesLibraryStore.getState()
+    if (team) {
+      const next = rebaseTeamSection(section, team.workspaceId, team.path, null)
+      if (next) setSection(next)
+    } else if (parent !== undefined && section.kind === "folder" && gone.has(section.folderId)) {
+      setSection({ kind: "folder", folderId: parent })
+    }
+  }
 
   return (
     <AlertDialog
@@ -58,7 +80,7 @@ export function FilesDeleteFolderDialog({ folders }: { folders: readonly Library
       >
         <AlertDialogHeader>
           <AlertDialogTitle className="[overflow-wrap:anywhere]">
-            {t("deleteFolderDialog.title", { name: folder?.name ?? "" })}
+            {t("deleteFolderDialog.title", { name: target?.name ?? "" })}
           </AlertDialogTitle>
           <AlertDialogDescription>
             {team ? t("team.deleteFolderDescription") : t("deleteFolderDialog.description")}
@@ -81,32 +103,7 @@ export function FilesDeleteFolderDialog({ folders }: { folders: readonly Library
           <AlertDialogCancel>{t("deleteFolderDialog.cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={!folder}
-            onClick={() => {
-              if (!folder) return
-              const parent = folder.parentFolderId
-              // A cascade also deletes every folder under this one.
-              const gone = cascade ? folderDescendants(folders, folder.id) : new Set<string>()
-              gone.add(folder.id)
-              void ops
-                .deleteFolder(folder.id, cascade ? "cascade" : "reparent")
-                .then(() => {
-                  const section = useFilesLibraryStore.getState().section
-                  if (team) {
-                    const next = rebaseTeamSection(section, team.workspaceId, team.path, null)
-                    if (next) setSection(next)
-                    return
-                  }
-                  if (section.kind === "folder" && gone.has(section.folderId)) {
-                    setSection({ kind: "folder", folderId: parent })
-                  }
-                })
-                .catch((error: unknown) =>
-                  toast.error(t(folderErrorKey(error, (key) => t.has(key))))
-                )
-              close()
-              setCascade(false)
-            }}
+            onClick={() => void submit()}
             data-testid="files-delete-folder-confirm"
           >
             {t("deleteFolderDialog.confirm")}

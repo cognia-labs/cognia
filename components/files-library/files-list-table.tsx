@@ -20,6 +20,7 @@ import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { RangeSelectionMouseEvent } from "@/hooks/ui/use-range-selection"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { ariaSortFor, nextFilesSort } from "@/lib/files-library/column-sort"
+import type { FilesFolderMeta } from "@/lib/files-library/ops"
 import type { FilesEntry, FilesSort, FilesSortKey } from "@/lib/files-library/types"
 import { cn } from "@/lib/utils"
 
@@ -32,8 +33,8 @@ export interface FilesListTableProps {
   /** Subfolders of the folder in view, drawn above the items. */
   folders: readonly LibraryFolder[]
   folderItemCounts: ReadonlyMap<string, number>
-  /** Folders made on this page that exist only here until something is put in them. */
-  pendingFolderIds?: ReadonlySet<string>
+  /** What is known of the folders beyond their rows, by folder id. */
+  folderMeta?: ReadonlyMap<string, FilesFolderMeta>
   /** How many items the view holds — what select-all selects. */
   totalInView: number
   selectedCount: number
@@ -48,6 +49,7 @@ export interface FilesListTableProps {
   trash: boolean
   actions: FilesActions
   now: number
+  /** What each match of the search is shown with, by entry key or folder id. */
   searchSnippets?: ReadonlyMap<string, string>
 }
 
@@ -55,7 +57,7 @@ export function FilesListTable({
   entries,
   folders,
   folderItemCounts,
-  pendingFolderIds,
+  folderMeta,
   totalInView,
   selectedCount,
   isSelected,
@@ -133,7 +135,8 @@ export function FilesListTable({
               itemCount={folderItemCounts.get(folder.id) ?? 0}
               actions={actions}
               now={now}
-              pending={pendingFolderIds?.has(folder.id) === true}
+              restricted={folderMeta?.get(folder.id)?.restricted}
+              location={searchSnippets?.get(folder.id)}
             />
           ))}
           {entries.map((entry) => (

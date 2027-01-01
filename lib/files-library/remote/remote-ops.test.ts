@@ -138,7 +138,7 @@ describe("remote ops", () => {
     await ops.moveToFolder([entry()], null)
     expect(c.move).toHaveBeenCalledWith(["artifact:a1"], null, 120)
     expect(await ops.purge([entry()])).toEqual({ retired: 2 })
-    await ops.deleteFolder("lbf_1", "cascade")
+    expect(await ops.deleteFolder({ id: "lbf_1", name: "Docs" }, "cascade")).toBeNull()
     expect(c.deleteFolder).toHaveBeenCalledWith("lbf_1", true)
     expect(onChanged).toHaveBeenCalledTimes(4)
   })

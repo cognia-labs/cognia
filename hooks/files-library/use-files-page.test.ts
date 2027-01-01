@@ -33,7 +33,11 @@ import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { DEFAULT_FILES_VIEW_FILTERS, useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
-import { localFilesCapabilities, type FilesOps } from "@/lib/files-library/ops"
+import {
+  localFilesCapabilities,
+  type FilesOps,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import { PAIRED_FILES_CAPABILITIES } from "@/lib/files-library/remote/remote-ops"
 import { FilesBackendProvider, FilesHomeBackendProvider, type FilesBackend } from "./files-backend"
 import { FILES_PAGE_SIZE, useFilesPage } from "./use-files-page"
@@ -280,7 +284,7 @@ describe("in a place with its own backend (ADR-0262 S5)", () => {
         imagesTruncated: false,
         loadMoreImages: jest.fn(),
         folders: [],
-        pendingFolderIds: new Set(["team-folder:ws_a:New"]),
+        foundFolders: [{ id: "team-folder:ws_a:New", name: "New" } as LibraryFolder],
       },
       ops: teamOps,
     }
@@ -305,7 +309,57 @@ describe("in a place with its own backend (ADR-0262 S5)", () => {
     // The sidebar's actions run on the home library.
     expect(actionsFor).toHaveBeenCalledWith(homeOps)
     expect(actionsFor).toHaveBeenCalledWith(teamOps)
-    expect(result.current.pendingFolderIds?.has("team-folder:ws_a:New")).toBe(true)
+    expect(result.current.view.childFolders).toEqual([])
+    act(() => useFilesLibraryStore.getState().setSearch("new"))
+    expect(result.current.view.childFolders.map((folder) => folder.name)).toEqual(["New"])
+  })
+
+  it("lists and empties a Trash that holds folders alone (F03)", () => {
+    const folder = (name: string): FilesTrashedFolder => ({
+      id: name,
+      name,
+      path: name,
+      trashedAt: 1,
+      revision: 2,
+    })
+    const open = (capabilities: FilesOps["capabilities"], trashedFolders: FilesTrashedFolder[]) => {
+      const backend: FilesBackend = {
+        source: {
+          entries: [],
+          imagesTruncated: false,
+          loadMoreImages: jest.fn(),
+          folders: [],
+          trashedFolders,
+        },
+        ops: { mode: "team", capabilities } as FilesOps,
+      }
+      return renderHook(() => useFilesPage(), {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            FilesHomeBackendProvider,
+            { backend } as ComponentProps<typeof FilesHomeBackendProvider>,
+            children
+          ),
+      }).result
+    }
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "", trash: true },
+    })
+    const allowed = localFilesCapabilities()
+    const full = open(allowed, [folder("Plans"), folder("Notes")])
+    expect(full.current.empty).toBe(false)
+    expect(full.current.canEmptyTrash).toBe(true)
+    act(() => useFilesLibraryStore.getState().setSearch("plan"))
+    expect(full.current.trashedFolders.map(({ name }) => name)).toEqual(["Plans"])
+    // Emptying is about the whole Trash, whatever a search shows of it.
+    act(() => useFilesLibraryStore.getState().setSearch("nothing"))
+    expect(full.current.canEmptyTrash).toBe(true)
+
+    expect(open(allowed, []).current.canEmptyTrash).toBe(false)
+    const heldBack = { reason: "team-files-maintainer", remedy: "none" } as const
+    expect(
+      open({ ...allowed, deleteForever: heldBack }, [folder("Plans")]).current.canEmptyTrash
+    ).toBe(false)
   })
 
   it("is at home on the page's own library", () => {

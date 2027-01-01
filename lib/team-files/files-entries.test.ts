@@ -9,6 +9,7 @@ import {
   sortVersionsNewestFirst,
   TEAM_FILES_HELD_BACK,
   teamFileToFilesEntry,
+  teamFilesDenied,
   teamFilesErrorCode,
   teamFolderChain,
   teamFolderRow,
@@ -213,6 +214,15 @@ describe("teamFilesErrorCode", () => {
       "team_files_bad_name"
     )
     expect(teamFilesErrorCode(new TypeError("network"))).toBe("team_files_unavailable")
+  })
+
+  it("tells a refusal to show something from a try that failed", () => {
+    expect(teamFilesDenied(teamFilesErrorCode(failure("forbidden")))).toBe(true)
+    expect(teamFilesDenied(teamFilesErrorCode(failure("forbidden", "restricted_folder")))).toBe(
+      true
+    )
+    expect(teamFilesDenied(teamFilesErrorCode(failure("conflict")))).toBe(false)
+    expect(teamFilesDenied(teamFilesErrorCode(new TypeError("network")))).toBe(false)
   })
 })
 

@@ -1,129 +1,121 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-jest.mock("@/lib/db/files-library-folders", () => ({
-  deleteLibraryFolder: jest.fn(async () => {}),
-}))
-
-import { deleteLibraryFolder } from "@/lib/db/files-library-folders"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import type { FilesFolderRef } from "@/lib/files-library/ops"
 import { useFilesLibraryStore } from "@/stores/files-library"
-import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
-import type { FilesOps } from "@/lib/files-library/ops"
+import type { FilesSection } from "@/types/files-library/places"
 import { FilesDeleteFolderDialog } from "./files-delete-folder-dialog"
 
-function withOps(ops: Partial<FilesOps>) {
-  const backend = {
-    source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
-    ops,
-  } as unknown as FilesBackend
-  return function Paired({ children }: { children: React.ReactNode }) {
-    return <FilesBackendProvider backend={backend}>{children}</FilesBackendProvider>
-  }
-}
-
-const remove = deleteLibraryFolder as jest.Mock
+const deleteFolder = jest.fn(async () => true)
+const actions = { deleteFolder }
 const folders: LibraryFolder[] = [
   { id: "lbf_a", name: "Specs", parentFolderId: "lbf_p", createdAt: 1, updatedAt: 1 },
   { id: "lbf_c", name: "Drafts", parentFolderId: "lbf_a", createdAt: 1, updatedAt: 1 },
 ]
+const specs: FilesFolderRef = { id: "lbf_a", name: "Specs" }
+const inFolder = (folderId: string): FilesSection => ({ kind: "folder", folderId })
+const place = () => useFilesLibraryStore.getState().section
+const confirm = () => userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
 
-beforeEach(() => remove.mockClear())
+beforeEach(() => deleteFolder.mockClear())
 
 it("moves contents up by default and returns to the parent", async () => {
-  useFilesLibraryStore.setState({
-    deleteFolderTarget: "lbf_a",
-    section: { kind: "folder", folderId: "lbf_a" },
-  })
-  render(<FilesDeleteFolderDialog folders={folders} />)
+  useFilesLibraryStore.setState({ deleteFolderTarget: specs, section: inFolder("lbf_a") })
+  render(<FilesDeleteFolderDialog folders={folders} actions={actions} />)
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Delete “Specs”?")
-  await userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
-  expect(remove).toHaveBeenCalledWith("lbf_a", "reparent")
-  await waitFor(() =>
-    expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "lbf_p" })
-  )
+  await confirm()
+  expect(deleteFolder).toHaveBeenCalledWith(specs, "reparent")
+  await waitFor(() => expect(place()).toEqual(inFolder("lbf_p")))
   expect(useFilesLibraryStore.getState().deleteFolderTarget).toBeNull()
 })
 
 it("cascades when asked, leaving a deleted subfolder in view", async () => {
-  useFilesLibraryStore.setState({
-    deleteFolderTarget: "lbf_a",
-    section: { kind: "folder", folderId: "lbf_c" },
-  })
-  const user = userEvent.setup()
-  render(<FilesDeleteFolderDialog folders={folders} />)
-  await user.click(screen.getByRole("checkbox"))
-  await user.click(screen.getByRole("button", { name: "Delete folder" }))
-  expect(remove).toHaveBeenCalledWith("lbf_a", "cascade")
-  await waitFor(() =>
-    expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "lbf_p" })
-  )
+  useFilesLibraryStore.setState({ deleteFolderTarget: specs, section: inFolder("lbf_c") })
+  render(<FilesDeleteFolderDialog folders={folders} actions={actions} />)
+  await userEvent.setup().click(screen.getByRole("checkbox"))
+  await confirm()
+  expect(deleteFolder).toHaveBeenCalledWith(specs, "cascade")
+  await waitFor(() => expect(place()).toEqual(inFolder("lbf_p")))
 })
 
 it("keeps a surviving subfolder in view when contents move up", async () => {
-  useFilesLibraryStore.setState({
-    deleteFolderTarget: "lbf_a",
-    section: { kind: "folder", folderId: "lbf_c" },
-  })
-  render(<FilesDeleteFolderDialog folders={folders} />)
-  await userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
-  await waitFor(() => expect(remove).toHaveBeenCalledWith("lbf_a", "reparent"))
-  await Promise.resolve()
-  expect(useFilesLibraryStore.getState().section).toEqual({ kind: "folder", folderId: "lbf_c" })
+  useFilesLibraryStore.setState({ deleteFolderTarget: specs, section: inFolder("lbf_c") })
+  render(<FilesDeleteFolderDialog folders={folders} actions={actions} />)
+  await confirm()
+  await act(async () => undefined)
+  expect(deleteFolder).toHaveBeenCalledWith(specs, "reparent")
+  expect(place()).toEqual(inFolder("lbf_c"))
+})
+
+it("stays in the folder when it was not deleted", async () => {
+  deleteFolder.mockResolvedValueOnce(false)
+  useFilesLibraryStore.setState({ deleteFolderTarget: specs, section: inFolder("lbf_a") })
+  render(<FilesDeleteFolderDialog folders={folders} actions={actions} />)
+  await confirm()
+  await act(async () => undefined)
+  expect(place()).toEqual(inFolder("lbf_a"))
 })
 
 it("wraps long folder names inside a viewport-bounded confirmation", () => {
-  useFilesLibraryStore.setState({ deleteFolderTarget: "lbf_a" })
-  render(<FilesDeleteFolderDialog folders={[{ ...folders[0]!, name: "folder".repeat(20) }]} />)
+  useFilesLibraryStore.setState({
+    deleteFolderTarget: { ...specs, name: "folder".repeat(20) },
+  })
+  render(<FilesDeleteFolderDialog folders={folders} actions={actions} />)
   expect(screen.getByRole("alertdialog")).toHaveClass("max-h-[85vh]", "overflow-y-auto")
   expect(screen.getByRole("heading")).toHaveClass("[overflow-wrap:anywhere]")
 })
 
-it("deletes in the library the page manages", async () => {
-  const deleteFolder = jest.fn(async () => {})
-  useFilesLibraryStore.setState({ deleteFolderTarget: "lbf_a", section: { kind: "all" } })
-  render(<FilesDeleteFolderDialog folders={folders} />, { wrapper: withOps({ deleteFolder }) })
-  await userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
-  expect(deleteFolder).toHaveBeenCalledWith("lbf_a", "reparent")
-  expect(remove).not.toHaveBeenCalled()
-})
-
 describe("a team folder (ADR-0262 S5)", () => {
-  const teamFolders: LibraryFolder[] = [
-    {
-      id: "team-folder:ws_a:Docs",
-      name: "Docs",
-      parentFolderId: "team-folder:ws_a:",
-      createdAt: 1,
-      updatedAt: 1,
+  const row: LibraryFolder = {
+    id: "team-folder:ws_a:Docs",
+    name: "Docs",
+    parentFolderId: "team-folder:ws_a:",
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const docs: FilesFolderRef = {
+    id: row.id,
+    name: "Docs",
+    seen: {
+      serverId: "tff_1",
+      path: "Docs",
+      revision: 4,
+      listedSeq: 9,
+      restricted: false,
+      canAccess: true,
     },
-  ]
+  }
 
   it("sends the folder and its files to the workspace's Trash and shows its parent", async () => {
-    const deleteFolder = jest.fn(async () => {})
     useFilesLibraryStore.setState({
-      deleteFolderTarget: "team-folder:ws_a:Docs",
+      deleteFolderTarget: docs,
       section: { kind: "team", workspaceId: "ws_a", path: "Docs/Old" },
     })
-    render(<FilesDeleteFolderDialog folders={teamFolders} />, {
-      wrapper: withOps({ deleteFolder }),
-    })
+    render(<FilesDeleteFolderDialog folders={[row]} actions={actions} />)
     expect(screen.getByRole("alertdialog")).toHaveTextContent(
       "The folder and every file in it go to the workspace’s Trash"
     )
     // No "move contents up": a team folder is a path, its files go with it.
     expect(screen.queryByRole("checkbox")).toBeNull()
-    await userEvent.setup().click(screen.getByRole("button", { name: "Delete folder" }))
-    expect(deleteFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "reparent")
-    await waitFor(() =>
-      expect(useFilesLibraryStore.getState().section).toEqual({
-        kind: "team",
-        workspaceId: "ws_a",
-        path: "",
-      })
-    )
+    await confirm()
+    await waitFor(() => expect(place()).toEqual({ kind: "team", workspaceId: "ws_a", path: "" }))
+  })
+
+  it("deletes the folder it was opened on though another has its path by now (F02)", async () => {
+    useFilesLibraryStore.setState({
+      deleteFolderTarget: docs,
+      section: { kind: "team", workspaceId: "ws_a", path: "" },
+    })
+    const { rerender } = render(<FilesDeleteFolderDialog folders={[row]} actions={actions} />)
+    // The list is read again under the open question: Docs is another folder, then gone.
+    rerender(<FilesDeleteFolderDialog folders={[{ ...row, updatedAt: 2 }]} actions={actions} />)
+    rerender(<FilesDeleteFolderDialog folders={[]} actions={actions} />)
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Delete “Docs”?")
+    await confirm()
+    expect(deleteFolder).toHaveBeenCalledWith(docs, "reparent")
   })
 })

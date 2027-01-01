@@ -2,10 +2,11 @@
  * The team files location inside the Files page (ADR-0262): its place,
  * its folder ids and what each lens means there.
  *
- * Team files have no folder rows: a folder is a path prefix. The page's
- * folder machinery (tiles, the breadcrumb, the move dialog, drops) still works
- * on `LibraryFolder` ids, so a team folder's id encodes its workspace and path
- * and every place that turns a folder into a section asks `folderSection`.
+ * A team place is a path, and the page's folder machinery (tiles, the
+ * breadcrumb, the move dialog, drops) works on `LibraryFolder` ids, so a team
+ * folder's id encodes its workspace and path and every place that turns a
+ * folder into a section asks `folderSection`. Which folder is at that path is
+ * `FilesFolderMeta`'s to say.
  *
  * Files owns these ids and the section; the team files module only fills the
  * location (`types/modules/ports/team-files.ts`).
@@ -80,6 +81,12 @@ export function rebaseTeamSection(
 /** The item key of a team file: one per workspace entry, never a local key. */
 export function teamEntryKey(workspaceId: string, entryId: string): string {
   return `team:${workspaceId}:${entryId}`
+}
+
+/** The workspace and entry a team file's item key names, or null for any other key. */
+export function parseTeamEntryKey(key: string): { workspaceId: string; entryId: string } | null {
+  const match = /^team:([^:]+):([^:]+)$/.exec(key)
+  return match ? { workspaceId: match[1]!, entryId: match[2]! } : null
 }
 
 /**

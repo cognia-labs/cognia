@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event"
 
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
-import { createLocalFilesOps } from "@/lib/files-library/ops"
+import { createLocalFilesOps, type FilesFolderRef } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesMoveDialog, FilesMoveFolderDialog } from "./files-move-dialog"
@@ -96,7 +96,8 @@ it("moves a folder while hiding itself and its descendants from valid destinatio
     ...folders,
     { id: "lbf_c", name: "Archive", parentFolderId: "root", createdAt: 1, updatedAt: 1 },
   ]
-  useFilesLibraryStore.setState({ moveFolderTarget: "lbf_a", expandedFolderIds: [] })
+  const specs = { id: "lbf_a", name: "Specs" }
+  useFilesLibraryStore.setState({ moveFolderTarget: specs, expandedFolderIds: [] })
   const user = userEvent.setup()
   render(<FilesMoveFolderDialog folders={tree} actions={{ moveFolder }} />)
   // Neither Specs (self) nor Drafts (child of Specs) may appear as targets.
@@ -104,7 +105,7 @@ it("moves a folder while hiding itself and its descendants from valid destinatio
   expect(screen.queryByLabelText("Drafts")).toBeNull()
   await user.click(screen.getByLabelText("Archive"))
   await user.click(screen.getByTestId("files-move-folder-confirm"))
-  expect(moveFolder).toHaveBeenCalledWith("lbf_a", "lbf_c")
+  expect(moveFolder).toHaveBeenCalledWith(specs, "lbf_c")
   expect(useFilesLibraryStore.getState().moveFolderTarget).toBeNull()
   expect(useFilesLibraryStore.getState().expandedFolderIds).toContain("lbf_c")
 })
@@ -144,18 +145,51 @@ describe("in a team files place (ADR-0262 S5)", () => {
     expect(moveToFolder).toHaveBeenCalledWith(entries, "team-folder:ws_a:Media")
   })
 
-  it("moves a team folder under another folder of the workspace", async () => {
+  it("moves the team folder it was opened on, whatever is listed by then (F02)", async () => {
     const moveFolder = jest.fn(async () => {})
+    const docs: FilesFolderRef = {
+      id: "team-folder:ws_a:Docs",
+      name: "Docs",
+      seen: { serverId: "tff_1", path: "Docs", revision: 4, restricted: false, canAccess: true },
+    }
     useFilesLibraryStore.setState({
-      moveFolderTarget: "team-folder:ws_a:Docs",
+      moveFolderTarget: docs,
       section: { kind: "team", workspaceId: "ws_a", path: "" },
     })
     const user = userEvent.setup()
-    render(<FilesMoveFolderDialog folders={teamFolders} actions={{ moveFolder }} />)
+    const { rerender } = render(
+      <FilesMoveFolderDialog folders={teamFolders} actions={{ moveFolder }} />
+    )
     expect(screen.queryByLabelText("Docs")).toBeNull()
     await user.click(screen.getByLabelText("Media"))
+    rerender(
+      <FilesMoveFolderDialog
+        folders={teamFolders.filter((folder) => folder.name !== "Docs")}
+        actions={{ moveFolder }}
+      />
+    )
     await user.click(screen.getByTestId("files-move-folder-confirm"))
-    expect(moveFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "team-folder:ws_a:Media")
+    expect(moveFolder).toHaveBeenCalledWith(docs, "team-folder:ws_a:Media")
+  })
+
+  it("moves a file as it was when the dialog opened (F02)", async () => {
+    const moveToFolder = jest.fn(async () => {})
+    const asked = entry("team:ws_a:e1", "team-folder:ws_a:Docs")
+    useFilesLibraryStore.setState({ moveTarget: [asked.key] })
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <FilesMoveDialog entries={[asked]} folders={teamFolders} actions={{ moveToFolder }} />
+    )
+    rerender(
+      <FilesMoveDialog
+        entries={[{ ...asked, updatedAt: 2 }]}
+        folders={teamFolders}
+        actions={{ moveToFolder }}
+      />
+    )
+    await user.click(screen.getByLabelText("Media"))
+    await user.click(screen.getByRole("button", { name: "Move" }))
+    expect(moveToFolder).toHaveBeenCalledWith([asked], "team-folder:ws_a:Media")
   })
 })
 
@@ -194,7 +228,10 @@ it("says which folders take nothing and does not move there (F04)", async () => 
   await userEvent.setup().click(screen.getByLabelText("Drafts"))
   expect(screen.getByTestId("files-move-confirm")).toBeEnabled()
 
-  useFilesLibraryStore.setState({ moveTarget: null, moveFolderTarget: "lbf_b" })
+  useFilesLibraryStore.setState({
+    moveTarget: null,
+    moveFolderTarget: { id: "lbf_b", name: "Drafts" },
+  })
   rerender(
     <FilesBackendProvider backend={backend}>
       <FilesMoveFolderDialog folders={folders} actions={{ moveFolder: jest.fn() }} />

@@ -18,7 +18,11 @@ import { loggers } from "@cognia/logging"
 
 import type { DroppedFileEntry } from "@/lib/chat/drop-entries"
 import { LibraryItemError } from "@/lib/db/files-library-items"
-import { LibraryCollectionError, LibraryFolderError } from "@/lib/db/files-library-folders"
+import {
+  LibraryCollectionError,
+  LibraryFolderError,
+  type DeleteLibraryFolderMode,
+} from "@/lib/db/files-library-folders"
 import {
   ROOT_LIBRARY_FOLDER_ID,
   type LibraryFolder,
@@ -48,9 +52,11 @@ import {
   FilesBackendError,
   FilesBatchError,
   FilesUploadSkippedError,
+  type FilesFolderRef,
   type FilesHeldBack,
   type FilesOps,
   type FilesTrashedFolder,
+  type FilesTrashSummary,
   type FilesUploadConflict,
   type FilesUploadConflictResolution,
 } from "@/lib/files-library/ops"
@@ -114,8 +120,8 @@ export interface FilesActions {
   restore: (entries: readonly FilesEntry[]) => Promise<void>
   /** End trashed items for good, by the rule in `lib/files-library/trash.ts`. */
   deleteForever: (entries: readonly FilesEntry[]) => Promise<void>
-  /** Empty the place's entire Trash (atomically on the server when supported, A04/F02). */
-  emptyTrash: (entries: readonly FilesEntry[]) => Promise<void>
+  /** Empty the whole Trash as `summary` counted it, where the library counts it. */
+  emptyTrash: (summary: FilesTrashSummary) => Promise<void>
   rename: (entry: FilesEntry, name: string) => Promise<boolean>
   duplicate: (entry: FilesEntry) => Promise<void>
   download: (entry: FilesEntry, options?: { saveAs?: boolean }) => Promise<void>
@@ -145,7 +151,9 @@ export interface FilesActions {
   newFromTemplate: (template: DocumentTemplateOption) => void
   /** Delete a saved template, with an Undo on the toast. */
   deleteTemplate: (template: DocumentTemplateOption) => Promise<void>
-  moveFolder: (folderId: string, parentId: string) => Promise<void>
+  moveFolder: (folder: FilesFolderRef, parentId: string) => Promise<void>
+  /** Resolves to whether it was deleted; a folder that went to a Trash has an Undo on the toast. */
+  deleteFolder: (folder: FilesFolderRef, mode: DeleteLibraryFolderMode) => Promise<boolean>
   restoreFolder: (folder: FilesTrashedFolder) => Promise<void>
   purgeFolder: (folder: FilesTrashedFolder) => Promise<void>
   setFolderStyle: (
@@ -360,11 +368,33 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     [ops, t, fail, message]
   )
 
+  /** Take back a deletion: `entries` are as that deletion left them, so no later one is undone. */
+  const undoTrash = useCallback(
+    async (entries: readonly FilesEntry[]) => {
+      try {
+        await ops.restore(entries)
+      } catch (error) {
+        if (error instanceof FilesBatchError && error.succeeded.length > 0) {
+          toast.error(
+            t("toasts.batchPartial", {
+              succeeded: error.succeeded.length,
+              failed: error.failed.length,
+            }),
+            { description: message(error) }
+          )
+          return
+        }
+        fail("undo-trash", error)
+      }
+    },
+    [ops, t, fail, message]
+  )
+
   const trash = useCallback(
     async (entries: readonly FilesEntry[]) => {
       if (entries.length === 0) return
       try {
-        await ops.trash(entries)
+        const trashed = await ops.trash(entries)
         deselect(entries)
         toast.success(
           entries.length === 1
@@ -374,9 +404,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
             description: t("toasts.trashedHint"),
             action: {
               label: t("toasts.undo"),
-              onClick: () => {
-                void ops.restore(entries).catch((error: unknown) => fail("undo-trash", error))
-              },
+              onClick: () => void undoTrash(trashed),
             },
           }
         )
@@ -395,11 +423,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
               description: message(error),
               action: {
                 label: t("toasts.undo"),
-                onClick: () => {
-                  void ops
-                    .restore(trashedEntries)
-                    .catch((undoError: unknown) => fail("undo-trash", undoError))
-                },
+                onClick: () => void undoTrash(trashedEntries),
               },
             }
           )
@@ -408,7 +432,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         fail("trash", error)
       }
     },
-    [ops, deselect, t, fail, message]
+    [ops, deselect, t, fail, message, undoTrash]
   )
 
   const deleteForever = useCallback(
@@ -452,26 +476,22 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   )
 
   const emptyTrash = useCallback(
-    async (entries: readonly FilesEntry[]) => {
-      if (!ops.emptyTrash) {
-        await deleteForever(entries)
-        return
-      }
+    async (summary: FilesTrashSummary) => {
+      if (!ops.emptyTrash) return
       try {
-        const outcome = await ops.emptyTrash()
-        deselect(entries)
-        if (outcome.skippedPinned > 0) {
-          toast.success(t("toasts.deletedForever", { count: outcome.purged }), {
-            description: t("toasts.emptyTrashSkippedPinned", { count: outcome.skippedPinned }),
-          })
-        } else {
-          toast.success(t("toasts.deletedForever", { count: outcome.purged }))
-        }
+        const outcome = await ops.emptyTrash(summary)
+        select(null)
+        toast.success(
+          t("toasts.trashEmptied", { files: outcome.purged, folders: outcome.purgedFolders }),
+          outcome.skippedPinned > 0
+            ? { description: t("toasts.emptyTrashSkippedPinned", { count: outcome.skippedPinned }) }
+            : undefined
+        )
       } catch (error) {
         fail("empty-trash", error)
       }
     },
-    [ops, deleteForever, deselect, t, fail]
+    [ops, select, t, fail]
   )
 
   const rename = useCallback(
@@ -999,11 +1019,11 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   )
 
   const moveFolder = useCallback(
-    async (folderId: string, parentId: string) => {
+    async (folder: FilesFolderRef, parentId: string) => {
       try {
-        await ops.moveFolder(folderId, parentId)
+        await ops.moveFolder(folder, parentId)
         // A team folder's id is its path: the place in view may have moved with it.
-        const from = parseTeamFolderId(folderId)
+        const from = parseTeamFolderId(folder.id)
         const into = parseTeamFolderId(parentId)
         if (from && into) {
           const name = from.path.split("/").at(-1) ?? ""
@@ -1031,6 +1051,25 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
       }
     },
     [ops, t, fail]
+  )
+
+  const deleteFolder = useCallback(
+    async (folder: FilesFolderRef, mode: DeleteLibraryFolderMode) => {
+      try {
+        const trashed = await ops.deleteFolder(folder, mode)
+        if (trashed) {
+          toast.success(t("toasts.folderTrashed", { name: folder.name }), {
+            description: t("toasts.trashedHint"),
+            action: { label: t("toasts.undo"), onClick: () => void restoreFolder(trashed) },
+          })
+        }
+        return true
+      } catch (error) {
+        fail("delete-folder", error)
+        return false
+      }
+    },
+    [ops, t, fail, restoreFolder]
   )
 
   const purgeFolder = useCallback(
@@ -1115,6 +1154,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
     newFromTemplate,
     deleteTemplate,
     moveFolder,
+    deleteFolder,
     restoreFolder,
     purgeFolder,
     setFolderStyle,

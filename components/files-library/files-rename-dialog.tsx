@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useEntriesAtOpen } from "@/hooks/files-library/use-entries-at-open"
 import { displayTitle, type FilesActions } from "@/hooks/files-library/use-files-actions"
 import { renameTargetFor } from "@/lib/files-library/rename"
 import type { FilesEntry } from "@/lib/files-library/types"
@@ -37,7 +38,7 @@ export function FilesRenameDialog({
   const t = useTranslations("files")
   const target = useFilesLibraryStore((s) => s.renameTarget)
   const close = useFilesLibraryStore((s) => s.closeRename)
-  const entry = entries.find((candidate) => candidate.key === target)
+  const entry = useEntriesAtOpen(target, entries)[0]
   const [draft, setDraft] = useState<{ for: string; name: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const current = entry ? displayTitle(entry, t) : ""

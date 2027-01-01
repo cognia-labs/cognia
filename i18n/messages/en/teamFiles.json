@@ -13,7 +13,7 @@
       "never": "No expiration"
     },
     "grantButton": "Grant access",
-    "grantRevoked": "Access revoked.",
+    "grantRevoked": "Direct access removed.",
     "grantSaved": "Access granted.",
     "listFailed": "Couldn’t load this list",
     "listRetry": "Retry",
@@ -21,10 +21,28 @@
     "noGrants": "No direct grants yet.",
     "noRequests": "No pending access requests.",
     "permissions": {
+      "manage": "Manage",
       "read": "Read",
       "write": "Write"
     },
     "recipientPlaceholder": "Search colleague or enter user ID…",
+    "remaining": {
+      "checking": "Checking what {person} can still open…",
+      "manage": "{person} can still manage this:",
+      "none": "{person} can no longer open this.",
+      "read": "{person} can still read this:",
+      "roles": {
+        "maintainer": "Maintainer",
+        "member": "Member",
+        "viewer": "Viewer"
+      },
+      "unknown": "The direct access was removed. Whether {person} can still open this some other way could not be checked.",
+      "until": "until {date}",
+      "viaDirect": "Given to them directly",
+      "viaFolder": "Given on the folder “{path}”",
+      "viaRole": "Their role in the workspace: {role}",
+      "write": "{person} can still edit this:"
+    },
     "requestAccessButton": "Request access",
     "requestApproved": "Access request approved.",
     "requestDenied": "Access request denied.",
@@ -37,7 +55,7 @@
     "restrictedEnabled": "Folder is now restricted.",
     "restrictedHint": "Only workspace maintainers and explicitly granted people can open this folder.",
     "restrictedTitle": "Restrict folder access",
-    "revokeButton": "Revoke access",
+    "revokeButton": "Remove direct access",
     "tabs": {
       "people": "People",
       "requests": "Access requests"

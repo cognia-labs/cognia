@@ -43,7 +43,6 @@ import { useFilesPage } from "@/hooks/files-library/use-files-page"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { serializeFilesSection } from "@/lib/files-library/deep-link"
 import type { FilesEntry } from "@/lib/files-library/types"
-import { heldBackOf } from "@/lib/files-library/ops"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 import { FilesBreadcrumb, useFilesPlaceTitle } from "../files-breadcrumb"
@@ -59,6 +58,7 @@ import { FilesRemoteNotice } from "../files-remote-notice"
 import { FilesSidebar } from "../files-sidebar"
 import { FilesTemplateStrip } from "../files-template-strip"
 import { FilesSortMenu } from "../files-toolbar"
+import { FilesTrashedFolders } from "../files-trashed-folders"
 import { FilesMobileBulkBar } from "./files-mobile-bulk-bar"
 import { FilesMobileFolderRow } from "./files-mobile-folder-row"
 import { FilesMobileRow } from "./files-mobile-row"
@@ -193,9 +193,7 @@ export function FilesMobileLibrary() {
             <Button
               variant="outline"
               className="h-10 shrink-0 text-destructive hover:text-destructive"
-              disabled={
-                view.trashCount === 0 || heldBackOf(files.ops.capabilities.deleteForever) !== null
-              }
+              disabled={!files.canEmptyTrash}
               onClick={() => setEmptyTrashOpen(true)}
               data-testid="files-empty-trash"
             >
@@ -251,6 +249,15 @@ export function FilesMobileLibrary() {
             <FilesTemplateStrip actions={actions} />
           </div>
         ) : null}
+        {trash ? (
+          <FilesTrashedFolders
+            folders={files.trashedFolders}
+            ops={files.ops}
+            actions={actions}
+            touch
+            className="px-3 pt-3"
+          />
+        ) : null}
         {visible === undefined ? (
           files.error ? null : (
             <div className="space-y-2 p-3" aria-busy="true" aria-label={t("loading")}>
@@ -269,7 +276,7 @@ export function FilesMobileLibrary() {
             onRetrySearch={files.retrySearch}
             touch
           />
-        ) : (
+        ) : visible.length === 0 && view.childFolders.length === 0 ? null : (
           <div className="p-3">
             <Surface layer="raised" radius="panel" className="overflow-hidden border">
               <ul aria-label={placeTitle} className="flex flex-col" data-testid="files-mobile-list">
@@ -280,6 +287,8 @@ export function FilesMobileLibrary() {
                     itemCount={files.folderItemCounts.get(folder.id) ?? 0}
                     actions={actions}
                     now={view.now}
+                    restricted={files.folderMeta.get(folder.id)?.restricted}
+                    location={searchSnippets.get(folder.id)}
                   />
                 ))}
                 {page.map((entry) => (

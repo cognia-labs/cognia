@@ -79,9 +79,14 @@ function Targets() {
   )
 }
 
-function dragEnd(active: unknown, over: unknown) {
-  const onDragEnd = captured.props?.onDragEnd as (event: unknown) => void
-  act(() => onDragEnd({ active: { data: { current: active } }, over }))
+/** Pick `picked` up and let go over `over`; by then its row may have become `became`. */
+function drag(picked: unknown, over: unknown, became: unknown = picked) {
+  const handle = (name: string, event: unknown) =>
+    act(() => (captured.props?.[name] as (event: unknown) => void)(event))
+  const data = { current: picked }
+  handle("onDragStart", { active: { data } })
+  data.current = became
+  handle("onDragEnd", { active: { data }, over })
 }
 
 function setup(selected: ReadonlySet<string> = new Set()) {
@@ -97,7 +102,7 @@ function setup(selected: ReadonlySet<string> = new Set()) {
 
 it("moves dragged items into the folder they land on", () => {
   const a = setup()
-  dragEnd(
+  drag(
     { type: "items", keys: ["a", "b"] },
     { id: "x", data: { current: { type: "folder", folderId: "lbf_a" } } }
   )
@@ -106,19 +111,22 @@ it("moves dragged items into the folder they land on", () => {
 
 it("trashes items dropped on the Trash", () => {
   const a = setup()
-  dragEnd({ type: "items", keys: ["c"] }, { id: "t", data: { current: { type: "trash" } } })
+  drag({ type: "items", keys: ["c"] }, { id: "t", data: { current: { type: "trash" } } })
   expect(a.trash).toHaveBeenCalledWith([entries[2]])
 })
 
 it("re-parents a folder and ignores drops on nothing", () => {
   const a = setup()
-  dragEnd(
-    { type: "folder", folderId: "lbf_b" },
-    { id: "x", data: { current: { type: "folder", folderId: "lbf_a" } } }
-  )
-  expect(a.moveFolder).toHaveBeenCalledWith("lbf_b", "lbf_a")
-  dragEnd({ type: "items", keys: ["a"] }, null)
-  dragEnd({ nonsense: true }, { id: "t", data: { current: { type: "trash" } } })
+  const onto = { id: "x", data: { current: { type: "folder", folderId: "lbf_a" } } }
+  const drafts = { id: "lbf_b", name: "Drafts" }
+  // What moves is the folder that was picked up (F02).
+  drag({ type: "folder", folder: drafts }, onto, {
+    type: "folder",
+    folder: { ...drafts, name: "Another" },
+  })
+  expect(a.moveFolder).toHaveBeenCalledWith(drafts, "lbf_a")
+  drag({ type: "items", keys: ["a"] }, null)
+  drag({ nonsense: true }, { id: "t", data: { current: { type: "trash" } } })
   expect(a.moveToFolder).not.toHaveBeenCalled()
   expect(a.trash).not.toHaveBeenCalled()
 })
@@ -138,7 +146,7 @@ it("makes items draggable and announces drags from the catalog", () => {
   ).toBe("Picked up 2 items.")
   expect(
     announcements.onDragStart({
-      active: { data: { current: { type: "folder", folderId: "lbf_a" } } },
+      active: { data: { current: { type: "folder", folder: { id: "lbf_a", name: "Specs" } } } },
     })
   ).toBe("Picked up folder Specs.")
   expect(announcements.onDragEnd({ over: { id: "x" } })).toBe("Dropped.")

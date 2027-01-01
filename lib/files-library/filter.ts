@@ -13,8 +13,8 @@
  * folder, and Recents shows those and any one opened from Files.
  *
  * Team files (ADR-0262) show only in their own location: a team place
- * lists the folder the server listed, already filtered by the lens, and no
- * local place ever shows a team file.
+ * lists the folder the server listed, and no local place ever shows a team
+ * file. Once the server has answered a search there, the answer is the view.
  */
 
 import { entryRecency, isImageMediaType } from "./aggregate"
@@ -132,9 +132,18 @@ export function matchesProject(
 }
 
 /** Every whitespace-separated term must appear (case-insensitive). */
-export function matchesSearch(entry: FilesEntry, search: string): boolean {
+function hasTerms(lowerText: string, search: string): boolean {
   const terms = search.toLowerCase().split(/\s+/).filter(Boolean)
-  return terms.every((term) => entry.searchText.includes(term))
+  return terms.every((term) => lowerText.includes(term))
+}
+
+export function matchesSearch(entry: FilesEntry, search: string): boolean {
+  return hasTerms(entry.searchText, search)
+}
+
+/** A folder is searched by its name alone. */
+export function folderMatchesSearch(folder: { name: string }, search: string): boolean {
+  return hasTerms(folder.name.toLowerCase(), search)
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -179,8 +188,8 @@ export function matchesSize(entry: Pick<FilesEntry, "byteSize">, size: FilesSize
  * Shared with me is everything that came from someone else's conversation.
  */
 export function matchesLens(entry: FilesEntry, lens: FilesLens): boolean {
-  // The server applied the lens to a team listing (`teamViewForLens`).
-  if (entry.team) return true
+  // Everything given to the person is from others, whoever made it.
+  if (entry.team?.sharedGrant) return true
   switch (lens) {
     case "suggested":
       return true
@@ -247,13 +256,12 @@ export function filterFilesEntries(
   const { filters } = query
   const formats = filters.formats.length > 0 ? new Set(filters.formats) : null
   const trimmedSearch = query.search.trim()
-  const teamServerSearch =
-    query.section.kind === "team" && query.section.trash !== true && trimmedSearch.length > 0
+  const teamMatches =
+    query.section.kind === "team" && trimmedSearch.length > 0 ? query.contentMatches : undefined
   return entries.filter((entry) => {
-    const serverHit = teamServerSearch && query.contentMatches?.has(entry.key) === true
     return (
-      (serverHit
-        ? entry.team !== undefined && entry.trashedAt === undefined
+      (teamMatches
+        ? teamMatches.has(entry.key)
         : matchesSection(entry, query.section, query.lens)) &&
       (isTrashSection(query.section) || matchesLens(entry, query.lens)) &&
       (formats === null || formats.has(filesFormatOf(entry))) &&

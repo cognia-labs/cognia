@@ -140,10 +140,27 @@ export interface FilesFolderMeta {
   serverId: string
   path: string
   revision: number
+  /**
+   * The library's change number when it was listed: what was put into the
+   * folder after that is not part of what the person saw.
+   */
+  listedSeq?: number
   restricted: boolean
   canAccess: boolean
   /** What this person may do in it, when the server said. */
   access?: FilesAccess
+}
+
+/**
+ * The folder an action was chosen on, taken when it was chosen. A shared
+ * library's folder `id` names a path, and another folder can be at that path by
+ * the time the action runs: `seen` says which folder it was, and its state.
+ */
+export interface FilesFolderRef {
+  id: string
+  name: string
+  /** Absent in a library whose folder ids are the folders' own. */
+  seen?: FilesFolderMeta
 }
 
 /** A trashed persistent folder listed in Trash for whole-folder restore/purge. */
@@ -152,9 +169,24 @@ export interface FilesTrashedFolder {
   name: string
   path: string
   trashedAt: number
+  /** Who put it there, when that is known. */
+  trashedBy?: string
   revision: number
+  /** What goes with it when it is restored or deleted: the files and folders in it. */
+  contents?: { files: number; folders: number }
   restricted?: boolean
   access?: FilesAccess
+}
+
+/** What a place's whole Trash holds at one moment, however much of it is loaded. */
+export interface FilesTrashSummary {
+  /** Every trashed file, the pinned ones included. */
+  files: number
+  folders: number
+  /** Trashed files that stay when it is emptied: a run still uses them. */
+  pinned: number
+  /** When it was counted. */
+  asOf: number
 }
 
 /** Something in a library that an action is about. */
@@ -325,12 +357,17 @@ export interface FilesOps {
   setFavorite(entries: readonly FilesEntry[], favorite: boolean): Promise<void>
   setTags(entries: readonly FilesEntry[], tags: readonly string[]): Promise<void>
   moveToFolder(entries: readonly FilesEntry[], folderId: string | null): Promise<void>
-  trash(entries: readonly FilesEntry[]): Promise<void>
+  /** Resolves to the entries as the Trash now holds them: what Undo restores. */
+  trash(entries: readonly FilesEntry[]): Promise<readonly FilesEntry[]>
   restore(entries: readonly FilesEntry[]): Promise<void>
   /** End trashed items for good (`lib/files-library/trash.ts`); `retired` stayed at their source. */
   purge(entries: readonly FilesEntry[]): Promise<{ retired: number }>
-  /** Empty the place's entire Trash atomically on the server when supported. */
-  emptyTrash?(): Promise<{ purged: number; skippedPinned: number }>
+  /** Count the place's whole Trash, where the loaded entries are only part of it. */
+  trashSummary?(options?: { signal?: AbortSignal }): Promise<FilesTrashSummary>
+  /** Empty the Trash `summary` counted; what went there since stays. */
+  emptyTrash?(
+    summary: FilesTrashSummary
+  ): Promise<{ purged: number; purgedFolders: number; skippedPinned: number }>
   /** Record that the item was opened (it then counts as recent). */
   touch(entry: FilesEntry): Promise<void>
   rename(entry: FilesEntry, name: string): Promise<void>
@@ -363,13 +400,17 @@ export interface FilesOps {
   /** Put the item into a conversation's next message (or bind it to the conversation). */
   useInChat(entry: FilesEntry, newTitle: string): Promise<FilesUseInChatOutcome>
   createFolder(name: string, parentId: string): Promise<string>
-  renameFolder(folderId: string, name: string): Promise<void>
-  moveFolder(folderId: string, parentId: string): Promise<void>
+  renameFolder(folder: FilesFolderRef, name: string): Promise<void>
+  moveFolder(folder: FilesFolderRef, parentId: string): Promise<void>
   setFolderStyle(
     folderId: string,
     style: { color?: LibraryFolderColor | null; icon?: LibraryFolderIcon | null }
   ): Promise<void>
-  deleteFolder(folderId: string, mode: DeleteLibraryFolderMode): Promise<void>
+  /** Resolves to the folder as the Trash holds it, or null where there is no way back. */
+  deleteFolder(
+    folder: FilesFolderRef,
+    mode: DeleteLibraryFolderMode
+  ): Promise<FilesTrashedFolder | null>
   /** Restore a trashed persistent folder and its trashed subtree. */
   restoreFolder?(folder: FilesTrashedFolder): Promise<{ restoredEntries: number }>
   /** Permanently delete a trashed persistent folder and its subtree. */
@@ -416,7 +457,10 @@ export function createLocalFilesOps(): FilesOps {
       setLibraryItemsTags(entries.map(entrySource), tags).then(() => undefined),
     moveToFolder: (entries, folderId) =>
       setLibraryItemsFolder(entries.map(entrySource), folderId).then(() => undefined),
-    trash: (entries) => trashLibraryItems(entries.map(entrySource)).then(() => undefined),
+    trash: async (entries) => {
+      const rows = await trashLibraryItems(entries.map(entrySource))
+      return entries.map((entry, index) => ({ ...entry, trashedAt: rows[index]!.trashedAt }))
+    },
     restore: (entries) => restoreLibraryItems(entries).then(() => undefined),
     purge: async (entries) => {
       const outcome = await purgeTrashedItems(entries)
@@ -457,10 +501,10 @@ export function createLocalFilesOps(): FilesOps {
     },
     createFolder: (name, parentId) =>
       createLibraryFolder({ name, parentFolderId: parentId }).then((folder) => folder.id),
-    renameFolder: renameLibraryFolder,
-    moveFolder: moveLibraryFolder,
+    renameFolder: (folder, name) => renameLibraryFolder(folder.id, name),
+    moveFolder: (folder, parentId) => moveLibraryFolder(folder.id, parentId),
     setFolderStyle: (folderId, style) => setLibraryFolderStyle(folderId, style),
-    deleteFolder: (folderId, mode) => deleteLibraryFolder(folderId, mode),
+    deleteFolder: (folder, mode) => deleteLibraryFolder(folder.id, mode).then(() => null),
     saveCollection: (draft) => saveLibraryCollection(draft),
     deleteCollection: (collectionId) => deleteLibraryCollection(collectionId),
     accessFor: (entry) => resolveFilesEntryAccess(entry),

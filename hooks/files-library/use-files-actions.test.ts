@@ -21,7 +21,9 @@ jest.mock("@/lib/db/files-library-items", () => {
     setLibraryItemsFolder: jest.fn(async () => {}),
     setLibraryItemsTags: jest.fn(async () => {}),
     touchLibraryItemOpened: jest.fn(async () => {}),
-    trashLibraryItems: jest.fn(async () => {}),
+    trashLibraryItems: jest.fn(async (sources: readonly unknown[]) =>
+      sources.map((source) => ({ ...(source as object), trashedAt: 77 }))
+    ),
   }
 })
 jest.mock("@/lib/db/files-library-folders", () => {
@@ -158,7 +160,14 @@ import { useFilesLibraryStore } from "@/stores/files-library"
 import { useFilesTransferStore } from "@/stores/files-library/files-transfer-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
-import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
+import {
+  createLocalFilesOps,
+  FilesBackendError,
+  FilesBatchError,
+  type FilesFolderRef,
+  type FilesOps,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { PAIRED_FILES_CAPABILITIES } from "@/lib/files-library/remote/remote-ops"
 import { displayTitle, useFilesActions } from "./use-files-actions"
@@ -312,8 +321,14 @@ describe("trash / restore / deleteForever", () => {
     expect(options.description).toBe("Items stay in the Trash for 30 days.")
     expect(options.action.label).toBe("Undo")
     options.action.onClick()
+    // What is taken back is this deletion, not whatever the item is by then.
     expect(restoreLibraryItems).toHaveBeenCalledWith([
-      expect.objectContaining({ kind: "artifact", sourceId: "a", originAlive: false }),
+      expect.objectContaining({
+        kind: "artifact",
+        sourceId: "a",
+        originAlive: false,
+        trashedAt: 77,
+      }),
     ])
   })
 
@@ -368,8 +383,16 @@ describe("trash / restore / deleteForever", () => {
     })
     const h = hook()
     await act(() => h.deleteForever([upload]))
+    // `trashedAt` is the deletion that was confirmed: a later one is refused.
     expect(purgeTrashedItems).toHaveBeenCalledWith([
-      { key: "upload:u", kind: "upload", sourceId: "u", ownedByFiles: true, originAlive: true },
+      expect.objectContaining({
+        key: "upload:u",
+        kind: "upload",
+        sourceId: "u",
+        ownedByFiles: true,
+        originAlive: true,
+        trashedAt: 5,
+      }),
     ])
     expect(useFilesLibraryStore.getState().selectedKey).toBeNull()
     // The jest next-intl mock resolves only `=N` / `other` plural branches.
@@ -789,13 +812,13 @@ describe("document templates", () => {
 
 describe("folders", () => {
   it("moves a folder with a toast, mapping a cycle", async () => {
-    await hook().moveFolder("lbf_a", "lbf_b")
+    await hook().moveFolder({ id: "lbf_a", name: "a" }, "lbf_b")
     expect(moveLibraryFolder).toHaveBeenCalledWith("lbf_a", "lbf_b")
     expect(success).toHaveBeenLastCalledWith("Moved the folder.")
     ;(moveLibraryFolder as jest.Mock).mockRejectedValueOnce(
       new LibraryFolderError("library_folder_cycle")
     )
-    await hook().moveFolder("lbf_a", "lbf_a")
+    await hook().moveFolder({ id: "lbf_a", name: "a" }, "lbf_a")
     expect(error).toHaveBeenCalledWith("A folder can’t be moved into itself.")
   })
 
@@ -980,6 +1003,12 @@ describe("in a team files place (ADR-0262 S5)", () => {
   const teamFile = () =>
     entry({ key: "team:ws_a:e1", kind: "upload", sourceId: "e1", title: "plan.pdf", byteSize: 10 })
 
+  const docs: FilesFolderRef = {
+    id: "team-folder:ws_a:Docs",
+    name: "Docs",
+    seen: { serverId: "tff_1", path: "Docs", revision: 4, restricted: false, canAccess: true },
+  }
+
   beforeEach(() => useFilesTransferStore.getState().reset())
 
   it("downloads a team file as a team-download task with progress", async () => {
@@ -1091,12 +1120,112 @@ describe("in a team files place (ADR-0262 S5)", () => {
       section: { kind: "team", workspaceId: "ws_a", path: "Docs/Sub" },
     })
     const ops = teamOps()
-    await teamHook(ops).moveFolder("team-folder:ws_a:Docs", "team-folder:ws_a:Archive")
-    expect(ops.moveFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "team-folder:ws_a:Archive")
+    await teamHook(ops).moveFolder(docs, "team-folder:ws_a:Archive")
+    expect(ops.moveFolder).toHaveBeenCalledWith(docs, "team-folder:ws_a:Archive")
     expect(useFilesLibraryStore.getState().section).toEqual({
       kind: "team",
       workspaceId: "ws_a",
       path: "Archive/Docs/Sub",
     })
+  })
+
+  describe("taking a deletion back (F05)", () => {
+    const undo = async () => {
+      success.mock.calls.at(-1)![1].action.onClick()
+      await act(async () => undefined)
+    }
+
+    it("restores what the deletion left, and says when that has changed since", async () => {
+      const before = teamFile()
+      const after = { ...before, trashedAt: 9, team: { revision: 2 } } as unknown as FilesEntry
+      const restore = jest.fn(async () => {})
+      const ops = teamOps({ trash: jest.fn(async () => [after]), restore })
+      const h = teamHook(ops)
+      await act(() => h.trash([before]))
+      await undo()
+      expect(restore).toHaveBeenCalledWith([after])
+
+      restore.mockRejectedValueOnce(new FilesBackendError("team_files_changed_since_trashed"))
+      await undo()
+      expect(error).toHaveBeenLastCalledWith(
+        "It has changed since you deleted it, so it was not restored. If it is still in the Trash, restore it from there."
+      )
+    })
+
+    it("says how many of several it brought back", async () => {
+      const [a, b] = [teamFile(), { ...teamFile(), key: "team:ws_a:e2" }]
+      const code = "team_files_changed_since_trashed"
+      const ops = teamOps({
+        trash: jest.fn(async () => [a!, b!]),
+        restore: jest.fn(async () => {
+          throw new FilesBatchError(code, [a!], [{ entry: b!, code, error: new Error(code) }])
+        }),
+      })
+      const h = teamHook(ops)
+      await act(() => h.trash([a!, b!]))
+      await undo()
+      expect(error).toHaveBeenLastCalledWith("1 completed, 1 failed.", {
+        description: expect.stringContaining("It has changed since you deleted it"),
+      })
+    })
+
+    it("offers it for a folder, by the folder that went to the Trash", async () => {
+      const trashed: FilesTrashedFolder = {
+        id: "tff_1",
+        name: "Docs",
+        path: "Docs",
+        trashedAt: 9,
+        revision: 5,
+      }
+      const restoreFolder = jest.fn(async () => ({ restoredEntries: 2 }))
+      const ops = teamOps({ deleteFolder: jest.fn(async () => trashed), restoreFolder })
+      const h = teamHook(ops)
+      let deleted = false
+      await act(async () => {
+        deleted = await h.deleteFolder(docs, "cascade")
+      })
+      expect(deleted).toBe(true)
+      expect(ops.deleteFolder).toHaveBeenCalledWith(docs, "cascade")
+      expect(success).toHaveBeenLastCalledWith(
+        "Moved folder “Docs” to the Trash.",
+        expect.anything()
+      )
+      await undo()
+      expect(restoreFolder).toHaveBeenCalledWith(trashed)
+      expect(success).toHaveBeenLastCalledWith("Restored folder “Docs” (2 files).")
+    })
+  })
+
+  it("does not delete a folder that changed, and says so", async () => {
+    const ops = teamOps({
+      deleteFolder: jest.fn(async () => {
+        throw new FilesBackendError("team_files_folder_changed")
+      }),
+    })
+    const h = teamHook(ops)
+    let deleted = true
+    await act(async () => {
+      deleted = await h.deleteFolder(docs, "cascade")
+    })
+    expect(deleted).toBe(false)
+    expect(success).not.toHaveBeenCalled()
+    expect(error).toHaveBeenLastCalledWith(
+      "This folder changed in the meantime, so nothing was done. Review it and try again."
+    )
+  })
+
+  it("empties the Trash as it was counted, and tells what went and what stayed (F03)", async () => {
+    const summary = { files: 250, folders: 3, pinned: 2, asOf: 99 }
+    const ops = teamOps({
+      emptyTrash: jest.fn(async () => ({ purged: 248, purgedFolders: 2, skippedPinned: 2 })),
+    })
+    useFilesLibraryStore.setState({ selectedKey: "team:ws_a:e1" })
+    const h = teamHook(ops)
+    await act(() => h.emptyTrash(summary))
+    expect(ops.emptyTrash).toHaveBeenCalledWith(summary)
+    expect(success).toHaveBeenLastCalledWith("Deleted 248 files and 2 folders forever.", {
+      description: "2 files were kept because runs are still using them.",
+    })
+    expect(useFilesLibraryStore.getState().selectedKey).toBeNull()
   })
 })

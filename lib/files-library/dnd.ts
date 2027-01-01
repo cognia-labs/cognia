@@ -15,18 +15,19 @@
 
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
 
-import { parseTeamFolderId } from "./team-section"
+import type { FilesFolderRef } from "./ops"
+import { parseTeamFolderId, teamParentPath } from "./team-section"
 import type { FilesEntry } from "./types"
 
 export type FilesDragData =
-  { type: "items"; keys: readonly string[] } | { type: "folder"; folderId: string }
+  { type: "items"; keys: readonly string[] } | { type: "folder"; folder: FilesFolderRef }
 
 export type FilesDropTarget = { type: "folder"; folderId: string } | { type: "trash" }
 
 export type FilesDropOutcome =
   | { action: "move-items"; keys: string[]; folderId: string }
   | { action: "trash-items"; keys: string[] }
-  | { action: "move-folder"; folderId: string; parentId: string }
+  | { action: "move-folder"; folder: FilesFolderRef; parentId: string }
   | { action: "none" }
 
 export const FILES_TRASH_DROP_ID = "files-drop:trash"
@@ -95,19 +96,22 @@ export function resolveFilesDrop(
       : { action: "none" }
   }
   if (target.type !== "folder") return { action: "none" }
-  const folder = context.folders.find((candidate) => candidate.id === drag.folderId)
-  if (!folder) return { action: "none" }
-  if (target.folderId === folder.id || folder.parentFolderId === target.folderId) {
-    return { action: "none" }
-  }
+  const { folder } = drag
   const dragged = parseTeamFolderId(folder.id)
   if ((dragged?.workspaceId ?? null) !== workspace) return { action: "none" }
+  const move = { action: "move-folder", folder, parentId: target.folderId } as const
   if (dragged) {
-    // A team folder's subtree is every path under it, listed or not.
+    // A team folder's parent is in its path, and so is its subtree, listed or not.
     const into = parseTeamFolderId(target.folderId)!.path
-    return into === dragged.path || into.startsWith(`${dragged.path}/`)
+    return into === dragged.path ||
+      into === teamParentPath(dragged.path) ||
+      into.startsWith(`${dragged.path}/`)
       ? { action: "none" }
-      : { action: "move-folder", folderId: folder.id, parentId: target.folderId }
+      : move
+  }
+  const listed = context.folders.find((candidate) => candidate.id === folder.id)
+  if (!listed || target.folderId === folder.id || listed.parentFolderId === target.folderId) {
+    return { action: "none" }
   }
   if (
     target.folderId !== ROOT_LIBRARY_FOLDER_ID &&
@@ -115,7 +119,7 @@ export function resolveFilesDrop(
   ) {
     return { action: "none" }
   }
-  return { action: "move-folder", folderId: folder.id, parentId: target.folderId }
+  return move
 }
 
 /**

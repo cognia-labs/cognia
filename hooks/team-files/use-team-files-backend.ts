@@ -15,23 +15,28 @@
  *   (`TEAM_FILES_HELD_BACK`).
  * - A read brings back as much as is on screen, so what "load more" added
  *   stays through a change or a refresh.
- * - A toolbar search is its own paged read: while its matches are on screen,
- *   "load more" continues the search (query and scope), not the folder.
- * - Folders made on the page stay pending until something lands in them.
+ * - A toolbar search is its own paged read (`./use-team-search`), read again
+ *   whenever the workspace's files have changed. A file or folder is one thing
+ *   by its server id however it was read, and the newest read of it is shown.
+ * - The file chosen on the page is asked for by its id when it is not among
+ *   what was read: a link can name one past the loaded pages.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import type { FilesBackend } from "@/hooks/files-library/files-backend"
+import type { FilesBackend, FilesSource } from "@/hooks/files-library/files-backend"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import type {
-  FilesCapabilities,
-  FilesFolderMeta,
-  FilesTarget,
-  FilesTrashedFolder,
+import {
+  FilesBackendError,
+  type FilesCapabilities,
+  type FilesFolderMeta,
+  type FilesOps,
+  type FilesTarget,
+  type FilesTrashedFolder,
 } from "@/lib/files-library/ops"
 import {
-  parseTeamFolderId,
+  parseTeamEntryKey,
+  teamEntryKey,
   teamFolderId,
   teamParentPath,
   teamViewForLens,
@@ -44,31 +49,33 @@ import { isTeamFilesError } from "@/lib/team-files/errors"
 import {
   TEAM_FILES_HELD_BACK,
   teamFileToFilesEntry,
+  teamFilesDenied,
   teamFilesErrorCode,
   teamFolderChain,
   teamChangeCapabilities,
   teamFolderRow,
   teamTargetCapabilities,
+  teamTrashedFolder,
   type TeamStanding,
 } from "@/lib/team-files/files-entries"
-import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
+import { createTeamFilesOps } from "@/lib/team-files/files-ops"
+import { teamFolderExists } from "@/lib/team-files/folders"
 import { teamPathKey } from "@/lib/team-files/location"
 import { supportsStreamingDownload } from "@/lib/team-files/native-download"
+import { TEAM_FILES_REFRESH_MS } from "@/lib/team-files/queries"
 import type { TeamWorkspace } from "@/lib/team-files/session"
 import type {
   TeamFileEntry,
   TeamFileFolder,
   TeamFileListPage,
-  TeamFileSearchHit,
-  TeamFileSearchPage,
   TeamFileSharedItem,
 } from "@/types/team-files"
 
+import { usePersonNames } from "./use-person-names"
 import { useTeamFilesSession, type TeamFilesSessionDeps } from "./use-team-files-client"
+import { useTeamSearch } from "./use-team-search"
 import { useTeamWorkspaces, type TeamWorkspacesDeps } from "./use-team-workspaces"
 
-/** Re-read on this interval while the place is in view. */
-export const TEAM_FILES_REFRESH_MS = 30_000
 /** The largest team file the page downloads into memory; beyond it the CLI does. */
 export const TEAM_FILES_PAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** The largest team file the preview reads. */
@@ -88,30 +95,25 @@ interface ListedFolder {
   access?: FilesAccess
 }
 
-const EMPTY_PENDING: ReadonlySet<string> = new Set()
-const EMPTY_FILES: TeamFileEntry[] = []
 const EMPTY_FOLDERS: ListedFolder[] = []
 const EMPTY_TRASHED_FOLDERS: FilesTrashedFolder[] = []
 
-/**
- * Authoritative access/scope refusals: stale directory metadata MUST be cleared
- * immediately rather than left visible alongside the error banner.
- */
-const AUTHORITATIVE_DENIAL_CODES = new Set([
-  "team_files_forbidden",
-  "team_files_restricted_folder",
-  "team_files_unauthorized",
-  "team_files_disabled",
-  "team_files_feature_unavailable",
-  "team_files_not_found",
-  "team_files_signed_out",
-])
+/** A folder with the change number its workspace had when it was read. */
+interface SeenFolder extends ListedFolder {
+  id: string
+  workspaceId: string
+  listedSeq?: number
+}
 
 interface Listing {
   /** The read this answers, so a stale one is never shown for another place. */
   for: string
+  client: TeamFilesClient
+  workspaceId: string
   files: TeamFileEntry[]
   folders: ListedFolder[]
+  /** The folder in view itself, where the server names it. */
+  folder?: TeamFileFolder
   trashedFolders?: FilesTrashedFolder[]
   sharedItems?: TeamFileSharedItem[]
   nextCursor?: string
@@ -123,7 +125,7 @@ interface Listing {
 }
 
 /** The rows a listing has read, whatever they are. */
-function rowCount(listing: Omit<Listing, "for">): number {
+function rowCount(listing: ListedRows): number {
   return (
     listing.files.length +
     listing.folders.length +
@@ -144,50 +146,15 @@ export interface TeamFilesBackendDeps extends TeamFilesSessionDeps, TeamWorkspac
   searchScope?: "workspace" | "org"
   /** Debounce delay for server-side team search (tests). */
   searchDebounceMs?: number
+  /** The item the page shows a preview of. */
+  selectedKey?: string | null
 }
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError"
 }
 
-function toTrashedFolder(folder: TeamFileFolder): FilesTrashedFolder {
-  return {
-    id: folder.id,
-    name: folder.name,
-    path: folder.path,
-    trashedAt: folder.trashedAt ?? folder.updatedAt,
-    revision: folder.revision,
-    ...(folder.restricted ? { restricted: true } : {}),
-    ...(folder.access !== undefined ? { access: folder.access } : {}),
-  }
-}
-
-/** Matches a search returns at a time. */
-const TEAM_SEARCH_PAGE_LIMIT = 100
-
-interface ServerSearch {
-  /** The session, place, scope and query it answers. */
-  for: string
-  hits?: TeamFileSearchHit[]
-  /** Where the next page of `hits` starts; absent after the last one. */
-  nextCursor?: string
-  /** The last read failed: the first page, or the one after `hits`. */
-  error?: string
-}
-
-/** `next` after `hits`, without what a move between two pages listed twice. */
-function appendSearchHits(
-  hits: readonly TeamFileSearchHit[],
-  next: readonly TeamFileSearchHit[]
-): TeamFileSearchHit[] {
-  const keyOf = (hit: TeamFileSearchHit) =>
-    `${hit.workspaceId}|${hit.kind}|${hit.entry?.id ?? hit.folder?.id ?? ""}`
-  const byKey = new Map(hits.map((hit) => [keyOf(hit), hit]))
-  for (const hit of next) byKey.set(keyOf(hit), hit)
-  return [...byKey.values()]
-}
-
-type ListedRows = Omit<Listing, "for">
+type ListedRows = Omit<Listing, "for" | "client" | "workspaceId">
 
 const NOTHING_READ: ListedRows = { files: [], folders: [] }
 
@@ -215,9 +182,11 @@ function mergeListPage(base: ListedRows, page: TeamFileListPage): ListedRows {
   }
   applyItems(page.changedBeforeCursor)
   applyItems(page.items)
+  const folder = page.folder ?? base.folder
   return {
     files: [...fileById.values()],
     folders: [...folderByKey.values()],
+    ...(folder ? { folder } : {}),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
     ...(page.snapshot !== undefined ? { snapshot: page.snapshot } : {}),
@@ -272,7 +241,7 @@ async function readPage(
       folders: [],
       trashedFolders: mergeById(
         base.trashedFolders ?? [],
-        (page.folders ?? []).map(toTrashedFolder),
+        (page.folders ?? []).map(teamTrashedFolder),
         (folder) => folder.id
       ),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -290,7 +259,8 @@ async function readPage(
 /**
  * The place from its start, `wanted` rows deep or to its end, as one state of
  * it: a folder that changes between two pages stops at the last page of the
- * first state. Null when nothing changed since `since`.
+ * first state. Null when nothing changed since `since`. A folder that is not
+ * there is refused: its listing alone reads like an empty one's.
  */
 async function readFromStart(
   reader: PlaceReader,
@@ -309,6 +279,20 @@ async function readFromStart(
     })
     if (!next || !sameState(next, rows)) break
     rows = next
+  }
+  const { client, section, signal } = reader
+  if (
+    rows &&
+    rowCount(rows) === 0 &&
+    !rows.folder &&
+    section.trash !== true &&
+    section.sharedWithMe !== true &&
+    !(await teamFolderExists(client, section.workspaceId, section.path, {
+      listed: { items: [] },
+      signal,
+    }))
+  ) {
+    throw new FilesBackendError("team_files_not_found")
   }
   return rows
 }
@@ -357,6 +341,31 @@ export function teamPlaceCapabilities(
   }
 }
 
+/** The place's calls, which read it again after each change, with what the page draws them by. */
+function useTeamFilesOps(
+  client: TeamFilesClient | null,
+  workspaceId: string,
+  workspaceName: string,
+  capabilities: FilesCapabilities,
+  capabilitiesOf: (target: FilesTarget) => FilesCapabilities,
+  readAgain: () => Promise<void>
+): FilesOps {
+  return useMemo(
+    () => ({
+      ...createTeamFilesOps({
+        client,
+        workspaceId,
+        workspaceName,
+        capabilities,
+        capabilitiesOf,
+        onChanged: () => void readAgain(),
+      }),
+      capabilitiesOf,
+    }),
+    [client, workspaceId, workspaceName, capabilities, capabilitiesOf, readAgain]
+  )
+}
+
 export function useTeamFilesBackend(
   section: FilesTeamSection,
   lens: FilesLens,
@@ -387,113 +396,10 @@ export function useTeamFilesBackend(
     section.sharedWithMe === true,
     typeof view === "string" ? view : "held-back",
   ])
-  const search = deps.search ?? ""
-  const teamSearchScope = deps.searchScope ?? "workspace"
-  const searchDebounceMs = deps.searchDebounceMs ?? 150
-  const trimmedSearch = search.trim()
-  const serverSearchEnabled =
-    section.trash !== true && section.sharedWithMe !== true && trimmedSearch.length > 0
-  const searchKey = JSON.stringify([
-    sessionKey,
-    section.workspaceId,
-    teamSearchScope,
-    trimmedSearch,
-  ])
-  const [searchReload, setSearchReload] = useState(0)
-  const [serverSearch, setServerSearch] = useState<ServerSearch | null>(null)
-  const [searchingMoreFor, setSearchingMoreFor] = useState<string | null>(null)
-  /** Aborted when the search is replaced, so no page of an old one lands. */
-  const searchAbortRef = useRef<AbortController | null>(null)
-  const searchMoreRef = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null)
-  const searchPage = (signal: AbortSignal, cursor?: string): Promise<TeamFileSearchPage> => {
-    const input = {
-      q: trimmedSearch,
-      limit: TEAM_SEARCH_PAGE_LIMIT,
-      signal,
-      ...(cursor !== undefined ? { cursor } : {}),
-    }
-    return teamSearchScope === "org"
-      ? session!.client.searchOrg(input)
-      : session!.client.searchWorkspace(section.workspaceId, input)
-  }
-
-  useEffect(() => {
-    if (!session || !serverSearchEnabled) return
-    const controller = new AbortController()
-    searchAbortRef.current = controller
-    const timer = setTimeout(() => {
-      void searchPage(controller.signal).then(
-        (page) => {
-          if (controller.signal.aborted) return
-          setServerSearch({
-            for: searchKey,
-            hits: page.items,
-            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-          })
-        },
-        (caught: unknown) => {
-          if (controller.signal.aborted || isAbortError(caught)) return
-          setServerSearch({
-            for: searchKey,
-            error: teamFilesErrorCode(caught),
-          })
-        }
-      )
-    }, searchDebounceMs)
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-      if (searchAbortRef.current === controller) searchAbortRef.current = null
-    }
-    // `searchKey` captures session, workspace, scope and query text.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchKey, serverSearchEnabled, searchDebounceMs, searchReload])
-
-  const activeSearch =
-    serverSearchEnabled && serverSearch && serverSearch.for === searchKey ? serverSearch : null
-  const searchCursor = activeSearch?.hits ? activeSearch.nextCursor : undefined
-
-  const loadMoreHits = useCallback((): Promise<void> => {
-    const controller = searchAbortRef.current
-    if (!controller || searchCursor === undefined) return Promise.resolve()
-    if (searchMoreRef.current?.controller === controller) return searchMoreRef.current.promise
-    setSearchingMoreFor(searchKey)
-    const promise = searchPage(controller.signal, searchCursor)
-      .then(
-        (page) => {
-          if (controller.signal.aborted) return
-          setServerSearch((prev) =>
-            prev?.for === searchKey && prev.hits
-              ? {
-                  for: searchKey,
-                  hits: appendSearchHits(prev.hits, page.items),
-                  ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-                }
-              : prev
-          )
-        },
-        (caught: unknown) => {
-          if (controller.signal.aborted || isAbortError(caught)) return
-          // The matches found so far stay, and so does where to go on from.
-          setServerSearch((prev) =>
-            prev?.for === searchKey ? { ...prev, error: teamFilesErrorCode(caught) } : prev
-          )
-        }
-      )
-      .finally(() => {
-        if (searchMoreRef.current?.promise === promise) searchMoreRef.current = null
-        setSearchingMoreFor((current) => (current === searchKey ? null : current))
-      })
-    searchMoreRef.current = { controller, promise }
-    return promise
-    // `searchKey` captures session, workspace, scope and query text.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchKey, searchCursor])
-
-  const retrySearch = useCallback(() => {
-    if (searchCursor !== undefined) void loadMoreHits()
-    else setSearchReload((n) => n + 1)
-  }, [searchCursor, loadMoreHits])
+  const client = session?.client ?? null
+  const search =
+    section.trash !== true && section.sharedWithMe !== true ? (deps.search ?? "").trim() : ""
+  const searchScope = deps.searchScope ?? "workspace"
 
   const [listing, setListing] = useState<Listing | null>(null)
   const [loadingMoreState, setLoadingMoreState] = useState<{ for: string; loading: boolean }>({
@@ -505,22 +411,6 @@ export function useTeamFilesBackend(
     code: string
     restrictedFolder?: { workspaceId: string; folderId: string; path: string }
   } | null>(null)
-  const scopeWorkspaceKey = `${sessionKey}|${section.workspaceId}`
-  const [pendingState, setPendingState] = useState<{
-    for: string
-    ids: ReadonlySet<string>
-  }>({ for: "", ids: EMPTY_PENDING })
-  const pending = pendingState.for === scopeWorkspaceKey ? pendingState.ids : EMPTY_PENDING
-  const setPending = useCallback(
-    (updater: ReadonlySet<string> | ((current: ReadonlySet<string>) => ReadonlySet<string>)) => {
-      setPendingState((prev) => {
-        const base = prev.for === scopeWorkspaceKey ? prev.ids : EMPTY_PENDING
-        const next = typeof updater === "function" ? updater(base) : updater
-        return { for: scopeWorkspaceKey, ids: next }
-      })
-    },
-    [scopeWorkspaceKey]
-  )
   const loadingMore = loadingMoreState.for === readKey && loadingMoreState.loading
   const generation = useRef(0)
   const listingRef = useRef<Listing | null>(null)
@@ -551,11 +441,7 @@ export function useTeamFilesBackend(
           }
         : undefined
     setError({ for: readKey, code, ...(restrictedFolder ? { restrictedFolder } : {}) })
-    if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
-      // Never keep stale file metadata on screen after 403/401/404.
-      setListing((prev) => (prev?.for === readKey ? null : prev))
-      setPending(new Set())
-    }
+    if (teamFilesDenied(code)) setListing((prev) => (prev?.for === readKey ? null : prev))
   }
 
   /** What is on screen for this place, or nothing. */
@@ -600,29 +486,12 @@ export function useTeamFilesBackend(
             if (run !== generation.current || controller.signal.aborted) return
             setError(null)
             if (!rows) return
-            setListing({ for: readKey, ...rows })
-            // Settle any pending folder that now exists on the server (case-insensitive, F09).
-            if (rows.folders.length > 0) {
-              const returnedKeys = new Set(rows.folders.map((folder) => teamPathKey(folder.path)))
-              setPending((current) => {
-                if (current.size === 0) return current
-                let changed = false
-                const next = new Set<string>()
-                for (const id of current) {
-                  const parsed = parseTeamFolderId(id)
-                  if (
-                    parsed &&
-                    parsed.workspaceId === section.workspaceId &&
-                    returnedKeys.has(teamPathKey(parsed.path))
-                  ) {
-                    changed = true
-                    continue
-                  }
-                  next.add(id)
-                }
-                return changed ? next : current
-              })
-            }
+            setListing({
+              for: readKey,
+              client: from.client,
+              workspaceId: section.workspaceId,
+              ...rows,
+            })
           },
           (caught: unknown) => {
             if (run !== generation.current || controller.signal.aborted || isAbortError(caught)) {
@@ -666,7 +535,11 @@ export function useTeamFilesBackend(
       .then(
         (rows) => {
           if (!rows || run !== generation.current || controller.signal.aborted) return
-          setListing((prev) => (prev?.for === readKey ? { for: readKey, ...rows } : prev))
+          setListing((prev) =>
+            prev?.for === readKey
+              ? { for: readKey, client: prev.client, workspaceId: prev.workspaceId, ...rows }
+              : prev
+          )
           setError(null)
         },
         (caught: unknown) => {
@@ -702,9 +575,38 @@ export function useTeamFilesBackend(
     }
   }, [read])
 
+  // Where the workspace's files stand, which any of its folders' listings says.
+  // A search waits for it: what it finds is only as new as the files were then.
+  const standing =
+    listing &&
+    listing.client === client &&
+    listing.workspaceId === section.workspaceId &&
+    (listing.for === readKey || listing.snapshotSeq !== undefined)
+      ? listing
+      : null
+  const position = standing
+    ? JSON.stringify([standing.snapshotSeq ?? null, standing.snapshot ?? null])
+    : error?.for === readKey
+      ? ""
+      : null
+  const found = useTeamSearch({
+    client,
+    workspaceId: section.workspaceId,
+    scope: searchScope,
+    query: search,
+    position,
+    ...(standing?.snapshotSeq !== undefined ? { seq: standing.snapshotSeq } : {}),
+    ...(deps.searchDebounceMs !== undefined ? { debounceMs: deps.searchDebounceMs } : {}),
+  })
+  const searchAgain = found.reload
+  const searchesOrg = search !== "" && searchScope === "org"
+
   useEffect(() => {
     const again = () => {
-      if (document.visibilityState === "visible") void read()
+      if (document.visibilityState !== "visible") return
+      void read()
+      // No listing here tells of a change in another workspace.
+      if (searchesOrg) searchAgain()
     }
     window.addEventListener("focus", again)
     document.addEventListener("visibilitychange", again)
@@ -714,90 +616,7 @@ export function useTeamFilesBackend(
       document.removeEventListener("visibilitychange", again)
       clearInterval(timer)
     }
-  }, [read, refreshMs])
-
-  const pendingApi = useMemo<TeamPendingFolders>(
-    () => ({
-      has: (id) => {
-        const target = parseTeamFolderId(id)
-        if (!target) return pending.has(id)
-        const targetKey = teamPathKey(target.path)
-        for (const existing of pending) {
-          const parsed = parseTeamFolderId(existing)
-          if (
-            parsed &&
-            parsed.workspaceId === target.workspaceId &&
-            teamPathKey(parsed.path) === targetKey
-          ) {
-            return true
-          }
-        }
-        return false
-      },
-      add: (id) => setPending((current) => new Set(current).add(id)),
-      remove: (id) =>
-        setPending((current) => {
-          const target = parseTeamFolderId(id)
-          const targetKey = target ? teamPathKey(target.path) : null
-          const next = new Set<string>()
-          for (const existing of current) {
-            if (existing === id) continue
-            const parsed = parseTeamFolderId(existing)
-            if (
-              target &&
-              parsed &&
-              parsed.workspaceId === target.workspaceId &&
-              (teamPathKey(parsed.path) === targetKey ||
-                teamPathKey(parsed.path).startsWith(`${targetKey}/`))
-            ) {
-              continue
-            }
-            next.add(existing)
-          }
-          return next
-        }),
-      renamePrefix: (fromPath, toPath) =>
-        setPending((current) => {
-          const fromKey = teamPathKey(fromPath)
-          const next = new Set<string>()
-          for (const existing of current) {
-            const parsed = parseTeamFolderId(existing)
-            if (!parsed || parsed.workspaceId !== section.workspaceId) {
-              next.add(existing)
-              continue
-            }
-            const parsedKey = teamPathKey(parsed.path)
-            if (parsedKey === fromKey) {
-              next.add(teamFolderId(section.workspaceId, toPath))
-            } else if (parsedKey.startsWith(`${fromKey}/`)) {
-              const tail = parsed.path.slice(fromPath.length)
-              next.add(teamFolderId(section.workspaceId, `${toPath}${tail}`))
-            } else {
-              next.add(existing)
-            }
-          }
-          return next
-        }),
-      settle: (path) =>
-        setPending((current) => {
-          // A file at `path` makes every folder on its way real (case-insensitive, F09).
-          const pathKey = teamPathKey(path)
-          const next = new Set<string>()
-          for (const id of current) {
-            const folder = parseTeamFolderId(id)
-            const folderKey = folder ? teamPathKey(folder.path) : null
-            const real =
-              folder !== null &&
-              folder.workspaceId === section.workspaceId &&
-              folderKey !== null &&
-              (pathKey === folderKey || pathKey.startsWith(`${folderKey}/`))
-            if (!real) next.add(id)
-          }
-          return next
-        }),
-    }),
-    [pending, section.workspaceId, setPending]
-  )
+  }, [read, refreshMs, searchesOrg, searchAgain])
 
   const activeListing = listing && listing.for === readKey ? listing : null
   const placeAccess = activeListing?.access
@@ -821,31 +640,52 @@ export function useTeamFilesBackend(
     }
   }, [workspace, phone, placeAccess, session, section.sharedWithMe])
   const workspaceName = workspace?.name ?? section.workspaceId
-  const getFolderSnapshotSeq = useCallback(
-    () => (listingRef.current?.for === readKey ? listingRef.current.snapshotSeq : undefined),
-    [readKey]
-  )
+
+  const seenFolders = useMemo<ReadonlyMap<string, SeenFolder>>(() => {
+    const byId = new Map<string, SeenFolder>()
+    const note = (workspaceId: string, folder: ListedFolder, listedSeq: number | undefined) => {
+      if (!folder.id) return
+      const known = byId.get(folder.id)
+      if (known && (known.revision ?? 0) > (folder.revision ?? 0)) return
+      byId.set(folder.id, {
+        ...folder,
+        id: folder.id,
+        workspaceId,
+        ...(listedSeq !== undefined ? { listedSeq } : {}),
+      })
+    }
+    for (const hit of found.hits ?? []) {
+      if (!hit.folder) continue
+      note(
+        hit.workspaceId,
+        hit.folder,
+        // The change number is this workspace's own.
+        hit.workspaceId === section.workspaceId ? found.seq : undefined
+      )
+    }
+    const listedSeq = activeListing?.snapshotSeq
+    if (activeListing?.folder) note(section.workspaceId, activeListing.folder, listedSeq)
+    for (const folder of activeListing?.folders ?? EMPTY_FOLDERS) {
+      note(section.workspaceId, folder, listedSeq)
+    }
+    return byId
+  }, [found.hits, found.seq, activeListing, section.workspaceId])
 
   const folderMeta = useMemo<ReadonlyMap<string, FilesFolderMeta>>(() => {
     const map = new Map<string, FilesFolderMeta>()
-    for (const folder of activeListing?.folders ?? EMPTY_FOLDERS) {
-      if (!folder.id) continue
-      map.set(teamFolderId(section.workspaceId, folder.path), {
+    for (const folder of seenFolders.values()) {
+      map.set(teamFolderId(folder.workspaceId, folder.path), {
         serverId: folder.id,
         path: folder.path,
         revision: folder.revision ?? 1,
+        ...(folder.listedSeq !== undefined ? { listedSeq: folder.listedSeq } : {}),
         restricted: Boolean(folder.restricted),
         canAccess: folder.canAccess !== false,
         ...(folder.access !== undefined ? { access: folder.access } : {}),
       })
     }
     return map
-  }, [activeListing, section.workspaceId])
-  const folderMetaRef = useRef<ReadonlyMap<string, FilesFolderMeta>>(folderMeta)
-  useEffect(() => {
-    folderMetaRef.current = folderMeta
-  }, [folderMeta])
-  const getFolderMeta = useCallback((folderId: string) => folderMetaRef.current.get(folderId), [])
+  }, [seenFolders])
 
   const capabilitiesOf = useCallback(
     (target: FilesTarget): FilesCapabilities =>
@@ -881,60 +721,71 @@ export function useTeamFilesBackend(
       section.trash,
     ]
   )
-  const capabilitiesOfRef = useRef(capabilitiesOf)
-  useEffect(() => {
-    capabilitiesOfRef.current = capabilitiesOf
-  }, [capabilitiesOf])
 
-  const calls = useMemo(
-    () =>
-      createTeamFilesOps({
-        client: session ? session.client : null,
-        workspaceId: section.workspaceId,
-        workspaceName,
-        capabilities,
-        capabilitiesOf: (target) => capabilitiesOfRef.current(target),
-        pending: pendingApi,
-        getFolderSnapshotSeq,
-        getFolderMeta,
-        onChanged: () => void read({ force: true }),
-      }),
-    [
-      session,
-      section.workspaceId,
-      workspaceName,
-      capabilities,
-      pendingApi,
-      getFolderSnapshotSeq,
-      getFolderMeta,
-      read,
-    ]
+  const readAgain = useCallback(
+    () => read({ force: true }).then(() => searchAgain()),
+    [read, searchAgain]
   )
-  // The page draws by what each listing says; the calls themselves stay the same.
-  const ops = useMemo(() => ({ ...calls, capabilitiesOf }), [calls, capabilitiesOf])
+  const ops = useTeamFilesOps(
+    client,
+    section.workspaceId,
+    workspaceName,
+    capabilities,
+    capabilitiesOf,
+    readAgain
+  )
+
+  // The chosen file, when it is past the loaded pages or in another folder.
+  const chosen = deps.selectedKey ? parseTeamEntryKey(deps.selectedKey) : null
+  const chosenId =
+    chosen && chosen.workspaceId === section.workspaceId && section.sharedWithMe !== true
+      ? chosen.entryId
+      : null
+  const [located, setLocated] = useState<TeamFileEntry | null>(null)
+  const missing =
+    chosenId !== null &&
+    activeListing !== null &&
+    !activeListing.files.some((file) => file.id === chosenId) &&
+    !found.hits?.some((hit) => hit.entry?.id === chosenId)
+  useEffect(() => {
+    if (!client || !missing || chosenId === null) return
+    const controller = new AbortController()
+    client.entry(section.workspaceId, chosenId, { signal: controller.signal }).then(
+      (entry) => {
+        if (!controller.signal.aborted) setLocated(entry)
+      },
+      (caught: unknown) => {
+        if (controller.signal.aborted || !teamFilesDenied(teamFilesErrorCode(caught))) return
+        setLocated((prev) => (prev?.id === chosenId ? null : prev))
+      }
+    )
+    return () => controller.abort()
+    // Asked again when the workspace's files have changed.
+  }, [client, missing, chosenId, section.workspaceId, position])
 
   // A held-back lens lists nothing (the store never lands on one here).
   const heldBackLens = typeof view !== "string" && section.sharedWithMe !== true
-  const currentFiles = heldBackLens ? EMPTY_FILES : activeListing?.files
   const currentFolders = heldBackLens ? EMPTY_FOLDERS : (activeListing?.folders ?? EMPTY_FOLDERS)
-  const hasCurrent = heldBackLens || activeListing !== null
+  const hasCurrent = heldBackLens || activeListing !== null || found.hits !== undefined
   const userId = session?.userId ?? ""
 
-  const { entries, contentMatches, searchSnippets } = useMemo(() => {
+  const { entries, contentMatches, foundFolders, searchSnippets } = useMemo<
+    Pick<FilesSource, "entries" | "contentMatches" | "foundFolders" | "searchSnippets">
+  >(() => {
     if (section.sharedWithMe === true) {
-      if (!activeListing) {
-        return {
-          entries: undefined as FilesEntry[] | undefined,
-          contentMatches: undefined as ReadonlySet<string> | undefined,
-          searchSnippets: undefined as ReadonlyMap<string, string> | undefined,
-        }
-      }
+      if (!activeListing) return { entries: undefined }
       const snippets = new Map<string, string>()
       const sharedEntries: FilesEntry[] = []
       for (const item of activeListing.sharedItems ?? []) {
+        const space = item.workspaceName ?? item.workspaceId
+        if (item.folder) {
+          snippets.set(
+            teamFolderId(item.workspaceId, item.folder.path),
+            `${space} · ${item.folder.path}`
+          )
+        }
         if (!item.entry) continue
         const mapped = teamFileToFilesEntry(item.entry, { userId })
-        const space = item.workspaceName ?? item.workspaceId
         mapped.sharedWithMe = true
         if (mapped.team) {
           mapped.team = {
@@ -954,40 +805,69 @@ export function useTeamFilesBackend(
       }
       return {
         entries: sharedEntries,
-        contentMatches: undefined as ReadonlySet<string> | undefined,
-        searchSnippets: snippets.size > 0 ? snippets : undefined,
+        ...(snippets.size > 0 ? { searchSnippets: snippets } : {}),
       }
     }
 
-    const base = currentFiles?.map((file) => teamFileToFilesEntry(file, { userId }))
-    if (!activeSearch?.hits) {
-      return {
-        entries: base,
-        contentMatches: undefined as ReadonlySet<string> | undefined,
-        searchSnippets: undefined as ReadonlyMap<string, string> | undefined,
-      }
+    if (!hasCurrent) return { entries: undefined }
+    const files = new Map<string, TeamFileEntry>()
+    const note = (file: TeamFileEntry) => {
+      const key = teamEntryKey(file.workspaceId, file.id)
+      const known = files.get(key)
+      if (!known || file.revision >= known.revision) files.set(key, file)
     }
-    const byKey = new Map<string, FilesEntry>((base ?? []).map((e) => [e.key, e]))
+    for (const file of (heldBackLens ? null : activeListing?.files) ?? []) note(file)
+    for (const hit of found.hits ?? []) if (hit.entry) note(hit.entry)
+    if (
+      located &&
+      located.id === chosenId &&
+      (located.trashedAt !== null) === (section.trash === true)
+    ) {
+      note(located)
+    }
+    const all = [...files.values()].map((file) => teamFileToFilesEntry(file, { userId }))
+    if (!found.hits) return { entries: all }
+
     const matched = new Set<string>()
-    const snippets = new Map<string, string>()
-    for (const hit of activeSearch.hits) {
-      if (hit.kind !== "entry" || !hit.entry) continue
-      const mapped = teamFileToFilesEntry(hit.entry, { userId })
-      byKey.set(mapped.key, mapped)
-      matched.add(mapped.key)
-      const parent = teamParentPath(hit.entry.path)
-      const loc =
-        teamSearchScope === "org"
+    // As in a listing, only the view of everything has folders in it.
+    const rows: LibraryFolder[] = []
+    const where = new Map<string, string>()
+    for (const hit of found.hits) {
+      const whereIs = (path: string) => {
+        const parent = teamParentPath(path)
+        return searchScope === "org"
           ? `${hit.workspaceName ?? hit.workspaceId}${parent ? ` / ${parent}` : ""}`
           : parent || "/"
-      snippets.set(mapped.key, loc)
+      }
+      if (hit.entry) {
+        const key = teamEntryKey(hit.entry.workspaceId, hit.entry.id)
+        matched.add(key)
+        where.set(key, whereIs(files.get(key)!.path))
+      }
+      const folder = hit.folder ? seenFolders.get(hit.folder.id) : undefined
+      if (!folder || view !== "all") continue
+      const id = teamFolderId(folder.workspaceId, folder.path)
+      // Another folder has its place now: this one went somewhere else since.
+      if (folderMeta.get(id)?.serverId !== folder.id) continue
+      rows.push(teamFolderRow(folder.workspaceId, folder.path, folder.name, 0))
+      where.set(id, whereIs(folder.path))
     }
-    return {
-      entries: [...byKey.values()],
-      contentMatches: matched,
-      searchSnippets: snippets,
-    }
-  }, [section.sharedWithMe, activeListing, currentFiles, userId, activeSearch, teamSearchScope])
+    return { entries: all, contentMatches: matched, foundFolders: rows, searchSnippets: where }
+  }, [
+    section.sharedWithMe,
+    section.trash,
+    activeListing,
+    hasCurrent,
+    heldBackLens,
+    found.hits,
+    located,
+    chosenId,
+    seenFolders,
+    folderMeta,
+    userId,
+    searchScope,
+    view,
+  ])
 
   const folders = useMemo<LibraryFolder[]>(() => {
     if (section.sharedWithMe === true) {
@@ -1030,59 +910,22 @@ export function useTeamFilesBackend(
         rows.push(row)
       }
     }
-    if (activeSearch?.hits) {
-      const currentParentId = teamFolderId(section.workspaceId, section.path)
-      for (const hit of activeSearch.hits) {
-        if (hit.kind !== "folder" || !hit.folder) continue
-        const id = teamFolderId(hit.workspaceId, hit.folder.path)
-        if (seen.has(id.toLowerCase())) continue
-        seen.add(id.toLowerCase())
-        rows.push({
-          id,
-          name:
-            teamSearchScope === "org" && hit.workspaceName
-              ? `${hit.folder.name} (${hit.workspaceName})`
-              : hit.folder.name,
-          parentFolderId: currentParentId,
-          createdAt: hit.folder.createdAt,
-          updatedAt: hit.folder.updatedAt,
-        })
-      }
-    }
-    for (const id of pending) {
-      const folder = parseTeamFolderId(id)
-      if (!folder || folder.workspaceId !== section.workspaceId || seen.has(id.toLowerCase())) {
-        continue
-      }
-      // Pending folders show where they were made: under the folder in view.
-      if (teamPathKey(teamParentPath(folder.path)) !== teamPathKey(section.path)) continue
-      seen.add(id.toLowerCase())
-      rows.push(teamFolderRow(section.workspaceId, folder.path, folder.path.split("/").at(-1)!, 0))
-    }
     return rows
   }, [
     section.sharedWithMe,
     activeListing,
     currentFolders,
-    activeSearch,
-    teamSearchScope,
-    pending,
     section.workspaceId,
     section.path,
     section.trash,
     workspace?.name,
   ])
 
-  const visiblePending = useMemo(
-    () => new Set([...pending].filter((id) => folders.some((folder) => folder.id === id))),
-    [pending, folders]
-  )
-
   // What this person may do here is part of what Refresh is asked to bring up to date.
   const refresh = useCallback(() => {
     refreshWorkspaces()
-    return read({ force: true })
-  }, [read, refreshWorkspaces])
+    return readAgain()
+  }, [readAgain, refreshWorkspaces])
   const currentError =
     session === null
       ? "team_files_signed_out"
@@ -1090,16 +933,22 @@ export function useTeamFilesBackend(
         ? error.code
         : undefined
   const currentRestricted = error && error.for === readKey ? error.restrictedFolder : undefined
-  const trashedFolders =
-    section.trash === true
-      ? (activeListing?.trashedFolders ?? EMPTY_TRASHED_FOLDERS)
-      : EMPTY_TRASHED_FOLDERS
+  const inTrash = activeListing?.trashedFolders ?? EMPTY_TRASHED_FOLDERS
+  const names = usePersonNames(inTrash.flatMap((folder) => folder.trashedBy ?? []))
+  const trashedFolders = useMemo(
+    () =>
+      inTrash.map((folder) => {
+        const trashedBy = folder.trashedBy && (names.get(folder.trashedBy) ?? folder.trashedBy)
+        return trashedBy ? { ...folder, trashedBy } : folder
+      }),
+    [inTrash, names]
+  )
   // Search matches on screen page by the search's own cursor: the folder's next
   // page would put unrelated rows, or none at all, under them.
-  const searching = activeSearch?.hits !== undefined
-  const hasMoreEntries = searching ? searchCursor !== undefined : Boolean(activeListing?.nextCursor)
-  const loadMore = searching ? loadMoreHits : loadMoreEntries
-  const loadingMoreEntries = searching ? searchingMoreFor === searchKey : loadingMore
+  const searching = found.hits !== undefined
+  const hasMoreEntries = searching ? found.hasMore : Boolean(activeListing?.nextCursor)
+  const loadMore = searching ? found.loadMore : loadMoreEntries
+  const loadingMoreEntries = searching ? found.loadingMore : loadingMore
 
   return useMemo<FilesBackend>(
     () => ({
@@ -1115,11 +964,11 @@ export function useTeamFilesBackend(
         ...(currentError ? { error: currentError } : {}),
         ...(currentRestricted ? { restrictedFolder: currentRestricted } : {}),
         ...(contentMatches ? { contentMatches } : {}),
+        ...(foundFolders ? { foundFolders } : {}),
         ...(searchSnippets ? { searchSnippets } : {}),
-        ...(activeSearch?.error ? { searchError: activeSearch.error, retrySearch } : {}),
+        ...(found.error ? { searchError: found.error, retrySearch: searchAgain } : {}),
         folderMeta,
         ...(trashedFolders.length > 0 ? { trashedFolders } : {}),
-        pendingFolderIds: visiblePending,
       },
       ops,
     }),
@@ -1129,9 +978,10 @@ export function useTeamFilesBackend(
       currentError,
       currentRestricted,
       contentMatches,
+      foundFolders,
       searchSnippets,
-      activeSearch,
-      retrySearch,
+      found.error,
+      searchAgain,
       folders,
       folderMeta,
       trashedFolders,
@@ -1139,7 +989,6 @@ export function useTeamFilesBackend(
       hasMoreEntries,
       loadMore,
       loadingMoreEntries,
-      visiblePending,
       ops,
     ]
   )
