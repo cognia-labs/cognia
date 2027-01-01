@@ -103,6 +103,7 @@ describe("GitHub draft publication recovery", () => {
         prepareAndPublishGithubStack(team, "partial-run", {
           resolveTeamRepo: async () => ({
             fullName: "acme/repo",
+            remote: "origin",
             defaultBranch: "main",
             defaultBranchExists: true,
           }),
@@ -181,6 +182,8 @@ describe("GitHub stacked delivery adapter", () => {
       "PUT /repos/{owner}/{repo}/pulls/{pull_number}/update-branch",
       "GET /repos/{owner}/{repo}/pulls/{pull_number}",
       "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
+      // What landed is read back before it is recorded.
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}",
     ])
     expect(request).toHaveBeenCalledWith(
       "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
@@ -259,6 +262,7 @@ describe("stackRootBase", () => {
     expect(
       stackRootBase("primary", "release/2026.08", {
         fullName: "acme/app",
+        remote: "origin",
         defaultBranch: "main",
         defaultBranchExists: true,
       })
@@ -269,6 +273,7 @@ describe("stackRootBase", () => {
     expect(
       stackRootBase("primary", undefined, {
         fullName: "acme/app",
+        remote: "origin",
         defaultBranch: "develop",
         defaultBranchSource: "remoteHead",
         defaultBranchExists: true,
@@ -282,6 +287,7 @@ describe("stackRootBase", () => {
     expect(() =>
       stackRootBase("primary", undefined, {
         fullName: "acme/app",
+        remote: "origin",
         defaultBranch: "main",
         defaultBranchSource: "guess",
         defaultBranchExists: false,
@@ -290,17 +296,17 @@ describe("stackRootBase", () => {
   })
 
   it("refuses when no trunk was resolved at all", () => {
-    expect(() => stackRootBase("primary", undefined, { fullName: "acme/app" })).toThrow(
-      /no resolvable default branch/
-    )
+    expect(() =>
+      stackRootBase("primary", undefined, { fullName: "acme/app", remote: "origin" })
+    ).toThrow(/no resolvable default branch/)
   })
 
   it("does not silently substitute `main`", () => {
     // The behaviour this replaced: `?? "main"`, which turned an unresolvable
     // trunk into a confident wrong answer.
     for (const resolved of [
-      { fullName: "acme/app" },
-      { fullName: "acme/app", defaultBranch: "main", defaultBranchExists: false },
+      { fullName: "acme/app", remote: "origin" },
+      { fullName: "acme/app", remote: "origin", defaultBranch: "main", defaultBranchExists: false },
     ]) {
       expect(() => stackRootBase("primary", undefined, resolved)).toThrow()
     }
@@ -448,10 +454,18 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     } as AgentTeam
     const github = request()
     const pushHold = jest.fn(async () => undefined)
-    const pushLayers = jest.fn(async (_root: string, _remote: string, _branches: string[]) => {})
+    const pushLayers = jest.fn(
+      async (
+        _root: string,
+        _remote: string,
+        _branches: string[],
+        _expectedHeads: Record<string, string>
+      ) => {}
+    )
     const options = {
       resolveTeamRepo: async () => ({
         fullName: "acme/repo",
+        remote: "origin",
         defaultBranch: "main",
         defaultBranchExists: true,
       }),
@@ -527,7 +541,9 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
       expect(posted(github)).toHaveLength(0)
     })
     await prepareAndPublishGithubStack(team, "run-1", options)
-    expect(pushLayers.mock.calls).toEqual([["/repo", "origin", ["a", "b"]]])
+    expect(pushLayers.mock.calls).toEqual([
+      ["/repo", "origin", ["a", "b"], { a: "sha-a", b: "sha-b" }],
+    ])
   })
 
   it("opens nothing when the push fails, or would go to another repository (R08)", async () => {
@@ -797,8 +813,8 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
     await approveAndMergeGithubStack(team, "graph-m", [], {
       resolveTeamRepo: async (path) =>
         path === "/web"
-          ? { fullName: "acme/web", host: { id: "github.com" } as never }
-          : { fullName: "acme/api", host: { id: "ghe.corp.io" } as never },
+          ? { fullName: "acme/web", remote: "origin", host: { id: "github.com" } as never }
+          : { fullName: "acme/api", remote: "origin", host: { id: "ghe.corp.io" } as never },
       resolveOctokit,
       recordWrite,
     })
@@ -851,7 +867,7 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
         "graph-s",
         [{ nodeId: "layer", pullRequestNumber: 4, headSha: "seen", baseBranch: "main" }],
         {
-          resolveTeamRepo: async () => ({ fullName: "acme/repo" }),
+          resolveTeamRepo: async () => ({ fullName: "acme/repo", remote: "origin" }),
           resolveOctokit: async () => ({ request: jest.fn() }) as never,
           recordWrite,
         }

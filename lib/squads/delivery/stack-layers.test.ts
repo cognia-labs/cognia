@@ -7,7 +7,7 @@ describe("stackStartPoint", () => {
   const team = (config: Record<string, unknown> = {}) => ({ config }) as unknown as AgentTeam
   const deps = (
     branches: Array<{ name: string; isRemote: boolean }>,
-    repo: { remote?: string; defaultBranch: string } | null = {
+    repo: { remote: string; defaultBranch: string } | null = {
       remote: "upstream",
       defaultBranch: "main",
     }

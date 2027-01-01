@@ -774,10 +774,11 @@ export class AgentTeamSshWorkspaceController implements AgentTeamWorkspaceContro
   reviewGit(): ReviewGitOps {
     return {
       diffRefsFiles: (repo, base, target) => this.service.diffRevisions(repo, base, target),
-      diffRefsFile: (repo, base, target, path) =>
-        this.service.diffRevisionFile(repo, base, target, path),
+      diffRefsFile: (repo, base, target, path, origPath) =>
+        this.service.diffRevisionFile(repo, base, target, path, origPath),
       status: (repo) => this.service.status(repo),
-      diffFile: (repo, path, staged) => this.service.diffWorking(repo, path, staged),
+      diffFile: (repo, path, staged, origPath) =>
+        this.service.diffWorking(repo, path, staged, origPath),
     }
   }
 

@@ -402,8 +402,16 @@ export interface ApproveAndMergeGithubStackOptions {
   recordParent?: (repositoryRoot: string, branch: string, parent: string) => Promise<void>
   /** Ask git what is actually true about a chain of branches. */
   validateLayers?: (repositoryRoot: string, branches: string[]) => Promise<GitStackLayerState[]>
-  /** Push the layers' branches, all or none. */
-  pushLayers?: (repositoryRoot: string, remote: string, branches: string[]) => Promise<void>
+  /**
+   * Push the layers' branches, all or none. `expectedHeads` are the tips that
+   * were checked; a branch at any other is not pushed.
+   */
+  pushLayers?: (
+    repositoryRoot: string,
+    remote: string,
+    branches: string[],
+    expectedHeads: Record<string, string>
+  ) => Promise<void>
   /** Record the person's merge as a human receipt (ADR-0239). */
   recordWrite?: (write: HumanGithubWrite) => Promise<void>
 }
@@ -430,7 +438,7 @@ export async function assertPublishableStack(
     recordParent: (repositoryRoot: string, branch: string, parent: string) => Promise<void>
     validateLayers: (repositoryRoot: string, branches: string[]) => Promise<GitStackLayerState[]>
   }
-): Promise<void> {
+): Promise<Record<string, string>> {
   const ordered = [...stack.layers].sort((left, right) => left.order - right.order)
   const bases = baseBranches(stack)
   for (const layer of ordered) {
@@ -442,7 +450,9 @@ export async function assertPublishableStack(
     ordered.map((layer) => layer.branch)
   )
   const verdict = validateStack({ stack, states })
-  if (verdict.ok) return
+  if (verdict.ok) {
+    return Object.fromEntries(states.map((state) => [state.branch, state.head ?? ""]))
+  }
   const detail = verdict.problems
     .map((problem) =>
       problem.kind === "behindParent"
@@ -1077,11 +1087,11 @@ export async function prepareAndPublishGithubStack(
   const remotes: Record<string, string> = {}
   for (const binding of stackBindings) {
     const resolved = await resolveTeamRepo(binding.path)
-    if (!resolved) throw new Error(`Repository ${binding.id} has no GitHub remote`)
+    if (!resolved?.remote) throw new Error(`Repository ${binding.id} has no GitHub remote`)
     // Branches pushed elsewhere are not there for a pull request to name.
     if (resolved.pushMismatch)
       throw new Error(`Repository ${binding.id} pushes to another repository than it fetches from`)
-    remotes[binding.id] = resolved.remote ?? "origin"
+    remotes[binding.id] = resolved.remote
     repositories[binding.id] = resolved.fullName
     hosts[binding.id] = resolved.host?.id
     const persistedBase = persistedNodes?.find(
@@ -1138,9 +1148,10 @@ export async function prepareAndPublishGithubStack(
 
   // Before any network call: a refusal after three pull requests are open is a
   // mess somebody has to close by hand.
+  const checkedHeads: Record<string, Record<string, string>> = {}
   for (const binding of stackBindings) {
     const layers = layersByBinding.get(binding.id) ?? []
-    await assertPublishableStack(
+    checkedHeads[binding.id] = await assertPublishableStack(
       binding.path,
       {
         id: binding.id,
@@ -1196,9 +1207,9 @@ export async function prepareAndPublishGithubStack(
   })
   const pushLayers =
     options.pushLayers ??
-    (async (repositoryRoot: string, remote: string, branches: string[]) => {
+    (async (repositoryRoot, remote, branches, expectedHeads) => {
       const { gitStackPush } = await import("@/lib/git/commands")
-      await gitStackPush(repositoryRoot, remote, branches)
+      await gitStackPush(repositoryRoot, remote, branches, expectedHeads)
     })
   try {
     const by = options.publishedBy?.by ?? "run"
@@ -1208,7 +1219,8 @@ export async function prepareAndPublishGithubStack(
       await pushLayers(
         binding.path,
         remotes[binding.id]!,
-        (layersByBinding.get(binding.id) ?? []).map((layer) => layer.branch)
+        (layersByBinding.get(binding.id) ?? []).map((layer) => layer.branch),
+        checkedHeads[binding.id]!
       )
     }
     await service.publish(graphId, () => assertPublishWanted(runId, by))

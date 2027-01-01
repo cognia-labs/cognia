@@ -1,4 +1,9 @@
-import { buildReviewEvidence, MAX_REVIEW_DIFF_BYTES, type ReviewGitOps } from "./review-evidence"
+import {
+  buildReviewEvidence,
+  MAX_REVIEW_DIFF_BYTES,
+  MAX_REVIEW_READ_BYTES,
+  type ReviewGitOps,
+} from "./review-evidence"
 import type { GitDiff, GitFileChange, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { PromotionWorkspaceHandle } from "../workspace/promotion"
 
@@ -172,17 +177,60 @@ describe("buildReviewEvidence — shared working dir (isolation off)", () => {
     expect(ev.kind).toBe("worktree")
     expect(ev.files).toEqual(["b.ts"])
     expect(ev.diff).toContain("+y")
-    expect(git.diffFile).toHaveBeenCalledWith("/repo", "b.ts", false)
+    expect(git.diffFile).toHaveBeenCalledWith("/repo", "b.ts", false, null)
   })
 
-  it("covers staged changes too, without double-counting a path", async () => {
+  it("shows both edits of a partly staged file, each under its layer", async () => {
     const git = makeGit({
       status: jest.fn(async () =>
-        status({ staged: [change("b.ts", true)], changes: [change("b.ts")] })
+        status({ staged: [change("b.ts", true)], changes: [change("a.ts"), change("b.ts")] })
+      ),
+      diffFile: jest.fn(async (_dir: string, path: string, staged: boolean) =>
+        diff(path, `@@ -1 +1 @@\n-x\n+${staged ? "in-the-index" : `in-the-tree-${path}`}`)
       ),
     })
     const ev = await buildReviewEvidence({ workingDir: "/repo", taskId: "t1", git })
-    expect(ev.files).toEqual(["b.ts"])
+    expect(ev.files).toEqual(["a.ts", "b.ts (staged)", "b.ts (not staged)"])
+    expect(ev.diff).toContain("--- b.ts (staged)")
+    expect(ev.diff).toContain("+in-the-index")
+    expect(ev.diff).toContain("--- b.ts (not staged)")
+    expect(ev.diff).toContain("+in-the-tree-b.ts")
+  })
+
+  it("reads a rename against the path it came from, and names a pure one", async () => {
+    const renamed = { ...change("new.ts", true), origPath: "old.ts", status: "renamed" as const }
+    const git = makeGit({
+      status: jest.fn(async () => status({ staged: [renamed] })),
+      diffFile: jest.fn(async () => ({ ...diff("new.ts", ""), hunks: [] }) as GitDiff),
+    })
+    const ev = await buildReviewEvidence({ workingDir: "/repo", taskId: "t1", git })
+    expect(git.diffFile).toHaveBeenCalledWith("/repo", "new.ts", true, "old.ts")
+    expect(ev.files).toEqual(["new.ts"])
+    expect(ev.diff).toContain("--- new.ts (renamed from old.ts)\n(content unchanged)")
+  })
+
+  it("tells the lead a file is still in conflict", async () => {
+    const git = makeGit({
+      status: jest.fn(async () => status({ merge: [change("c.ts")] })),
+    })
+    const ev = await buildReviewEvidence({ workingDir: "/repo", taskId: "t1", git })
+    expect(ev.files).toEqual(["c.ts"])
+    expect(ev.diff).toContain("unresolved merge conflict")
+    expect(git.diffFile).not.toHaveBeenCalled()
+  })
+
+  it("names a changed file it could not read instead of leaving it out", async () => {
+    const git = makeGit({
+      status: jest.fn(async () => status({ changes: [change("a.ts"), change("b.ts")] })),
+      diffFile: jest.fn(async (_dir: string, path: string) => {
+        if (path === "b.ts") throw new Error("index.lock")
+        return diff(path, "@@ -1 +1 @@\n-x\n+y")
+      }),
+    })
+    const ev = await buildReviewEvidence({ workingDir: "/repo", taskId: "t1", git })
+    expect(ev.files).toEqual(["a.ts"])
+    expect(ev.truncated).toBe(true)
+    expect(ev.diff).toContain("1 changed file(s) could not be read: b.ts")
   })
 
   it("falls back to text when the tree is clean", async () => {
@@ -264,6 +312,22 @@ describe("buildReviewEvidence — Registry environment with a base", () => {
     })
     expect(ev.kind).toBe("worktree")
     expect(ev.files).toEqual(["d.ts"])
+    // The missing half is named: silence would read as "nothing was committed".
+    expect(ev.truncated).toBe(true)
+    expect(ev.diff).toContain("Could not be read at all: what was committed since main")
+  })
+
+  it("falls back to text when git answers for neither half", async () => {
+    const fail = jest.fn(async () => {
+      throw new Error("git bridge unavailable")
+    })
+    const ev = await buildReviewEvidence({
+      workingDir: "/env",
+      workingDirBase: "main",
+      taskId: "t1",
+      git: makeGit({ diffRefsFiles: fail, status: fail }),
+    })
+    expect(ev.kind).toBe("text")
   })
 
   it("falls back to text when the environment changed nothing", async () => {
@@ -289,6 +353,18 @@ describe("buildReviewEvidence — what may reach the lead's model", () => {
     expect(ev.files).toEqual(["src/a.ts"])
     expect(ev.diff).not.toContain(".env-changed")
     expect(ev.diff).toContain("1 file(s) withheld")
+    expect(git.diffFile).not.toHaveBeenCalledWith("/env", ".env", false, null)
+  })
+
+  it("withholds a file renamed away from a credential path", async () => {
+    const git = makeGit({
+      status: jest.fn(async () =>
+        status({ staged: [{ ...change("notes.txt", true), origPath: ".env" }] })
+      ),
+    })
+    const ev = await buildReviewEvidence({ workingDir: "/env", taskId: "t1", git })
+    expect(ev.kind).toBe("text")
+    expect(git.diffFile).not.toHaveBeenCalled()
   })
 
   it("redacts personal data in a patch before the lead sees it", async () => {
@@ -368,6 +444,28 @@ describe("buildReviewEvidence — size cap", () => {
     expect(new TextEncoder().encode(ev.diff!).length).toBeLessThan(
       MAX_REVIEW_DIFF_BYTES + big.length
     )
+  })
+
+  it("stops reading a change set far past the cap, and keeps the notice short", async () => {
+    const paths = Array.from({ length: 400 }, (_, index) => `gen/${index}.ts`)
+    const half = "@@\n" + "+x\n".repeat(MAX_REVIEW_DIFF_BYTES / 6)
+    const git = makeGit({
+      diffRefsFiles: jest.fn(async () => paths.map((path) => change(path))),
+      diffRefsFile: jest.fn(async (_r: string, _b: string, _t: string, path: string) =>
+        diff(path, half)
+      ),
+    })
+    const ev = await buildReviewEvidence({
+      worktree: { handle, repoPath: "/repo", commit },
+      taskId: "t1",
+      git,
+    })
+    const reads = (git.diffRefsFile as jest.Mock).mock.calls.length
+    expect(reads * half.length).toBeLessThan(2 * MAX_REVIEW_READ_BYTES)
+    expect(ev.files.length).toBeGreaterThan(0)
+    expect(ev.diff).toContain(`[${400 - ev.files.length} file(s) omitted`)
+    expect(ev.diff).toMatch(/ and \d+ more\]/)
+    expect(new TextEncoder().encode(ev.diff!).length).toBeLessThan(MAX_REVIEW_DIFF_BYTES + 4096)
   })
 
   it("keeps every file when they fit", async () => {

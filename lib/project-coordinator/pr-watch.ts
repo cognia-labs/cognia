@@ -319,15 +319,6 @@ export class ThreadPrWatch {
     this.bindings.clear()
   }
 
-  /**
-   * The GitHub client resolved for a repository on its deployment, for
-   * one-off actions (merge, create PR). Keyed exactly as `track` stored it:
-   * the same `owner/name` can exist on github.com and on an Enterprise server.
-   */
-  octokitFor(repo: string, host?: Pick<GithubHost, "id">): OctokitLike | undefined {
-    return this.octokits.get(clientKey({ repo, host }))
-  }
-
   /** The deployment a tracked thread's repository lives on, when it is watched. */
   hostOf(threadId: string): GithubHost | undefined {
     return this.bindings.get(threadId)?.host

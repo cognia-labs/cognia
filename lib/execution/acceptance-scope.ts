@@ -14,13 +14,18 @@
  * new opinion, the renewed approval answers for the one it renews.
  */
 
+import { CHANGESET_PUBLISH_SUBJECT } from "./decision-subjects"
 import { acceptanceQuestions, currentScopeRevision } from "@/lib/db/issue-acceptance-scope"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
 export interface StandingAcceptanceQuery {
   /** This decision, or a later one that renews it. */
   decisionId?: string
-  /** Subject kinds that authorize the step, in order of preference. */
+  /**
+   * Subject kinds that authorize the step, in order of preference. Without them
+   * the step is a completion: the named decision's own kind counts, unless it
+   * only gave permission to publish.
+   */
   subjectKinds?: readonly string[]
   subjectId?: string
   subjectRevision?: string
@@ -53,7 +58,11 @@ export async function standingAcceptance(
   const byId = new Map(questions.map((row) => [row.id, row]))
   const named = query.decisionId ? byId.get(query.decisionId) : undefined
   if (query.decisionId && !named) return undefined
-  const kinds = query.subjectKinds ?? (named ? [named.deliveryDecision!.subject.kind] : [])
+  const kinds =
+    query.subjectKinds ??
+    (named && named.deliveryDecision!.subject.kind !== CHANGESET_PUBLISH_SUBJECT
+      ? [named.deliveryDecision!.subject.kind]
+      : [])
   const subjectId = query.subjectId ?? named?.deliveryDecision?.subject.id
   for (const kind of kinds) {
     const newest = questions.find(

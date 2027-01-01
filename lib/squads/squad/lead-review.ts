@@ -86,12 +86,12 @@ function evidenceBlock(evidence: ReviewEvidence): string {
       ? "Diff of this task's branch against the run's base"
       : "Uncommitted changes in the working directory"
   return [
-    `${scope} (${evidence.files.length} file(s)${evidence.truncated ? ", TRUNCATED to fit the review limit" : ""}):`,
+    `${scope} (${evidence.files.length} file(s)${evidence.truncated ? ", INCOMPLETE" : ""}):`,
     "```diff",
     evidence.diff ?? "",
     "```",
     evidence.truncated
-      ? "Some files were omitted for size. Judge what you can see; do not assume the omitted files are wrong."
+      ? "Part of the change is not shown; the notes at the end of the diff say what and why. Judge what you can see, and do not assume the missing part is wrong."
       : "",
   ]
     .filter(Boolean)

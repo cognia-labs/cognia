@@ -11,6 +11,7 @@
 import type { IssueActor, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import { getIssue, resetIssueCompletionHoldAcceptance } from "@/lib/db/issues"
 import { getIssueRun } from "@/lib/db/issue-runs"
+import { CHANGESET_DECISION_SUBJECT } from "@/lib/execution/decision-subjects"
 
 /** `null` when the move may go to `moveIssue`, which still applies its own rules. */
 export async function completionDenial(
@@ -79,7 +80,7 @@ async function decisionStillApproved(rootId: string, accepted: Acceptance): Prom
   })
   const decision = row?.deliveryDecision
   if (!decision) return false
-  if (decision.subject.kind !== "changeset") return true
+  if (decision.subject.kind !== CHANGESET_DECISION_SUBJECT) return true
   const { loadPort } = await import("@/lib/modules/ports")
   const verifier = await loadPort("changeset-acceptance")
   return Boolean(

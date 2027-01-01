@@ -1,12 +1,17 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 
-jest.mock("@/lib/git/commands", () => ({ gitPush: jest.fn(async () => undefined) }))
+jest.mock("@/lib/git/commands", () => ({
+  gitPush: jest.fn(),
+  runGitUserAction: jest.fn((_command: string, write: () => unknown) => write()),
+}))
 
-import { gitPush } from "@/lib/git/commands"
+import type { SessionPrObservationRow } from "@/lib/db/session-pr-observations"
+import { gitPush, runGitUserAction } from "@/lib/git/commands"
+import { GITHUB_DOT_COM, parseGithubHost } from "@/lib/github/host"
 import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
-import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
-import { ThreadPrWatch, type PrWatchDeps } from "./pr-watch"
-import { availablePrActions, createThreadPr, mergeThreadPr, pushThreadBranch } from "./pr-actions"
+import type { GitPushTarget } from "@cognia/plugin-contract/types/git/index"
+
+import { availablePrActions, createThreadPr, mergeThreadPr } from "./pr-actions"
 
 const withPr = {
   executionContext: { branch: "thread/x", worktreePath: "/wt/x" },
@@ -38,228 +43,136 @@ describe("availablePrActions", () => {
   })
 })
 
-function watch(octokit?: unknown): ThreadPrWatch {
-  return { octokitFor: () => octokit, hostOf: () => undefined } as unknown as ThreadPrWatch
+const ghes = parseGithubHost("https://ghe.acme.io")!
+
+/** What the watch last read of the pull request. */
+function observed(number = 7): SessionPrObservationRow {
+  return {
+    facts: { fetched: true, pr: { number, headSha: "seen", targetBranch: "main" } },
+  } as unknown as SessionPrObservationRow
 }
 
 describe("mergeThreadPr", () => {
-  it("squash-merges through the stack adapter", async () => {
-    const request = jest.fn(async () => ({ status: 200, data: { merged: true }, headers: {} }))
-    const record = jest.fn(async () => {
-      // A person's merge is on record before GitHub sees it.
-      expect(request).not.toHaveBeenCalled()
+  function deps(over: Record<string, unknown> = {}) {
+    let landed = false
+    const request = jest.fn(async (route: string, _params?: unknown) => {
+      if (route.startsWith("PUT")) landed = true
+      return {
+        status: 200,
+        headers: {},
+        data: route.startsWith("PUT")
+          ? { merged: true, sha: "landed" }
+          : {
+              number: 7,
+              state: landed ? "closed" : "open",
+              merged: landed,
+              ...(landed ? { merged_at: "2026-12-31T00:00:00Z", merge_commit_sha: "landed" } : {}),
+              head: { sha: "seen" },
+              base: { ref: "main" },
+            },
+      }
     })
-    await mergeThreadPr({ ...withPr, id: "t" }, watch({ request }), record)
-    expect(record).toHaveBeenCalledWith({
+    return {
+      request,
+      injected: {
+        observation: jest.fn(async () => observed()),
+        hostOf: jest.fn(() => undefined),
+        octokitFor: jest.fn(async () => ({ request }) as never),
+        record: jest.fn(async () => {
+          // A person's merge is on record before GitHub sees it.
+          expect(request).not.toHaveBeenCalled()
+        }),
+        ...over,
+      },
+    }
+  }
+  const thread = { ...withPr, id: "t" }
+
+  it("lands the commit whose state offered the button, and no other", async () => {
+    const { request, injected } = deps()
+    await mergeThreadPr(thread, injected)
+    expect(injected.record).toHaveBeenCalledWith({
       targets: [repositoryTarget("o/n")],
       operation: "github.mergePr",
       surface: "thread-pr",
       sessionId: "t",
     })
-    expect(request).toHaveBeenCalledWith("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
-      owner: "o",
-      repo: "n",
-      pull_number: 7,
-      merge_method: "squash",
-    })
+    expect(request).toHaveBeenCalledWith(
+      "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
+      expect.objectContaining({ pull_number: 7, sha: "seen", merge_method: "squash" })
+    )
   })
 
-  it("refuses without a PR or GitHub access", async () => {
-    const record = jest.fn()
-    await expect(mergeThreadPr({} as ChatSession, watch({}), record)).rejects.toThrow(
-      /no pull request/
+  it("goes to the deployment the repository lives on, and records it there", async () => {
+    const untracked = { ...thread, pullRequest: { ...thread.pullRequest!, hostId: ghes.id } }
+    const { injected } = deps()
+    await mergeThreadPr(untracked, injected)
+    expect(injected.octokitFor).toHaveBeenCalledWith(
+      "o/n",
+      expect.objectContaining({ id: ghes.id })
     )
-    await expect(mergeThreadPr(withPr, watch(undefined), record)).rejects.toThrow(
-      /No GitHub access/
+    expect(injected.record).toHaveBeenCalledWith(
+      expect.objectContaining({ targets: [repositoryOnHost("o/n", ghes.id)] })
     )
-    // Nothing was written, so nothing is recorded.
-    expect(record).not.toHaveBeenCalled()
+
+    const tracked = deps({ hostOf: () => ghes })
+    await mergeThreadPr(thread, tracked.injected)
+    expect(tracked.injected.octokitFor).toHaveBeenCalledWith("o/n", ghes)
+
+    const plain = deps()
+    await mergeThreadPr(thread, plain.injected)
+    expect(plain.injected.octokitFor).toHaveBeenCalledWith("o/n", GITHUB_DOT_COM)
+  })
+
+  it.each([
+    ["no pull request", { id: "t" } as never, {}, /no pull request/],
+    ["no reading of it yet", thread, { observation: async () => undefined }, /not been read/],
+    ["a reading of another one", thread, { observation: async () => observed(6) }, /not been read/],
+    ["no access", thread, { octokitFor: async () => null }, /No GitHub access/],
+  ])("writes nothing with %s", async (_label, subject, over, message) => {
+    const { request, injected } = deps(over)
+    await expect(mergeThreadPr(subject, injected)).rejects.toThrow(message)
+    expect(request).not.toHaveBeenCalled()
+    expect(injected.record).not.toHaveBeenCalled()
   })
 })
 
 describe("createThreadPr", () => {
-  it("pushes the branch and opens a draft PR against the trunk", async () => {
-    const request = jest.fn(async (route: string) =>
-      route.startsWith("GET")
-        ? { status: 200, data: [], headers: {} }
-        : {
-            status: 201,
-            data: { number: 9, html_url: "https://github.com/o/n/pull/9" },
-            headers: {},
-          }
-    )
-    const push = jest.fn(async () => undefined)
-    const record = jest.fn(async () => {
-      expect(push).not.toHaveBeenCalled()
-    })
-    const pr = await createThreadPr(
-      { id: "t", title: "Fix login", executionContext: withPr.executionContext },
-      {
-        watch: watch({ request }),
-        push,
-        resolveBase: async () => ({ fullName: "o/n", defaultBranch: "main" }),
-        record,
-      }
-    )
-    expect(record).toHaveBeenCalledWith({
-      targets: [repositoryTarget("o/n")],
-      operation: "github.openPr",
-      surface: "thread-pr",
-      sessionId: "t",
-    })
-    expect(push).toHaveBeenCalledWith("/wt/x", "thread/x")
-    expect(pr).toEqual({ number: 9, url: "https://github.com/o/n/pull/9", created: true })
-    expect(request).toHaveBeenCalledWith(
-      "POST /repos/{owner}/{repo}/pulls",
-      expect.objectContaining({ head: "thread/x", base: "main", title: "Fix login", draft: true })
-    )
-  })
-
-  it("refuses without a branch or a github.com repository", async () => {
-    const deps = {
-      watch: watch({}),
-      push: jest.fn(),
-      resolveBase: async () => null,
-      record: jest.fn(),
-    }
-    await expect(createThreadPr({ id: "t", title: "x" }, deps)).rejects.toThrow(/no branch/)
-    await expect(
-      createThreadPr({ id: "t", title: "x", executionContext: withPr.executionContext }, deps)
-    ).rejects.toThrow(/github.com/)
-    expect(deps.record).not.toHaveBeenCalled()
-  })
-})
-
-describe("pushThreadBranch", () => {
-  it("pushes to origin with upstream", async () => {
-    await pushThreadBranch("/wt/x", "thread/x")
-    expect(gitPush).toHaveBeenCalledWith("/wt/x", {
-      remote: "origin",
-      branch: "thread/x",
-      setUpstream: true,
-    })
-  })
-})
-
-describe("against the real watcher", () => {
-  const ghes = parseGithubHost("https://ghe.acme.io")!
-
-  /** A watcher that tracked `thread` on `host`, with one client per deployment. */
-  async function watched(host: GithubHost) {
-    const clients = new Map<string, { request: jest.Mock }>()
-    const clientFor = (on: GithubHost | undefined) => {
-      const id = (on ?? GITHUB_DOT_COM).id
-      if (!clients.has(id)) {
-        clients.set(id, {
-          request: jest.fn(async (route: string) =>
-            route.startsWith("GET")
-              ? { status: 200, data: [], headers: {} }
-              : route.startsWith("PUT")
-                ? { status: 200, data: { merged: true }, headers: {} }
-                : {
-                    status: 201,
-                    data: { number: 9, html_url: "https://x/o/n/pull/9" },
-                    headers: {},
-                  }
-          ),
-        })
-      }
-      return clients.get(id)!
-    }
-    const deps: PrWatchDeps = {
-      restorable: async () => [],
-      resolveRepo: (async () => ({
-        fullName: "o/n",
-        host,
-        defaultBranch: "main",
-        defaultBranchSource: "remoteHead",
-        defaultBranchExists: true,
-      })) as unknown as PrWatchDeps["resolveRepo"],
-      resolveOctokit: async (_repo, on) => clientFor(on),
-      fetch: jest.fn() as unknown as PrWatchDeps["fetch"],
-      persist: async () => undefined,
-      loadSignature: async () => undefined,
-      deliver: async () => false,
-      onError: () => undefined,
-      // No poll ever fires: these cases exercise the actions, not the loop.
-      timers: { now: () => 1, setTimer: () => ({ cancelled: false }), clearTimer: () => undefined },
-      pollIntervalMs: 1000,
-    }
-    const watch = new ThreadPrWatch(deps)
-    const thread = {
-      ...withPr,
-      id: "t",
-      projectId: "p1",
-      title: "Fix login",
-      executionContext: { ...withPr.executionContext, projectRoot: "/repo" },
-    } as ChatSession
-    await expect(watch.track(thread)).resolves.toBe(true)
-    return { watch, thread, clientFor }
+  const target: GitPushTarget = {
+    remote: "fork",
+    url: "https://github.com/me/n.git",
+    remoteId: "id",
+    branch: "thread/x",
+    sourceOid: "pushed",
+    targetRef: "refs/heads/thread/x",
+    remoteOid: null,
   }
 
-  it.each([
-    ["github.com", GITHUB_DOT_COM],
-    ["an Enterprise server", ghes],
-  ])(
-    "merges with the client the watcher authenticated on %s and records the host-scoped receipt",
-    async (_label, host) => {
-      const { watch, thread, clientFor } = await watched(host)
-      const record = jest.fn(async () => undefined)
-      await mergeThreadPr(thread, watch, record)
-      expect(record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          operation: "github.mergePr",
-          targets: [repositoryOnHost("o/n", host.id)],
-        })
-      )
-      expect(clientFor(host).request).toHaveBeenCalledWith(
-        "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
-        expect.objectContaining({ owner: "o", repo: "n", pull_number: 7 })
-      )
-    }
-  )
-
-  it.each([
-    ["github.com", GITHUB_DOT_COM],
-    ["an Enterprise server", ghes],
-  ])("opens the pull request with the client the watcher authenticated on %s", async (_l, host) => {
-    const { watch, thread, clientFor } = await watched(host)
-    const pr = await createThreadPr(thread, {
-      watch,
-      push: jest.fn(async () => undefined),
-      resolveBase: async () => ({ fullName: "o/n", defaultBranch: "main", host }),
-      record: jest.fn(async () => undefined),
+  it("opens the pull request for what the push wrote, where it wrote it", async () => {
+    ;(gitPush as jest.Mock).mockResolvedValue({ target, upToDate: false })
+    const open = jest.fn(async () => ({ outcome: "refused", reason: "no_repository" }) as const)
+    const result = await createThreadPr(
+      { id: "t", title: "Fix login", executionContext: withPr.executionContext },
+      { open }
+    )
+    // No remote is named: the branch goes where this checkout pushes.
+    expect(gitPush).toHaveBeenCalledWith("/wt/x", { branch: "thread/x", setUpstream: true })
+    expect(runGitUserAction).toHaveBeenCalledWith("git_push", expect.any(Function))
+    expect(open).toHaveBeenCalledWith({
+      repoPath: "/wt/x",
+      pushed: target,
+      title: "Fix login",
+      body: "",
+      draft: true,
+      sessionId: "t",
+      surface: "thread-pr",
     })
-    expect(pr).toMatchObject({ number: 9 })
-    expect(clientFor(host).request).toHaveBeenCalledWith(
-      "POST /repos/{owner}/{repo}/pulls",
-      expect.objectContaining({ head: "thread/x", base: "main" })
-    )
+    expect(result).toEqual({ outcome: "refused", reason: "no_repository" })
   })
 
-  it("never borrows another deployment's client for the same repository name", async () => {
-    const { watch, thread } = await watched(ghes)
-    await expect(
-      createThreadPr(thread, {
-        watch,
-        push: jest.fn(async () => undefined),
-        resolveBase: async () => ({ fullName: "o/n", defaultBranch: "main" }),
-        record: jest.fn(async () => undefined),
-      })
-    ).rejects.toThrow(/No GitHub access for o\/n/)
-  })
-
-  it("refuses to merge an untracked GHES thread using a github.com client of the same repo name", async () => {
-    const { watch, thread } = await watched(GITHUB_DOT_COM)
-    const ghesUntracked = {
-      ...thread,
-      id: "untracked-ghes",
-      pullRequest: { ...thread.pullRequest!, hostId: ghes.id },
-    }
-    const record = jest.fn(async () => undefined)
-    await expect(mergeThreadPr(ghesUntracked, watch, record)).rejects.toThrow(
-      /No GitHub access for o\/n/
-    )
-    expect(record).not.toHaveBeenCalled()
+  it("refuses without a branch", async () => {
+    const push = jest.fn()
+    await expect(createThreadPr({ id: "t", title: "x" }, { push })).rejects.toThrow(/no branch/)
+    expect(push).not.toHaveBeenCalled()
   })
 })

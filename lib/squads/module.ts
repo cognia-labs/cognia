@@ -87,7 +87,6 @@ export default defineHostModule({
     "lib/squads/gates/message-guard.ts",
     "lib/squads/pr-feedback/binding.ts",
     "lib/squads/pr-feedback/observer.ts",
-    "lib/squads/pr-feedback/publish.ts",
     "lib/squads/pr-feedback/reactions.ts",
     "lib/squads/project-plugin-template.ts",
     "lib/squads/publish-template-to-platform.ts",

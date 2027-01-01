@@ -23,6 +23,7 @@ export default defineHostModule({
     "github",
     "issues",
     "memory",
+    "scm",
     "settings-store",
     "squads",
     "stack",

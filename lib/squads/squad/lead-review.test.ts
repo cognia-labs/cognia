@@ -81,8 +81,8 @@ describe("buildLeadReviewPrompt", () => {
       evidence: { ...commitEvidence, truncated: true },
       revision: 0,
     })
-    expect(prompt).toMatch(/TRUNCATED/)
-    expect(prompt).toMatch(/do not assume the omitted files are wrong/i)
+    expect(prompt).toMatch(/INCOMPLETE/)
+    expect(prompt).toMatch(/do not assume the missing part is wrong/i)
   })
 
   it("replays its own previous feedback on a revision round", () => {

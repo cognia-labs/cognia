@@ -69,6 +69,20 @@ describe("standingAcceptance", () => {
     ).toBe("dd-p")
   })
 
+  it("never completes a delivery on the permission to publish it", async () => {
+    const publish = acceptance(
+      "dd-p",
+      1,
+      {},
+      { subject: { kind: "changeset-publish", id: "cs-1" } }
+    )
+    expect(await standingAcceptance([publish], { decisionId: "dd-p" }, unscoped)).toBeUndefined()
+    const final = acceptance("dd-f", 2)
+    const rows = [publish, final]
+    expect(await standingAcceptance(rows, { decisionId: "dd-p" }, unscoped)).toBeUndefined()
+    expect((await standingAcceptance(rows, { decisionId: "dd-f" }, unscoped))?.id).toBe("dd-f")
+  })
+
   it("needs the named revision and the current scope", async () => {
     const row = acceptance("dd-1", 1, {}, { scope: { issueId: "i1", revision: 2 } })
     expect(

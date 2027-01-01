@@ -31,6 +31,19 @@ import type { PromotionWorkspaceHandle } from "../workspace/promotion"
  */
 export const MAX_REVIEW_DIFF_BYTES = 64 * 1024
 
+/**
+ * How much patch text is read while filling that cap. A file too large for the
+ * cap does not end the reading, so a later small one can still be shown, but a
+ * change set of thousands of files is not read in full to show a handful.
+ */
+export const MAX_REVIEW_READ_BYTES = 4 * MAX_REVIEW_DIFF_BYTES
+
+/** Files read at once. */
+const READ_CONCURRENCY = 4
+
+/** Paths spelled out in a notice, so the notice itself stays small. */
+const MAX_NAMED_PATHS = 40
+
 export type ReviewEvidenceKind =
   /** Diff of the task's branch against the run's base — the normal case. */
   | "commit"
@@ -43,20 +56,34 @@ export interface ReviewEvidence {
   kind: ReviewEvidenceKind
   /** Unified patch text. Absent for `kind: "text"`. */
   diff?: string
-  /** True when the cap dropped content — the lead is told, so it can say so. */
+  /** True when `diff` is not the whole change (size, or a file that could not be read). */
   truncated: boolean
   /** Commit the diff was taken against, when we made one. */
   commitSha?: string
-  /** Repo-relative paths included in `diff`. */
+  /** What `diff` includes: repo-relative paths, each with its layer when a path has two. */
   files: string[]
 }
 
-/** Injectable git seam so this unit-tests without Tauri. */
+/**
+ * Injectable git seam so this unit-tests without Tauri. `origPath` is the path
+ * a renamed file came from.
+ */
 export interface ReviewGitOps {
   diffRefsFiles(repoPath: string, base: string, target: string): Promise<GitFileChange[]>
-  diffRefsFile(repoPath: string, base: string, target: string, path: string): Promise<GitDiff>
+  diffRefsFile(
+    repoPath: string,
+    base: string,
+    target: string,
+    path: string,
+    origPath?: string | null
+  ): Promise<GitDiff>
   status(repoPath: string): Promise<GitStatus>
-  diffFile(repoPath: string, path: string, staged: boolean): Promise<GitDiff>
+  diffFile(
+    repoPath: string,
+    path: string,
+    staged: boolean,
+    origPath?: string | null
+  ): Promise<GitDiff>
 }
 
 /**
@@ -97,85 +124,142 @@ export interface BuildReviewEvidenceArgs {
 
 const REAL_GIT: ReviewGitOps = {
   diffRefsFiles: gitDiffRefsFiles,
-  diffRefsFile: gitDiffRefsFile,
+  diffRefsFile: (repoPath, base, target, path, origPath) =>
+    gitDiffRefsFile(repoPath, base, target, path, undefined, origPath),
   status: gitStatus,
-  diffFile: gitDiffFile,
+  diffFile: (repoPath, path, staged, origPath) => gitDiffFile(repoPath, path, staged, { origPath }),
 }
 
 const utf8 = (s: string): number => new TextEncoder().encode(s).length
 
+/** One file of one layer (committed, staged, not staged), read only when its turn comes. */
+interface EvidencePart {
+  path: string
+  origPath: string | null
+  /** The path as the lead reads it, with the layer when a path has more than one. */
+  label: string
+  /** The patch text; empty when git names the file but its content did not change. */
+  load: () => Promise<string>
+}
+
 /** Render one file's hunks as a unified patch. `GitHunk.patch` is self-contained. */
-function renderDiff(diff: GitDiff): string {
-  if (diff.isBinary) return `--- ${diff.path}\n(binary file changed)\n`
+function renderDiff(label: string, origPath: string | null, diff: GitDiff): string {
+  const title = origPath ? `--- ${label} (renamed from ${origPath})` : `--- ${label}`
+  if (diff.isBinary) return `${title}\n(binary file changed)\n`
   const body = diff.hunks.map((h) => h.patch).join("\n")
-  return body ? `--- ${diff.path}\n${body}\n` : ""
+  if (body) return `${title}\n${body}\n`
+  return origPath ? `${title}\n(content unchanged)\n` : ""
+}
+
+function named(paths: readonly string[]): string {
+  const shown = paths.slice(0, MAX_NAMED_PATHS).join(", ")
+  const rest = paths.length - MAX_NAMED_PATHS
+  return rest > 0 ? `${shown} and ${rest} more` : shown
 }
 
 /**
- * The base path of a part (`a.ts (uncommitted)` → `a.ts`), for the
- * sensitive-path check.
- */
-function partPath(path: string): string {
-  return path.replace(/ \(uncommitted\)$/, "")
-}
-
-/**
- * Concatenate per-file patches under the byte cap.
+ * Read per-file patches and join them under the byte cap.
  *
  * Whole files are dropped rather than split: half a hunk is worse than an
  * honest "N files omitted", because a truncated patch reads as a complete one.
+ * A file that could not be read is named the same way, never left out silently.
  *
  * Everything here goes to the lead's model, so each part is gated first
- * (ADR-0227; the PII rule in CLAUDE.md): a credential file is never included,
- * a patch is redacted and re-checked, and a part whose path or patch still
- * leaks is withheld. The lead is told how many were withheld, never which.
+ * (ADR-0227; the PII rule in CLAUDE.md): a credential file is never read or
+ * included, a patch is redacted and re-checked, and a part whose path or patch
+ * still leaks is withheld. The lead is told how many were withheld, never which.
+ *
+ * `gaps` names whole layers git could not list. `null` when there is nothing to
+ * show and nothing to disclose.
  */
-function assemble(parts: Array<{ path: string; text: string }>): {
-  diff: string
-  truncated: boolean
-  files: string[]
-} {
+async function assemble(
+  parts: readonly EvidencePart[],
+  gaps: readonly string[] = []
+): Promise<Pick<ReviewEvidence, "diff" | "truncated" | "files"> | null> {
   const kept: string[] = []
   const files: string[] = []
-  let bytes = 0
-  let truncated = false
+  const omitted: string[] = []
+  const unreadable: string[] = []
   let withheld = 0
-  const sendable: Array<{ path: string; text: string }> = []
-  for (const part of parts) {
-    if (!part.text) continue
-    if (isSensitiveResourcePath(partPath(part.path))) {
-      withheld += 1
-      continue
+  const readable = parts.filter((part) => {
+    const path = gateTextForModel(part.origPath ? `${part.origPath}\n${part.path}` : part.path)
+    const sendable =
+      !isSensitiveResourcePath(part.path) &&
+      !(part.origPath && isSensitiveResourcePath(part.origPath)) &&
+      path.ok &&
+      !path.redacted
+    if (!sendable) withheld += 1
+    return sendable
+  })
+
+  let bytes = 0
+  let read = 0
+  for (let at = 0; at < readable.length; at += READ_CONCURRENCY) {
+    if (read >= MAX_REVIEW_READ_BYTES) {
+      omitted.push(...readable.slice(at).map((part) => part.label))
+      break
     }
-    const path = gateTextForModel(part.path)
-    const text = gateTextForModel(part.text)
-    if (!path.ok || path.redacted || !text.ok) {
-      withheld += 1
-      continue
+    const batch = readable.slice(at, at + READ_CONCURRENCY)
+    const texts = await Promise.all(batch.map((part) => part.load().catch(() => null)))
+    for (const [index, raw] of texts.entries()) {
+      const { label } = batch[index]
+      if (raw === null) {
+        unreadable.push(label)
+        continue
+      }
+      if (!raw) continue
+      const text = gateTextForModel(raw)
+      if (!text.ok) {
+        withheld += 1
+        continue
+      }
+      const size = utf8(text.text)
+      read += size
+      if (bytes + size > MAX_REVIEW_DIFF_BYTES) {
+        omitted.push(label)
+        continue
+      }
+      kept.push(text.text)
+      files.push(label)
+      bytes += size
     }
-    sendable.push({ path: part.path, text: text.text })
   }
-  for (const part of sendable) {
-    const size = utf8(part.text)
-    if (bytes + size > MAX_REVIEW_DIFF_BYTES) {
-      truncated = true
-      continue
-    }
-    kept.push(part.text)
-    files.push(part.path)
-    bytes += size
-  }
-  const omitted = sendable.filter((p) => !files.includes(p.path)).map((p) => p.path)
-  const notice = omitted.length
-    ? `\n[${omitted.length} file(s) omitted to stay within the review diff limit: ${omitted.join(", ")}]\n`
-    : ""
-  const withheldNotice = withheld
-    ? `\n[${withheld} file(s) withheld: sensitive files and personal data are never sent for review]\n`
-    : ""
-  return { diff: kept.join("\n") + notice + withheldNotice, truncated, files }
+
+  const truncated = omitted.length + unreadable.length + gaps.length > 0
+  if (!files.length && !truncated) return null
+  const notices = [
+    omitted.length
+      ? `\n[${omitted.length} file(s) omitted to stay within the review diff limit: ${named(omitted)}]\n`
+      : "",
+    unreadable.length
+      ? `\n[${unreadable.length} changed file(s) could not be read: ${named(unreadable)}]\n`
+      : "",
+    gaps.length ? `\n[Could not be read at all: ${gaps.join(", ")}]\n` : "",
+    withheld
+      ? `\n[${withheld} file(s) withheld: sensitive files and personal data are never sent for review]\n`
+      : "",
+  ]
+  return { diff: kept.join("\n") + notices.join(""), truncated, files }
 }
 
 const EMPTY: ReviewEvidence = { kind: "text", truncated: false, files: [] }
+
+/** What `target` changed since it forked from `base`, file by file. */
+async function committedParts(
+  git: ReviewGitOps,
+  dir: string,
+  base: string,
+  target: string
+): Promise<EvidencePart[]> {
+  const changed = await git.diffRefsFiles(dir, base, target)
+  return changed.map(({ path, origPath }) => ({
+    path,
+    origPath,
+    label: path,
+    load: async () =>
+      renderDiff(path, origPath, await git.diffRefsFile(dir, base, target, path, origPath)),
+  }))
+}
 
 /** Diff the task's branch against the run's base. `null` = nothing to show. */
 async function branchDiff(
@@ -187,95 +271,84 @@ async function branchDiff(
   // worktree has nothing to diff against the base ref. `commit` returns null
   // when the tree is already clean (the usual case — the dispatcher commits).
   const sha = await worktree.commit(worktree.handle, `agent: ${taskId}`)
-
-  const base = worktree.baseRef ?? "HEAD"
-  const changed = await git.diffRefsFiles(worktree.repoPath, base, worktree.handle.branch)
-  if (changed.length === 0) return null
-
-  const parts = await Promise.all(
-    changed.map(async (f) => ({
-      path: f.path,
-      text: renderDiff(
-        await git.diffRefsFile(worktree.repoPath, base, worktree.handle.branch, f.path)
-      ),
-    }))
+  const shown = await assemble(
+    await committedParts(git, worktree.repoPath, worktree.baseRef ?? "HEAD", worktree.handle.branch)
   )
-  const { diff, truncated, files } = assemble(parts)
-  if (!files.length && !truncated) return null
-  return { kind: "commit", diff, truncated, files, ...(sha ? { commitSha: sha } : {}) }
+  return shown && { kind: "commit", ...shown, ...(sha ? { commitSha: sha } : {}) }
 }
 
-/** Per-file patches of a directory's uncommitted (staged + unstaged) changes. */
+/**
+ * A directory's uncommitted changes, one part per file and layer. The index
+ * and the working tree are two different edits of a partly staged file, so the
+ * lead gets both; a path that is also in `committed` is labelled as a later
+ * edit rather than a duplicate.
+ */
 async function uncommittedParts(
   git: ReviewGitOps,
-  dir: string
-): Promise<Array<{ path: string; text: string }>> {
+  dir: string,
+  committed: ReadonlySet<string> = new Set()
+): Promise<EvidencePart[]> {
   const status = await git.status(dir)
-  const seen = new Set<string>()
-  const unique = [...status.staged, ...status.changes].filter(
-    (f) => !seen.has(f.path) && seen.add(f.path)
-  )
-  return Promise.all(
-    unique.map(async (f) => ({
+  const staged = new Set(status.staged.map((f) => f.path))
+  const unstaged = new Set(status.changes.map((f) => f.path))
+  const layer = (f: GitFileChange): EvidencePart => {
+    const marks = [
+      ...(committed.has(f.path) ? ["uncommitted"] : []),
+      ...(staged.has(f.path) && unstaged.has(f.path) ? [f.staged ? "staged" : "not staged"] : []),
+    ]
+    const label = marks.length ? `${f.path} (${marks.join(", ")})` : f.path
+    return {
       path: f.path,
-      text: renderDiff(await git.diffFile(dir, f.path, f.staged)),
-    }))
-  )
+      origPath: f.origPath,
+      label,
+      load: async () =>
+        renderDiff(label, f.origPath, await git.diffFile(dir, f.path, f.staged, f.origPath)),
+    }
+  }
+  return [
+    ...status.merge.map((f) => ({
+      path: f.path,
+      origPath: null,
+      label: f.path,
+      load: async () => `--- ${f.path}\n(unresolved merge conflict)\n`,
+    })),
+    ...[...status.staged, ...status.changes]
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+      .map(layer),
+  ]
 }
 
 /** Diff a directory's uncommitted (staged + unstaged) changes. */
 async function uncommittedDiff(git: ReviewGitOps, dir: string): Promise<ReviewEvidence | null> {
-  const parts = await uncommittedParts(git, dir)
-  if (parts.length === 0) return null
-  const { diff, truncated, files } = assemble(parts)
-  if (!files.length && !truncated) return null
-  return { kind: "worktree", diff, truncated, files }
-}
-
-/** Per-file patches of what `dir` committed since it forked from `base`. */
-async function committedParts(
-  git: ReviewGitOps,
-  dir: string,
-  base: string
-): Promise<Array<{ path: string; text: string }>> {
-  const changed = await git.diffRefsFiles(dir, base, "HEAD")
-  return Promise.all(
-    changed.map(async (f) => ({
-      path: f.path,
-      text: renderDiff(await git.diffRefsFile(dir, base, "HEAD", f.path)),
-    }))
-  )
+  const shown = await assemble(await uncommittedParts(git, dir))
+  return shown && { kind: "worktree", ...shown }
 }
 
 /**
  * A Registry environment's whole change: committed since `base`, then
- * uncommitted. Either half failing costs that half, never the review.
+ * uncommitted. One half failing costs that half and is named in the evidence;
+ * both failing means git is not reachable here.
  */
 async function environmentDiff(
   git: ReviewGitOps,
   dir: string,
   base: string
 ): Promise<ReviewEvidence | null> {
-  const committed = await committedParts(git, dir, base).catch(() => [])
-  const dirty = await uncommittedParts(git, dir).catch(() => [])
-  // A file both committed and edited again shows twice; the second is labelled
-  // so the lead reads it as a later edit, not a duplicate.
-  const committedPaths = new Set(committed.map((part) => part.path))
-  const parts = [
-    ...committed,
-    ...dirty.map((part) =>
-      committedPaths.has(part.path) ? { ...part, path: `${part.path} (uncommitted)` } : part
-    ),
-  ]
-  if (parts.length === 0) return null
-  const { diff, truncated, files } = assemble(parts)
-  if (!files.length && !truncated) return null
-  return {
-    kind: committed.some((part) => part.text) ? "commit" : "worktree",
-    diff,
-    truncated,
-    files,
-  }
+  const committed = await committedParts(git, dir, base, "HEAD").catch(() => null)
+  const dirty = await uncommittedParts(
+    git,
+    dir,
+    new Set(committed?.map((part) => part.path))
+  ).catch(() => null)
+  if (!committed && !dirty) return null
+  const shown = await assemble(
+    [...(committed ?? []), ...(dirty ?? [])],
+    [
+      ...(committed ? [] : [`what was committed since ${base}`]),
+      ...(dirty ? [] : ["the uncommitted changes"]),
+    ]
+  )
+  return shown && { kind: committed?.length ? "commit" : "worktree", ...shown }
 }
 
 /** Run a rung, treating any git failure as "this rung produced nothing". */
