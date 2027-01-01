@@ -157,7 +157,7 @@ function ShareReader({ source, route }: { source: ShareViewSource; route: string
       try {
         const baseUrl = await source.readBaseUrl(search)
         if (signal.aborted) return
-        const next = await loadShare(baseUrl, search, hash, fetch, signal)
+        const next = await loadShare(baseUrl, search, hash, undefined, signal)
         if (!signal.aborted) setState(next)
       } catch {
         if (!signal.aborted) setState({ status: "error", reason: "network" })

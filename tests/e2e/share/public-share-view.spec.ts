@@ -15,7 +15,14 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { encryptSharePayload } from "@/lib/share/crypto"
+import { deriveShareBlobKey, encryptShareBlobChunk } from "@/lib/share/blob-crypto"
+import { prepareShareFileEntry } from "@/lib/share/blobs"
+import {
+  encryptSharePayload,
+  encryptSharePayloadWithMaterial,
+  prepareShareKeyMaterial,
+} from "@/lib/share/crypto"
+import { bytesShareSource } from "@/lib/share/file-sources"
 import { encodeShareKey, generateShareKey } from "@/lib/share/keys"
 import type { ShareEnvelopeV1, SharePayload } from "@/lib/share/types"
 import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
@@ -171,6 +178,97 @@ test.describe("public share viewer", () => {
       page.getByRole("heading", { name: "This link is no longer available" })
     ).toBeVisible({ timeout: 20_000 })
     expect(metadataReads).toBe(1)
+  })
+})
+
+test.describe("files in a shared link", () => {
+  test.use({ serviceWorkers: "block" })
+
+  // A file the page opened is not a file on the disk. The first save meets a
+  // full disk; the second must not cost the reader another view.
+  test("@critical saves a large file again after the disk refused it, on the same view", async ({
+    page,
+  }) => {
+    const bytes = new Uint8Array(9 * 1024 * 1024).map((_, i) => i % 251)
+    const key = generateShareKey()
+    const material = await prepareShareKeyMaterial(key)
+    const entry = await prepareShareFileEntry(
+      { path: "/workspace/data.bin", name: "data.bin", mime: "application/octet-stream" },
+      bytesShareSource(bytes)
+    )
+    const envelope = await encryptSharePayloadWithMaterial(
+      { ...PAYLOAD, kind: "file-bundle", data: "", title: "Shared files", files: [entry] },
+      material
+    )
+    const blobKey = await deriveShareBlobKey(material.bytes, entry.blobId)
+    const headers = { "access-control-allow-origin": "*" }
+    let views = 0
+    await page.route(`**/v1/share/${SHARE_CODE}/metadata`, (route) =>
+      route.fulfill({ headers, json: { passphrase: false, burnAfterRead: true, maxViews: 1 } })
+    )
+    await page.route(`**/v1/share/${SHARE_CODE}`, (route) => {
+      views++
+      return route.fulfill({
+        headers,
+        json: { envelope, readTicket: "ticket", readTicketExpiresAt: Date.now() + 600_000 },
+      })
+    })
+    await page.route(`**/v1/share/${SHARE_CODE}/blobs/${entry.blobId}/*`, async (route) => {
+      expect(route.request().headers()["x-read-ticket"]).toBe("ticket")
+      const index = Number(new URL(route.request().url()).pathname.split("/").at(-1))
+      const chunk = bytes.subarray(index * entry.chunkSize, (index + 1) * entry.chunkSize)
+      const sealed = await encryptShareBlobChunk(
+        blobKey,
+        {
+          code: SHARE_CODE,
+          blobId: entry.blobId,
+          ivPrefix: entry.ivPrefix,
+          index,
+          chunkCount: entry.chunkCount,
+        },
+        chunk
+      )
+      await route.fulfill({
+        headers,
+        contentType: "application/octet-stream",
+        body: Buffer.from(sealed),
+      })
+    })
+    await page.addInitScript(() => {
+      const disk = { attempts: 0, aborted: 0, written: 0, closed: false }
+      Object.assign(window, {
+        __disk: disk,
+        showSaveFilePicker: async () => {
+          const attempt = ++disk.attempts
+          return {
+            name: "data.bin",
+            createWritable: async () => ({
+              write: async (chunk: Uint8Array) => {
+                if (attempt === 1) throw new DOMException("disk full", "QuotaExceededError")
+                disk.written += chunk.byteLength
+              },
+              close: async () => void (disk.closed = true),
+              abort: async () => void disk.aborted++,
+            }),
+          }
+        },
+      })
+    })
+
+    await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodeShareKey(key)}`, {
+      waitUntil: "domcontentloaded",
+    })
+    await page.getByRole("button", { name: "Open share" }).click({ timeout: 20_000 })
+    await page.getByRole("button", { name: "Download data.bin" }).click({ timeout: 20_000 })
+    await expect(page.getByText(/This device couldn.t save the file/)).toBeVisible({
+      timeout: 20_000,
+    })
+    await page.getByRole("button", { name: "Save again" }).click()
+    await expect(page.getByText("Saved to this device.")).toBeVisible({ timeout: 20_000 })
+
+    const disk = await page.evaluate(() => (window as unknown as { __disk: object }).__disk)
+    expect(disk).toEqual({ attempts: 2, aborted: 1, written: bytes.length, closed: true })
+    expect(views).toBe(1)
   })
 })
 

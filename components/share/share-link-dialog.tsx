@@ -492,6 +492,10 @@ export function ShareLinkDialog({
       }
       return err.revoked ? t("files.errorUploadWithdrawn") : t("files.errorUploadNotWithdrawn")
     }
+    // Found while the files were being checked, before anything left the device.
+    if (err instanceof ShareFileChangedError) {
+      return t("files.errorChangedBeforeUpload", { path: err.path })
+    }
     if (err instanceof ShareLocalRecordError) {
       return err.revoked ? t("errorRecordWithdrawn") : t("errorRecordNotWithdrawn")
     }

@@ -6,11 +6,9 @@ jest.mock("@/lib/share/blobs", () => ({
   ...jest.requireActual("@/lib/share/blobs"),
   downloadShareBlob: jest.fn(),
 }))
-jest.mock("@/lib/files/download", () => ({ downloadBlob: jest.fn() }))
-jest.mock("@/lib/share/save-file", () => ({ saveShareFile: jest.fn() }))
+jest.mock("@/lib/share/save-file", () => ({ saveHeldFile: jest.fn(), saveShareFile: jest.fn() }))
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
 
-import { downloadBlob } from "@/lib/files/download"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import {
   ShareFileIntegrityError,
@@ -18,7 +16,7 @@ import {
   downloadShareBlob,
 } from "@/lib/share/blobs"
 import type { ShareFilesAccess } from "@/lib/share/load"
-import { saveShareFile } from "@/lib/share/save-file"
+import { saveHeldFile, saveShareFile } from "@/lib/share/save-file"
 import type { ShareFileEntry } from "@/lib/share/types"
 
 import {
@@ -31,7 +29,7 @@ import {
 } from "./share-files-section"
 
 const download = downloadShareBlob as jest.Mock
-const save = downloadBlob as jest.Mock
+const save = jest.mocked(saveHeldFile)
 
 function entry(name: string, mime: string, size = 12): ShareFileEntry {
   return {
@@ -158,7 +156,9 @@ describe("ShareFilesSection as a page (file-bundle)", () => {
     expect(within(pane).getByText(/can’t be previewed here/)).toBeInTheDocument()
     download.mockResolvedValueOnce(new Blob(["zip"]))
     await user.click(within(pane).getByRole("button", { name: "Download" }))
-    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), "b.zip"))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(expect.any(Blob), "b.zip", expect.any(AbortSignal))
+    )
   })
 
   it("waits to be asked before loading a large preview", async () => {
@@ -239,7 +239,7 @@ describe("ShareFilesSection as attachments", () => {
     render(<ShareFilesSection files={[entry("a.txt", "text/plain")]} access={ACCESS} />)
 
     await user.click(screen.getByRole("button", { name: "Download a.txt" }))
-    await waitFor(() => expect(save).toHaveBeenCalledWith(blob, "a.txt"))
+    await waitFor(() => expect(save).toHaveBeenCalledWith(blob, "a.txt", expect.any(AbortSignal)))
     expect(download).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: ACCESS.baseUrl,
@@ -354,5 +354,106 @@ describe("ShareFilesSection as attachments", () => {
     expect(download).not.toHaveBeenCalled()
     unmount()
     expect(jest.mocked(saveShareFile).mock.calls[0]![0].signal?.aborted).toBe(true)
+  })
+
+  it("tells ready, cancelled, failed and saved apart, and saves again without reading again (S08)", async () => {
+    const user = userEvent.setup()
+    const blob = new Blob(["zip"])
+    download.mockResolvedValue(blob)
+    save
+      .mockResolvedValueOnce({ kind: "cancelled" })
+      .mockResolvedValueOnce({ kind: "error", message: "disk full" })
+      .mockResolvedValueOnce({ kind: "saved" })
+    render(<ShareFilesSection files={[entry("a.zip", "application/zip")]} access={ACCESS} />)
+
+    await user.click(screen.getByRole("button", { name: "Download a.zip" }))
+    expect(await screen.findByText("Not saved.")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save again" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("This device couldn’t save the file")
+    await user.click(screen.getByRole("button", { name: "Save again" }))
+    expect(await screen.findByText("Saved to this device.")).toBeInTheDocument()
+
+    expect(save.mock.calls.map(([held]) => held)).toEqual([blob, blob, blob])
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button", { name: "Save again" })).not.toBeInTheDocument()
+  })
+
+  it("does not call a file that only opened here saved, and keeps it shown while it saves (S08)", async () => {
+    const user = userEvent.setup()
+    download.mockResolvedValue(textBlob("hello"))
+    save.mockReturnValue(new Promise(() => {}))
+    render(
+      <ShareFilesSection variant="page" files={[entry("a.txt", "text/plain")]} access={ACCESS} />
+    )
+    expect(await screen.findByText("hello")).toBeInTheDocument()
+    expect(screen.getByText("Ready to save")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Download a.txt" }))
+    expect(screen.getByText("Saving…")).toBeInTheDocument()
+    expect(screen.getByText("hello")).toBeInTheDocument()
+    // Giving up on the save loses nothing that was read.
+    await user.click(screen.getByRole("button", { name: "Cancel download of a.txt" }))
+    expect(save.mock.calls[0]![2]?.aborted).toBe(true)
+    expect(screen.getByText("Ready to save")).toBeInTheDocument()
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers a large file again after the disk refused it, with the ticket it already has (S08)", async () => {
+    const user = userEvent.setup()
+    jest
+      .mocked(saveShareFile)
+      .mockResolvedValueOnce({ kind: "error", message: "disk full" })
+      .mockResolvedValueOnce({ kind: "saved" })
+    const large = entry("a.zip", "application/zip", SHARE_AUTO_PREVIEW_MAX_BYTES + 1)
+    render(<ShareFilesSection files={[large]} access={ACCESS} />)
+    await user.click(screen.getByRole("button", { name: "Download a.zip" }))
+    await user.click(await screen.findByRole("button", { name: "Save again" }))
+    expect(await screen.findByText("Saved to this device.")).toBeInTheDocument()
+    expect(jest.mocked(saveShareFile).mock.calls.map(([input]) => input.readTicket)).toEqual([
+      ACCESS.readTicket,
+      ACCESS.readTicket,
+    ])
+  })
+
+  it("keeps several large files within one budget and drops them all with the page (K05)", async () => {
+    const user = userEvent.setup()
+    const half = SHARE_MEDIA_PREVIEW_MAX_BYTES / 2
+    const names = ["a.png", "b.png", "c.png", "d.png"]
+    const live = new Map<string, number>()
+    let id = 0
+    jest.mocked(URL.createObjectURL).mockImplementation((blob) => {
+      const url = "blob:" + ++id
+      live.set(url, (blob as Blob).size)
+      return url
+    })
+    jest.mocked(URL.revokeObjectURL).mockImplementation((url) => void live.delete(url))
+    download.mockImplementation(async ({ entry: file }: { entry: ShareFileEntry }) =>
+      Object.defineProperty(new Blob(["data"]), "size", { value: file.size })
+    )
+    try {
+      const { unmount } = render(
+        <ShareFilesSection
+          files={names.map((name) => entry(name, "image/png", half))}
+          access={ACCESS}
+        />
+      )
+      for (const name of names) {
+        await user.click(screen.getByRole("button", { name: "Show " + name }))
+        await user.click(screen.getByRole("button", { name: /^Show preview/ }))
+        expect(await screen.findByRole("img", { name })).toBeInTheDocument()
+        expect(live.size).toBe(1)
+        expect(screen.getAllByText("Ready to save").length).toBeLessThanOrEqual(2)
+      }
+      // The newest two are still held; the oldest has to be read again.
+      await user.click(screen.getByRole("button", { name: "Show c.png" }))
+      expect(screen.getByRole("img", { name: "c.png" })).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Show a.png" }))
+      expect(screen.getByRole("button", { name: /^Show preview/ })).toBeInTheDocument()
+      expect(download).toHaveBeenCalledTimes(4)
+      unmount()
+      expect(live.size).toBe(0)
+    } finally {
+      jest.mocked(URL.createObjectURL).mockImplementation(() => "blob:preview")
+      jest.mocked(URL.revokeObjectURL).mockImplementation(() => undefined)
+    }
   })
 })

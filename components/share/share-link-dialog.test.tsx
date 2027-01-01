@@ -678,6 +678,11 @@ describe("ShareLinkDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Create link" }))
       expect(await screen.findByText(/changed while it was being shared/)).toBeInTheDocument()
 
+      // Found while hashing: there is no upload to speak of (S02).
+      mockCreate.mockRejectedValueOnce(new ShareFileChangedError("/workspace/a.txt"))
+      fireEvent.click(screen.getByRole("button", { name: "Create link" }))
+      expect(await screen.findByText(/a\.txt changed.*Nothing was uploaded/)).toBeInTheDocument()
+
       mockCreate.mockRejectedValueOnce(
         new ShareFilesUploadError(false, new Error("network"), "abortedCode1")
       )

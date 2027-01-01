@@ -70262,7 +70262,7 @@
       "organization": "此服务未启用组织发布，请检查协作配置。",
       "storage": "发布前请解锁用于保存分享密钥的持久化存储。尚未上传任何内容。",
       "ttl": "请选择较短的有效期。列表已按服务上限更新。",
-      "unsupported": "请升级分享服务后再发布新链接。仍可管理已有链接。",
+      "unsupported": "请先升级分享服务，再发布新链接或延长有效期。已有链接仍可查询和撤销。",
       "viewer": "未找到公开阅读页，或阅读页构建时使用了其他服务地址。请核对地址并重新构建阅读页。"
     },
     "dialogDescription": "创建一个公开链接。内容在本设备上端到端加密后才上传——服务器只存密文。",
@@ -70283,6 +70283,7 @@
       "createdCount": "包含 {count} 个文件。",
       "empty": "此对话还没有文件。",
       "errorChanged": "分享过程中 {path} 发生了变化，已撤回上传，请重试。",
+      "errorChangedBeforeUpload": "校验时 {path} 发生了变化，尚未上传任何内容，请重试。",
       "errorChangedNotWithdrawn": "无法确认是否已撤回。上传过程中 {path} 发生了变化，请先重试撤回。",
       "errorTooLarge": "所选文件超过了单个链接可承载的上限。",
       "errorUploadNotWithdrawn": "无法确认是否已撤回。请在这里或“我的分享”中重试。",
@@ -70661,6 +70662,8 @@
         "previewRegion": "预览",
         "previewTitle": "{name} 的预览",
         "progress": "{percent}%",
+        "ready": "已准备好，可以保存",
+        "saving": "正在保存…",
         "select": "查看 {name}",
         "selectPrompt": "选择一个文件，在这里预览。",
         "showPreview": "显示预览 · {size}",
@@ -70685,6 +70688,14 @@
         "digitalTwin": "由 Cognia 数字分身生成的 AI 内容"
       },
       "retryClaim": "恢复本次查看",
+      "save": {
+        "again": "再次保存",
+        "cancelled": "未保存。",
+        "downloaded": "已交给浏览器下载。",
+        "error": "此设备未能保存该文件。再次保存不会消耗查看次数。",
+        "saved": "已保存到此设备。",
+        "shared": "已交给你选择的应用。"
+      },
       "templateDefinition": {
         "domain": "类型",
         "hash": {

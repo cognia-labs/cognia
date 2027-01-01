@@ -292,10 +292,20 @@
       "showPreview": "Show preview · {size}",
       "downloadButton": "Download",
       "availableUntil": "Downloadable until {time}",
-      "cancel": "Cancel download of {name}"
+      "cancel": "Cancel download of {name}",
+      "ready": "Ready to save",
+      "saving": "Saving…"
     },
     "passphraseLimitedWarning": "Unlocking uses one of this link’s {count} views. Keep this page open to retry a wrong passphrase without using another view.",
-    "retryClaim": "Recover this view"
+    "retryClaim": "Recover this view",
+    "save": {
+      "saved": "Saved to this device.",
+      "downloaded": "Handed to the browser’s downloads.",
+      "shared": "Handed to the app you chose.",
+      "cancelled": "Not saved.",
+      "error": "This device couldn’t save the file. Saving again doesn’t use another view.",
+      "again": "Save again"
+    }
   },
   "createdExpiry": "Expires: {date}",
   "expiryUnavailable": "Expiry unavailable",
@@ -369,7 +379,8 @@
       "readFailed": "The chosen items could not be read. Try again.",
       "missing": "{name} is no longer stored on this device and won't be shared."
     },
-    "errorChangedNotWithdrawn": "Withdrawal could not be confirmed. {path} changed during upload. Retry withdrawal before sharing again."
+    "errorChangedNotWithdrawn": "Withdrawal could not be confirmed. {path} changed during upload. Retry withdrawal before sharing again.",
+    "errorChangedBeforeUpload": "{path} changed while it was being checked. Nothing was uploaded. Try again."
   },
   "policy": {
     "title": "File sharing policy",
@@ -469,7 +480,7 @@
   "retryWithdrawal": "Retry withdrawal",
   "deployment": {
     "invalid": "Enter a valid share service address with a compatible capabilities response.",
-    "unsupported": "Upgrade this share service to publish new links. Existing links can still be managed.",
+    "unsupported": "Upgrade this share service to publish new links or extend existing ones. Existing links can still be checked and revoked.",
     "viewer": "The public reader is missing or was built for a different share service. Check the address and rebuild the reader.",
     "files": "This service cannot receive encrypted file attachments.",
     "organization": "Organization publishing is unavailable on this service. Check its collaboration configuration.",

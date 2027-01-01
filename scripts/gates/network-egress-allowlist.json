@@ -528,7 +528,7 @@
     {
       "file": "lib/share/load.ts",
       "kind": "fetch",
-      "count": 5,
+      "count": 2,
       "reason": "browser-page",
       "note": "The public share viewer, a page opened in the recipient's browser."
     },

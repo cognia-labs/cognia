@@ -23,7 +23,7 @@ import { z } from "zod"
 import { CheckIcon, CopyIcon, DownloadIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { downloadBlob, copyBlobToClipboard } from "@/lib/files/download"
+import { copyBlobToClipboard } from "@/lib/files/download"
 import type { SharePayload } from "@/lib/share/types"
 import type { ShareFilesAccess } from "@/lib/share/load"
 import type { SharedDiscoverDefinition } from "@/lib/share/discover-item"
@@ -37,6 +37,7 @@ import {
 import type { TemplateTrust } from "@/lib/templates/contracts"
 import { listParamTokens } from "@/lib/chat/template/param-segments"
 import { Surface } from "@/components/surface/surface"
+import { SaveStatus, useSaveHeldFile } from "./save-status"
 import { ShareText } from "./share-text"
 
 const A2UIShareView = lazy(() => import("./a2ui-share-view"))
@@ -770,6 +771,8 @@ function ImageView({
   const imageBlob = () =>
     new Blob([base64ToBytes(dataB64) as BlobPart], { type: mime || "image/png" })
   const filename = `${slug(title) || "cognia-image"}.${mime.includes("png") ? "png" : "img"}`
+  const saving = useSaveHeldFile()
+  const onDownload = () => void saving.save(imageBlob(), filename)
 
   const onCopy = async () => {
     if (await copyBlobToClipboard(imageBlob())) {
@@ -788,12 +791,7 @@ function ImageView({
         src={`data:${mime};base64,${dataB64}`}
       />
       <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => downloadBlob(imageBlob(), filename)}
-        >
+        <Button type="button" variant="outline" size="sm" onClick={onDownload}>
           <DownloadIcon size={14} aria-hidden />
           {t("downloadImage")}
         </Button>
@@ -802,6 +800,7 @@ function ImageView({
           {copied ? t("copyImageDone") : t("copyImage")}
         </Button>
       </div>
+      {saving.result ? <SaveStatus result={saving.result} onRetry={onDownload} /> : null}
     </div>
   )
 }
@@ -809,13 +808,14 @@ function ImageView({
 function BackupCard({ payload, className }: { payload: SharePayload; className?: string }) {
   const t = useTranslations("share.view")
   const filename = `${slug(payload.title) || "cognia-backup"}.json`
+  const saving = useSaveHeldFile()
   const onDownload = () => {
     const bytes =
       payload.encoding === "base64"
         ? base64ToBytes(payload.data)
         : new TextEncoder().encode(payload.data)
     const blob = new Blob([bytes as BlobPart], { type: payload.mime || "application/json" })
-    downloadBlob(blob, filename)
+    void saving.save(blob, filename)
   }
 
   return (
@@ -825,6 +825,7 @@ function BackupCard({ payload, className }: { payload: SharePayload; className?:
       <Button type="button" onClick={onDownload}>
         {t("download")}
       </Button>
+      {saving.result ? <SaveStatus result={saving.result} onRetry={onDownload} /> : null}
     </div>
   )
 }

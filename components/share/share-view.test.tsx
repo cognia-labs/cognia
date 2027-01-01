@@ -95,7 +95,7 @@ describe("ShareView", () => {
       "https://share.default",
       "?c=code",
       "#k=key",
-      expect.any(Function),
+      undefined,
       expect.any(AbortSignal)
     )
     expect(document.title).toBe("Public template · cognia")
@@ -156,7 +156,7 @@ describe("ShareView", () => {
       "https://x",
       expect.any(String),
       expect.any(String),
-      expect.any(Function),
+      undefined,
       expect.any(AbortSignal)
     )
     expect(screen.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "app")
@@ -294,7 +294,7 @@ describe("ShareView", () => {
         "https://share.default",
         expect.any(String),
         expect.any(String),
-        expect.any(Function),
+        undefined,
         expect.any(AbortSignal)
       )
       expect(screen.getByTestId("payload")).toHaveAttribute("data-can-import", "false")

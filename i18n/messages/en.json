@@ -70262,7 +70262,7 @@
       "organization": "Organization publishing is unavailable on this service. Check its collaboration configuration.",
       "storage": "Unlock persistent storage for share keys before publishing. Nothing has been uploaded.",
       "ttl": "Choose a shorter lifetime. The service limit is now reflected in the list.",
-      "unsupported": "Upgrade this share service to publish new links. Existing links can still be managed.",
+      "unsupported": "Upgrade this share service to publish new links or extend existing ones. Existing links can still be checked and revoked.",
       "viewer": "The public reader is missing or was built for a different share service. Check the address and rebuild the reader."
     },
     "dialogDescription": "Create a public link. The contents are end-to-end encrypted on this device before upload — the server only ever stores ciphertext.",
@@ -70283,6 +70283,7 @@
       "createdCount": "{count, plural, =1 {Carries 1 file.} other {Carries # files.}}",
       "empty": "This conversation has no files yet.",
       "errorChanged": "{path} changed while it was being shared. The upload was withdrawn. Try again.",
+      "errorChangedBeforeUpload": "{path} changed while it was being checked. Nothing was uploaded. Try again.",
       "errorChangedNotWithdrawn": "Withdrawal could not be confirmed. {path} changed during upload. Retry withdrawal before sharing again.",
       "errorTooLarge": "The chosen files are larger than one link can carry.",
       "errorUploadNotWithdrawn": "Withdrawal could not be confirmed. Retry here or in My shares.",
@@ -70661,6 +70662,8 @@
         "previewRegion": "Preview",
         "previewTitle": "Preview of {name}",
         "progress": "{percent}%",
+        "ready": "Ready to save",
+        "saving": "Saving…",
         "select": "Show {name}",
         "selectPrompt": "Choose a file to preview it here.",
         "showPreview": "Show preview · {size}",
@@ -70685,6 +70688,14 @@
         "digitalTwin": "AI-generated with a Cognia Digital Twin"
       },
       "retryClaim": "Recover this view",
+      "save": {
+        "again": "Save again",
+        "cancelled": "Not saved.",
+        "downloaded": "Handed to the browser’s downloads.",
+        "error": "This device couldn’t save the file. Saving again doesn’t use another view.",
+        "saved": "Saved to this device.",
+        "shared": "Handed to the app you chose."
+      },
       "templateDefinition": {
         "domain": "Kind",
         "hash": {

@@ -11,8 +11,9 @@
  * Downloads decrypt in the reader's browser: every chunk is fetched with the
  * read ticket from the envelope read, decrypted with a key derived from the
  * URL fragment (and the passphrase), and checked against the manifest's
- * SHA-256 before the file is handed over. Cached previews can be downloaded
- * without another request. Previews use those
+ * SHA-256 before the file is handed over. A file that reached the page is
+ * `ready`, which is not yet saved: how saving went is told apart, and one that
+ * was not kept stays here so saving again reads nothing. Previews use those
  * bytes: images and PDFs through a `blob:` URL whose type is pinned to what
  * the preview expects (so a file labelled PDF can never be rendered as a
  * document of the viewer's origin), SVG not at all, and text as plain text,
@@ -46,7 +47,6 @@ import {
 
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
-import { downloadBlob } from "@/lib/files/download"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { formatBytes } from "@/lib/perf/backend/format"
 import {
@@ -56,9 +56,11 @@ import {
   downloadShareBlob,
 } from "@/lib/share/blobs"
 import type { ShareFilesAccess } from "@/lib/share/load"
-import { saveShareFile } from "@/lib/share/save-file"
+import { saveHeldFile, saveShareFile } from "@/lib/share/save-file"
 import type { ShareFileEntry } from "@/lib/share/types"
 import { cn } from "@/lib/utils"
+
+import { SaveStatus, type SaveResult } from "./save-status"
 
 /** Largest text file previewed inline; bigger ones download only. */
 export const SHARE_TEXT_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
@@ -188,17 +190,24 @@ type FileState =
   | { status: "idle" }
   | { status: "manual" }
   | { status: "loading"; done: number }
+  | { status: "saving"; blob: Blob }
   | { status: "error"; error: FileErrorKey }
   | { status: "ready"; blob: Blob }
 
 const IDLE: FileState = { status: "idle" }
+const MANUAL: FileState = { status: "manual" }
+
+function isBusy(state: FileState): boolean {
+  return state.status === "loading" || state.status === "saving"
+}
 
 function useShareFileBlobs(access: ShareFilesAccess | undefined) {
   const [states, setStates] = useState<Record<string, FileState>>({})
-  const pending = useRef<AbortController | null>(null)
+  const [saves, setSaves] = useState<Record<string, SaveResult | undefined>>({})
+  const pending = useRef<{ controller: AbortController; before: FileState } | null>(null)
   useEffect(
     () => () => {
-      pending.current?.abort()
+      pending.current?.controller.abort()
       pending.current = null
     },
     [access]
@@ -212,7 +221,7 @@ function useShareFileBlobs(access: ShareFilesAccess | undefined) {
         for (const [other, previous] of Object.entries(all).reverse()) {
           if (other === id || previous.status !== "ready") continue
           if (bytes + previous.blob.size > SHARE_MEDIA_PREVIEW_MAX_BYTES) {
-            next[other] = { status: "manual" }
+            next[other] = MANUAL
           } else {
             bytes += previous.blob.size
           }
@@ -226,14 +235,15 @@ function useShareFileBlobs(access: ShareFilesAccess | undefined) {
     async (file: ShareFileEntry, download = false) => {
       if (!access?.readTicket || pending.current) return
       const id = file.blobId
-      const cached = states[id]
+      const state = states[id] ?? IDLE
+      const held = state.status === "ready" ? state.blob : undefined
       const controller = new AbortController()
       const { signal } = controller
-      pending.current = controller
+      const mine = { controller, before: held ? state : MANUAL }
+      pending.current = mine
       const set = (state: FileState) => {
         if (!signal.aborted) setFile(id, state)
       }
-      set({ status: "loading", done: 0 })
       const input = {
         baseUrl: access.baseUrl,
         code: access.code,
@@ -244,40 +254,45 @@ function useShareFileBlobs(access: ShareFilesAccess | undefined) {
         fetchImpl: proxyFetch,
         onProgress: (done: number) => set({ status: "loading", done }),
       }
+      if (download) setSaves((all) => ({ ...all, [id]: undefined }))
+      set(held ? { status: "saving", blob: held } : { status: "loading", done: 0 })
       try {
-        if (download && cached?.status !== "ready" && file.size > SHARE_AUTO_PREVIEW_MAX_BYTES) {
-          const outcome = await saveShareFile(input)
-          set(outcome.kind === "error" ? { status: "error", error: "failed" } : IDLE)
-          return
-        }
-        const blob = cached?.status === "ready" ? cached.blob : await downloadShareBlob(input)
+        // A large file goes from the share straight to the disk.
+        const streamed = download && !held && file.size > SHARE_AUTO_PREVIEW_MAX_BYTES
+        const blob = streamed ? undefined : (held ?? (await downloadShareBlob(input)))
         if (signal.aborted) return
+        let kept = true
         if (download) {
-          const outcome = await downloadBlob(blob, file.name)
-          if (outcome.kind === "error") {
-            set({ status: "error", error: "failed" })
-            return
-          }
+          if (blob) set({ status: "saving", blob })
+          const { kind } = blob
+            ? await saveHeldFile(blob, file.name, signal)
+            : await saveShareFile(input)
+          if (signal.aborted) return
+          kept = kind !== "error" && kind !== "cancelled"
+          setSaves((all) => ({ ...all, [id]: kind }))
         }
-        set(sharePreviewKind(file) ? { status: "ready", blob } : IDLE)
+        set(blob && (sharePreviewKind(file) || !kept) ? { status: "ready", blob } : IDLE)
       } catch (error) {
         set({ status: "error", error: errorKey(error) })
       } finally {
-        if (pending.current === controller) pending.current = null
+        if (pending.current === mine) pending.current = null
       }
     },
     [access, states, setFile]
   )
 
   const cancel = (file: ShareFileEntry) => {
-    pending.current?.abort()
+    const active = pending.current
+    if (!active) return
+    active.controller.abort()
     pending.current = null
-    setFile(file.blobId, { status: "manual" })
+    setFile(file.blobId, active.before)
   }
 
   return {
     stateOf: (file: ShareFileEntry) => states[file.blobId] ?? IDLE,
-    busy: Object.values(states).some((state) => state.status === "loading"),
+    saveOf: (file: ShareFileEntry) => saves[file.blobId],
+    busy: Object.values(states).some(isBusy),
     fetchFile,
     cancel,
   }
@@ -307,7 +322,7 @@ export function ShareFilesSection({
     () => (ticketDeadline ? new Date(ticketDeadline).toLocaleString() : null),
     [ticketDeadline]
   )
-  const { stateOf, fetchFile, busy, cancel } = useShareFileBlobs(interactive)
+  const { stateOf, saveOf, fetchFile, busy, cancel } = useShareFileBlobs(interactive)
   // A file-bundle opens on its first file; attachments wait to be picked.
   const [picked, setPicked] = useState<string | null>(null)
   const selectedId = picked ?? (variant === "page" ? (files[0]?.blobId ?? null) : null)
@@ -387,6 +402,7 @@ export function ShareFilesSection({
               key={file.blobId}
               file={file}
               state={stateOf(file)}
+              save={saveOf(file)}
               selected={interactive ? file.blobId === selectedId : false}
               onSelect={interactive ? () => setPicked(file.blobId) : undefined}
               onDownload={interactive ? () => void fetchFile(file, true) : undefined}
@@ -414,6 +430,7 @@ export function ShareFilesSection({
 function ShareFileRow({
   file,
   state,
+  save,
   selected,
   onSelect,
   onDownload,
@@ -422,6 +439,8 @@ function ShareFileRow({
 }: {
   file: ShareFileEntry
   state: FileState
+  /** How the last save of this file ended. */
+  save: SaveResult | undefined
   selected: boolean
   onSelect?: () => void
   onDownload?: () => void
@@ -431,6 +450,7 @@ function ShareFileRow({
   const t = useTranslations("share.view.files")
   const percent =
     state.status === "loading" && file.size > 0 ? Math.floor((state.done / file.size) * 100) : 0
+  const active = isBusy(state)
   const body = (
     <>
       <FileGlyph file={file} />
@@ -462,6 +482,10 @@ function ShareFileRow({
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground" role="status">
             {t("progress", { percent })}
           </span>
+        ) : state.status === "saving" ? (
+          <span className="shrink-0 text-xs text-muted-foreground" role="status">
+            {t("saving")}
+          </span>
         ) : null}
         {onDownload ? (
           <Button
@@ -469,12 +493,12 @@ function ShareFileRow({
             variant="ghost"
             size="icon"
             className="size-8 shrink-0 text-muted-foreground"
-            onClick={state.status === "loading" ? onCancel : onDownload}
-            disabled={busy && state.status !== "loading"}
-            aria-label={t(state.status === "loading" ? "cancel" : "download", { name: file.name })}
-            title={t(state.status === "loading" ? "cancel" : "download", { name: file.name })}
+            onClick={active ? onCancel : onDownload}
+            disabled={busy && !active}
+            aria-label={t(active ? "cancel" : "download", { name: file.name })}
+            title={t(active ? "cancel" : "download", { name: file.name })}
           >
-            {state.status === "loading" ? (
+            {active ? (
               <XIcon aria-hidden className="size-4" />
             ) : (
               <DownloadIcon aria-hidden className="size-4" />
@@ -492,6 +516,15 @@ function ShareFileRow({
       ) : null}
       {state.status === "error" ? (
         <p className="px-3 pb-2 pl-15 text-xs text-destructive">{t(`error.${state.error}`)}</p>
+      ) : !active && save && onDownload ? (
+        <SaveStatus
+          result={save}
+          onRetry={onDownload}
+          disabled={busy}
+          className="px-3 pb-2 pl-15"
+        />
+      ) : state.status === "ready" ? (
+        <p className="px-3 pb-2 pl-15 text-xs text-muted-foreground">{t("ready")}</p>
       ) : null}
     </li>
   )
@@ -578,7 +611,7 @@ function PreviewPane({
             <FileGlyph file={file} size="lg" />
             <p>{t("noPreview")}</p>
           </Centered>
-        ) : state.status === "ready" ? (
+        ) : state.status === "ready" || state.status === "saving" ? (
           <FilePreview kind={kind} blob={state.blob} name={file.name} />
         ) : state.status === "loading" || autoLoad ? (
           <Centered>

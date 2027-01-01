@@ -292,10 +292,20 @@
       "showPreview": "显示预览 · {size}",
       "downloadButton": "下载",
       "availableUntil": "可下载至 {time}",
-      "cancel": "取消下载 {name}"
+      "cancel": "取消下载 {name}",
+      "ready": "已准备好，可以保存",
+      "saving": "正在保存…"
     },
     "passphraseLimitedWarning": "此链接最多可查看 {count} 次，首次提交口令将占用一次。在此页面重试口令不会再次扣除次数。",
-    "retryClaim": "恢复本次查看"
+    "retryClaim": "恢复本次查看",
+    "save": {
+      "saved": "已保存到此设备。",
+      "downloaded": "已交给浏览器下载。",
+      "shared": "已交给你选择的应用。",
+      "cancelled": "未保存。",
+      "error": "此设备未能保存该文件。再次保存不会消耗查看次数。",
+      "again": "再次保存"
+    }
   },
   "createdExpiry": "过期时间：{date}",
   "expiryUnavailable": "过期时间未知",
@@ -369,7 +379,8 @@
       "readFailed": "无法读取所选项目，请重试。",
       "missing": "{name} 已不在此设备上，不会被分享。"
     },
-    "errorChangedNotWithdrawn": "无法确认是否已撤回。上传过程中 {path} 发生了变化，请先重试撤回。"
+    "errorChangedNotWithdrawn": "无法确认是否已撤回。上传过程中 {path} 发生了变化，请先重试撤回。",
+    "errorChangedBeforeUpload": "校验时 {path} 发生了变化，尚未上传任何内容，请重试。"
   },
   "policy": {
     "title": "文件分享策略",
@@ -469,7 +480,7 @@
   "retryWithdrawal": "重试撤回",
   "deployment": {
     "invalid": "请输入正确的分享服务地址，并检查服务能力响应是否兼容。",
-    "unsupported": "请升级分享服务后再发布新链接。仍可管理已有链接。",
+    "unsupported": "请先升级分享服务，再发布新链接或延长有效期。已有链接仍可查询和撤销。",
     "viewer": "未找到公开阅读页，或阅读页构建时使用了其他服务地址。请核对地址并重新构建阅读页。",
     "files": "此服务无法接收加密附件。",
     "organization": "此服务未启用组织发布，请检查协作配置。",
