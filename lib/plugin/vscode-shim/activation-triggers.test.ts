@@ -324,7 +324,7 @@ describe("workspaceContains", () => {
     expect(env.deps.log).toHaveBeenCalledWith(
       "acme.ws",
       "warn",
-      "workspaceContains: searched only the first 50000 files of /repo"
+      "workspaceContains: did not reach every file of /repo: the search stops after 50000 files and at the folder depth limit"
     )
     await env.setPlugins([watcher()])
     expect(walk).toHaveBeenCalledTimes(1)

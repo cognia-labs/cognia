@@ -298,7 +298,7 @@ async function evaluateWorkspaceContains(plugin: ActivationTriggerPlugin, state:
       log(
         pluginId,
         "warn",
-        `workspaceContains: searched only the first ${WORKSPACE_CONTAINS_WALK_LIMIT} files of ${root}`
+        `workspaceContains: did not reach every file of ${root}: the search stops after ${WORKSPACE_CONTAINS_WALK_LIMIT} files and at the folder depth limit`
       )
     }
   }

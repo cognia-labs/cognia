@@ -230,6 +230,16 @@ describe("workspace:read", () => {
     expect(out.hidden).toEqual({ secret: 2, bulk: 1 })
   })
 
+  it("calls a listing truncated for the entry cap, not for the depth the caller chose", async () => {
+    const { deps } = makeDeps()
+    const walked = await deps.fs.walk(ROOT, {})
+    jest.mocked(deps.fs.walk).mockResolvedValue({ ...walked, truncated: true })
+    expect(await call("workspace_list", { root: "root-a" })).not.toHaveProperty("truncated")
+    expect(
+      await call("workspace_list", { root: "root-a", maxEntries: walked.entries.length })
+    ).toHaveProperty("truncated", true)
+  })
+
   it("reports clamped inputs", async () => {
     makeDeps()
     const out = await call("workspace_list", { root: "root-a", depth: 99 })

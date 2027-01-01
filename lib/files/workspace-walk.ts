@@ -49,6 +49,8 @@ export interface WorkspaceTreeWalkOptions extends WorkspaceWalkOptions {
 export interface WorkspaceTreeWalk extends WorkspaceWalkResult {
   /** True when the walk was assembled from depth-1 listings. */
   degraded: boolean
+  /** The cap that stopped the walk, which decides what would complete it. */
+  truncatedBy: "entries" | "depth" | null
 }
 
 /** Recursively list `root`/`relPath` on whichever Host the transport reaches. */
@@ -57,10 +59,24 @@ export async function walkWorkspaceTree(
   options: WorkspaceTreeWalkOptions = {}
 ): Promise<WorkspaceTreeWalk> {
   const { sensitiveFloor, ...walkOptions } = options
-  if (canWalkWorkspace()) {
-    return { ...(await walkWorkspace(root, walkOptions)), degraded: false }
+  const degraded = !canWalkWorkspace()
+  const walk = degraded
+    ? await breadthFirstList(root, walkOptions, Boolean(sensitiveFloor))
+    : await walkWorkspace(root, walkOptions)
+  // Either walk stops at the entry cap only once the list is full.
+  const full = walk.entries.length >= entryCap(walkOptions)
+  return {
+    ...walk,
+    degraded,
+    truncatedBy: !walk.truncated ? null : full ? "entries" : "depth",
   }
-  return { ...(await breadthFirstList(root, walkOptions, Boolean(sensitiveFloor))), degraded: true }
+}
+
+function entryCap(options: WorkspaceWalkOptions): number {
+  return Math.min(
+    Math.max(1, options.maxEntries ?? WALK_DEFAULT_MAX_ENTRIES),
+    WALK_CEILING_MAX_ENTRIES
+  )
 }
 
 function parentAndName(relPath: string): { parent: string | undefined; name: string } {
@@ -78,10 +94,7 @@ async function breadthFirstList(
   options: WorkspaceWalkOptions,
   sensitiveFloor: boolean
 ): Promise<WorkspaceWalkResult> {
-  const maxEntries = Math.min(
-    Math.max(1, options.maxEntries ?? WALK_DEFAULT_MAX_ENTRIES),
-    WALK_CEILING_MAX_ENTRIES
-  )
+  const maxEntries = entryCap(options)
   const maxDepth = Math.max(1, options.maxDepth ?? WALK_DEFAULT_MAX_DEPTH)
   const entries: WorkspaceEntry[] = []
   let skippedSensitive = 0

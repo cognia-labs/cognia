@@ -15,12 +15,19 @@
  * would make the share unreachable (the listener off, a protocol off), and
  * shows the one-time passwords the host answers with. It never sees a
  * password again; losing one means rotating it from the grants list.
+ *
+ * A request cannot be taken back once it is sent, and its answer carries a
+ * password that exists nowhere else. So the dialog, not the form, owns the
+ * request: it stays open until the answer is in, and reports the answer as a
+ * toast when the surface around it is gone by then (the conversation was
+ * switched).
  */
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { Loader2Icon } from "lucide-react"
+import { toast } from "sonner"
 
 import { ShareFilesPicker } from "@/components/share/share-files-picker"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -51,7 +58,7 @@ import {
 } from "@/hooks/collab/use-shared-session-members"
 import type { listWorkspaceDir } from "@/lib/files/workspace-fs"
 import { fileShareErrorDetails } from "@/lib/filespace/grants-client"
-import { createLiveFileShare } from "@/lib/filespace/live-share"
+import { createLiveFileShare, LiveShareUnconfirmedError } from "@/lib/filespace/live-share"
 import { isFileSpacePathWithin, normalizeFileSpacePath } from "@/lib/filespace/paths"
 import { FILE_SHARING_TTL_PRESETS_SECONDS } from "@/lib/filespace/policy"
 import { fileSharingPolicyHref, networkDriveSettingsHref } from "@/lib/filespace/settings-links"
@@ -59,6 +66,7 @@ import type { FileSpaceDexieListing } from "@/lib/filespace/sources"
 import type { ConversationFileSpace, FileSpacePath } from "@/types/filespace"
 import type {
   CreatedLiveGrant,
+  CreateLiveGrantRequest,
   FileShareStatus,
   LiveProtocol,
   LiveProvider,
@@ -85,7 +93,11 @@ export interface LiveShareDialogProps {
   /** The host's status, read by the surface that opened the dialog. */
   status: FileShareStatus
   initialSelection?: readonly FileSpacePath[]
-  onCreated?: (created: CreatedLiveGrant) => void
+  /**
+   * A request ended, whichever way: even a failed one may have left access on
+   * the host, so whoever lists the host's shares reads them again.
+   */
+  onSettled?: () => void
   /** Injectable for tests; the file tree's own listing by default. */
   listDir?: typeof listWorkspaceDir
   /**
@@ -153,17 +165,54 @@ export function selectionIsWritable(
 
 export function LiveShareDialog(props: LiveShareDialogProps) {
   const t = useTranslations("liveShare")
-  const { open, onOpenChange, status, sharedScope } = props
+  const { open, onOpenChange, space, status, sharedScope, onSettled } = props
   const [created, setCreated] = useState<CreatedLiveGrant | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const startOn = initialAudience(status, Boolean(sharedScope))
   // Nothing is offered: say why credentials are off (members, when the
-  // conversation has them, are off for a reason the same alert names).
-  const block = startOn === null ? liveShareBlock(status) : null
-  const forMembers = created?.grant.audience?.kind === "collab"
+  // conversation has them, are off for a reason the same alert names). A
+  // request already sent keeps its form until its outcome has been read.
+  const block = startOn === null && !submitting && !error ? liveShareBlock(status) : null
+  const forMembers = created !== null && isForMembers(created)
+
+  const submit = async (request: CreateLiveGrantRequest) => {
+    setSubmitting(true)
+    setError(null)
+    try {
+      const next = await createLiveFileShare(request, { hostId: space.hostId })
+      if (mounted.current) setCreated(next)
+      else if (isForMembers(next)) toast.success(t("dialog.members.resultTitle"))
+      else {
+        toast.success(t("dialog.resultTitle"), { description: t("dialog.signInNotShown") })
+      }
+    } catch (caught) {
+      const { code, message } = fileShareErrorDetails(caught)
+      const text =
+        caught instanceof LiveShareUnconfirmedError
+          ? t("dialog.unconfirmed")
+          : t(`errors.${code}`, { message })
+      if (mounted.current) setError(text)
+      else toast.error(text)
+    } finally {
+      setSubmitting(false)
+      onSettled?.()
+    }
+  }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+      <DialogContent
+        className="max-h-[90vh] overflow-y-auto sm:max-w-xl"
+        showCloseButton={!submitting}
+      >
         {created ? (
           <>
             <DialogHeader>
@@ -208,10 +257,9 @@ export function LiveShareDialog(props: LiveShareDialogProps) {
               <LiveShareForm
                 {...props}
                 startOn={startOn ?? "credentials"}
-                onCreated={(next) => {
-                  setCreated(next)
-                  props.onCreated?.(next)
-                }}
+                submitting={submitting}
+                error={error}
+                onSubmit={(request) => void submit(request)}
               />
             )}
           </>
@@ -221,19 +269,28 @@ export function LiveShareDialog(props: LiveShareDialogProps) {
   )
 }
 
+/** Whether a grant is for the conversation's members, who get no sign-in. */
+function isForMembers(created: CreatedLiveGrant): boolean {
+  return created.grant.audience?.kind === "collab"
+}
+
 function LiveShareForm({
   onOpenChange,
   space,
   dexie,
   status,
   initialSelection = [],
-  onCreated,
   listDir,
   sharedScope = null,
   startOn,
+  submitting,
+  error,
+  onSubmit,
 }: LiveShareDialogProps & {
-  onCreated: (created: CreatedLiveGrant) => void
   startOn: LiveShareAudience
+  submitting: boolean
+  error: string | null
+  onSubmit: (request: CreateLiveGrantRequest) => void
 }) {
   const t = useTranslations("liveShare")
   const tp = useTranslations("share.policy")
@@ -254,8 +311,6 @@ function LiveShareForm({
   const [protocols, setProtocols] = useState<LiveProtocol[]>(["webdav"])
   const [provider, setProvider] = useState<LiveProvider>("builtin")
   const [sshKey, setSshKey] = useState("")
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   const writableSelection = selectionIsWritable(space, selected)
   const writeAllowed = policy.allowLiveWrite && writableSelection
@@ -302,48 +357,37 @@ function LiveShareForm({
         : current.filter((chosen) => chosen !== path)
     )
 
-  const submit = async () => {
+  const submit = () => {
     if (problem) return
-    setSubmitting(true)
-    setError(null)
-    try {
-      const sftp = protocols.includes("sftp")
-      const common = {
-        sessionId: space.sessionId,
-        paths: selected,
-        permissions: [
-          "read" as const,
-          ...(download ? (["download"] as const) : []),
-          ...(effectiveWrite ? (["write"] as const) : []),
-        ],
-        expiresInSeconds: ttlSeconds,
-        ...(label.trim() ? { label: label.trim() } : {}),
-      }
-      const created = await createLiveFileShare(
-        forMembers
-          ? {
-              ...common,
-              protocols: [],
-              audience:
-                who === "chosen"
-                  ? { kind: "collab", userIds: chosen, minRole: "viewer" }
-                  : { kind: "collab", minRole },
-            }
-          : {
-              ...common,
-              protocols,
-              provider,
-              ...(sftp && sshKey.trim() ? { sshPublicKey: sshKey.trim() } : {}),
-            },
-        { hostId: space.hostId }
-      )
-      onCreated(created)
-    } catch (caught) {
-      const { code, message } = fileShareErrorDetails(caught)
-      setError(t(`errors.${code}`, { message }))
-    } finally {
-      setSubmitting(false)
+    const sftp = protocols.includes("sftp")
+    const common = {
+      sessionId: space.sessionId,
+      paths: selected,
+      permissions: [
+        "read" as const,
+        ...(download ? (["download"] as const) : []),
+        ...(effectiveWrite ? (["write"] as const) : []),
+      ],
+      expiresInSeconds: ttlSeconds,
+      ...(label.trim() ? { label: label.trim() } : {}),
     }
+    onSubmit(
+      forMembers
+        ? {
+            ...common,
+            protocols: [],
+            audience:
+              who === "chosen"
+                ? { kind: "collab", userIds: chosen, minRole: "viewer" }
+                : { kind: "collab", minRole },
+          }
+        : {
+            ...common,
+            protocols,
+            provider,
+            ...(sftp && sshKey.trim() ? { sshPublicKey: sshKey.trim() } : {}),
+          }
+    )
   }
 
   return (
@@ -351,7 +395,7 @@ function LiveShareForm({
       className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault()
-        void submit()
+        submit()
       }}
     >
       {sharedScope ? (
@@ -584,7 +628,12 @@ function LiveShareForm({
       ) : null}
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={submitting}
+          onClick={() => onOpenChange(false)}
+        >
           {t("dialog.cancel")}
         </Button>
         <Button

@@ -115,10 +115,30 @@ describe("walkWorkspaceTree", () => {
     })
     expect(await walkWorkspaceTree("/ws", { maxEntries: 2 })).toMatchObject({
       truncated: true,
+      truncatedBy: "entries",
       entries: [expect.anything(), expect.anything()],
     })
     const shallow = await walkWorkspaceTree("/ws", { maxDepth: 1 })
-    expect(shallow.truncated).toBe(true)
+    expect(shallow).toMatchObject({ truncated: true, truncatedBy: "depth" })
     expect(shallow.entries.map((e) => e.relPath)).toEqual(["a", "b", "c"])
+    expect(await walkWorkspaceTree("/ws")).toMatchObject({ truncated: false, truncatedBy: null })
+  })
+
+  it("tells which cap stopped the native walk, which reports only that one did", async () => {
+    detectPlatform.mockReturnValue("tauri")
+    isRemoteHostActive.mockReturnValue(false)
+    const answer = (names: string[], truncated: boolean) =>
+      routeCalls({
+        fs_walk_workspace: () => ({
+          entries: names.map((name) => entry(name)),
+          truncated,
+          skippedSensitive: 0,
+        }),
+      })
+    answer(["a", "b"], true)
+    expect((await walkWorkspaceTree("/ws", { maxEntries: 2 })).truncatedBy).toBe("entries")
+    expect((await walkWorkspaceTree("/ws", { maxEntries: 3 })).truncatedBy).toBe("depth")
+    answer(["a", "b"], false)
+    expect((await walkWorkspaceTree("/ws", { maxEntries: 2 })).truncatedBy).toBeNull()
   })
 })

@@ -1957,7 +1957,8 @@ pub fn fs_list_workspace_dir_page(
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceWalk {
     pub entries: Vec<WorkspaceEntry>,
-    /// True when a cap stopped the walk before the tree was exhausted.
+    /// True when a cap, of entries or of depth, stopped the walk before the
+    /// tree was exhausted.
     pub truncated: bool,
     /// Files refused by the sensitive-name floor. Never zero silently: a
     /// scanner that skips `.env` should be able to say so.
@@ -2204,6 +2205,10 @@ pub fn fs_walk_workspace(
                 skipped_sensitive += 1;
                 continue;
             }
+        }
+        // `max_depth` lists a directory at the limit and never opens it.
+        if is_dir && dent.depth() >= depth {
+            truncated = true;
         }
         if is_dir && !want_dirs {
             continue;
@@ -5015,6 +5020,45 @@ mod tests {
             !shallow_names.iter().any(|n| n.contains('/')),
             "{shallow_names:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn walk_workspace_reports_the_folders_its_depth_limit_never_opened() {
+        let root = make_sandbox("walk-depth");
+        std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::create_dir_all(root.join("src").join("deep")).unwrap();
+        std::fs::write(root.join("src").join("shallow.rs"), "x").unwrap();
+        std::fs::write(root.join("src").join("deep").join("deeper.rs"), "x").unwrap();
+        let walk = |max_depth: usize| {
+            fs_walk_workspace(
+                root.to_string_lossy().to_string(),
+                None,
+                None,
+                None,
+                None,
+                Some(max_depth),
+            )
+            .unwrap()
+        };
+
+        let cut = walk(2);
+        let names: Vec<_> = cut.entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert!(!names.contains(&"src/deep/deeper.rs"), "{names:?}");
+        assert!(cut.truncated, "a walk cut by depth must say so");
+
+        let whole = walk(3);
+        assert!(whole
+            .entries
+            .iter()
+            .any(|e| e.rel_path == "src/deep/deeper.rs"));
+        assert!(!whole.truncated, "nothing lies below the last level");
+
+        // Folders the walk leaves out on purpose are not a cut.
+        std::fs::remove_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules").join("pkg")).unwrap();
+        std::fs::create_dir_all(root.join(".ssh")).unwrap();
+        assert!(!walk(1).truncated);
         let _ = std::fs::remove_dir_all(&root);
     }
 

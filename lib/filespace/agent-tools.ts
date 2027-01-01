@@ -17,6 +17,8 @@ import type { CreatedShare } from "@/lib/share/client"
 import {
   checkShareSelectionLimits,
   type ExpandedShareSelection,
+  type ShareSelectionIssue,
+  type ShareSelectionIssueReason,
   type ShareSelectionLimitViolation,
 } from "@/lib/share/file-selection"
 import { fileBundlePayload } from "@/lib/share/payload"
@@ -632,7 +634,7 @@ async function shareSnapshot(
   if (isError(ttl)) return ttl
   const expanded = await deps.expandSelection(shareable.loaded.space, paths)
   if (expanded.truncated) {
-    return fail("The selection holds more files than one link may carry; pick fewer paths")
+    return fail(describeCutSelection(expanded.issues), "selection-incomplete")
   }
   // The sensitive floor has no agent override: those files stay out.
   const withheld = expanded.files.filter((file) => file.sensitive).map((file) => file.path)
@@ -670,6 +672,22 @@ async function shareSnapshot(
       ? { skipped: expanded.issues.map((issue) => ({ path: issue.path, reason: issue.reason })) }
       : {}),
   }
+}
+
+/** Why some chosen files were never reached, and what would reach them. */
+function describeCutSelection(issues: readonly ShareSelectionIssue[]): string {
+  const cut = (reason: ShareSelectionIssueReason) =>
+    issues.filter((issue) => issue.reason === reason).map((issue) => issue.path)
+  const tooDeep = cut("too-deep")
+  const tooMany = cut("too-many-files")
+  return [
+    ...(tooMany.length > 0
+      ? [`${tooMany.join(", ")} holds more files than one link may carry; pick fewer paths`]
+      : []),
+    ...(tooDeep.length > 0
+      ? [`${tooDeep.join(", ")} has folders nested too deep to read; pick the deeper folders`]
+      : []),
+  ].join(". ")
 }
 
 function describeLimits(violations: ShareSelectionLimitViolation[]): string {

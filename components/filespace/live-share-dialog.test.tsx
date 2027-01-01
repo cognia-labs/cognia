@@ -1,9 +1,13 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 // The dialog creates through the one door (`createLiveFileShare`), whose own
 // suite pins the shared-conversation check in front of the host.
-jest.mock("@/lib/filespace/live-share", () => ({ createLiveFileShare: jest.fn() }))
+jest.mock("@/lib/filespace/live-share", () => ({
+  ...jest.requireActual("@/lib/filespace/live-share"),
+  createLiveFileShare: jest.fn(),
+}))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("@/lib/tauri/clipboard", () => ({ writeClipboardText: jest.fn(async () => undefined) }))
 jest.mock("@/hooks/collab/use-shared-session-members", () => ({
   useSharedSessionMembers: jest.fn((scope: unknown) =>
@@ -46,7 +50,9 @@ jest.mock("@/hooks/collab/use-shared-session-members", () => ({
   ),
 }))
 
-import { createLiveFileShare } from "@/lib/filespace/live-share"
+import { toast } from "sonner"
+
+import { createLiveFileShare, LiveShareUnconfirmedError } from "@/lib/filespace/live-share"
 import { DEFAULT_FILE_SHARING_POLICY } from "@/lib/filespace/policy"
 import type { FileSpaceDexieListing } from "@/lib/filespace/sources"
 import type { ConversationFileSpace, FileSpaceDexieEntry, FileSpacePath } from "@/types/filespace"
@@ -187,13 +193,10 @@ const created: CreatedLiveGrant = {
   endpoints: status().listener.endpoints,
 }
 
-function renderDialog(props: Partial<React.ComponentProps<typeof LiveShareDialog>> = {}): {
-  onCreated: jest.Mock
-  onOpenChange: jest.Mock
-} {
-  const onCreated = jest.fn()
+function renderDialog(props: Partial<React.ComponentProps<typeof LiveShareDialog>> = {}) {
+  const onSettled = jest.fn()
   const onOpenChange = jest.fn()
-  render(
+  const dialog = (patch: Partial<React.ComponentProps<typeof LiveShareDialog>> = {}) => (
     <LiveShareDialog
       open
       onOpenChange={onOpenChange}
@@ -201,12 +204,20 @@ function renderDialog(props: Partial<React.ComponentProps<typeof LiveShareDialog
       dexie={dexie}
       status={status()}
       initialSelection={[p("/workspace")]}
-      onCreated={onCreated}
+      onSettled={onSettled}
       listDir={jest.fn(async () => [])}
       {...props}
+      {...patch}
     />
   )
-  return { onCreated, onOpenChange }
+  const view = render(dialog())
+  return {
+    onSettled,
+    onOpenChange,
+    unmount: view.unmount,
+    update: (patch: Partial<React.ComponentProps<typeof LiveShareDialog>>) =>
+      view.rerender(dialog(patch)),
+  }
 }
 
 beforeEach(() => {
@@ -256,7 +267,7 @@ describe("selectionIsWritable", () => {
 describe("LiveShareDialog", () => {
   it("creates a grant on the conversation's host and shows the one-time sign-in", async () => {
     const user = userEvent.setup()
-    const { onCreated } = renderDialog()
+    const { onSettled } = renderDialog()
     await user.type(screen.getByLabelText("Label"), "  for Ana  ")
     await user.click(screen.getByLabelText("Make changes"))
     await user.click(screen.getByLabelText("SFTP"))
@@ -277,7 +288,7 @@ describe("LiveShareDialog", () => {
       },
       { hostId: "local" }
     )
-    expect(onCreated).toHaveBeenCalledWith(created)
+    expect(onSettled).toHaveBeenCalledTimes(1)
     expect(await screen.findByText("Network drive access created")).toBeInTheDocument()
     expect(screen.getByText("cg_user")).toBeInTheDocument()
   })
@@ -429,6 +440,86 @@ describe("LiveShareDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Your role in this shared conversation does not let you share its files."
     )
+  })
+
+  describe("while the host is creating the access", () => {
+    /** A request whose answer the test gives, sent from an open dialog. */
+    async function submitted() {
+      const user = userEvent.setup()
+      let resolve!: (value: CreatedLiveGrant) => void
+      let reject!: (reason: unknown) => void
+      createMock.mockImplementation(
+        () =>
+          new Promise<CreatedLiveGrant>((res, rej) => {
+            resolve = res
+            reject = rej
+          })
+      )
+      const view = renderDialog()
+      await user.click(screen.getByRole("button", { name: "Create access" }))
+      expect(screen.getByRole("button", { name: "Creating…" })).toBeDisabled()
+      return {
+        user,
+        ...view,
+        answer: (value: CreatedLiveGrant) => act(async () => resolve(value)),
+        fail: (reason: unknown) => act(async () => reject(reason)),
+      }
+    }
+
+    it("stays open until the sign-in is on screen", async () => {
+      const { user, onOpenChange, answer } = await submitted()
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled()
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull()
+      await user.keyboard("{Escape}")
+      expect(onOpenChange).not.toHaveBeenCalled()
+
+      await answer(created)
+      expect(screen.getByText("cg_user")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Done" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    it("can be closed again after a refusal", async () => {
+      const { user, onOpenChange, onSettled, fail } = await submitted()
+      await fail({ code: "mount_not_synced", message: "x", retryable: false })
+      expect(screen.getByRole("alert")).toHaveTextContent("has not seen this conversation's files")
+      expect(onSettled).toHaveBeenCalledTimes(1)
+      await user.click(screen.getByRole("button", { name: "Cancel" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
+    it("says the access may exist when the host never answered, and has the list read again", async () => {
+      const { onSettled, fail } = await submitted()
+      await fail(new LiveShareUnconfirmedError({ code: "timeout", message: "x" }))
+      expect(screen.getByRole("alert")).toHaveTextContent("this access may already exist")
+      expect(onSettled).toHaveBeenCalledTimes(1)
+    })
+
+    it("still shows the outcome when sharing is turned off meanwhile", async () => {
+      const { update, fail } = await submitted()
+      update({ status: status({ active: false }) })
+      expect(screen.getByRole("button", { name: "Creating…" })).toBeInTheDocument()
+      await fail({ code: "file_share_locked", message: "x", retryable: false })
+      expect(screen.getByRole("alert")).toHaveTextContent("Unlock your account on this host")
+    })
+
+    it("reports the outcome when the surface around it is gone", async () => {
+      const first = await submitted()
+      first.unmount()
+      await first.answer(created)
+      expect(toast.success).toHaveBeenCalledWith("Network drive access created", {
+        description: expect.stringContaining("Issue a new password"),
+      })
+      expect(first.onSettled).toHaveBeenCalledTimes(1)
+
+      const second = await submitted()
+      second.unmount()
+      await second.fail(new LiveShareUnconfirmedError({ code: "network", message: "x" }))
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining("this access may already exist")
+      )
+    })
   })
 
   describe("for a shared conversation's members", () => {

@@ -288,13 +288,15 @@
     "conversationGone": "This conversation is no longer available.",
     "expandFailed": "The chosen folders could not be read. Check that the files are still reachable.",
     "skippedSensitive": "{count, plural, =1 {1 file that looks like a credential was left out} other {# files that look like credentials were left out}} of the chosen folders.",
-    "truncated": "A chosen folder has more files than one link can carry. Choose fewer files.",
     "issue": {
       "notFound": "{path} was not found.",
       "outside": "{path} is not part of this conversation.",
       "offline": "{path} is on a host that is offline.",
       "noBackend": "{path} cannot be read from this device.",
-      "sourceUnavailable": "{path} has no stored copy on this device."
+      "sourceUnavailable": "{path} has no stored copy on this device.",
+      "unreadable": "{path} could not be read.",
+      "tooManyFiles": "{path} holds more than {max} files, the most one link can carry. Choose fewer files.",
+      "tooDeep": "{path} has folders nested too deeply to list in full. Choose the files you need inside it."
     },
     "sensitiveTitle": "These look like credentials",
     "sensitiveBody": "Anyone with the link could read them. Tick each one you really mean to share.",

@@ -111,6 +111,7 @@ function deps(overrides: Partial<FileSelectionDeps> = {}): FileSelectionDeps {
     walkWorkspaceTree: jest.fn(async () => ({
       entries: [walkEntry("src/a.ts"), walkEntry("src/b.png", 9)],
       truncated: false,
+      truncatedBy: null,
       skippedSensitive: 2,
       degraded: false,
     })),
@@ -224,6 +225,7 @@ describe("expandShareSelection", () => {
       ["/uploads/report.pdf", "application/pdf"],
     ])
     expect(result.skippedSensitive).toBe(1)
+    expect(result.issues).toEqual([{ path: "/uploads/lost.bin", reason: "source-unavailable" }])
   })
 
   it("opens upload and artifact bytes lazily and reports vanished ones", async () => {
@@ -246,22 +248,64 @@ describe("expandShareSelection", () => {
     expect(d.listFileSpaceDexieEntries).toHaveBeenCalledTimes(1)
   })
 
-  it("stops past the share's file limit and says so", async () => {
-    const many = Array.from({ length: SHARE_MAX_BLOBS + 5 }, (_, i) => walkEntry(`f${i}.txt`))
-    const result = await expandShareSelection(
-      SPACE,
-      [p("/workspace")],
-      deps({
-        walkWorkspaceTree: jest.fn(async () => ({
-          entries: many,
-          truncated: true,
-          skippedSensitive: 0,
-          degraded: true,
-        })),
-      })
-    )
-    expect(result.truncated).toBe(true)
-    expect(result.files).toHaveLength(SHARE_MAX_BLOBS + 1)
+  describe("when a folder cannot be listed in full", () => {
+    const cut = (names: string[], truncatedBy: "entries" | "depth") =>
+      jest.fn(async () => ({
+        entries: names.map((name) => walkEntry(name)),
+        truncated: true,
+        truncatedBy,
+        skippedSensitive: 0,
+        degraded: false,
+      }))
+
+    it("names the folder that holds more files than a share may carry", async () => {
+      const many = Array.from({ length: SHARE_MAX_BLOBS + 1 }, (_, i) => `f${i}.txt`)
+      const result = await expandShareSelection(
+        SPACE,
+        [p("/workspace")],
+        deps({ walkWorkspaceTree: cut(many, "entries") })
+      )
+      expect(result.truncated).toBe(true)
+      expect(result.issues).toEqual([{ path: "/workspace", reason: "too-many-files" }])
+      expect(checkShareSelectionLimits(result.files)).toMatchObject([{ kind: "too-many-files" }])
+    })
+
+    it("names the folder the depth limit cut, which no file count gives away", async () => {
+      const result = await expandShareSelection(
+        SPACE,
+        [p("/workspace/src")],
+        deps({ walkWorkspaceTree: cut(["src/shallow.ts"], "depth") })
+      )
+      expect(result.truncated).toBe(true)
+      expect(result.issues).toEqual([{ path: "/workspace/src", reason: "too-deep" }])
+      expect(checkShareSelectionLimits(result.files)).toEqual([])
+    })
+
+    it("still includes every file picked on its own", async () => {
+      const many = Array.from({ length: SHARE_MAX_BLOBS + 1 }, (_, i) => `src/f${i}.txt`)
+      for (const walk of [cut(["src/shallow.ts"], "depth"), cut(many, "entries")]) {
+        const result = await expandShareSelection(
+          SPACE,
+          [p("/workspace/src"), p("/workspace/README.md"), p("/uploads/report.pdf")],
+          deps({ walkWorkspaceTree: walk })
+        )
+        const paths = result.files.map((file) => file.path)
+        expect(paths).toEqual(
+          expect.arrayContaining(["/workspace/README.md", "/uploads/report.pdf"])
+        )
+      }
+    })
+
+    it("names a folder that could not be read and keeps the other picks", async () => {
+      const result = await expandShareSelection(
+        SPACE,
+        [p("/workspace/src"), p("/workspace/README.md")],
+        deps({ walkWorkspaceTree: jest.fn(async () => Promise.reject(new Error("denied"))) })
+      )
+      expect(result.issues).toEqual([{ path: "/workspace/src", reason: "unreadable" }])
+      expect(result.files.map((file) => file.path)).toEqual(["/workspace/README.md"])
+      expect(result.truncated).toBe(false)
+    })
   })
 
   it("attaches Files librarySource identities for workspace, artifact and hashed upload candidates (G08)", async () => {

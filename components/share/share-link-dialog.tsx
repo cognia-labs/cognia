@@ -345,6 +345,8 @@ export function ShareLinkDialog({
     !busy &&
     !previewing &&
     !filesPending &&
+    !selection.failed &&
+    !selection.expanded?.truncated &&
     violations.length === 0 &&
     !snapshotsForbidden &&
     effectiveTtl !== null &&

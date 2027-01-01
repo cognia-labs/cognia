@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ShareLinkDialog } from "./share-link-dialog"
 import type { SharePayload } from "@/lib/share/types"
@@ -466,6 +466,27 @@ describe("ShareLinkDialog", () => {
         screen.getByText(/2 files that look like credentials were left out/)
       ).toBeInTheDocument()
       expect(screen.getByText("/roots/x is on a host that is offline.")).toBeInTheDocument()
+    })
+
+    it("does not publish a folder whose list stops early, or one that could not be read", () => {
+      mockSelection.mockReturnValue(
+        selectionOf([file("/workspace/a.txt")], {
+          truncated: true,
+          issues: [{ path: "/workspace", reason: "too-deep" }],
+        })
+      )
+      const initialSelection = ["/workspace" as FileSpacePath]
+      open({ files: { session: SESSION, initialSelection } })
+      expect(
+        screen.getByText(/\/workspace has folders nested too deeply to list in full/)
+      ).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Create link" })).toBeDisabled()
+
+      cleanup()
+      mockSelection.mockReturnValue({ ...NO_SELECTION, expanded: null, failed: true })
+      open({ files: { session: SESSION, initialSelection } })
+      expect(screen.getByText(/The chosen folders could not be read/)).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Create link" })).toBeDisabled()
     })
 
     it("offers only the lifetimes the policy allows once files are carried", async () => {

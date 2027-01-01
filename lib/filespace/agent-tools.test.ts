@@ -425,6 +425,25 @@ describe("filespace_share", () => {
     expect(d.createSnapshotShare).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["too-deep" as const, /nested too deep.*pick the deeper folders/],
+    ["too-many-files" as const, /more files than one link may carry/],
+  ])("says why a selection was cut short: %s", async (reason, wording) => {
+    const d = deps({
+      expandSelection: jest.fn(async () => ({
+        files: [candidate("/workspace/src/a.ts")],
+        skippedSensitive: 0,
+        truncated: true,
+        issues: [{ path: "/workspace/src" as FileSpacePath, reason }],
+      })),
+    })
+    const result = await run(T.share, { paths: ["/workspace/src"], mode: "snapshot" }, d)
+    expect(result).toMatchObject({ ok: false, code: "selection-incomplete" })
+    expect(result.error).toMatch(wording)
+    expect(result.error).toContain("/workspace/src")
+    expect(d.createSnapshotShare).not.toHaveBeenCalled()
+  })
+
   it("gives live access marked as the agent's, and never returns the password", async () => {
     const d = deps()
     const result = await run(

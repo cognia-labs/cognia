@@ -414,7 +414,9 @@ async function workspaceList(ctx: CallContext) {
   return {
     ok: true as const,
     entries,
-    ...(walk.truncated ? { truncated: true } : {}),
+    // The caller chose the depth and sees every folder below it listed, so only
+    // the entry cap hides something.
+    ...(walk.truncated && walk.entries.length >= maxEntries ? { truncated: true } : {}),
     ...(secret > 0 || bulk > 0 ? { hidden: { secret, bulk } } : {}),
   }
 }

@@ -225,7 +225,7 @@ describe("workspace.findFiles", () => {
     })
     await h.call("workspace:findFiles", { include: { pattern: "*" } })
     expect(mockLog.mock.calls.map(([, entry]) => entry.message)).toEqual([
-      expect.stringMatching(/first 50000 files/),
+      expect.stringMatching(/did not reach every file of \/repo: it stops after 50000 files/),
       expect.stringMatching(/2 in \/repo were left out/),
     ])
   })

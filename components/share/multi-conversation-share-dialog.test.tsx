@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 const buildMultiChatShare = jest.fn()
-const assertChatShareAccess = jest.fn()
-let currentBuildPayload: () => Promise<unknown>
+const createFileShare = jest.fn()
+/** Most tests read the props handed to the dialog; some drive the real one. */
+let useRealDialog = false
 let currentSourceKey: string | undefined
 let currentSessions: unknown
 
@@ -16,42 +17,31 @@ jest.mock("next-intl", () => ({
 
 jest.mock("@/lib/share/chat-export", () => ({
   buildMultiChatShare: (...args: unknown[]) => buildMultiChatShare(...args),
-  assertChatShareAccess: (...args: unknown[]) => assertChatShareAccess(...args),
+}))
+jest.mock("@/lib/filespace/share-files", () => ({
+  ...jest.requireActual("@/lib/filespace/share-files"),
+  createFileShare: (...args: unknown[]) => createFileShare(...args),
+}))
+jest.mock("@/lib/filespace/policy", () => {
+  const actual = jest.requireActual("@/lib/filespace/policy")
+  const policy = actual.DEFAULT_FILE_SHARING_POLICY
+  return { ...actual, loadEffectiveFileSharingPolicy: async () => ({ policy, local: policy }) }
+})
+jest.mock("@/components/share/payload-view", () => ({
+  PayloadView: ({ payload }: { payload: { data: string } }) => <div>{payload.data}</div>,
 }))
 
-jest.mock("@/components/share/share-link-dialog", () => ({
-  ShareLinkDialog: ({
-    open,
-    artifactSummary,
-    buildPayload,
-    sourceKey,
-    sessions,
-  }: {
-    open?: boolean
-    artifactSummary?: React.ReactNode
-    buildPayload: () => Promise<unknown>
-    sourceKey?: string
-    sessions?: unknown
-  }) => {
-    currentBuildPayload = buildPayload
-    currentSourceKey = sourceKey
-    currentSessions = sessions
-    return open ? (
-      <div>
-        {artifactSummary}
-        <button
-          type="button"
-          onClick={() => {
-            void buildPayload()
-            void buildPayload()
-          }}
-        >
-          build twice
-        </button>
-      </div>
-    ) : null
-  },
-}))
+jest.mock("@/components/share/share-link-dialog", () => {
+  const actual = jest.requireActual<typeof import("./share-link-dialog")>("./share-link-dialog")
+  return {
+    ShareLinkDialog: (props: React.ComponentProps<typeof actual.ShareLinkDialog>) => {
+      currentSourceKey = props.sourceKey
+      currentSessions = props.sessions
+      if (useRealDialog) return <actual.ShareLinkDialog {...props} />
+      return props.open ? <div>{props.artifactSummary}</div> : null
+    },
+  }
+})
 
 import { MultiConversationShareDialog } from "./multi-conversation-share-dialog"
 
@@ -62,11 +52,7 @@ const sessions = [
 
 beforeEach(() => {
   jest.clearAllMocks()
-  assertChatShareAccess.mockResolvedValue(undefined)
-  buildMultiChatShare.mockResolvedValue({
-    payload: { kind: "chat-animated", mime: "text/html", data: "<html/>", encoding: "utf8" },
-    attachments: [],
-  })
+  useRealDialog = false
 })
 
 test("shows the selected conversation snapshot in the shared link form", () => {
@@ -77,29 +63,74 @@ test("shows the selected conversation snapshot in the shared link form", () => {
   expect(screen.getByLabelText('summary:{"count":2}')).toBeInTheDocument()
 })
 
-test("reuses one payload snapshot across preview and create requests", async () => {
-  const user = userEvent.setup()
-  render(<MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />)
+describe("what is previewed and what is published", () => {
+  const build = (data: string, revalidate = jest.fn(async () => undefined)) => ({
+    payload: { kind: "chat-animated", mime: "text/html", data, encoding: "utf8" },
+    attachments: [],
+    revalidate,
+  })
+  const preview = () => screen.getByRole("button", { name: "view.preview" })
+  const create = () => screen.getByRole("button", { name: "createButton" })
 
-  await user.click(screen.getByRole("button", { name: "build twice" }))
+  beforeEach(() => {
+    useRealDialog = true
+    createFileShare.mockResolvedValue({ code: "AbC", url: "https://share.test/v/AbC#k=K" })
+  })
 
-  await waitFor(() => expect(buildMultiChatShare).toHaveBeenCalledTimes(1))
-  expect(buildMultiChatShare).toHaveBeenCalledWith(
-    expect.objectContaining({
-      sessions,
-      title: 'title:{"count":2}',
-      lang: "en",
-    })
-  )
-})
+  test("publishes the build on screen, after asking again whether it may", async () => {
+    const user = userEvent.setup()
+    const shown = build("as previewed")
+    buildMultiChatShare.mockResolvedValueOnce(shown)
+    render(<MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />)
 
-test("rechecks shared export permission before publishing a cached preview", async () => {
-  render(<MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />)
-  await currentBuildPayload()
-  assertChatShareAccess.mockRejectedValueOnce(new Error("forbidden"))
-  await expect(currentBuildPayload()).rejects.toThrow("forbidden")
-  expect(buildMultiChatShare).toHaveBeenCalledTimes(1)
-  expect(assertChatShareAccess).toHaveBeenCalledWith(sessions)
+    await user.click(preview())
+    expect(await screen.findByText("as previewed")).toBeInTheDocument()
+    expect(buildMultiChatShare).toHaveBeenCalledWith(
+      expect.objectContaining({ sessions, title: 'title:{"count":2}', lang: "en" })
+    )
+    await user.click(create())
+    await waitFor(() => expect(createFileShare).toHaveBeenCalledTimes(1))
+    expect(createFileShare.mock.calls[0][0].payload).toBe(shown.payload)
+    expect(shown.revalidate).toHaveBeenCalledTimes(1)
+    expect(buildMultiChatShare).toHaveBeenCalledTimes(1)
+  })
+
+  test("previews a conversation as it is now, not as it was built before", async () => {
+    const user = userEvent.setup()
+    buildMultiChatShare
+      .mockResolvedValueOnce(build("before the edit"))
+      .mockResolvedValueOnce(build("after the edit"))
+    render(<MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />)
+
+    await user.click(preview())
+    await screen.findByText("before the edit")
+    await user.click(screen.getByRole("button", { name: "view.previewClose" }))
+    await user.click(preview())
+    expect(await screen.findByText("after the edit")).toBeInTheDocument()
+  })
+
+  test("builds again after the preview was refused as stale", async () => {
+    const user = userEvent.setup()
+    const current = build("after the edit")
+    buildMultiChatShare
+      .mockResolvedValueOnce(build("before the edit"))
+      .mockResolvedValueOnce(current)
+    createFileShare.mockRejectedValueOnce(
+      new Error("Personal share snapshot changed; rebuild before publishing")
+    )
+    render(<MultiConversationShareDialog sessions={sessions} open onOpenChange={jest.fn()} />)
+
+    await user.click(preview())
+    await screen.findByText("before the edit")
+    await user.click(create())
+    await waitFor(() => expect(screen.queryByText("before the edit")).not.toBeInTheDocument())
+
+    await user.click(preview())
+    expect(await screen.findByText("after the edit")).toBeInTheDocument()
+    await user.click(create())
+    await waitFor(() => expect(createFileShare).toHaveBeenCalledTimes(2))
+    expect(createFileShare.mock.calls[1][0].payload).toBe(current.payload)
+  })
 })
 
 test("updates sourceKey when selected sessions change so ShareLinkDialog invalidates stale preview", () => {

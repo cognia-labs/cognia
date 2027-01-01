@@ -116,10 +116,12 @@
     "resultDescription": "把下面的地址和登录信息发给需要连接的人。",
     "resultTitle": "已创建网络驱动器访问",
     "sftpgoWebdavNote": "通过 SFTPGo 时，WebDAV 不会发送 .env 等敏感文件的内容，但会暴露这些文件的存在、大小和修改时间。除非对方必须使用 WebDAV，否则请选 SFTP。",
+    "signInNotShown": "登录信息未能显示。请在该对话“文件”的“以网络驱动器共享”中为它生成新密码。",
     "sshKey": "SSH 公钥（可选）",
     "sshKeyHint": "SFTP 客户端可以用这个密钥代替密码登录。",
     "sshKeyPlaceholder": "ssh-ed25519 AAAA…",
     "title": "以网络驱动器共享",
+    "unconfirmed": "主机没有响应，此访问可能已经创建。再次创建前，请先查看此对话“文件”中的“以网络驱动器共享”。",
     "audience": {
       "label": "共享给",
       "members": "此共享对话的成员",

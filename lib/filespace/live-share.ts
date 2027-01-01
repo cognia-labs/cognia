@@ -27,7 +27,7 @@ import {
   SharedSessionAccessError,
 } from "@/lib/collab/shared-session-access"
 import { getSession } from "@/lib/db/sessions"
-import { CommandInvokeError } from "@/lib/tauri/command-error"
+import { CommandInvokeError, parseInvokeError } from "@/lib/tauri/command-error"
 import type { CreatedLiveGrant, CreateLiveGrantRequest } from "@/types/filespace/live"
 
 import { createLiveGrant, type FileShareTarget } from "./grants-client"
@@ -74,10 +74,29 @@ function refused(
   })
 }
 
+/** Codes of a call that broke off: the host may have created the grant all the same. */
+const UNANSWERED_CODES: ReadonlySet<string> = new Set(["network", "timeout", "server_error"])
+
+/**
+ * The host was asked for a grant and no answer came back, so the access may
+ * exist. Asking again would add a second one: the host's list says which it is.
+ */
+export class LiveShareUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "the host did not answer, so this access may or may not have been created; " +
+        "check the conversation's live shares before creating it again",
+      { cause }
+    )
+    this.name = "LiveShareUnconfirmedError"
+  }
+}
+
 /**
  * Check, then create the grant. A refusal carries a code from
  * `FILE_SHARE_ERROR_CODES`, like the host's own, so one error mapping serves
- * both.
+ * both. A grant that was asked for and never answered is a
+ * `LiveShareUnconfirmedError`; before that request, no answer means no grant.
  */
 export async function createLiveFileShare(
   request: CreateLiveGrantRequest,
@@ -107,5 +126,12 @@ export async function createLiveFileShare(
       target
     )
   }
-  return deps.createLiveGrant(request, target)
+  try {
+    return await deps.createLiveGrant(request, target)
+  } catch (error) {
+    if (UNANSWERED_CODES.has(parseInvokeError(error).code)) {
+      throw new LiveShareUnconfirmedError(error)
+    }
+    throw error
+  }
 }

@@ -96,16 +96,16 @@ describe("ShareFilesField", () => {
     expect(screen.getByText("This conversation is no longer available.")).toBeInTheDocument()
   })
 
-  it("reports a failed expansion, withheld credentials, truncation and per-path issues", () => {
+  it("reports a failed expansion, withheld credentials and per-path issues", () => {
     renderField({
       selected: ["/workspace" as FileSpacePath],
       selection: {
         loaded: LOADED,
         expanded: expanded({
           skippedSensitive: 2,
-          truncated: true,
           issues: [
             { path: "/roots/x" as FileSpacePath, reason: "offline" },
+            { path: "/roots/locked" as FileSpacePath, reason: "unreadable" },
             { path: "/uploads/gone.png" as FileSpacePath, reason: "source-unavailable" },
           ],
         }),
@@ -113,15 +113,39 @@ describe("ShareFilesField", () => {
         failed: true,
       },
     })
-    expect(screen.getByText(/could not be read/)).toBeInTheDocument()
+    expect(screen.getByText(/The chosen folders could not be read/)).toBeInTheDocument()
     expect(
       screen.getByText("2 files that look like credentials were left out of the chosen folders.")
     ).toBeInTheDocument()
-    expect(screen.getByText(/more files than one link can carry/)).toBeInTheDocument()
     expect(screen.getByText("/roots/x is on a host that is offline.")).toBeInTheDocument()
+    expect(screen.getByText("/roots/locked could not be read.")).toBeInTheDocument()
     expect(
       screen.getByText("/uploads/gone.png has no stored copy on this device.")
     ).toBeInTheDocument()
+  })
+
+  it("says which folder could not be listed in full, and whether by count or by depth", () => {
+    renderField({
+      selected: ["/workspace" as FileSpacePath, "/roots/deep" as FileSpacePath],
+      selection: {
+        loaded: LOADED,
+        expanded: expanded({
+          truncated: true,
+          issues: [
+            { path: "/workspace" as FileSpacePath, reason: "too-many-files" },
+            { path: "/roots/deep" as FileSpacePath, reason: "too-deep" },
+          ],
+        }),
+        pending: false,
+        failed: false,
+      },
+    })
+    expect(screen.getByText(/^\/workspace holds more than 200 files/)).toHaveClass(
+      "text-destructive"
+    )
+    expect(screen.getByText(/^\/roots\/deep has folders nested too deeply/)).toHaveClass(
+      "text-destructive"
+    )
   })
 
   it("leaves a credential-like file out of the count until it is ticked by path", async () => {

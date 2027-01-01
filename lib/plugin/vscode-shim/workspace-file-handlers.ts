@@ -239,7 +239,7 @@ async function findFiles(
         pluginId,
         "warn",
         "workspace-find-files",
-        `workspace.findFiles looked at the first ${FIND_FILES_WALK_LIMIT} files of ${folder.path} only`
+        `workspace.findFiles did not reach every file of ${folder.path}: it stops after ${FIND_FILES_WALK_LIMIT} files and at the folder depth limit`
       )
     }
     if (walked.skippedSensitive > 0) {

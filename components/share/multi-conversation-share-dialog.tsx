@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { MessageSquareIcon } from "lucide-react"
 import { motion } from "motion/react"
 import { useLocale, useTranslations } from "next-intl"
@@ -11,12 +11,7 @@ import {
   INITIAL_PUBLIC_CHAT_SHARE_SCOPE,
   PublicChatScopeFields,
 } from "@/components/share/public-chat-scope-fields"
-import {
-  assertChatShareAccess,
-  buildMultiChatShare,
-  type PublicChatShareScope,
-} from "@/lib/share/chat-export"
-import type { ShareBuild } from "@/lib/share/client"
+import { buildMultiChatShare, type PublicChatShareScope } from "@/lib/share/chat-export"
 import { useReducedMotionVariants } from "@/lib/ui/motion"
 
 interface Props {
@@ -34,10 +29,10 @@ const SUMMARY_VARIANTS = {
 /**
  * Chat-owned wrapper around the generic encrypted-link lifecycle.
  *
- * `sessions` is a click-time snapshot from the channel-list selection. The
- * payload promise is cached for the lifetime of that snapshot so Preview and
- * Create publish the exact same transcript without repeating Dexie reads and
- * HTML rendering.
+ * `sessions` is the channel list's live selection, and what the conversations
+ * hold can change without it. So every build reads them afresh:
+ * `ShareLinkDialog` alone keeps one, the confirmed preview, publishes exactly
+ * that and lets it go once it is stale.
  */
 export function MultiConversationShareDialog({ sessions, open, onOpenChange }: Props) {
   const t = useTranslations("share.multiConversation")
@@ -45,20 +40,10 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
   const [publicScope, setPublicScope] = useState<Required<PublicChatShareScope>>(
     INITIAL_PUBLIC_CHAT_SHARE_SCOPE
   )
-  const payloadPromiseRef = useRef<Promise<ShareBuild> | null>(null)
   const summaryVariants = useReducedMotionVariants(SUMMARY_VARIANTS)
 
-  useEffect(() => {
-    payloadPromiseRef.current = null
-  }, [open, sessions, publicScope])
-
-  const buildPayload = useCallback(() => {
-    if (payloadPromiseRef.current) {
-      const cached = payloadPromiseRef.current
-      return assertChatShareAccess(sessions).then(() => cached)
-    }
-
-    const promise = buildMultiChatShare({
+  const buildPayload = () =>
+    buildMultiChatShare({
       sessions,
       title: t("title", { count: sessions.length }),
       lang: locale,
@@ -75,12 +60,6 @@ export function MultiConversationShareDialog({ sessions, open, onOpenChange }: P
         frameTitle: t("frameTitle"),
       },
     })
-    payloadPromiseRef.current = promise
-    void promise.catch(() => {
-      if (payloadPromiseRef.current === promise) payloadPromiseRef.current = null
-    })
-    return promise
-  }, [locale, publicScope, sessions, t])
 
   const summary = (
     <motion.section

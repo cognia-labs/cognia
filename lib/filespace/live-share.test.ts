@@ -2,7 +2,11 @@ import { SharedSessionAccessError } from "@/lib/collab/shared-session-access"
 import type { CreatedLiveGrant, CreateLiveGrantRequest } from "@/types/filespace/live"
 
 import { fileShareErrorDetails } from "./grants-client"
-import { createLiveFileShare, type CreateLiveFileShareDeps } from "./live-share"
+import {
+  createLiveFileShare,
+  LiveShareUnconfirmedError,
+  type CreateLiveFileShareDeps,
+} from "./live-share"
 
 const request: CreateLiveGrantRequest = {
   sessionId: "s1",
@@ -110,5 +114,36 @@ describe("createLiveFileShare", () => {
     const d = deps({ getSession: jest.fn(async () => shared) })
     await createLiveFileShare(request, undefined, d)
     expect(d.ensureCollabFileHost).not.toHaveBeenCalled()
+  })
+
+  it.each(["network", "timeout", "server_error"])(
+    "says the access may exist when the host never answers the create (%s)",
+    async (code) => {
+      const cause = { code, message: "no answer", retryable: true }
+      const d = deps({ createLiveGrant: jest.fn(async () => Promise.reject(cause)) })
+      const error = await createLiveFileShare(request, undefined, d).catch((caught) => caught)
+      expect(error).toBeInstanceOf(LiveShareUnconfirmedError)
+      expect(error.cause).toBe(cause)
+      // What an agent reads, so it looks before it asks again.
+      expect(fileShareErrorDetails(error).message).toMatch(/may or may not have been created/)
+    }
+  )
+
+  it("passes the host's own refusal on, and a break-off before the host was asked", async () => {
+    const refusal = { code: "mount_not_synced", message: "x", retryable: false }
+    const refusing = deps({ createLiveGrant: jest.fn(async () => Promise.reject(refusal)) })
+    await expect(createLiveFileShare(request, undefined, refusing)).rejects.toBe(refusal)
+
+    const offline = { code: "network", message: "x", retryable: true }
+    const unregistered = deps({
+      getSession: jest.fn(async () => shared),
+      ensureCollabFileHost: jest.fn(async () => Promise.reject(offline)),
+    })
+    const members: CreateLiveGrantRequest = {
+      ...request,
+      protocols: [],
+      audience: { kind: "collab", minRole: "viewer" },
+    }
+    await expect(createLiveFileShare(members, undefined, unregistered)).rejects.toBe(offline)
   })
 })

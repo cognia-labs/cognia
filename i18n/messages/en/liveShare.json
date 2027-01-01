@@ -116,10 +116,12 @@
     "resultDescription": "Send the address and sign-in below to whoever should connect.",
     "resultTitle": "Network drive access created",
     "sftpgoWebdavNote": "Through SFTPGo, WebDAV never sends a secret file such as .env, but it does reveal that the file exists, with its size and date. Prefer SFTP unless they need WebDAV.",
+    "signInNotShown": "Its sign-in was not shown. Issue a new password for it under “Shared as network drive” in that conversation's files.",
     "sshKey": "SSH public key (optional)",
     "sshKeyHint": "Lets an SFTP client sign in with this key instead of the password.",
     "sshKeyPlaceholder": "ssh-ed25519 AAAA…",
     "title": "Share as a network drive",
+    "unconfirmed": "The host did not answer, so this access may already exist. Check “Shared as network drive” in this conversation's files before you create it again.",
     "audience": {
       "label": "Share with",
       "members": "Members of this shared conversation",

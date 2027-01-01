@@ -15,6 +15,7 @@
  * nothing to turn on from here.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { HardDriveIcon } from "lucide-react"
 
@@ -76,61 +77,72 @@ export function LiveSharingSection({
   sharedScope = null,
 }: LiveSharingSectionProps) {
   const t = useTranslations("liveShare")
-  if (!liveSharingSupported(live)) return null
+  // A read that fails takes `live.status` away, and the dialog with it, while
+  // it is waiting for the host or showing a password nobody can read again. It
+  // keeps the last status this host gave until it is closed.
+  const [lastRead, setLastRead] = useState({ hostId: space.hostId, status: live.status })
+  if (live.status && live.status !== lastRead.status) {
+    setLastRead({ hostId: space.hostId, status: live.status })
+  }
+  const dialogStatus = live.status ?? (lastRead.hostId === space.hostId ? lastRead.status : null)
   const offered = liveSharingOffered(live, Boolean(sharedScope))
   const block = live.status && !offered ? liveShareBlock(live.status) : null
 
   return (
-    <section
-      className="border-b px-3 py-2 last:border-b-0"
-      aria-labelledby="filespace-live-sharing"
-      data-testid="filespace-live-sharing"
-    >
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <h3
-          id="filespace-live-sharing"
-          className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
+    <>
+      {liveSharingSupported(live) ? (
+        <section
+          className="border-b px-3 py-2 last:border-b-0"
+          aria-labelledby="filespace-live-sharing"
+          data-testid="filespace-live-sharing"
         >
-          {t("grants.title")}
-        </h3>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1.5 text-xs"
-          disabled={!offered}
-          title={block ? t(`dialog.blocked.${block}`) : undefined}
-          onClick={() => onRequest([])}
-        >
-          <HardDriveIcon className="size-3.5" aria-hidden />
-          {t("grants.newShare")}
-        </Button>
-      </div>
-      {live.error ? (
-        <p role="alert" className="text-xs text-destructive">
-          {t(`errors.${live.error}`, { message: live.errorMessage ?? "" })}
-        </p>
-      ) : live.status === null ? (
-        <Skeleton className="h-10 w-full" />
-      ) : (
-        <>
-          {sharedScope ? (
-            <CollabHostStatusBlock
-              sessionId={space.sessionId}
-              hostId={space.hostId}
-              refreshKey={grantsKey(live)}
-              onEnded={live.reload}
-            />
-          ) : null}
-          <LiveGrantsList
-            grants={live.grants}
-            status={live.status}
-            hostId={space.hostId}
-            onChanged={live.reload}
-          />
-        </>
-      )}
-      {request && live.status ? (
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <h3
+              id="filespace-live-sharing"
+              className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
+            >
+              {t("grants.title")}
+            </h3>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1.5 text-xs"
+              disabled={!offered}
+              title={block ? t(`dialog.blocked.${block}`) : undefined}
+              onClick={() => onRequest([])}
+            >
+              <HardDriveIcon className="size-3.5" aria-hidden />
+              {t("grants.newShare")}
+            </Button>
+          </div>
+          {live.error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {t(`errors.${live.error}`, { message: live.errorMessage ?? "" })}
+            </p>
+          ) : live.status === null ? (
+            <Skeleton className="h-10 w-full" />
+          ) : (
+            <>
+              {sharedScope ? (
+                <CollabHostStatusBlock
+                  sessionId={space.sessionId}
+                  hostId={space.hostId}
+                  refreshKey={grantsKey(live)}
+                  onEnded={live.reload}
+                />
+              ) : null}
+              <LiveGrantsList
+                grants={live.grants}
+                status={live.status}
+                hostId={space.hostId}
+                onChanged={live.reload}
+              />
+            </>
+          )}
+        </section>
+      ) : null}
+      {request && dialogStatus ? (
         <LiveShareDialog
           key={request.seq}
           open
@@ -139,12 +151,12 @@ export function LiveSharingSection({
           }}
           space={space}
           dexie={dexie}
-          status={live.status}
+          status={dialogStatus}
           initialSelection={request.paths}
-          onCreated={live.reload}
+          onSettled={live.reload}
           sharedScope={sharedScope}
         />
       ) : null}
-    </section>
+    </>
   )
 }

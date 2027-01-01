@@ -12,7 +12,7 @@
 // Nothing is read here beyond metadata. Each candidate opens its bytes lazily
 // (`open`) when the share is actually created.
 
-import { walkWorkspaceTree } from "@/lib/files/workspace-walk"
+import { walkWorkspaceTree, type WorkspaceTreeWalk } from "@/lib/files/workspace-walk"
 import { mediaTypeForFileName } from "@/lib/utils/media-type"
 import { statWorkspaceFile } from "@/lib/files/workspace-fs"
 import { getDb } from "@/lib/db/schema"
@@ -63,9 +63,16 @@ export interface ShareFileCandidate {
   open: () => Promise<ShareBlobSource>
 }
 
-/** Why a selected path contributed no files. */
+/** Why a selected path contributed no files, or not all of them. */
 export type ShareSelectionIssueReason =
-  "not-found" | "outside" | "offline" | "no-backend" | "source-unavailable"
+  | "not-found"
+  | "outside"
+  | "offline"
+  | "no-backend"
+  | "source-unavailable"
+  | "unreadable"
+  | "too-many-files"
+  | "too-deep"
 
 export interface ShareSelectionIssue {
   path: FileSpacePath
@@ -77,7 +84,10 @@ export interface ExpandedShareSelection {
   files: ShareFileCandidate[]
   /** Files a directory walk withheld under the sensitive floor. */
   skippedSensitive: number
-  /** A directory had more files than a share may carry; the list stops early. */
+  /**
+   * A chosen folder's list stops early, so this is not what was chosen and
+   * must not be shared as if it were. Its issue says which folder and why.
+   */
   truncated: boolean
   issues: ShareSelectionIssue[]
 }
@@ -121,9 +131,11 @@ function diskIssue(mount: FileSpaceMount): ShareSelectionIssueReason | null {
 }
 
 /**
- * Expand a FileSpace selection into the files a share would carry. Stops
- * once it has one more file than a share may hold, so a whole-repository
- * pick cannot walk forever; `truncated` says so.
+ * Expand a FileSpace selection into the files a share would carry. Every pick
+ * is read on its own: one that contributes nothing, or not everything, is
+ * named in `issues` and takes nothing away from the others. A folder's walk
+ * stops one file past what a share may hold, so a whole-repository pick
+ * cannot walk forever.
  */
 export async function expandShareSelection(
   space: ConversationFileSpace,
@@ -135,13 +147,8 @@ export async function expandShareSelection(
   let skippedSensitive = 0
   let truncated = false
   let dexie: FileSpaceDexieListing | null = null
-  const limit = SHARE_MAX_BLOBS + 1
 
   const add = (candidate: ShareFileCandidate) => {
-    if (files.size >= limit) {
-      truncated = true
-      return
-    }
     if (!files.has(candidate.path)) files.set(candidate.path, candidate)
   }
 
@@ -193,7 +200,6 @@ export async function expandShareSelection(
   }
 
   for (const path of paths) {
-    if (truncated) break
     const located = locateFileSpacePath(space, path)
     if (!located) {
       issues.push({ path, reason: "outside" })
@@ -206,9 +212,12 @@ export async function expandShareSelection(
       const entries = mount.id === "uploads" ? dexie.uploads : dexie.artifacts
       if (relPath === "") {
         for (const entry of entries) {
-          if (!entry.sourceAvailable) continue
           if (isSensitivePath(entry.path)) {
             skippedSensitive++
+            continue
+          }
+          if (!entry.sourceAvailable) {
+            issues.push({ path: entry.path, reason: "source-unavailable" })
             continue
           }
           add(dexieCandidate(entry))
@@ -259,24 +268,33 @@ export async function expandShareSelection(
       }
     }
 
-    const stat = relPath === "" ? null : await deps.statWorkspaceFile(root, relPath)
-    if (stat && !stat.exists) {
-      issues.push({ path, reason: "not-found" })
+    let walk: WorkspaceTreeWalk
+    try {
+      const stat = relPath === "" ? null : await deps.statWorkspaceFile(root, relPath)
+      if (stat && !stat.exists) {
+        issues.push({ path, reason: "not-found" })
+        continue
+      }
+      if (stat && !stat.isDir) {
+        const candidate = diskCandidate(relPath, stat.size)
+        if (candidate) add(candidate)
+        continue
+      }
+      walk = await deps.walkWorkspaceTree(root, {
+        relPath: relPath || undefined,
+        includeIgnored: false,
+        maxEntries: SHARE_MAX_BLOBS + 1,
+        sensitiveFloor: true,
+      })
+    } catch {
+      issues.push({ path, reason: "unreadable" })
       continue
     }
-    if (stat && !stat.isDir) {
-      const candidate = diskCandidate(relPath, stat.size)
-      if (candidate) add(candidate)
-      continue
-    }
-    const walk = await deps.walkWorkspaceTree(root, {
-      relPath: relPath || undefined,
-      includeIgnored: false,
-      maxEntries: limit,
-      sensitiveFloor: true,
-    })
     skippedSensitive += walk.skippedSensitive
-    if (walk.truncated) truncated = true
+    if (walk.truncated) {
+      truncated = true
+      issues.push({ path, reason: walk.truncatedBy === "depth" ? "too-deep" : "too-many-files" })
+    }
     for (const entry of walk.entries) {
       if (entry.isDir) continue
       // The walk applies the floor itself; this catches a walk that started

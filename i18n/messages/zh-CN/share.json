@@ -288,13 +288,15 @@
     "conversationGone": "此对话已不可用。",
     "expandFailed": "无法读取所选文件夹，请确认文件仍可访问。",
     "skippedSensitive": "所选文件夹中有 {count} 个疑似凭据的文件已被排除。",
-    "truncated": "所选文件夹中的文件数量超过单个链接可承载的上限，请减少所选文件。",
     "issue": {
       "notFound": "未找到 {path}。",
       "outside": "{path} 不属于此对话。",
       "offline": "{path} 所在的主机已离线。",
       "noBackend": "无法在此设备上读取 {path}。",
-      "sourceUnavailable": "{path} 在此设备上没有保存的副本。"
+      "sourceUnavailable": "{path} 在此设备上没有保存的副本。",
+      "unreadable": "无法读取 {path}。",
+      "tooManyFiles": "{path} 中的文件超过 {max} 个，这是单个链接的上限。请减少所选文件。",
+      "tooDeep": "{path} 中的文件夹嵌套过深，无法完整列出。请在其中直接选择需要的文件。"
     },
     "sensitiveTitle": "以下文件疑似凭据",
     "sensitiveBody": "任何拿到链接的人都能读取它们。请逐一勾选你确实要分享的文件。",

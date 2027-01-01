@@ -6,8 +6,9 @@
  *
  * Every refusal is shown, never applied silently: files the sensitive floor
  * withheld from a folder are counted, a file picked by name that looks like a
- * credential needs its own tick, paths that contribute nothing say why, and a
- * selection over the server's limits says which limit.
+ * credential needs its own tick, paths that contribute nothing or not
+ * everything say why, and a selection over the server's limits says which
+ * limit.
  */
 
 import { useState } from "react"
@@ -19,12 +20,14 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import type { ShareFileSelection } from "@/hooks/share/use-share-file-selection"
+import { SHARE_MAX_BLOBS } from "@/lib/share/blob-crypto"
 import type {
   ShareFileCandidate,
   ShareSelectionIssueReason,
   ShareSelectionLimitViolation,
 } from "@/lib/share/file-selection"
 import { formatBytes } from "@/lib/perf/backend/format"
+import { cn } from "@/lib/utils"
 import type { FileSpacePath } from "@/types/filespace"
 
 import { ShareFilesPicker } from "./share-files-picker"
@@ -35,7 +38,13 @@ const ISSUE_KEY: Record<ShareSelectionIssueReason, string> = {
   offline: "issue.offline",
   "no-backend": "issue.noBackend",
   "source-unavailable": "issue.sourceUnavailable",
+  unreadable: "issue.unreadable",
+  "too-many-files": "issue.tooManyFiles",
+  "too-deep": "issue.tooDeep",
 }
+
+/** A folder whose list stops early, which the dialog refuses to publish. */
+const CUT_SHORT: ReadonlySet<ShareSelectionIssueReason> = new Set(["too-many-files", "too-deep"])
 
 export interface ShareFilesFieldProps {
   selection: ShareFileSelection
@@ -118,10 +127,15 @@ export function ShareFilesField({
           {t("skippedSensitive", { count: expanded.skippedSensitive })}
         </p>
       ) : null}
-      {expanded?.truncated ? <p className="text-xs text-destructive">{t("truncated")}</p> : null}
       {expanded?.issues.map((issue) => (
-        <p key={issue.path} className="text-xs text-muted-foreground">
-          {t(ISSUE_KEY[issue.reason], { path: issue.path })}
+        <p
+          key={issue.path}
+          className={cn(
+            "text-xs",
+            CUT_SHORT.has(issue.reason) ? "text-destructive" : "text-muted-foreground"
+          )}
+        >
+          {t(ISSUE_KEY[issue.reason], { path: issue.path, max: SHARE_MAX_BLOBS })}
         </p>
       ))}
 

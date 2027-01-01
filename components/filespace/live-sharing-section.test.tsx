@@ -16,10 +16,12 @@ jest.mock("./collab-host-status", () => ({
   },
 }))
 const mockDialog = jest.fn()
+const mockDialogMounted = jest.fn()
 jest.mock("./live-share-dialog", () => ({
   ...jest.requireActual("./live-share-dialog"),
   LiveShareDialog: (props: Record<string, unknown>) => {
     mockDialog(props)
+    jest.requireActual<typeof import("react")>("react").useEffect(() => mockDialogMounted(), [])
     return <div data-testid="dialog" />
   },
 }))
@@ -70,10 +72,10 @@ function renderSection(
 ) {
   const onRequest = jest.fn()
   const onCloseRequest = jest.fn()
-  render(
+  const section = (next: LiveFileShareState, hostId = space.hostId) => (
     <LiveSharingSection
-      live={state}
-      space={space}
+      live={next}
+      space={hostId === space.hostId ? space : { ...space, hostId }}
       dexie={dexie}
       request={request}
       onRequest={onRequest}
@@ -81,7 +83,12 @@ function renderSection(
       sharedScope={sharedScope}
     />
   )
-  return { onRequest, onCloseRequest }
+  const view = render(section(state))
+  return {
+    onRequest,
+    onCloseRequest,
+    update: (next: LiveFileShareState, hostId?: string) => view.rerender(section(next, hostId)),
+  }
 }
 
 beforeEach(() => jest.clearAllMocks())
@@ -188,8 +195,26 @@ describe("LiveSharingSection", () => {
         space,
         status: state.status,
         initialSelection: ["/workspace"],
-        onCreated: state.reload,
+        onSettled: state.reload,
       })
     )
+  })
+
+  it("keeps the open dialog when reading the host again fails", () => {
+    const state = live()
+    const { update } = renderSection(state, { seq: 1, paths: [] })
+    update(live({ status: null, error: "unknown", errorMessage: "offline" }))
+    expect(mockDialog).toHaveBeenLastCalledWith(expect.objectContaining({ status: state.status }))
+    // Even the answer that hides the section leaves the dialog where it is.
+    update(live({ status: null, error: "file_share_unavailable" }))
+    expect(screen.queryByTestId("filespace-live-sharing")).toBeNull()
+    expect(screen.getByTestId("dialog")).toBeInTheDocument()
+    expect(mockDialogMounted).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not carry one host's status over to another", () => {
+    const { update } = renderSection(live(), { seq: 1, paths: [] })
+    update(live({ status: null, loading: true }), "host-3")
+    expect(screen.queryByTestId("dialog")).toBeNull()
   })
 })
