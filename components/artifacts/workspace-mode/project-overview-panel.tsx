@@ -63,6 +63,8 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
   const committing = useGitStore((state) => state.ops.commit)
   const syncing = useGitStore((state) => state.ops.sync)
   const setRootDir = useGitStore((state) => state.setRootDir)
+  // A project folder may lie inside the repository that was found from it.
+  const boundFolder = useGitStore((state) => state.rootFolder) ?? rootDir
   // Counted live over the conversations the workspace's chat list shows:
   // `Project.messageCount` is written as 0 at creation and never again, and
   // `Project.sessionIds` misses the conversations of no workspace that list
@@ -77,7 +79,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
   const rootPaths = roots.map((root) => root.path)
   const portLeases = usePortLeaseResolve(rootPaths)
   const primaryRoot = project ? primaryRootOf(project) : undefined
-  const boundToProject = Boolean(rootDir && rootPaths.includes(rootDir))
+  const boundToProject = Boolean(boundFolder && rootPaths.includes(boundFolder))
   // The repository these links open: the project root the store is bound to,
   // else the primary one. Named in the URL rather than trusted to still be in
   // the store on arrival, so a multi-root project lands on the root the user
@@ -231,7 +233,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
                 key={root.id}
                 className={cn(
                   "flex items-center gap-2 rounded-lg border border-transparent bg-muted/50 px-3 py-2",
-                  root.path === rootDir && "border-primary/40 bg-primary/5"
+                  root.path === boundFolder && "border-primary/40 bg-primary/5"
                 )}
               >
                 <FolderGit2Icon className="size-4 shrink-0 text-muted-foreground" />

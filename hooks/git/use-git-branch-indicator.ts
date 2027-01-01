@@ -57,6 +57,7 @@ export function useGitBranchIndicator(): BranchIndicator {
   // can never navigate to a dead panel.
   const available = isSourceControlUiAvailable()
   const rootDir = useGitStore((s) => s.rootDir)
+  const bound = useGitStore((s) => s.rootFolder ?? s.rootDir)
   const branchInfo = useGitBranchInfo()
   const busy = useGitBusy()
 
@@ -94,9 +95,8 @@ export function useGitBranchIndicator(): BranchIndicator {
   )
   const ssh = useMemo(() => sshWorkspaceBindingOfContext(executionContext), [executionContext])
   const target = useMemo(
-    () =>
-      boundPanelRoot(followed, rootDir, (root) => taskCopies.some((copy) => copy.path === root)),
-    [followed, rootDir, taskCopies]
+    () => boundPanelRoot(followed, bound, (root) => taskCopies.some((copy) => copy.path === root)),
+    [bound, followed, taskCopies]
   )
 
   return {

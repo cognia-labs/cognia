@@ -99,6 +99,14 @@ describe("useRepositoryOverview", () => {
     ])
   })
 
+  it("opens a repository by the folder it is offered as", async () => {
+    const nested = groups("/a", "/b/nested")
+    const { result } = renderHook(() => useRepositoryOverview(nested))
+    await settle()
+    act(() => result.current.select("/b"))
+    expect(useGitStore.getState()).toMatchObject({ rootDir: "/b", rootFolder: "/b/nested" })
+  })
+
   it("names a repository that was opened from elsewhere", async () => {
     act(() => useGitStore.setState({ rootDir: "/x/linked" }))
     const two = groups("/a", "/b")

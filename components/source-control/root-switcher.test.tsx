@@ -6,10 +6,12 @@ import { gitTargetFromRemote } from "@/lib/git/target"
 
 const setRootDir = jest.fn()
 let gitRootDir = "/repo/a"
+let gitRootFolder: string | null = null
 let projectRoots: WorkspaceRoot[] = []
 
 jest.mock("@/stores/git/git-store", () => ({
-  useGitStore: (selector: (s: unknown) => unknown) => selector({ rootDir: gitRootDir, setRootDir }),
+  useGitStore: (selector: (s: unknown) => unknown) =>
+    selector({ rootDir: gitRootDir, rootFolder: gitRootFolder, setRootDir }),
 }))
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: (selector: (s: unknown) => unknown) =>
@@ -19,11 +21,20 @@ jest.mock("@/stores/project/project-store", () => ({
 beforeEach(() => {
   jest.clearAllMocks()
   gitRootDir = "/repo/a"
+  gitRootFolder = null
 })
 
 describe("RootSwitcher", () => {
   it("renders nothing for a single-root workspace", () => {
     projectRoots = [{ id: "r1", path: "/repo/a", isPrimary: true }]
+    const { container } = render(<RootSwitcher />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it("renders nothing for the one folder the open repository was found from", () => {
+    projectRoots = [{ id: "r1", path: "/mono/web", isPrimary: true }]
+    gitRootDir = "/mono"
+    gitRootFolder = "/mono/web"
     const { container } = render(<RootSwitcher />)
     expect(container).toBeEmptyDOMElement()
   })

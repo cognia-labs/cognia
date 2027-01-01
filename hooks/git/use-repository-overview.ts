@@ -166,12 +166,14 @@ export function useRepositoryOverview(
           return next
         })
       }
-      store.setRootDir(root)
+      // By the folder it is offered as, which is what the switcher lists.
+      const folder = folders.find((folder) => reads[folder]?.root === root)
+      store.setRootDir(root, folder ?? root)
       // What the row showed stays on screen until the repository was read.
       const known = rows.find((row) => row.root === root)?.status
       if (known) store.setStatus(known)
     },
-    [rows]
+    [folders, reads, rows]
   )
 
   const refresh = useCallback(

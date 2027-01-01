@@ -62,6 +62,7 @@ export function useRepositoryOptions({
   onSelectRemoteWorkspace,
 }: RepositorySources): RepositoryOptionGroup[] {
   const rootDir = useGitStore((s) => s.rootDir)
+  const bound = useGitStore((s) => s.rootFolder ?? s.rootDir)
   const setRootDir = useGitStore((s) => s.setRootDir)
   const activeProjectRoots = useProjectStore((s) => {
     const id = s.activeProjectId
@@ -74,7 +75,7 @@ export function useRepositoryOptions({
     const local = (root: WorkspaceRoot): RepositoryOption => ({
       id: root.id,
       root: root.path,
-      active: root.path === rootDir,
+      active: root.path === bound,
       label: rootLabel(root),
       title: root.path,
       primary: root.isPrimary,
@@ -98,5 +99,5 @@ export function useRepositoryOptions({
           { kind: "originals", options: roots.map(local) },
         ]
     return groups.filter((group) => group.options.length > 0)
-  }, [onSelectRemoteWorkspace, remoteWorkspaces, rootDir, roots, setRootDir, taskCopies])
+  }, [bound, onSelectRemoteWorkspace, remoteWorkspaces, rootDir, roots, setRootDir, taskCopies])
 }

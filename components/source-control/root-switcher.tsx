@@ -46,6 +46,7 @@ export function RootSwitcher({
 }: RootSwitcherProps = {}) {
   const t = useTranslations("sourceControl")
   const rootDir = useGitStore((s) => s.rootDir)
+  const bound = useGitStore((s) => s.rootFolder ?? s.rootDir)
   const shown = useRepositoryOptions({
     roots,
     taskCopies,
@@ -53,7 +54,7 @@ export function RootSwitcher({
     onSelectRemoteWorkspace,
   })
   const options = shown.flatMap((group) => group.options)
-  if (options.every((option) => option.root === rootDir)) return null
+  if (options.every((option) => option.root === bound)) return null
 
   const current = options.find((option) => option.active)
   // Bound to a repository that is not on the list, as a link to one can do:
@@ -67,7 +68,10 @@ export function RootSwitcher({
         <Button
           variant="ghost"
           size="sm"
-          className={cn("gap-1 px-1.5 text-xs", density === "touch" ? "h-9" : "h-7")}
+          className={cn(
+            "min-w-0 shrink-[0.25] gap-1 px-1.5 text-xs",
+            density === "touch" ? "h-9" : "h-7"
+          )}
           aria-label={t("roots.switchRoot")}
           data-testid="root-switcher"
         >

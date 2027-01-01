@@ -321,6 +321,12 @@ export function diffEditKey(rootDir: string, path: string): string {
 export interface GitState {
   // --- repo binding ---
   rootDir: string | null
+  /**
+   * The folder `rootDir` was found from. A project or a link may name a folder
+   * inside a repository, or one that leads there; what is offered by folder
+   * compares with this.
+   */
+  rootFolder: string | null
   repoState: GitRepoState | null
 
   // --- status ---
@@ -403,7 +409,7 @@ export interface GitState {
   lastError: { op: GitOp; message: string } | null
 
   // actions
-  setRootDir: (rootDir: string | null) => void
+  setRootDir: (rootDir: string | null, folder?: string | null) => void
   /**
    * A repository the user pinned the panel to, holding it against the
    * conversation-follow rule.
@@ -455,6 +461,7 @@ export const useGitStore = create<GitState>()(
   persist(
     (set, get) => ({
       rootDir: null,
+      rootFolder: null,
       pinnedRoot: null,
       repoState: null,
       status: null,
@@ -485,12 +492,16 @@ export const useGitStore = create<GitState>()(
 
       setPinnedRoot: (pinnedRoot) => set({ pinnedRoot }),
 
-      setRootDir: (rootDir) => {
-        if (rootDir === get().rootDir) return
+      setRootDir: (rootDir, rootFolder = rootDir) => {
+        if (rootDir === get().rootDir) {
+          if (rootFolder !== get().rootFolder) set({ rootFolder })
+          return
+        }
         // Switching repos clears all transient backend-derived state.
         set((s) => ({
           ...TRANSIENT_REPO_RESET,
           rootDir,
+          rootFolder,
           ops: opsFor(rootDir, s.running),
         }))
       },

@@ -60,7 +60,9 @@ async function readRepo(rootDir: string): Promise<void> {
     // UI to the work-tree root the read found, so watcher paths and every
     // repo-relative mutation share the same coordinate system.
     const found = snapshot.repoState.rootDir
-    if (snapshot.repoState.isRepo && found) store.setRootDir(found)
+    if (snapshot.repoState.isRepo && found) {
+      store.setRootDir(found, store.rootFolder ?? rootDir)
+    }
     store.applySnapshot(snapshot)
     store.setLoadError(null)
   } catch (error) {

@@ -41,6 +41,19 @@ describe("useRepositoryOptions", () => {
     ])
   })
 
+  it("marks the folder the open repository was found from, not its neighbour", () => {
+    act(() => useGitStore.getState().setRootDir("/work", "/work/docs/"))
+    expect(summary({})).toEqual([
+      [
+        "originals",
+        [
+          ["app", false],
+          ["docs", true],
+        ],
+      ],
+    ])
+  })
+
   it("puts a conversation's own copies first, and explicit roots before the workspace's", () => {
     expect(
       summary({ taskCopies: [root("/tasks/1/app")], roots: [root("C:\\work\\api", { label: "" })] })

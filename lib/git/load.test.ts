@@ -123,13 +123,17 @@ describe("loadGitRepo", () => {
   })
 
   it("rebinds a nested workspace path to the discovered repository root", async () => {
-    useGitStore.setState({ rootDir: "/r/packages/app" })
+    useGitStore.getState().setRootDir("/r/packages/app")
     gitSnapshotMock.mockResolvedValue(snapshot("main"))
     await loadGitRepo("/r/packages/app")
     expect(useGitStore.getState().rootDir).toBe("/r")
     expect(useGitStore.getState().status?.branch).toBe("main")
     expect(useGitStore.getState().loadingStatus).toBe(false)
     expect(gitSnapshotMock).toHaveBeenCalledTimes(1)
+    // What offers the folder still knows it is the open one, also after the
+    // repository itself is read again.
+    await loadGitRepo("/r")
+    expect(useGitStore.getState().rootFolder).toBe("/r/packages/app")
   })
 
   it("does not write a repository that is no longer the bound one", async () => {

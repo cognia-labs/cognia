@@ -289,6 +289,15 @@ describe("ProjectOverviewPanel", () => {
     expect(push).toHaveBeenCalledWith("/source-control?root=%2Frepo%2Fshared")
   })
 
+  it("leaves the repository around a project folder bound", () => {
+    // Binding the folder again would find the same repository, again and again.
+    Object.assign(gitState, { rootDir: "/repo", rootFolder: "/repo/b" })
+    render(<ProjectOverviewPanel projectId="project-b" onOpenWorkspace={onOpenWorkspace} />)
+    expect(setRootDir).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("project-open-source-control"))
+    expect(push).toHaveBeenCalledWith("/source-control?root=%2Frepo")
+  })
+
   it("rebinds Source Control when the current repo belongs to another project", async () => {
     gitState.rootDir = "/repo/a"
 

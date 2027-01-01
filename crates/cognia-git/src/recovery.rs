@@ -251,10 +251,7 @@ impl DiscardRecorder {
             manifest: Manifest {
                 kind: RecoveryKind::Discard,
                 created_at_ms: id.parse().unwrap_or_default(),
-                root_dir: workdir
-                    .to_string_lossy()
-                    .trim_end_matches(['/', '\\'])
-                    .to_string(),
+                root_dir: super::read::root_text(&workdir),
                 branch: head_branch(&repo),
                 oid: None,
                 files: Vec::new(),
@@ -367,10 +364,7 @@ async fn pin_commit(
         &Manifest {
             kind,
             created_at_ms: id.parse().unwrap_or_default(),
-            root_dir: super::read::repo_workdir(repo_path)?
-                .to_string_lossy()
-                .trim_end_matches(['/', '\\'])
-                .to_string(),
+            root_dir: super::read::root_text(&super::read::repo_workdir(repo_path)?),
             branch,
             oid: Some(oid.to_string()),
             files: Vec::new(),

@@ -420,14 +420,23 @@ pub fn operation_in_progress(repo: &Repository) -> Option<GitOperation> {
     }
 }
 
+/// A work-tree root the way `git rev-parse --show-toplevel` and the worktree
+/// list spell it. libgit2 ends it with a slash, and the renderer compares these
+/// paths with the folders a project names.
+pub(crate) fn root_text(root: &Path) -> String {
+    let text = root.to_string_lossy().replace('\\', "/");
+    match text.strip_suffix('/') {
+        Some(rest) if !rest.is_empty() && !rest.ends_with(':') => rest.to_owned(),
+        _ => text,
+    }
+}
+
 /// Best-effort repo state probe. Never errors — a non-repo path resolves to
 /// `{ isRepo: false }` so the renderer can show the "Open Folder" state.
 pub fn repo_state(path: &str) -> GitRepoState {
     match open_repo(path) {
         Ok(repo) => {
-            let root_dir = repo
-                .workdir()
-                .map(|p| p.to_string_lossy().replace('\\', "/"));
+            let root_dir = repo.workdir().map(root_text);
             GitRepoState {
                 is_repo: true,
                 root_dir,
@@ -793,13 +802,23 @@ mod tests {
     }
 
     #[test]
+    fn root_text_keeps_the_root_of_a_drive() {
+        assert_eq!(root_text(Path::new("/work/app/")), "/work/app");
+        assert_eq!(root_text(Path::new("/work/app")), "/work/app");
+        assert_eq!(root_text(Path::new("/")), "/");
+        assert_eq!(root_text(Path::new("C:/")), "C:/");
+    }
+
+    #[test]
     fn repo_state_reports_repo_with_workdir() {
         let (tmp, repo) = init_repo();
         fs::write(tmp.path().join("a.txt"), "hi\n").unwrap();
         commit_all(&repo, "init");
         let state = repo_state(&tmp.path().to_string_lossy());
         assert!(state.is_repo);
-        assert!(state.root_dir.is_some());
+        // Spelled as `git worktree list` spells it, without libgit2's last slash.
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        assert_eq!(state.root_dir, Some(root.to_string_lossy().into_owned()));
         assert!(state.operation_in_progress.is_none());
     }
 

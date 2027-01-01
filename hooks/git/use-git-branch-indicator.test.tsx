@@ -23,7 +23,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   uiAvailableMock.mockReset().mockReturnValue(true)
   act(() => {
-    useGitStore.setState({ rootDir: null, pinnedRoot: null })
+    useGitStore.setState({ rootDir: null, rootFolder: null, pinnedRoot: null })
     useProjectStore.setState({ projects: [], activeProjectId: null })
     useChatStore.setState({ activeSessionId: null } as never)
     executionContextRef.value = null
@@ -59,6 +59,22 @@ describe("useGitBranchIndicator", () => {
     uiAvailableMock.mockReturnValue(false)
     const { result } = renderHook(() => useGitBranchIndicator())
     expect(result.current.available).toBe(false)
+  })
+
+  it("still follows a project folder inside the repository that was found from it", () => {
+    act(() => {
+      useProjectStore.setState({
+        activeProjectId: "p1",
+        projects: [
+          { id: "p1", roots: [{ id: "r1", path: "/mono/web", isPrimary: true }] } as never,
+        ],
+      })
+      useGitStore.getState().setRootDir("/mono", "/mono/web")
+    })
+    const { result } = renderHook(() => useGitBranchIndicator())
+    expect(result.current.target).toEqual(result.current.followed)
+    act(() => useGitStore.getState().setRootDir("/mono/other"))
+    expect(result.current.target).toMatchObject({ root: "/mono/other", source: "selected" })
   })
 
   it("names the folder on an SSH host the conversation works in, and no root for it", () => {

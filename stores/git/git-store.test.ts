@@ -130,6 +130,23 @@ describe("git-store", () => {
     expect(useGitStore.getState().worktrees[0]?.locked).toBe(true)
   })
 
+  it("setRootDir keeps the folder a repository was found from", () => {
+    const { setRootDir } = useGitStore.getState()
+    act(() => setRootDir("/mono/apps/web"))
+    expect(useGitStore.getState().rootFolder).toBe("/mono/apps/web")
+    act(() => setRootDir("/mono", "/mono/apps/web"))
+    act(() => useGitStore.getState().setLoadError("kept"))
+    // Another folder of the same repository: nothing was switched.
+    act(() => setRootDir("/mono", "/mono/apps/api"))
+    expect(useGitStore.getState()).toMatchObject({
+      rootDir: "/mono",
+      rootFolder: "/mono/apps/api",
+      loadError: "kept",
+    })
+    act(() => setRootDir(null))
+    expect(useGitStore.getState().rootFolder).toBeNull()
+  })
+
   it("setRootDir is a no-op when unchanged", () => {
     act(() => useGitStore.getState().setRootDir("/repo"))
     act(() => {
