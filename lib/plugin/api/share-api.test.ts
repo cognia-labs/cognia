@@ -109,6 +109,7 @@ describe("createShareAPI", () => {
       await expect(intruder.getStats("c1")).rejects.toThrow(/not owned/)
       await expect(intruder.revoke("c1")).rejects.toThrow(/not owned/)
       await expect(intruder.delete("c1")).rejects.toThrow(/not owned/)
+      await expect(intruder.forgetLocal("c1")).rejects.toThrow(/not owned/)
     })
   })
 
@@ -131,10 +132,32 @@ describe("createShareAPI", () => {
         rowId: "raw",
         retry: true,
       })
-      await expect(api.delete("c1")).rejects.toThrow(/remains accessible/)
+    })
+
+    it("removes a finished link, and forgets a working one only when told to (X04)", async () => {
+      const api = createShareAPI(PLUGIN)
+      const owned = (row: object) =>
+        getSharedLinkByCode.mockResolvedValueOnce({
+          id: "raw",
+          code: "c1",
+          ownerScope: `plugin:${PLUGIN}`,
+          ...row,
+        } as never)
+      await expect(api.delete("c1")).rejects.toThrow(/may still work.*forgetLocal/)
       expect(deleteSharedLink).not.toHaveBeenCalled()
-      await api.delete("c1", { confirmForgetActive: true })
-      expect(deleteSharedLink).toHaveBeenCalledWith("c1", expect.any(Object), "raw")
+      for (const over of [{ revoked: true }, { expiresAt: 1 }, { remoteState: "unavailable" }]) {
+        owned(over)
+        await api.delete("c1")
+        expect(deleteSharedLink).toHaveBeenLastCalledWith("c1", expect.any(Object), "raw", true)
+      }
+
+      expect(await api.forgetLocal("c1")).toEqual({ mayStillWork: true })
+      expect(deleteSharedLink).toHaveBeenLastCalledWith("c1", expect.any(Object), "raw")
+      owned({ revoked: true })
+      expect(await api.forgetLocal("c1")).toEqual({ mayStillWork: false })
+      expect(revokeShareLink).not.toHaveBeenCalled()
+      guard.revoke(PLUGIN, "share:create")
+      expect(() => api.forgetLocal("c1")).toThrow(PermissionError)
     })
 
     it("persists ownership via ownerScope across simulated app restarts", async () => {

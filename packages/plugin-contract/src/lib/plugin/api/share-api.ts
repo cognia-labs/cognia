@@ -41,12 +41,25 @@ export interface PluginShareAPI {
     limit?: number
     before?: Cursor
   }): Promise<{ links: SharedLinkSummary[]; nextCursor?: Cursor }>
-  /** List locally-mirrored share links (excludes revoked unless asked). */
+  /**
+   * Every link in full, each with its key from the system keychain. To show a
+   * list, page `listSummaries` and read the link being used with `getByCode`.
+   */
   list(opts?: { includeRevoked?: boolean }): Promise<SharedLinkRow[]>
   /** Look up one mirrored link by code. */
   getByCode(code: string): Promise<SharedLinkRow | null>
   /** Owner-only live stats (view count / expiry / revoked); `null` if gone. */
   getStats(code: string): Promise<ShareStats | null>
-  /** Remove the local mirror row (does not touch the worker — use `revoke` for that). */
-  delete(code: string, options?: { confirmForgetActive: true }): Promise<void>
+  /**
+   * Remove the record of a link that is over: revoked, expired, or gone from the
+   * server. Refused while the link may still work, because the record holds the
+   * only key that can revoke it. `revoke` the link first, or call `forgetLocal`.
+   */
+  delete(code: string): Promise<void>
+  /**
+   * Give up managing a link without revoking it. This device drops its key and
+   * the credentials to revoke it. `mayStillWork` says whether readers may still
+   * open it, which then only its expiry or view limit can end.
+   */
+  forgetLocal(code: string): Promise<{ mayStillWork: boolean }>
 }

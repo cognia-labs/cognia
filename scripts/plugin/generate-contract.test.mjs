@@ -181,6 +181,7 @@ describe("plugin contract generator", () => {
     )
     assert.deepEqual(methods.get("auth.registerProvider")?.requiredPermissions, ["auth:provide"])
     assert.deepEqual(methods.get("share.listSummaries")?.requiredPermissions, ["share:read"])
+    assert.deepEqual(methods.get("share.forgetLocal")?.requiredPermissions, ["share:create"])
     assert.deepEqual(methods.get("share.renew")?.requiredPermissions, ["share:create"])
     assert.deepEqual(methods.get("templates.instantiate")?.requiredPermissions, [
       "templates:instantiate",

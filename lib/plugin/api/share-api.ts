@@ -128,15 +128,20 @@ export function createShareAPI(pluginId: string): PluginShareAPI {
       scope.assertActive()
       return getShareStats(code, undefined, pluginExecutionContext(pluginId), row.id)
     },
-    delete: async (code, options) => {
+    delete: async (code) => {
       const { row, scope } = await ownedLink(code, "delete")
-      const confirm = options?.confirmForgetActive === true
-      if (!confirm && mayStillBeActive(row))
+      if (mayStillBeActive(row))
         throw new Error(
-          "The remote share remains accessible until revoked or expired. Forgetting removes the local key and revocation credentials. Confirm with confirmForgetActive."
+          'Share link "' +
+            code +
+            '" may still work, and its record is the only way to revoke it. Revoke it first, or call forgetLocal to leave it open.'
         )
-      if (confirm) await deleteSharedLink(code, scope, row.id)
-      else await deleteSharedLink(code, scope, row.id, true)
+      await deleteSharedLink(code, scope, row.id, true)
+    },
+    forgetLocal: async (code) => {
+      const { row, scope } = await ownedLink(code, "forget")
+      await deleteSharedLink(code, scope, row.id)
+      return { mayStillWork: mayStillBeActive(row) }
     },
   }
 
@@ -152,6 +157,7 @@ export function createShareAPI(pluginId: string): PluginShareAPI {
       renew: "share:create",
       revoke: "share:create",
       delete: "share:create",
+      forgetLocal: "share:create",
     },
     { egressMethods: ["create", "renew", "revoke", "getStats"] }
   )

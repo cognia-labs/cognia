@@ -2459,6 +2459,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.share.delete": {
     kind: "none",
   },
+  "ctx.share.forgetLocal": {
+    kind: "none",
+  },
   "ctx.share.getByCode": {
     kind: "none",
   },

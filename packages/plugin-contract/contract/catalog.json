@@ -12310,6 +12310,18 @@
           }
         },
         {
+          "id": "share.forgetLocal",
+          "name": "forgetLocal",
+          "requiredPermissions": ["share:create"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "share.getByCode",
           "name": "getByCode",
           "requiredPermissions": ["share:read"],

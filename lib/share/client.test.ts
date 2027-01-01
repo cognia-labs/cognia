@@ -22,7 +22,12 @@ import { downloadShareBlob } from "./blobs"
 import { SHARE_MAX_BLOB_BYTES } from "./blob-crypto"
 import { bytesShareSource } from "./file-sources"
 import { decodeShareKey } from "./keys"
-import { listSharedLinks, getSharedLinkByCode, recordSharedLink } from "@/lib/db/shared-links"
+import {
+  getSharedLinkByCode,
+  listSharedLinkSummaries,
+  listSharedLinks,
+  recordSharedLink,
+} from "@/lib/db/shared-links"
 import {
   activateAccountDatabase,
   clearAccountDatabaseSelection,
@@ -906,14 +911,34 @@ it("publishes a supported plugin artifact through the real Host and keeps restar
       const page = await restored.listSummaries({ limit: 5 })
       expect(page.links[0]).toMatchObject({ code, ownerScope: "plugin:share-contract" })
       expect(JSON.stringify(page)).not.toMatch(/#k=|ownerToken|secretRefs/)
-      await expect(restored.delete(code)).rejects.toThrow(/remains accessible/)
-      await restored.delete(code, { confirmForgetActive: true })
+
+      // What a plugin is told, hears about, and lists is what My Shares shows (X04).
+      const renewed = jest.spyOn(getPluginEventHooks(), "dispatchShareLinkRenew")
+      let asked = 0
+      fetchMock
+        .mockImplementationOnce(async () => Response.json(CAPS))
+        .mockImplementationOnce(async (_url: string, init: RequestInit) => {
+          asked = JSON.parse(String(init.body)).expiresAt
+          return Response.json({ expiresAt: asked })
+        })
+      const expiresAt = await restored.renew(code, 3600)
+      expect(expiresAt).toBe(asked)
+      expect(renewed).toHaveBeenCalledWith(code, expiresAt)
+      expect((await restored.listSummaries()).links[0]?.expiresAt).toBe(expiresAt)
+      const [shown] = await listSharedLinkSummaries()
+      expect(shown).toMatchObject({ code, expiresAt })
+      renewed.mockRestore()
+
+      await expect(restored.delete(code)).rejects.toThrow(/may still work/)
+      expect(await restored.forgetLocal(code)).toEqual({ mayStillWork: true })
       expect(await getSharedLinkByCode(code)).toBeUndefined()
       expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual([
         "GET",
         "GET",
         "PUT",
         "POST",
+        "GET",
+        "PATCH",
       ])
     })
   } finally {

@@ -102,15 +102,15 @@ analysis; none are manually estimated.
 
 | Metric | Count |
 | --- | --- |
-| methodsTotal | 1016 |
-| layers | host: 845, ui: 112, both: 59 |
-| headlessDeclared | 676 |
-| providedTs | yes: 989, no: 0, unclear: 27 |
-| providedPython | yes: 257, no: 30, declared-only: 74, n/a: 655 |
-| providedWasm | yes: 7, no: 1009 |
-| frozenWasm | yes: 6, no: 1010 |
+| methodsTotal | 1019 |
+| layers | host: 848, ui: 112, both: 59 |
+| headlessDeclared | 679 |
+| providedTs | yes: 992, no: 0, unclear: 27 |
+| providedPython | yes: 257, no: 30, declared-only: 74, n/a: 658 |
+| providedWasm | yes: 7, no: 1012 |
+| frozenWasm | yes: 6, no: 1013 |
 | methodsWithCallers | 232 |
-| methodsWithoutCallers | 784 |
+| methodsWithoutCallers | 787 |
 | firstPartyCallSites | 853 |
 | unknownFirstPartyCallSites | 100 |
 | methodsWithUnknownCallers | 46 |
@@ -120,7 +120,7 @@ analysis; none are manually estimated.
 | callableReturnMethods | 131 |
 | nonJsonTransportMethods | 132 |
 | unresolvedTransportMethods | 26 |
-| hostSideUiCall | true: 31, false: 959, unclear: 26 |
+| hostSideUiCall | true: 31, false: 962, unclear: 26 |
 
 ## Refusal-only TypeScript members
 
@@ -607,7 +607,7 @@ Coverage reports exact status counts. Callers are known-context call sites / unr
 | securityScans | 2 | host: 2, ui: 0, both: 0 | true | yes: 2, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 2 / yes: 0, no: 2 (yes: 0, no: 2) | 3 / 0 |
 | session | 16 | host: 12, ui: 4, both: 0 | true | yes: 16, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 16 / yes: 0, no: 16 (yes: 0, no: 16) | 10 / 3 |
 | settings | 3 | host: 3, ui: 0, both: 0 | true | yes: 3, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 3 / yes: 0, no: 3 (yes: 0, no: 3) | 0 / 0 |
-| share | 6 | host: 6, ui: 0, both: 0 | true | yes: 6, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 6 / yes: 0, no: 6 (yes: 0, no: 6) | 0 / 0 |
+| share | 9 | host: 9, ui: 0, both: 0 | true | yes: 9, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 9 / yes: 0, no: 9 (yes: 0, no: 9) | 0 / 0 |
 | endpoints | 5 | host: 4, ui: 1, both: 0 | true | yes: 5, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 5 / yes: 0, no: 5 (yes: 0, no: 5) | 0 / 0 |
 | persistentProcesses | 11 | host: 9, ui: 1, both: 1 | false | yes: 11, no: 0, unclear: 0 / yes: 10, no: 1, declared-only: 0, n/a: 0 / yes: 0, no: 11 (yes: 0, no: 11) | 0 / 0 |
 | shell | 4 | host: 2, ui: 2, both: 0 | true | yes: 4, no: 0, unclear: 0 / yes: 0, no: 0, declared-only: 0, n/a: 4 / yes: 1, no: 3 (yes: 1, no: 3) | 4 / 0 |
@@ -1580,12 +1580,15 @@ The JSON additionally includes every call site's path, line, column, execution p
 | settings.get | settings | ctx.settings | get | stable | active | low | none | settings:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/core/context.ts:1860. |
 | settings.onChange | settings | ctx.settings | onChange | stable | active | low | none | settings:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/core/context.ts:1904. |
 | settings.set | settings | ctx.settings | set | stable | active | low | none | settings:write | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/core/context.ts:1865. |
-| share.create | share | ctx.share | create | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:67. |
-| share.delete | share | ctx.share | delete | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:103. |
-| share.getByCode | share | ctx.share | getByCode | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:93. |
-| share.getStats | share | ctx.share | getStats | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:99. |
-| share.list | share | ctx.share | list | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:87. |
-| share.revoke | share | ctx.share | revoke | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:83. |
+| share.create | share | ctx.share | create | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:52. |
+| share.delete | share | ctx.share | delete | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:131. |
+| share.forgetLocal | share | ctx.share | forgetLocal | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:141. |
+| share.getByCode | share | ctx.share | getByCode | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:122. |
+| share.getStats | share | ctx.share | getStats | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:126. |
+| share.list | share | ctx.share | list | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:103. |
+| share.listSummaries | share | ctx.share | listSummaries | stable | active | medium | policy | share:read | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:108. |
+| share.renew | share | ctx.share | renew | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:97. |
+| share.revoke | share | ctx.share | revoke | stable | active | high | policy | share:create | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/api/share-api.ts:89. |
 | endpoints.callTool | endpoints | ctx.endpoints | callTool | experimental | active | high | policy | endpoint:mcp | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/endpoints/api.ts:139. |
 | endpoints.fetch | endpoints | ctx.endpoints | fetch | experimental | active | medium | policy | endpoint:http | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/endpoints/api.ts:126. |
 | endpoints.list | endpoints | ctx.endpoints | list | experimental | active | low | none |  | true | frontend, hybrid | yes | n/a | no | no | host |  | 0 / 0 |  | false | Mounted factory member at lib/plugin/endpoints/api.ts:91. |

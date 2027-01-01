@@ -16739,6 +16739,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "share.forgetLocal",
+                "name": "forgetLocal",
+                "requiredPermissions": [
+                    "share:create",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "share.getByCode",
                 "name": "getByCode",
                 "requiredPermissions": [
