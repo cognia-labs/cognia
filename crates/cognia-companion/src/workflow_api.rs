@@ -892,21 +892,29 @@ mod tests {
             assert!((9..=11).contains(&later), "{streams} streams made {later} reads");
         }
 
-        let host = ScriptedBrain::new(|_, _, read| {
-            json!({ "ok": true, "data": { "events": [], "terminal": read >= 4 } })
+        // Each run ends with its caller's own second read, in whatever order
+        // the two callers get there.
+        let asked = Arc::new(parking_lot::Mutex::new(HashMap::<String, usize>::new()));
+        let counted = asked.clone();
+        let host = ScriptedBrain::new(move |_, payload, _| {
+            let subject = payload["accountId"].as_str().unwrap().to_string();
+            let mut asked = counted.lock();
+            let reads = asked.entry(subject).or_default();
+            *reads += 1;
+            json!({ "ok": true, "data": { "events": [], "terminal": *reads >= 2 } })
         });
         let mut readers = tokio::task::JoinSet::new();
         for subject in ["acct-a", "acct-b"] {
-            readers.spawn(test_support::events_of(open(&host, subject).await));
+            let response = open(&host, subject).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            readers.spawn(test_support::events_of(response));
         }
-        while readers.join_next().await.is_some() {}
+        while let Some(events) = readers.join_next().await {
+            assert_eq!(events.unwrap().len(), 0, "no read failed");
+        }
         for subject in ["acct-a", "acct-b"] {
-            let asked = host
-                .reads()
-                .iter()
-                .filter(|payload| payload["accountId"] == subject)
-                .count();
-            assert!(asked >= 2, "{subject} was answered from another caller's read");
+            let asked = asked.lock().get(subject).copied();
+            assert_eq!(asked, Some(2), "{subject} was answered from another caller's read");
         }
         assert_eq!(reads_in_flight(&host), 0);
     }
