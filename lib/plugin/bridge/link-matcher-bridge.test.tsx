@@ -16,6 +16,7 @@ import type {
   LinkMatcherProps,
   PluginLinkMatcherDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-link-matcher"
+import { bindPluginCallbacks } from "@/lib/plugin/core/invocation-identity"
 import { loggers } from "@/lib/plugin/core/logger"
 
 jest.mock("@/lib/plugin/core/logger", () => ({
@@ -86,6 +87,20 @@ it("imports only when a matching component renders and supports React wrappers",
   )
   expect(importer).toHaveBeenCalledTimes(1)
   expect(importer).toHaveBeenCalledWith("/plugins/p/links.js")
+})
+
+it("draws a class export as the plugin manager imports it", async () => {
+  class ClassLink extends React.Component<LinkMatcherProps> {
+    render() {
+      return <a href={this.props.href}>{this.props.children}</a>
+    }
+  }
+  await registerLinkMatchersForPlugin(manifest(), "/plugins/p", {
+    importer: async () => bindPluginCallbacks("p", { Link: ClassLink }),
+    hasPermission,
+  })
+  mountMatcher()
+  expect(await screen.findByRole("link", { name: "Matched" })).toBeInTheDocument()
 })
 
 it("preserves imperative activate registrations when registering or refreshing manifest entries", async () => {

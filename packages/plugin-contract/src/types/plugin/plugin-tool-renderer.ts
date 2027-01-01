@@ -15,20 +15,22 @@
  * Permission gate: `extension:ui` (the shared UI extension permission).
  */
 
-import type React from "react"
-import type { ToolResultRendererProps } from "../../lib/plugin/api/tool-result-renderers"
-
 export type { ToolResultRendererProps } from "../../lib/plugin/api/tool-result-renderers"
 
 /**
  * One renderer contribution in `manifest.toolRenderers[]`. Lazy factory shape —
- * `entry` is dynamic-imported only when the plugin is enabled.
+ * `entry` is dynamic-imported once, when the host first draws a result of the
+ * declared `toolName`.
  */
 export interface PluginToolRendererDef {
   /**
    * Bare tool name this card claims (`my_tool`, not
    * `mcp__cognia-plugin-tools__my_tool` — the host folds the namespaced form
    * onto the bare one so a single registration covers every provider path).
+   * It is the card's identity: a manifest may claim a name once. When several
+   * enabled plugins claim the same name, the one registered last draws it until
+   * it is disabled. A card this plugin registers at runtime is used before the
+   * one in its manifest.
    *
    * Names the host already ships a built-in card for (`Read`, `Grep`,
    * `WebSearch`, …) are never reached: the host table is consulted first.
@@ -37,22 +39,10 @@ export interface PluginToolRendererDef {
   /** Relative path inside the plugin install root. */
   entry: string
   /**
-   * Named export on the entry module — must resolve to a
-   * `React.ComponentType<ToolResultRendererProps>`.
+   * Named export on the entry module: a React component taking
+   * `ToolResultRendererProps` (function, class, memo, forwardRef or lazy).
    */
   export: string
   /** Optional human label shown in plugin settings ("Renders My Tool results"). */
   label?: string
 }
-
-/**
- * Handle returned by the imperative registration. `unregister()` is idempotent;
- * the host already unregisters on plugin disable.
- */
-export interface PluginToolRendererRegistration {
-  toolName: string
-  unregister(): void
-}
-
-/** Re-exported for ergonomic plugin imports. */
-export type PluginToolRendererComponent = React.ComponentType<ToolResultRendererProps>

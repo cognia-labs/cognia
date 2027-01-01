@@ -1,6 +1,7 @@
 import type React from "react"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ExtensionProps } from "@cognia/plugin-contract/types/plugin/plugin"
+import { assertPluginComponent } from "@cognia/plugin-contract/lib/plugin/core/plugin-component"
 import { clearPluginExtensions, createExtensionAPI } from "@/lib/plugin/api/extension-api"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
@@ -47,11 +48,7 @@ export async function registerExtensionsForPlugin(
       const resolvedEntry = resolvePluginPath(installRoot, definition.entry)
       const importedModule = await options.importer(resolvedEntry)
       const exported = importedModule[definition.export]
-      if (typeof exported !== "function") {
-        throw new Error(
-          `entry "${definition.entry}" has no React export named "${definition.export}"`
-        )
-      }
+      assertPluginComponent(exported, `entry "${definition.entry}" export "${definition.export}"`)
       api.registerExtension(definition.point, exported as React.ComponentType<ExtensionProps>, {
         priority: definition.priority,
         labelKey: definition.labelKey,

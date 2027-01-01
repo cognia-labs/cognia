@@ -7,9 +7,10 @@
  * whose entries are plain inline defs registered synchronously. The
  * capabilities here are different in two ways the overlay shape can't express:
  *
- *   1. They are ASYNC — each bridge dynamic-imports a lazy-factory `entry`
- *      module (or, for connectors, reads the plugin's already-loaded exports)
- *      before it can register anything.
+ *   1. They are ASYNC — most bridges dynamic-import a lazy-factory `entry`
+ *      module (or, for connectors, read the plugin's already-loaded exports)
+ *      before they can register anything. The chat renderer and link-matcher
+ *      bridges register at once and import on first use.
  *   2. Their bridge signatures differ (`(manifest, installRoot, { importer })`
  *      for the import-based ones; `(pluginId, manifest, exports)` for
  *      connectors; `({ pluginId, pluginRoot, …, resolveAsset })` for the
@@ -303,12 +304,8 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     unregister: unregisterWorkspaceBackendsForPlugin,
   },
   "message-renderer": {
-    // Canonical field-driven capability. Resolves the historical asymmetry:
-    // the manager already
-    // tore renderers down on disable (purgeMessagePartRenderersForPlugin) but
-    // never registered them on enable. Both paths call
-    // `clearMessagePartRenderersForPlugin`, so routing unregister here is
-    // behaviour-identical.
+    // Unregister drops the plugin's runtime registrations
+    // (`ctx.messagePart.registerPartRenderer`) as well as its declared ones.
     key: "message-renderer",
     needsScreen: true,
     manifestField: "messageRenderers",

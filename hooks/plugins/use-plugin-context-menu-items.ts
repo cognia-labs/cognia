@@ -1,8 +1,10 @@
 "use client"
 
 /**
- * Zone-filtered live view of plugin-contributed context-menu items, plus
- * the click dispatcher.
+ * Live view of the plugin-contributed context-menu items a menu shows, plus
+ * the click dispatcher. Both read the registry's one answer to whether an item
+ * applies, so a menu that was drawn earlier cannot run an item it would no
+ * longer show.
  *
  * `firePluginContextMenuItem` dispatches the `plugin-context-menu:<id>`
  * CustomEvent rather than calling `onClick` directly — that's the contract
@@ -11,27 +13,20 @@
  * renderer wire-compatible.
  */
 
-import { useMemo, useSyncExternalStore } from "react"
+import { useCallback, useSyncExternalStore } from "react"
 import type { ContextMenuClickContext, ContextMenuContext } from "@cognia/plugin-contract/types/plugin/index"
 import {
-  getContextMenuSnapshot,
+  getApplicableContextMenuItem,
+  listContextMenuItemsForZone,
   subscribeContextMenuItems,
   type PluginContextMenuEntry,
 } from "@/lib/plugin/context-menu/registry"
 
-function targetsZone(entry: PluginContextMenuEntry, zone: ContextMenuContext): boolean {
-  const when = entry.item.when
-  if (!when) return true
-  return Array.isArray(when) ? when.includes(zone) : when === zone
-}
-
-export function usePluginContextMenuItems(zone: ContextMenuContext): PluginContextMenuEntry[] {
-  const all = useSyncExternalStore(
-    subscribeContextMenuItems,
-    getContextMenuSnapshot,
-    getContextMenuSnapshot
-  )
-  return useMemo(() => all.filter((entry) => targetsZone(entry, zone)), [all, zone])
+export function usePluginContextMenuItems(
+  zone: ContextMenuContext
+): readonly PluginContextMenuEntry[] {
+  const getSnapshot = useCallback(() => listContextMenuItemsForZone(zone), [zone])
+  return useSyncExternalStore(subscribeContextMenuItems, getSnapshot, getSnapshot)
 }
 
 /** Resolve the (possibly functional) disabled flag for a click context. */
@@ -51,7 +46,8 @@ export function isContextMenuItemDisabled(
 }
 
 /**
- * Dispatch a plugin context-menu click. No-ops when the item resolves as
+ * Dispatch a plugin context-menu click. Does nothing when the item, as it is
+ * registered now, is gone, does not apply to the clicked zone any more or is
  * disabled for this context.
  */
 export function firePluginContextMenuItem(
@@ -59,7 +55,8 @@ export function firePluginContextMenuItem(
   context: ContextMenuClickContext
 ): void {
   if (typeof window === "undefined") return
-  if (isContextMenuItemDisabled(entry, context)) return
+  const current = getApplicableContextMenuItem(entry.id, context.target)
+  if (!current || isContextMenuItemDisabled(current, context)) return
   window.dispatchEvent(
     new CustomEvent<ContextMenuClickContext>(`plugin-context-menu:${entry.id}`, {
       detail: context,

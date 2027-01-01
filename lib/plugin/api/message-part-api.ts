@@ -10,10 +10,7 @@
 import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { createPluginSystemLogger } from "../core/logger"
 import { pluginHasApiPermission } from "./permission-api"
-import {
-  clearMessagePartRenderersForPlugin,
-  registerMessagePartRenderer,
-} from "./message-part-renderers"
+import { registerMessagePartRenderer } from "./message-part-renderers"
 import { isReservedMessagePartType } from "./reserved-message-part-types"
 import type { PluginMessagePartAPI } from "@cognia/plugin-contract/lib/plugin/api/message-part-api"
 export type { PluginMessagePartAPI } from "@cognia/plugin-contract/lib/plugin/api/message-part-api"
@@ -36,7 +33,11 @@ export function createMessagePartAPI(pluginId: string): PluginMessagePartAPI {
       const unregister = registerMessagePartRenderer(
         pluginId,
         type,
-        markPluginSynchronousRenderer(pluginId, component)
+        markPluginSynchronousRenderer(
+          pluginId,
+          component,
+          `messagePart.registerPartRenderer("${type}"): the component`
+        )
       )
       logger.info(`[messagePart] registered renderer for "${type}"`)
       return () => {
@@ -45,11 +46,4 @@ export function createMessagePartAPI(pluginId: string): PluginMessagePartAPI {
       }
     },
   }
-}
-
-/**
- * Plugin-disable hook — drop every renderer the plugin owns.
- */
-export function purgeMessagePartRenderersForPlugin(pluginId: string): void {
-  clearMessagePartRenderersForPlugin(pluginId)
 }

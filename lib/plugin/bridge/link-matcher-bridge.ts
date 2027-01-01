@@ -3,11 +3,12 @@ import { lazy } from "react"
 import type { ComponentType } from "react"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { LinkMatcherProps } from "@cognia/plugin-contract/types/plugin/plugin-link-matcher"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
+import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {
   clearLinkMatchersForPlugin,
-  isLinkMatcherComponent,
   registerLinkMatcher,
   validateLinkMatcherDefinition,
 } from "@/lib/plugin/api/link-matchers"
@@ -32,12 +33,7 @@ export interface LinkMatcherBridgeOptions {
 const DEFAULT_IMPORTER: NonNullable<LinkMatcherBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
-const manifestDisposers = new Map<string, Array<() => void>>()
-
-function disposeManifestMatchers(pluginId: string): void {
-  for (const dispose of manifestDisposers.get(pluginId) ?? []) dispose()
-  manifestDisposers.delete(pluginId)
-}
+const declared = createDeclaredHandles("link-matcher-bridge")
 
 export async function registerLinkMatchersForPlugin(
   manifest: PluginManifest,
@@ -45,12 +41,8 @@ export async function registerLinkMatchersForPlugin(
   options: LinkMatcherBridgeOptions
 ): Promise<LinkMatcherBridgeResult> {
   const defs = manifest.linkMatchers ?? []
-  // activate() may already have registered imperative matchers. Refresh only
-  // this bridge's registrations; full plugin teardown clears both kinds below.
-  disposeManifestMatchers(manifest.id)
+  declared.endAll(manifest.id)
   if (defs.length === 0) return { registered: 0, errors: [] }
-  const disposers: Array<() => void> = []
-  manifestDisposers.set(manifest.id, disposers)
   const result: LinkMatcherBridgeResult = { registered: 0, errors: [] }
   const importer = options.importer ?? DEFAULT_IMPORTER
 
@@ -92,18 +84,19 @@ export async function registerLinkMatchersForPlugin(
           const exported = Object.hasOwn(importedModule, def.export)
             ? importedModule[def.export]
             : undefined
-          if (!isLinkMatcherComponent(exported)) {
-            throw new Error(
-              `entry "${def.entry}" does not export a React component named "${def.export}"`
-            )
+          return {
+            default: markPluginSynchronousRenderer(
+              manifest.id,
+              exported as ComponentType<LinkMatcherProps>,
+              `entry "${def.entry}" export "${def.export}"`
+            ),
           }
-          return { default: exported as ComponentType<LinkMatcherProps> }
         } catch (error) {
           report(def.id, error)
           throw error
         }
       })
-      disposers.push(registerLinkMatcher(manifest.id, { ...def, component }))
+      declared.add(manifest.id, registerLinkMatcher(manifest.id, { ...def, component }))
       result.registered += 1
     } catch (error) {
       report(def?.id ?? "", error)
@@ -113,6 +106,6 @@ export async function registerLinkMatchersForPlugin(
 }
 
 export function unregisterLinkMatchersForPlugin(pluginId: string): void {
-  disposeManifestMatchers(pluginId)
+  declared.endAll(pluginId)
   clearLinkMatchersForPlugin(pluginId)
 }

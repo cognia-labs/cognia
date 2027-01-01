@@ -36,6 +36,7 @@ ADR-0026（2026-05）补齐了 cognia-next 插件平台的 17 个实际缺口。
 | `ocrProviders`      | OCR registry 贡献             | `network:fetch` |
 | `workspaceBackends` | Issue-loop / sandbox runner   | `process:spawn` |
 | `messageRenderers`  | 自定义 `part.type` React 组件 | `extension:ui`  |
+| `toolRenderers`     | 插件自有工具的结果卡片        | `extension:ui`  |
 | `aiProviders`       | 插件内部 LLM / embedding      | `network:fetch` |
 | `modalMounts`       | 声明式 modal 预注册           | `extension:ui`  |
 | `chatMiddlewares`   | 围绕式 chat 管道              | `agent:control` |
@@ -84,7 +85,7 @@ ctx.workspace.registerBackend({
 })
 ```
 
-## ctx.renderer — 自定义 message-part renderer
+## ctx.messagePart — 自定义 message-part renderer
 
 按 `part.type` 注册 React 组件。保留类型（`tool-*` / `text` / `reasoning` / `file` / `a2ui` / `subagent` / `agent-team-dispatch` / `artifact` / `sources` / `canvas`）会被拒绝，使用插件前缀的 type：
 
@@ -97,6 +98,22 @@ ctx.messagePart.registerPartRenderer("x-my-custom-block", MyBlockRenderer)
 ```jsonc
 { "partType": "x-my-block", "entry": "renderer.js", "export": "MyBlockRenderer" }
 ```
+
+## ctx.toolResult — 自有工具的结果卡片
+
+`registerPartRenderer` 无法渲染工具调用：`tool-*` 和 `dynamic-tool` 是宿主保留的 part 类型，在查询 part registry 之前就会进入宿主的工具渲染器。带 MCP 工具的插件要用这个单独的接口，否则结果只会以通用内容块卡片显示。
+
+```ts
+ctx.toolResult.registerToolResultRenderer("my_tool", MyToolCard)
+```
+
+或者通过 `manifest.toolRenderers[]` 声明：
+
+```jsonc
+{ "toolName": "my_tool", "entry": "card.js", "export": "MyToolCard" }
+```
+
+注册时使用**不带前缀**的工具名。宿主会把带命名空间的形式（`mcp__cognia-plugin-tools__my_tool`）归并到这个名字，一次注册即可覆盖所有执行路径。
 
 ## ctx.ai — 插件内部 LLM / embedding
 
@@ -213,7 +230,7 @@ export const MySettings: ConfigComponent = ({ config, onSave }) => {
 
 v2 复活两个之前 deprecated 的槽位：
 
-- **`chat.message.actions`** — 每条消息上方的 hover action bar，与 `chat.message.footer`（host copy/regenerate）区分。
+- **`chat.message.actions`** — 每条消息下方单独一行，悬停、键盘聚焦或触屏时显示。`chat.message.footer` 是另一个槽位：它和宿主自己的操作（复制、重试）在同一行，任何操作显示方式下都会挂载，只运行了工具的回合和正在编辑的消息除外。两者都会收到 `context={{ messageId, sessionId, role }}`，`chat.message.before` 和 `chat.message.after` 也一样。
 - **`settings.ai`** — `api-key-section` 顶部，统一 AI 设置卡片的标准 host。
 - **`sidebar.right.top` / `sidebar.right.bottom`** — 共享 Context Workbench 内资源面板的上方与下方。
 - **`panel.header` / `panel.footer`** — 活动 Context Workbench 面板的紧邻头部与尾部。

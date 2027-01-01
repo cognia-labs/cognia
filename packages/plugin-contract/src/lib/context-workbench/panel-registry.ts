@@ -90,13 +90,16 @@ export function createContextPanelRegistry(): ContextPanelRegistry {
       // The workbench reads badges through the stored definition, so pushed
       // counts have to ride on it rather than live in a second lookup the
       // activity rail would have to know about.
-      definitions.set(definition.id, {
+      const registered: ContextPanelDefinition = {
         ...definition,
         getBadge: (resource) =>
           (definition.getBadge?.(resource) ?? 0) + (badges.get(definition.id) ?? 0),
-      })
+      }
+      definitions.set(definition.id, registered)
       notify()
-      return () => unregister(definition.id)
+      return () => {
+        if (definitions.get(definition.id) === registered) unregister(definition.id)
+      }
     },
     unregister,
     unregisterPlugin(pluginId) {

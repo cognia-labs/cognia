@@ -114,15 +114,13 @@ async function resolveView(
     return { kind: "tree", ...base, provider }
   }
 
-  if (typeof exported !== "function") {
-    throw new Error(`react view "${def.id}" export "${def.export}" is not a React component`)
-  }
   return {
     kind: "react",
     ...base,
     component: markPluginSynchronousRenderer(
       pluginId,
-      exported as React.ComponentType<PluginViewProps>
+      exported as React.ComponentType<PluginViewProps>,
+      `entry "${def.entry}" export "${def.export}"`
     ),
   }
 }

@@ -133,6 +133,10 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/index"
 import { registerTrayItem, unregisterTrayItemsByPlugin } from "@/lib/tray/registry"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
+import {
+  registerManifestGlanceModule,
+  unregisterGlanceModulesByPlugin,
+} from "@/lib/plugin/api/glance-api"
 import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import {
   registerContributedPiPackage,
@@ -462,13 +466,13 @@ export const OVERLAY_REGISTRY_CAPABILITIES = {
     // keeps their entries, so re-enabling puts them back in place.
     manifestField: "glanceModules",
     registerEntry: (def, ctx) => {
-      glancePluginModules.register(ctx.pluginId, def)
+      registerManifestGlanceModule(ctx.pluginId, def)
     },
     unregisterAllByPlugin: (pluginId) => {
       const count = glancePluginModules
         .catalog()
         .filter((entry) => entry.pluginId === pluginId).length
-      glancePluginModules.unregisterAllByPlugin(pluginId)
+      unregisterGlanceModulesByPlugin(pluginId)
       return count
     },
   }),

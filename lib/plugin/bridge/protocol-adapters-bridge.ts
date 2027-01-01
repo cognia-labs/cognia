@@ -23,6 +23,7 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-protocol-adapter"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,
@@ -30,7 +31,9 @@ import {
 import {
   registerCodeAdapterExecutor,
   registerProtocolAdapter,
+  unregisterCodeAdapterExecutor,
   unregisterCodeAdapterExecutorsByPlugin,
+  unregisterProtocolAdapter,
   unregisterProtocolAdaptersByPlugin,
 } from "@cognia/provider-core/providers/protocol-adapter-registry"
 import type {
@@ -72,6 +75,8 @@ function validateDef(def: PluginProtocolAdapterDef, pluginType: string | undefin
   return `unknown spec kind: ${(spec as { kind?: string })?.kind}`
 }
 
+const declared = createDeclaredHandles("protocol-adapters-bridge")
+
 export async function registerProtocolAdaptersForPlugin(
   manifest: PluginManifest,
   installRoot: string,
@@ -83,8 +88,7 @@ export async function registerProtocolAdaptersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior on re-enable.
-  unregisterProtocolAdaptersForPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: ProtocolAdaptersBridgeError[] = []
@@ -141,6 +145,10 @@ export async function registerProtocolAdaptersForPlugin(
       errors.push({ pluginId, adapterId: def.id, message: "id collides with a built-in protocol" })
       continue
     }
+    declared.add(pluginId, () => {
+      unregisterProtocolAdapter(adapterId)
+      unregisterCodeAdapterExecutor(adapterId)
+    })
     registered++
   }
 
@@ -148,6 +156,7 @@ export async function registerProtocolAdaptersForPlugin(
 }
 
 export function unregisterProtocolAdaptersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   unregisterProtocolAdaptersByPlugin(pluginId)
   unregisterCodeAdapterExecutorsByPlugin(pluginId)
 }

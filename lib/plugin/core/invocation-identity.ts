@@ -7,7 +7,16 @@ import {
   cachedPersonalDispatchFence,
 } from "@/lib/execution/personal-operation"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
-import { createElement, isValidElement, type ComponentType } from "react"
+import {
+  createElement,
+  forwardRef,
+  isValidElement,
+  lazy,
+  memo,
+  Suspense,
+  type ComponentType,
+} from "react"
+import { assertPluginComponent } from "@cognia/plugin-contract/lib/plugin/core/plugin-component"
 
 /** A Host operation without personal provenance is never an outside-dispatch read. */
 export const HOST_BACKGROUND: Readonly<PersonalCredentialContext> = Object.freeze({
@@ -350,23 +359,96 @@ export function markPluginSynchronousCallback<T extends object>(
   return callback
 }
 
-/** React must construct the real class only after the Host render gate passes. */
-export function markPluginSynchronousRenderer<T extends object>(pluginId: string, component: T): T {
-  let original: object = component
+/** The fields React keeps on a `memo`, `forwardRef` or `lazy` component. */
+interface WrappedComponent {
+  $$typeof: symbol
+  type: object
+  compare: ((previous: object, next: object) => boolean) | null
+  render: (...args: never[]) => unknown
+  _init: (payload: unknown) => object
+  _payload: unknown
+}
+
+/** What the plugin wrote, without the facades `bindPluginCallbacks` put in front of it. */
+function pluginOriginal(value: object): object {
+  let original = value
   while (callbackReceivers.has(original)) original = callbackReceivers.get(original)!
-  if (typeof original !== "function" || !original.prototype?.isReactComponent)
+  return original
+}
+
+/** Wait for a `lazy` component the way React does: its initializer throws what it waits for. */
+async function resolveLazyComponent(component: WrappedComponent): Promise<object> {
+  for (;;) {
+    try {
+      return component._init(component._payload)
+    } catch (pending) {
+      if (typeof (pending as PromiseLike<unknown> | undefined)?.then !== "function") throw pending
+      await pending
+    }
+  }
+}
+
+/**
+ * Rebuild a component so that its function bodies run inside the plugin's
+ * identity. A class stays the plugin's own, because React has to construct it.
+ */
+function bindComponentBody(
+  pluginId: string,
+  component: object,
+  execution: (() => PersonalCredentialContext) | undefined
+): ComponentType<object> {
+  const original = pluginOriginal(component)
+  const bind = <F extends object>(body: F, neutral: unknown): F =>
+    bindPluginCallbacks(pluginId, markPluginSynchronousCallback(body, neutral), execution)
+  if (typeof original === "function")
+    return (original.prototype?.isReactComponent
+      ? original
+      : bind(original, null)) as unknown as ComponentType<object>
+  const wrapped = original as WrappedComponent
+  switch (wrapped.$$typeof) {
+    case Symbol.for("react.memo"):
+      return memo(
+        bindComponentBody(pluginId, wrapped.type, execution),
+        wrapped.compare ? bind(wrapped.compare, false) : undefined
+      )
+    case Symbol.for("react.forward_ref"):
+      return forwardRef(bind(wrapped.render, null) as never)
+    default: {
+      const Loaded = lazy(async () => ({
+        default: bindComponentBody(pluginId, await resolveLazyComponent(wrapped), execution),
+      }))
+      // Its own boundary: a surface mounts what a plugin registered without
+      // knowing that it loads, and must not disappear while it does.
+      return function PluginLazy(props) {
+        return createElement(Suspense, { fallback: null }, createElement(Loaded, props))
+      }
+    }
+  }
+}
+
+/**
+ * Turn a component a plugin handed over into one the Host may mount: React
+ * reaches the plugin's code, its constructor and its `lazy` import included,
+ * only after the Host render gate passes. `source` names the component in the
+ * error for a value that is not one.
+ */
+export function markPluginSynchronousRenderer<T extends object>(
+  pluginId: string,
+  component: T,
+  source = "the component"
+): T {
+  assertPluginComponent(component, source)
+  const original = pluginOriginal(component)
+  const execution =
+    callbackExecutions.get(component) ??
+    callbackExecutions.get((original as Partial<WrappedComponent>).render ?? component)
+  if (typeof original === "function" && !original.prototype?.isReactComponent)
     return callbackReceivers.has(component)
       ? markPluginSynchronousCallback(component, null)
-      : bindPluginCallbacks(
-          pluginId,
-          markPluginSynchronousCallback(component, null),
-          callbackExecutions.get(component)
-        )
-  const render = markPluginSynchronousCallback(
-    (props: object) => createElement(original as ComponentType<object>, props),
-    null
-  )
-  return bindPluginCallbacks(pluginId, render, callbackExecutions.get(component)) as T
+      : bindPluginCallbacks(pluginId, markPluginSynchronousCallback(component, null), execution)
+  const body = bindComponentBody(pluginId, component, execution)
+  const render = markPluginSynchronousCallback((props: object) => createElement(body, props), null)
+  return bindPluginCallbacks(pluginId, render, execution) as unknown as T
 }
 
 /**
@@ -505,6 +587,7 @@ export function bindPluginCallbacks<T>(
     unknown
   >
   callbackReceivers.set(bound, object)
+  callbackExecutions.set(bound, execution)
   seen.set(object, bound)
   let changed = false
   for (const key of Reflect.ownKeys(object)) {

@@ -17,6 +17,7 @@ import {
   registerDeclaredModal,
   unregisterDeclaredModalsForPlugin,
 } from "../../../stores/plugin-runtime/plugin-modal-store"
+import { isPluginComponent } from "../core/plugin-component"
 import { resolvePluginPath } from "../core/plugin-path"
 
 export interface RegisterModalMountsOptions {
@@ -45,7 +46,7 @@ export async function registerModalMountsForPlugin(
       load: async () => {
         const mod = await options.importer(resolved)
         const exported = mod[def.export]
-        return typeof exported === "function" ? (exported as PluginModalComponent) : null
+        return isPluginComponent(exported) ? (exported as PluginModalComponent) : null
       },
     })
   }

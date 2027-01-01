@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { createToolResultAPI, purgeToolResultRenderersForPlugin } from "./tool-result-api"
+import { createToolResultAPI } from "./tool-result-api"
 import {
   clearAllToolResultRenderers,
   getToolResultRenderer,
@@ -69,6 +69,15 @@ describe("createToolResultAPI", () => {
     expect(() => off()).not.toThrow()
   })
 
+  it("refuses a value that is not a component and names the call", () => {
+    expect(() =>
+      createToolResultAPI("plugin-a").registerToolResultRenderer("my_tool", {} as never)
+    ).toThrow(
+      /^toolResult\.registerToolResultRenderer\("my_tool"\): the component is not a React component: .* got an object$/
+    )
+    expect(getToolResultRenderer("my_tool")).toBeUndefined()
+  })
+
   it("accepts a host-owned name but says it will be inert", () => {
     // The host's built-in card table is consulted first, so this registration
     // is harmless — it simply never wins. The API says so rather than keeping a
@@ -76,22 +85,6 @@ describe("createToolResultAPI", () => {
     const api = createToolResultAPI("plugin-a")
     api.registerToolResultRenderer("Read", Stub)
     expect(getToolResultRenderer("Read")?.pluginId).toBe("plugin-a")
-  })
-})
-
-describe("purgeToolResultRenderersForPlugin", () => {
-  it("drops every card the plugin owns", () => {
-    const a = createToolResultAPI("plugin-a")
-    const b = createToolResultAPI("plugin-b")
-    a.registerToolResultRenderer("one", Stub)
-    a.registerToolResultRenderer("two", Stub)
-    b.registerToolResultRenderer("three", Stub)
-
-    purgeToolResultRenderersForPlugin("plugin-a")
-
-    expect(getToolResultRenderer("one")).toBeUndefined()
-    expect(getToolResultRenderer("two")).toBeUndefined()
-    expect(getToolResultRenderer("three")?.pluginId).toBe("plugin-b")
   })
 })
 

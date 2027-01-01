@@ -1,16 +1,19 @@
 /**
  * Plugin Message Part Renderer Registry.
  *
- * Holds the live map from `part.type` → plugin-supplied React component.
- * Kept separate from the per-plugin `createMessagePartAPI` factory so the
- * registry has a single module identity and tests can introspect / reset it
- * without going through the plugin layer.
+ * Maps `part.type` to the plugin component that draws it. Kept separate from
+ * the per-plugin `createMessagePartAPI` factory so the registry has a single
+ * module identity. Who owns a registration, and which one a type resolves to,
+ * is `createOwnedRegistry`'s contract, shared with `tool-result-renderers.ts`.
  *
- * Pattern mirrors `lib/artifacts/renderer-registry.ts` (used by
- * `registerArtifactRenderer`) so the two extension surfaces feel the same.
+ * A component reads it through `useMessagePartRenderer(partType)`.
  */
 
 import type React from "react"
+import {
+  createOwnedRegistry,
+  type DeclaredRegistration,
+} from "@/lib/plugin/registries/owned-registry"
 import type {
   MessagePartRendererEntry,
   MessagePartRendererProps,
@@ -20,80 +23,49 @@ export type {
   MessagePartRendererProps,
 } from "@cognia/plugin-contract/lib/plugin/api/message-part-renderers"
 
-const registry = new Map<string, MessagePartRendererEntry>()
-const listeners = new Set<() => void>()
-let revision = 0
+const registry = createOwnedRegistry<MessagePartRendererEntry>("message-part-renderers")
 
-function notify(): void {
-  revision += 1
-  for (const l of listeners) l()
-}
-
-/**
- * Register a renderer for `type`. The latest registration for a given type
- * wins; the previous entry is returned to the unregister callback so it can
- * be restored on hot-reload. Caller-side cleanup is preferred via the
- * returned `unregister`.
- */
+/** Register a renderer at runtime. The returned callback ends this registration only. */
 export function registerMessagePartRenderer(
   pluginId: string,
   type: string,
   component: React.ComponentType<MessagePartRendererProps>
 ): () => void {
-  const prior = registry.get(type)
-  registry.set(type, { pluginId, type, component })
-  notify()
-  return () => {
-    const current = registry.get(type)
-    if (current && current.component === component && current.pluginId === pluginId) {
-      if (prior && prior.pluginId !== pluginId) {
-        registry.set(type, prior)
-      } else {
-        registry.delete(type)
-      }
-      notify()
-    }
-  }
+  return registry.register(pluginId, type, { pluginId, type, component })
 }
 
-/** Look up a renderer by part type. Returns `undefined` when none registered. */
+/** Put the renderers in the plugin's manifest in place of the ones it declared before. */
+export function declareMessagePartRenderers(
+  pluginId: string,
+  renderers: ReadonlyArray<Pick<MessagePartRendererEntry, "type" | "component">>
+): DeclaredRegistration[] {
+  return registry.declare(
+    pluginId,
+    renderers.map(({ type, component }) => ({ key: type, value: { pluginId, type, component } }))
+  )
+}
+
+/** The renderer a part type resolves to. The same object until that changes. */
 export function getMessagePartRenderer(type: string): MessagePartRendererEntry | undefined {
   return registry.get(type)
 }
 
+/** Hear that one part type resolves to another renderer, or to none. */
+export function subscribeToMessagePartRenderer(type: string, listener: () => void): () => void {
+  return registry.subscribeKey(type, listener)
+}
+
 /** Drop every registration owned by `pluginId`. */
 export function clearMessagePartRenderersForPlugin(pluginId: string): void {
-  let mutated = false
-  for (const [type, entry] of registry) {
-    if (entry.pluginId === pluginId) {
-      registry.delete(type)
-      mutated = true
-    }
-  }
-  if (mutated) notify()
+  registry.removeByPlugin(pluginId)
 }
 
 /** Clear every renderer. Used by tests. */
 export function clearAllMessagePartRenderers(): void {
-  if (registry.size === 0) return
   registry.clear()
-  notify()
 }
 
-/** Snapshot of the registry for inspection (sorted by type). */
+/** What every claimed type resolves to, sorted by type. */
 export function listMessagePartRenderers(): MessagePartRendererEntry[] {
-  return [...registry.values()].sort((a, b) => a.type.localeCompare(b.type))
-}
-
-/** Subscribe to registry mutations. Returns an unsubscribe. */
-export function subscribeMessagePartRenderers(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
-
-/** Monotonic counter bumped on every mutation — for `useSyncExternalStore`. */
-export function getMessagePartRenderersRevision(): number {
-  return revision
+  return registry.list().sort((a, b) => a.type.localeCompare(b.type))
 }

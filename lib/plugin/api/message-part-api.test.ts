@@ -1,7 +1,8 @@
 /**
  * @jest-environment node
  */
-import { createMessagePartAPI, purgeMessagePartRenderersForPlugin } from "./message-part-api"
+import { memo } from "react"
+import { createMessagePartAPI } from "./message-part-api"
 import { clearAllMessagePartRenderers, getMessagePartRenderer } from "./message-part-renderers"
 
 import { initializePluginPermissions, clearAllPluginApiPermissions } from "./permission-api"
@@ -82,20 +83,14 @@ describe("createMessagePartAPI", () => {
   })
 })
 
-describe("purgeMessagePartRenderersForPlugin", () => {
-  it("drops every renderer the plugin had registered", () => {
-    const apiA = createMessagePartAPI("plugin-a")
-    const apiB = createMessagePartAPI("plugin-b")
-    apiA.registerPartRenderer("a-1", Stub)
-    apiA.registerPartRenderer("a-2", Stub)
-    apiB.registerPartRenderer("b-1", Stub)
-
-    purgeMessagePartRenderersForPlugin("plugin-a")
-
-    expect(getMessagePartRenderer("a-1")).toBeUndefined()
-    expect(getMessagePartRenderer("a-2")).toBeUndefined()
-    expect(getMessagePartRenderer("b-1")).toBeDefined()
-  })
+it("takes a memo component and refuses a value that is not one, naming the call", () => {
+  const api = createMessagePartAPI("plugin-a")
+  api.registerPartRenderer("weather", memo(Stub))
+  expect(getMessagePartRenderer("weather")).toBeDefined()
+  expect(() => api.registerPartRenderer("news", undefined as never)).toThrow(
+    /^messagePart\.registerPartRenderer\("news"\): the component is not a React component: .* got undefined$/
+  )
+  expect(getMessagePartRenderer("news")).toBeUndefined()
 })
 
 it("R11 registration supplies the synchronous cold refusal policy", async () => {

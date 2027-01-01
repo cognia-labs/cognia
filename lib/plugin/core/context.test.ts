@@ -2813,9 +2813,9 @@ describe("createPluginContext", () => {
         disabled,
       } as never)
       try {
-        const { getContextMenuSnapshot } = await import("@/lib/plugin/context-menu/registry")
+        const { listContextMenuItemsForZone } = await import("@/lib/plugin/context-menu/registry")
         await Promise.resolve()
-        const predicate = getContextMenuSnapshot().find(
+        const predicate = listContextMenuItemsForZone("canvas").find(
           (row) => row.id === `${plugin.manifest.id}:r11`
         )!.item.disabled
         if (typeof predicate !== "function")
@@ -2830,6 +2830,33 @@ describe("createPluginContext", () => {
         off()
         restore()
       }
+    })
+    it("answers a click with the registration of an id that stands, and with that one only", async () => {
+      const context = createPluginContext(
+        createMockPlugin({ manifest: { ...mockManifest, id: "cm-twice" } }),
+        mockManager
+      )
+      const clicked: string[] = []
+      const register = (label: string) =>
+        context.contextMenu.register({
+          id: "x",
+          label,
+          onClick: () => void clicked.push(label),
+        } as never)
+      const click = () => window.dispatchEvent(new CustomEvent("plugin-context-menu:cm-twice:x"))
+
+      const endFirst = register("First")
+      const endSecond = register("Second")
+      const { getContextMenuItem } = await import("@/lib/plugin/context-menu/registry")
+      await Promise.resolve()
+      expect(getContextMenuItem("cm-twice:x")?.item.label).toBe("Second")
+      click()
+      endSecond()
+      click()
+      endFirst()
+      click()
+      expect(clicked).toEqual(["Second", "First"])
+      expect(getContextMenuItem("cm-twice:x")).toBeUndefined()
     })
     it("should have register methods", () => {
       const plugin = createMockPlugin()
@@ -6331,8 +6358,10 @@ describe("F2 retained plugin instance exposure", () => {
       dispose()
       await Promise.resolve()
       await Promise.resolve()
-      const { getContextMenuSnapshot } = await import("@/lib/plugin/context-menu/registry")
-      expect(getContextMenuSnapshot().find((r) => r.id === "cm-race:ephemeral")).toBeUndefined()
+      const { listContextMenuItemsForZone } = await import("@/lib/plugin/context-menu/registry")
+      expect(
+        listContextMenuItemsForZone("canvas").find((r) => r.id === "cm-race:ephemeral")
+      ).toBeUndefined()
       expect(mockInvoke).not.toHaveBeenCalledWith("plugin_context_menu_register", expect.anything())
       expect(mockInvoke).not.toHaveBeenCalledWith(
         "plugin_context_menu_unregister",

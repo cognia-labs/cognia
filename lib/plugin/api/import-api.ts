@@ -34,12 +34,14 @@ export function createImportAPI(pluginId: string): PluginImportAPI {
   const api: PluginImportAPI = {
     registerImporter: <T = unknown>(importer: CustomImporter<T>) => {
       const importerId = `${pluginId}:${importer.id}`
-      customImporters.set(importerId, {
+      const registration = {
         ownerPluginId: pluginId,
         importer: { ...importer, id: importerId } as CustomImporter,
-      })
+      }
+      customImporters.set(importerId, registration)
       logger.info(`Registered importer: ${importer.name}`)
       return () => {
+        if (customImporters.get(importerId) !== registration) return
         customImporters.delete(importerId)
         logger.info(`Unregistered importer: ${importer.name}`)
       }

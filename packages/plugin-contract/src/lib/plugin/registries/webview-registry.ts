@@ -70,12 +70,12 @@ export function registerWebview(webview: ResolvedPluginWebview): () => void {
   webviews.set(key, webview)
   emit()
   return () => {
-    if (webviews.delete(key)) {
-      posters.delete(key)
-      inboundListeners.delete(key)
-      webviewStates.delete(key)
-      emit()
-    }
+    if (webviews.get(key) !== webview) return
+    webviews.delete(key)
+    posters.delete(key)
+    inboundListeners.delete(key)
+    webviewStates.delete(key)
+    emit()
   }
 }
 

@@ -1,10 +1,9 @@
-import { forwardRef, lazy, memo } from "react"
+import { memo } from "react"
 import {
   clearAllLinkMatchers,
   clearLinkMatchersForPlugin,
   getLinkMatcher,
   getLinkMatchersRevision,
-  isLinkMatcherComponent,
   isValidLinkMatcherPattern,
   listLinkMatchers,
   registerLinkMatcher,
@@ -156,14 +155,13 @@ it("validates metadata and component types before mutation", () => {
   expect(isValidLinkMatcherPattern("github.com/**")).toBe(true)
 })
 
-it("accepts React component wrappers but not DOM tags, elements, or arbitrary objects", () => {
-  expect(isLinkMatcherComponent(component)).toBe(true)
-  expect(isLinkMatcherComponent(memo(component))).toBe(true)
-  expect(isLinkMatcherComponent(forwardRef(component))).toBe(true)
-  expect(isLinkMatcherComponent(lazy(async () => ({ default: component })))).toBe(true)
-  for (const invalid of ["a", {}, null, { $$typeof: Symbol.for("react.element") }]) {
-    expect(isLinkMatcherComponent(invalid)).toBe(false)
-  }
+it("accepts a wrapped component and refuses anything that is not one before it registers", () => {
+  const off = registerLinkMatcher("p", def({ component: memo(component) }))
+  off()
+  expect(() => registerLinkMatcher("p", def({ component: "a" as never }))).toThrow(
+    /is not a React component/
+  )
+  expect(listLinkMatchers()).toEqual([])
 })
 
 it("handles many ambiguous wildcards without exponential regex backtracking", () => {

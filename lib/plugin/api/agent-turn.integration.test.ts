@@ -7,7 +7,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { deleteSession, getSession, updateEngineSession } from "@/lib/db/sessions"
 import { withInvalidatedTranscript } from "@/lib/chat/engine-session"
-import { clearMessages, deleteStoredMessage, listMessages, truncateAfter } from "@/lib/db/messages"
+import { clearMessages, deleteStoredMessage, listMessages, truncateThread } from "@/lib/db/messages"
 import { prepareTranscriptRuntimeSend } from "@/hooks/chat/agent-chat-send-options"
 import { hasCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
@@ -319,7 +319,7 @@ it.each(["clear", "delete", "truncate", "missing-row"])(
     const [user] = await listMessages(session.id)
     if (removal === "clear") await clearMessages(session.id)
     else if (removal === "delete") await deleteStoredMessage(user.id)
-    else if (removal === "truncate") await truncateAfter(session.id, user.id, { inclusive: true })
+    else if (removal === "truncate") await truncateThread(session.id, user.id, {}, [user.id])
     else await getDb().messages.delete(user.id)
     jest.mocked(runAndCaptureAssistantReply).mockClear()
     await expect(runPluginAgentTurn(request, options)).rejects.toMatchObject({
@@ -970,7 +970,7 @@ it.each(["clear", "delete", "truncate"])(
     const result = await runPluginAgentTurn(request, options)
     if (kind === "clear") await clearMessages(result.sessionId)
     else if (kind === "delete") await deleteStoredMessage(result.messageId!)
-    else await truncateAfter(result.sessionId, result.messageId!, { inclusive: true })
+    else await truncateThread(result.sessionId, result.messageId!, {}, [result.messageId!])
     expect(JSON.stringify(await getDb().sharedRunJournals.toArray())).not.toContain(
       "Deleted content"
     )

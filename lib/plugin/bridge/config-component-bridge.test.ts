@@ -1,3 +1,6 @@
+import { Component, createElement, memo } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { bindPluginCallbacks } from "@/lib/plugin/core/invocation-identity"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   __resetConfigComponentBridgeForTesting,
@@ -24,15 +27,37 @@ describe("config-component-bridge", () => {
   it("loads, caches, and invalidates a contained component", async () => {
     const Config = () => null
     const importer = jest.fn(async () => ({ Config }))
-    await expect(loadConfigComponent(manifest(), "/plugins/config", { importer })).resolves.toBe(
-      Config
-    )
-    await loadConfigComponent(manifest(), "/plugins/config", { importer })
+    const loaded = await loadConfigComponent(manifest(), "/plugins/config", { importer })
+    expect(loaded).toEqual(expect.any(Function))
+    expect(await loadConfigComponent(manifest(), "/plugins/config", { importer })).toBe(loaded)
     expect(importer).toHaveBeenCalledTimes(1)
     expect(importer).toHaveBeenCalledWith("/plugins/config/dist/config.js")
 
     invalidateConfigComponentForPlugin("config-plugin")
     expect(peekConfigComponent("config-plugin")).toBeUndefined()
+  })
+
+  it.each([
+    [
+      "class",
+      class Config extends Component {
+        render() {
+          return createElement("p", null, "settings")
+        }
+      },
+    ],
+    [
+      "memo",
+      memo(function Config() {
+        return createElement("p", null, "settings")
+      }),
+    ],
+  ])("draws a %s export as the plugin manager imports it", async (_form, Config) => {
+    const Loaded = await loadConfigComponent(manifest(), "/plugins/config", {
+      importer: async () => bindPluginCallbacks("config-plugin", { Config }),
+    })
+    const props = { config: {}, onSave: async () => {}, pluginId: "config-plugin" }
+    expect(renderToStaticMarkup(createElement(Loaded!, props))).toBe("<p>settings</p>")
   })
 
   it("rejects traversal before invoking the importer", async () => {

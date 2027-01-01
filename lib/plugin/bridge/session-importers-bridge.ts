@@ -17,6 +17,7 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin
 import type { PluginSessionImporterDef } from "@cognia/plugin-contract/types/plugin/plugin-session-importer"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createDescribedPythonContribution,
   isPythonBackedContribution,
@@ -57,6 +58,8 @@ function validateDef(def: PluginSessionImporterDef, pluginType: string | undefin
   return null
 }
 
+const declared = createDeclaredHandles("session-importers-bridge")
+
 export async function registerSessionImportersForPlugin(
   manifest: PluginManifest,
   installRoot: string,
@@ -68,9 +71,7 @@ export async function registerSessionImportersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior registry entries on re-enable so a re-registration replaces
-  // cleanly (importers are stateless, so this is the whole teardown).
-  unregisterSessionSourcesByPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: SessionImportersBridgeError[] = []
@@ -113,7 +114,7 @@ export async function registerSessionImportersForPlugin(
       }
       // The manifest declaration is authoritative for the id; the registry
       // namespaces it as `${pluginId}:${def.id}`.
-      registerSessionSource({ ...built, id: def.id }, { pluginId })
+      declared.add(pluginId, registerSessionSource({ ...built, id: def.id }, { pluginId }))
       registered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -130,5 +131,6 @@ export async function registerSessionImportersForPlugin(
 
 /** Drop every session source contributed by `pluginId`. */
 export function unregisterSessionImportersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   unregisterSessionSourcesByPlugin(pluginId)
 }

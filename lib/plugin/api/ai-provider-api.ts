@@ -232,6 +232,7 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
       }
 
       return () => {
+        if (customProviders.get(providerId) !== scopedProvider) return
         customProviders.delete(providerId)
         unregisterProvider(providerId)
         refreshAllPackWarnings()

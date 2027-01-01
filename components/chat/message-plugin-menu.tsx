@@ -29,7 +29,11 @@ export interface MessagePluginItemTarget {
 export interface MessagePluginItem {
   id: string
   label: string
-  disabled: boolean
+  /**
+   * Asked of the plugin each time it is read. The items are made with the
+   * message, which may be drawn long before its menu opens.
+   */
+  readonly disabled: boolean
   run: () => void
 }
 
@@ -50,7 +54,9 @@ export function useMessagePluginItems({
     return entries.map((entry) => ({
       id: entry.id,
       label: entry.item.label,
-      disabled: isContextMenuItemDisabled(entry, context),
+      get disabled() {
+        return isContextMenuItemDisabled(entry, context)
+      },
       run: () => firePluginContextMenuItem(entry, context),
     }))
   }, [entries, messageId, sessionId, selection])

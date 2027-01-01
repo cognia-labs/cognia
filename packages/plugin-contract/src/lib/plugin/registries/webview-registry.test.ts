@@ -56,6 +56,17 @@ describe("webview-registry", () => {
     expect(getWebviewSnapshot().map((w) => w.pluginId)).toEqual(["q"])
   })
 
+  it("a replaced webview's disposer leaves the one that replaced it", () => {
+    const disposeFirst = registerWebview(wv())
+    const disposeSecond = registerWebview(wv({ srcDoc: "<p></p>" }))
+    setWebviewState("p:dash", { tab: 1 })
+    disposeFirst()
+    expect(getWebview("p:dash")?.srcDoc).toBe("<p></p>")
+    expect(getWebviewState("p:dash")).toEqual({ tab: 1 })
+    disposeSecond()
+    expect(getWebview("p:dash")).toBeUndefined()
+  })
+
   it("notifies subscribers", async () => {
     let calls = 0
     const unsub = subscribeWebviews(() => calls++)

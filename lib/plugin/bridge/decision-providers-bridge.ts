@@ -38,6 +38,7 @@ import {
   clearDecisionProvidersForPlugin,
   registerPluginDecisionProvider,
 } from "@/lib/plugin/api/decisions-api"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createDescribedPythonContribution,
   isPythonBackedContribution,
@@ -161,9 +162,11 @@ async function resolveJsProvider(
   }
 }
 
+const declared = createDeclaredHandles("decision-bridge")
+
 /**
- * Register every provider in `manifest.decisionProviders[]`. Idempotent per
- * plugin: prior registrations are cleared first.
+ * Register every provider in `manifest.decisionProviders[]`. A second call
+ * replaces what the first one registered.
  */
 export async function registerDecisionProvidersForPlugin(
   manifest: PluginManifest,
@@ -174,7 +177,7 @@ export async function registerDecisionProvidersForPlugin(
   const defs = manifest.decisionProviders ?? []
   if (defs.length === 0) return { registered: 0, errors: [] }
 
-  clearDecisionProvidersForPlugin(pluginId)
+  declared.endAll(pluginId)
   const importer = options.importer ?? DEFAULT_IMPORTER
   const describe = options.describePython ?? createDescribedPythonContribution
   const errors: DecisionProvidersBridgeError[] = []
@@ -194,7 +197,7 @@ export async function registerDecisionProvidersForPlugin(
       const provider = isPythonBackedContribution(def, manifest.type)
         ? await resolvePythonProvider(def, pluginId, describe)
         : await resolveJsProvider(def, pluginId, installRoot, importer)
-      registerPluginDecisionProvider(pluginId, provider)
+      declared.add(pluginId, registerPluginDecisionProvider(pluginId, provider).unregister)
       registered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -207,5 +210,6 @@ export async function registerDecisionProvidersForPlugin(
 
 /** Plugin-disable hook — drop every decision provider the plugin contributed. */
 export function unregisterDecisionProvidersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   clearDecisionProvidersForPlugin(pluginId)
 }

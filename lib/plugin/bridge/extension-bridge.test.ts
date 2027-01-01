@@ -65,6 +65,17 @@ describe("extension-bridge", () => {
     ).toBe("<button>Action</button>")
   })
 
+  it("registers a memo export", async () => {
+    const ComposerAction = React.memo(function Action() {
+      return React.createElement("button", null, "Action")
+    })
+    const result = await registerExtensionsForPlugin(manifest, "/plugins/declarative-extension", {
+      importer: async () => ({ ComposerAction }),
+      hasPermission: () => true,
+    })
+    expect(result).toEqual({ registered: 1, errors: [] })
+  })
+
   it("reports missing exports without registering a partial contribution", async () => {
     const result = await registerExtensionsForPlugin(manifest, "/plugins/declarative-extension", {
       importer: async () => ({}),
@@ -72,7 +83,7 @@ describe("extension-bridge", () => {
     })
 
     expect(result.registered).toBe(0)
-    expect(result.errors[0]?.message).toContain('has no React export named "ComposerAction"')
+    expect(result.errors[0]?.message).toContain('export "ComposerAction" is not a React component')
     expect(getPluginExtensions(manifest.id)).toEqual([])
   })
 

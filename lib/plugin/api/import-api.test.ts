@@ -90,6 +90,24 @@ describe("createImportAPI", () => {
     expect(api.getCustomImporters()).toHaveLength(0)
   })
 
+  it("a replaced importer's disposer leaves the one that replaced it", () => {
+    const api = createImportAPI("p1")
+    const importer = {
+      id: "md",
+      name: "First",
+      description: "md",
+      format: "markdown",
+      extensions: ["md"],
+      import: () => ({ success: true }),
+    }
+    const disposeFirst = api.registerImporter(importer)
+    const disposeSecond = api.registerImporter({ ...importer, name: "Second" })
+    disposeFirst()
+    expect(api.getCustomImporters().map(({ name }) => name)).toEqual(["Second"])
+    disposeSecond()
+    expect(api.getCustomImporters()).toEqual([])
+  })
+
   it("finds and deduplicates importer owners by extension or MIME type", () => {
     const api = createImportAPI("office")
     api.registerImporter({

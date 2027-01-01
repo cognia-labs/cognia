@@ -9341,11 +9341,8 @@ export class PluginManager {
     // Drop the prompt slots it declared through `ctx.prompts.register`
     // (ADR-0236). The user's overrides stay and are listed as unavailable.
     unregisterPluginPrompts(pluginId)
-    // Async module-bridge capabilities — drop every contribution. Includes
-    // message renderers, which the standalone `purgeMessagePartRenderersForPlugin`
-    // call previously handled (the bridge unregister calls the same
-    // `clearMessagePartRenderersForPlugin`, so this is behaviour-identical),
-    // plus the 6 bridges whose disable cleanup was never wired before.
+    // Async module-bridge capabilities — drop every contribution, including
+    // what the plugin registered at runtime in the same registries.
     for (const cap of MODULE_BRIDGE_CAPABILITY_KEYS) {
       if (cap !== "scheduler") await MODULE_BRIDGE_CAPABILITIES[cap].unregister(pluginId)
     }

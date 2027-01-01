@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { registerViewsForPlugin, unregisterViewsForPlugin } from "./view-bridge"
 import { getViewSnapshot, __resetViewsForTesting } from "@/lib/plugin/registries/tree-view-registry"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
@@ -63,6 +64,25 @@ describe("view-bridge", () => {
     )
     const [v] = getViewSnapshot()
     expect(v.kind).toBe("react")
+  })
+
+  it("takes a memo component and refuses a value that is not one", async () => {
+    const importer = async () => ({ Panel: memo(ReactView), Broken: {} })
+    const result = await registerViewsForPlugin(
+      manifest([
+        { id: "p1", containerId: "c", type: "react", entry: "v.js", export: "Panel" },
+        { id: "p2", containerId: "c", type: "react", entry: "v.js", export: "Broken" },
+      ]),
+      "/root",
+      { importer }
+    )
+    expect(getViewSnapshot().map(({ viewId }) => viewId)).toEqual(["p1"])
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        viewId: "p2",
+        message: expect.stringMatching(/^entry "v\.js" export "Broken" is not a React component/),
+      }),
+    ])
   })
 
   it("records an error for a missing export and keeps going", async () => {

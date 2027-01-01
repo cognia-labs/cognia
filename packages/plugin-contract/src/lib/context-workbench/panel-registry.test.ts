@@ -114,6 +114,15 @@ describe("context panel registry", () => {
     expect(registry.resolve(resource)).toEqual([])
   })
 
+  it("a disposer that already ran leaves a later panel with the same id", () => {
+    const registry = createContextPanelRegistry()
+    const dispose = registry.register(panel("one"))
+    dispose()
+    registry.register(panel("one"))
+    dispose()
+    expect(registry.get("one")).toBeDefined()
+  })
+
   it("notifies subscribers only for effective registry changes", () => {
     const registry = createContextPanelRegistry()
     const listener = jest.fn()

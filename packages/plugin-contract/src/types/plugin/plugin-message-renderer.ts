@@ -1,10 +1,9 @@
 /**
  * Type contracts for plugin-contributed message-part renderers.
  *
- * The host already maintains a full renderer registry in
- * `lib/plugin/api/message-part-renderers.ts` — the gap addressed here is
- * exposing it on the plugin context (`ctx.renderer.registerMessagePart`)
- * and via the manifest (`manifest.messageRenderers[]`).
+ * The host keeps the registry in `lib/plugin/api/message-part-renderers.ts`.
+ * A plugin adds to it through `manifest.messageRenderers[]` or, at runtime,
+ * through `ctx.messagePart.registerPartRenderer`.
  *
  * Granularity is intentionally **per-part**, not per-message. Plugins
  * register a React component keyed on the `part.type` string carried inside
@@ -15,28 +14,26 @@
  * Permission gate: `extension:ui` (via the existing UI extension permission).
  */
 
-import type React from "react"
-import type { MessagePartRendererProps } from "../../lib/plugin/api/message-part-renderers"
-
 export type { MessagePartRendererProps } from "../../lib/plugin/api/message-part-renderers"
 
 /**
  * One renderer contribution in `manifest.messageRenderers[]`. Lazy factory
- * shape — `entry` is dynamic-imported only when the host first encounters
- * a message part of the declared `partType`.
+ * shape — `entry` is dynamic-imported once, when the host first draws a
+ * message part of the declared `partType`.
  */
 export interface PluginMessageRendererDef {
   /**
-   * The `part.type` string this renderer claims. Must be unique across all
-   * enabled plugins; later registrations replace earlier ones (the registry
-   * already records the prior entry so it can be restored on disable).
+   * The `part.type` string this renderer claims, and its identity: a manifest
+   * may claim a type once. When several enabled plugins claim the same type,
+   * the one registered last draws it until it is disabled. A renderer this
+   * plugin registers at runtime is used before the one in its manifest.
    */
   partType: string
   /** Relative path inside the plugin install root. */
   entry: string
   /**
-   * Named export on the entry module — must resolve to a
-   * `React.ComponentType<MessagePartRendererProps>`.
+   * Named export on the entry module: a React component taking
+   * `MessagePartRendererProps` (function, class, memo, forwardRef or lazy).
    */
   export: string
   /**
@@ -44,16 +41,3 @@ export interface PluginMessageRendererDef {
    */
   label?: string
 }
-
-/**
- * Handle returned by `ctx.renderer.registerMessagePart(...)`. Calling
- * `unregister()` is idempotent; the host already unregisters on plugin
- * disable.
- */
-export interface PluginMessageRendererRegistration {
-  partType: string
-  unregister(): void
-}
-
-/** Re-exported for ergonomic plugin imports. */
-export type PluginMessageRendererComponent = React.ComponentType<MessagePartRendererProps>

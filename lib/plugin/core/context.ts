@@ -18,6 +18,7 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { saveExport } from "@/lib/files/save-export"
 import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
+import type { PluginContextMenuEntry } from "@/lib/plugin/context-menu/registry"
 import { isPluginShortcutAvailable } from "@/lib/plugin/shortcuts/plugin-shortcut-bridge"
 import {
   bindPluginCallbacks,
@@ -3167,12 +3168,14 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
       // menu, workflow canvas menu, …) read items per zone via
       // `usePluginContextMenuItems` and dispatch the CustomEvent below.
       let unregisterRenderer: (() => void) | null = null
+      const entry: PluginContextMenuEntry = { id, pluginId, item: { ...item, id } }
+      let registered = (): PluginContextMenuEntry | undefined => entry
       let disposed = false
       import("@/lib/plugin/context-menu/registry")
-        .then(({ registerContextMenuItem, unregisterContextMenuItem }) => {
+        .then(({ registerContextMenuItem, getContextMenuItem }) => {
           if (disposed) return
-          registerContextMenuItem({ id, pluginId, item: { ...item, id } })
-          unregisterRenderer = () => unregisterContextMenuItem(id)
+          unregisterRenderer = registerContextMenuItem(entry)
+          registered = () => getContextMenuItem(id)
         })
         .catch((error) =>
           recordSilentFailure(
@@ -3190,7 +3193,7 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
       if (isTauri()) {
         invoke("plugin_context_menu_register", {
           pluginId,
-          item: { ...item, id },
+          item: entry.item,
         }).catch((error) =>
           recordSilentFailure(
             pluginId,
@@ -3204,8 +3207,10 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
         )
       }
 
+      // The event names the id, and an id that is registered again has a
+      // listener per registration. Only the one the menu shows answers.
       const handler = ((e: CustomEvent<ContextMenuClickContext>) => {
-        item.onClick(e.detail)
+        if (registered() === entry) item.onClick(e.detail)
       }) as EventListener
 
       window.addEventListener(`plugin-context-menu:${id}`, handler)
@@ -3216,7 +3221,7 @@ function createContextMenuAPI(pluginId: string): PluginContextMenuAPI {
         window.removeEventListener(`plugin-context-menu:${id}`, handler)
         unregisterRenderer?.()
         unregisterRenderer = null
-        if (isTauri()) {
+        if (isTauri() && (registered() ?? entry) === entry) {
           invoke("plugin_context_menu_unregister", { pluginId, itemId: id }).catch((error) =>
             recordSilentFailure(
               pluginId,

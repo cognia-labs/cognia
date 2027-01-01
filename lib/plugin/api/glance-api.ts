@@ -7,8 +7,9 @@
 //      (`glancePluginModules`, `lib/glance/plugin-registry.ts`) as
 //      `plugin:<pluginId>:<id>`, so two plugins can use the same local id.
 //   2. `register` declares a module at runtime (the imperative twin of
-//      `manifest.glanceModules[]`); its disposer removes it again, or puts
-//      back the manifest's declaration when the manifest declares the same id.
+//      `manifest.glanceModules[]`). Declarations of one id are kept side by
+//      side (`owned-registry.ts`); the host's registry holds the one in use,
+//      so ending one shows whichever still stands.
 //   3. `update` publishes data by local id; `onVisibilityChange` tells the
 //      plugin when a module is on screen in any glance build.
 //   4. The registry sanitizes and caps everything, and throws a
@@ -18,8 +19,8 @@
 // Lifecycle: every disposer is enrolled through the injected `track` (the
 // plugin's disposable scope), and the disable teardown drops every module
 // of the plugin through the `glance` overlay capability
-// (`capability-bridge-map.ts` → `unregisterAllByPlugin`), so a disabled
-// plugin leaves nothing behind even when the resource ledger is off.
+// (`capability-bridge-map.ts` → `unregisterGlanceModulesByPlugin`), so a
+// disabled plugin leaves nothing behind even when the resource ledger is off.
 //
 // Capability gating: without the `"glance"` capability every call is a
 // warn-once no-op, exactly like `ctx.tray`.
@@ -35,9 +36,47 @@ import type {
   PluginGlanceModuleInput,
 } from "@cognia/plugin-contract/types/plugin/index"
 import { pluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
-import { isGlancePluginLocalId, type GlancePluginModuleDef } from "@/lib/glance/plugin-data"
+import { isGlancePluginLocalId } from "@/lib/glance/plugin-data"
 import { GlancePluginModuleError, glancePluginModules } from "@/lib/glance/plugin-registry"
+import { createOwnedRegistry } from "@/lib/plugin/registries/owned-registry"
 import { recordSilentFailure } from "../contracts/diagnostics-store"
+
+const declarations = createOwnedRegistry<PluginGlanceModuleInput>("glance")
+
+function declareModule(
+  pluginId: string,
+  module: PluginGlanceModuleInput,
+  fromManifest: boolean
+): () => void {
+  // First, because it throws for a declaration that cannot be a module or is
+  // past the per-plugin limit, and then nothing may be kept.
+  const entryId = glancePluginModules.register(pluginId, module)
+  const end = declarations.register(pluginId, entryId, module, fromManifest)
+  const showStanding = () => {
+    const standing = declarations.get(entryId)
+    if (standing) glancePluginModules.register(pluginId, standing)
+    else glancePluginModules.unregister(entryId)
+  }
+  if (declarations.get(entryId) !== module) showStanding()
+  return () => {
+    end()
+    showStanding()
+  }
+}
+
+/** Declare a module of `manifest.glanceModules[]`. */
+export function registerManifestGlanceModule(
+  pluginId: string,
+  module: PluginGlanceModuleInput
+): void {
+  declareModule(pluginId, module, true)
+}
+
+/** Drop every module of a plugin, from its manifest and from `ctx.glance`. */
+export function unregisterGlanceModulesByPlugin(pluginId: string): void {
+  declarations.removeByPlugin(pluginId)
+  glancePluginModules.unregisterAllByPlugin(pluginId)
+}
 
 export interface CreateGlanceAPIArgs {
   pluginId: string
@@ -57,11 +96,6 @@ export function createGlanceAPI({
 }: CreateGlanceAPIArgs): PluginGlanceAPI {
   if (!capabilities.includes("glance")) return noopGlanceAPI(pluginId)
 
-  /** The live runtime registration per local id; older ones are superseded. */
-  const owner = new Map<string, symbol>()
-  /** What the registry held for an id before this plugin first registered it at runtime. */
-  const baseline = new Map<string, GlancePluginModuleDef | null>()
-
   function enrol(dispose: () => void, label: string): () => void {
     let disposed = false
     const once = () => {
@@ -76,32 +110,8 @@ export function createGlanceAPI({
     }
   }
 
-  function register(module: PluginGlanceModuleInput): () => void {
-    const localId = (module as { id?: unknown } | null | undefined)?.id
-    const entryId = isGlancePluginLocalId(localId) ? pluginEntryId(pluginId, localId) : null
-    const previous = entryId ? (glancePluginModules.get(entryId)?.def ?? null) : null
-
-    // Throws GlancePluginModuleError for an invalid declaration or past the
-    // per-plugin limit, before any local bookkeeping happens.
-    const registered = glancePluginModules.register(pluginId, module)
-    const id = localId as string
-    if (!owner.has(id)) baseline.set(id, previous)
-    const token = Symbol(id)
-    owner.set(id, token)
-
-    return enrol(() => {
-      // A newer `register` of the same id governs it now.
-      if (owner.get(id) !== token) return
-      owner.delete(id)
-      const restore = baseline.get(id) ?? null
-      baseline.delete(id)
-      // The plugin was already torn down (disable dropped every module):
-      // nothing to remove, and nothing may be resurrected.
-      if (!glancePluginModules.get(registered)) return
-      if (restore) glancePluginModules.register(pluginId, restore)
-      else glancePluginModules.unregister(registered)
-    }, `ctx.glance.register:${id}`)
-  }
+  const register = (module: PluginGlanceModuleInput): (() => void) =>
+    enrol(declareModule(pluginId, module, false), `ctx.glance.register:${module.id}`)
 
   function update(moduleId: string, data: PluginGlanceModuleData | null): void {
     glancePluginModules.update(pluginId, moduleId, data)

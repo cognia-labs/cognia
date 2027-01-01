@@ -378,6 +378,25 @@ describe("Export API", () => {
       expect(exporters[0].name).toBe("Custom Format")
     })
 
+    it("leaves the exporter that replaced it when a disposer runs late", () => {
+      const api = createExportAPI(testPluginId)
+      const exporter: CustomExporter = {
+        id: "custom-format",
+        name: "First",
+        description: "A custom export format",
+        format: "custom",
+        extension: "custom",
+        mimeType: "application/custom",
+        export: async () => "content",
+      }
+      const disposeFirst = api.registerExporter(exporter)
+      const disposeSecond = api.registerExporter({ ...exporter, name: "Second" })
+      disposeFirst()
+      expect(api.getCustomExporters().map(({ name }) => name)).toEqual(["Second"])
+      disposeSecond()
+      expect(api.getCustomExporters()).toEqual([])
+    })
+
     it("should prefix exporter ID with plugin ID", () => {
       const api = createExportAPI(testPluginId)
 

@@ -15,8 +15,12 @@
  * item target". `undefined` targets every zone.
  */
 
-import { loggers } from "@cognia/logging"
-import { evaluateContextWhen } from "@/lib/plugin/context-keys/context-key-store"
+import {
+  evaluateContextWhen,
+  getContextKeySnapshot,
+  subscribeContextKeys,
+} from "@/lib/plugin/context-keys/context-key-store"
+import { createOwnedRegistry } from "@/lib/plugin/registries/owned-registry"
 import type {
   ContextMenuContext,
   ContextMenuItem,
@@ -29,52 +33,30 @@ export interface PluginContextMenuEntry {
   item: ContextMenuItem
 }
 
-const items = new Map<string, PluginContextMenuEntry>()
+const items = createOwnedRegistry<PluginContextMenuEntry>("context-menu")
 
-type Listener = () => void
-const listeners = new Set<Listener>()
-
-// `useSyncExternalStore`-stable snapshot.
-let snapshot: readonly PluginContextMenuEntry[] | null = null
-
-function emit(): void {
-  snapshot = null
-  if (listeners.size === 0) return
-  queueMicrotask(() => {
-    for (const fn of listeners) {
-      try {
-        fn()
-      } catch (err) {
-        loggers.plugin.warn("context-menu registry listener threw", { error: String(err) })
-      }
-    }
-  })
+interface ZoneView {
+  revision: number
+  contextKeys: unknown
+  entries: readonly PluginContextMenuEntry[]
 }
+const zoneViews = new Map<ContextMenuContext, ZoneView>()
 
-export function registerContextMenuItem(entry: PluginContextMenuEntry): void {
+/** Returns a disposer that ends this registration and no other one of the same id. */
+export function registerContextMenuItem(entry: PluginContextMenuEntry): () => void {
   if (!entry.id) throw new Error("registerContextMenuItem: id is required")
   if (!entry.pluginId) throw new Error("registerContextMenuItem: pluginId is required")
-  items.set(entry.id, entry)
-  emit()
+  return items.register(entry.pluginId, entry.id, entry)
 }
 
-export function unregisterContextMenuItem(id: string): boolean {
-  const removed = items.delete(id)
-  if (removed) emit()
-  return removed
+/** The item as it is registered now. */
+export function getContextMenuItem(id: string): PluginContextMenuEntry | undefined {
+  return items.get(id)
 }
 
-/** Bulk-remove every item tagged with `pluginId` (plugin disable/unload). */
-export function unregisterContextMenuItemsByPlugin(pluginId: string): number {
-  let removed = 0
-  for (const [id, entry] of items) {
-    if (entry.pluginId === pluginId) {
-      items.delete(id)
-      removed++
-    }
-  }
-  if (removed > 0) emit()
-  return removed
+/** Remove every item of `pluginId` (plugin disable/unload). */
+export function unregisterContextMenuItemsByPlugin(pluginId: string): void {
+  items.removeByPlugin(pluginId)
 }
 
 function targetsZone(item: ContextMenuItem, zone: ContextMenuContext): boolean {
@@ -82,29 +64,56 @@ function targetsZone(item: ContextMenuItem, zone: ContextMenuContext): boolean {
   return Array.isArray(item.when) ? item.when.includes(zone) : item.when === zone
 }
 
-/** Items targeting `zone` whose `whenExpr` state condition holds, in registration order. */
-export function listContextMenuItemsForZone(zone: ContextMenuContext): PluginContextMenuEntry[] {
-  return [...items.values()].filter(
-    (e) => targetsZone(e.item, zone) && evaluateContextWhen(e.item.whenExpr)
-  )
+/** Whether the item belongs in a menu of `zone` right now. */
+function applies({ item }: PluginContextMenuEntry, zone: ContextMenuContext): boolean {
+  return targetsZone(item, zone) && evaluateContextWhen(item.whenExpr)
 }
 
-/** Stable-snapshot read for `useSyncExternalStore` (all zones). */
-export function getContextMenuSnapshot(): readonly PluginContextMenuEntry[] {
-  if (!snapshot) snapshot = [...items.values()]
-  return snapshot
+/**
+ * The items a menu of `zone` shows right now: those that target it and whose
+ * `whenExpr` holds, in registration order. The same array until that changes,
+ * so it is a `useSyncExternalStore` snapshot.
+ */
+export function listContextMenuItemsForZone(
+  zone: ContextMenuContext
+): readonly PluginContextMenuEntry[] {
+  const revision = items.getRevision()
+  const contextKeys = getContextKeySnapshot()
+  const view = zoneViews.get(zone)
+  if (view && view.revision === revision && view.contextKeys === contextKeys) return view.entries
+  const entries = items.list().filter((entry) => applies(entry, zone))
+  const same =
+    view?.entries.length === entries.length &&
+    entries.every((entry, index) => entry === view.entries[index])
+  const next = { revision, contextKeys, entries: same ? view!.entries : entries }
+  zoneViews.set(zone, next)
+  return next.entries
 }
 
-export function subscribeContextMenuItems(fn: Listener): () => void {
-  listeners.add(fn)
+/**
+ * The item as it is registered now, if a menu of `zone` would still show it.
+ * For a click: the menu may have been drawn before the item changed.
+ */
+export function getApplicableContextMenuItem(
+  id: string,
+  zone: ContextMenuContext
+): PluginContextMenuEntry | undefined {
+  const entry = items.get(id)
+  return entry && applies(entry, zone) ? entry : undefined
+}
+
+/** Hear that `listContextMenuItemsForZone` may answer differently for some zone. */
+export function subscribeContextMenuItems(fn: () => void): () => void {
+  const offItems = items.subscribe(fn)
+  const offContextKeys = subscribeContextKeys(fn)
   return () => {
-    listeners.delete(fn)
+    offItems()
+    offContextKeys()
   }
 }
 
 /** Test-only escape hatch. */
 export function __resetContextMenuRegistryForTesting(): void {
   items.clear()
-  listeners.clear()
-  snapshot = null
+  zoneViews.clear()
 }

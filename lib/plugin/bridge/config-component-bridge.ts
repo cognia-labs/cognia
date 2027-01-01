@@ -19,6 +19,7 @@
 
 import type React from "react"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 
@@ -65,13 +66,11 @@ export async function loadConfigComponent(
     const importer = options.importer ?? DEFAULT_IMPORTER
     const resolved = resolvePluginPath(installRoot, def.entry)
     const mod = await importer(resolved)
-    const exported = mod[def.export]
-    if (typeof exported !== "function") {
-      throw new Error(
-        `configComponent.entry "${def.entry}" does not export a React component named "${def.export}"`
-      )
-    }
-    const component = exported as ConfigComponent
+    const component = markPluginSynchronousRenderer(
+      pluginId,
+      mod[def.export] as ConfigComponent,
+      `configComponent entry "${def.entry}" export "${def.export}"`
+    )
     cache.set(pluginId, { component })
     return component
   } catch (err) {

@@ -21,6 +21,7 @@ import {
   clearWorkspaceBackendsForPluginContext,
   createWorkspaceAPI,
 } from "@/lib/plugin/api/workspace-api"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,
@@ -39,6 +40,8 @@ export type {
 const DEFAULT_IMPORTER: NonNullable<WorkspaceBackendBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
+const declared = createDeclaredHandles("workspace-bridge")
+
 export async function registerWorkspaceBackendsForPlugin(
   manifest: PluginManifest,
   installRoot: string,
@@ -50,7 +53,7 @@ export async function registerWorkspaceBackendsForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  clearWorkspaceBackendsForPluginContext(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const api = createWorkspaceAPI(pluginId)
@@ -67,12 +70,13 @@ export async function registerWorkspaceBackendsForPlugin(
         importer,
         options
       )
-      api.registerBackend({
+      const { unregister } = api.registerBackend({
         id: def.id,
         label: def.label,
         description: def.description,
         backend,
       })
+      declared.add(pluginId, unregister)
       registered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -140,5 +144,6 @@ async function resolveBackend(
 }
 
 export function unregisterWorkspaceBackendsForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   clearWorkspaceBackendsForPluginContext(pluginId)
 }

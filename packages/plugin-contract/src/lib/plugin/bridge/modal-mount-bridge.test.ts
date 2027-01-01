@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { registerModalMountsForPlugin, unregisterModalMountsForPlugin } from "./modal-mount-bridge"
 import {
   getDeclaredModal,
@@ -63,6 +64,15 @@ describe("modal-mount-bridge", () => {
     expect(id).toMatch(/^modal_/)
     expect(usePluginModalStore.getState().stack).toHaveLength(1)
     expect(usePluginModalStore.getState().stack[0].args).toEqual({ step: 1 })
+  })
+
+  it("opens a modal exported as a memo component", async () => {
+    await registerModalMountsForPlugin(
+      manifest([{ id: "wizard", label: "Wizard", entry: "dist/m.js", export: "Modal" }]),
+      "/p/demo",
+      { importer: async () => ({ Modal: memo(Modal) }) }
+    )
+    expect(await openDeclaredModal("demo", "wizard")).toMatch(/^modal_/)
   })
 
   it("openDeclaredModal returns null for an unknown id", async () => {

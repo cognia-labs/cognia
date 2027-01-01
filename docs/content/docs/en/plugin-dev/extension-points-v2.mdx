@@ -95,7 +95,7 @@ ctx.workspace.registerBackend({
 })
 ```
 
-## ctx.renderer — custom message-part renderer
+## ctx.messagePart — custom message-part renderer
 
 Plugins ship a React component keyed on `part.type`. Reserved types
 (`tool-*`, `text`, `reasoning`, `file`, `a2ui`, `subagent`,
@@ -279,8 +279,12 @@ runtime (variable names are constrained to `^--[a-z][a-z0-9-]*$`, values
 
 Two previously deprecated slots are revived in v2:
 
-- **`chat.message.actions`** — hover-action bar above each message,
-  separate from the `chat.message.footer` host actions row.
+- **`chat.message.actions`** — a line of its own under each message, shown on
+  hover, keyboard focus or touch. `chat.message.footer` is separate: it sits on
+  the line of the host's own actions (copy, retry) in every action display, and
+  is left out of a turn that only ran tools and of a message being edited. Both
+  get `context={{ messageId, sessionId, role }}`, and so do
+  `chat.message.before` and `chat.message.after`.
 - **`settings.ai`** — top of `api-key-section`, the canonical home for
   unified AI-settings plugin cards.
 - **`sidebar.right.top` / `sidebar.right.bottom`** — above and below the

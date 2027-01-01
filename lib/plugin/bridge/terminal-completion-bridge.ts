@@ -18,6 +18,7 @@
 
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,
@@ -31,7 +32,7 @@ import { loggers } from "@/lib/plugin/core/logger"
 import {
   adaptPluginCompletionProvider,
   registerPluginCompletionProvider,
-  unregisterTerminalCompletionProvidersForPlugin,
+  unregisterTerminalCompletionProvidersForPlugin as unregisterEveryCompletionProvider,
   type TerminalCompletionBridgeError,
   type TerminalCompletionBridgeOptions,
   type TerminalCompletionBridgeResult,
@@ -39,7 +40,6 @@ import {
 export {
   adaptPluginCompletionProvider,
   registerPluginCompletionProvider,
-  unregisterTerminalCompletionProvidersForPlugin,
 } from "@cognia/plugin-contract/lib/plugin/bridge/terminal-completion-bridge"
 export type {
   TerminalCompletionBridgeError,
@@ -50,6 +50,8 @@ export type {
 const DEFAULT_IMPORTER: NonNullable<TerminalCompletionBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
+const declared = createDeclaredHandles("terminal-completion-bridge")
+
 export async function registerTerminalCompletionProvidersForPlugin(
   manifest: PluginManifest,
   installRoot: string,
@@ -59,8 +61,7 @@ export async function registerTerminalCompletionProvidersForPlugin(
   const defs = (manifest.terminalCompletionProviders ?? []) as PluginTerminalCompletionProviderDef[]
   if (defs.length === 0) return { registered: 0, errors: [] }
 
-  // Clear prior registrations on re-enable.
-  unregisterTerminalCompletionProvidersForPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: TerminalCompletionBridgeError[] = []
@@ -113,7 +114,7 @@ export async function registerTerminalCompletionProvidersForPlugin(
         { id: def.id, label: def.label, priority: def.priority },
         provider
       )
-      registerPluginCompletionProvider(pluginId, host)
+      declared.add(pluginId, registerPluginCompletionProvider(pluginId, host))
       registered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -126,4 +127,9 @@ export async function registerTerminalCompletionProvidersForPlugin(
   }
 
   return { registered, errors }
+}
+
+export function unregisterTerminalCompletionProvidersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
+  unregisterEveryCompletionProvider(pluginId)
 }

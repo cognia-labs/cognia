@@ -5,10 +5,9 @@ import {
   clearAllMessagePartRenderers,
   clearMessagePartRenderersForPlugin,
   getMessagePartRenderer,
-  getMessagePartRenderersRevision,
   listMessagePartRenderers,
   registerMessagePartRenderer,
-  subscribeMessagePartRenderers,
+  subscribeToMessagePartRenderer,
 } from "./message-part-renderers"
 
 const Stub = () => null
@@ -44,12 +43,11 @@ describe("registerMessagePartRenderer", () => {
     expect(getMessagePartRenderer("weather")).toBeUndefined()
   })
 
-  it("bumps the revision on every mutation and notifies subscribers", () => {
-    const r0 = getMessagePartRenderersRevision()
+  it("notifies the subscribers of a type when it resolves to another renderer", () => {
     const listener = jest.fn()
-    const offSub = subscribeMessagePartRenderers(listener)
+    const offSub = subscribeToMessagePartRenderer("weather", listener)
     const off = registerMessagePartRenderer("plugin-a", "weather", Stub)
-    expect(getMessagePartRenderersRevision()).toBeGreaterThan(r0)
+    registerMessagePartRenderer("plugin-a", "other", Stub)
     expect(listener).toHaveBeenCalledTimes(1)
     off()
     expect(listener).toHaveBeenCalledTimes(2)
@@ -61,6 +59,54 @@ describe("registerMessagePartRenderer", () => {
     registerMessagePartRenderer("p1", "alpha", Stub)
     registerMessagePartRenderer("p1", "mango", Stub)
     expect(listMessagePartRenderers().map((e) => e.type)).toEqual(["alpha", "mango", "zebra"])
+  })
+})
+
+/** Every order in which three registrations of one key can end. */
+const ORDERS = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+]
+
+describe("one part type claimed by several plugins", () => {
+  const owners = ["plugin-a", "plugin-b", "plugin-c"]
+
+  it.each(ORDERS)("serves the latest live claim when they end in order %i %i %i", (...order) => {
+    const offs = owners.map((id) => registerMessagePartRenderer(id, "weather", () => null))
+    const live = new Set(owners)
+    for (const index of order) {
+      offs[index]!()
+      offs[index]!()
+      live.delete(owners[index]!)
+      expect(getMessagePartRenderer("weather")?.pluginId).toBe([...live].at(-1))
+    }
+  })
+
+  it("hands the type back to the plugin that still claims it when the other is disabled", () => {
+    registerMessagePartRenderer("plugin-a", "weather", Stub)
+    registerMessagePartRenderer("plugin-b", "weather", Stub)
+    clearMessagePartRenderersForPlugin("plugin-b")
+    expect(getMessagePartRenderer("weather")?.pluginId).toBe("plugin-a")
+  })
+
+  it("does not bring a disabled plugin back when its successor ends", () => {
+    registerMessagePartRenderer("plugin-a", "weather", Stub)
+    const offB = registerMessagePartRenderer("plugin-b", "weather", Stub)
+    clearMessagePartRenderersForPlugin("plugin-a")
+    offB()
+    expect(getMessagePartRenderer("weather")).toBeUndefined()
+  })
+
+  it("ends one registration and not another of the same component by the same plugin", () => {
+    const first = registerMessagePartRenderer("plugin-a", "weather", Stub)
+    registerMessagePartRenderer("plugin-a", "weather", Stub)
+    first()
+    first()
+    expect(getMessagePartRenderer("weather")?.pluginId).toBe("plugin-a")
   })
 })
 
@@ -76,8 +122,8 @@ describe("clearMessagePartRenderersForPlugin", () => {
   })
 
   it("is a no-op when the plugin has no entries", () => {
-    const r0 = getMessagePartRenderersRevision()
+    registerMessagePartRenderer("plugin-a", "weather", Stub)
     clearMessagePartRenderersForPlugin("ghost")
-    expect(getMessagePartRenderersRevision()).toBe(r0)
+    expect(getMessagePartRenderer("weather")?.pluginId).toBe("plugin-a")
   })
 })

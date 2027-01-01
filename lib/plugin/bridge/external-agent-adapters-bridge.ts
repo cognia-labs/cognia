@@ -167,11 +167,9 @@ export async function registerExternalAgentAdaptersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior registry entries on re-enable so a re-registration replaces
-  // cleanly. Registry-only — NOT the full disable teardown — so a re-register
-  // does not disconnect agents that are about to be restored below.
-  unregisterPluginProtocolAdaptersByPlugin(pluginId)
-
+  // Nothing is cleared first: disabling the plugin already did that, registering
+  // a protocol again replaces it, and a clear would also take the adapters that
+  // `activate()` registered through `ctx.agent.registerExternalAgentAdapter`.
   const importer = options.importer ?? DEFAULT_IMPORTER
   const newInstanceId = options.newInstanceId ?? nanoid
   const errors: ExternalAgentAdaptersBridgeError[] = []

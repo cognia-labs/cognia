@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { CONTEXT_PANEL_WEBVIEW_CHANNEL } from "@/lib/plugin/bridge/context-panel-webview-protocol"
 import {
@@ -80,6 +81,21 @@ it("loads and registers declarative panels through the namespaced registry", asy
       renderer: expect.any(Function),
     }),
   ])
+})
+
+it("takes a memo panel and refuses a value that is not a component", async () => {
+  const register = (OutlinePanel: unknown) =>
+    registerContextPanelsForPlugin(manifest, "/plugins/review", {
+      importer: async () => ({ OutlinePanel }),
+      hasPermission: () => true,
+    })
+  const Panel = () => null
+  expect(await register(memo(Panel))).toEqual({ registered: 1, errors: [] })
+  const refused = await register({})
+  expect(refused.registered).toBe(0)
+  expect(refused.errors[0]?.message).toMatch(
+    /^entry "dist\/panels\.js" export "OutlinePanel" is not a React component/
+  )
 })
 
 it("fails closed when a resource permission is missing", async () => {

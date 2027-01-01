@@ -216,10 +216,12 @@ export function createExportAPI(pluginId: string): PluginExportAPI {
 
     registerExporter: (exporter: CustomExporter) => {
       const exporterId = `${pluginId}:${exporter.id}`
-      customExporters.set(exporterId, { ...exporter, id: exporterId })
+      const registered = { ...exporter, id: exporterId }
+      customExporters.set(exporterId, registered)
       logger.info(`Registered exporter: ${exporter.name}`)
 
       return () => {
+        if (customExporters.get(exporterId) !== registered) return
         customExporters.delete(exporterId)
         logger.info(`Unregistered exporter: ${exporter.name}`)
       }

@@ -3951,9 +3951,9 @@ export interface ContextMenuItem {
   /**
    * Declarative state condition evaluated against the context-key store
    * (`lib/plugin/context-keys`) — e.g. `"chat.active && !chat.streaming"`.
-   * Distinct from `when` (which selects zones): the item is shown only while
-   * `whenExpr` holds. Absent = no state gate. Fail-closed on a malformed
-   * expression.
+   * Distinct from `when` (which selects zones): the item is shown, and a click
+   * on it runs, only while `whenExpr` holds. Absent = no state gate.
+   * Fail-closed on a malformed expression.
    */
   whenExpr?: string
   onClick: (context: ContextMenuClickContext) => void

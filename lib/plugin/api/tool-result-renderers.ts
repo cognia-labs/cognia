@@ -18,14 +18,18 @@
  * the ai-sdk route delivers it flat while the Anthropic escape hatch namespaces
  * it `mcp__cognia-plugin-tools__computer_use`.
  *
- * Pattern (subscribe / revision / clear-per-plugin) mirrors
- * `lib/plugin/api/message-part-renderers.ts` so the two surfaces feel the same
- * and both can drive a `useSyncExternalStore` in the renderer.
+ * Who owns a registration, and which one a tool resolves to, is
+ * `createOwnedRegistry`'s contract, shared with `message-part-renderers.ts`.
+ * A component reads it through `useToolResultRenderer(toolName)`.
  */
 
 import type React from "react"
 
 import { bareToolName } from "@/lib/chat/tool-summary"
+import {
+  createOwnedRegistry,
+  type DeclaredRegistration,
+} from "@/lib/plugin/registries/owned-registry"
 import type { ToolResultRendererProps } from "@cognia/plugin-contract/lib/plugin/api/tool-result-renderers"
 export type { ToolResultRendererProps } from "@cognia/plugin-contract/lib/plugin/api/tool-result-renderers"
 
@@ -46,25 +50,14 @@ export interface ToolResultRendererOptions {
   opensRow?: boolean
 }
 
-const registry = new Map<string, ToolResultRendererEntry>()
-const listeners = new Set<() => void>()
-let revision = 0
-
-function notify(): void {
-  revision += 1
-  for (const l of listeners) l()
-}
+const registry = createOwnedRegistry<ToolResultRendererEntry>("tool-result-renderers")
 
 /** Fold a raw tool name / part type onto its registry key. */
 export function toolResultRendererKey(toolName: string): string {
   return bareToolName(toolName)
 }
 
-/**
- * Register a renderer for `toolName`. The latest registration wins; the prior
- * entry is restored on unregister when it belonged to a different plugin, so a
- * hot-reload doesn't silently drop another plugin's card.
- */
+/** Register a renderer at runtime. The returned callback ends this registration only. */
 export function registerToolResultRenderer(
   pluginId: string,
   toolName: string,
@@ -72,65 +65,62 @@ export function registerToolResultRenderer(
   options: ToolResultRendererOptions = {}
 ): () => void {
   const key = toolResultRendererKey(toolName)
-  const prior = registry.get(key)
-  registry.set(key, {
+  return registry.register(pluginId, key, {
     pluginId,
     toolName: key,
     component,
     ...(options.opensRow ? { opensRow: true } : {}),
   })
-  notify()
-  return () => {
-    const current = registry.get(key)
-    if (current && current.component === component && current.pluginId === pluginId) {
-      if (prior && prior.pluginId !== pluginId) {
-        registry.set(key, prior)
-      } else {
-        registry.delete(key)
-      }
-      notify()
-    }
-  }
 }
 
-/** Look up a renderer by raw or normalized tool name. `undefined` when none. */
+/** Put the cards in the plugin's manifest in place of the ones it declared before. */
+export function declareToolResultRenderers(
+  pluginId: string,
+  renderers: ReadonlyArray<Pick<ToolResultRendererEntry, "toolName" | "component">>
+): DeclaredRegistration[] {
+  return registry.declare(
+    pluginId,
+    renderers.map(({ toolName, component }) => {
+      const key = toolResultRendererKey(toolName)
+      return { key, value: { pluginId, toolName: key, component } }
+    })
+  )
+}
+
+/**
+ * The card a tool, by raw or normalized name, resolves to. The same object
+ * until that changes.
+ */
 export function getToolResultRenderer(toolName: string): ToolResultRendererEntry | undefined {
   return registry.get(toolResultRendererKey(toolName))
 }
 
+/** Hear that one tool, by raw or normalized name, resolves to another card, or to none. */
+export function subscribeToToolResultRenderer(toolName: string, listener: () => void): () => void {
+  return registry.subscribeKey(toolResultRendererKey(toolName), listener)
+}
+
 /** Drop every registration owned by `pluginId`. */
 export function clearToolResultRenderersForPlugin(pluginId: string): void {
-  let mutated = false
-  for (const [key, entry] of registry) {
-    if (entry.pluginId === pluginId) {
-      registry.delete(key)
-      mutated = true
-    }
-  }
-  if (mutated) notify()
+  registry.removeByPlugin(pluginId)
 }
 
 /** Clear every renderer. Used by tests. */
 export function clearAllToolResultRenderers(): void {
-  if (registry.size === 0) return
   registry.clear()
-  notify()
 }
 
-/** Snapshot of the registry for inspection (sorted by tool name). */
+/** What every claimed tool resolves to, sorted by tool name. */
 export function listToolResultRenderers(): ToolResultRendererEntry[] {
-  return [...registry.values()].sort((a, b) => a.toolName.localeCompare(b.toolName))
+  return registry.list().sort((a, b) => a.toolName.localeCompare(b.toolName))
 }
 
-/** Subscribe to registry mutations. Returns an unsubscribe. */
+/** Hear that some tool resolves to another card. Returns an unsubscribe. */
 export function subscribeToolResultRenderers(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return registry.subscribe(listener)
 }
 
-/** Monotonic counter bumped on every mutation — for `useSyncExternalStore`. */
+/** Counts the changes `subscribeToolResultRenderers` reports. */
 export function getToolResultRenderersRevision(): number {
-  return revision
+  return registry.getRevision()
 }

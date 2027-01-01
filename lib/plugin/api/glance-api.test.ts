@@ -4,7 +4,11 @@
  * lifecycle tracking.
  */
 
-import { createGlanceAPI } from "./glance-api"
+import {
+  createGlanceAPI,
+  registerManifestGlanceModule,
+  unregisterGlanceModulesByPlugin,
+} from "./glance-api"
 import { GlancePluginModuleError, glancePluginModules } from "@/lib/glance/plugin-registry"
 import type { GlancePluginModuleData, GlancePluginModuleDef } from "@/lib/glance/plugin-data"
 import type {
@@ -39,7 +43,7 @@ void hostDef
 const PLUGIN = "com.example.glance"
 
 afterEach(() => {
-  glancePluginModules.unregisterAllByPlugin(PLUGIN)
+  unregisterGlanceModulesByPlugin(PLUGIN)
   glancePluginModules.setOnScreen("test", null)
   recordSilentFailure.mockReset()
   loggers.plugin.warn.mockReset()
@@ -123,8 +127,7 @@ describe("createGlanceAPI", () => {
   })
 
   it("restores the manifest declaration when a runtime override is disposed", () => {
-    // What the overlay bridge does for `manifest.glanceModules[]`.
-    glancePluginModules.register(PLUGIN, { id: "builds", title: "Builds (manifest)" })
+    registerManifestGlanceModule(PLUGIN, { id: "builds", title: "Builds (manifest)" })
     const api = createGlanceAPI({ pluginId: PLUGIN, capabilities: ["glance"] })
     const entryId = pluginEntryId(PLUGIN, "builds")
 
@@ -137,25 +140,31 @@ describe("createGlanceAPI", () => {
     expect(glancePluginModules.dataOf(entryId)?.data).toEqual({ summary: "kept" })
   })
 
-  it("lets only the latest registration of an id remove it", () => {
+  it.each([
+    ["first", "Second"],
+    ["second", "First"],
+  ])("shows the registration that still stands after the %s one ended", (ended, standing) => {
     const api = createGlanceAPI({ pluginId: PLUGIN, capabilities: ["glance"] })
     const entryId = pluginEntryId(PLUGIN, "builds")
     const first = api.register({ id: "builds", title: "First" })
     const second = api.register({ id: "builds", title: "Second" })
-
-    first()
     expect(glancePluginModules.get(entryId)?.def.title).toBe("Second")
-    second()
+
+    const [end, endLast] = ended === "first" ? [first, second] : [second, first]
+    end()
+    end()
+    expect(glancePluginModules.get(entryId)?.def.title).toBe(standing)
+    endLast()
     expect(glancePluginModules.get(entryId)).toBeNull()
   })
 
   it("does not resurrect a module after the plugin was torn down", () => {
-    glancePluginModules.register(PLUGIN, { id: "builds", title: "Manifest" })
+    registerManifestGlanceModule(PLUGIN, { id: "builds", title: "Manifest" })
     const api = createGlanceAPI({ pluginId: PLUGIN, capabilities: ["glance"] })
     const dispose = api.register({ id: "builds", title: "Runtime" })
 
     // The disable teardown runs before the ledger sweep.
-    glancePluginModules.unregisterAllByPlugin(PLUGIN)
+    unregisterGlanceModulesByPlugin(PLUGIN)
     dispose()
     expect(glancePluginModules.get(pluginEntryId(PLUGIN, "builds"))).toBeNull()
   })

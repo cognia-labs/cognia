@@ -71,7 +71,6 @@ describe("lib/plugin/api barrel", () => {
     "purgePluginStoredValues",
     "getAllPluginStorageUsage",
     "createMessagePartAPI",
-    "purgeMessagePartRenderersForPlugin",
     "createGitAPI",
     "NoActiveRepoError",
     "createGoalAPI",

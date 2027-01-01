@@ -24,6 +24,7 @@ import type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import { clearOcrProvidersForPlugin, createOcrAPI } from "@/lib/plugin/api/ocr-api"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createDescribedPythonContribution,
   isPythonBackedContribution,
@@ -62,10 +63,11 @@ export interface OcrProvidersBridgeOptions {
 const DEFAULT_IMPORTER: NonNullable<OcrProvidersBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
+const declared = createDeclaredHandles("ocr-bridge")
+
 /**
  * Register every OCR provider declared in `manifest.ocrProviders[]` for
- * the given plugin. Idempotent at the plugin-id level — a second call for
- * the same plugin first clears prior registrations.
+ * the given plugin. A second call replaces what the first one registered.
  */
 export async function registerOcrProvidersForPlugin(
   manifest: PluginManifest,
@@ -78,8 +80,7 @@ export async function registerOcrProvidersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior state so re-enable doesn't fight with the duplicate guard.
-  clearOcrProvidersForPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const ocrApi = createOcrAPI(pluginId)
@@ -96,7 +97,7 @@ export async function registerOcrProvidersForPlugin(
         importer,
         options
       )
-      ocrApi.registerProvider(provider)
+      declared.add(pluginId, ocrApi.registerProvider(provider).unregister)
       registered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -171,5 +172,6 @@ async function resolveProvider(
  * Plugin-disable hook — drop every provider this plugin contributed.
  */
 export function unregisterOcrProvidersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   clearOcrProvidersForPlugin(pluginId)
 }

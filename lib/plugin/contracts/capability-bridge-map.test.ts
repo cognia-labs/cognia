@@ -2,6 +2,7 @@
 
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { glancePluginModules } from "@/lib/glance/plugin-registry"
+import { createGlanceAPI } from "@/lib/plugin/api/glance-api"
 import { pluginEntryId } from "@cognia/plugin-contract/types/glance/layout"
 /**
  * Drift guard for the overlay-registry capability map (PR-D).
@@ -335,4 +336,22 @@ it("declares manifest glance modules and drops runtime ones with them on disable
 // Sync is imperative and tracked by the plugin lifecycle, not an overlay.
 it("keeps context-owned sync outside the overlay dispatch", () => {
   expect(Object.hasOwn(OVERLAY_REGISTRY_CAPABILITIES, "sync")).toBe(false)
+})
+
+it("shows a runtime glance module over the manifest's, which `activate()` ran before", () => {
+  const capability = OVERLAY_REGISTRY_CAPABILITIES.glance
+  const pluginId = "glance-plugin-c"
+  const title = () => glancePluginModules.get(pluginEntryId(pluginId, "builds"))?.def.title
+  const dispose = createGlanceAPI({ pluginId, capabilities: ["glance"] }).register({
+    id: "builds",
+    title: "Runtime",
+  })
+  capability.registerEntry({ id: "builds", title: "Manifest" }, { pluginId })
+  expect(title()).toBe("Runtime")
+  dispose()
+  expect(title()).toBe("Manifest")
+
+  expect(capability.unregisterAllByPlugin(pluginId)).toBe(1)
+  dispose()
+  expect(title()).toBeUndefined()
 })

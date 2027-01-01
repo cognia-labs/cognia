@@ -66,11 +66,48 @@ describe("registerToolResultRenderer", () => {
     expect(getToolResultRenderer("shared")?.component).toBe(CardA)
   })
 
-  it("deletes outright when the same plugin re-registers and then unregisters", () => {
-    registerToolResultRenderer("p1", "solo", CardA)
-    const undo = registerToolResultRenderer("p1", "solo", CardB)
-    undo()
+  it("ends one registration of a plugin and serves the other it still holds", () => {
+    const undoA = registerToolResultRenderer("p1", "solo", CardA)
+    const undoB = registerToolResultRenderer("p1", "solo", CardB)
+    undoB()
+    expect(getToolResultRenderer("solo")?.component).toBe(CardA)
+    undoB()
+    undoA()
     expect(getToolResultRenderer("solo")).toBeUndefined()
+  })
+
+  it.each([
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ])("serves the latest live claim when three end in order %i %i %i", (...order) => {
+    const owners = ["p1", "p2", "p3"]
+    const undos = owners.map((id) => registerToolResultRenderer(id, "shared", () => null))
+    const live = new Set(owners)
+    for (const index of order) {
+      undos[index]!()
+      undos[index]!()
+      live.delete(owners[index]!)
+      expect(getToolResultRenderer("shared")?.pluginId).toBe([...live].at(-1))
+    }
+  })
+
+  it("hands the tool back when the plugin that took it over is disabled", () => {
+    registerToolResultRenderer("p1", "shared", CardA)
+    registerToolResultRenderer("p2", "shared", CardB)
+    clearToolResultRenderersForPlugin("p2")
+    expect(getToolResultRenderer("shared")?.pluginId).toBe("p1")
+  })
+
+  it("does not bring a disabled plugin back when its successor ends", () => {
+    registerToolResultRenderer("p1", "shared", CardA)
+    const undoB = registerToolResultRenderer("p2", "shared", CardB)
+    clearToolResultRenderersForPlugin("p1")
+    undoB()
+    expect(getToolResultRenderer("shared")).toBeUndefined()
   })
 
   it("ignores a stale unregister after someone else took the slot", () => {

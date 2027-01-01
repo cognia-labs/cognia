@@ -1291,6 +1291,7 @@ describe("Plugin Validation", () => {
       "contextPanels",
       "workspaceBackends",
       "messageRenderers",
+      "toolRenderers",
       "aiProviders",
       "ocrProviders",
       "modalMounts",
@@ -4102,23 +4103,49 @@ describe("Plugin Validation", () => {
         ).toBe(true)
       })
 
-      it("messageRenderers requires partType but not label", () => {
-        const missingPartType = withLazy({
-          messageRenderers: [{ id: "r", entry: "a.js", export: "Renderer" }],
-        })
-        let result = validatePluginManifest(missingPartType)
-        expect(result.valid).toBe(false)
-        expect(
-          result.diagnostics!.some((d) => d.code === "manifest.messageRenderers.partType.missing")
-        ).toBe(true)
+      describe.each([
+        { field: "messageRenderers", capability: "message-renderer", key: "partType" },
+        { field: "toolRenderers", capability: "tool-renderer", key: "toolName" },
+      ])("$field", ({ field, capability, key }) => {
+        const entry = { [key]: "x-custom", entry: "a.js", export: "Renderer" }
+        const validate = (...entries: unknown[]) =>
+          validatePluginManifest(
+            withLazy({
+              capabilities: [capability],
+              permissions: ["extension:ui"],
+              [field]: entries,
+            })
+          )
+        const errorCodes = (...entries: unknown[]) =>
+          validate(...entries)
+            .diagnostics!.filter(({ severity }) => severity === "error")
+            .map(({ code, field: at }) => [code, at])
 
-        const ok = withLazy({
-          messageRenderers: [
-            { id: "r", entry: "a.js", export: "Renderer", partType: "x-custom-block" },
-          ],
+        it(`asks for the ${key} it claims, and for no id or label`, () => {
+          expect(errorCodes(entry)).toEqual([])
+          expect(validate(entry).valid).toBe(true)
+          // An id written for an older host is not a mistake.
+          expect(errorCodes({ ...entry, id: "renderer", label: "Renderer" })).toEqual([])
         })
-        result = validatePluginManifest(ok)
-        expect(result.valid).toBe(true)
+
+        it.each([undefined, 7, "", "  "])(`refuses ${key} %p`, (value) => {
+          expect(errorCodes({ ...entry, [key]: value, id: "renderer" })).toEqual([
+            [`manifest.${field}.${key}.missing`, `${field}[0].${key}`],
+          ])
+        })
+
+        it("refuses two entries that claim the same thing", () => {
+          expect(errorCodes({ ...entry, id: "a" }, { ...entry, id: "b" })).toEqual([
+            [`manifest.${field}.${key}.duplicate`, `${field}[1].${key}`],
+          ])
+        })
+
+        it("refuses an entry without a module to load", () => {
+          expect(errorCodes({ [key]: "x-custom" })).toEqual([
+            [`manifest.${field}.entry.missing`, `${field}[0].entry`],
+            [`manifest.${field}.export.missing`, `${field}[0].export`],
+          ])
+        })
       })
 
       describe("linkMatchers", () => {

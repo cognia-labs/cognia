@@ -1,103 +1,61 @@
 /**
  * Message-Part Renderer Bridge.
  *
- * Resolves `manifest.messageRenderers` contributions on plugin enable.
- * Each entry is a lazy factory: `{ partType, entry, export }`. The bridge
- * dynamic-imports `entry`, looks up the named React component export, and
- * registers it with `lib/plugin/api/message-part-renderers.ts:registerMessagePartRenderer`.
- *
- * The renderer registry already supports auto-cleanup per plugin via
- * `clearMessagePartRenderersForPlugin(pluginId)`, called by the plugin
- * manager on disable.
+ * Applies `manifest.messageRenderers`: each `{ partType, entry, export }`
+ * claims its part type when the plugin is enabled, and its module is imported
+ * when the first such part is drawn. What the plugin registers at runtime with
+ * `ctx.messagePart.registerPartRenderer` is its own and stays as it is. The
+ * plugin manager drops both on disable.
  *
  * See ADR-0026 §2 §E.
  */
 
-import type React from "react"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
-  PluginMessageRendererDef,
   MessagePartRendererProps,
+  PluginMessageRendererDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-message-renderer"
-import { loggers } from "@/lib/plugin/core/logger"
-import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {
-  registerMessagePartRenderer,
   clearMessagePartRenderersForPlugin,
+  declareMessagePartRenderers,
 } from "@/lib/plugin/api/message-part-renderers"
 import { isReservedMessagePartType } from "@/lib/plugin/api/reserved-message-part-types"
+import {
+  declareRenderers,
+  type DeclaredRendererKind,
+  type DeclaredRendererResult,
+  type RendererEntryImporter,
+} from "@/lib/plugin/bridge/_shared/declared-renderers"
+import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 
-export interface MessageRendererBridgeError {
-  pluginId: string
-  partType: string
-  message: string
-}
-
-export interface MessageRendererBridgeResult {
-  registered: number
-  errors: MessageRendererBridgeError[]
-}
-
-export interface MessageRendererBridgeOptions {
-  importer?: (entry: string) => Promise<Record<string, unknown>>
-}
-
-const DEFAULT_IMPORTER: NonNullable<MessageRendererBridgeOptions["importer"]> = (entry) =>
-  import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
+const MESSAGE_RENDERERS: DeclaredRendererKind<PluginMessageRendererDef, MessagePartRendererProps> =
+  {
+    capability: "message-renderer",
+    keyField: "partType",
+    assertClaimable(partType) {
+      if (isReservedMessagePartType(partType))
+        throw new Error(
+          `partType "${partType}" is reserved by the host; pick a plugin-prefixed type`
+        )
+    },
+    declare: (pluginId, renderers) =>
+      declareMessagePartRenderers(
+        pluginId,
+        renderers.map(({ key, component }) => ({ type: key, component }))
+      ),
+  }
 
 export async function registerMessageRenderersForPlugin(
   manifest: PluginManifest,
   installRoot: string,
-  options: MessageRendererBridgeOptions = {}
-): Promise<MessageRendererBridgeResult> {
-  const pluginId = manifest.id
-  const defs = manifest.messageRenderers ?? []
-  if (defs.length === 0) {
-    return { registered: 0, errors: [] }
-  }
-
-  // Clear prior so re-enable doesn't double-register.
-  clearMessagePartRenderersForPlugin(pluginId)
-
-  const importer = options.importer ?? DEFAULT_IMPORTER
-  const errors: MessageRendererBridgeError[] = []
-  let registered = 0
-
-  for (const def of defs) {
-    try {
-      if (isReservedMessagePartType(def.partType)) {
-        throw new Error(
-          `partType "${def.partType}" is reserved by the host; pick a plugin-prefixed type`
-        )
-      }
-      const component = await resolveRenderer(def, installRoot, importer)
-      registerMessagePartRenderer(pluginId, def.partType, component)
-      registered++
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      errors.push({ pluginId, partType: def.partType, message })
-      loggers.manager.error(
-        `[message-renderer-bridge] failed to register ${pluginId} renderer for "${def.partType}"`,
-        err
-      )
-    }
-  }
-
-  return { registered, errors }
-}
-
-async function resolveRenderer(
-  def: PluginMessageRendererDef,
-  installRoot: string,
-  importer: NonNullable<MessageRendererBridgeOptions["importer"]>
-): Promise<React.ComponentType<MessagePartRendererProps>> {
-  const resolved = resolvePluginPath(installRoot, def.entry)
-  const mod = await importer(resolved)
-  const exported = mod[def.export]
-  if (typeof exported !== "function") {
-    throw new Error(`entry "${def.entry}" does not export a React component named "${def.export}"`)
-  }
-  return exported as React.ComponentType<MessagePartRendererProps>
+  options: { importer: RendererEntryImporter }
+): Promise<DeclaredRendererResult> {
+  return declareRenderers(MESSAGE_RENDERERS, {
+    pluginId: manifest.id,
+    defs: manifest.messageRenderers ?? [],
+    resolveEntry: (entry) => resolvePluginPath(installRoot, entry),
+    importer: options.importer,
+  })
 }
 
 export function unregisterMessageRenderersForPlugin(pluginId: string): void {

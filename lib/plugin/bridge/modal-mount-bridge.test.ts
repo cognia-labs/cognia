@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { registerModalMountsForPlugin } from "./modal-mount-bridge"
 import { bindPluginCallbacks } from "@/lib/plugin/core/invocation-identity"
 import { configurePersonalDispatchFence } from "@/lib/execution/personal-operation"
@@ -6,7 +7,10 @@ const mockRegister = jest.fn()
 jest.mock("@cognia/plugin-contract/lib/plugin/bridge/modal-mount-bridge", () => ({
   registerModalMountsForPlugin: (...args: unknown[]) => mockRegister(...args),
 }))
-it("R11 declared modal maps only its component export to a synchronous gate", async () => {
+it.each([
+  ["function", (guest: () => null) => guest],
+  ["memo", (guest: () => null) => memo(guest)],
+])("R11 declared modal maps only its %s export to a synchronous gate", async (_form, wrap) => {
   const restore = configurePersonalDispatchFence(() => undefined)
   const guest = jest.fn(() => null),
     utility = jest.fn()
@@ -21,7 +25,7 @@ it("R11 declared modal maps only its component export to a synchronous gate", as
     await registerModalMountsForPlugin(
       { id: "r11", modalMounts: [{ export: "Modal" }] } as PluginManifest,
       "/root",
-      { importer: async () => ({ Modal: guest, utility }) }
+      { importer: async () => ({ Modal: wrap(guest), utility }) }
     )
     expect(guest).not.toHaveBeenCalled()
   } finally {

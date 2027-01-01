@@ -16,6 +16,7 @@ import type {
   PluginWebviewDef,
   ResolvedPluginWebview,
 } from "@cognia/plugin-contract/types/plugin/plugin-webview"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import { attachEditorWebviewRpc } from "@/lib/plugin/bridge/editor-webview-rpc"
 import { attachProjectWebviewRpc } from "@/lib/plugin/bridge/project-webview-rpc"
 import { loggers } from "@/lib/plugin/core/logger"
@@ -53,17 +54,11 @@ const DEFAULT_IMPORTER: NonNullable<WebviewBridgeOptions["importer"]> = (entry) 
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
 /**
- * Editor-RPC releases owned by each plugin. Held here rather than inside the
- * RPC module because this bridge is what creates and re-creates the frames:
- * re-registering a plugin must drop the old attachments or the refcount never
- * reaches zero and a disabled plugin keeps a live editor channel.
+ * The declared webviews and the RPC servers attached to them. This bridge
+ * creates and re-creates the frames, so it also has to release the servers:
+ * a refcount that never reaches zero leaves a disabled plugin a live channel.
  */
-const editorRpcDisposers = new Map<string, Array<() => void>>()
-
-function releaseEditorRpc(pluginId: string): void {
-  for (const dispose of editorRpcDisposers.get(pluginId) ?? []) dispose()
-  editorRpcDisposers.delete(pluginId)
-}
+const declared = createDeclaredHandles("plugin-webview-bridge")
 
 export async function registerWebviewsForPlugin(
   manifest: PluginManifest,
@@ -74,8 +69,7 @@ export async function registerWebviewsForPlugin(
   const defs = manifest.webviews ?? []
   if (defs.length === 0) return { registered: 0, errors: [] }
 
-  unregisterWebviewsByPlugin(pluginId)
-  releaseEditorRpc(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   // The allowlist with the person's edits applied, the same list `ctx.network` enforces.
@@ -114,24 +108,20 @@ export async function registerWebviewsForPlugin(
         editorApi,
         projectApi
       )
-      registerWebview(resolved)
-      // Attach AFTER registerWebview: the RPC server subscribes through the
-      // webview registry, which has to know the frame first.
+      // Attach the RPC servers after this: they subscribe through the webview
+      // registry, which has to know the frame first.
+      declared.add(pluginId, registerWebview(resolved))
       if (editorApi) {
         const release = attachEditorWebviewRpc(pluginId, def.id, {
           hasPermission: options.hasPermission ?? (() => false),
         })
-        const disposers = editorRpcDisposers.get(pluginId) ?? []
-        disposers.push(release)
-        editorRpcDisposers.set(pluginId, disposers)
+        declared.add(pluginId, release)
       }
       if (projectApi) {
         const release = attachProjectWebviewRpc(pluginId, def.id, {
           hasPermission: options.hasPermission ?? (() => false),
         })
-        const disposers = editorRpcDisposers.get(pluginId) ?? []
-        disposers.push(release)
-        editorRpcDisposers.set(pluginId, disposers)
+        declared.add(pluginId, release)
       }
       registered++
     } catch (err) {
@@ -189,6 +179,6 @@ async function resolveWebview(
 }
 
 export function unregisterWebviewsForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   unregisterWebviewsByPlugin(pluginId)
-  releaseEditorRpc(pluginId)
 }

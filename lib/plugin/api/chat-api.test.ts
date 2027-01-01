@@ -56,6 +56,14 @@ describe("createChatAPI", () => {
     expect(getLinkMatcher("https://github.com/foo")).toBeUndefined()
   })
 
+  it("refuses a link matcher whose component is not one", () => {
+    const api = createChatAPI("p", allowAll)
+    const def = { id: "link", patterns: ["github.com/**"], component: undefined as never }
+    expect(() => api.registerLinkMatcher(def)).toThrow(
+      /^link matcher "link" is not a React component: .* got undefined$/
+    )
+  })
+
   it("enforces hooks:chat-intercept on use() and session:write on composer/message writes", () => {
     const unpriv = createChatAPI("p", () => false)
     expect(() => unpriv.use(noop)).toThrow(/hooks:chat-intercept/)

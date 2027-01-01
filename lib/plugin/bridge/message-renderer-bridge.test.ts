@@ -1,68 +1,40 @@
-import React from "react"
-import {
-  registerMessageRenderersForPlugin,
-  unregisterMessageRenderersForPlugin,
-} from "./message-renderer-bridge"
-import {
-  clearAllMessagePartRenderers,
-  getMessagePartRenderer,
-} from "@/lib/plugin/api/message-part-renderers"
+import { clearAllMessagePartRenderers } from "@/lib/plugin/api/message-part-renderers"
+import { loggers } from "@/lib/plugin/core/logger"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import { registerMessageRenderersForPlugin } from "./message-renderer-bridge"
 
-const manifest = (overrides: Partial<PluginManifest>): PluginManifest =>
-  ({
-    id: "p",
-    name: "P",
-    version: "1.0.0",
-    description: "",
-    type: "frontend",
-    capabilities: ["tools"],
-    main: "index.js",
-    ...overrides,
-  }) as PluginManifest
+// The ownership and loading contract is in `_shared/declared-renderers.test.tsx`.
 
-const FakeRenderer: React.FC<{ part: { type: string } }> = ({ part }) =>
-  React.createElement("div", null, part.type)
+afterEach(() => clearAllMessagePartRenderers())
 
-describe("message-renderer-bridge", () => {
-  beforeEach(() => {
-    clearAllMessagePartRenderers()
-  })
+it("refuses the part types the host owns, by name or by prefix", async () => {
+  const error = jest.spyOn(loggers.manager, "error").mockImplementation(() => {})
+  const messageRenderers = ["tool-call", "text", "dynamic-tool"].map((partType) => ({
+    partType,
+    entry: "r.js",
+    export: "R",
+  }))
+  const importer = jest.fn()
+  const result = await registerMessageRenderersForPlugin(
+    { id: "p", messageRenderers } as PluginManifest,
+    "/plugins/p",
+    { importer }
+  )
+  expect(result.registered).toBe(0)
+  expect(result.errors.map(({ key, message }) => [key, /reserved/.test(message)])).toEqual([
+    ["tool-call", true],
+    ["text", true],
+    ["dynamic-tool", true],
+  ])
+  expect(importer).not.toHaveBeenCalled()
+  error.mockRestore()
+})
 
-  it("registers a renderer keyed by partType", async () => {
-    const m = manifest({
-      messageRenderers: [{ partType: "x-custom-foo", entry: "renderer.js", export: "FooRenderer" }],
-    })
-    const importer = jest.fn(async () => ({ FooRenderer: FakeRenderer }))
-    const result = await registerMessageRenderersForPlugin(m, "/plugins/p", { importer })
-    expect(result).toEqual({ registered: 1, errors: [] })
-    expect(getMessagePartRenderer("x-custom-foo")?.pluginId).toBe("p")
-  })
-
-  it("rejects reserved partTypes including dynamic-tool", async () => {
-    const m = manifest({
-      messageRenderers: [
-        { partType: "tool-call", entry: "r.js", export: "R" },
-        { partType: "text", entry: "r.js", export: "R" },
-        { partType: "dynamic-tool", entry: "r.js", export: "R" },
-      ],
-    })
-    const importer = jest.fn(async () => ({ R: FakeRenderer }))
-    const result = await registerMessageRenderersForPlugin(m, "/plugins/p", { importer })
-    expect(result.registered).toBe(0)
-    expect(result.errors).toHaveLength(3)
-    expect(result.errors.every((e) => /reserved/i.test(e.message))).toBe(true)
-    expect(getMessagePartRenderer("dynamic-tool")).toBeUndefined()
-  })
-
-  it("unregister tears down every contributed renderer", async () => {
-    const m = manifest({
-      messageRenderers: [{ partType: "x-thing", entry: "r.js", export: "R" }],
-    })
-    const importer = jest.fn(async () => ({ R: FakeRenderer }))
-    await registerMessageRenderersForPlugin(m, "/plugins/p", { importer })
-    expect(getMessagePartRenderer("x-thing")).toBeDefined()
-    unregisterMessageRenderersForPlugin("p")
-    expect(getMessagePartRenderer("x-thing")).toBeUndefined()
-  })
+it("does nothing without a messageRenderers field", async () => {
+  const result = await registerMessageRenderersForPlugin(
+    { id: "p" } as PluginManifest,
+    "/plugins/p",
+    { importer: jest.fn() }
+  )
+  expect(result).toEqual({ registered: 0, errors: [] })
 })

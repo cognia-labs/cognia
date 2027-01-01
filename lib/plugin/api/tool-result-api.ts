@@ -18,11 +18,7 @@
 import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { createPluginSystemLogger } from "../core/logger"
 import { pluginHasApiPermission } from "./permission-api"
-import {
-  clearToolResultRenderersForPlugin,
-  registerToolResultRenderer,
-  toolResultRendererKey,
-} from "./tool-result-renderers"
+import { registerToolResultRenderer, toolResultRendererKey } from "./tool-result-renderers"
 import type { PluginToolResultAPI } from "@cognia/plugin-contract/lib/plugin/api/tool-result-api"
 export type { PluginToolResultAPI } from "@cognia/plugin-contract/lib/plugin/api/tool-result-api"
 
@@ -43,7 +39,11 @@ export function createToolResultAPI(pluginId: string): PluginToolResultAPI {
       const unregister = registerToolResultRenderer(
         pluginId,
         key,
-        markPluginSynchronousRenderer(pluginId, component)
+        markPluginSynchronousRenderer(
+          pluginId,
+          component,
+          `toolResult.registerToolResultRenderer("${key}"): the component`
+        )
       )
       logger.info(
         `[toolResult] registered renderer for "${key}" (inert if the host ships a built-in card for it)`
@@ -54,11 +54,4 @@ export function createToolResultAPI(pluginId: string): PluginToolResultAPI {
       }
     },
   }
-}
-
-/**
- * Plugin-disable hook — drop every tool-result renderer the plugin owns.
- */
-export function purgeToolResultRenderersForPlugin(pluginId: string): void {
-  clearToolResultRenderersForPlugin(pluginId)
 }

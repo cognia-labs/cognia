@@ -90,8 +90,8 @@ export type {
 } from "@cognia/plugin-contract/lib/plugin/api/connectors-api"
 export type { PluginConnectorsA2UIBuilder } from "@cognia/plugin-contract/lib/connectors/a2ui-bridge/surface-builder"
 
-export { createMessagePartAPI, purgeMessagePartRenderersForPlugin } from "./message-part-api"
-export { createToolResultAPI, purgeToolResultRenderersForPlugin } from "./tool-result-api"
+export { createMessagePartAPI } from "./message-part-api"
+export { createToolResultAPI } from "./tool-result-api"
 export { ActiveRepoChangedError, createGitAPI, NoActiveRepoError } from "./git-api"
 export { createGoalAPI, NoJudgeModelError } from "./goal-api"
 export { createHooksAPI } from "./hooks-api"

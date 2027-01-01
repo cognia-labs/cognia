@@ -213,6 +213,26 @@ describe("AI Provider API", () => {
       expect(getCustomAIProviders().length).toBe(0)
     })
 
+    it("leaves the provider that replaced it when a disposer runs late", () => {
+      const api = createAIProviderAPI(testPluginId)
+      const id = `${testPluginId}:swapped`
+      const provider: AIProviderDefinition = {
+        id: "swapped",
+        name: "First",
+        description: "",
+        models: [],
+        chat: async function* () {},
+      }
+      const disposeFirst = api.registerProvider(provider)
+      const disposeSecond = api.registerProvider({ ...provider, name: "Second" })
+      disposeFirst()
+      expect(getCustomAIProviders().map(({ name }) => name)).toEqual(["Second"])
+      expect(getCodeAdapterExecutor(id)).toBeDefined()
+      disposeSecond()
+      expect(getCustomAIProviders()).toEqual([])
+      expect(getCodeAdapterExecutor(id)).toBeUndefined()
+    })
+
     it("registers a renderer code protocol adapter so the provider routes through chat() (not protocol:openai)", () => {
       const api = createAIProviderAPI(testPluginId)
       const id = `${testPluginId}:llm-provider`

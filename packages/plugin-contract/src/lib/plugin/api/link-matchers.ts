@@ -1,5 +1,6 @@
 /** Ordered, synchronous link matching; plugin code runs only after a match mounts. */
 import type { PluginLinkMatcherRegistrationDef } from "../../../types/plugin/plugin-link-matcher"
+import { assertPluginComponent } from "../core/plugin-component"
 
 export interface LinkMatcherEntry extends PluginLinkMatcherRegistrationDef {
   pluginId: string
@@ -133,17 +134,6 @@ export function validateLinkMatcherDefinition(
   }
 }
 
-/** Component validation supports functions/classes, memo, forwardRef and lazy. */
-export function isLinkMatcherComponent(value: unknown): boolean {
-  if (typeof value === "function") return true
-  if (!value || typeof value !== "object" || !("$$typeof" in value)) return false
-  return [
-    Symbol.for("react.memo"),
-    Symbol.for("react.forward_ref"),
-    Symbol.for("react.lazy"),
-  ].includes(value.$$typeof as symbol)
-}
-
 function compare(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
@@ -154,8 +144,7 @@ export function registerLinkMatcher(
   def: PluginLinkMatcherRegistrationDef
 ): () => void {
   validateLinkMatcherDefinition(def)
-  if (!isLinkMatcherComponent(def.component))
-    throw new Error("Link matcher requires a React component")
+  assertPluginComponent(def.component, `link matcher "${def.id}"`)
   if (typeof pluginId !== "string" || !pluginId.trim())
     throw new Error("Link matcher requires a plugin id")
   if (registry.some(({ entry }) => entry.pluginId === pluginId && entry.id === def.id)) {

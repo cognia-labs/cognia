@@ -3,9 +3,11 @@ import {
   markPluginSynchronousCallback,
 } from "@/lib/plugin/core/invocation-identity"
 import type { ComponentType } from "react"
+import { assertPluginComponent } from "@cognia/plugin-contract/lib/plugin/core/plugin-component"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { resolveContextPanelIcon } from "@/lib/context-workbench/panel-icons"
 import { recordPluginPointDiagnostic } from "@/lib/plugin/contracts/diagnostics-store"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
 import {
@@ -35,24 +37,11 @@ const DEFAULT_IMPORTER: NonNullable<ContextPanelBridgeOptions["importer"]> = (en
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
 /**
- * What a plugin's panels hold outside of the registry, torn down on unregister:
- * the RPC servers of webview-backed panels, so that a disabled plugin's frames
- * stop reaching the context-panel API, and the badge listeners of process panels.
+ * The declared panels and what they hold outside of the registry: the RPC
+ * servers of webview-backed panels, so that a disabled plugin's frames stop
+ * reaching the context-panel API, and the badge listeners of process panels.
  */
-const panelDisposers = new Map<string, Array<() => void>>()
-
-function ownDisposers(pluginId: string): Array<() => void> {
-  const disposers = panelDisposers.get(pluginId) ?? []
-  panelDisposers.set(pluginId, disposers)
-  return disposers
-}
-
-function disposePanels(pluginId: string): void {
-  const disposers = panelDisposers.get(pluginId)
-  if (!disposers) return
-  panelDisposers.delete(pluginId)
-  for (const dispose of disposers) dispose()
-}
+const declared = createDeclaredHandles("context-panels-bridge")
 
 function requiredPermissions(manifest: PluginManifest, index: number): string[] {
   const panel = manifest.contextPanels?.[index]
@@ -74,8 +63,7 @@ export async function registerContextPanelsForPlugin(
   const defs = manifest.contextPanels ?? []
   if (defs.length === 0) return { registered: 0, errors: [] }
 
-  contextPanelRegistry.unregisterPlugin(manifest.id)
-  disposePanels(manifest.id)
+  declared.endAll(manifest.id)
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: ContextPanelBridgeError[] = []
   let registered = 0
@@ -113,7 +101,8 @@ export async function registerContextPanelsForPlugin(
           const sessionId = conversationOfResource(resource)
           return sessionId ? processes.processBadge(sessionId, manifest.id, def.process) : undefined
         }
-        ownDisposers(manifest.id).push(
+        declared.add(
+          manifest.id,
           processes.onProcessBadgeChange(() => contextPanelRegistry.refresh())
         )
       } else if (def.webview) {
@@ -129,7 +118,7 @@ export async function registerContextPanelsForPlugin(
         const release = attachContextPanelWebviewRpc(manifest.id, def.webview, {
           hasPermission: options.hasPermission,
         })
-        ownDisposers(manifest.id).push(release)
+        declared.add(manifest.id, release)
       } else {
         if (!def.entry || !def.export) {
           throw new Error("React context panels require both entry and export")
@@ -137,9 +126,7 @@ export async function registerContextPanelsForPlugin(
         const entry = resolvePluginPath(installRoot, def.entry)
         const importedModule = await importer(entry)
         const moduleExport = importedModule[def.export]
-        if (typeof moduleExport !== "function") {
-          throw new Error(`entry "${def.entry}" has no React export named "${def.export}"`)
-        }
+        assertPluginComponent(moduleExport, `entry "${def.entry}" export "${def.export}"`)
         exported = moduleExport as ComponentType<ContextPanelRenderProps>
         // A named export that is declared but missing is a manifest bug, not a
         // reason to drop the whole panel — but it must not be swallowed either,
@@ -162,7 +149,7 @@ export async function registerContextPanelsForPlugin(
       const permissions = requiredPermissions(manifest, index)
       if (getBadge) markPluginSynchronousCallback(getBadge, undefined)
       if (onRestore) markPluginSynchronousCallback(onRestore, undefined)
-      contextPanelRegistry.register({
+      const unregister = contextPanelRegistry.register({
         id: `${manifest.id}:${def.id}`,
         activity: def.activity,
         labelKey: def.labelKey,
@@ -191,6 +178,7 @@ export async function registerContextPanelsForPlugin(
         onRestore,
         pluginId: manifest.id,
       })
+      declared.add(manifest.id, unregister)
       registered += 1
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -214,6 +202,6 @@ export async function registerContextPanelsForPlugin(
 }
 
 export function unregisterContextPanelsForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   contextPanelRegistry.unregisterPlugin(pluginId)
-  disposePanels(pluginId)
 }

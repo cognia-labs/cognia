@@ -36,6 +36,7 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,
@@ -53,7 +54,7 @@ export type {
   AiProvidersBridgeOptions,
 } from "@cognia/plugin-contract/lib/plugin/bridge/ai-providers-bridge"
 
-const unregistrarsByPlugin = new Map<string, Array<() => void>>()
+const declared = createDeclaredHandles("ai-providers-bridge")
 
 const DEFAULT_IMPORTER: NonNullable<AiProvidersBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
@@ -69,13 +70,11 @@ export async function registerAiProvidersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior on re-enable.
-  unregisterAiProvidersForPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const api = createAIProviderAPI(pluginId)
   const errors: AiProvidersBridgeError[] = []
-  const unregistrars: Array<() => void> = []
   let registered = 0
 
   for (const def of defs) {
@@ -100,7 +99,7 @@ export async function registerAiProvidersForPlugin(
         )
         entryUnregistrars.push(api.registerProvider(adapted))
       }
-      unregistrars.push(...entryUnregistrars)
+      for (const unregister of entryUnregistrars) declared.add(pluginId, unregister)
       registered++
     } catch (err) {
       for (const unregister of entryUnregistrars.reverse()) unregister()
@@ -110,9 +109,6 @@ export async function registerAiProvidersForPlugin(
     }
   }
 
-  if (unregistrars.length > 0) {
-    unregistrarsByPlugin.set(pluginId, unregistrars)
-  }
   return { registered, errors }
 }
 
@@ -293,14 +289,5 @@ function adaptEmbeddingToHost(
 }
 
 export function unregisterAiProvidersForPlugin(pluginId: string): void {
-  const unregs = unregistrarsByPlugin.get(pluginId)
-  if (!unregs) return
-  for (const fn of unregs) {
-    try {
-      fn()
-    } catch (err) {
-      loggers.manager.warn(`[ai-providers-bridge] unregister threw for ${pluginId}`, err)
-    }
-  }
-  unregistrarsByPlugin.delete(pluginId)
+  declared.endAll(pluginId)
 }

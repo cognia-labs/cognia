@@ -7,11 +7,10 @@ import type { ContextMenuItem } from "@cognia/plugin-contract/types/plugin/index
 
 import {
   __resetContextMenuRegistryForTesting,
-  getContextMenuSnapshot,
+  getApplicableContextMenuItem,
   listContextMenuItemsForZone,
   registerContextMenuItem,
   subscribeContextMenuItems,
-  unregisterContextMenuItem,
   unregisterContextMenuItemsByPlugin,
 } from "./registry"
 import {
@@ -30,6 +29,7 @@ function makeItem(overrides?: Partial<ContextMenuItem>): ContextMenuItem {
 
 afterEach(() => {
   __resetContextMenuRegistryForTesting()
+  __resetContextKeysForTesting()
 })
 
 describe("zone filtering", () => {
@@ -59,8 +59,6 @@ describe("zone filtering", () => {
 })
 
 describe("whenExpr state filtering", () => {
-  afterEach(() => __resetContextKeysForTesting())
-
   it("hides an item while its whenExpr is unmet and shows it when met", () => {
     registerContextMenuItem({
       id: "p:gated",
@@ -89,12 +87,20 @@ describe("lifecycle", () => {
     )
   })
 
-  it("unregisters a single item", () => {
-    registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ id: "p:x" }) })
-
-    expect(unregisterContextMenuItem("p:x")).toBe(true)
-    expect(unregisterContextMenuItem("p:x")).toBe(false)
-    expect(getContextMenuSnapshot()).toHaveLength(0)
+  it("a disposer ends its own registration of an item and no other", () => {
+    const labels = () => listContextMenuItemsForZone("canvas").map(({ item }) => item.label)
+    const register = (label: string) =>
+      registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ label }) })
+    const endFirst = register("First")
+    const endSecond = register("Second")
+    endFirst()
+    endFirst()
+    expect(labels()).toEqual(["Second"])
+    const endThird = register("Third")
+    endThird()
+    expect(labels()).toEqual(["Second"])
+    endSecond()
+    expect(labels()).toEqual([])
   })
 
   it("bulk-removes a plugin's items and leaves others intact", () => {
@@ -102,26 +108,42 @@ describe("lifecycle", () => {
     registerContextMenuItem({ id: "a:2", pluginId: "a", item: makeItem({ id: "a:2" }) })
     registerContextMenuItem({ id: "b:1", pluginId: "b", item: makeItem({ id: "b:1" }) })
 
-    expect(unregisterContextMenuItemsByPlugin("a")).toBe(2)
-    expect(getContextMenuSnapshot().map((e) => e.id)).toEqual(["b:1"])
+    unregisterContextMenuItemsByPlugin("a")
+    expect(listContextMenuItemsForZone("canvas").map((e) => e.id)).toEqual(["b:1"])
   })
 
-  it("keeps the snapshot identity stable between mutations", () => {
-    registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ id: "p:x" }) })
-    const first = getContextMenuSnapshot()
-    expect(getContextMenuSnapshot()).toBe(first)
+  it("keeps a zone's list the same until something in it changes", () => {
+    registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ when: "canvas" }) })
+    const first = listContextMenuItemsForZone("canvas")
+    registerContextMenuItem({ id: "p:y", pluginId: "p", item: makeItem({ when: "editor" }) })
+    setContextKey("route.settings", true)
+    expect(listContextMenuItemsForZone("canvas")).toBe(first)
 
-    registerContextMenuItem({ id: "p:y", pluginId: "p", item: makeItem({ id: "p:y" }) })
-    expect(getContextMenuSnapshot()).not.toBe(first)
+    registerContextMenuItem({ id: "p:z", pluginId: "p", item: makeItem({ when: "canvas" }) })
+    expect(listContextMenuItemsForZone("canvas").map((e) => e.id)).toEqual(["p:x", "p:z"])
   })
 
-  it("notifies subscribers on mutation", async () => {
+  it("finds the current registration of an item, and only where it applies", () => {
+    registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ when: "canvas" }) })
+    const item = makeItem({ when: "canvas", label: "Renamed", whenExpr: "chat.active" })
+    registerContextMenuItem({ id: "p:x", pluginId: "p", item })
+    expect(getApplicableContextMenuItem("p:x", "canvas")).toBeUndefined()
+    setContextKey("chat.active", true)
+    expect(getApplicableContextMenuItem("p:x", "canvas")?.item.label).toBe("Renamed")
+    expect(getApplicableContextMenuItem("p:x", "editor")).toBeUndefined()
+    expect(getApplicableContextMenuItem("p:gone", "canvas")).toBeUndefined()
+  })
+
+  it("notifies subscribers of item and context-key changes", () => {
     const listener = jest.fn()
-    subscribeContextMenuItems(listener)
+    const off = subscribeContextMenuItems(listener)
 
     registerContextMenuItem({ id: "p:x", pluginId: "p", item: makeItem({ id: "p:x" }) })
-    await new Promise((r) => setTimeout(r, 0))
-
-    expect(listener).toHaveBeenCalled()
+    expect(listener).toHaveBeenCalledTimes(1)
+    setContextKey("chat.active", true)
+    expect(listener).toHaveBeenCalledTimes(2)
+    off()
+    setContextKey("chat.active", false)
+    expect(listener).toHaveBeenCalledTimes(2)
   })
 })

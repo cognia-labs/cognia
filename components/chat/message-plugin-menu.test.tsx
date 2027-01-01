@@ -5,7 +5,7 @@
  * zone filtering, CustomEvent dispatch with the message click context,
  * disabled handling, drawn inside a host menu.
  */
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
@@ -27,6 +27,11 @@ import {
   __resetContextMenuRegistryForTesting,
   registerContextMenuItem,
 } from "@/lib/plugin/context-menu/registry"
+
+import {
+  __resetContextKeysForTesting,
+  setContextKey,
+} from "@/lib/plugin/context-keys/context-key-store"
 
 const messages = {}
 
@@ -54,6 +59,7 @@ function wrap(ui: React.ReactNode) {
 
 afterEach(() => {
   __resetContextMenuRegistryForTesting()
+  __resetContextKeysForTesting()
 })
 
 describe("message plugin items", () => {
@@ -114,5 +120,54 @@ describe("message plugin items", () => {
 
     const item = await screen.findByText("Disabled item")
     expect(item.closest("[role='menuitem']")).toHaveAttribute("aria-disabled", "true")
+  })
+
+  const registerGated = (item: Partial<Parameters<typeof registerContextMenuItem>[0]["item"]>) =>
+    registerContextMenuItem({
+      id: "p:gated",
+      pluginId: "p",
+      item: {
+        id: "p:gated",
+        label: "Gated",
+        when: "chat:message",
+        onClick: () => {},
+        ...item,
+      },
+    })
+
+  it("draws a gated item while its condition holds, in a menu that is already open", async () => {
+    const user = userEvent.setup()
+    registerGated({ whenExpr: "chat.active" })
+    wrap(<HostMenu messageId="m1" />)
+    await user.click(screen.getByRole("button", { name: "More" }))
+    expect(screen.queryByText("Gated")).not.toBeInTheDocument()
+    act(() => setContextKey("chat.active", true))
+    expect(screen.getByText("Gated")).toBeInTheDocument()
+    act(() => setContextKey("chat.active", false))
+    expect(screen.queryByText("Gated")).not.toBeInTheDocument()
+  })
+
+  it("asks disabled() each time the menu opens, not when the message was drawn", async () => {
+    const user = userEvent.setup()
+    let busy = false
+    registerGated({ disabled: () => busy })
+    wrap(<HostMenu messageId="m1" />)
+    busy = true
+    await user.click(screen.getByRole("button", { name: "More" }))
+    expect(screen.getByRole("menuitem", { name: "Gated" })).toHaveAttribute("aria-disabled", "true")
+  })
+
+  // The long-press sheet draws the same items as plain rows.
+  it("runs nothing for a touch row whose condition ended after it was drawn", () => {
+    const handler = jest.fn()
+    window.addEventListener("plugin-context-menu:p:gated", handler)
+    setContextKey("chat.active", true)
+    registerGated({ whenExpr: "chat.active" })
+    const { result } = renderHook(() => useMessagePluginItems({ messageId: "m1" }))
+    const row = result.current[0]!
+    act(() => setContextKey("chat.active", false))
+    row.run()
+    expect(handler).not.toHaveBeenCalled()
+    window.removeEventListener("plugin-context-menu:p:gated", handler)
   })
 })

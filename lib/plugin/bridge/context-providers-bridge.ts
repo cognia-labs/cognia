@@ -22,12 +22,14 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-context-provider"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { createDeclaredHandles } from "@/lib/plugin/bridge/_shared/declared-handles"
 import {
   createPythonBackedProxy,
   isPythonBackedContribution,
 } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import {
   registerContextProvider,
+  unregisterContextProviderById,
   unregisterContextProvidersByPlugin,
 } from "@/lib/plugin/registries/context-provider-registry"
 import type {
@@ -44,6 +46,8 @@ export type {
 const DEFAULT_IMPORTER: NonNullable<ContextProvidersBridgeOptions["importer"]> = (entry) =>
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
+const declared = createDeclaredHandles("context-providers-bridge")
+
 export async function registerContextProvidersForPlugin(
   manifest: PluginManifest,
   installRoot: string,
@@ -55,8 +59,7 @@ export async function registerContextProvidersForPlugin(
     return { registered: 0, errors: [] }
   }
 
-  // Clear prior on re-enable.
-  unregisterContextProvidersForPlugin(pluginId)
+  declared.endAll(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: ContextProvidersBridgeError[] = []
@@ -105,6 +108,7 @@ async function registerOne(
     },
     { pluginId }
   )
+  declared.add(pluginId, () => void unregisterContextProviderById(providerId))
 }
 
 async function resolveJsProvider(
@@ -135,5 +139,6 @@ async function resolveJsProvider(
 }
 
 export function unregisterContextProvidersForPlugin(pluginId: string): void {
+  declared.endAll(pluginId)
   unregisterContextProvidersByPlugin(pluginId)
 }

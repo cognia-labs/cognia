@@ -6,10 +6,13 @@ import type { MessagePartRendererProps } from "./message-part-renderers"
 
 export interface PluginMessagePartAPI {
   /**
-   * Register a renderer for a custom `part.type`. Returns an unregister
-   * callback. The plugin host also calls `clearMessagePartRenderersForPlugin`
-   * on plugin disable, so manual cleanup is a belt-and-braces step rather
-   * than a hard requirement.
+   * Register a renderer for a custom `part.type`. Returns a callback that
+   * removes exactly this registration; calling it again does nothing. The
+   * newest registration still in place draws the type. Disabling the plugin
+   * removes all of its registrations.
+   *
+   * `component` may be a function, class, memo, forwardRef or lazy component;
+   * anything else throws.
    *
    * Constraint — `type` cannot start with `tool-`, `text`, `reasoning`,
    * `file`, or be `dynamic-tool`, `a2ui`, `subagent`, `agent-team-dispatch`,

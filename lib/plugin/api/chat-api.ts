@@ -14,7 +14,10 @@
  */
 
 import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import {
+  markPluginSynchronousRenderer,
+  pluginExecutionContext,
+} from "@/lib/plugin/core/invocation-identity"
 import { nanoid } from "nanoid"
 import { createPluginSystemLogger } from "../core/logger"
 import {
@@ -53,7 +56,14 @@ export function createChatAPI(
   return {
     registerLinkMatcher(def) {
       requirePermission("extension:ui")
-      return registerLinkMatcher(pluginId, def)
+      return registerLinkMatcher(pluginId, {
+        ...def,
+        component: markPluginSynchronousRenderer(
+          pluginId,
+          def.component,
+          `link matcher "${def.id}"`
+        ),
+      })
     },
 
     use(fn, options) {

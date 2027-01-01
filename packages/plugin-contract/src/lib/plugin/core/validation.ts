@@ -288,7 +288,7 @@ function pluginPathMessage(violation: PluginPathViolation): string {
 }
 
 interface LazyFactoryEntry {
-  id?: unknown
+  [field: string]: unknown
   label?: unknown
   entry?: unknown
   export?: unknown
@@ -439,11 +439,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-interface LazyFactoryFieldOptions {
+/** What the contract type of a manifest array field says each entry must have. */
+type RequiredEntryKey<F extends keyof PluginManifest> =
+  NonNullable<PluginManifest[F]> extends ReadonlyArray<infer Entry>
+    ? { [K in keyof Entry]-?: object extends Pick<Entry, K> ? never : K }[keyof Entry] & string
+    : never
+
+/**
+ * The checks follow the contract type: an entry is told apart by its `id`, or
+ * by the key named here when its type has none, and has to carry a `label`
+ * exactly when its type does. A rule that asks for more or less than the type
+ * an author writes against does not compile.
+ */
+type LazyFactoryFieldOptions<F extends keyof PluginManifest> = LazyFactoryFieldChecks<F> &
+  ("id" extends RequiredEntryKey<F>
+    ? { identity?: undefined }
+    : { identity: Exclude<RequiredEntryKey<F>, "entry" | "export"> }) &
+  ("label" extends RequiredEntryKey<F> ? { requireLabel?: true } : { requireLabel: false })
+
+interface LazyFactoryFieldChecks<F extends keyof PluginManifest> {
   /** Manifest field name (e.g. "ocrProviders"). Drives error codes. */
-  field: string
-  /** Whether each entry requires a `label` field. Default true. */
-  requireLabel?: boolean
+  field: F
   /**
    * Optional per-entry extra validation. Return diagnostics for the entry;
    * the runner attaches them to the right field path. The callback receives
@@ -463,15 +479,17 @@ interface LazyFactoryFieldOptions {
   moduleOptional?: (entry: Record<string, unknown>) => boolean
 }
 
-function validateLazyFactoryArray(
+function validateLazyFactoryArray<F extends keyof PluginManifest>(
   raw: unknown,
-  options: LazyFactoryFieldOptions,
+  options: LazyFactoryFieldOptions<F>,
   pushError: (field: string, code: string, message: string, hint?: string) => void,
   pushWarning: (field: string, code: string, message: string, hint?: string) => void,
   /** Owning plugin's `type` — decides the default contribution backend. */
   pluginType?: unknown
 ): void {
-  const { field, requireLabel = true, extra, moduleOptional } = options
+  const { field, extra, moduleOptional } = options
+  const identity: string = options.identity ?? "id"
+  const requireLabel: boolean = options.requireLabel ?? true
   if (raw === undefined) return
 
   if (!Array.isArray(raw)) {
@@ -479,7 +497,7 @@ function validateLazyFactoryArray(
     return
   }
 
-  const seenIds = new Set<string>()
+  const seen = new Set<string>()
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i] as LazyFactoryEntry
     const path = `${field}[${i}]`
@@ -489,26 +507,27 @@ function validateLazyFactoryArray(
       continue
     }
 
-    if (typeof entry.id !== "string" || entry.id.length === 0) {
+    const value = entry[identity]
+    if (typeof value !== "string" || value.trim().length === 0) {
       pushError(
-        `${path}.id`,
-        `manifest.${field}.id.missing`,
-        `Entry at index ${i} requires a non-empty string "id"`
+        `${path}.${identity}`,
+        `manifest.${field}.${identity}.missing`,
+        `Entry at index ${i} requires a non-empty string "${identity}"`
       )
-    } else if (!ID_PATTERN.test(entry.id)) {
+    } else if (identity === "id" && !ID_PATTERN.test(value)) {
       pushError(
         `${path}.id`,
         `manifest.${field}.id.invalid`,
-        `Entry id "${entry.id}" must be lowercase alphanumeric with hyphens/underscores/dots`
+        `Entry id "${value}" must be lowercase alphanumeric with hyphens/underscores/dots`
       )
-    } else if (seenIds.has(entry.id)) {
+    } else if (seen.has(value)) {
       pushError(
-        `${path}.id`,
-        `manifest.${field}.id.duplicate`,
-        `Duplicate id "${entry.id}" in "${field}"`
+        `${path}.${identity}`,
+        `manifest.${field}.${identity}.duplicate`,
+        `Duplicate ${identity} "${value}" in "${field}"`
       )
     } else {
-      seenIds.add(entry.id)
+      seen.add(value)
     }
 
     if (requireLabel && (typeof entry.label !== "string" || entry.label.length === 0)) {
@@ -3325,10 +3344,9 @@ export function validatePluginManifest(
   }
 
   // ── ADR-0026 lazy-factory fields ────────────────────────────────────────────
-  // Each of the six new manifest blocks shares the `{ id, label, entry,
-  // export }` shape. `validateLazyFactoryArray` enforces the shared rules;
-  // the `extra` callback runs field-specific checks (e.g. `kind` for
-  // aiProviders, `partType` for messageRenderers).
+  // Each of these manifest blocks names a lazily loaded `entry` and `export`.
+  // `validateLazyFactoryArray` enforces the shared rules; the `extra` callback
+  // runs field-specific checks (e.g. `kind` for aiProviders).
 
   validateLazyFactoryArray(
     m.ocrProviders,
@@ -3532,15 +3550,14 @@ export function validatePluginManifest(
   )
   validateLazyFactoryArray(
     m.messageRenderers,
-    {
-      field: "messageRenderers",
-      requireLabel: false,
-      extra: (entry, _i, push) => {
-        if (typeof entry.partType !== "string" || entry.partType.length === 0) {
-          push("error", "partType.missing", `messageRenderers entry requires a "partType" string`)
-        }
-      },
-    },
+    { field: "messageRenderers", identity: "partType", requireLabel: false },
+    pushError,
+    pushWarning,
+    m.type
+  )
+  validateLazyFactoryArray(
+    m.toolRenderers,
+    { field: "toolRenderers", identity: "toolName", requireLabel: false },
     pushError,
     pushWarning,
     m.type
