@@ -676,6 +676,34 @@ test("marks an MCP call refused with HTTP 401, and only that, for the Host's tok
   assert.equal(errors[2]!.includes(MCP_UNAUTHORIZED_MARKER), false)
 })
 
+test("tells the Host which failed MCP call never reached its server", async () => {
+  const failures: unknown[] = [
+    Object.assign(new Error("ECONNREFUSED"), { notSent: true }),
+    new Error("connection closed"),
+  ]
+  const events: FixtureEvent[] = []
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    callMcpTool: async () => {
+      throw failures.shift()
+    },
+  })
+  for (const requestId of ["unsent", "lost"]) {
+    await handler.call({
+      type: "feature_call",
+      requestId,
+      operation: "mcp-call-tool",
+      credentials: {},
+      mcpServer: { id: "srv-1", name: "docs", transport: "http", config: { url: "https://x/mcp" } },
+      mcpToolName: "publish",
+    })
+  }
+  assert.deepEqual(events, [
+    { type: "feature_call_error", requestId: "unsent", error: "ECONNREFUSED", notSent: true },
+    { type: "feature_call_error", requestId: "lost", error: "connection closed" },
+  ])
+})
+
 test("validates the discovered OpenCode V2 endpoint and derives its version from health", async () => {
   const endpoint = {
     url: "http://127.0.0.1:4096",

@@ -10,6 +10,7 @@ jest.mock("@/lib/execution/run-authority", () => ({
   enforceRunAuthorityOnSendOptions: jest.fn(async () => undefined),
 }))
 import { addAgentUsage, agentTurnCapabilityGrant, runAgentTurn } from "./agent-turn"
+import { RunBudgetError } from "@/lib/execution/run-ledger"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
 const mockStartSpan = jest.fn(() => ({ spanId: "span1", traceId: "trace1" }))
@@ -457,41 +458,128 @@ describe("runAgentTurn", () => {
       )
     })
 
-    it("auto-fixes once, accumulating usage across the retry", async () => {
-      mockRunCompletionRail
-        .mockResolvedValueOnce({
-          text: "{}",
-          channel: "text",
-          toolsAvailable: false,
-          object: { verdict: "ok" },
-          usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
-        })
-        .mockResolvedValueOnce({
-          text: "{}",
-          channel: "text",
-          toolsAvailable: false,
-          object: { verdict: "ok", score: 3 },
-          usage: { inputTokens: 6, outputTokens: 6, totalTokens: 12 },
-        })
-      const result = await runAgentTurn(makeCtx({ prompt: "judge", outputSchema: schema }))
-      const output = result.output as Record<string, unknown>
-      expect(output.schemaValid).toBe(true)
-      expect(output.usage).toEqual({ inputTokens: 10, outputTokens: 10, totalTokens: 20 })
-      // Second call carries the corrective re-prompt.
-      expect(mockRunCompletionRail.mock.calls[1][0]).toMatch(/score/)
+    const draft = {
+      text: 'verdict={"verdict":"ok"}',
+      channel: "sidecar",
+      toolsAvailable: true,
+      object: { verdict: "ok" },
+      servedBy: { providerId: "anthropic", modelId: "claude-opus-5-6" },
+      usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
+    }
+    const corrected = {
+      text: '{"verdict":"ok","score":3}',
+      channel: "text",
+      toolsAvailable: false,
+      object: { verdict: "ok", score: 3 },
+      usage: { inputTokens: 6, outputTokens: 6, totalTokens: 12 },
+    }
+
+    it("corrects the reply once without running the task again or handing out tools", async () => {
+      mockIsTauri.mockReturnValue(true)
+      mockRunAgentRail.mockResolvedValue(draft)
+      mockRunCompletionRail.mockResolvedValue(corrected)
+      const reportUsage = jest.fn()
+      const result = await runAgentTurn(
+        makeCtx(
+          {
+            prompt: "deploy it, then judge",
+            outputSchema: schema,
+            requireTools: true,
+            characterId: "c1",
+            skillIds: ["s1"],
+            mcpServerIds: ["m1"],
+            instructions: "be brief",
+            allowedTools: ["Bash"],
+          },
+          { reportUsage }
+        )
+      )
+      expect(mockRunAgentRail).toHaveBeenCalledTimes(1)
+      expect(mockRunCompletionRail).toHaveBeenCalledTimes(1)
+      const [prompt, cfg] = mockRunCompletionRail.mock.calls[0]
+      expect(prompt).toContain(draft.text)
+      expect(prompt).toMatch(/score/)
+      expect(prompt).not.toContain("deploy it")
+      expect(cfg).toMatchObject({
+        toolsEnabled: false,
+        provider: "anthropic",
+        model: "claude-opus-5-6",
+        modelMappings: [],
+        outputFormat: { type: "json_schema", schema },
+      })
+      for (const field of ["characterId", "capabilityGrants", "allowedTools", "systemPrompt"]) {
+        expect(cfg[field]).toBeUndefined()
+      }
+      const usage = { inputTokens: 10, outputTokens: 10, totalTokens: 20 }
+      expect(result.output).toMatchObject({
+        schemaValid: true,
+        object: { verdict: "ok", score: 3 },
+        text: corrected.text,
+        channel: "sidecar",
+        toolsAvailable: true,
+        usage,
+      })
+      expect(reportUsage).toHaveBeenCalledTimes(1)
+      expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining(usage))
     })
 
-    it("throws into the errorPolicy when the schema is unmet (fail default)", async () => {
-      mockRunCompletionRail.mockResolvedValue({
-        text: "{}",
-        channel: "text",
-        toolsAvailable: false,
-        object: { verdict: "ok" },
-      })
+    it("reports both calls once when the correction misses the schema too", async () => {
+      mockRunCompletionRail.mockResolvedValue({ ...draft, channel: "text", toolsAvailable: false })
+      const reportUsage = jest.fn()
+      await expect(
+        runAgentTurn(makeCtx({ prompt: "judge", outputSchema: schema }, { reportUsage }))
+      ).rejects.toThrow(/did not satisfy/)
+      expect(reportUsage).toHaveBeenCalledTimes(1)
+      expect(reportUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ totalTokens: 16, modelId: "claude-opus-5-6" })
+      )
+      expect(mockEndSpan).toHaveBeenCalledWith(
+        "span1",
+        expect.objectContaining({
+          errorType: "SchemaViolationError",
+          usage: expect.objectContaining({ inputTokens: 8 }),
+        })
+      )
+    })
+
+    it("keeps the draft when the correction cannot be made", async () => {
+      mockRunCompletionRail
+        .mockResolvedValueOnce({ ...draft, channel: "text", toolsAvailable: false })
+        .mockRejectedValueOnce(new Error("provider down"))
+      const log = jest.fn()
+      const params = { prompt: "judge", outputSchema: schema, onSchemaViolation: "soft" }
+      const result = await runAgentTurn(makeCtx(params, { log }))
+      expect(result.output).toMatchObject({ schemaValid: false, object: { verdict: "ok" } })
+      expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("provider down"))
+    })
+
+    it("does not keep the draft of a run that was stopped or is out of budget", async () => {
+      const controller = new AbortController()
+      const params = { prompt: "judge", outputSchema: schema, onSchemaViolation: "soft" }
+      const first = { ...draft, channel: "text", toolsAvailable: false }
+      mockRunCompletionRail
+        .mockResolvedValueOnce(first)
+        .mockImplementationOnce(async () => {
+          controller.abort()
+          throw new Error("stopped")
+        })
+        .mockResolvedValueOnce(first)
+        .mockRejectedValueOnce(new RunBudgetError("budget_exhausted"))
+      await expect(runAgentTurn(makeCtx(params, { signal: controller.signal }))).rejects.toThrow(
+        "stopped"
+      )
+      await expect(runAgentTurn(makeCtx(params))).rejects.toBeInstanceOf(RunBudgetError)
+    })
+
+    it.each([
+      ["an empty reply", { ...draft, text: " " }],
+      ["a reply whose model is unknown", { ...draft, servedBy: undefined }],
+    ])("asks nobody to correct %s", async (_name, reply) => {
+      mockRunCompletionRail.mockResolvedValue(reply)
       await expect(
         runAgentTurn(makeCtx({ prompt: "judge", outputSchema: schema }))
       ).rejects.toThrow(/did not satisfy/)
-      expect(mockRunCompletionRail).toHaveBeenCalledTimes(2)
+      expect(mockRunCompletionRail).toHaveBeenCalledTimes(1)
     })
 
     it("returns the unvalidated object in soft mode", async () => {

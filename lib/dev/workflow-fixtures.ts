@@ -1106,7 +1106,7 @@ const FIXTURES = {
       id: "n_pi",
       type: "action.plugin.invoke",
       label: "Plugin",
-      params: { pluginId: "p_test", mode: "tool", toolName: "echo", args: { text: "hi" } },
+      params: { pluginId: "p_test", toolName: "echo", args: { text: "hi" } },
     }),
 
   // Local Git actions.

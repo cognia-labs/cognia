@@ -104,7 +104,7 @@ const invokeMcpToolMock = jest.fn()
 jest.mock("@/lib/mcp/invoke", () => {
   const actual = jest.requireActual("@/lib/mcp/invoke")
   return {
-    McpServerNotFoundError: actual.McpServerNotFoundError,
+    ...actual,
     invokeMcpTool: (...a: unknown[]) => invokeMcpToolMock(...a),
   }
 })
@@ -257,8 +257,42 @@ describe("dispatchPlanStepNode — agent_turn", () => {
   it("marks the step failed and rethrows when the turn throws", async () => {
     executeAgentMock.mockRejectedValue(new Error("boom"))
     const { ctx, calls } = makeCtx(step({ attempts: 1 }))
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toThrow("boom")
+    // The turn had tools: the run must not send it a second time on its own.
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
+      message: "boom",
+      retryable: false,
+    })
     expect(calls[1]).toMatchObject({ status: "failed", patch: { error: "boom", attempts: 2 } })
+  })
+})
+
+describe("dispatchPlanStepNode — a step the last process died under", () => {
+  it.each(["agent_turn", "tool_call", "mcp_tool_call", "teammate_dispatch"] as const)(
+    "waits for a person instead of running a %s again",
+    async (kind) => {
+      const { ctx, calls } = makeCtx(step({ kind, status: "in_progress" }))
+      await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
+        needsHuman: true,
+        message: expect.stringContaining("cut off"),
+      })
+      expect(calls).toEqual([
+        { stepId: "s1", status: "waiting", patch: { result: expect.stringContaining("resume") } },
+      ])
+      expect(executeAgentMock).not.toHaveBeenCalled()
+      expect(invokePluginToolMock).not.toHaveBeenCalled()
+      expect(invokeMcpToolMock).not.toHaveBeenCalled()
+      expect(runTeammateStepMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("runs it once the plan is resumed, and asks again what was only being asked", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok", channel: "text" })
+    await dispatchPlanStepNode(makeCtx(step({ status: "waiting" })).ctx, "s1", signal)
+    expect(executeAgentMock).toHaveBeenCalledTimes(1)
+    waitForDecisionMock.mockResolvedValue({ outcome: "approve" })
+    const gate = makeCtx(step({ kind: "approval_gate", status: "in_progress" }))
+    await dispatchPlanStepNode(gate.ctx, "s1", signal)
+    expect(gate.calls.at(-1)).toMatchObject({ status: "completed" })
   })
 })
 
@@ -557,6 +591,7 @@ describe("dispatchPlanStepNode — tool_call", () => {
         reason: "plan:tool_call",
         sessionId: "ses",
         executionRunId: "execution:plan:p1",
+        callerRetries: true,
       })
     )
     expect(calls.map((c) => c.status)).toEqual(["in_progress", "completed"])
@@ -597,13 +632,19 @@ describe("dispatchPlanStepNode — tool_call", () => {
     }
   )
 
-  it("keeps execution-failed retryable (rethrows as-is)", async () => {
+  it.each([true, false])("keeps the tool author's answer on retrying (%p)", async (retryable) => {
     resolvePluginToolByNameMock.mockResolvedValue({ pluginId: "web-tools" })
-    const err = new PluginToolInvocationError("execution-failed", "web-tools", "web_fetch", "boom")
+    const err = new PluginToolInvocationError(
+      "execution-failed",
+      "web-tools",
+      "web_fetch",
+      "boom",
+      { retryable }
+    )
     invokePluginToolMock.mockRejectedValue(err)
     const { ctx, calls } = makeCtx(toolStep())
     await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toBe(err)
-    expect((err as { retryable?: boolean }).retryable).toBeUndefined()
+    expect(err.retryable).toBe(retryable)
     expect(calls[1]).toMatchObject({ status: "failed", patch: { attempts: 1 } })
   })
 
@@ -683,11 +724,31 @@ describe("dispatchPlanStepNode — mcp_tool_call", () => {
     expect(mcpHooks.dispatchMCPServerDisconnect).toHaveBeenCalledWith("srv-missing")
   })
 
-  it("propagates non-not-found errors as retryable", async () => {
-    const err = new Error("ECONNREFUSED")
-    invokeMcpToolMock.mockRejectedValue(err)
+  it("fails the step when the tool says its work failed", async () => {
+    invokeMcpToolMock.mockResolvedValue({
+      serverId: "srv1",
+      toolName: "x",
+      isError: true,
+      content: [{ type: "text", text: "quota exceeded" }],
+    })
+    const { ctx, calls } = makeCtx(mcpStep("srv1", "x"))
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
+      message: "mcp_tool_call 'x': quota exceeded",
+      retryable: false,
+    })
+    expect(calls.at(-1)).toMatchObject({ status: "failed" })
+  })
+
+  it("lets only a call that never left be made again", async () => {
     const { ctx } = makeCtx(mcpStep("srv1", "x"))
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toBe(err)
+    const failWith = (err: Error) => {
+      invokeMcpToolMock.mockRejectedValue(err)
+      return expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects
+    }
+    await failWith(new Error("timed out")).toMatchObject({ retryable: false })
+    await failWith(Object.assign(new Error("ECONNREFUSED"), { notSent: true })).toMatchObject({
+      retryable: true,
+    })
   })
 })
 

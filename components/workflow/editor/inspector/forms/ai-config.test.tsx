@@ -32,7 +32,6 @@ jest.mock("./shared/entity-picker", () => ({
       "SquadPicker",
       "SkillPicker",
       "McpServerPicker",
-      "PluginPicker",
       "SubworkflowPicker",
       "TwinPicker",
       "EntityPicker",

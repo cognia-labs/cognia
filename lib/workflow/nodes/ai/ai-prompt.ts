@@ -27,7 +27,11 @@
 import { llmRequestUrl } from "@/lib/ai/llm-request-url"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
-import type { HostStepUsage, StepUsageTokens } from "@/lib/workflow/runs/step-cost"
+import {
+  countStepTokens,
+  type HostStepUsage,
+  type StepUsageTokens,
+} from "@/lib/workflow/runs/step-cost"
 import type {
   StepExecutionContext,
   StepExecutionResult,
@@ -40,6 +44,7 @@ import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { buildJsonInstruction, parseStructured } from "./structured"
 import { runStructuredTurn, type SchemaViolationMode } from "./structured-turn"
 import { validateAgainstJsonSchema } from "./schema-validate"
+import type { RoutedPromptSpend } from "./ai-prompt-routed"
 
 export interface AiPromptParams {
   mode?: "explicit" | "routed"
@@ -216,10 +221,13 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     })
 
   // Each routed attempt has its own client. Explicit calls share a cumulative
-  // client. Read either aggregate once, even if validation or the repair fails.
+  // client. Read either aggregate once, whether or not a call answered: a reply
+  // that broke off midway was paid for too.
   const runTurn = async (
     callOnce: (user: string) => Promise<PromptReply>,
     snapshot: () => {
+      provider?: string
+      model?: string
       usage: PromptOutcome["usage"]
       costUsd?: number
       costKnown?: boolean
@@ -247,8 +255,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
       ctx.signal.throwIfAborted()
       return last
     }
-    // Both paths complete at least one invoke on success. If a repair throws,
-    // last still owns the first completed call and its usage.
+    // Both paths complete at least one invoke on success.
     let out: PromptOutcome
     try {
       if (enforceSchema) {
@@ -274,13 +281,13 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
       failSpan(err)
       throw err
     } finally {
-      if (last) {
-        const { usage, costUsd, costKnown, bookedElsewhere } = snapshot()
-        out = { ...last, usage, costUsd, attempts }
+      const { provider, model, usage, costUsd, costKnown, bookedElsewhere } = snapshot()
+      if (last) out = { ...last, usage, costUsd, attempts }
+      if (last || countStepTokens(usage) > 0) {
         const report: HostStepUsage = {
           ...usage,
-          providerId: last.provider,
-          modelId: last.model,
+          providerId: last?.provider ?? provider,
+          modelId: last?.model ?? model,
           costUsd,
           ...(costKnown === false ? { costKnown } : {}),
           ...(bookedElsewhere ? { bookedElsewhere } : {}),
@@ -301,12 +308,26 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
       ledger: workflowNodeLedger(ctx),
       executionRunId: workflowExecutionRunId(ctx.runId),
     })
-    // Sum usage/cost across the auto-fix retry so `step_usage` reflects what
-    // the node actually spent, not just the last call.
+    // Sum usage/cost across the auto-fix retry and the attempts that broke off,
+    // so `step_usage` reflects what the node actually spent.
     const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
     // What Router + Fusion booked of it as its own rows.
     let booked: StepUsageTokens | undefined
     let totalCostUsd: number | undefined = 0
+    let paid: { provider: string; model: string } | undefined
+    const book = (spent: RoutedPromptSpend) => {
+      paid = { provider: spent.provider, model: spent.model }
+      addTokens(totals, spent.usage)
+      totals.totalTokens += spent.usage.totalTokens
+      if (spent.ledgerBookedUsage) {
+        booked ??= { inputTokens: 0, outputTokens: 0 }
+        addTokens(booked, spent.ledgerBookedUsage)
+      }
+      totalCostUsd =
+        totalCostUsd !== undefined && spent.costUsd !== undefined
+          ? totalCostUsd + spent.costUsd
+          : undefined
+    }
     const callOnce = async (user: string): Promise<PromptReply> => {
       const result = await runRoutedPrompt(
         {
@@ -317,19 +338,11 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
           signal: ctx.signal,
           onDelta,
           log: (level, message) => ctx.log(level, message),
+          onUnanswered: book,
         },
         deps
       )
-      addTokens(totals, result.usage)
-      totals.totalTokens += result.usage.totalTokens
-      if (result.ledgerBookedUsage) {
-        booked ??= { inputTokens: 0, outputTokens: 0 }
-        addTokens(booked, result.ledgerBookedUsage)
-      }
-      totalCostUsd =
-        totalCostUsd !== undefined && result.costUsd !== undefined
-          ? totalCostUsd + result.costUsd
-          : undefined
+      book(result)
       return {
         provider: result.provider,
         model: result.model,
@@ -340,6 +353,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
       }
     }
     return runTurn(callOnce, () => ({
+      ...paid,
       usage: totals,
       costUsd: totalCostUsd,
       costKnown: totalCostUsd !== undefined,
@@ -463,6 +477,8 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     }
     const booked = client.getLedgerBookedUsage?.()
     return {
+      provider,
+      model,
       usage,
       costUsd,
       ...(booked &&

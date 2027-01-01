@@ -84,6 +84,20 @@ const HELD_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
   "paused",
 ])
 
+/**
+ * Step kinds whose work acts on the world while it runs. Nobody can tell from a
+ * failure, or from a process that died, how much of it was done, so such a step
+ * is not run again on its own (the workflow engine's rule for the same work:
+ * `lib/workflow/runtime/step-repeat.ts`). A sub-workflow is not one of them: a
+ * second admission finds the child run of the first.
+ */
+const ACTING_KINDS: ReadonlySet<PlanStep["kind"]> = new Set([
+  "agent_turn",
+  "tool_call",
+  "mcp_tool_call",
+  "teammate_dispatch",
+])
+
 /** The error a held step throws so the orchestrator ends the run `waiting`. */
 function needsHuman(message: string): Error {
   return Object.assign(new Error(message), {
@@ -412,7 +426,7 @@ async function runStepWork(
         throw nonRetryable("tool_call step requires params.toolName")
       }
       const { toolName, input } = step.params
-      const { resolvePluginToolByName, invokePluginTool, PluginToolInvocationError } =
+      const { resolvePluginToolByName, invokePluginTool } =
         await import("@/lib/plugin/core/invoke-plugin-tool")
       const owner = await resolvePluginToolByName(toolName)
       if (!owner) {
@@ -425,31 +439,18 @@ async function runStepWork(
             "for MCP server tools use an mcp_tool_call step instead."
         )
       }
-      try {
-        const { result } = await invokePluginTool(owner.pluginId, toolName, input ?? {}, {
-          signal,
-          reason: "plan:tool_call",
-          executionRunId: `execution:plan:${runCtx.plan.id}`,
-          ...(runCtx.plan.sessionId ? { sessionId: runCtx.plan.sessionId } : {}),
-        })
-        return {
-          value: { toolName, pluginId: owner.pluginId, data: result },
-          summary: stringifySummary(result),
-        }
-      } catch (err) {
-        // Config / permission / resolution failures are terminal; runtime
-        // (`execution-failed`) and `aborted` stay retryable so the
-        // orchestrator's retry budget applies. Mirrors `action.plugin.invoke`.
-        if (
-          err instanceof PluginToolInvocationError &&
-          (err.code === "plugin-not-found" ||
-            err.code === "plugin-disabled" ||
-            err.code === "tool-not-found" ||
-            err.code === "permission-denied")
-        ) {
-          throw nonRetryable(`tool_call '${toolName}': ${err.message}`)
-        }
-        throw err
+      // The run's retry policy repeats the call, and only when the tool's
+      // author declared that safe (`retryable` on the error it throws).
+      const { result } = await invokePluginTool(owner.pluginId, toolName, input ?? {}, {
+        signal,
+        reason: "plan:tool_call",
+        callerRetries: true,
+        executionRunId: `execution:plan:${runCtx.plan.id}`,
+        ...(runCtx.plan.sessionId ? { sessionId: runCtx.plan.sessionId } : {}),
+      })
+      return {
+        value: { toolName, pluginId: owner.pluginId, data: result },
+        summary: stringifySummary(result),
       }
     }
 
@@ -458,8 +459,15 @@ async function runStepWork(
         throw nonRetryable("mcp_tool_call step requires params.serverId and params.toolName")
       }
       const { serverId, toolName, input } = step.params
-      const [{ invokeMcpTool, McpServerNotFoundError }, { getPluginEventHooks }] =
-        await Promise.all([import("@/lib/mcp/invoke"), import("@/lib/plugin")])
+      const [
+        { invokeMcpTool, mcpErrorText, McpServerNotFoundError },
+        { isMcpCallNotSent },
+        { getPluginEventHooks },
+      ] = await Promise.all([
+        import("@/lib/mcp/invoke"),
+        import("@/lib/mcp/runtime-gateway"),
+        import("@/lib/plugin"),
+      ])
       const hooks = getPluginEventHooks()
       const args = input ?? {}
       // Fire the same plugin lifecycle hooks the workflow node fires — an MCP
@@ -482,16 +490,20 @@ async function runStepWork(
           content: result.content,
           structuredContent: result.structuredContent,
         })
+        // The tool says its work failed, which is not a step that is done.
+        if (result.isError) {
+          throw nonRetryable(`mcp_tool_call '${toolName}': ${mcpErrorText(result.content)}`)
+        }
         return {
           value: { serverId, toolName, data: result },
           summary: stringifySummary(result.content),
         }
       } catch (err) {
-        // Server-not-found is a config error → terminal; connection / runtime
-        // failures stay retryable so the orchestrator's retry budget applies.
         if (err instanceof McpServerNotFoundError) {
           throw nonRetryable(`mcp_tool_call '${toolName}': ${err.message}`)
         }
+        // Nothing reached the server, so asking again is safe unless it was refused here.
+        if (isMcpCallNotSent(err) && !("retryable" in err)) Object.assign(err, { retryable: true })
         throw err
       } finally {
         hooks.dispatchMCPServerDisconnect(serverId)
@@ -525,7 +537,8 @@ async function runStepWork(
  * Execute one plan step, writing its status transitions through the run
  * context. Returns the workflow node result. On failure the step is marked
  * `failed` and the error is re-thrown so the orchestrator's retry / error
- * policy applies.
+ * policy applies; a failed step that may have acted ({@link ACTING_KINDS}) is
+ * not retried unless the error says it can be.
  */
 export async function dispatchPlanStepNode(
   runCtx: PlanRunContext,
@@ -561,6 +574,12 @@ export async function dispatchPlanStepNode(
     }
     // The held run is gone or ended without success: dispatch afresh below.
   }
+  if (step.status === "in_progress" && ACTING_KINDS.has(step.kind)) {
+    // The process died under it. A person resuming the plan runs it again.
+    const message = `step "${step.title}" was cut off while it ran, so what it did is unknown; check it, then resume the plan to run the step again`
+    await runCtx.writer.setStepStatus(step.id, "waiting", { result: message })
+    throw needsHuman(message)
+  }
 
   const [{ syncPlanExecutionRun }, { getSession }] = await Promise.all([
     import("@/lib/execution/agent-state-bridge"),
@@ -580,6 +599,9 @@ export async function dispatchPlanStepNode(
       completedAt: Date.now(),
       attempts: (step.attempts ?? 0) + 1,
     })
+    if (ACTING_KINDS.has(step.kind) && err instanceof Error && !("retryable" in err)) {
+      Object.assign(err, { retryable: false })
+    }
     throw err
   }
   if (work.waiting) {

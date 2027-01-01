@@ -179,6 +179,27 @@ export function inferKind(format: TwinSourceFormat): TwinSourceKind {
 }
 
 /**
+ * How to parse text whose author only said what sort of text it is. A chat is a
+ * known export when it looks like one, and a plain transcript otherwise.
+ */
+export function textSourceFormat(
+  text: string,
+  sort: "markdown" | "text" | "code" | "chat" | "html"
+): { kind: TwinSourceKind; format: TwinSourceFormat } {
+  if (sort === "chat") return { kind: "chat", format: detectChatExport(text) ?? "markdown" }
+  const format = sort === "text" ? "markdown" : sort
+  return { kind: inferKind(format), format }
+}
+
+function detectChatExport(text: string): ChatJsonImporterKey | undefined {
+  try {
+    return detectChatJsonImporter(JSON.parse(text), text)
+  } catch {
+    return isDingtalkTextShape(text) ? "dingtalk-export" : undefined
+  }
+}
+
+/**
  * Heuristic: detect Slack-export JSON by looking for the canonical
  * `"type":"message"` token or `"messages":` envelope key near the top of
  * the document. Cheap regex avoids parsing twice.

@@ -1478,7 +1478,6 @@ export function getInterceptorPointContract(point: CanonicalInterceptorPoint): P
 export const CANONICAL_RUNTIME_POINTS = [
   "workflow.node",
   "workflow.trigger",
-  "workflow.task",
   // ADR-0026 extension-point v2 — host registries plugins contribute to via
   // either a manifest declarative path or an imperative `ctx.*.register*()`
   // call. Each one has a binding to the registry singleton that actually
@@ -1551,7 +1550,6 @@ export type CanonicalRuntimePoint = (typeof CANONICAL_RUNTIME_POINTS)[number]
 export const RUNTIME_POINT_BINDINGS: Record<CanonicalRuntimePoint, string> = {
   "workflow.node": "lib/workflow/nodes/registry.ts:registerNodeExecutor",
   "workflow.trigger": "lib/workflow/triggers/registry.ts:registerPluginTrigger",
-  "workflow.task": "lib/workflow/nodes/integrations/index.ts (action.plugin.invoke node)",
   // The bindings below point at registries that will be exposed via
   // `lib/plugin/api/<name>-api.ts` and `lib/plugin/bridge/<name>-bridge.ts`
   // in Phases 2-4. The contract declares the intent; the audit script
@@ -1650,7 +1648,6 @@ export const RUNTIME_POINT_BINDINGS: Record<CanonicalRuntimePoint, string> = {
 const RUNTIME_POINT_PERMISSIONS: Partial<Record<CanonicalRuntimePoint, string>> = {
   "workflow.node": "extension:workflow",
   "workflow.trigger": "extension:workflow",
-  "workflow.task": "extension:workflow",
   "provider.ocr": "network:fetch",
   "provider.workspace-backend": "process:spawn",
   "provider.message-renderer": "extension:ui",

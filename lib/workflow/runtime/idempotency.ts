@@ -19,7 +19,7 @@ import {
   type StepRouting,
 } from "@/lib/durable/idempotency"
 
-import { listRunEvents, stepResultOf } from "./event-log"
+import { listRunEvents, stepResultOf, type StepStartDetail } from "./event-log"
 
 export { iterationCacheKey }
 export type { DurableStepCompletion, StepRouting }
@@ -65,6 +65,10 @@ export function stepCompletionsFromRunEvents(
   return completions
 }
 
+function executionIdOf(event: WorkflowRunEventRow): string | undefined {
+  return (event.payload as { stepExecutionId?: string } | undefined)?.stepExecutionId
+}
+
 /** Memo key of an item its loop settled as failed: the iteration, with no step. */
 export function failedItemKey(loopId: string, index: number): string {
   return iterationCacheKey(loopId, index, "")
@@ -85,18 +89,41 @@ function settledLoopItems(events: readonly WorkflowRunEventRow[]): DurableStepCo
  * boot path, and subsequent step completions feed it incrementally.
  */
 export class IdempotencyCache extends StepMemoCache {
+  /** Executions that started and never ended, by the key their step runs under. */
+  private readonly interrupted = new Map<string, string>()
+
+  /**
+   * The `stepExecutionId` of an attempt this step began in a process that died
+   * before recording how it went. What that attempt did is unknown.
+   */
+  interruptedExecution(key: string): string | undefined {
+    return this.interrupted.get(key)
+  }
+
   /**
    * Hydrate from an existing run's event log. Used by the orchestrator on
    * boot to find where a crashed run should resume.
    */
   static async hydrate(runId: string): Promise<IdempotencyCache> {
-    const [completed, skipped, failedItems] = await Promise.all([
+    const [completed, skipped, failedItems, started, failed] = await Promise.all([
       listRunEvents(runId, "step_completed"),
       listRunEvents(runId, "step_skipped"),
       listRunEvents(runId, "loop_item_failed"),
+      listRunEvents(runId, "step_started"),
+      listRunEvents(runId, "step_failed"),
     ])
-    return new IdempotencyCache()
+    const cache = new IdempotencyCache()
       .hydrateFrom(stepCompletionsFromRunEvents([...skipped, ...completed]))
       .hydrateFrom(settledLoopItems(failedItems))
+    const ended = new Set([...completed, ...failed].map(executionIdOf))
+    for (const event of started) {
+      const id = executionIdOf(event)
+      if (!event.stepId || !id) continue
+      const { cacheKey = event.stepId, pinned } = event.payload as StepStartDetail
+      // Only the step's last attempt counts: a later one settled the question.
+      if (pinned || ended.has(id)) cache.interrupted.delete(cacheKey)
+      else cache.interrupted.set(cacheKey, id)
+    }
+    return cache
   }
 }

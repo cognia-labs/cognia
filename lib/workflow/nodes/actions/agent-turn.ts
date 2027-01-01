@@ -18,17 +18,14 @@ import {
   runStructuredTurn,
   type SchemaViolationMode,
 } from "@/lib/workflow/nodes/ai/structured-turn"
-import type {
-  ExecuteAgentConfig,
-  ExecuteAgentResult,
-  ExecuteAgentUsage,
-} from "@/lib/ai/agent/agent-executor"
+import type { ExecuteAgentConfig, ExecuteAgentResult } from "@/lib/ai/agent/agent-executor"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
   type AgentCapabilityGrantV1,
 } from "@cognia/agent-config-types/agent-capability-grant"
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
+import { endsRun } from "@/lib/workflow/runtime/run-stop"
 import { addAgentUsage } from "@/lib/ai/agent/structured-repair"
 
 export { addAgentUsage }
@@ -73,8 +70,9 @@ export interface AgentTurnParams {
   cwd?: string
   /**
    * Optional JSON object schema the turn's output must satisfy. When set,
-   * the turn parses + validates its reply, performs one bounded auto-fix retry
-   * on violation, and surfaces a validated `object` alongside `text`.
+   * the turn parses + validates its reply, has a violating reply corrected once
+   * (the reply alone: the task is not run again), and surfaces a validated
+   * `object` alongside `text`.
    */
   outputSchema?: Record<string, unknown>
   /**
@@ -172,6 +170,41 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
     ...(params.model ? { requestModel: params.model } : {}),
   })
 
+  // The served provider and model let the run budget and the Runs UI price the
+  // turn when the runtime reported no cost (ADR-0254 §6). Reported however the
+  // step ends: a reply that fails its schema was paid for all the same.
+  let spent: Pick<ExecuteAgentResult, "usage" | "servedBy"> = {}
+  const servedModel = () => spent.servedBy?.modelId ?? params.model
+  const reportSpent = () => {
+    const { usage, servedBy } = spent
+    if (!usage) return
+    ctx.reportUsage?.({
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+      ...(usage.cacheCreationTokens !== undefined
+        ? { cacheCreationTokens: usage.cacheCreationTokens }
+        : {}),
+      ...(servedBy ? { providerId: servedBy.providerId } : {}),
+      ...(servedModel() ? { modelId: servedModel() } : {}),
+      ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+    })
+  }
+  const spanUsage = () => ({
+    ...(spent.usage
+      ? {
+          usage: {
+            inputTokens: spent.usage.inputTokens,
+            outputTokens: spent.usage.outputTokens,
+            cacheReadTokens: spent.usage.cacheReadTokens ?? 0,
+            cacheCreationTokens: spent.usage.cacheCreationTokens ?? 0,
+          },
+        }
+      : {}),
+    ...(servedModel() ? { responseModel: servedModel() } : {}),
+  })
+
   try {
     const { getSettings } = await import("@/lib/db/settings")
     // Provider snapshot for the text channel (the sidecar channel resolves
@@ -203,7 +236,9 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
           resolveAgentExecutionEnvironment(),
           {
             surface: "workflow-agent-turn",
-            ...(params.requireTools !== undefined ? { requireTools: params.requireTools } : {}),
+            ...(cfg.toolsEnabled !== false && params.requireTools !== undefined
+              ? { requireTools: params.requireTools }
+              : {}),
             identity: { sessionId: ctx.runId },
           }
         )
@@ -215,6 +250,19 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       }
     }
 
+    const providers = settings
+      ? {
+          defaultProvider: settings.defaultProvider,
+          defaultModel: settings.defaultModel,
+          providerSettings:
+            settings.providerSettings as NonNullable<ExecuteAgentConfig>["providerSettings"],
+          customProviders:
+            settings.customProviders as NonNullable<ExecuteAgentConfig>["customProviders"],
+          modelMappings: settings.modelMappings,
+          routingConfig: settings.routingConfig,
+          autoRouting: settings.autoRouting,
+        }
+      : {}
     const baseOptions = {
       systemPrompt: guarded.value.systemPrompt,
       model: params.model,
@@ -237,48 +285,90 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
           ctx.emitCommentary?.(event.delta)
         }
       },
-      ...(settings
-        ? {
-            defaultProvider: settings.defaultProvider,
-            defaultModel: settings.defaultModel,
-            providerSettings:
-              settings.providerSettings as NonNullable<ExecuteAgentConfig>["providerSettings"],
-            customProviders:
-              settings.customProviders as NonNullable<ExecuteAgentConfig>["customProviders"],
-            modelMappings: settings.modelMappings,
-            routingConfig: settings.routingConfig,
-            autoRouting: settings.autoRouting,
-          }
-        : {}),
+      ...providers,
     }
 
-    // Typed-output path: parse + validate + one bounded auto-fix retry.
-    // Usage is accumulated across every model call (the retry counts).
+    /**
+     * Have the model that wrote `draft` put it into the required shape. The
+     * turn may have acted, so its task is not sent again and no tool, skill or
+     * knowledge is at hand: a correction can only reword what came back. A
+     * correction that cannot be made leaves the draft, and what is wrong with it.
+     */
+    let redacted = guarded.redacted
+    const correct = async (
+      draft: ExecuteAgentResult,
+      fix: string,
+      schema: Record<string, unknown>
+    ): Promise<ExecuteAgentResult | undefined> => {
+      const model = draft.servedBy?.modelId ?? params.model
+      const provider = draft.servedBy?.providerId ?? params.provider
+      if (!draft.text.trim() || !model || !provider) return undefined
+      try {
+        const repair = guardWorkflowEgress({
+          securityContext: ctx.securityContext,
+          sink: "model",
+          requestedMode: params.piiGate,
+          value: `${draft.text}\n\n${fix}`,
+        })
+        const fixed = await runTurn(repair.value, {
+          ...providers,
+          provider,
+          model,
+          // The pair is settled: no alias may send the draft elsewhere.
+          modelMappings: [],
+          toolsEnabled: false,
+          outputFormat: { type: "json_schema", schema },
+          abortSignal: ctx.signal,
+          timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        })
+        redacted ||= repair.redacted
+        return fixed
+      } catch (err) {
+        if (ctx.signal.aborted || endsRun(err)) throw err
+        ctx.log(
+          "warn",
+          `action.agent.turn: the reply could not be corrected: ${err instanceof Error ? err.message : String(err)}`
+        )
+        return undefined
+      }
+    }
+
+    // Typed-output path: parse + validate + one bounded correction.
+    // Usage is accumulated across every model call (the correction counts).
     const outputSchema = params.outputSchema
     let result: ExecuteAgentResult
     let structured: { object: unknown; schemaValid: boolean; schemaErrors?: string[] } | undefined
 
     if (outputSchema && Object.keys(outputSchema).length > 0) {
-      let last: ExecuteAgentResult | undefined
-      let usageAcc: ExecuteAgentUsage | undefined
+      let reply: ExecuteAgentResult | undefined
       const outcome = await runStructuredTurn({
         outputSchema,
         onSchemaViolation: params.onSchemaViolation,
         runOnce: async (fix) => {
-          // The corrective re-prompt rides the user message (prompt-injection
-          // is the only structured-output mechanism on the sidecar channel).
-          const turnPrompt = fix ? `${prompt}\n\n${fix}` : prompt
-          const r = await runTurn(turnPrompt, {
-            ...baseOptions,
-            outputFormat: { type: "json_schema", schema: outputSchema },
-          })
-          last = r
-          if (r.usage) usageAcc = addAgentUsage(usageAcc, r.usage)
-          return { object: r.object, parseError: r.parseError }
+          if (!reply || !fix) {
+            reply = await runTurn(prompt, {
+              ...baseOptions,
+              outputFormat: { type: "json_schema", schema: outputSchema },
+            })
+            spent = reply
+          } else {
+            const fixed = await correct(reply, fix, outputSchema)
+            if (fixed) {
+              reply = {
+                ...reply,
+                text: fixed.text,
+                object: fixed.object,
+                parseError: fixed.parseError,
+                finishReason: fixed.finishReason,
+                ...(fixed.usage ? { usage: addAgentUsage(reply.usage, fixed.usage) } : {}),
+              }
+              spent = reply
+            }
+          }
+          return { object: reply.object, parseError: reply.parseError }
         },
       })
-      if (!last) throw new Error("action.agent.turn: structured turn produced no result")
-      result = usageAcc ? { ...last, usage: usageAcc } : last
+      result = reply!
       structured = {
         object: outcome.object,
         schemaValid: outcome.schemaValid,
@@ -286,6 +376,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       }
     } else {
       result = await runTurn(prompt, baseOptions)
+      spent = result
     }
 
     const degradedReason = (result as { degradedReason?: string }).degradedReason
@@ -298,40 +389,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       )
     }
 
-    // The served provider and model let the run budget and the Runs UI price
-    // the turn when the runtime reported no cost (ADR-0254 §6).
-    const servedModel = result.servedBy?.modelId ?? params.model
-    if (result.usage) {
-      ctx.reportUsage?.({
-        inputTokens: result.usage.inputTokens,
-        outputTokens: result.usage.outputTokens,
-        totalTokens: result.usage.totalTokens,
-        ...(result.usage.cacheReadTokens !== undefined
-          ? { cacheReadTokens: result.usage.cacheReadTokens }
-          : {}),
-        ...(result.usage.cacheCreationTokens !== undefined
-          ? { cacheCreationTokens: result.usage.cacheCreationTokens }
-          : {}),
-        ...(result.servedBy ? { providerId: result.servedBy.providerId } : {}),
-        ...(servedModel ? { modelId: servedModel } : {}),
-        ...(result.usage.costUsd !== undefined ? { costUsd: result.usage.costUsd } : {}),
-      })
-    }
-
-    endSpan(span.spanId, {
-      ...(result.usage
-        ? {
-            usage: {
-              inputTokens: result.usage.inputTokens,
-              outputTokens: result.usage.outputTokens,
-              cacheReadTokens: result.usage.cacheReadTokens ?? 0,
-              cacheCreationTokens: result.usage.cacheCreationTokens ?? 0,
-            },
-          }
-        : {}),
-      ...(servedModel ? { responseModel: servedModel } : {}),
-      outputPreview: result.text.slice(0, 200),
-    })
+    endSpan(span.spanId, { ...spanUsage(), outputPreview: result.text.slice(0, 200) })
 
     return {
       output: {
@@ -341,7 +399,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
         ...(degradedReason ? { degradedReason } : {}),
         ...(result.finishReason ? { finishReason: result.finishReason } : {}),
         ...(result.usage ? { usage: result.usage } : {}),
-        ...(guarded.redacted ? { piiRedacted: true } : {}),
+        ...(redacted ? { piiRedacted: true } : {}),
         ...(structured
           ? {
               object: structured.object,
@@ -353,10 +411,13 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
     }
   } catch (err) {
     endSpan(span.spanId, {
+      ...spanUsage(),
       errorType: err instanceof Error ? err.name : "Error",
       errorMessage: err instanceof Error ? err.message : String(err),
     })
     throw err
+  } finally {
+    reportSpent()
   }
 }
 

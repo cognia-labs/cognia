@@ -798,6 +798,9 @@ class PrefixedCache extends IdempotencyCache {
   override set(key: string, output: unknown, routing?: StepRouting): void {
     this.inner.set(this.prefix + key, output, routing)
   }
+  override interruptedExecution(key: string): string | undefined {
+    return this.inner.interruptedExecution(this.prefix + key)
+  }
   override forget(key: string): void {
     this.inner.forget(this.prefix + key)
   }

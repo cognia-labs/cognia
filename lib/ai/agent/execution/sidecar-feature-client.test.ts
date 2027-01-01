@@ -218,6 +218,35 @@ describe("sidecar feature-call LanguageModelV3 proxy", () => {
     }
   )
 
+  it.each([true, undefined])("keeps whether a failed call was never sent (%s)", async (notSent) => {
+    let listener!: (event: ClaudeEvent) => void
+    const client = createSidecarFeatureCallClient({
+      randomUUID: () => "req",
+      subscribe: (_event, handler) => {
+        listener = handler
+        return () => undefined
+      },
+      call: async (command) => {
+        if (command !== "claude_feature_call") return
+        listener({
+          type: "feature_call_error",
+          requestId: "req",
+          error: "offline",
+          ...(notSent ? { notSent } : {}),
+        })
+      },
+    })
+    const error: unknown = await client
+      .embeddingModel({ modelId: "m", credentials: {} })
+      .doEmbed({ values: ["text"] })
+      .then(
+        () => undefined,
+        (reason: unknown) => reason
+      )
+    expect(error).toMatchObject({ message: "offline" })
+    expect((error as { notSent?: unknown }).notSent).toBe(notSent)
+  })
+
   it("rejects a locally aborted embedding before a stale result can resolve it", async () => {
     let listener!: (event: ClaudeEvent) => void
     const controller = new AbortController()

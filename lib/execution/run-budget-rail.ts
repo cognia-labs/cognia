@@ -155,6 +155,45 @@ export async function beginRailBudget(
 }
 
 /**
+ * One embedding call of `runId`. Unlike an answer, what it can cost is known
+ * before it is sent, so it holds only that much, and nothing is sent when the
+ * tree has less left than the text needs.
+ */
+export async function budgetedEmbedding<T extends { usage?: { tokens: number } }>(
+  runId: string,
+  model: RailModel,
+  text: string,
+  signal: AbortSignal | undefined,
+  embed: (signal: AbortSignal | undefined) => Promise<T>
+): Promise<T> {
+  const pricing = await currentPricingSettings()
+  // A text has at least as many bytes as tokens, besides the few a model adds.
+  const inputTokens = new TextEncoder().encode(text).length + 8
+  const caps = priceMeteredUsage({ inputTokens, outputTokens: 0 }, model, pricing)
+  const budget = await beginRailBudget(runId, model, {
+    caps,
+    pricing,
+    ...(signal ? { signal } : {}),
+  })
+  if (!budget) return embed(signal)
+  if (budget.tokens !== undefined && budget.tokens < estimateTokens(text)) {
+    await budget.finish({ inputTokens: 0, outputTokens: 0, costUsd: 0 }, true)
+    throw new RunBudgetError("budget_exhausted")
+  }
+  let result: T | undefined
+  try {
+    result = await embed(budget.signal)
+    return result
+  } finally {
+    const tokens = result?.usage?.tokens
+    await budget.finish(
+      tokens === undefined ? undefined : { inputTokens: tokens, outputTokens: 0 },
+      result !== undefined
+    )
+  }
+}
+
+/**
  * Each call of `client` reserves from `runId`'s tree ledger, asks for no more
  * output than the hold buys, and settles with the call's own usage. Without a
  * budget the call is untouched.

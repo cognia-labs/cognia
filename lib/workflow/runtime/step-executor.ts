@@ -37,6 +37,7 @@ import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-valida
 import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { decisionInOutput, outputHandlesFor } from "@/lib/workflow/editor/node-handles"
 import { endsRun, StepRecordError } from "./run-stop"
+import { mayRunAgain } from "./step-repeat"
 import { authorizeTarget, checkedTarget } from "./target-authorization"
 
 export interface RunStepInput {
@@ -127,20 +128,17 @@ export function __setStopConfirmGraceMsForTesting(ms: number | null): void {
 }
 
 /**
- * An attempt that would not stop when told to. Its executor may still complete
- * a side effect, so the step must not be retried automatically: the error is
- * non-retryable and names the condition for the run history.
+ * An attempt that left no result: it would not stop when told to, or the
+ * process died under it. Its side effect may have happened, so the step must
+ * not be repeated automatically: the error is non-retryable and names the
+ * condition for the run history.
  */
 export class StepOutcomeUnknownError extends Error {
   readonly code = "step_outcome_unknown" as const
   readonly retryable = false
 
-  constructor(node: WorkflowNode, cause: Error, graceMs: number) {
-    super(
-      `Step ${node.id} (${node.type}) did not stop within ${graceMs}ms of being told to, so its ` +
-        `outcome is unknown and it was not retried: ${cause.message}`,
-      { cause }
-    )
+  constructor(message: string, options?: { cause: Error }) {
+    super(message, options)
     this.name = "StepOutcomeUnknownError"
   }
 }
@@ -338,8 +336,11 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
    * invalid params, open breaker, aborted). It is still its own execution
    * instance, so the inspector can show it without mixing it into an attempt.
    */
-  const failBeforeExecution = async (err: Error): Promise<Error> => {
-    const meta: StepEventMeta = { ...input.iterationMeta, stepExecutionId: newStepExecutionId() }
+  const failBeforeExecution = async (
+    err: Error,
+    stepExecutionId = newStepExecutionId()
+  ): Promise<Error> => {
+    const meta: StepEventMeta = { ...input.iterationMeta, stepExecutionId }
     await logger.stepFailed(node.id, { ...describeStepError(err), retryable: false }, meta)
     failedExecutionMeta.set(err, meta)
     return err
@@ -457,6 +458,19 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   }
   const ctx = withItemScope(node.type, baseCtx, expressionScope)
 
+  const interruptedId = cache.interruptedExecution(cacheKey)
+  if (interruptedId && !(await mayRunAgain(reg, node, resolvedParamRecord))) {
+    // Recorded on the attempt that was cut off, which is the one that failed.
+    throw await failBeforeExecution(
+      new StepOutcomeUnknownError(
+        `Step ${node.id} (${node.type}) was cut off while it ran, so its outcome is unknown and ` +
+          `it was not run again. Check what it did, then run the workflow again from this step ` +
+          `or from the one after it.`
+      ),
+      interruptedId
+    )
+  }
+
   if (reg.pluginId && input.executionBinding?.dependencyLock?.plugins) {
     const [{ getPlugin }, { assertWorkflowPluginDependencyLock, WorkflowPluginLockError }] =
       await Promise.all([
@@ -524,7 +538,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
 
     const stepExecutionId = newStepExecutionId()
     const executionMeta: StepEventMeta = { ...input.iterationMeta, stepExecutionId, attempt }
-    await logger.stepStarted(node.id, recordedInputs, executionMeta)
+    await logger.stepStarted(node.id, { ...recordedInputs, ...replayKey }, executionMeta)
     // Fresh sink per attempt so a failed attempt's partial stream never
     // interleaves with the retry's output. The sink throttles `step_stream`
     // writes; commentary uses an independent channel so it cannot be folded
@@ -616,7 +630,11 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
       }
     }
     const message = err instanceof Error ? err.message : String(err)
-    const retryable = reg.retryable !== false && isRetryableError(err)
+    let retryable = reg.retryable !== false && isRetryableError(err)
+    if (retryable && !saysRetryable(err)) {
+      const again = mayRunAgain(reg, node, resolvedParamRecord)
+      retryable = typeof again === "boolean" ? again : await again
+    }
     const lastAttempt = attempt >= retryPolicy.attempts
     // The durable log gets the redacted, bounded detail; the thrown error
     // keeps its original message for the caller.
@@ -653,6 +671,11 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     )
     await wait(delay, signal)
   }
+}
+
+/** The executor knows the failed attempt may be made again. */
+function saysRetryable(err: unknown): boolean {
+  return (err as { retryable?: unknown } | undefined)?.retryable === true
 }
 
 function isRetryableError(err: unknown): boolean {
@@ -758,7 +781,11 @@ async function runAttempt<T>(
       ok: false,
       error: late
         ? stoppedWith(ended, late.error)
-        : new StepOutcomeUnknownError(node, ended, graceMs),
+        : new StepOutcomeUnknownError(
+            `Step ${node.id} (${node.type}) did not stop within ${graceMs}ms of being told to, ` +
+              `so its outcome is unknown and it was not retried: ${ended.message}`,
+            { cause: ended }
+          ),
     }
   } finally {
     if (graceTimer) clearTimeout(graceTimer)

@@ -13,6 +13,7 @@ import {
   getMcpPromptViaClient,
   isMcpHttpUnauthorized,
   readMcpResourceViaClient,
+  type McpEphemeralCallOptions,
 } from "./discovery.ts"
 
 test("classifies only the SDK's own HTTP 401 errors as unauthorized", () => {
@@ -456,9 +457,38 @@ test("callMcpToolViaClient enforces pre-aborted signal and remaining wall-clock 
           },
         }
       ),
-    /timed out/i
+    (error: unknown) =>
+      error instanceof Error &&
+      /timed out/i.test(error.message) &&
+      (error as { notSent?: unknown }).notSent === true
   )
   assert.equal(called, false)
+})
+
+test("a failure says it was not sent only when the server was never asked", async () => {
+  const entry = { transport: "stdio" as const, config: { command: "npx", args: [] } }
+  const call = (openClient: McpEphemeralCallOptions["openClient"]) =>
+    callMcpToolViaClient(entry, "send", {}, { openClient }).then(
+      () => assert.fail("the call must fail"),
+      (error: Error & { notSent?: unknown }) => error
+    )
+
+  const unreachable = await call(async () => {
+    throw new Error("ECONNREFUSED")
+  })
+  assert.equal(unreachable.message, "ECONNREFUSED")
+  assert.equal(unreachable.notSent, true)
+
+  const lost = await call(async () => ({
+    readResource: async () => ({ contents: [] }),
+    getPrompt: async () => ({ messages: [] }),
+    callTool: async () => {
+      throw new Error("connection closed")
+    },
+    close: async () => undefined,
+  }))
+  assert.equal(lost.message, "connection closed")
+  assert.equal(lost.notSent, undefined)
 })
 
 for (const ending of ["an abort", "its time limit"] as const) {

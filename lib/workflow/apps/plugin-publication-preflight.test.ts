@@ -86,7 +86,6 @@ function plugin(
 const pluginInvoke = () =>
   node("action.plugin.invoke", {
     pluginId: "demo.plugin",
-    mode: "tool",
     toolName: "lookup",
   })
 

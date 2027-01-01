@@ -61,6 +61,18 @@ export interface InvokeMcpToolResult {
   structuredContent?: unknown
 }
 
+/** The text a tool sent with `isError`: what went wrong, in its own words. */
+export function mcpErrorText(content: readonly unknown[]): string {
+  const text = content
+    .flatMap((block) => {
+      const { type, text } = (block ?? {}) as { type?: unknown; text?: unknown }
+      return type === "text" && typeof text === "string" ? [text] : []
+    })
+    .join("\n")
+    .trim()
+  return text.slice(0, 2000) || "the tool gave no reason"
+}
+
 export interface InvokeMcpToolDeps {
   getServer?: (id: string) => Promise<McpServer | undefined>
   open?: typeof openMcpClient

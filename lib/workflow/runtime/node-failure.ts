@@ -22,14 +22,15 @@ import { outputHandlesFor, supportsErrorHandling } from "@/lib/workflow/editor/n
 
 /**
  * The error-shaped step output substituted for "continue" / "errorBranch"
- * so downstream expressions can read `$node['id'].failed` / `.error`.
+ * so downstream expressions can read `$node['id'].failed` / `.error`, beside
+ * what the failed step still had to say (`failedWithOutput`).
  */
-export function buildErrorOutput(err: unknown): {
-  failed: true
-  error: string
-  errorType: string
-} {
+export function buildErrorOutput(
+  err: unknown
+): Record<string, unknown> & { failed: true; error: string; errorType: string } {
+  const { stepOutput } = (err ?? {}) as { stepOutput?: Record<string, unknown> }
   return {
+    ...stepOutput,
     failed: true,
     error: err instanceof Error ? err.message : String(err),
     errorType: err instanceof Error ? err.name : "Error",

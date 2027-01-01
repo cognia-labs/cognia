@@ -223,7 +223,7 @@ describe("editor store — graph mutations", () => {
     const store = createEditorStore(emptyWorkflow())
     const id = store.getState().addNode("action.plugin.invoke", { x: 0, y: 0 })
     store.getState().updateNodeData(id, {
-      params: { pluginId: "p_test", mode: "tool", toolName: "echo", args: { text: "updated" } },
+      params: { pluginId: "p_test", toolName: "echo", args: { text: "updated" } },
     })
     const revision = store.getState().editRevision
     const saved = store.getState().toWorkflow()

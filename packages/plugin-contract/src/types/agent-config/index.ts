@@ -2026,7 +2026,8 @@ export type FeatureCallEvent =
   | { type: "feature_call_result"; requestId: string; result: unknown }
   | { type: "feature_call_stream"; requestId: string; part: unknown }
   | { type: "feature_call_stream_end"; requestId: string }
-  | { type: "feature_call_error"; requestId: string; error: string }
+  /** `notSent`: the call never reached the server it was for, so it may be made again. */
+  | { type: "feature_call_error"; requestId: string; error: string; notSent?: true }
   | { type: "feature_call_aborted"; requestId: string }
 
 export function isFeatureCallEvent(evt: ClaudeEvent): evt is FeatureCallEvent {

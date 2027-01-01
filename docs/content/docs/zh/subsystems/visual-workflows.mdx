@@ -266,13 +266,14 @@ stateDiagram-v2
 
 ### 插件扩展点（ADR 0017）
 
-三个 `runtime` 类扩展点：
+两个 `runtime` 类扩展点：
 
 | 扩展点             | 作用                                                              |
 | ------------------ | ----------------------------------------------------------------- |
 | `workflow.node`    | 插件贡献节点执行器；`PluginNodeDef.execute` 注册到 registry       |
 | `workflow.trigger` | 插件贡献长跑触发源；`PluginTriggerDef.start` 返回带 `stop` 的句柄 |
-| `workflow.task`    | 既有 —— `action.plugin.invoke` 的目标                             |
+
+插件工具不需要扩展点：`action.plugin.invoke` 可以调用插件注册的任何工具。
 
 权限门：`extension:workflow`。审计走 `auditPluginPointContracts`。详情见[插件系统](./plugin-system)。
 
@@ -313,7 +314,7 @@ stateDiagram-v2
   <Card
     title="插件系统"
     href="./plugin-system"
-    description="workflow.node / workflow.trigger / workflow.task 扩展点"
+    description="workflow.node / workflow.trigger 扩展点"
   />
 </Cards>
 

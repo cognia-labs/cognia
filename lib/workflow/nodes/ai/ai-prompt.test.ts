@@ -660,6 +660,50 @@ describe("executeAiPrompt — structured output contract (D3)", () => {
     expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 10 }))
   })
 
+  it("reports what a first reply spent before it broke off", async () => {
+    const reportUsage = jest.fn()
+    mockStream.mockImplementation(async function* () {
+      yield '{"ti'
+      throw new Error("finish reason: length")
+    })
+    await expect(
+      executeAiPrompt(makeCtx(schemaParams, { reportUsage, emitStream: jest.fn() }))
+    ).rejects.toThrow("finish reason: length")
+    expect(reportUsage).toHaveBeenCalledTimes(1)
+    expect(reportUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "openai", modelId: "gpt-x", totalTokens: 10 })
+    )
+  })
+
+  it("adds the routed attempts that broke off to the one that answered, or to none", async () => {
+    const reportUsage = jest.fn()
+    const spend = (provider: string, costUsd?: number) => ({
+      provider,
+      model: `${provider}-m`,
+      usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      costUsd,
+    })
+    mockRunRoutedPrompt.mockImplementationOnce(async (input) => {
+      input.onUnanswered(spend("p1", 0.5))
+      return { ...spend("p2", 0.25), attempts: 2, completion: "hi", routingReason: "" }
+    })
+    const params = { mode: "routed", modelAlias: "fast", userPrompt: "hi" }
+    await executeAiPrompt(makeCtx(params, { reportUsage }))
+    expect(reportUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: "p2", totalTokens: 24, costUsd: 0.75 })
+    )
+
+    mockRunRoutedPrompt.mockImplementationOnce(async (input) => {
+      input.onUnanswered(spend("p1"))
+      throw new Error("all providers failed")
+    })
+    await expect(executeAiPrompt(makeCtx(params, { reportUsage }))).rejects.toThrow("all providers")
+    expect(reportUsage).toHaveBeenCalledTimes(2)
+    expect(reportUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: "p1", totalTokens: 12, costKnown: false })
+    )
+  })
+
   it("settles routed usage and ledger deductions once even when both attempts are invalid", async () => {
     const reportUsage = jest.fn()
     const emitStream = jest.fn()

@@ -57,7 +57,7 @@ const mockGatewayDb = {
 }
 jest.mock("@/lib/db/schema", () => ({ getDb: () => mockGatewayDb }))
 
-import { McpRuntimeGateway, recordMcpCapabilities } from "./runtime-gateway"
+import { isMcpCallNotSent, McpRuntimeGateway, recordMcpCapabilities } from "./runtime-gateway"
 import {
   __resetExternalServiceCatalogForTesting,
   listExternalCapabilities,
@@ -343,6 +343,27 @@ describe("MCP Runtime Gateway", () => {
       })
     ).rejects.toThrow("side effect failed")
     expect(fixture.callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it("tells a call that never left from one whose effect is unknown", async () => {
+    const call = (open: unknown) =>
+      new McpRuntimeGateway({ open: open as never, retryDelayMs: 0 })
+        .invoke({ scopeId: "run", server: server(), surface: "workflow", toolName: "do" })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        )
+    const offline = await call(async () => {
+      throw new Error("offline")
+    })
+    expect(offline).toMatchObject({ message: "offline" })
+    expect(isMcpCallNotSent(offline)).toBe(true)
+
+    const fixture = fixtureOpen()
+    fixture.callTool.mockRejectedValueOnce(new Error("connection closed"))
+    const lost = await call(fixture.open)
+    expect(lost).toMatchObject({ message: "connection closed" })
+    expect(isMcpCallNotSent(lost)).toBe(false)
   })
 
   it("refreshes, reconnects, and retries once only after an explicit 401", async () => {

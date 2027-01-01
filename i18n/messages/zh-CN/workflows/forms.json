@@ -1852,7 +1852,6 @@
     "model": "选择模型",
     "noResults": "无匹配项",
     "none": "无",
-    "plugin": "选择插件",
     "remove": "移除 {name}",
     "skill": "选择技能",
     "skillNew": "新建",
@@ -2093,16 +2092,9 @@
   },
   "pluginInvoke": {
     "argsJson": {
-      "hint": "转发给插件的任务处理器。",
+      "hint": "作为参数传给该工具。",
       "label": "参数（JSON）",
       "toolHint": "期望字段：{fields}"
-    },
-    "mode": {
-      "label": "模式",
-      "options": {
-        "task": "任务处理器（旧版）",
-        "tool": "插件工具"
-      }
     },
     "piiGate": {
       "block": "阻断敏感数据",
@@ -2112,11 +2104,7 @@
     },
     "pluginId": {
       "label": "插件",
-      "toolPlaceholder": "选择已启用的插件"
-    },
-    "taskId": {
-      "label": "任务 ID",
-      "placeholder": "generate-report"
+      "placeholder": "选择已启用的插件"
     },
     "toolName": {
       "empty": "请先选择插件",

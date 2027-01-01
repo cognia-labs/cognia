@@ -12,7 +12,12 @@ jest.mock("@/lib/execution/personal-sink", () => ({
 
 import type { McpServer } from "@cognia/agent-config-types"
 
-import { invokeMcpTool, McpServerNotFoundError, type InvokeMcpToolDeps } from "./invoke"
+import {
+  invokeMcpTool,
+  mcpErrorText,
+  McpServerNotFoundError,
+  type InvokeMcpToolDeps,
+} from "./invoke"
 
 const srv = (transport: McpServer["transport"], config: Record<string, unknown>): McpServer =>
   ({ id: "mcp_s", name: "s", transport, config, enabled: true }) as McpServer
@@ -30,6 +35,25 @@ function fakeOpen() {
   })
   return { open: open as unknown as InvokeMcpToolDeps["open"], callTool, close, openSpy: open }
 }
+
+describe("mcpErrorText", () => {
+  it("joins the text a tool gave, within a bound", () => {
+    expect(
+      mcpErrorText([
+        { type: "text", text: "no such repo" },
+        { type: "image", data: "x" },
+        null,
+        { type: "text", text: "check the name" },
+      ])
+    ).toBe("no such repo\ncheck the name")
+    expect(mcpErrorText([{ type: "text", text: "x".repeat(5000) }])).toHaveLength(2000)
+  })
+
+  it("says so when the tool gave none", () => {
+    expect(mcpErrorText([])).toBe("the tool gave no reason")
+    expect(mcpErrorText([{ type: "text", text: "  " }])).toBe("the tool gave no reason")
+  })
+})
 
 describe("invokeMcpTool", () => {
   it("resolves a stored server and calls the tool", async () => {

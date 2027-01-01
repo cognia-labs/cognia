@@ -3455,14 +3455,6 @@ PLUGIN_POINT_CONTRACTS = [
         "permission": "extension:workflow",
     },
     {
-        "id": "workflow.task",
-        "kind": "runtime",
-        "stability": "stable",
-        "status": "implemented",
-        "introducedIn": "0.3.0",
-        "permission": "extension:workflow",
-    },
-    {
         "id": "provider.ocr",
         "kind": "runtime",
         "stability": "stable",

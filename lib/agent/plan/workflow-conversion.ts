@@ -229,7 +229,6 @@ function stepNodes(plan: AgentPlan, step: PlanStep, options: PlanWorkflowDraftOp
       return single(
         node(step.id, "action.plugin.invoke", step.title, {
           pluginId,
-          mode: "tool",
           toolName,
           args: params?.kind === "tool_call" ? params.input : {},
         })

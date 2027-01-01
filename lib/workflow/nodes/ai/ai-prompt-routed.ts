@@ -19,7 +19,7 @@
  * spent budget ends the prompt.
  */
 
-import type { StepUsageTokens } from "@/lib/workflow/runs/step-cost"
+import { countStepTokens, type StepUsageTokens } from "@/lib/workflow/runs/step-cost"
 import type { LlmClient, LlmConfig } from "@/lib/twin/distill/llm"
 import type { CostTokens } from "@/lib/usage/pricing"
 import { RoutingNoCandidatesError } from "@cognia/provider-routing/provider-routing-engine"
@@ -73,12 +73,14 @@ export interface RoutedPromptInput {
    */
   signal?: AbortSignal
   log: (level: "info" | "warn", message: string) => void
+  /** What an attempt spent without answering: its reply broke off midway. */
+  onUnanswered?: (spent: RoutedPromptSpend) => void
 }
 
-export interface RoutedPromptOutput {
+/** What one attempt spent, and on which model. */
+export interface RoutedPromptSpend {
   provider: string
   model: string
-  completion: string
   usage: {
     inputTokens: number
     outputTokens: number
@@ -92,6 +94,10 @@ export interface RoutedPromptOutput {
    * attempts). A caller writing its own usage row books only the rest.
    */
   ledgerBookedUsage?: StepUsageTokens
+}
+
+export interface RoutedPromptOutput extends RoutedPromptSpend {
+  completion: string
   /** Providers attempted (in order) before one succeeded. */
   attempts: number
   routingReason: string
@@ -245,7 +251,41 @@ export async function runRoutedPrompt(
     }
   }
 
-  let answered: Omit<RoutedPromptOutput, "attempts" | "routingReason"> & { cost: CostTokens }
+  /** What the attempt's own client measured, priced where a price is known. */
+  const spentBy = (client: LlmClient, { providerId, modelId }: Deployment) => {
+    const usage = client.getUsageSnapshot?.() ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    }
+    const cost: CostTokens = {
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+      cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+    }
+    let costUsd: number | undefined
+    try {
+      costUsd = deps.estimateCostUsd({ providerId, modelId }, cost)
+    } catch {
+      // The provider has been paid. Local pricing cannot undo that.
+      console.warn("ai.prompt: pricing unavailable for the request")
+    }
+    const booked = client.getLedgerBookedUsage?.()
+    const spend: RoutedPromptSpend = {
+      provider: providerId,
+      model: modelId,
+      usage,
+      costUsd,
+      ...(booked &&
+      booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
+        ? { ledgerBookedUsage: booked }
+        : {}),
+    }
+    return { spend, cost }
+  }
+
+  let answered: { completion: string; spend: RoutedPromptSpend; cost: CostTokens }
   try {
     answered = await runRoutedAttempts({
       plan: route,
@@ -286,28 +326,13 @@ export async function runRoutedPrompt(
           },
           deployment
         )
-        const completion = await complete(client, input, () => commit("text-delta"))
-        const usage = client.getUsageSnapshot?.() ?? {
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0,
-        }
-        const booked = client.getLedgerBookedUsage?.()
-        return {
-          provider: providerId,
-          model: modelId,
-          completion,
-          usage,
-          cost: {
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cacheReadInputTokens: usage.cacheReadTokens ?? 0,
-            cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
-          },
-          ...(booked &&
-          booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
-            ? { ledgerBookedUsage: booked }
-            : {}),
+        try {
+          const completion = await complete(client, input, () => commit("text-delta"))
+          return { completion, ...spentBy(client, deployment) }
+        } catch (error) {
+          const { spend } = spentBy(client, deployment)
+          if (countStepTokens(spend.usage) > 0) input.onUnanswered?.(spend)
+          throw error
         }
       },
     })
@@ -332,18 +357,15 @@ export async function runRoutedPrompt(
     )
   }
 
-  const { cost, ...reply } = answered
-  // The provider has answered. Local pricing and diagnostics cannot undo that.
-  let costUsd: number | undefined
+  // The provider has answered. Local diagnostics cannot undo that.
   try {
-    costUsd = deps.estimateCostUsd({ providerId: reply.provider, modelId: reply.model }, cost)
     reportSkipped()
   } catch {
     console.warn("ai.prompt: failed to report the completed request")
   }
   return {
-    ...reply,
-    costUsd,
+    ...answered.spend,
+    completion: answered.completion,
     attempts: attempts + 1,
     routingReason: route.reasonCodes.join(", "),
   }

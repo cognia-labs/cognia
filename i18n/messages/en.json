@@ -78324,7 +78324,7 @@
         "label": "Parallel top-level steps"
       },
       "maxCostUsd": {
-        "hint": "Stop a run once its model spend reaches this amount. Steps whose cost can't be priced are marked as not covered and don't stop the run.",
+        "hint": "Stop a run once its model spend reaches this amount. A step whose model has no price fails until you set one.",
         "label": "Run budget (USD)",
         "placeholder": "No limit"
       },
@@ -81143,7 +81143,6 @@
         "modelDefault": "Default model",
         "noResults": "No matches",
         "none": "None",
-        "plugin": "Select a plugin",
         "remove": "Remove {name}",
         "skill": "Select a skill",
         "skillNew": "Create new",
@@ -81381,16 +81380,9 @@
       },
       "pluginInvoke": {
         "argsJson": {
-          "hint": "Forwarded to the plugin task handler.",
+          "hint": "Passed to the tool as its arguments.",
           "label": "Arguments (JSON)",
           "toolHint": "Expected fields: {fields}"
-        },
-        "mode": {
-          "label": "Mode",
-          "options": {
-            "task": "Task handler (legacy)",
-            "tool": "Plugin tool"
-          }
         },
         "piiGate": {
           "block": "Block sensitive data",
@@ -81400,11 +81392,7 @@
         },
         "pluginId": {
           "label": "Plugin",
-          "toolPlaceholder": "Select an enabled plugin"
-        },
-        "taskId": {
-          "label": "Task id",
-          "placeholder": "generate-report"
+          "placeholder": "Select an enabled plugin"
         },
         "toolName": {
           "empty": "Select a plugin first",

@@ -28,7 +28,6 @@ import {
   SkillMultiPicker,
   McpServerPicker,
   McpToolPicker,
-  PluginPicker,
   TwinPicker,
   EntityPicker,
 } from "./shared/entity-picker"
@@ -435,15 +434,12 @@ export function McpInvokeToolConfig({ params, onChange }: ConfigProps) {
 }
 
 // ── action.plugin.invoke ──────────────────────────────────────────────────
-// Two dispatch modes mirroring the executor (`lib/workflow/nodes/built-ins.ts`):
-//  - "tool": pick an enabled plugin + one of its registered agent tools from
-//    dropdowns fed by the capability enumeration API.
-//  - "task": legacy free-text `workflow.task` id (ADR-0017 back-compat).
+// Pick an enabled plugin and one of its registered agent tools from dropdowns
+// fed by the capability enumeration API.
 export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.pluginInvoke")
   const pluginId = readString(params, "pluginId")
   const toolName = readString(params, "toolName")
-  const taskId = readString(params, "taskId")
   const [edited, setEdited] = useState<{ args: unknown; text: string }>()
   const argsJson =
     typeof params.argsJson === "string"
@@ -452,25 +448,12 @@ export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
         ? edited.text
         : JSON.stringify(params.args === undefined ? {} : params.args, null, 2)
   const piiGate = readString(params, "piiGate", "block")
-  // Mode inference mirrors the executor: explicit discriminator wins, then
-  // whichever target field a persisted node carries; new nodes default to
-  // the tool path.
-  const storedMode = readString(params, "mode")
-  const mode =
-    storedMode === "task" || storedMode === "tool"
-      ? storedMode
-      : toolName
-        ? "tool"
-        : taskId
-          ? "task"
-          : "tool"
 
-  // Capability snapshot for the tool-mode dropdowns. Re-fetched whenever the
+  // Capability snapshot for the dropdowns. Re-fetched whenever the
   // plugin runtime store mutates (enable/disable/tool registration).
   const [capabilities, setCapabilities] = useState<PluginCapabilities[]>([])
   const pluginsRevision = usePluginStore((s) => s.plugins)
   useEffect(() => {
-    if (mode !== "tool") return
     let cancelled = false
     import("@/lib/plugin/api/plugin-capability-registry")
       .then(({ listPluginCapabilities }) => listPluginCapabilities())
@@ -483,7 +466,7 @@ export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
     return () => {
       cancelled = true
     }
-  }, [mode, pluginsRevision])
+  }, [pluginsRevision])
 
   const pluginOptions = capabilities
     .filter((c) => c.enabled && c.tools.length > 0)
@@ -498,61 +481,31 @@ export function PluginInvokeConfig({ params, onChange }: ConfigProps) {
 
   return (
     <FieldGroup>
-      <Field label={t("mode.label")} htmlFor="pi-mode" name="mode">
-        <Select value={mode} onValueChange={(v) => onChange(patchParam(params, "mode", v))}>
-          <SelectTrigger id="pi-mode">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="tool">{t("mode.options.tool")}</SelectItem>
-            <SelectItem value="task">{t("mode.options.task")}</SelectItem>
-          </SelectContent>
-        </Select>
-      </Field>
       <Field label={t("pluginId.label")} htmlFor="pi-plug" name="pluginId" required>
-        {mode === "tool" ? (
-          <EntityPicker
-            id="pi-plug"
-            value={pluginId}
-            onChange={(v) => onChange(patchParam(params, "pluginId", v))}
-            options={pluginOptions}
-            placeholder={t("pluginId.toolPlaceholder")}
-            allowExpression
-          />
-        ) : (
-          <PluginPicker
-            id="pi-plug"
-            value={pluginId}
-            onChange={(v) => onChange(patchParam(params, "pluginId", v))}
-          />
-        )}
+        <EntityPicker
+          id="pi-plug"
+          value={pluginId}
+          onChange={(v) => onChange(patchParam(params, "pluginId", v))}
+          options={pluginOptions}
+          placeholder={t("pluginId.placeholder")}
+          allowExpression
+        />
       </Field>
-      {mode === "tool" ? (
-        <Field label={t("toolName.label")} htmlFor="pi-tool" name="toolName" required>
-          <EntityPicker
-            id="pi-tool"
-            value={toolName}
-            onChange={(v) => onChange(patchParam(params, "toolName", v))}
-            options={toolOptions}
-            placeholder={pluginId ? t("toolName.placeholder") : t("toolName.empty")}
-            allowExpression
-          />
-        </Field>
-      ) : (
-        <Field label={t("taskId.label")} htmlFor="pi-task" name="taskId" required>
-          <Input
-            id="pi-task"
-            value={taskId}
-            onChange={(e) => onChange(patchParam(params, "taskId", e.target.value))}
-            placeholder={t("taskId.placeholder")}
-          />
-        </Field>
-      )}
+      <Field label={t("toolName.label")} htmlFor="pi-tool" name="toolName" required>
+        <EntityPicker
+          id="pi-tool"
+          value={toolName}
+          onChange={(v) => onChange(patchParam(params, "toolName", v))}
+          options={toolOptions}
+          placeholder={pluginId ? t("toolName.placeholder") : t("toolName.empty")}
+          allowExpression
+        />
+      </Field>
       <Field
         label={t("argsJson.label")}
         htmlFor="pi-args"
         hint={
-          mode === "tool" && schemaFields.length > 0
+          schemaFields.length > 0
             ? t("argsJson.toolHint", { fields: schemaFields.join(", ") })
             : t("argsJson.hint")
         }

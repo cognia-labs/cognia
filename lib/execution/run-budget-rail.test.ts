@@ -8,7 +8,12 @@ jest.mock("@/lib/db/schema", () => ({ getDb: () => mockDb }))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: { getState: () => ({ settings: undefined }) },
 }))
-import { beginRailBudget, budgetedLlmClient, priceMeteredUsage } from "./run-budget-rail"
+import {
+  beginRailBudget,
+  budgetedEmbedding,
+  budgetedLlmClient,
+  priceMeteredUsage,
+} from "./run-budget-rail"
 import { declareRunBudget, RunBudgetError } from "./run-ledger"
 import { __resetChildRunOwnershipForTesting, inProcessOwnership } from "./child-run-ownership"
 import { tokenAllowanceForUsd } from "@/lib/usage/pricing"
@@ -60,6 +65,50 @@ describe("priceMeteredUsage", () => {
     ).toEqual({
       tokens: 2,
     })
+  })
+})
+
+describe("budgetedEmbedding", () => {
+  const EMBEDDER = { providerId: "openai", modelId: "text-embedding-3-small" }
+  const embed = jest.fn(async (_signal?: AbortSignal) => ({ usage: { tokens: 2 } as never }))
+  beforeEach(() => embed.mockClear())
+
+  it("runs untouched without a budget", async () => {
+    const { signal } = new AbortController()
+    await budgetedEmbedding("call", EMBEDDER, "hello", signal, embed)
+    expect(embed).toHaveBeenCalledWith(signal)
+  })
+
+  it("holds only what the text can cost, and settles what it did", async () => {
+    await declareRunBudget("root", { tokens: 1_000 })
+    embed.mockImplementationOnce(async () => {
+      const holds = Object.values((await mockDb.executionRuns.get("root"))!.runLedger!.holds)
+      expect(holds.map((hold) => hold.amounts.tokens)).toEqual([13])
+      return { usage: { tokens: 2 } as never }
+    })
+    await budgetedEmbedding("call", EMBEDDER, "hello", undefined, embed)
+    expect((await spent())?.tokens).toBe(2)
+  })
+
+  it("charges the hold, not the whole budget, when the call fails or reports nothing", async () => {
+    await declareRunBudget("root", { tokens: 1_000 })
+    embed.mockRejectedValueOnce(new Error("down"))
+    await expect(budgetedEmbedding("call", EMBEDDER, "hello", undefined, embed)).rejects.toThrow(
+      "down"
+    )
+    expect((await spent())?.tokens).toBe(13)
+    embed.mockResolvedValueOnce({} as never)
+    await budgetedEmbedding("call", EMBEDDER, "hello", undefined, embed)
+    expect((await spent())?.tokens).toBe(26)
+  })
+
+  it("sends nothing the budget cannot pay for, and charges nothing for it", async () => {
+    await declareRunBudget("root", { tokens: 3 })
+    await expect(
+      budgetedEmbedding("call", EMBEDDER, "word ".repeat(50), undefined, embed)
+    ).rejects.toMatchObject({ reason: "budget_exhausted" })
+    expect(embed).not.toHaveBeenCalled()
+    expect((await spent())?.tokens ?? 0).toBe(0)
   })
 })
 

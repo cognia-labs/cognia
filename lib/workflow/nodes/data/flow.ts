@@ -7,6 +7,7 @@ import {
   type ResolvedConditionGroup,
 } from "@/lib/workflow/runtime/conditions"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
+import { repeatsHttpEffect } from "@/lib/workflow/runtime/step-repeat"
 import {
   fetchWithHttpCredential,
   requireHttpCredential,
@@ -471,8 +472,11 @@ registerNodeExecutor({
     }
     if (!response.ok) {
       const err = new Error(`HTTP ${response.status}`) as Error & { retryable?: boolean }
-      // 5xx errors are retryable; 4xx are not.
-      err.retryable = response.status >= 500
+      // A 4xx will be refused again. After any other 5xx than 503 the request may
+      // have been carried out, so one that would do its work twice says nothing.
+      if (response.status < 500) err.retryable = false
+      else if (response.status === 503 || !repeatsHttpEffect({ method, headers }))
+        err.retryable = true
       throw err
     }
     const output = {

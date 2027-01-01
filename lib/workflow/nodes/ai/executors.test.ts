@@ -28,8 +28,19 @@ jest.mock("@/lib/twin/distill/llm", () => {
 
 // The ledger behind it is exercised in run-budget-rail.test.ts.
 const mockBudgetedLlmClient = jest.fn((client: unknown, ..._rest: unknown[]) => client)
+const mockBudgetedEmbedding = jest.fn(
+  (
+    _runId: string,
+    _model: unknown,
+    _text: string,
+    signal: AbortSignal,
+    embed: (signal: AbortSignal) => Promise<unknown>
+  ) => embed(signal)
+)
 jest.mock("@/lib/execution/run-budget-rail", () => ({
   budgetedLlmClient: (...args: [unknown, ...unknown[]]) => mockBudgetedLlmClient(...args),
+  budgetedEmbedding: (...args: Parameters<typeof mockBudgetedEmbedding>) =>
+    mockBudgetedEmbedding(...args),
 }))
 
 // The Router + Fusion seam is a pass-through unless the `agentsWorkflows`
@@ -464,6 +475,66 @@ describe("B3 — ai.embed semantic, egress guard & explicit failure (W02, W03)",
     expect(out.kind).toBe("semantic")
     expect(out.vector).toEqual([0.1, 0.2, 0.3])
     expect(generateEmbeddingMock).toHaveBeenCalledTimes(1)
+  })
+
+  describe("as a metered call of its run", () => {
+    const embedWith = async (provider: string, result: Record<string, unknown>) => {
+      mockBudgetedEmbedding.mockClear()
+      generateEmbeddingMock.mockResolvedValueOnce({
+        embedding: [1],
+        model: "m",
+        provider,
+        ...result,
+      } as never)
+      const reportUsage = jest.fn()
+      const signal = new AbortController().signal
+      await run(
+        "ai.embed",
+        { input: "hello", provider, model: "m", apiKey: "k" },
+        { reportUsage, signal }
+      )
+      const [, config] = generateEmbeddingMock.mock.calls.at(-1) as unknown as [
+        string,
+        { abortSignal?: AbortSignal },
+      ]
+      expect(config.abortSignal).toBe(signal)
+      return reportUsage
+    }
+
+    it("reserves before a remote call and reports its tokens once", async () => {
+      const reportUsage = await embedWith("openai", { usage: { tokens: 123 } })
+      expect(mockBudgetedEmbedding).toHaveBeenCalledWith(
+        "execution:workflow:r",
+        { providerId: "openai", modelId: "m" },
+        "hello",
+        expect.anything(),
+        expect.any(Function)
+      )
+      expect(reportUsage.mock.calls).toEqual([
+        [
+          {
+            inputTokens: 123,
+            outputTokens: 0,
+            totalTokens: 123,
+            providerId: "openai",
+            modelId: "m",
+          },
+        ],
+      ])
+    })
+
+    it("marks the cost unknown when the provider does not say what it used", async () => {
+      const reportUsage = await embedWith("openai", {})
+      expect(reportUsage).toHaveBeenCalledWith(expect.objectContaining({ costKnown: false }))
+    })
+
+    it("charges nothing for a server on this machine and meters nothing in-process", async () => {
+      const server = await embedWith("ollama", { usage: { tokens: 5 } })
+      expect(server).toHaveBeenCalledWith(expect.objectContaining({ totalTokens: 5, costUsd: 0 }))
+      const inProcess = await embedWith("transformersjs", {})
+      expect(inProcess).not.toHaveBeenCalled()
+      expect(mockBudgetedEmbedding).not.toHaveBeenCalled()
+    })
   })
 
   it("fails instead of silently falling back to hash when the semantic embedder throws (W03)", async () => {

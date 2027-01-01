@@ -6,6 +6,9 @@ import { generateTextEmbedding } from "@cognia/provider-embedding/multimodal-emb
 import { parseStructured } from "./structured"
 import { coerceToType, nonRetryable } from "../shared/executor-support"
 import { embeddingRequestUrl } from "@/lib/ai/llm-request-url"
+import { budgetedEmbedding } from "@/lib/execution/run-budget-rail"
+import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { AI_KEY_SLOT, requireStepKey } from "@/lib/workflow/credentials/step-key"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { runAiPromptFusionAction } from "./fusion-action"
@@ -420,16 +423,41 @@ registerNodeExecutor({
         apiKey = await requireStepKey(ctx, AI_KEY_SLOT, baseURL)
       }
       const { generateEmbedding } = await import("@cognia/vector/embedding")
-      const result = await generateEmbedding(
-        guarded.value,
-        {
-          provider,
-          model,
-          dimensions: dimension,
-          ...(baseURL ? { baseURL } : {}),
-        } as Parameters<typeof generateEmbedding>[1],
-        apiKey
-      )
+      const embed = (signal: AbortSignal | undefined) =>
+        generateEmbedding(
+          guarded.value,
+          {
+            provider,
+            model,
+            dimensions: dimension,
+            abortSignal: signal,
+            ...(baseURL ? { baseURL } : {}),
+          } as Parameters<typeof generateEmbedding>[1],
+          apiKey
+        )
+      // A server on this machine charges nothing, so there is nothing to hold.
+      const isLocalServer = isLocalProviderName(provider)
+      const result =
+        isInProcessLocal || isLocalServer
+          ? await embed(ctx.signal)
+          : await budgetedEmbedding(
+              workflowExecutionRunId(ctx.runId),
+              { providerId: provider, modelId: model },
+              guarded.value,
+              ctx.signal,
+              embed
+            )
+      if (!isInProcessLocal) {
+        const tokens = result.usage?.tokens
+        ctx.reportUsage?.({
+          inputTokens: tokens ?? 0,
+          outputTokens: 0,
+          totalTokens: tokens ?? 0,
+          providerId: provider,
+          modelId: model,
+          ...(isLocalServer ? { costUsd: 0 } : tokens === undefined ? { costKnown: false } : {}),
+        })
+      }
       return {
         output: {
           vector: result.embedding,

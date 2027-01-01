@@ -364,8 +364,8 @@ registerNodeExecutor({
 // PlanRunContext (registered by `runPlan` before runWorkflow) and delegates to
 // `dispatchPlanStepNode`, which marks the step in_progress, runs the
 // kind-specific work and writes the terminal status back to the plan.
-// Retryable so the orchestrator re-runs transient failures per the plan's
-// error policy.
+// Retryable so the orchestrator can re-run a step that did nothing yet; the
+// dispatcher marks the failures after which that is unsafe.
 //
 // It never runs anywhere else: a workflow that reads and writes a plan it
 // does not belong to would change with the plan, and every run of it would

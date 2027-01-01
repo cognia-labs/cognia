@@ -2,8 +2,8 @@
  * `runStructuredTurn` — the typed-output contract for a harness unit.
  *
  * Wraps a model turn (`runOnce`) with: parse → validate against a JSON object
- * schema → on violation, ONE bounded auto-fix retry (re-prompt carrying the
- * concrete errors) → still failing ⇒ `soft` returns the unvalidated object,
+ * schema → on violation, ONE bounded auto-fix call (told the concrete errors)
+ * → still failing ⇒ `soft` returns the unvalidated object,
  * `fail` (default) throws so the node's existing errorPolicy machinery
  * (`lib/workflow/runtime/node-failure.ts`: retry / error-branch / continue)
  * takes over. Typed output is a real contract, not a hint — hence `fail` is the
@@ -41,10 +41,11 @@ export interface RunStructuredTurnInput {
   /** `fail` (default) throws on violation; `soft` returns the unvalidated object. */
   onSchemaViolation?: SchemaViolationMode
   /**
-   * Run one model turn. `fixInstruction` is `undefined` on the first call and a
-   * corrective re-prompt on the single retry — the caller appends it to the
-   * system/user prompt. Returns the parsed object, or `parseError` when JSON
-   * could not be extracted from the completion.
+   * Run one model turn. `fixInstruction` is `undefined` on the first call and
+   * says what was wrong on the single retry. A caller whose turn can act must
+   * send it with the first reply, never with the task: the task would be done
+   * twice. Returns the parsed object, or `parseError` when JSON could not be
+   * extracted from the completion.
    */
   runOnce: (
     fixInstruction: string | undefined

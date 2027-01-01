@@ -46,7 +46,6 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   listMcpServers: jest.fn(async () => [{ id: "srv-1", name: "GitHub" }, { id: "srv-2" }]),
   getMcpServer: (...a: unknown[]) => getMcpServerMock(...a),
 }))
-jest.mock("@/lib/db/plugins", () => ({ listPlugins: jest.fn(async () => []) }))
 jest.mock("@/lib/db/workflows", () => ({ listWorkflows: jest.fn(async () => []) }))
 jest.mock("@/lib/db/twins", () => ({ listTwins: jest.fn(async () => []) }))
 jest.mock("@/lib/db/knowledge-bases", () => ({

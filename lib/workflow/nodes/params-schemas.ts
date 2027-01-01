@@ -1255,16 +1255,10 @@ const McpInvokeToolParams = z.object({
   piiGate: z.enum(["block", "redact"]).optional(),
 })
 
-// `taskId` is optional at this layer because tool-mode nodes don't carry
-// one — the executor enforces the per-mode requirement (`toolName` for
-// "tool", `taskId` for "task") with a non-retryable error, and the
-// inspector form provides richer client-side validation.
 const PluginInvokeParams = z
   .object({
     pluginId: requiredString("required"),
-    mode: z.enum(["task", "tool"]).optional(),
-    toolName: optionalString,
-    taskId: optionalString,
+    toolName: requiredString("required"),
     argsJson: optionalString,
     args: z.unknown().optional(),
     piiGate: z.enum(["block", "redact"]).optional(),

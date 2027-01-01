@@ -1070,7 +1070,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   },
   "action.plugin.invoke": {
     label: "Invoke plugin",
-    description: "Calls a plugin tool or legacy task handler registered in the plugin runtime.",
+    description: "Calls a tool of an enabled plugin.",
     iconName: "Boxes",
     keywords: ["plugin", "extension", "run", "tool"],
   },

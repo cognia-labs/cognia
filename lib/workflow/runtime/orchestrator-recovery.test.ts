@@ -56,6 +56,15 @@ registerNodeExecutor({
   execute: async (ctx) => ({ output: await probe(ctx) }),
 })
 
+/** The same step, declared as one that may not be tried twice. */
+const FIXED_PROBE = "data.test.recovery.fixed" as WorkflowNodeKind
+registerNodeExecutor({
+  kind: FIXED_PROBE,
+  typeVersion: 1,
+  retryable: false,
+  execute: async (ctx) => ({ output: await probe(ctx) }),
+})
+
 const fatal = (message: string) => Object.assign(new Error(message), { retryable: false })
 const askHuman = () => Object.assign(fatal("ask a person"), { needsHuman: true })
 
@@ -186,6 +195,75 @@ describe("a run log that refuses a write", () => {
       expect(ends).toEqual(["run_failed"])
     }
   )
+})
+
+describe("resuming a run whose process died under a step", () => {
+  /** Leave the run as a dead process would: the step began, and nothing says how it went. */
+  const dieDuring = async (workflow: VisualWorkflow, stepId: string) => {
+    const { runId } = await runWorkflow({ workflow, trigger })
+    const cut = (await listRunEvents(runId)).find(
+      (event) => event.type === "step_completed" && event.stepId === stepId
+    )!
+    await getDb()
+      .workflowRunEvents.where("runId")
+      .equals(runId)
+      .filter((event) => event.sequence! >= cut.sequence!)
+      .delete()
+    await getDb().workflowRuns.update(runId, { status: "running", completedAt: undefined })
+    return runId
+  }
+  let effects: number
+  beforeEach(() => {
+    effects = 0
+    probe = async () => ++effects
+  })
+
+  it("does not repeat a step that may not be repeated, and says its outcome is unknown", async () => {
+    const workflow = wf([n("before"), n("write", FIXED_PROBE)], ["before>write"])
+    const runId = await dieDuring(workflow, "write")
+    const result = await runWorkflow({ workflow, trigger, runId })
+    expect(effects).toBe(2)
+    expect(result).toMatchObject({
+      status: "failed",
+      error: { nodeId: "write", code: "step_outcome_unknown" },
+    })
+    // One attempt ran, and it is the one the log calls failed.
+    const [started] = await listRunEvents(runId, "step_started").then((events) =>
+      events.filter((event) => event.stepId === "write")
+    )
+    const [failed] = await listRunEvents(runId, "step_failed")
+    const idOf = (event: WorkflowRunEventRow) =>
+      (event.payload as { stepExecutionId: string }).stepExecutionId
+    expect(idOf(failed)).toBe(idOf(started))
+  })
+
+  it("runs any other step again", async () => {
+    const workflow = wf([n("write")], [])
+    const runId = await dieDuring(workflow, "write")
+    await expect(runWorkflow({ workflow, trigger, runId })).resolves.toMatchObject({
+      status: "succeeded",
+    })
+    expect(effects).toBe(2)
+  })
+
+  it("holds the item of a loop that was cut off, and repeats none that finished", async () => {
+    const workflow = wf([loop(), n("write", FIXED_PROBE, {}, "loop")], [])
+    const { runId } = await runWorkflow({ workflow, trigger })
+    expect(effects).toBe(2)
+    const second = (await listRunEvents(runId, "step_completed")).filter(
+      (event) => event.stepId === "write"
+    )[1]
+    await getDb()
+      .workflowRunEvents.where("runId")
+      .equals(runId)
+      .filter((event) => event.sequence! >= second.sequence!)
+      .delete()
+    await getDb().workflowRuns.update(runId, { status: "running", completedAt: undefined })
+    await expect(runWorkflow({ workflow, trigger, runId })).resolves.toMatchObject({
+      status: "failed",
+    })
+    expect(effects).toBe(2)
+  })
 })
 
 describe("cancelling a run while a step is still working", () => {

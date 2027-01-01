@@ -100,7 +100,10 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
       return
     }
     if (event.type === "feature_call_aborted") entry.reject(abortError())
-    else if (event.type === "feature_call_error") entry.reject(new Error(event.error))
+    else if (event.type === "feature_call_error")
+      entry.reject(
+        Object.assign(new Error(event.error), event.notSent ? { notSent: true } : undefined)
+      )
   }
 
   async function ensureListener() {

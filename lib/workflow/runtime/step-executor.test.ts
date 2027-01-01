@@ -577,6 +577,69 @@ describe("per-node retry runtime", () => {
   })
 })
 
+describe("a failure that does not say whether the work was done", () => {
+  const attemptsOf = async (
+    type: WorkflowNode["type"],
+    error: () => Error,
+    maxRetries?: number
+  ) => {
+    let attempts = 0
+    const before = getExecutor(type, 1)!
+    registerNodeExecutor({
+      kind: type,
+      typeVersion: 1,
+      execute: async () => {
+        attempts += 1
+        throw error()
+      },
+    })
+    try {
+      const input = await buildInput({})
+      const failing: WorkflowNode = {
+        ...node,
+        type,
+        data: {
+          label: "x",
+          params: { url: "https://example.com", method: "POST" },
+          ...(maxRetries === undefined
+            ? {}
+            : {
+                errorHandling: {
+                  retry: { maxRetries, retryIntervalMs: 0, backoff: "fixed" as const },
+                },
+              }),
+        },
+      }
+      await expect(
+        runStep({
+          ...input,
+          node: failing,
+          workflow: { ...input.workflow, nodes: [failing] },
+          retryPolicy: resolveStepRetryPolicy(failing, {
+            attempts: 3,
+            backoff: "fixed",
+            baseMs: 0,
+          }),
+        })
+      ).rejects.toThrow()
+      return attempts
+    } finally {
+      registerNodeExecutor(before)
+    }
+  }
+
+  it("does not repeat a second effect under the workflow's default retries", async () => {
+    await expect(attemptsOf("io.http", () => new Error("socket hang up"))).resolves.toBe(1)
+  })
+
+  it("repeats it when the step asks for retries, or the executor says it may", async () => {
+    await expect(attemptsOf("io.http", () => new Error("socket hang up"), 1)).resolves.toBe(2)
+    await expect(
+      attemptsOf("io.http", () => Object.assign(new Error("not sent"), { retryable: true }))
+    ).resolves.toBe(3)
+  })
+})
+
 describe("runtime parameter and timeout integrity", () => {
   it("blocks stale plugin arguments and resolves matching legacy templates as structured values", async () => {
     const execute = jest.fn(async (_ctx: StepExecutionContext) => ({ output: "ok" }))

@@ -1,9 +1,8 @@
 /**
  * @jest-environment jsdom
  *
- * Tests for the `action.plugin.invoke` executor — both dispatch modes:
- *  - "tool": plugin agent tools via the unified `invokePluginTool` seam
- *  - "task": legacy `workflow.task` extension path (ADR-0017)
+ * Tests for the `action.plugin.invoke` executor: plugin agent tools through
+ * the unified `invokePluginTool` seam.
  */
 import "fake-indexeddb/auto"
 
@@ -78,6 +77,7 @@ function makeSeamDeps(overrides?: {
   status?: string
   execute?: jest.Mock
   toolName?: string
+  retryable?: boolean
 }): InvokePluginToolDeps & { execute: jest.Mock } {
   const execute = overrides?.execute ?? jest.fn().mockResolvedValue({ rows: 3 })
   const toolName = overrides?.toolName ?? "demo_tool"
@@ -98,7 +98,12 @@ function makeSeamDeps(overrides?: {
             ? {
                 name: toolName,
                 pluginId: "plug-a",
-                definition: { name: toolName, description: "d", parametersSchema: {} },
+                definition: {
+                  name: toolName,
+                  description: "d",
+                  parametersSchema: {},
+                  ...(overrides?.retryable ? { retryable: true } : {}),
+                },
                 execute,
               }
             : undefined,
@@ -114,7 +119,7 @@ function makeSeamDeps(overrides?: {
   }
 }
 
-describe("action.plugin.invoke — tool mode", () => {
+describe("action.plugin.invoke", () => {
   const fixture = createDbTestFixture()
   beforeAll(async () => {
     await fixture.initialize()
@@ -143,7 +148,7 @@ describe("action.plugin.invoke — tool mode", () => {
     const reg = getExecutor("action.plugin.invoke", 1)
     if (!reg) throw new Error("action.plugin.invoke not registered")
     const manifest = { id: "plug-a", version: "1.0.0", permissions: [] }
-    const ctx = makeCtx({ pluginId: "plug-a", mode: "tool", toolName: "demo_tool" })
+    const ctx = makeCtx({ pluginId: "plug-a", toolName: "demo_tool" })
     ctx.executionBinding = {
       versionId: "version-1",
       deploymentId: "deployment-1",
@@ -177,7 +182,6 @@ describe("action.plugin.invoke — tool mode", () => {
 
     const r: StepExecutionResult = await exec({
       pluginId: "plug-a",
-      mode: "tool",
       toolName: "demo_tool",
       args: { q: "x" },
     })
@@ -191,22 +195,12 @@ describe("action.plugin.invoke — tool mode", () => {
     expect(deps.execute).toHaveBeenCalledWith({ q: "x" }, expect.anything())
   })
 
-  it("infers tool mode from a bare toolName (no mode discriminator)", async () => {
-    const deps = makeSeamDeps()
-    __setInvokePluginToolDepsForTesting(deps)
-
-    const r = await exec({ pluginId: "plug-a", toolName: "demo_tool" })
-
-    expect((r.output as { toolName: string }).toolName).toBe("demo_tool")
-    expect(deps.execute).toHaveBeenCalled()
-  })
-
   it("threads the step's AbortSignal into the tool context", async () => {
     const deps = makeSeamDeps()
     __setInvokePluginToolDepsForTesting(deps)
     const controller = new AbortController()
 
-    await exec({ pluginId: "plug-a", mode: "tool", toolName: "demo_tool" }, controller.signal)
+    await exec({ pluginId: "plug-a", toolName: "demo_tool" }, controller.signal)
 
     expect(deps.execute).toHaveBeenCalledWith(
       expect.anything(),
@@ -214,8 +208,8 @@ describe("action.plugin.invoke — tool mode", () => {
     )
   })
 
-  it("fails non-retryably when toolName is missing in tool mode", async () => {
-    await expect(exec({ pluginId: "plug-a", mode: "tool" })).rejects.toMatchObject({
+  it("fails non-retryably when toolName is missing", async () => {
+    await expect(exec({ pluginId: "plug-a" })).rejects.toMatchObject({
       message: expect.stringContaining("requires 'toolName'"),
       retryable: false,
     })
@@ -224,9 +218,7 @@ describe("action.plugin.invoke — tool mode", () => {
   it("maps tool-not-found seam errors to a non-retryable failure", async () => {
     __setInvokePluginToolDepsForTesting(makeSeamDeps())
 
-    await expect(
-      exec({ pluginId: "plug-a", mode: "tool", toolName: "missing_tool" })
-    ).rejects.toMatchObject({
+    await expect(exec({ pluginId: "plug-a", toolName: "missing_tool" })).rejects.toMatchObject({
       message: expect.stringContaining("no registered tool"),
       retryable: false,
     })
@@ -235,52 +227,30 @@ describe("action.plugin.invoke — tool mode", () => {
   it("maps plugin-disabled seam errors to a non-retryable failure", async () => {
     __setInvokePluginToolDepsForTesting(makeSeamDeps({ status: "disabled" }))
 
-    await expect(
-      exec({ pluginId: "plug-a", mode: "tool", toolName: "demo_tool" })
-    ).rejects.toMatchObject({
+    await expect(exec({ pluginId: "plug-a", toolName: "demo_tool" })).rejects.toMatchObject({
       message: expect.stringContaining("not enabled"),
       retryable: false,
     })
   })
 
-  it("leaves execution failures retryable", async () => {
-    const execute = jest.fn().mockRejectedValue(new Error("transient upstream"))
-    __setInvokePluginToolDepsForTesting(makeSeamDeps({ execute }))
-
-    await expect(
-      exec({ pluginId: "plug-a", mode: "tool", toolName: "demo_tool" })
-    ).rejects.toMatchObject({
-      message: "transient upstream",
-    })
-    // The nonRetryable flag must NOT be set on runtime failures.
-    const rejection = await exec({
-      pluginId: "plug-a",
-      mode: "tool",
-      toolName: "demo_tool",
-    }).catch((err: Error & { retryable?: boolean }) => err)
-    expect((rejection as { retryable?: boolean }).retryable).toBeUndefined()
+  it("leaves it to the tool's author whether a failed call may be repeated", async () => {
+    const attempt = async (retryable?: boolean) => {
+      const execute = jest.fn().mockRejectedValue(new Error("fetch failed"))
+      __setInvokePluginToolDepsForTesting(makeSeamDeps({ execute, retryable }))
+      const rejection = await exec({ pluginId: "plug-a", toolName: "demo_tool" }).catch(
+        (err: Error) => err
+      )
+      // The step's retry policy repeats the call, never the seam inside it.
+      expect(execute).toHaveBeenCalledTimes(1)
+      return rejection
+    }
+    await expect(attempt()).resolves.toMatchObject({ message: "fetch failed", retryable: false })
+    await expect(attempt(true)).resolves.toMatchObject({ retryable: true })
   })
 
   it("fails non-retryably when pluginId is missing", async () => {
-    await expect(exec({ mode: "tool", toolName: "demo_tool" })).rejects.toMatchObject({
+    await expect(exec({ toolName: "demo_tool" })).rejects.toMatchObject({
       message: expect.stringContaining("requires 'pluginId'"),
-      retryable: false,
-    })
-  })
-})
-
-describe("action.plugin.invoke — legacy task mode", () => {
-  it("keeps requiring taskId when no toolName is present", async () => {
-    await expect(exec({ pluginId: "plug-a" })).rejects.toMatchObject({
-      message: expect.stringContaining("requires 'taskId'"),
-      retryable: false,
-    })
-  })
-
-  it("fails non-retryably when the plugin is unknown in the db", async () => {
-    // No plugin rows seeded in fake-indexeddb → getPlugin resolves undefined.
-    await expect(exec({ pluginId: "ghost", taskId: "t1" })).rejects.toMatchObject({
-      message: expect.stringContaining("plugin ghost not found"),
       retryable: false,
     })
   })

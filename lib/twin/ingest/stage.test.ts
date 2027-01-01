@@ -19,6 +19,7 @@ import {
   stageLarkDoc,
   stagePaste,
   stageUrl,
+  textSourceFormat,
 } from "./stage"
 import { LarkIngestError } from "./lark-doc-fetcher"
 import { getDb } from "@/lib/db/schema"
@@ -834,6 +835,22 @@ describe("helpers", () => {
     expect(inferKind("mbox")).toBe("email")
     expect(inferKind("slack-export")).toBe("chat")
     expect(inferKind("markdown")).toBe("document")
+  })
+
+  it("textSourceFormat names a parser for each sort of pasted text", () => {
+    expect(textSourceFormat("# x", "markdown")).toEqual({ kind: "document", format: "markdown" })
+    expect(textSourceFormat("x", "text")).toEqual({ kind: "document", format: "markdown" })
+    expect(textSourceFormat("let x", "code")).toEqual({ kind: "code", format: "code" })
+    expect(textSourceFormat("<p>", "html")).toEqual({ kind: "document", format: "html" })
+  })
+
+  it("textSourceFormat reads a chat as the export it is, or as a transcript", () => {
+    const slack = JSON.stringify([{ type: "message", text: "hi" }])
+    expect(textSourceFormat(slack, "chat")).toEqual({ kind: "chat", format: "slack-export" })
+    expect(textSourceFormat("Ann: hi\nBo: hello", "chat")).toEqual({
+      kind: "chat",
+      format: "markdown",
+    })
   })
 
   it("detectChatJsonImporter picks the slack heuristic", () => {

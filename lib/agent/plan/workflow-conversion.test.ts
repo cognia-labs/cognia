@@ -171,7 +171,7 @@ describe("planWorkflowDraft", () => {
     expect(byId.get("tool")).toMatchObject({
       type: "action.plugin.invoke",
       data: {
-        params: { pluginId: "docs", mode: "tool", toolName: "search_docs", args: { q: "v2" } },
+        params: { pluginId: "docs", toolName: "search_docs", args: { q: "v2" } },
       },
     })
     expect(byId.get("mcp")).toMatchObject({

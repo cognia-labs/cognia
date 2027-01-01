@@ -1789,7 +1789,7 @@ describe("action.skill.invoke (plugin overlay fallback)", () => {
       makeCtx("action.skill.invoke", { skillIds: "p:brand-voice" })
     )
     const out = r.output as { skills: Array<{ id: string }>; markdown: string }
-    expect(out.skills).toEqual([{ id: "p:brand-voice", name: "Brand voice" }])
+    expect(out.skills).toEqual([{ id: "p:brand-voice", name: "Brand voice", status: "ready" }])
     expect(out.markdown).toContain("Stay concise.")
   })
 })

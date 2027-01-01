@@ -460,15 +460,20 @@ async function withEphemeralOfficialClient<T>(
     : undefined
   let client: OfficialMcpClientLike | undefined
   try {
-    client = options.openClient
-      ? await options.openClient(entry, guard)
-      : await openOfficialClientForEntry(entry, guard, connectTimeoutMs, options.signal)
+    try {
+      client = options.openClient
+        ? await options.openClient(entry, guard)
+        : await openOfficialClientForEntry(entry, guard, connectTimeoutMs, options.signal)
+    } catch (error) {
+      // Nothing was asked of the server yet, so the Host may safely ask again.
+      throw error instanceof Error ? Object.assign(error, { notSent: true }) : error
+    }
     if (options.signal?.aborted) {
       throw new Error("MCP operation aborted")
     }
     const remainingMs = deadlineAt - Date.now()
     if (remainingMs <= 0) {
-      throw new Error("MCP tool call timed out")
+      throw Object.assign(new Error("MCP tool call timed out"), { notSent: true })
     }
     return await fn(client, remainingMs)
   } finally {

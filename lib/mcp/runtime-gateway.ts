@@ -299,6 +299,7 @@ export class McpRuntimeGateway {
   }> {
     const startedAt = this.now()
     this.bumpMetric("toolCalls")
+    let sent = false
     try {
       // Desktop WebViews cannot spawn stdio MCP processes or import Node's
       // `node:net`/`node:dns`/`undici` egress guard for http/sse. Route all
@@ -310,8 +311,9 @@ export class McpRuntimeGateway {
           input,
           true,
           "MCP tool call timed out",
-          (activeInput, signal, timeoutMs) =>
-            callMcpToolViaSidecar(
+          (activeInput, signal, timeoutMs) => {
+            sent = true
+            return callMcpToolViaSidecar(
               activeInput.server,
               activeInput.toolName,
               activeInput.args,
@@ -325,6 +327,7 @@ export class McpRuntimeGateway {
               },
               { now: this.now }
             )
+          }
         )
         void auditOutbound(input, startedAt, this.now(), result.isError ? "tool-error" : undefined)
         return {
@@ -338,15 +341,17 @@ export class McpRuntimeGateway {
       const timeoutMs = Math.min(input.deadlineMs ?? this.toolTimeoutMs, this.toolTimeoutMs)
       const result = await this.withAuthRefreshRetry(
         input,
-        (lease, activeInput) =>
-          callToolWithTimeout(
+        (lease, activeInput) => {
+          sent = true
+          return callToolWithTimeout(
             lease.opened.client,
             { name: activeInput.toolName, arguments: activeInput.args ?? {} },
             timeoutMs,
             activeInput.signal,
             "MCP tool call timed out",
             activeInput.credentialContext
-          ),
+          )
+        },
         true
       )
       void auditOutbound(input, startedAt, this.now(), result.isError ? "tool-error" : undefined)
@@ -358,6 +363,7 @@ export class McpRuntimeGateway {
     } catch (error) {
       this.recordOperationError(error)
       void auditOutbound(input, startedAt, this.now(), classifyMcpError(error, "call-failed"))
+      if (!sent && error instanceof Error) Object.assign(error, { notSent: true })
       throw error
     }
   }
@@ -964,6 +970,15 @@ async function projectManagedCapabilities(
     // MCP cache stays valid, but no catalog route is published without a live
     // service contribution.
   }
+}
+
+/**
+ * Whether a failed tool call never reached the server: no connection, or a
+ * refusal on this side. Every other failure leaves open what the tool did, so
+ * repeating the call could do it twice.
+ */
+export function isMcpCallNotSent(error: unknown): error is Error {
+  return error instanceof Error && "notSent" in error && error.notSent === true
 }
 
 /** A stable code for a failed operation, as status and audit rows show it. */

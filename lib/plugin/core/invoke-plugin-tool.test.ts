@@ -52,6 +52,7 @@ import {
   __setInvokePluginToolDepsForTesting,
   invokePluginTool,
   PluginToolInvocationError,
+  isPluginToolRepeatable,
   resolvePluginToolByName,
   type InvokePluginToolDeps,
 } from "./invoke-plugin-tool"
@@ -322,6 +323,34 @@ describe("resolvePluginToolByName", () => {
     })
 
     await expect(resolvePluginToolByName("demo_tool")).resolves.toBeUndefined()
+  })
+})
+
+describe("isPluginToolRepeatable", () => {
+  afterEach(() => {
+    __setInvokePluginToolDepsForTesting(null)
+  })
+
+  it("is the tool author's word, and only for the plugin that owns the tool", async () => {
+    __setInvokePluginToolDepsForTesting(
+      makeDeps({ plugins: { "plug-a": { status: "enabled", resilience: { retryable: true } } } })
+    )
+    await expect(isPluginToolRepeatable("plug-a", "demo_tool")).resolves.toBe(true)
+    await expect(isPluginToolRepeatable("plug-b", "demo_tool")).resolves.toBe(false)
+    await expect(isPluginToolRepeatable("plug-a", "gone")).resolves.toBe(false)
+
+    __setInvokePluginToolDepsForTesting(makeDeps())
+    await expect(isPluginToolRepeatable("plug-a", "demo_tool")).resolves.toBe(false)
+  })
+
+  it("is no while the plugins are not up", async () => {
+    __setInvokePluginToolDepsForTesting({
+      ...makeDeps(),
+      getManager: () => {
+        throw new Error("not initialised")
+      },
+    })
+    await expect(isPluginToolRepeatable("plug-a", "demo_tool")).resolves.toBe(false)
   })
 })
 
@@ -1059,6 +1088,43 @@ describe("invokePluginTool", () => {
     const outcome = await invokePluginTool("plug-a", "demo_tool", {})
     expect(outcome.result).toEqual({ ok: true })
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["a tool that may run again", { retryable: true, maxRetries: 3 }, true],
+    ["a tool that declares nothing", undefined, false],
+  ])(
+    "makes one attempt for a caller that retries itself and says whether it may: %s",
+    async (_label, resilience, retryable) => {
+      const execute = jest.fn().mockRejectedValue(new Error("ECONNRESET"))
+      __setInvokePluginToolDepsForTesting(
+        makeDeps({
+          plugins: { "plug-a": { status: "enabled", ...(resilience ? { resilience } : {}) } },
+          tools: [makeTool({ execute })],
+        })
+      )
+      const err = await expectInvocationError(
+        invokePluginTool("plug-a", "demo_tool", {}, { callerRetries: true }),
+        "execution-failed"
+      )
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(err.retryable).toBe(retryable)
+    }
+  )
+
+  it("does not offer a declared tool for another attempt at a failure that would repeat", async () => {
+    const execute = jest.fn().mockRejectedValue(new Error("validation failed: title is required"))
+    __setInvokePluginToolDepsForTesting(
+      makeDeps({
+        plugins: { "plug-a": { status: "enabled", resilience: { retryable: true } } },
+        tools: [makeTool({ execute })],
+      })
+    )
+    const err = await expectInvocationError(
+      invokePluginTool("plug-a", "demo_tool", {}, { callerRetries: true }),
+      "execution-failed"
+    )
+    expect(err.retryable).toBe(false)
   })
 
   it("keeps a host invocation identity across retries and creates a new one for the next call", async () => {

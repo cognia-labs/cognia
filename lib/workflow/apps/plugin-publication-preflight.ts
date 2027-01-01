@@ -106,7 +106,6 @@ function collectDirectReferences(
     if (node.type === "action.plugin.invoke") {
       const params = node.data.params as {
         pluginId?: unknown
-        mode?: unknown
         toolName?: unknown
       }
       const pluginId = typeof params.pluginId === "string" ? params.pluginId.trim() : ""
@@ -117,12 +116,11 @@ function collectDirectReferences(
         )
       }
       const toolName = typeof params.toolName === "string" ? params.toolName.trim() : ""
-      const toolMode = params.mode === "tool" || (params.mode === undefined && Boolean(toolName))
       references.push({
         pluginId,
-        capability: toolMode ? "tools" : "workflow",
+        capability: "tools",
         nodeId: node.id,
-        ...(toolMode && toolName ? { toolName } : {}),
+        ...(toolName ? { toolName } : {}),
       })
       continue
     }

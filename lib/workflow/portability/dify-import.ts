@@ -687,7 +687,6 @@ function translateNode(
       binding.kind === "plugin"
         ? {
             pluginId: binding.pluginId,
-            mode: "tool",
             toolName: binding.toolName,
             args,
             piiGate: "redact",

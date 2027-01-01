@@ -7,6 +7,14 @@ description: Canonical contracts that let plugins contribute node executors and 
 
 Accepted — 2026-05-09
 
+## Amendment (2027-01-02): `workflow.task` is removed
+
+`workflow.task` never reached a plugin. Registering one was refused in every governance
+mode, because the registration check did not know the point, and `action.plugin.invoke`
+looked up a handler that could not exist. The point, the node's task mode and its form are
+deleted. `action.plugin.invoke` calls a tool the plugin registers; a plugin that wants a
+node of its own registers a `workflow.node`. The text below is as first decided.
+
 ## Context
 
 The visual workflow subsystem (ADR 0011) ships 32 built-in node executors

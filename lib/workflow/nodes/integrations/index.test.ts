@@ -1,10 +1,9 @@
-jest.mock("@/lib/plugin/api/extension-api", () => ({ getPluginExtensions: jest.fn(() => []) }))
-import { getPluginExtensions } from "@/lib/plugin/api/extension-api"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import "fake-indexeddb/auto"
 jest.mock("@/lib/db/mcp-servers", () => ({
   getMcpServer: jest.fn(async () => ({ id: "s", name: "service", transport: "stdio" })),
 }))
 jest.mock("@/lib/mcp/invoke", () => ({
+  ...jest.requireActual("@/lib/mcp/invoke"),
   invokeMcpTool: jest.fn(async () => ({ content: [], isError: false })),
 }))
 jest.mock("@/lib/db/plugins", () => ({
@@ -33,13 +32,18 @@ jest.mock("@/lib/db/skills", () => ({
   listSkillsByIds: jest.fn(async () => []),
   recordSkillUsage: jest.fn(async () => undefined),
 }))
-jest.mock("@/lib/db/twin-sources", () => ({
-  createTwinSource: jest.fn(async () => ({ id: "ts_1" })),
-  deleteTwinSource: jest.fn(async () => undefined),
-}))
-jest.mock("@/lib/db/twin-jobs", () => ({
-  createTwinJob: jest.fn(async () => ({ id: "tj_1" })),
-}))
+const mockAfterRegister = jest.fn()
+jest.mock("@/lib/twin/ingest/source-registration", () => {
+  const actual = jest.requireActual("@/lib/twin/ingest/source-registration")
+  return {
+    ...actual,
+    registerTwinSource: async (draft: unknown) => {
+      const registered = await actual.registerTwinSource(draft)
+      mockAfterRegister()
+      return registered
+    },
+  }
+})
 const mockFindWorkspace = jest.fn(
   async (_id: string): Promise<{ folder?: string } | undefined> => ({ folder: "/ws" })
 )
@@ -48,7 +52,9 @@ jest.mock("../files/root", () => ({
   findWorkspace: (id: string) => mockFindWorkspace(id),
 }))
 import "."
-import { listSkillsByIds } from "@/lib/db/skills"
+import { getDb } from "@/lib/db/schema"
+import { listSkillsByIds, recordSkillUsage } from "@/lib/db/skills"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetSkillsForTesting, registerSkill } from "@/lib/plugin/registries/skill-registry"
 import { getExecutor } from "../registry"
 
@@ -78,6 +84,47 @@ it("anchors host MCP credentials to the exact workflow execution run", async () 
   )
 })
 
+describe("action.mcp.invokeTool failures", () => {
+  const call = async () =>
+    getExecutor("action.mcp.invokeTool", 1)!.execute({
+      runId: "wf",
+      params: { serverId: "s", toolName: "write" },
+      signal: new AbortController().signal,
+    } as never)
+  const answer = async (reply: () => Promise<unknown>) => {
+    const { invokeMcpTool } = await import("@/lib/mcp/invoke")
+    jest.mocked(invokeMcpTool).mockImplementationOnce(reply as never)
+    return call().then(
+      () => undefined,
+      (err: Error & { retryable?: boolean; stepOutput?: unknown }) => err
+    )
+  }
+
+  it("fails the step with what the tool said, and keeps the answer for its error branch", async () => {
+    const content = [{ type: "text", text: "quota exceeded" }]
+    const err = await answer(async () => ({ content, isError: true }))
+    expect(err).toMatchObject({
+      message: "MCP tool write failed: quota exceeded",
+      stepOutput: { serverId: "s", toolName: "write", isError: true, content },
+    })
+    expect(err).not.toHaveProperty("retryable")
+  })
+
+  it("says another attempt is safe only for a call that never left", async () => {
+    const lost = await answer(async () => Promise.reject(new Error("timed out")))
+    expect(lost).not.toHaveProperty("retryable")
+    const unsent = { notSent: true }
+    const offline = await answer(async () =>
+      Promise.reject(Object.assign(new Error("refused"), unsent))
+    )
+    expect(offline).toMatchObject({ retryable: true })
+    const denied = await answer(async () =>
+      Promise.reject(Object.assign(new Error("denied"), unsent, { retryable: false }))
+    )
+    expect(denied).toMatchObject({ retryable: false })
+  })
+})
+
 it("carries the workflow run through generic plugin-tool invocation", async () => {
   const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
   await getExecutor("action.plugin.invoke", 1)!.execute({
@@ -89,7 +136,8 @@ it("carries the workflow run through generic plugin-tool invocation", async () =
     "integration",
     "readIssue",
     {},
-    expect.objectContaining({ executionRunId: "execution:workflow:wf" })
+    // The step's own policy is the one that repeats a call.
+    expect.objectContaining({ executionRunId: "execution:workflow:wf", callerRetries: true })
   )
 })
 
@@ -174,30 +222,6 @@ it("does not let generic plugin invocation bypass protected workflow OCR", async
   expect(invokePluginTool).not.toHaveBeenCalled()
 })
 
-it("binds workflow.task callbacks to the exact Host workflow execution", async () => {
-  const handler = jest.fn(async () => {
-    await Promise.resolve()
-    expect(pluginExecutionContext("integration")?.executionRunId).toBe("execution:workflow:wf")
-    return "bound"
-  })
-  jest
-    .mocked(getPluginExtensions)
-    .mockReturnValue([{ point: "workflow.task", registration: { task: "read", handler } }] as never)
-  await expect(
-    getExecutor("action.plugin.invoke", 1)!.execute({
-      runId: "wf",
-      params: {
-        pluginId: "integration",
-        taskId: "read",
-        mode: "task",
-        args: { executionRunId: "forged" },
-      },
-      signal: new AbortController().signal,
-    } as never)
-  ).resolves.toMatchObject({ output: { data: "bound" } })
-  expect(pluginExecutionContext("integration")).toBeUndefined()
-})
-
 describe("action.skill.invoke", () => {
   const invoke = (skillIds: string) =>
     getExecutor("action.skill.invoke", 1)!.execute({
@@ -220,7 +244,7 @@ describe("action.skill.invoke", () => {
 
     await expect(invoke("review")).resolves.toEqual({
       output: {
-        skills: [{ id: "review", name: "Review" }],
+        skills: [{ id: "review", name: "Review", status: "ready" }],
         markdown: "### Review\n\nRefute every finding.",
       },
     })
@@ -243,29 +267,50 @@ describe("action.skill.invoke", () => {
     expect(result.output).toMatchObject({ markdown: "### Lint\n\nRun /plugins/lint/lint.sh" })
   })
 
-  it("keeps the stored and plugin skills in one body and skips unknown ids", async () => {
-    jest
-      .mocked(listSkillsByIds)
-      .mockResolvedValue([{ id: "a", name: "A", content: "first" }] as never)
+  const registerInline = (id: string, name: string, markdown: string) =>
     registerSkill(
-      "b",
-      {
-        id: "b",
-        name: "B",
-        description: "",
-        source: { kind: "inline", markdown: "second" },
-      } as never,
+      id,
+      { id, name, description: "", source: { kind: "inline", markdown } } as never,
       { pluginId: "p" }
     )
 
-    const result = await invoke("a, b, missing")
+  it("keeps stored and plugin skills in the order given, each once", async () => {
+    jest
+      .mocked(listSkillsByIds)
+      .mockResolvedValue([{ id: "a", name: "A", content: "first" }] as never)
+    registerInline("b", "B", "second")
+
+    const result = await invoke("b, a, b")
     expect(result.output).toEqual({
       skills: [
-        { id: "a", name: "A" },
-        { id: "b", name: "B" },
+        { id: "b", name: "B", status: "ready" },
+        { id: "a", name: "A", status: "ready" },
       ],
-      markdown: "### A\n\nfirst\n\n### B\n\nsecond",
+      markdown: "### B\n\nsecond\n\n### A\n\nfirst",
     })
+  })
+
+  it("fails when a skill is missing or has no body, and hands on the ones it read", async () => {
+    jest
+      .mocked(listSkillsByIds)
+      .mockResolvedValue([{ id: "a", name: "A", content: "first" }] as never)
+    registerInline("empty", "Empty", " ")
+    jest.mocked(recordSkillUsage).mockClear()
+
+    await expect(invoke("a, empty, gone")).rejects.toMatchObject({
+      message: "action.skill.invoke: empty (unreadable), gone (missing)",
+      retryable: false,
+      stepOutput: {
+        skills: [
+          { id: "a", name: "A", status: "ready" },
+          { id: "empty", name: "Empty", status: "unreadable" },
+          { id: "gone", name: "gone", status: "missing" },
+        ],
+        markdown: "### A\n\nfirst",
+      },
+    })
+    // A skill nobody received was not used.
+    expect(recordSkillUsage).toHaveBeenCalledWith(["a"])
   })
 
   it("returns an empty body when no ids are given", async () => {
@@ -274,59 +319,86 @@ describe("action.skill.invoke", () => {
   })
 })
 
-describe("action.twin.ingest cancellation (ADV-05)", () => {
+describe("action.twin.ingest", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
   beforeEach(async () => {
-    const { createTwinSource, deleteTwinSource } = await import("@/lib/db/twin-sources")
-    const { createTwinJob } = await import("@/lib/db/twin-jobs")
-    jest
-      .mocked(createTwinSource)
-      .mockReset()
-      .mockResolvedValue({ id: "ts_1" } as never)
-    jest.mocked(deleteTwinSource).mockReset().mockResolvedValue(undefined)
-    jest
-      .mocked(createTwinJob)
-      .mockReset()
-      .mockResolvedValue({ id: "tj_1" } as never)
+    await fixture.restore()
+    mockAfterRegister.mockReset()
+  })
+  afterAll(fixture.dispose)
+
+  const ingest = (params: Record<string, unknown>, signal = new AbortController().signal) =>
+    getExecutor("action.twin.ingest", 1)!.execute({
+      runId: "run_1",
+      stepId: "ingest",
+      params: { twinId: "twin_1", sourceMode: "paste", ...params },
+      signal,
+    } as never) as Promise<{
+      output: { sourceId: string; jobId?: string; status: string }
+    }>
+  const sources = () => getDb().twinSources.toArray()
+  const jobs = () => getDb().twinJobs.toArray()
+
+  it("ingests the text it was given, and only that", async () => {
+    await ingest({ content: "OLD notes" })
+    const { output } = await ingest({ content: "NEW notes", format: "text", title: "Notes" })
+    const source = (await sources()).find((row) => row.id === output.sourceId)
+    expect(source).toMatchObject({
+      twinId: "twin_1",
+      source: "NEW notes",
+      kind: "document",
+      format: "markdown",
+      title: "Notes",
+      status: "pending",
+    })
+    expect((await jobs()).find((job) => job.id === output.jobId)).toMatchObject({
+      kind: "ingest",
+      sourceIds: [output.sourceId],
+    })
   })
 
-  it("refuses to create source or job when already aborted in paste mode", async () => {
-    const { createTwinSource } = await import("@/lib/db/twin-sources")
-    const { createTwinJob } = await import("@/lib/db/twin-jobs")
+  it("adds neither a second source nor a second job when the step runs again", async () => {
+    const first = await ingest({ content: "notes" })
+    const again = await ingest({ content: "notes" })
+    expect(again.output).toEqual(first.output)
+    await getDb().twinSources.update(first.output.sourceId, { status: "parsed" })
+    await getDb().twinJobs.clear()
+    await expect(ingest({ content: "notes" })).resolves.toMatchObject({
+      output: { sourceId: first.output.sourceId, status: "unchanged" },
+    })
+    expect(await sources()).toHaveLength(1)
+    expect(await jobs()).toHaveLength(0)
+  })
+
+  it("refuses text that is not there", async () => {
+    await expect(ingest({ content: " " })).rejects.toMatchObject({ retryable: false })
+    expect(await sources()).toHaveLength(0)
+  })
+
+  it("writes nothing once the run was stopped", async () => {
     const ac = new AbortController()
     ac.abort(Object.assign(new Error("cancelled"), { name: "AbortError" }))
-
-    await expect(
-      getExecutor("action.twin.ingest", 1)!.execute({
-        runId: "run_1",
-        stepId: "ingest",
-        params: { twinId: "twin_1", sourceMode: "paste", content: "secret draft" },
-        signal: ac.signal,
-      } as never)
-    ).rejects.toThrow(/cancelled|aborted/i)
-
-    expect(createTwinSource).not.toHaveBeenCalled()
-    expect(createTwinJob).not.toHaveBeenCalled()
+    await expect(ingest({ content: "secret draft" }, ac.signal)).rejects.toThrow(
+      /cancelled|aborted/i
+    )
+    expect(await sources()).toHaveLength(0)
   })
 
-  it("cleans up the created source and skips job creation when aborted mid-write", async () => {
-    const { createTwinSource, deleteTwinSource } = await import("@/lib/db/twin-sources")
-    const { createTwinJob } = await import("@/lib/db/twin-jobs")
-    const ac = new AbortController()
-    jest.mocked(createTwinSource).mockImplementation(async () => {
-      ac.abort(Object.assign(new Error("cancelled mid-write"), { name: "AbortError" }))
-      return { id: "ts_orphan" } as never
-    })
+  it("takes back the source it added, never one that was there, when stopped midway", async () => {
+    const stopMidway = async (content: string) => {
+      const ac = new AbortController()
+      mockAfterRegister.mockImplementationOnce(() =>
+        ac.abort(Object.assign(new Error("cancelled mid-write"), { name: "AbortError" }))
+      )
+      await expect(ingest({ content }, ac.signal)).rejects.toThrow(/cancelled/i)
+    }
+    await stopMidway("payload")
+    expect(await sources()).toHaveLength(0)
+    expect(await jobs()).toHaveLength(0)
 
-    await expect(
-      getExecutor("action.twin.ingest", 1)!.execute({
-        runId: "run_2",
-        stepId: "ingest",
-        params: { twinId: "twin_1", sourceMode: "paste", content: "payload" },
-        signal: ac.signal,
-      } as never)
-    ).rejects.toThrow(/cancelled/i)
-
-    expect(deleteTwinSource).toHaveBeenCalledWith("ts_orphan")
-    expect(createTwinJob).not.toHaveBeenCalled()
+    await ingest({ content: "payload" })
+    await stopMidway("payload")
+    expect(await sources()).toHaveLength(1)
   })
 })

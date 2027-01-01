@@ -88,8 +88,15 @@ export function unbookedStepUsage(usage: HostStepUsage): StepUsageTokens | null 
     ),
   }
   if (!booked) return left
-  return left.inputTokens + left.outputTokens + left.cacheReadTokens! + left.cacheCreationTokens! >
-    0
-    ? left
-    : null
+  return countStepTokens(left) > 0 ? left : null
+}
+
+/** Every token a usage names, the cached ones included. */
+export function countStepTokens(usage: StepUsageTokens): number {
+  return (
+    usage.inputTokens +
+    usage.outputTokens +
+    (usage.cacheReadTokens ?? 0) +
+    (usage.cacheCreationTokens ?? 0)
+  )
 }

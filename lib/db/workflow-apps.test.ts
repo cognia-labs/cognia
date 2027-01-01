@@ -85,7 +85,7 @@ describe("workflow app release control plane", () => {
         position: { x: 0, y: 0 },
         data: {
           label: "Missing plugin",
-          params: { pluginId: "missing.production.plugin", mode: "tool", toolName: "lookup" },
+          params: { pluginId: "missing.production.plugin", toolName: "lookup" },
         },
       },
     ]

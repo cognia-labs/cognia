@@ -284,6 +284,8 @@ export interface StepStartDetail {
   inputsTruncatedBytes?: number
   /** The node did not run: its pinned data stands in for the output. */
   pinned?: boolean
+  /** The key the step runs under, when that is not its node id (a loop body). */
+  cacheKey?: string
 }
 
 /** What a `step_failed` records besides the execution identity. */

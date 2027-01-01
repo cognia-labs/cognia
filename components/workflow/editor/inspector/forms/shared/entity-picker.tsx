@@ -33,7 +33,6 @@ import { listCharacters } from "@/lib/db/characters"
 import { listTeams } from "@/lib/db/teams"
 import { listSkills } from "@/lib/db/skills"
 import { getMcpServer, listMcpServers } from "@/lib/db/mcp-servers"
-import { listPlugins } from "@/lib/db/plugins"
 import { listWorkflows } from "@/lib/db/workflows"
 import { listTwins } from "@/lib/db/twins"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
@@ -556,23 +555,6 @@ export function McpToolPicker({
         </p>
       ) : null}
     </div>
-  )
-}
-
-export function PluginPicker({ allowExpression = true, ...props }: WrapperProps) {
-  const t = useTranslations("workflows.forms.pickers")
-  const rows = useLiveQuery(() => listPlugins(), [])
-  const options = useMemo(
-    () => rows?.map((p) => ({ value: p.id, label: p.name ?? p.id })) ?? [],
-    [rows]
-  )
-  return (
-    <EntityPicker
-      {...props}
-      options={options}
-      placeholder={t("plugin")}
-      allowExpression={allowExpression}
-    />
   )
 }
 

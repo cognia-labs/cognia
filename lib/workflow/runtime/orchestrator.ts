@@ -81,6 +81,7 @@ import {
   recordCompletion,
   runStep,
   stepExecutionMetaOf,
+  StepOutcomeUnknownError,
   type StepExecution,
 } from "./step-executor"
 import { endsRun, isBudgetStop, needsHuman, StepRecordError } from "./run-stop"
@@ -1664,7 +1665,9 @@ async function driveWorkflowRun(
           firstFailure = {
             stepId,
             err,
-            ...(err instanceof TargetNotAuthorizedError ? { code: err.code } : {}),
+            ...(err instanceof TargetNotAuthorizedError || err instanceof StepOutcomeUnknownError
+              ? { code: err.code }
+              : {}),
           }
         ac.abort(errorObj)
       } finally {

@@ -160,7 +160,7 @@
       "label": "Parallel top-level steps"
     },
     "maxCostUsd": {
-      "hint": "Stop a run once its model spend reaches this amount. Steps whose cost can't be priced are marked as not covered and don't stop the run.",
+      "hint": "Stop a run once its model spend reaches this amount. A step whose model has no price fails until you set one.",
       "label": "Run budget (USD)",
       "placeholder": "No limit"
     },

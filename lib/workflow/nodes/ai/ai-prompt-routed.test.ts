@@ -298,6 +298,25 @@ describe("runRoutedPrompt", () => {
     expect(outcomes()).toEqual({})
   })
 
+  it("tells its caller what an attempt spent before its reply broke off", async () => {
+    const usage = { inputTokens: 7, outputTokens: 3, totalTokens: 10 }
+    const cutOff: LlmClient = { ...failClient("boom 500"), getUsageSnapshot: () => usage }
+    const { deps } = makeDeps({
+      makeClient: jest
+        .fn()
+        .mockReturnValueOnce(cutOff)
+        .mockReturnValueOnce(failClient("boom 500"))
+        .mockReturnValueOnce(okClient("hello")),
+    })
+    const onUnanswered = jest.fn()
+    const out = await runRoutedPrompt({ ...baseInput, onUnanswered }, deps)
+    expect(out.provider).toBe("p3")
+    // The second attempt used nothing, so there is nothing to tell.
+    expect(onUnanswered.mock.calls).toEqual([
+      [{ provider: "p1", model: "m1", usage, costUsd: 0.001 }],
+    ])
+  })
+
   it("keeps the completed answer when local pricing fails", async () => {
     const { deps } = makeDeps({
       estimateCostUsd: jest.fn(() => {

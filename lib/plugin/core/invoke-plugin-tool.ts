@@ -52,6 +52,7 @@ import {
 import { unlessAborted } from "@/lib/utils/abort"
 import { breakerKey, getOrCreateBreaker } from "@/lib/plugin/resilience/breaker-registry"
 import { resolveResilienceConfig } from "@/lib/plugin/resilience/config"
+import { classifyResilienceError, isRetryableKind } from "@/lib/plugin/resilience/error-classify"
 import { CircuitOpenError, runResilient } from "@/lib/plugin/resilience/run-resilient"
 import { dispatchAround, dispatchTransform } from "@/lib/plugin/interceptors"
 import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
@@ -79,19 +80,26 @@ export class PluginToolInvocationError extends Error {
   readonly code: InvokePluginToolErrorCode
   readonly pluginId: string
   readonly toolName: string
+  /**
+   * Whether the caller may make the call again. A tool that ran may have
+   * written something, so only one its author declared `retryable` repeats
+   * after a passing failure. An open breaker refused the call before it ran.
+   */
+  readonly retryable: boolean
 
   constructor(
     code: InvokePluginToolErrorCode,
     pluginId: string,
     toolName: string,
     message: string,
-    options?: { cause?: unknown }
+    options?: { cause?: unknown; retryable?: boolean }
   ) {
     super(message, options)
     this.name = "PluginToolInvocationError"
     this.code = code
     this.pluginId = pluginId
     this.toolName = toolName
+    this.retryable = options?.retryable ?? code === "circuit-open"
   }
 }
 
@@ -131,6 +139,11 @@ export interface InvokePluginToolOptions {
   reason?: string
   /** Calling plugin id when invoked cross-plugin via `ctx.agent.invokeDependencyTool`. */
   callerPluginId?: string
+  /**
+   * The caller repeats a failed call by its own policy, so the seam makes one
+   * attempt and reports through `retryable` whether another is allowed.
+   */
+  callerRetries?: boolean
 }
 
 export interface InvokePluginToolResult {
@@ -247,9 +260,34 @@ export async function resolvePluginToolByName(
   }
 }
 
+/**
+ * Whether the tool's author declared that running it again does no harm. False
+ * for a tool that is not registered, as after a restart before its plugin is up.
+ */
+export async function isPluginToolRepeatable(pluginId: string, toolName: string): Promise<boolean> {
+  const deps = depsOverride ?? (await defaultDeps())
+  try {
+    const manager = deps.getManager()
+    const registry = manager.getRegistry()
+    const tool = [registry.getTool(toolName), registry.getTool(`${pluginId}:${toolName}`)].find(
+      (candidate) => candidate?.pluginId === pluginId
+    )
+    const manifest = manager.getPlugin(pluginId)?.manifest
+    return Boolean(tool && manifest && resolveResilienceConfig(manifest, tool.definition).retryable)
+  } catch {
+    return false
+  }
+}
+
 /** Map an execution failure to the seam's typed error (never an abort). */
-function executionFailure(err: unknown, pluginId: string, toolName: string) {
+function executionFailure(
+  err: unknown,
+  pluginId: string,
+  toolName: string,
+  declaredRetryable: boolean
+) {
   if (err instanceof PluginToolInvocationError) return err
+  const retryable = declaredRetryable && isRetryableKind(classifyResilienceError(err))
   if (err instanceof CircuitOpenError) {
     return new PluginToolInvocationError(
       "circuit-open",
@@ -262,6 +300,7 @@ function executionFailure(err: unknown, pluginId: string, toolName: string) {
   if (err instanceof TimeoutError) {
     return new PluginToolInvocationError("timeout", pluginId, toolName, err.message, {
       cause: err,
+      retryable,
     })
   }
   return new PluginToolInvocationError(
@@ -269,7 +308,7 @@ function executionFailure(err: unknown, pluginId: string, toolName: string) {
     pluginId,
     toolName,
     err instanceof Error ? err.message : String(err),
-    { cause: err }
+    { cause: err, retryable }
   )
 }
 
@@ -779,7 +818,7 @@ async function invokeBoundPluginTool(
             },
             {
               timeoutMs: cfg.timeoutMs,
-              maxRetries: cfg.maxRetries,
+              maxRetries: options.callerRetries ? 0 : cfg.maxRetries,
               retryable: cfg.retryable,
               breaker,
               label: `${pluginId}/${toolName}`,
@@ -800,7 +839,7 @@ async function invokeBoundPluginTool(
     return { result, pluginId, toolName }
   } catch (err) {
     if (signal.aborted) throw err
-    const failure = executionFailure(err, pluginId, toolName)
+    const failure = executionFailure(err, pluginId, toolName, cfg.retryable)
     recordToolExecution(pluginId, toolName, startedAt, failure.code)
     throw failure
   } finally {

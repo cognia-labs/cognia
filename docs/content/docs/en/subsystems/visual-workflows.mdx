@@ -292,13 +292,14 @@ Supports `.field` / `['key']` / `[index]` access; `expression.test.ts` covers th
 
 ### Plugin extension points (ADR 0017)
 
-Three `runtime`-class extension points:
+Two `runtime`-class extension points:
 
 | Extension point    | Purpose                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |
 | `workflow.node`    | Plugins contribute node executors; `PluginNodeDef.execute` registers into the registry                 |
 | `workflow.trigger` | Plugins contribute long-running trigger sources; `PluginTriggerDef.start` returns a handle with `stop` |
-| `workflow.task`    | Existing — target of `action.plugin.invoke`                                                            |
+
+A plugin tool needs no extension point: `action.plugin.invoke` calls any tool the plugin registers.
 
 Permission gate: `extension:workflow`. Auditing via `auditPluginPointContracts`. Details in [plugin system](./plugin-system).
 
@@ -343,7 +344,7 @@ Permission gate: `extension:workflow`. Auditing via `auditPluginPointContracts`.
   <Card
     title="Plugin System"
     href="./plugin-system"
-    description="workflow.node / workflow.trigger / workflow.task extension points"
+    description="workflow.node / workflow.trigger extension points"
   />
 </Cards>
 

@@ -1852,7 +1852,6 @@
     "model": "Select a model",
     "noResults": "No matches",
     "none": "None",
-    "plugin": "Select a plugin",
     "remove": "Remove {name}",
     "skill": "Select a skill",
     "skillNew": "Create new",
@@ -2093,16 +2092,9 @@
   },
   "pluginInvoke": {
     "argsJson": {
-      "hint": "Forwarded to the plugin task handler.",
+      "hint": "Passed to the tool as its arguments.",
       "label": "Arguments (JSON)",
       "toolHint": "Expected fields: {fields}"
-    },
-    "mode": {
-      "label": "Mode",
-      "options": {
-        "task": "Task handler (legacy)",
-        "tool": "Plugin tool"
-      }
     },
     "piiGate": {
       "block": "Block sensitive data",
@@ -2112,11 +2104,7 @@
     },
     "pluginId": {
       "label": "Plugin",
-      "toolPlaceholder": "Select an enabled plugin"
-    },
-    "taskId": {
-      "label": "Task id",
-      "placeholder": "generate-report"
+      "placeholder": "Select an enabled plugin"
     },
     "toolName": {
       "empty": "Select a plugin first",

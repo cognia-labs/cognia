@@ -98,7 +98,7 @@ export const PASSTHROUGH_TRIGGER_KINDS = [
 // stack-overflowing.
 export const MAX_SUBWORKFLOW_DEPTH = 10
 
-// SHA-256 hash to hex (workflow-runtime helper, used by twin.ingest).
+// SHA-256 hash to hex.
 export async function sha256Hex(text: string): Promise<string> {
   const encoder = new TextEncoder()
   const buffer = await crypto.subtle.digest("SHA-256", encoder.encode(text))
@@ -113,6 +113,15 @@ export function nonRetryable(message: string): Error {
   const err = new Error(message) as Error & { retryable?: boolean }
   err.retryable = false
   return err
+}
+
+/**
+ * A failure that still has something to hand on. Its `stepOutput` goes into the
+ * output that stands in for the step when the author handles the failure
+ * (`buildErrorOutput`), so a catch path can read what the step did learn.
+ */
+export function failedWithOutput(message: string, stepOutput: Record<string, unknown>): Error {
+  return Object.assign(nonRetryable(message), { stepOutput })
 }
 
 export type WorkflowGoalSnapshot = Omit<Goal, "rawObjective" | "redactionMapEnc"> & {

@@ -77,7 +77,6 @@ jest.mock("@/lib/db/teams", () => ({
 }))
 jest.mock("@/lib/db/skills", () => ({ listSkills: jest.fn(async () => []) }))
 jest.mock("@/lib/db/mcp-servers", () => ({ listMcpServers: jest.fn(async () => []) }))
-jest.mock("@/lib/db/plugins", () => ({ listPlugins: jest.fn(async () => []) }))
 jest.mock("@/lib/db/workflows", () => ({
   listWorkflows: jest.fn(async () => []),
   getWorkflow: jest.fn(async () => undefined),

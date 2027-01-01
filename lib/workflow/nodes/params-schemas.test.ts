@@ -787,20 +787,16 @@ describe("action: twin / connector / mcp / plugin", () => {
     expect(s.safeParse({ serverId: "s", toolName: "t" }).success).toBe(true)
   })
 
-  it("action.plugin.invoke requires pluginId; taskId/toolName are per-mode optional", () => {
+  it("action.plugin.invoke requires pluginId + toolName", () => {
     const s = PARAMS_SCHEMAS["action.plugin.invoke"]
-    expect(s.safeParse({}).success).toBe(false)
-    // Legacy task-mode nodes (no mode discriminator).
-    expect(s.safeParse({ pluginId: "p", taskId: "t" }).success).toBe(true)
-    // Tool-mode nodes carry toolName instead of taskId.
-    expect(s.safeParse({ pluginId: "p", mode: "tool", toolName: "demo" }).success).toBe(true)
-    // Mode is constrained to the known discriminators.
-    expect(s.safeParse({ pluginId: "p", mode: "bogus" }).success).toBe(false)
+    expect(s.safeParse({ toolName: "demo" }).success).toBe(false)
+    expect(s.safeParse({ pluginId: "p" }).success).toBe(false)
+    expect(s.safeParse({ pluginId: "p", toolName: "demo" }).success).toBe(true)
   })
 
   it("accepts structured plugin arguments, expressions and matching legacy JSON", () => {
     const schema = PARAMS_SCHEMAS["action.plugin.invoke"]
-    const target = { pluginId: "p", mode: "tool", toolName: "echo" }
+    const target = { pluginId: "p", toolName: "echo" }
     const args = { text: "{{ $trigger.payload.text }}", count: 1 }
     for (const params of [
       { args },
@@ -824,7 +820,7 @@ describe("action: twin / connector / mcp / plugin", () => {
     { args: "{{ $trigger.payload }}{{ $trigger.payload }}" },
   ])("reports a plugin argument error on the editor field for %p", (params) => {
     const schema = PARAMS_SCHEMAS["action.plugin.invoke"]
-    const result = schema.safeParse({ pluginId: "p", taskId: "apply", ...params })
+    const result = schema.safeParse({ pluginId: "p", toolName: "apply", ...params })
     expect(result.error?.issues[0].path).toEqual(["argsJson"])
   })
 })

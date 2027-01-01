@@ -1,5 +1,4 @@
 import { isOcrPluginTool } from "@/lib/claude/ocr-tool-gate"
-import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { registerNodeExecutor } from "../registry"
 import {
   createSkill,
@@ -10,10 +9,11 @@ import {
 } from "@/lib/db/skills"
 import { getSkill as getPluginSkill } from "@/lib/plugin/registries/skill-registry"
 import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
-import { invokeMcpTool } from "@/lib/mcp/invoke"
+import { invokeMcpTool, mcpErrorText } from "@/lib/mcp/invoke"
+import { isMcpCallNotSent } from "@/lib/mcp/runtime-gateway"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { isRecord, nonRetryable, sha256Hex } from "../shared/executor-support"
+import { failedWithOutput, isRecord, nonRetryable } from "../shared/executor-support"
 
 function throwIfAborted(signal: AbortSignal): void {
   if (!signal.aborted) return
@@ -24,49 +24,58 @@ function throwIfAborted(signal: AbortSignal): void {
 }
 
 // ── action.skill.invoke ───────────────────────────────────────────────────
-// Resolves a comma-separated list of skill ids into a single concatenated
-// markdown body, ready for downstream AI prompts to splice into their
-// systemPrompt. Records usage via `recordSkillUsage` so the "Recent" filter
-// in Settings → Skills updates.
+// Renders skills, in the order given, into one markdown body for the prompt of
+// a later AI step. It runs nothing itself. A skill that cannot be read fails
+// the step: the AI step would otherwise work without the guidance the author
+// asked for. `onError: "continue"` still gets the skills that could be read.
 registerNodeExecutor({
   kind: "action.skill.invoke",
   typeVersion: 1,
   execute: async (ctx) => {
     const raw = String((ctx.params as { skillIds?: unknown }).skillIds ?? "")
-    const ids = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
+    const ids = [
+      ...new Set(
+        raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      ),
+    ]
     if (ids.length === 0) {
       return { output: { skills: [], markdown: "" } }
     }
-    const skills = await listSkillsByIds(ids)
-    const resolved = skills.map((s) => ({ id: s.id, name: s.name, markdown: s.content }))
-    // Fall back to plugin-contributed skills (skill-registry overlay) for any
-    // ids the Dexie table didn't resolve. The body comes from the same reader
-    // the chat path uses, so folder, bundle and archive sources resolve too
-    // (desktop only) and plugin-root tokens are bound. A source with no
-    // readable body (managed, or a read failure) contributes its name only.
-    const dbIds = new Set(skills.map((s) => s.id))
-    for (const id of ids) {
-      if (dbIds.has(id)) continue
-      const def = getPluginSkill(id)
-      if (!def) continue
-      resolved.push({
-        id: def.id,
-        name: def.name,
-        markdown: (await resolveSkillMarkdown(def)) ?? "",
+    const stored = new Map((await listSkillsByIds(ids)).map((skill) => [skill.id, skill]))
+    // A plugin's skill comes from the same reader the chat path uses, so
+    // folder, bundle and archive sources resolve too (desktop only) and
+    // plugin-root tokens are bound.
+    const resolved = await Promise.all(
+      ids.map(async (id) => {
+        const row = stored.get(id)
+        if (row) return { id, name: row.name, markdown: row.content, status: "ready" as const }
+        const def = getPluginSkill(id)
+        if (!def) return { id, name: id, status: "missing" as const }
+        const markdown = await resolveSkillMarkdown(def)
+        return markdown?.trim()
+          ? { id, name: def.name, markdown, status: "ready" as const }
+          : { id, name: def.name, status: "unreadable" as const }
       })
-    }
-    const markdown = resolved.map((s) => `### ${s.name}\n\n${s.markdown}`).join("\n\n")
+    )
+    const ready = resolved.filter((skill) => skill.status === "ready")
     // Best-effort: record usage so the panel can sort by lastUsedAt.
-    void recordSkillUsage(ids).catch(() => undefined)
-    return {
-      output: {
-        skills: resolved.map((s) => ({ id: s.id, name: s.name })),
-        markdown,
-      },
+    if (ready.length > 0)
+      void recordSkillUsage(ready.map((skill) => skill.id)).catch(() => undefined)
+    const output = {
+      skills: resolved.map(({ id, name, status }) => ({ id, name, status })),
+      markdown: ready.map((skill) => `### ${skill.name}\n\n${skill.markdown}`).join("\n\n"),
     }
+    const unavailable = resolved.filter((skill) => skill.status !== "ready")
+    if (unavailable.length > 0) {
+      throw failedWithOutput(
+        `action.skill.invoke: ${unavailable.map((skill) => `${skill.id} (${skill.status})`).join(", ")}`,
+        output
+      )
+    }
+    return { output }
   },
 })
 
@@ -138,14 +147,14 @@ registerNodeExecutor({
     const params = ctx.params as {
       twinId?: string
       title?: string
-      format?: string
+      format?: "markdown" | "text" | "code" | "chat"
       content?: string
       sourceMode?: "paste" | "fetch"
       url?: string
     }
     const twinId = params.twinId?.trim()
     if (!twinId) throw nonRetryable("action.twin.ingest requires 'twinId'")
-    const format = (params.format ?? "markdown") as "markdown" | "text" | "code" | "chat"
+    let fetchedHtml = false
     const sourceMode = params.sourceMode ?? "paste"
     let content = params.content ?? ""
     if (sourceMode === "fetch") {
@@ -160,50 +169,60 @@ registerNodeExecutor({
         err.retryable = res.status >= 500
         throw err
       }
+      fetchedHtml = (res.headers.get("content-type") ?? "").includes("text/html")
       content = await res.text()
     }
-    if (!content) throw nonRetryable("twin.ingest requires non-empty content")
+    if (!content.trim()) throw nonRetryable("twin.ingest requires non-empty content")
     throwIfAborted(ctx.signal)
 
-    const [{ createTwinSource, deleteTwinSource }, { createTwinJob }] = await Promise.all([
+    const [
+      { deleteTwinSource },
+      { listActiveJobsByTwin },
+      { registerTwinSource },
+      { enqueueIngestJob },
+      { textSourceFormat },
+    ] = await Promise.all([
       import("@/lib/db/twin-sources"),
       import("@/lib/db/twin-jobs"),
+      import("@/lib/twin/ingest/source-registration"),
+      import("@/lib/twin/ingest/enqueue"),
+      import("@/lib/twin/ingest/stage"),
     ])
     throwIfAborted(ctx.signal)
 
-    // Compute the required source metadata that TwinSourceDraft mandates.
-    const bytes = new TextEncoder().encode(content).length
-    const fingerprint = await sha256Hex(content)
-    throwIfAborted(ctx.signal)
-    const source = await createTwinSource({
+    const { kind, format } = textSourceFormat(
+      content,
+      fetchedHtml ? "html" : (params.format ?? "markdown")
+    )
+    // The same text is one source of a twin, so a step that runs again finds
+    // what it registered before instead of adding a copy.
+    const { source, created } = await registerTwinSource({
       twinId,
-      kind: format === "code" ? "code" : format === "chat" ? "chat" : "doc",
+      kind,
       format,
-      source: sourceMode === "fetch" ? (params.url ?? "manual") : "manual",
-      title: params.title || `Workflow ingest ${ctx.stepId}`,
-      bytes,
-      fingerprint,
+      source: content,
+      title:
+        params.title?.trim() ||
+        (sourceMode === "fetch" && params.url?.trim()) ||
+        `Workflow ingest ${ctx.stepId}`,
+      bytes: new TextEncoder().encode(content).length,
+      redacted: false,
       status: "pending",
-    } as unknown as Parameters<typeof createTwinSource>[0])
+    })
     if (ctx.signal.aborted) {
       // Cancellation landed while creating the source: clean it up so no
       // orphan source or queued job survives a confirmed cancel (ADV-05).
-      await deleteTwinSource(source.id).catch(() => undefined)
+      if (created) await deleteTwinSource(source.id).catch(() => undefined)
       throwIfAborted(ctx.signal)
     }
-    const job = await createTwinJob({
-      twinId,
-      kind: "ingest",
-      sourceId: source.id,
-    } as unknown as Parameters<typeof createTwinJob>[0])
-    return {
-      output: {
-        twinId,
-        sourceId: source.id,
-        jobId: job.id,
-        status: "queued",
-      },
+    if (source.status === "parsed") {
+      return { output: { twinId, sourceId: source.id, status: "unchanged" } }
     }
+    const job =
+      (await listActiveJobsByTwin(twinId)).find(
+        (active) => active.kind === "ingest" && active.sourceIds.includes(source.id)
+      ) ?? (await enqueueIngestJob({ twinId, sourceIds: [source.id] }))
+    return { output: { twinId, sourceId: source.id, jobId: job.id, status: "queued" } }
   },
 })
 
@@ -211,6 +230,10 @@ registerNodeExecutor({
 // Spin up a one-shot MCP client connected to the server identified by
 // `serverId`, call the tool, and return its content. Stdio transport uses
 // the configured command + args; HTTP / SSE servers use the configured URL.
+// `isError` is the tool saying its work failed (MCP tools spec), so the step
+// fails with it; the node's `onError` still hands the answer downstream. A
+// call that may have reached the server is repeated only when the step has a
+// retry of its own (`runtime/step-repeat.ts`).
 registerNodeExecutor({
   kind: "action.mcp.invokeTool",
   typeVersion: 1,
@@ -270,16 +293,25 @@ registerNodeExecutor({
         content: result.content,
         structuredContent: result.structuredContent,
       })
-      return {
-        output: {
-          serverId,
-          toolName,
-          isError: result.isError,
-          content: result.content,
-          structuredContent: result.structuredContent,
-          ...(guarded.redacted ? { piiRedacted: true } : {}),
-        },
+      const output = {
+        serverId,
+        toolName,
+        isError: result.isError,
+        content: result.content,
+        structuredContent: result.structuredContent,
+        ...(guarded.redacted ? { piiRedacted: true } : {}),
       }
+      if (result.isError) {
+        throw Object.assign(
+          new Error(`MCP tool ${toolName} failed: ${mcpErrorText(result.content)}`),
+          { stepOutput: output }
+        )
+      }
+      return { output }
+    } catch (err) {
+      // Nothing reached the server, so asking again is safe unless it was refused here.
+      if (isMcpCallNotSent(err) && !("retryable" in err)) Object.assign(err, { retryable: true })
+      throw err
     } finally {
       hooks.dispatchMCPServerDisconnect(serverId)
     }
@@ -287,44 +319,27 @@ registerNodeExecutor({
 })
 
 // ── action.plugin.invoke ──────────────────────────────────────────────────
-// Two dispatch modes, inferred for persisted-node back-compat:
-//
-//  - "tool" (new, UI default): invokes a plugin-registered agent tool
-//    (`ctx.agent.registerTool()` / manifest `tools[]`) through the unified
-//    `invokePluginTool` seam — the same path the chat agent's sidecar
-//    round-trip uses, so lazy `onTool:` activation and the permission
-//    consent gate behave identically.
-//  - "task" (legacy, ADR-0017): dispatches to a `workflow.task` extension
-//    registered under the plugin id. Kept verbatim so existing nodes and
-//    the formalized extension path stay valid.
-//
-// The registration deliberately stays at typeVersion 1: executor lookup is
-// an exact `(kind, typeVersion)` match with no fallback
-// (`lib/workflow/runtime/step-executor.ts`), so a bump would orphan every
-// persisted v1 node, and the params change is purely additive.
+// Invokes a plugin's agent tool (`ctx.agent.registerTool()` / manifest
+// `tools[]`) through the unified `invokePluginTool` seam, the path the chat
+// agent uses, so lazy `onTool:` activation and the permission consent gate
+// behave identically. A plugin that wants a step of its own registers a node
+// (`ctx.workflow.registerNode`). The step's retry policy is the only one that
+// repeats the call, and only for a tool whose author declared it `retryable`.
 registerNodeExecutor({
   kind: "action.plugin.invoke",
   typeVersion: 1,
   execute: async (ctx) => {
     const params = ctx.params as {
       pluginId?: string
-      mode?: "task" | "tool"
       toolName?: string
-      taskId?: string
       args?: unknown
       piiGate?: "block" | "redact"
     }
     const pluginId = params.pluginId?.trim()
     const toolName = params.toolName?.trim()
-    const taskId = params.taskId?.trim()
     if (!pluginId) throw nonRetryable("action.plugin.invoke requires 'pluginId'")
-    const mode = params.mode ?? (toolName ? "tool" : "task")
-    if (
-      mode === "tool" &&
-      toolName &&
-      ctx.securityContext?.piiEgressRequired &&
-      isOcrPluginTool({ pluginId, name: toolName })
-    ) {
+    if (!toolName) throw nonRetryable("action.plugin.invoke requires 'toolName'")
+    if (ctx.securityContext?.piiEgressRequired && isOcrPluginTool({ pluginId, name: toolName })) {
       throw nonRetryable("Protected workflow runs must use the on-device OCR node.")
     }
     const args = Object.hasOwn(params, "args") ? params.args : {}
@@ -349,93 +364,29 @@ registerNodeExecutor({
       requestedMode: params.piiGate,
       value: args,
     })
-    const safeArgs = guarded.value
 
-    if (mode === "tool") {
-      if (!toolName) {
-        throw nonRetryable("action.plugin.invoke (tool mode) requires 'toolName'")
-      }
-      const { invokePluginTool, PluginToolInvocationError } =
-        await import("@/lib/plugin/core/invoke-plugin-tool")
-      const { findWorkspace } = await import("../files/root")
-      try {
-        const { result } = await invokePluginTool(pluginId, toolName, safeArgs, {
-          signal: ctx.signal,
-          reason: "workflow:action.plugin.invoke",
-          executionRunId: `execution:workflow:${ctx.runId}`,
-          // The run's directory and conversation, not what is on screen when
-          // this step runs. No turn of that conversation needs to be running.
-          ...(ctx.origin?.sessionId ? { surfaceSessionId: ctx.origin.sessionId } : {}),
-          ...(ctx.origin
-            ? { workspaceRoot: ctx.origin.workspaceRoot ?? null }
-            : ctx.projectId
-              ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
-              : {}),
-        })
-        return {
-          output: {
-            pluginId,
-            toolName,
-            ok: true,
-            data: result,
-            ...(guarded.redacted ? { piiRedacted: true } : {}),
-          },
-        }
-      } catch (err) {
-        if (err instanceof PluginToolInvocationError) {
-          // Configuration/permission failures won't heal on retry; runtime
-          // failures (execution-failed / aborted) stay retryable.
-          if (
-            err.code === "plugin-not-found" ||
-            err.code === "plugin-disabled" ||
-            err.code === "tool-not-found" ||
-            err.code === "permission-denied"
-          ) {
-            throw nonRetryable(err.message)
-          }
-        }
-        throw err
-      }
-    }
-
-    if (!taskId) throw nonRetryable("action.plugin.invoke requires 'taskId'")
-
-    if (!plugin.enabled) {
-      throw nonRetryable(`plugin ${pluginId} is not enabled`)
-    }
-
-    // Plugin task invocation goes through the extension API: the plugin must
-    // have registered a workflow-task extension under its plugin id.
-    const { getPluginExtensions } = await import("@/lib/plugin/api/extension-api")
-    const exts = getPluginExtensions(pluginId)
-    type WorkflowTaskExtension = {
-      point: string
-      registration: {
-        task?: string
-        handler?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
-      }
-    }
-    const candidate = (exts as unknown as WorkflowTaskExtension[]).find(
-      (e) => e.point === "workflow.task" && e.registration?.task === taskId
-    )
-    if (!candidate?.registration?.handler) {
-      throw nonRetryable(
-        `plugin ${pluginId} has no workflow.task '${taskId}' registered. ` +
-          `Plugins must add a workflow.task extension to be invokable.`
-      )
-    }
-    const handler = candidate.registration.handler
-    const data = await withPluginExecutionContext(
-      pluginId,
-      { executionRunId: `execution:workflow:${ctx.runId}` },
-      () => handler(safeArgs, ctx.signal)
-    )
+    const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
+    const { findWorkspace } = await import("../files/root")
+    const { result } = await invokePluginTool(pluginId, toolName, guarded.value, {
+      signal: ctx.signal,
+      reason: "workflow:action.plugin.invoke",
+      callerRetries: true,
+      executionRunId: `execution:workflow:${ctx.runId}`,
+      // The run's directory and conversation, not what is on screen when
+      // this step runs. No turn of that conversation needs to be running.
+      ...(ctx.origin?.sessionId ? { surfaceSessionId: ctx.origin.sessionId } : {}),
+      ...(ctx.origin
+        ? { workspaceRoot: ctx.origin.workspaceRoot ?? null }
+        : ctx.projectId
+          ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
+          : {}),
+    })
     return {
       output: {
         pluginId,
-        taskId,
+        toolName,
         ok: true,
-        data,
+        data: result,
         ...(guarded.redacted ? { piiRedacted: true } : {}),
       },
     }

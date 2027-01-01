@@ -577,6 +577,9 @@ export function createFeatureCallHandler({
             operation.startsWith("mcp-") && isMcpHttpUnauthorized(error)
               ? markMcpUnauthorized(detail)
               : detail,
+          ...((error as { notSent?: unknown } | undefined)?.notSent === true
+            ? { notSent: true }
+            : {}),
         })
       }
     } finally {

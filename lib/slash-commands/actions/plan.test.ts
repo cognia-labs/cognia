@@ -767,7 +767,6 @@ describe("plan ⇄ workflow conversion", () => {
     expect(toolNode.type).toBe("action.plugin.invoke")
     expect(toolNode.data.params).toEqual({
       pluginId: "docs",
-      mode: "tool",
       toolName: "search_docs",
       args: { q: "v2" },
     })
