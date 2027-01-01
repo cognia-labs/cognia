@@ -160,6 +160,8 @@ const CONFLICT_CODES: Record<string, string> = {
   folder_changed: "team_files_folder_changed",
   access_request_exists: "team_files_access_request_exists",
   resource_unavailable: "team_files_resource_unavailable",
+  workspace_archived: "team_files_workspace_archived",
+  workspace_retired: "team_files_workspace_retired",
 }
 
 /** The `files.errors.*` code of a team files failure; anything else reads as unavailable. */

@@ -33,7 +33,14 @@ pub(crate) fn protocol(headers: &HeaderMap) -> Option<u32> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Requirement { New, Write, ContractOnly }
+pub(crate) enum Requirement {
+    New,
+    Write,
+    /// The workspace takes changes at all. The rollout is not asked, so an
+    /// emergency stop still lets people clean up and take access back.
+    Unfrozen,
+    ContractOnly,
+}
 
 pub(crate) fn refusal(key: FeatureKey, state: FeatureState, reason: FeatureReason) -> StoreError {
     StoreError::FeatureUnavailable(FeatureDecision { key, state, reason: Some(reason), policy_revision: 0 })
@@ -77,11 +84,12 @@ fn check(policies: Result<&[FeaturePolicy], StoreError>, key: FeatureKey, org: &
     let allowed = match requirement {
         Requirement::New => decision.state == FeatureState::Available,
         Requirement::Write => matches!(decision.state, FeatureState::Available | FeatureState::ExistingOnly),
-        Requirement::ContractOnly => true,
+        Requirement::Unfrozen | Requirement::ContractOnly => true,
     };
     if allowed { Ok(()) } else { Err(StoreError::FeatureUnavailable(decision)) }
 }
 pub(crate) fn memory(tables: &Tables, key: FeatureKey, org: &str, workspace: &str, contract: i32, requirement: Requirement) -> Result<(), StoreError> {
+    if matches!(requirement, Requirement::Unfrozen) { return crate::store::memory_workspace_writable(tables, org, workspace); }
     let policies: Vec<_> = tables.feature_policies.values().cloned().collect();
     check(Ok(&policies), key, org, workspace, contract, requirement)?;
     // An archived or retired workspace takes no new content and no
@@ -103,6 +111,7 @@ impl PgStore {
     /// the transaction. Recovery operations never read policy.
     pub(crate) async fn admit(&self, tx: &tokio_postgres::Transaction<'_>, key: FeatureKey, org: &str, workspace: &str, contract: i32, requirement: Requirement) -> Result<(), StoreError> {
         if matches!(requirement, Requirement::ContractOnly) { return check(Ok(&[]), key, org, workspace, contract, requirement); }
+        if matches!(requirement, Requirement::Unfrozen) { return crate::store::pg_workspace_writable(tx, org, workspace).await; }
         // All deployment features and their transitive prerequisites come
         // from one statement snapshot, taken after the resource-row lock.
         match Self::feature_policies_in(tx).await {
@@ -149,7 +158,7 @@ mod tests {
                 archived_at: Some(1), retired_at: (state == WorkspaceState::Retired).then_some(1), purge_after: (state == WorkspaceState::Retired).then_some(2),
             });
         }
-        for requirement in [Requirement::New, Requirement::Write] {
+        for requirement in [Requirement::New, Requirement::Write, Requirement::Unfrozen] {
             assert!(matches!(memory(&tables, FeatureKey::SharedChat, "o", "w-archived", 1, requirement), Err(StoreError::Refused("workspace_archived"))));
             assert!(matches!(memory(&tables, FeatureKey::CanvasCollaboration, "o", "w-retired", 1, requirement), Err(StoreError::Refused("workspace_retired"))));
             assert!(memory(&tables, FeatureKey::TeamFiles, "o", "w-active", 1, requirement).is_ok());

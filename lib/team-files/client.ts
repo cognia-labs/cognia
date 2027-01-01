@@ -22,7 +22,6 @@ import { CollabError, type CollabClient } from "@/lib/collab/client"
 import { withHttpRetry, type HttpRetryOptions } from "@/lib/network/http-retry"
 
 import type {
-  TeamFileAccess,
   TeamFileAccessRequest,
   TeamFileAccessRequestPage,
   TeamFileAccessRequestStatus,
@@ -223,10 +222,8 @@ export interface ListOptions {
   recursive?: boolean
   /** Return only folder items, skipping file rows. */
   foldersOnly?: boolean
-  /** Short-circuit with `unchanged: true` when workspace seq matches. */
-  sinceSeq?: number
-  /** The access seen last: another one now makes `sinceSeq` answer in full. */
-  sinceAccess?: TeamFileAccess
+  /** The `snapshot` of the listing held: `unchanged: true` while it is current. */
+  since?: string
   view?: TeamFileView
   cursor?: string
   limit?: number
@@ -344,8 +341,7 @@ export class TeamFilesClient {
         prefix: options.prefix,
         recursive: options.recursive,
         foldersOnly: options.foldersOnly,
-        sinceSeq: options.sinceSeq,
-        sinceAccess: options.sinceAccess,
+        since: options.since,
         view: options.view && options.view !== "all" ? options.view : undefined,
         cursor: options.cursor,
         limit: options.limit,
@@ -542,16 +538,8 @@ export class TeamFilesClient {
     return this.post(`${this.base(workspaceId)}/entries/${seg(entryId)}/trash`, base)
   }
 
-  async trashFolder(
-    workspaceId: string,
-    path: string,
-    options: { baseSeq?: number } = {}
-  ): Promise<number> {
-    const body = await this.trashFolderResult(workspaceId, path, options)
-    return body.trashed
-  }
-
-  trashFolderResult(
+  /** Trash the folder at `path`; one with no files in it answers `trashed: 0`. */
+  trashFolder(
     workspaceId: string,
     path: string,
     options: { baseSeq?: number } = {}

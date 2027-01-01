@@ -236,7 +236,7 @@
     "team_files_disabled": "你的组织已关闭团队文件。",
     "team_files_feature_unavailable": "这台服务器暂停了团队文件。",
     "team_files_folder_changed": "确认期间此文件夹的内容发生了变化，请刷新查看后重试。",
-    "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
+    "team_files_folder_clash": "同一位置的文件和文件夹不能同名。",
     "team_files_forbidden": "你在这里没有执行此操作的权限。",
     "team_files_restricted_folder": "此文件夹受限，请向工作区维护者申请访问权限。",
     "team_files_existing_only": "目前只能更新这里已有的文件，因此没有添加这个新名称。",
@@ -259,6 +259,8 @@
     "team_files_too_large": "文件超过了这个工作区允许的大小。",
     "team_files_unauthorized": "组织账户的登录已过期，请重新登录。",
     "team_files_unavailable": "协作服务暂不可用，请稍后重试。",
+    "team_files_workspace_archived": "这个工作区已归档，恢复后才能更改其中的文件。",
+    "team_files_workspace_retired": "这个工作区已停用，由组织所有者或管理员恢复后才能更改其中的文件。",
     "unknown": "出了点问题，请重试。",
     "team_files_resource_unavailable": "该内容在回收站中或已删除，无法授予访问权限。"
   },
@@ -706,11 +708,13 @@
   "trashDialog": {
     "cancel": "取消",
     "deleteConfirm": "永久删除",
+    "deleteFolderTitle": "永久删除文件夹「{name}」？",
     "deleteManyTitle": "永久删除 {count} 项？",
     "deleteOneTitle": "永久删除「{title}」？",
     "description": "上传到文件的内容会从本设备删除；来自对话或画布的内容只会离开文件，原处保留不变。",
     "emptyConfirm": "清空回收站",
-    "emptyTitle": "永久删除回收站中的 {count} 项？"
+    "emptyTitle": "永久删除回收站中的 {count} 项？",
+    "folderDescription": "与该文件夹一起移入回收站的所有内容都会为工作区的所有人删除，且无法撤销。"
   },
   "untitled": {
     "artifact": "未命名产物",

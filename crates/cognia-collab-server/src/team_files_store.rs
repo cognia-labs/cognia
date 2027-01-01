@@ -24,6 +24,11 @@
 //! needs it at least existing-only. Reads, trashing, purging, unpinning and
 //! revoking are never refused by rollout, so an emergency stop still lets
 //! people read and clean up.
+//!
+//! An archived or retired workspace is another matter: it takes no change at
+//! all. Trashing, purging, sharing and asking for access therefore ask
+//! [`Requirement::Unfrozen`], which the other requirements include. Revoking,
+//! unpinning, denying, aborting an upload and the sweepers ask nothing.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -34,6 +39,7 @@ use cognia_tenant_auth::{
 };
 use parking_lot::RwLock;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio_postgres::Row;
 
 use crate::admission::{self, Requirement};
@@ -259,13 +265,9 @@ pub struct ListQuery {
     /// When set, applies restricted-folder & direct-grant ACL filtering.
     pub actor: Option<TeamFileActorContext>,
     pub cursor: Option<ListCursor>,
-    /// When set on page 1 and equal to the workspace's current `change_seq`,
-    /// return an empty `unchanged: true` page without scanning.
-    pub since_seq: Option<i64>,
-    /// The access the caller last saw in this place. A role that changed or a
-    /// grant that ran out moves no sequence, so a different answer now makes
-    /// the page a full one.
-    pub since_access: Option<TeamFileAccessLevel>,
+    /// The `snapshot` of the listing the caller holds. When it still is the
+    /// current one, page 1 is an empty `unchanged: true` page.
+    pub since: Option<String>,
     pub limit: usize,
 }
 
@@ -708,12 +710,15 @@ fn page<T>(
     }
 }
 
-/// Paths under `from` moved under `to`, or why not.
-fn rebase_all(
-    moved: &[(String, TeamPath)],
+/// The id of a folder or a file, and its path.
+pub(crate) type Placed = (String, TeamPath);
+
+/// Paths at or under `from` moved to `to`, or why not.
+pub(crate) fn rebase_all(
+    moved: &[Placed],
     from: &TeamPath,
     to: &TeamPath,
-) -> Result<Vec<(String, TeamPath)>, StoreError> {
+) -> Result<Vec<Placed>, StoreError> {
     moved
         .iter()
         .map(|(id, path)| {
@@ -724,73 +729,70 @@ fn rebase_all(
         .collect()
 }
 
-/// Canonicalize nested folder spellings of `rebased` against `staying` (and
-/// consistently within the moved batch) and check exact-path and folder clashes
-/// in O((N + M) * depth) time.
-fn canonicalize_and_check_merge<'a>(
-    rebased: &mut [(String, TeamPath)],
-    staying: &'a [(String, String, String)],
-) -> Result<(), (&'static str, &'a str)> {
-    let mut staying_exact: HashMap<&str, &str> = HashMap::with_capacity(staying.len());
-    let mut staying_ancestors: HashMap<String, &str> = HashMap::new();
-    let mut folder_spellings: HashMap<String, String> = HashMap::new();
-    for (id, path, key) in staying {
-        staying_exact.insert(key.as_str(), id.as_str());
-        let orig_segs: Vec<&str> = path.split('/').collect();
-        let key_segs: Vec<&str> = key.split('/').collect();
-        let mut prefix_key = String::new();
-        for idx in 0..key_segs.len().saturating_sub(1) {
-            if idx > 0 {
-                prefix_key.push('/');
-            }
-            prefix_key.push_str(key_segs[idx]);
-            staying_ancestors
-                .entry(prefix_key.clone())
-                .or_insert(id.as_str());
-            folder_spellings
-                .entry(prefix_key.clone())
-                .or_insert_with(|| orig_segs[idx].to_owned());
+/// A folder move worked out before anything is written.
+struct FolderMove {
+    entries: Vec<Placed>,
+    /// Folders that keep their rows, each before the ones inside it.
+    folders: Vec<Placed>,
+    /// Folders that arrive where one already is, and the id of that one.
+    merged: HashMap<String, String>,
+}
+
+/// What a folder move comes to when `entries` and `folders` arrive at these
+/// paths and `staying_*` is what is live there already. A folder becomes the
+/// one it meets and takes its spelling; anything else in the way refuses the
+/// move, naming the file if it is one. Time grows with the number of paths.
+fn plan_folder_move(
+    mut entries: Vec<Placed>,
+    mut folders: Vec<Placed>,
+    staying_entries: &[Placed],
+    staying_folders: &[Placed],
+) -> Result<FolderMove, (&'static str, Option<String>)> {
+    let ids = |rows: &[Placed]| -> HashMap<String, String> {
+        rows.iter().map(|(id, path)| (path.key.clone(), id.clone())).collect()
+    };
+    let (files, there) = (ids(staying_entries), ids(staying_folders));
+    let mut spelled: HashMap<String, String> =
+        staying_folders.iter().map(|(_, path)| (path.key.clone(), path.path.clone())).collect();
+    let spell = |path: &TeamPath, spelled: &HashMap<String, String>| {
+        let parent = path.key.rsplit_once('/').and_then(|(parent, _)| spelled.get(parent));
+        match parent.map(|parent| format!("{parent}/{}", path.name())) {
+            Some(path) => TeamPath { key: path_key(&path), path },
+            None => path.clone(),
         }
+    };
+    let mut plan = FolderMove { entries: Vec::new(), folders: Vec::new(), merged: HashMap::new() };
+    folders.sort_by_key(|(_, path)| path.depth());
+    for (id, path) in folders {
+        if let Some(file) = files.get(&path.key) {
+            return Err((conflict::FOLDER_CLASH, Some(file.clone())));
+        }
+        if let Some(met) = there.get(&path.key) {
+            plan.merged.insert(id, met.clone());
+            continue;
+        }
+        let path = spell(&path, &spelled);
+        spelled.insert(path.key.clone(), path.path.clone());
+        plan.folders.push((id, path));
     }
-    for (_, new) in rebased.iter_mut() {
-        let orig_segs: Vec<&str> = new.path.split('/').collect();
-        let key_segs: Vec<&str> = new.key.split('/').collect();
-        if orig_segs.len() > 1 {
-            let mut rebuilt: Vec<String> = Vec::with_capacity(orig_segs.len());
-            let mut prefix_key = String::new();
-            for idx in 0..(orig_segs.len() - 1) {
-                if idx > 0 {
-                    prefix_key.push('/');
-                }
-                prefix_key.push_str(key_segs[idx]);
-                if let Some(canonical_seg) = folder_spellings.get(&prefix_key) {
-                    rebuilt.push(canonical_seg.clone());
-                } else {
-                    let seg = orig_segs[idx].to_owned();
-                    folder_spellings.insert(prefix_key.clone(), seg.clone());
-                    rebuilt.push(seg);
-                }
-            }
-            rebuilt.push(orig_segs[orig_segs.len() - 1].to_owned());
-            let canonical_path = rebuilt.join("/");
-            *new = TeamPath {
-                key: path_key(&canonical_path),
-                path: canonical_path,
-            };
+    for (_, path) in &mut entries {
+        if let Some(file) = files.get(&path.key) {
+            return Err((conflict::PATH_OCCUPIED, Some(file.clone())));
         }
-        if let Some(occupant_id) = staying_exact.get(new.key.as_str()) {
-            return Err((conflict::PATH_OCCUPIED, occupant_id));
+        if there.contains_key(&path.key) {
+            let inside = staying_entries.iter().find(|(_, other)| is_inside(&other.key, &path.key));
+            return Err((conflict::FOLDER_CLASH, inside.map(|(id, _)| id.clone())));
         }
-        if let Some(occupant_id) = staying_ancestors.get(new.key.as_str()) {
-            return Err((conflict::FOLDER_CLASH, occupant_id));
-        }
-        for anc in new.ancestor_keys() {
-            if let Some(occupant_id) = staying_exact.get(anc.as_str()) {
-                return Err((conflict::FOLDER_CLASH, occupant_id));
-            }
-        }
+        *path = spell(path, &spelled);
     }
-    Ok(())
+    plan.entries = entries;
+    Ok(plan)
+}
+
+/// How many folders of a move's target `to` are spelled as the folders already
+/// there: all of them, unless the move only respells its own name.
+fn levels_to_respell(from: &TeamPath, to: &TeamPath) -> usize {
+    to.depth() - usize::from(from.key == to.key)
 }
 
 // ── In-memory ────────────────────────────────────────────────────────────────
@@ -813,6 +815,12 @@ pub(crate) struct EntryRow {
     pub(crate) updated_by_user_id: Option<String>,
     pub(crate) created_at: i64,
     pub(crate) updated_at: i64,
+}
+
+impl EntryRow {
+    pub(crate) fn place(&self) -> TeamPath {
+        TeamPath { path: self.path.clone(), key: self.path_key.clone() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -863,6 +871,13 @@ impl MemoryTeamFiles {
     pub(crate) fn remove_folder(&mut self, id: &str) {
         self.folders.remove(id);
         team_files_requests::forget_resource(self, TeamFileResourceKind::Folder, id);
+    }
+
+    /// The folder `id`, live or in the Trash, unless it was deleted for good.
+    pub(crate) fn folder_in(&self, org_id: &str, workspace_id: &str, id: &str) -> Option<&TeamFileFolder> {
+        self.folders
+            .get(id)
+            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id && f.purged_at.is_none())
     }
 
     pub(crate) fn live_folder_at(
@@ -931,39 +946,42 @@ impl MemoryTeamFiles {
             .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id)
     }
 
-    /// A live entry (not excluded) that is a file above `key`, or lies under it.
-    fn clash_with(
+    /// Refuse a file at `key` where there is a folder, or below another file.
+    /// `moving` is a file that leaves its own place for this one.
+    fn check_file_place(
         &self,
         org_id: &str,
         workspace_id: &str,
         key: &str,
-        exclude: &HashSet<String>,
-    ) -> Option<&EntryRow> {
+        moving: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if self.live_folder_at(org_id, workspace_id, key).is_some() {
+            return Err(conflict_error(conflict::FOLDER_CLASH, None));
+        }
         let ancestors = ancestor_keys(key);
-        self.live(org_id, workspace_id)
-            .filter(|row| !exclude.contains(&row.id))
-            .find(|row| ancestors.contains(&row.path_key) || is_inside(&row.path_key, key))
+        let occupant = self
+            .live(org_id, workspace_id)
+            .filter(|row| Some(row.id.as_str()) != moving)
+            .find(|row| ancestors.contains(&row.path_key) || is_inside(&row.path_key, key));
+        match occupant {
+            Some(row) => Err(conflict_error(conflict::FOLDER_CLASH, Some(&self.assemble(row)?))),
+            None => Ok(()),
+        }
     }
 
-    /// `path` with its first `levels` folders spelled as the deepest existing
-    /// folder (one holding a live entry not excluded) spells them.
-    fn canonical(
+    /// `path` with its first `levels` folders spelled as the deepest one that
+    /// exists already spells them.
+    pub(crate) fn canonical(
         &self,
         org_id: &str,
         workspace_id: &str,
         path: &TeamPath,
         levels: usize,
-        exclude: &HashSet<String>,
     ) -> TeamPath {
         let segments: Vec<&str> = path.key.split('/').collect();
         for depth in (1..=levels.min(segments.len())).rev() {
-            let folder = segments[..depth].join("/");
-            if let Some(example) = self
-                .live(org_id, workspace_id)
-                .filter(|row| !exclude.contains(&row.id))
-                .find(|row| is_inside(&row.path_key, &folder))
-            {
-                return path.with_folder_case(&example.path, depth);
+            if let Some(folder) = self.live_folder_at(org_id, workspace_id, &segments[..depth].join("/")) {
+                return path.with_folder_case(&folder.path, depth);
             }
         }
         path.clone()
@@ -982,6 +1000,12 @@ impl MemoryTeamFiles {
             .values()
             .any(|pin| pin.pin.version_id == version_id)
     }
+}
+
+/// Refuse a change in a workspace that takes none. Removing things and giving
+/// access ask only this; adding and changing ask the rollout as well.
+pub(crate) fn unfrozen(tables: &Tables, org_id: &str, workspace_id: &str) -> Result<(), StoreError> {
+    admission::memory(tables, FeatureKey::TeamFiles, org_id, workspace_id, CONTRACT, Requirement::Unfrozen)
 }
 
 /// Delete one version; the last version naming an object takes the object.
@@ -1060,22 +1084,33 @@ impl InMemoryTeamFileStore {
     }
 }
 
-/// Does the caller hold this very listing already?
-fn unchanged_since(query: &ListQuery, snapshot_seq: i64, access: Option<TeamFileAccessLevel>) -> bool {
-    query.cursor.is_none()
-        && query.since_seq == Some(snapshot_seq)
-        && query.since_access.is_none_or(|seen| access == Some(seen))
+/// Names the workspace's files as of `seq` together with what the reader may
+/// see of them. A grant that runs out and a role that changes write nothing to
+/// the files, so the sequence alone would call the old listing current.
+fn snapshot_of(seq: i64, actor: Option<&TeamFileActorContext>, grants: &[&TeamFileGrant]) -> String {
+    let mut held: Vec<&str> = grants.iter().map(|grant| grant.id.as_str()).collect();
+    held.sort_unstable();
+    let standing = actor.map(|actor| (actor.workspace_capability, actor.token_scope, held));
+    let digest = hex::encode(Sha256::digest(format!("{standing:?}")));
+    format!("{seq}.{}", &digest[..16])
 }
 
-fn unchanged_page(snapshot_seq: i64, access: Option<TeamFileAccessLevel>) -> TeamFileListPage {
-    TeamFileListPage {
+/// The page that answers a caller who holds this very listing already.
+fn unchanged_page(
+    query: &ListQuery,
+    snapshot_seq: i64,
+    snapshot: &str,
+    access: Option<TeamFileAccessLevel>,
+) -> Option<TeamFileListPage> {
+    (query.cursor.is_none() && query.since.as_deref() == Some(snapshot)).then(|| TeamFileListPage {
         items: Vec::new(),
         next_cursor: None,
         snapshot_seq,
+        snapshot: snapshot.to_owned(),
         changed_before_cursor: Vec::new(),
         unchanged: true,
         access,
-    }
+    })
 }
 
 fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListPage, StoreError> {
@@ -1094,8 +1129,12 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
         return Err(StoreError::Forbidden);
     }
     let snapshot_seq = files.current_seq(&query.org_id, &query.workspace_id);
-    if unchanged_since(query, snapshot_seq, access) {
-        return Ok(unchanged_page(snapshot_seq, access));
+    let grants = query.actor.as_ref().map_or_else(Vec::new, |actor| {
+        team_files_acl::active_grants_memory(files, &query.org_id, &query.workspace_id, &actor.user_id, actor.now)
+    });
+    let snapshot = snapshot_of(snapshot_seq, query.actor.as_ref(), &grants);
+    if let Some(page) = unchanged_page(query, snapshot_seq, &snapshot, access) {
+        return Ok(page);
     }
     let depth = query.prefix.as_ref().map_or(0, TeamPath::depth);
     let mut items: BTreeMap<String, (TeamFileListItem, i64)> = BTreeMap::new();
@@ -1270,6 +1309,7 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
         items,
         next_cursor,
         snapshot_seq,
+        snapshot,
         changed_before_cursor,
         unchanged: false,
         access,
@@ -1489,6 +1529,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
             .filter(|f| {
                 f.org_id == org_id
                     && f.workspace_id == workspace_id
+                    && f.purged_at.is_none()
                     && f.trashed_at.is_some_and(|at| {
                         cursor
                             .as_ref()
@@ -1541,14 +1582,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
             .transpose()?;
         check_precondition(precondition, live.as_ref())?;
         if live.is_none() {
-            if let Some(occupant) =
-                files.clash_with(org_id, workspace_id, &path.key, &HashSet::new())
-            {
-                return Err(conflict_error(
-                    conflict::FOLDER_CLASH,
-                    Some(&files.assemble(occupant)?),
-                ));
-            }
+            files.check_file_place(org_id, workspace_id, &path.key, None)?;
         }
         let requirement = if live.is_none() {
             Requirement::New
@@ -1652,23 +1686,8 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 key: row.path_key.clone(),
             },
             None => {
-                if files.live_folder_at(org, ws, &target_path.key).is_some() {
-                    return Err(conflict_error(conflict::FOLDER_CLASH, None));
-                }
-                if let Some(occupant) = files.clash_with(org, ws, &target_path.key, &HashSet::new())
-                {
-                    return Err(conflict_error(
-                        conflict::FOLDER_CLASH,
-                        Some(&files.assemble(occupant)?),
-                    ));
-                }
-                files.canonical(
-                    org,
-                    ws,
-                    target_path,
-                    target_path.depth() - 1,
-                    &HashSet::new(),
-                )
+                files.check_file_place(org, ws, &target_path.key, None)?;
+                files.canonical(org, ws, target_path, target_path.depth() - 1)
             }
         };
         let requirement = if live.is_none() {
@@ -1856,7 +1875,6 @@ impl TeamFileStore for InMemoryTeamFileStore {
             return Err(conflict_error(TRASHED, Some(&entry)));
         }
         check_revision(&entry, input.base_revision)?;
-        let exclude: HashSet<String> = [entry.id.clone()].into();
         if input.to.key != entry.path_key {
             if let Some(occupant) = files.live_at(org, ws, &input.to.key) {
                 return Err(conflict_error(
@@ -1864,17 +1882,9 @@ impl TeamFileStore for InMemoryTeamFileStore {
                     Some(&files.assemble(occupant)?),
                 ));
             }
-            if files.live_folder_at(org, ws, &input.to.key).is_some() {
-                return Err(conflict_error(conflict::FOLDER_CLASH, None));
-            }
-            if let Some(occupant) = files.clash_with(org, ws, &input.to.key, &exclude) {
-                return Err(conflict_error(
-                    conflict::FOLDER_CLASH,
-                    Some(&files.assemble(occupant)?),
-                ));
-            }
+            files.check_file_place(org, ws, &input.to.key, Some(&entry.id))?;
         }
-        let to = files.canonical(org, ws, &input.to, input.to.depth() - 1, &exclude);
+        let to = files.canonical(org, ws, &input.to, input.to.depth() - 1);
         if to.path == entry.path {
             return Ok(entry);
         }
@@ -1921,62 +1931,49 @@ impl TeamFileStore for InMemoryTeamFileStore {
             )));
         }
         let files = &tables.team_files;
-        let mut moved_rows: Vec<(String, TeamPath, i64)> = files
-            .live(org, ws)
-            .filter(|row| is_inside(&row.path_key, &input.from.key))
-            .map(|row| {
-                (
-                    row.id.clone(),
-                    TeamPath {
-                        path: row.path.clone(),
-                        key: row.path_key.clone(),
-                    },
-                    row.change_seq,
-                )
-            })
-            .collect();
-        moved_rows.sort_by(|a, b| a.1.key.cmp(&b.1.key));
-        let source_folder = files.live_folder_at(org, ws, &input.from.key).cloned();
-        if moved_rows.is_empty() && source_folder.is_none() {
+        let (from, to) = (&input.from, &input.to);
+        let moving = |key: &str| key == from.key || is_inside(key, &from.key);
+        let (moved, staying): (Vec<&EntryRow>, Vec<&EntryRow>) =
+            files.live(org, ws).partition(|row| is_inside(&row.path_key, &from.key));
+        let (moving_folders, staying_folders): (Vec<&TeamFileFolder>, Vec<&TeamFileFolder>) = files
+            .folders
+            .values()
+            .filter(|f| f.org_id == org && f.workspace_id == ws && f.trashed_at.is_none())
+            .partition(|f| moving(&f.path_key));
+        if moved.is_empty() && moving_folders.is_empty() {
             return Err(StoreError::NotFound);
         }
         if let Some(base_seq) = input.base_seq {
-            if moved_rows.iter().any(|(_, _, seq)| *seq > base_seq) {
+            if moved.iter().any(|row| row.change_seq > base_seq) {
                 return Err(conflict_error(conflict::FOLDER_CHANGED, None));
             }
         }
-        let moved: Vec<(String, TeamPath)> = moved_rows
-            .into_iter()
-            .map(|(id, path, _)| (id, path))
-            .collect();
-        let exclude: HashSet<String> = moved.iter().map(|(id, _)| id.clone()).collect();
-        let mut blockers = input.to.ancestor_keys();
-        blockers.push(input.to.key.clone());
-        if let Some(occupant) = files
-            .live(org, ws)
-            .filter(|row| !exclude.contains(&row.id))
-            .find(|row| blockers.contains(&row.path_key))
-        {
+        let mut blockers = to.ancestor_keys();
+        blockers.push(to.key.clone());
+        if let Some(occupant) = staying.iter().find(|row| blockers.contains(&row.path_key)) {
             return Err(conflict_error(
                 conflict::FOLDER_CLASH,
                 Some(&files.assemble(occupant)?),
             ));
         }
-        let to = files.canonical(org, ws, &input.to, input.to.depth(), &exclude);
-        let mut rebased = rebase_all(&moved, &input.from, &to)?;
-        let staying: Vec<(String, String, String)> = files
-            .live(org, ws)
-            .filter(|row| !exclude.contains(&row.id) && is_inside(&row.path_key, &to.key))
-            .map(|row| (row.id.clone(), row.path.clone(), row.path_key.clone()))
-            .collect();
-        if let Err((reason, occupant_id)) = canonicalize_and_check_merge(&mut rebased, &staying) {
-            let occupant = files
-                .entries
-                .get(occupant_id)
-                .map(|row| files.assemble(row))
-                .transpose()?;
-            return Err(conflict_error(reason, occupant.as_ref()));
-        }
+        let to = files.canonical(org, ws, to, levels_to_respell(from, to));
+        let at_target = |key: &str| key == to.key || is_inside(key, &to.key);
+        let placed = |rows: Vec<&EntryRow>| -> Vec<Placed> {
+            rows.into_iter().map(|row| (row.id.clone(), row.place())).collect()
+        };
+        let placed_folders = |rows: Vec<&TeamFileFolder>| -> Vec<Placed> {
+            rows.into_iter().map(|f| (f.id.clone(), f.place())).collect()
+        };
+        let plan = plan_folder_move(
+            rebase_all(&placed(moved), from, &to)?,
+            rebase_all(&placed_folders(moving_folders), from, &to)?,
+            &placed(staying.into_iter().filter(|row| at_target(&row.path_key)).collect()),
+            &placed_folders(staying_folders.into_iter().filter(|f| at_target(&f.path_key)).collect()),
+        )
+        .map_err(|(reason, occupant)| {
+            let occupant = occupant.and_then(|id| files.assemble(files.entries.get(&id)?).ok());
+            conflict_error(reason, occupant.as_ref())
+        })?;
         admission::memory(
             tables,
             FeatureKey::TeamFiles,
@@ -1986,21 +1983,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
             Requirement::Write,
         )?;
         let files = &mut tables.team_files;
-        let seq = files.bump_seq(org, ws);
-        // Move or merge persistent folder rows under `from` to `to`, keeping
-        // folder ids intact when not merging into an already-existing folder.
-        let moving_folders: Vec<TeamFileFolder> = files
-            .folders
-            .values()
-            .filter(|f| {
-                f.org_id == org
-                    && f.workspace_id == ws
-                    && f.trashed_at.is_none()
-                    && (f.path_key == input.from.key || is_inside(&f.path_key, &input.from.key))
-            })
-            .cloned()
-            .collect();
-        let target_parent_id = team_files_acl::ensure_folder_chain_memory(
+        let parent_id = team_files_acl::ensure_folder_chain_memory(
             files,
             org,
             ws,
@@ -2008,78 +1991,43 @@ impl TeamFileStore for InMemoryTeamFileStore {
             Some(&input.actor_user_id),
             input.now,
         );
-        let mut sorted_moving = moving_folders;
-        sorted_moving.sort_by_key(|f| f.path_key.len());
-        for mf in sorted_moving {
-            let new_tp = if mf.path_key == input.from.key {
-                to.clone()
-            } else {
-                TeamPath {
-                    path: mf.path.clone(),
-                    key: mf.path_key.clone(),
+        let seq = files.bump_seq(org, ws);
+        // What is in the Trash was in these folders too, and goes with them.
+        let met = |id: &mut Option<String>| {
+            if let Some(there) = id.as_ref().and_then(|id| plan.merged.get(id)) {
+                *id = Some(there.clone());
+            }
+        };
+        files.folders.values_mut().for_each(|f| met(&mut f.parent_folder_id));
+        files.entries.values_mut().for_each(|row| met(&mut row.folder_id));
+        for id in plan.merged.keys() {
+            files.remove_folder(id);
+        }
+        for (id, path) in plan.folders {
+            if let Some(f) = files.folders.get_mut(&id) {
+                if path.key == to.key {
+                    f.parent_folder_id = parent_id.clone();
                 }
-                .rebased(&input.from, &to)
-                .map_err(|_| StoreError::Policy(PATH_INVALID.into()))?
-            };
-            let existing_target_id = files
-                .live_folder_at(org, ws, &new_tp.key)
-                .filter(|f| f.id != mf.id)
-                .map(|f| f.id.clone());
-            if let Some(existing_id) = existing_target_id {
-                // Merge into existing folder: remove moved duplicate row and reparent children.
-                files.remove_folder(&mf.id);
-                for child in files.folders.values_mut() {
-                    if child.parent_folder_id.as_deref() == Some(mf.id.as_str()) {
-                        child.parent_folder_id = Some(existing_id.clone());
-                    }
-                }
-            } else {
-                let new_parent = if mf.path_key == input.from.key {
-                    target_parent_id.clone()
-                } else {
-                    team_files_acl::ensure_folder_chain_memory(
-                        files,
-                        org,
-                        ws,
-                        &new_tp,
-                        Some(&input.actor_user_id),
-                        input.now,
-                    )
-                };
-                if let Some(f) = files.folders.get_mut(&mf.id) {
-                    f.parent_folder_id = new_parent;
-                    f.name = new_tp.name().to_owned();
-                    f.path = new_tp.path;
-                    f.path_key = new_tp.key;
-                    f.revision += 1;
-                    f.updated_by_user_id = Some(input.actor_user_id.clone());
-                    f.updated_at = input.now;
-                }
+                f.name = path.name().to_owned();
+                f.path = path.path;
+                f.path_key = path.key;
+                f.revision += 1;
+                f.updated_by_user_id = Some(input.actor_user_id.clone());
+                f.updated_at = input.now;
             }
         }
-        for (id, new) in &rebased {
-            let folder_id = team_files_acl::ensure_folder_chain_memory(
-                files,
-                org,
-                ws,
-                new,
-                Some(&input.actor_user_id),
-                input.now,
-            );
-            if let Some(row) = files.entries.get_mut(id) {
-                row.folder_id = folder_id;
-                row.path = new.path.clone();
-                row.path_key = new.key.clone();
+        let moved = plan.entries.len() as u64;
+        for (id, path) in plan.entries {
+            if let Some(row) = files.entries.get_mut(&id) {
+                row.path = path.path;
+                row.path_key = path.key;
                 row.revision += 1;
                 row.change_seq = seq;
                 row.updated_by_user_id = Some(input.actor_user_id.clone());
                 row.updated_at = input.now;
             }
         }
-        Ok(FolderMoved {
-            path: to.path,
-            moved: rebased.len() as u64,
-        })
+        Ok(FolderMoved { path: to.path, moved })
     }
 
     async fn trash_entry(
@@ -2092,7 +2040,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
         now: i64,
     ) -> Result<TeamFileEntry, StoreError> {
         let mut tables = self.tables.write();
-        let files = &mut tables.team_files;
+        let files = &tables.team_files;
         let row = files
             .row_in(org_id, workspace_id, entry_id)
             .ok_or(StoreError::NotFound)?;
@@ -2101,6 +2049,8 @@ impl TeamFileStore for InMemoryTeamFileStore {
         if entry.trashed_at.is_some() {
             return Ok(entry);
         }
+        unfrozen(&tables, org_id, workspace_id)?;
+        let files = &mut tables.team_files;
         let seq = files.bump_seq(org_id, workspace_id);
         let stored = files
             .entries
@@ -2125,64 +2075,23 @@ impl TeamFileStore for InMemoryTeamFileStore {
         now: i64,
     ) -> Result<FolderTrashed, StoreError> {
         let mut tables = self.tables.write();
-        if let Some(fid) = tables
+        let folder_id = tables
             .team_files
             .live_folder_at(org_id, workspace_id, &folder.key)
             .map(|f| f.id.clone())
-        {
-            return team_files_acl::mem_trash_folder_by_id(
-                &mut tables,
-                TrashFolderById {
-                    org_id: org_id.to_owned(),
-                    workspace_id: workspace_id.to_owned(),
-                    folder_id: fid,
-                    base_revision: None,
-                    base_seq,
-                    actor_user_id: actor_user_id.to_owned(),
-                    now,
-                },
-            );
-        }
-        let files = &mut tables.team_files;
-        let mut ids: Vec<(String, String, i64)> = files
-            .entries
-            .values()
-            .filter(|row| {
-                row.org_id == org_id
-                    && row.workspace_id == workspace_id
-                    && row.trashed_at.is_none()
-                    && is_inside(&row.path_key, &folder.key)
-            })
-            .map(|row| (row.id.clone(), row.path_key.clone(), row.change_seq))
-            .collect();
-        if ids.is_empty() {
-            return Err(StoreError::NotFound);
-        }
-        if let Some(base) = base_seq {
-            if ids.iter().any(|(_, _, seq)| *seq > base) {
-                return Err(conflict_error(conflict::FOLDER_CHANGED, None));
-            }
-        }
-        ids.sort_by(|a, b| a.1.cmp(&b.1));
-        let seq = files.bump_seq(org_id, workspace_id);
-        let mut entry_ids = Vec::with_capacity(ids.len());
-        for (id, _, _) in ids {
-            if let Some(row) = files.entries.get_mut(&id) {
-                row.trashed_at = Some(now);
-                row.trashed_by_user_id = Some(actor_user_id.to_owned());
-                row.revision += 1;
-                row.change_seq = seq;
-                row.updated_by_user_id = Some(actor_user_id.to_owned());
-                row.updated_at = now;
-                entry_ids.push(id);
-            }
-        }
-        Ok(FolderTrashed {
-            trashed: entry_ids.len() as u64,
-            entry_ids,
-            folder_id: None,
-            trash_batch_id: None,
-        })
+            .ok_or(StoreError::NotFound)?;
+        team_files_acl::mem_trash_folder_by_id(
+            &mut tables,
+            TrashFolderById {
+                org_id: org_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                folder_id,
+                base_revision: None,
+                base_seq,
+                actor_user_id: actor_user_id.to_owned(),
+                now,
+            },
+        )
     }
 
     async fn restore(
@@ -2214,23 +2123,8 @@ impl TeamFileStore for InMemoryTeamFileStore {
                 Some(&files.assemble(occupant)?),
             ));
         }
-        if files.live_folder_at(org_id, workspace_id, &target.key).is_some() {
-            return Err(conflict_error(conflict::FOLDER_CLASH, None));
-        }
-        if let Some(occupant) = files.clash_with(org_id, workspace_id, &target.key, &HashSet::new())
-        {
-            return Err(conflict_error(
-                conflict::FOLDER_CLASH,
-                Some(&files.assemble(occupant)?),
-            ));
-        }
-        let target = files.canonical(
-            org_id,
-            workspace_id,
-            &target,
-            target.depth() - 1,
-            &HashSet::new(),
-        );
+        files.check_file_place(org_id, workspace_id, &target.key, None)?;
+        let target = files.canonical(org_id, workspace_id, &target, target.depth() - 1);
         admission::memory(
             tables,
             FeatureKey::TeamFiles,
@@ -2288,6 +2182,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
         if files.entry_pinned(entry_id) {
             return Err(conflict_error(conflict::PINNED, Some(&entry)));
         }
+        unfrozen(tables, org_id, workspace_id)?;
         purge_entry(tables, entry_id, i64::MIN);
         tables.team_files.bump_seq(org_id, workspace_id);
         if let Some(ctx) = audit {
@@ -2314,6 +2209,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
     ) -> Result<EmptiedTrash, StoreError> {
         let mut guard = self.tables.write();
         let tables = &mut *guard;
+        unfrozen(tables, org_id, workspace_id)?;
         let files = &tables.team_files;
         let trashed: Vec<String> = files
             .entries
@@ -2328,23 +2224,20 @@ impl TeamFileStore for InMemoryTeamFileStore {
         for id in &doomed {
             purge_entry(tables, id, i64::MIN);
         }
-        // Purge trashed folders that have no remaining pinned descendant entries.
-        let doomed_folders: Vec<String> = tables
-            .team_files
+        // A folder stays for what is still in it, however deep.
+        let files = &tables.team_files;
+        let held: HashSet<&str> = files
+            .entries
+            .values()
+            .filter(|row| row.org_id == org_id && row.workspace_id == workspace_id && row.trashed_at.is_some())
+            .flat_map(|row| team_files_acl::folders_down_to(&files.folders, row.folder_id.as_deref()))
+            .map(|folder| folder.id.as_str())
+            .collect();
+        let doomed_folders: Vec<String> = files
             .folders
             .values()
-            .filter(|f| {
-                f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some()
-            })
-            .filter(|f| {
-                !tables.team_files.entries.values().any(|e| {
-                    e.org_id == org_id
-                        && e.workspace_id == workspace_id
-                        && e.trashed_at.is_some()
-                        && (e.folder_id.as_deref() == Some(f.id.as_str())
-                            || is_inside(&e.path_key, &f.path_key))
-                })
-            })
+            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_some())
+            .filter(|f| !held.contains(f.id.as_str()))
             .map(|f| f.id.clone())
             .collect();
         for fid in &doomed_folders {
@@ -2751,26 +2644,31 @@ impl TeamFileStore for InMemoryTeamFileStore {
             delete_version(tables, &id, now);
             counts.pruned_versions += 1;
         }
-        // Sweep expired trashed folders that have no remaining trashed entries.
-        let expired_folders: Vec<String> = tables
-            .team_files
-            .folders
-            .values()
-            .filter(|f| f.trashed_at.is_some_and(|at| at <= now - TRASH_RETENTION_MS))
-            .filter(|f| {
-                !tables.team_files.entries.values().any(|e| {
-                    e.org_id == f.org_id
-                        && e.workspace_id == f.workspace_id
-                        && e.trashed_at.is_some()
-                        && (e.folder_id.as_deref() == Some(f.id.as_str())
-                            || is_inside(&e.path_key, &f.path_key))
-                })
-            })
-            .take(limit)
-            .map(|f| f.id.clone())
-            .collect();
-        for fid in expired_folders {
-            tables.team_files.remove_folder(&fid);
+        // A folder goes once nothing is in it, so the inner ones go first.
+        let mut left = limit;
+        while left > 0 {
+            let files = &tables.team_files;
+            let holding: HashSet<&str> = files
+                .entries
+                .values()
+                .filter_map(|row| row.folder_id.as_deref())
+                .chain(files.folders.values().filter_map(|f| f.parent_folder_id.as_deref()))
+                .collect();
+            let due: Vec<String> = files
+                .folders
+                .values()
+                .filter(|f| f.purged_at.is_some() || f.trashed_at.is_some_and(|at| at <= now - TRASH_RETENTION_MS))
+                .filter(|f| !holding.contains(f.id.as_str()))
+                .take(left)
+                .map(|f| f.id.clone())
+                .collect();
+            if due.is_empty() {
+                break;
+            }
+            left -= due.len();
+            for id in due {
+                tables.team_files.remove_folder(&id);
+            }
         }
         Ok(counts)
     }
@@ -2789,9 +2687,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
             .tables
             .read()
             .team_files
-            .folders
-            .get(folder_id)
-            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id)
+            .folder_in(org_id, workspace_id, folder_id)
             .cloned())
     }
 
@@ -2838,9 +2734,7 @@ impl TeamFileStore for InMemoryTeamFileStore {
         let tables = self.tables.read();
         let files = &tables.team_files;
         Ok(files
-            .folders
-            .get(folder_id)
-            .filter(|f| f.org_id == org_id && f.workspace_id == workspace_id)
+            .folder_in(org_id, workspace_id, folder_id)
             .map(|folder| team_files_acl::folder_access_memory(files, folder, actor)))
     }
 
@@ -3208,58 +3102,91 @@ impl PgStore {
         .transpose()
     }
 
-    /// A live entry (not excluded) that is a file above `key`, or lies under it.
-    async fn team_clash(
+    /// As [`MemoryTeamFiles::check_file_place`].
+    async fn team_check_file_place(
         &self,
         tx: &Tx<'_>,
         org: &str,
         ws: &str,
         key: &str,
-        exclude: &[String],
-    ) -> Result<Option<TeamFileEntry>, StoreError> {
-        tx.query_opt(
-            &format!(
-                "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
-                 WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL AND e.id <> ALL($3) \
-                   AND (e.path_key = ANY($4) OR e.path_key LIKE $5) LIMIT 1"
-            ),
-            &[&org, &ws, &exclude, &ancestor_keys(key), &like_prefix(key)],
-        )
-        .await
-        .map_err(db)?
-        .as_ref()
-        .map(entry_from_row)
-        .transpose()
+        moving: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let folder = tx
+            .query_opt(
+                "SELECT id FROM team_file_folders \
+                 WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
+                &[&org, &ws, &key],
+            )
+            .await
+            .map_err(db)?;
+        if folder.is_some() {
+            return Err(conflict_error(conflict::FOLDER_CLASH, None));
+        }
+        let occupant = tx
+            .query_opt(
+                &format!(
+                    "SELECT {ENTRY}, {VERSION} FROM {FROM_ENTRY} \
+                     WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL AND e.id IS DISTINCT FROM $3 \
+                       AND (e.path_key = ANY($4) OR e.path_key LIKE $5) LIMIT 1"
+                ),
+                &[&org, &ws, &moving, &ancestor_keys(key), &like_prefix(key)],
+            )
+            .await
+            .map_err(db)?;
+        match occupant {
+            Some(row) => Err(conflict_error(conflict::FOLDER_CLASH, Some(&entry_from_row(&row)?))),
+            None => Ok(()),
+        }
     }
 
     /// As [`MemoryTeamFiles::canonical`].
-    async fn team_canonical(
+    pub(crate) async fn team_canonical(
         &self,
         tx: &Tx<'_>,
         org: &str,
         ws: &str,
         path: &TeamPath,
         levels: usize,
-        exclude: &[String],
     ) -> Result<TeamPath, StoreError> {
         let segments: Vec<&str> = path.key.split('/').collect();
-        for depth in (1..=levels.min(segments.len())).rev() {
-            let folder = segments[..depth].join("/");
-            let example = tx
-                .query_opt(
-                    "SELECT path FROM team_file_entries \
-                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND id <> ALL($3) \
-                       AND path_key LIKE $4 LIMIT 1",
-                    &[&org, &ws, &exclude, &like_prefix(&folder)],
-                )
-                .await
-                .map_err(db)?;
-            if let Some(example) = example {
-                let example: String = example.get("path");
-                return Ok(path.with_folder_case(&example, depth));
+        let above: Vec<String> = (1..=levels.min(segments.len())).map(|depth| segments[..depth].join("/")).collect();
+        let deepest = tx
+            .query_opt(
+                "SELECT path FROM team_file_folders \
+                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND path_key = ANY($3) \
+                 ORDER BY octet_length(path_key) DESC LIMIT 1",
+                &[&org, &ws, &above],
+            )
+            .await
+            .map_err(db)?;
+        Ok(match deepest {
+            Some(row) => {
+                let spelled: &str = row.get("path");
+                path.with_folder_case(spelled, spelled.split('/').count())
             }
-        }
-        Ok(path.clone())
+            None => path.clone(),
+        })
+    }
+
+    /// The live folders at and under `key`, `except` these, held for a change.
+    async fn team_folders_from(
+        &self,
+        tx: &Tx<'_>,
+        org: &str,
+        ws: &str,
+        key: &str,
+        except: &[&str],
+    ) -> Result<Vec<Placed>, StoreError> {
+        let rows = tx
+            .query(
+                "SELECT id, path, path_key FROM team_file_folders \
+                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
+                   AND (path_key = $3 OR path_key LIKE $4) AND id <> ALL($5) FOR UPDATE",
+                &[&org, &ws, &key, &like_prefix(key), &except],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows.iter().map(team_files_acl::placed_from_row).collect())
     }
 
     async fn team_entry_pinned(
@@ -3490,30 +3417,29 @@ impl TeamFileStore for PgStore {
     async fn list(&self, query: ListQuery) -> Result<TeamFileListPage, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped_snapshot(&mut client, &query.org_id).await?;
+        let (org, ws) = (query.org_id.as_str(), query.workspace_id.as_str());
+        let grants = match &query.actor {
+            Some(actor) => self.pg_active_grants_for_user(&tx, org, ws, &actor.user_id, actor.now).await?,
+            None => Vec::new(),
+        };
+        let held: Vec<&TeamFileGrant> = grants.iter().collect();
         let access = match &query.actor {
-            Some(actor) => Some(
-                self.pg_effective_access_in_tx(
-                    &tx,
-                    &query.org_id,
-                    &query.workspace_id,
-                    query.prefix.as_ref().map_or("", |prefix| prefix.key.as_str()),
-                    None,
-                    true,
-                    actor,
-                )
-                .await?,
-            ),
+            Some(actor) => {
+                let prefix = query.prefix.as_ref().map_or("", |prefix| prefix.key.as_str());
+                let chain = self.pg_folder_chain_for_key(&tx, org, ws, prefix, true).await?;
+                let chain: Vec<&TeamFileFolder> = chain.iter().collect();
+                Some(crate::team_files::resolve_effective_access(actor, &chain, None, &held))
+            }
             None => None,
         };
         if access.is_some_and(|access| !access.can_read()) {
             return Err(StoreError::Forbidden);
         }
-        let snapshot_seq = self
-            .team_current_seq(&tx, &query.org_id, &query.workspace_id)
-            .await?;
-        if unchanged_since(&query, snapshot_seq, access) {
+        let snapshot_seq = self.team_current_seq(&tx, org, ws).await?;
+        let snapshot = snapshot_of(snapshot_seq, query.actor.as_ref(), &held);
+        if let Some(page) = unchanged_page(&query, snapshot_seq, &snapshot, access) {
             tx.commit().await.map_err(db)?;
-            return Ok(unchanged_page(snapshot_seq, access));
+            return Ok(page);
         }
         let prefix_like = query.prefix.as_ref().map(|prefix| like_prefix(&prefix.key));
         let limit = (query.limit + 1) as i64;
@@ -3852,16 +3778,6 @@ impl TeamFileStore for PgStore {
             None
         };
         if let Some(actor) = &query.actor {
-            let grants = self
-                .pg_active_grants_for_user(
-                    &tx,
-                    &query.org_id,
-                    &query.workspace_id,
-                    &actor.user_id,
-                    actor.now,
-                )
-                .await?;
-            let grant_refs: Vec<_> = grants.iter().collect();
             let visible = |item: &mut TeamFileListItem| {
                 let key = item.sort_key();
                 let mut chain: Vec<_> = ancestor_keys(&key)
@@ -3874,7 +3790,7 @@ impl TeamFileStore for PgStore {
                             actor,
                             &chain,
                             Some(&entry.id),
-                            &grant_refs,
+                            &held,
                         );
                         entry.access = Some(level);
                         level.can_read()
@@ -3887,7 +3803,7 @@ impl TeamFileStore for PgStore {
                             actor,
                             &chain,
                             None,
-                            &grant_refs,
+                            &held,
                         );
                         *access = Some(level);
                         *can_access = Some(level.can_read());
@@ -3903,6 +3819,7 @@ impl TeamFileStore for PgStore {
             items,
             next_cursor,
             snapshot_seq,
+            snapshot,
             changed_before_cursor,
             unchanged: false,
             access,
@@ -4088,7 +4005,7 @@ impl TeamFileStore for PgStore {
             .query(
                 &format!(
                     "SELECT {} FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL \
+                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL AND purged_at IS NULL \
                        AND ($3::bigint IS NULL OR trashed_at < $3 OR (trashed_at = $3 AND id COLLATE \"C\" < $4::text COLLATE \"C\")) \
                      ORDER BY trashed_at DESC, id COLLATE \"C\" DESC LIMIT $5",
                     team_files_acl::FOLDER_COLUMNS
@@ -4172,12 +4089,7 @@ impl TeamFileStore for PgStore {
             .await?;
         check_precondition(precondition, live.as_ref())?;
         if live.is_none() {
-            if let Some(occupant) = self
-                .team_clash(&tx, org_id, workspace_id, &path.key, &[])
-                .await?
-            {
-                return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
-            }
+            self.team_check_file_place(&tx, org_id, workspace_id, &path.key, None).await?;
         }
         let requirement = if live.is_none() {
             Requirement::New
@@ -4331,23 +4243,8 @@ impl TeamFileStore for PgStore {
                 key: entry.path_key.clone(),
             },
             None => {
-                let folder_occ = tx
-                    .query_opt(
-                        "SELECT id FROM team_file_folders \
-                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
-                        &[&org, &ws, &target_path.key],
-                    )
-                    .await
-                    .map_err(db)?;
-                if folder_occ.is_some() {
-                    return Err(conflict_error(conflict::FOLDER_CLASH, None));
-                }
-                if let Some(occupant) = self.team_clash(&tx, org, ws, &target_path.key, &[]).await?
-                {
-                    return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
-                }
-                self.team_canonical(&tx, org, ws, target_path, target_path.depth() - 1, &[])
-                    .await?
+                self.team_check_file_place(&tx, org, ws, &target_path.key, None).await?;
+                self.team_canonical(&tx, org, ws, target_path, target_path.depth() - 1).await?
             }
         };
         let requirement = if live.is_none() {
@@ -4536,7 +4433,6 @@ impl TeamFileStore for PgStore {
             return Err(conflict_error(TRASHED, Some(&entry)));
         }
         check_revision(&entry, input.base_revision)?;
-        let exclude = vec![entry.id.clone()];
         if input.to.key != entry.path_key {
             if let Some(occupant) = self
                 .team_live_at(&tx, org, ws, &input.to.key, false)
@@ -4544,27 +4440,9 @@ impl TeamFileStore for PgStore {
             {
                 return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
             }
-            let folder_occ = tx
-                .query_opt(
-                    "SELECT id FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
-                    &[&org, &ws, &input.to.key],
-                )
-                .await
-                .map_err(db)?;
-            if folder_occ.is_some() {
-                return Err(conflict_error(conflict::FOLDER_CLASH, None));
-            }
-            if let Some(occupant) = self
-                .team_clash(&tx, org, ws, &input.to.key, &exclude)
-                .await?
-            {
-                return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
-            }
+            self.team_check_file_place(&tx, org, ws, &input.to.key, Some(&entry.id)).await?;
         }
-        let to = self
-            .team_canonical(&tx, org, ws, &input.to, input.to.depth() - 1, &exclude)
-            .await?;
+        let to = self.team_canonical(&tx, org, ws, &input.to, input.to.depth() - 1).await?;
         if to.path == entry.path {
             tx.commit().await.map_err(db)?;
             return Ok(entry);
@@ -4609,55 +4487,32 @@ impl TeamFileStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org).await?;
         self.team_files_lock(&tx, org, ws).await?;
-        let moved_rows: Vec<(String, TeamPath, i64)> = tx
+        let (from, to) = (&input.from, &input.to);
+        let mut newest: Option<i64> = None;
+        let mut moved: Vec<Placed> = Vec::new();
+        for row in tx
             .query(
                 "SELECT id, path, path_key, change_seq FROM team_file_entries \
                  WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL AND path_key LIKE $3 \
                  ORDER BY path_key COLLATE \"C\" FOR UPDATE",
-                &[&org, &ws, &like_prefix(&input.from.key)],
+                &[&org, &ws, &like_prefix(&from.key)],
             )
             .await
             .map_err(db)?
-            .iter()
-            .map(|row| {
-                (
-                    row.get("id"),
-                    TeamPath {
-                        path: row.get("path"),
-                        key: row.get("path_key"),
-                    },
-                    row.get("change_seq"),
-                )
-            })
-            .collect();
-        let source_folder = tx
-            .query_opt(
-                &format!(
-                    "SELECT {} FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL FOR UPDATE",
-                    team_files_acl::FOLDER_COLUMNS
-                ),
-                &[&org, &ws, &input.from.key],
-            )
-            .await
-            .map_err(db)?
-            .as_ref()
-            .map(team_files_acl::folder_from_row);
-        if moved_rows.is_empty() && source_folder.is_none() {
+        {
+            newest = newest.max(Some(row.get("change_seq")));
+            moved.push(team_files_acl::placed_from_row(&row));
+        }
+        let moving_folders = self.team_folders_from(&tx, org, ws, &from.key, &[]).await?;
+        if moved.is_empty() && moving_folders.is_empty() {
             return Err(StoreError::NotFound);
         }
-        if let Some(base_seq) = input.base_seq {
-            if moved_rows.iter().any(|(_, _, seq)| *seq > base_seq) {
-                return Err(conflict_error(conflict::FOLDER_CHANGED, None));
-            }
+        if input.base_seq.is_some_and(|base| newest > Some(base)) {
+            return Err(conflict_error(conflict::FOLDER_CHANGED, None));
         }
-        let moved: Vec<(String, TeamPath)> = moved_rows
-            .into_iter()
-            .map(|(id, path, _)| (id, path))
-            .collect();
-        let exclude: Vec<String> = moved.iter().map(|(id, _)| id.clone()).collect();
-        let mut blockers = input.to.ancestor_keys();
-        blockers.push(input.to.key.clone());
+        let moved_ids: Vec<&str> = moved.iter().map(|(id, _)| id.as_str()).collect();
+        let mut blockers = to.ancestor_keys();
+        blockers.push(to.key.clone());
         if let Some(occupant) = tx
             .query_opt(
                 &format!(
@@ -4665,7 +4520,7 @@ impl TeamFileStore for PgStore {
                      WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NULL \
                        AND e.id <> ALL($3) AND e.path_key = ANY($4) LIMIT 1"
                 ),
-                &[&org, &ws, &exclude, &blockers],
+                &[&org, &ws, &moved_ids, &blockers],
             )
             .await
             .map_err(db)?
@@ -4675,165 +4530,80 @@ impl TeamFileStore for PgStore {
                 Some(&entry_from_row(&occupant)?),
             ));
         }
-        let to = self
-            .team_canonical(&tx, org, ws, &input.to, input.to.depth(), &exclude)
-            .await?;
-        let mut rebased = rebase_all(&moved, &input.from, &to)?;
-        // Load lightweight `(id, path, path_key)` for staying entries — no
-        // version join unless an actual conflict occurs.
-        let staying: Vec<(String, String, String)> = tx
+        let to = self.team_canonical(&tx, org, ws, to, levels_to_respell(from, to)).await?;
+        // Paths only: a version is read for the file a refusal names.
+        let staying: Vec<Placed> = tx
             .query(
                 "SELECT id, path, path_key FROM team_file_entries \
                  WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
                    AND id <> ALL($3) AND path_key LIKE $4 \
                  ORDER BY path_key COLLATE \"C\"",
-                &[&org, &ws, &exclude, &like_prefix(&to.key)],
+                &[&org, &ws, &moved_ids, &like_prefix(&to.key)],
             )
             .await
             .map_err(db)?
             .iter()
-            .map(|row| (row.get("id"), row.get("path"), row.get("path_key")))
+            .map(team_files_acl::placed_from_row)
             .collect();
-        if let Err((reason, occupant_id)) = canonicalize_and_check_merge(&mut rebased, &staying) {
-            let occupant = self
-                .team_entry_in(&tx, org, ws, occupant_id, false)
-                .await?;
-            return Err(conflict_error(reason, occupant.as_ref()));
-        }
+        let moving_ids: Vec<&str> = moving_folders.iter().map(|(id, _)| id.as_str()).collect();
+        let staying_folders = self.team_folders_from(&tx, org, ws, &to.key, &moving_ids).await?;
+        let plan = match plan_folder_move(
+            rebase_all(&moved, from, &to)?,
+            rebase_all(&moving_folders, from, &to)?,
+            &staying,
+            &staying_folders,
+        ) {
+            Ok(plan) => plan,
+            Err((reason, occupant)) => {
+                let occupant = match occupant {
+                    Some(id) => self.team_entry_in(&tx, org, ws, &id, false).await?,
+                    None => None,
+                };
+                return Err(conflict_error(reason, occupant.as_ref()));
+            }
+        };
         self.team_admit(&tx, org, ws, Requirement::Write).await?;
         let seq = self.team_bump_seq(&tx, org, ws).await?;
-        if !exclude.is_empty() {
-            // The live-path index is checked row by row, so a move whose new
-            // paths overlap its old ones would trip it halfway: park every key on
-            // a placeholder first.
-            tx.execute(
-                "UPDATE team_file_entries SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
-                &[&org, &exclude],
-            )
-            .await
-            .map_err(db)?;
-            let ids: Vec<&str> = rebased.iter().map(|(id, _)| id.as_str()).collect();
-            let paths: Vec<&str> = rebased.iter().map(|(_, path)| path.path.as_str()).collect();
-            let keys: Vec<&str> = rebased.iter().map(|(_, path)| path.key.as_str()).collect();
-            tx.execute(
-                "UPDATE team_file_entries e SET path = n.path, path_key = n.key, revision = e.revision + 1, \
-                   change_seq = $7, updated_by_user_id = $5, updated_at = $6 \
-                 FROM unnest($2::text[], $3::text[], $4::text[]) AS n(id, path, key) \
-                 WHERE e.org_id = $1 AND e.id = n.id",
-                &[&org, &ids, &paths, &keys, &input.actor_user_id, &input.now, &seq],
-            )
-            .await
-            .map_err(db)?;
+        if !plan.merged.is_empty() {
+            let (gone, met): (Vec<&str>, Vec<&str>) =
+                plan.merged.iter().map(|(gone, met)| (gone.as_str(), met.as_str())).unzip();
+            // What is in the Trash was in these folders too, and goes with them.
+            for sql in [
+                "UPDATE team_file_folders c SET parent_folder_id = m.met FROM unnest($2::text[], $3::text[]) AS m(gone, met) \
+                 WHERE c.org_id = $1 AND c.parent_folder_id = m.gone",
+                "UPDATE team_file_entries e SET folder_id = m.met FROM unnest($2::text[], $3::text[]) AS m(gone, met) \
+                 WHERE e.org_id = $1 AND e.folder_id = m.gone",
+            ] {
+                tx.execute(sql, &[&org, &gone, &met]).await.map_err(db)?;
+            }
+            tx.execute("DELETE FROM team_file_folders WHERE org_id = $1 AND id = ANY($2)", &[&org, &gone])
+                .await
+                .map_err(db)?;
         }
-        // Keep persistent folder rows synced with the folder move/merge.
-        let moving_folders: Vec<TeamFileFolder> = tx
-            .query(
-                &format!(
-                    "SELECT {} FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NULL \
-                       AND (path_key = $3 OR path_key LIKE $4) \
-                     ORDER BY octet_length(path_key) ASC FOR UPDATE",
-                    team_files_acl::FOLDER_COLUMNS
-                ),
-                &[&org, &ws, &input.from.key, &like_prefix(&input.from.key)],
-            )
-            .await
-            .map_err(db)?
-            .iter()
-            .map(team_files_acl::folder_from_row)
-            .collect();
-        if !moving_folders.is_empty() {
-            let mf_ids: Vec<&str> = moving_folders.iter().map(|f| f.id.as_str()).collect();
-            tx.execute(
-                "UPDATE team_file_folders SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)",
-                &[&org, &mf_ids],
-            )
-            .await
-            .map_err(db)?;
-            let target_parent = self
-                .pg_ensure_folder_chain(&tx, org, ws, &to, Some(&input.actor_user_id), input.now)
-                .await?;
-            for mf in &moving_folders {
-                let new_tp = if mf.path_key == input.from.key {
-                    to.clone()
-                } else {
-                    TeamPath {
-                        path: mf.path.clone(),
-                        key: mf.path_key.clone(),
-                    }
-                    .rebased(&input.from, &to)
-                    .map_err(|_| StoreError::Policy(PATH_INVALID.into()))?
-                };
-                let existing_id: Option<String> = tx
-                    .query_opt(
-                        "SELECT id FROM team_file_folders \
-                         WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 \
-                           AND trashed_at IS NULL AND id <> $4",
-                        &[&org, &ws, &new_tp.key, &mf.id],
-                    )
-                    .await
-                    .map_err(db)?
-                    .map(|r| r.get("id"));
-                if let Some(target_id) = existing_id {
-                    tx.execute(
-                        "UPDATE team_file_folders SET parent_folder_id = $3 \
-                         WHERE org_id = $1 AND parent_folder_id = $2",
-                        &[&org, &mf.id, &target_id],
-                    )
-                    .await
-                    .map_err(db)?;
-                    tx.execute(
-                        "UPDATE team_file_entries SET folder_id = $3 \
-                         WHERE org_id = $1 AND folder_id = $2",
-                        &[&org, &mf.id, &target_id],
-                    )
-                    .await
-                    .map_err(db)?;
-                    tx.execute(
-                        "DELETE FROM team_file_folders WHERE org_id = $1 AND id = $2",
-                        &[&org, &mf.id],
-                    )
-                    .await
-                    .map_err(db)?;
-                } else {
-                    let parent_id = if mf.path_key == input.from.key {
-                        target_parent.clone()
-                    } else {
-                        self.pg_ensure_folder_chain(
-                            &tx,
-                            org,
-                            ws,
-                            &new_tp,
-                            Some(&input.actor_user_id),
-                            input.now,
-                        )
-                        .await?
-                    };
-                    let new_name = new_tp.name().to_owned();
-                    tx.execute(
-                        "UPDATE team_file_folders SET parent_folder_id = $3, name = $4, path = $5, path_key = $6, \
-                           revision = revision + 1, updated_by_user_id = $7, updated_at = $8 \
-                         WHERE org_id = $1 AND id = $2",
-                        &[
-                            &org,
-                            &mf.id,
-                            &parent_id,
-                            &new_name,
-                            &new_tp.path,
-                            &new_tp.key,
-                            &input.actor_user_id,
-                            &input.now,
-                        ],
-                    )
-                    .await
-                    .map_err(db)?;
-                }
+        if is_inside(&from.key, &to.key) {
+            // The live-path indexes are checked row by row, so a move whose new
+            // paths overlap its old ones would trip them halfway: park every key
+            // on a placeholder first.
+            for (table, ids) in [("team_file_entries", &moved_ids), ("team_file_folders", &moving_ids)] {
+                tx.execute(
+                    &format!("UPDATE {table} SET path_key = '#moving/' || id WHERE org_id = $1 AND id = ANY($2)"),
+                    &[&org, ids],
+                )
+                .await
+                .map_err(db)?;
             }
         }
+        let parent_id = self
+            .pg_ensure_folder_chain(&tx, org, ws, &to, Some(&input.actor_user_id), input.now)
+            .await?;
+        let root = plan.folders.iter().find(|(_, path)| path.key == to.key);
+        let parent = root.map(|(id, _)| (id.as_str(), parent_id.as_deref()));
+        self.pg_put_folders(&tx, org, &plan.folders, parent, &input.actor_user_id, input.now).await?;
+        self.pg_put_entries(&tx, org, &plan.entries, seq, &input.actor_user_id, input.now).await?;
         tx.commit().await.map_err(db)?;
         Ok(FolderMoved {
             path: to.path,
-            moved: rebased.len() as u64,
+            moved: plan.entries.len() as u64,
         })
     }
 
@@ -4857,6 +4627,7 @@ impl TeamFileStore for PgStore {
             tx.commit().await.map_err(db)?;
             return Ok(entry);
         }
+        self.team_admit(&tx, org_id, workspace_id, Requirement::Unfrozen).await?;
         let seq = self.team_bump_seq(&tx, org_id, workspace_id).await?;
         tx.execute(
             "UPDATE team_file_entries SET trashed_at = $3, trashed_by_user_id = $4, revision = revision + 1, \
@@ -4918,6 +4689,7 @@ impl TeamFileStore for PgStore {
                 return Err(conflict_error(conflict::FOLDER_CHANGED, None));
             }
         }
+        self.team_admit(&tx, org_id, workspace_id, Requirement::Unfrozen).await?;
         let entry_ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
         let seq = self.team_bump_seq(&tx, org_id, workspace_id).await?;
         tx.execute(
@@ -4967,26 +4739,8 @@ impl TeamFileStore for PgStore {
         {
             return Err(conflict_error(conflict::PATH_OCCUPIED, Some(&occupant)));
         }
-        let folder_occ = tx
-            .query_opt(
-                "SELECT id FROM team_file_folders \
-                 WHERE org_id = $1 AND workspace_id = $2 AND path_key = $3 AND trashed_at IS NULL",
-                &[&org_id, &workspace_id, &target.key],
-            )
-            .await
-            .map_err(db)?;
-        if folder_occ.is_some() {
-            return Err(conflict_error(conflict::FOLDER_CLASH, None));
-        }
-        if let Some(occupant) = self
-            .team_clash(&tx, org_id, workspace_id, &target.key, &[])
-            .await?
-        {
-            return Err(conflict_error(conflict::FOLDER_CLASH, Some(&occupant)));
-        }
-        let target = self
-            .team_canonical(&tx, org_id, workspace_id, &target, target.depth() - 1, &[])
-            .await?;
+        self.team_check_file_place(&tx, org_id, workspace_id, &target.key, None).await?;
+        let target = self.team_canonical(&tx, org_id, workspace_id, &target, target.depth() - 1).await?;
         self.team_admit(&tx, org_id, workspace_id, Requirement::Write)
             .await?;
         let folder_id = self
@@ -5049,6 +4803,7 @@ impl TeamFileStore for PgStore {
         if self.team_entry_pinned(&tx, org_id, entry_id).await? {
             return Err(conflict_error(conflict::PINNED, Some(&entry)));
         }
+        self.team_admit(&tx, org_id, workspace_id, Requirement::Unfrozen).await?;
         tx.execute(
             "DELETE FROM team_file_entries WHERE org_id = $1 AND id = $2 AND trashed_at IS NOT NULL",
             &[&org_id, &entry_id],
@@ -5083,6 +4838,7 @@ impl TeamFileStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         self.team_files_lock(&tx, org_id, workspace_id).await?;
+        self.team_admit(&tx, org_id, workspace_id, Requirement::Unfrozen).await?;
         let pinned_clause = "EXISTS (SELECT 1 FROM team_file_pins p JOIN team_file_versions v ON v.id = p.version_id \
                              WHERE p.org_id = e.org_id AND v.entry_id = e.id)";
         let skipped: i64 = tx
@@ -5106,14 +4862,18 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
+        // A folder stays for what is still in it, however deep.
         let purged_folders = tx
             .execute(
-                "DELETE FROM team_file_folders f \
+                "WITH RECURSIVE held AS ( \
+                   SELECT e.folder_id AS id FROM team_file_entries e \
+                   WHERE e.org_id = $1 AND e.workspace_id = $2 AND e.trashed_at IS NOT NULL AND e.folder_id IS NOT NULL \
+                   UNION \
+                   SELECT f.parent_folder_id FROM held JOIN team_file_folders f ON f.org_id = $1 AND f.id = held.id \
+                   WHERE f.parent_folder_id IS NOT NULL) \
+                 DELETE FROM team_file_folders f \
                  WHERE f.org_id = $1 AND f.workspace_id = $2 AND f.trashed_at IS NOT NULL \
-                   AND NOT EXISTS (SELECT 1 FROM team_file_entries e \
-                     WHERE e.org_id = f.org_id AND e.workspace_id = f.workspace_id \
-                       AND e.trashed_at IS NOT NULL \
-                       AND (e.folder_id = f.id OR e.path_key LIKE replace(replace(f.path_key, '%', '\\%'), '_', '\\_') || '/%'))",
+                   AND NOT EXISTS (SELECT 1 FROM held WHERE held.id = f.id)",
                 &[&org_id, &workspace_id],
             )
             .await
@@ -5615,21 +5375,29 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
-        tx.execute(
-            "WITH doomed AS ( \
-               SELECT f.id FROM team_file_folders f \
-               WHERE f.trashed_at IS NOT NULL AND f.trashed_at <= $1 \
-                 AND NOT EXISTS (SELECT 1 FROM team_file_entries e \
-                   WHERE e.org_id = f.org_id AND e.workspace_id = f.workspace_id \
-                     AND e.trashed_at IS NOT NULL \
-                     AND (e.folder_id = f.id OR e.path_key LIKE replace(replace(f.path_key, '%', '\\%'), '_', '\\_') || '/%')) \
-               ORDER BY f.trashed_at LIMIT $2 FOR UPDATE OF f SKIP LOCKED) \
-             DELETE FROM team_file_folders f USING doomed \
-             WHERE f.id = doomed.id AND f.trashed_at IS NOT NULL AND f.trashed_at <= $1",
-            &[&(now - TRASH_RETENTION_MS), &limit],
-        )
-        .await
-        .map_err(db)?;
+        // A folder goes once nothing is in it, so the inner ones go first.
+        let mut left = limit;
+        while left > 0 {
+            let removed = tx
+                .execute(
+                    "WITH doomed AS ( \
+                       SELECT f.id FROM team_file_folders f \
+                       WHERE f.trashed_at IS NOT NULL AND (f.purged_at IS NOT NULL OR f.trashed_at <= $1) \
+                         AND NOT EXISTS (SELECT 1 FROM team_file_entries e WHERE e.folder_id = f.id) \
+                         AND NOT EXISTS (SELECT 1 FROM team_file_folders c WHERE c.parent_folder_id = f.id) \
+                       ORDER BY f.trashed_at LIMIT $2 FOR UPDATE OF f SKIP LOCKED) \
+                     DELETE FROM team_file_folders f USING doomed \
+                     WHERE f.id = doomed.id AND f.trashed_at IS NOT NULL \
+                       AND (f.purged_at IS NOT NULL OR f.trashed_at <= $1)",
+                    &[&(now - TRASH_RETENTION_MS), &left],
+                )
+                .await
+                .map_err(db)?;
+            if removed == 0 {
+                break;
+            }
+            left -= removed as i64;
+        }
         tx.commit().await.map_err(db)?;
         Ok(TeamFileSweep {
             purged_entries,
@@ -5696,17 +5464,7 @@ impl TeamFileStore for PgStore {
     ) -> Result<Option<ResolvedAccess>, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped_snapshot(&mut client, org_id).await?;
-        let row = tx
-            .query_opt(
-                &format!(
-                    "SELECT {} FROM team_file_folders WHERE org_id = $1 AND workspace_id = $2 AND id = $3",
-                    team_files_acl::FOLDER_COLUMNS
-                ),
-                &[&org_id, &workspace_id, &folder_id],
-            )
-            .await
-            .map_err(db)?;
-        let resolved = match row.as_ref().map(team_files_acl::folder_from_row) {
+        let resolved = match self.pg_folder_in(&tx, org_id, workspace_id, folder_id, false).await? {
             Some(folder) => Some(self.pg_folder_access_in_tx(&tx, &folder, actor).await?),
             None => None,
         };
@@ -5883,6 +5641,7 @@ mod tests {
     use crate::object_storage::ObjectStorage;
     use crate::store::InMemoryStore;
     use crate::team_files::{normalize_path, DAY_MS};
+    use crate::team_files_scenarios as scenarios;
 
     const ORG: &str = "org_acme00000000000000000";
     const WS: &str = "w";
@@ -6011,8 +5770,7 @@ mod tests {
                     user_id: USER.into(),
                     actor: None,
                     cursor: None,
-                    since_seq: None,
-                    since_access: None,
+                    since: None,
                     limit: 100,
                 })
                 .await
@@ -6053,6 +5811,63 @@ mod tests {
             token_scope: None,
             now: 20,
         }
+    }
+
+    fn site() -> scenarios::Site {
+        let f = Fixture::new();
+        f.store.add_user(USER, "Olive");
+        f.store.add_org_member(ORG, USER, OrgRole::Owner);
+        scenarios::Site::new(Arc::new(f.files), f.store, Arc::new(f.objects), (ORG, WS, USER))
+    }
+
+    #[tokio::test]
+    async fn a_folder_deleted_for_good_leaves_the_others_from_its_path_in_memory() {
+        scenarios::a_folder_deleted_for_good_leaves_the_others_from_its_path(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn what_was_trashed_on_its_own_outlives_its_folder_in_memory() {
+        scenarios::what_was_trashed_on_its_own_outlives_its_folder(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_restriction_outlives_the_folder_deleted_for_good_in_memory() {
+        scenarios::a_restriction_outlives_the_folder_deleted_for_good(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn emptying_the_trash_keeps_only_what_is_pinned_and_its_folders_in_memory() {
+        scenarios::emptying_the_trash_keeps_only_what_is_pinned_and_its_folders(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn the_sweep_ends_each_deletion_by_its_own_age_in_memory() {
+        scenarios::the_sweep_ends_each_deletion_by_its_own_age(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_purged_workspace_takes_its_trash_and_no_one_elses_in_memory() {
+        scenarios::a_purged_workspace_takes_its_trash_and_no_one_elses(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_frozen_workspace_refuses_every_change_in_memory() {
+        scenarios::a_frozen_workspace_refuses_every_change(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_moved_folder_meets_what_is_already_there_in_memory() {
+        scenarios::a_moved_folder_meets_what_is_already_there(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_folder_change_that_cannot_finish_changes_nothing_in_memory() {
+        scenarios::a_folder_change_that_cannot_finish_changes_nothing(&site()).await;
+    }
+
+    #[tokio::test]
+    async fn a_listing_held_past_the_end_of_a_grant_is_read_again_in_memory() {
+        scenarios::a_listing_held_past_the_end_of_a_grant_is_read_again(&site()).await;
     }
 
     #[tokio::test]

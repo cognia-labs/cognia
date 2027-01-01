@@ -2,6 +2,8 @@ use cognia_collab_server::{OperatorBootstrap, PgStore};
 use cognia_collab_server::store::{PgConnectOptions, Store};
 use tokio_postgres::{Client, NoTls};
 
+mod team_files_scenarios;
+
 struct TestDatabase {
     name: String,
     url: String,
@@ -109,8 +111,7 @@ async fn single_connection_search_and_directory_listing_reach_the_last_page() {
             now: 2,
         }),
         cursor: None,
-        since_seq: None,
-        since_access: None,
+        since: None,
         limit: 50,
     };
     let mut paths = Vec::new();
@@ -4983,6 +4984,10 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         ))
         .await
         .expect("migration 0042 must apply twice");
+    admin
+        .batch_execute(include_str!("../migrations/0043_team_file_trash_batches.sql"))
+        .await
+        .expect("migration 0043 must apply twice");
 
     let store = Arc::new(
         PgStore::connect_with_options(
@@ -5680,7 +5685,7 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
 async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
     use cognia_collab_server::model::{ActorKind, CollabActor, IssuePriority, IssueStatus};
     use cognia_collab_server::store::{
-        AuthorizationContext, NewIssue, StoreError, WorkspaceChange, WorkspaceState, RETIRE_GRACE_MS,
+        AuthorizationContext, NewIssue, PurgeableWorkspace, StoreError, WorkspaceChange, WorkspaceState, RETIRE_GRACE_MS,
     };
     use cognia_tenant_auth::WorkspaceRole;
 
@@ -5739,8 +5744,8 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
     // F06 seat expiry, found across orgs by the 0027 finder policy.
     store.set_workspace_member(org, "proj-new", &scope.user_id, WorkspaceRole::Member, context(7)).await.unwrap();
     store.set_workspace_seat_expiry(org, "proj-new", &scope.user_id, Some(50), context(8)).await.unwrap();
-    assert!(store.lapsed_seats(49, 10).await.unwrap().is_empty());
-    let lapsed = store.lapsed_seats(50, 10).await.unwrap();
+    assert!(store.lapsed_seats(49, None, 10).await.unwrap().is_empty());
+    let lapsed = store.lapsed_seats(50, None, 10).await.unwrap();
     assert_eq!(lapsed.len(), 1);
     assert!(store.expire_workspace_seat(&lapsed[0], 50).await.unwrap().is_some());
     assert_eq!(store.membership(org, &scope.user_id, Some("proj-new")).await.unwrap().workspace_role, None);
@@ -5776,8 +5781,15 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
         .unwrap();
     let due = 20 + RETIRE_GRACE_MS;
     assert_eq!(retired.purge_after, Some(due));
-    assert!(store.purgeable_workspaces(due - 1, 10).await.unwrap().is_empty());
-    assert_eq!(store.purgeable_workspaces(due, 10).await.unwrap(), vec![(scope.org_id.clone(), scope.workspace_id.clone())]);
+    assert!(store.purgeable_workspaces(due - 1, None, 10).await.unwrap().is_empty());
+    assert_eq!(
+        store.purgeable_workspaces(due, None, 10).await.unwrap(),
+        vec![PurgeableWorkspace {
+            purge_after: due,
+            org_id: scope.org_id.clone(),
+            workspace_id: scope.workspace_id.clone(),
+        }]
+    );
     let seats = store.purge_workspace(org, workspace, due).await.unwrap().expect("purged");
     assert_eq!(seats, vec![scope.user_id.clone()]);
     assert_eq!(store.workspace_state(org, workspace).await.unwrap(), None);
@@ -5793,6 +5805,116 @@ async fn shared_workspace_lifecycle_seat_expiry_and_purge_in_postgres() {
 
     drop(store);
     drop(admin_store);
+    database.cleanup().await;
+}
+
+/// More failing items than one batch holds, all due before the one that can
+/// be finished.
+#[tokio::test]
+#[ignore = "requires COLLAB_RLS_ADMIN_DATABASE_URL and COLLAB_RLS_APP_DATABASE_URL"]
+async fn a_sweep_gets_past_the_items_it_cannot_finish() {
+    use std::sync::Arc;
+
+    use cognia_collab_server::seat_expiry::sweep_lapsed_seats;
+    use cognia_collab_server::store::WorkspaceState;
+    use cognia_collab_server::sweep_retries::SweepRetries;
+    use cognia_collab_server::workspace_purge::sweep_retired_workspaces;
+    use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator};
+
+    let database = TestDatabase::create().await;
+    let admin_url = database.url.clone();
+    let app_url = TestDatabase::url_for(
+        &std::env::var("COLLAB_RLS_APP_DATABASE_URL")
+            .expect("COLLAB_RLS_APP_DATABASE_URL must name a non-BYPASSRLS application role"),
+        &database.name,
+    );
+    let admin_store = PgStore::connect_admin(&admin_url, 2).await.unwrap();
+    let scope = bootstrap("sweeps");
+    admin_store.bootstrap_operator(&scope).await.unwrap();
+    let store = Arc::new(
+        PgStore::connect_with_options(&app_url, 2, PgConnectOptions {
+            migration_database_url: Some(&admin_url),
+            ..PgConnectOptions::default()
+        })
+        .await
+        .unwrap(),
+    );
+    let org = scope.org_id.as_str();
+    let (admin, connection) = tokio_postgres::connect(&admin_url, NoTls).await.unwrap();
+    let connection = tokio::spawn(connection);
+    admin
+        .batch_execute(
+            "CREATE FUNCTION refuse_stuck() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 RAISE EXCEPTION 'stuck';
+             END $$;
+             CREATE TRIGGER refuse_stuck_workspace BEFORE DELETE ON workspaces
+                 FOR EACH ROW WHEN (OLD.id LIKE 'stuck-%') EXECUTE FUNCTION refuse_stuck();
+             CREATE TRIGGER refuse_stuck_seat BEFORE DELETE ON workspace_memberships
+                 FOR EACH ROW WHEN (OLD.user_id LIKE 'usr_stuck%') EXECUTE FUNCTION refuse_stuck();",
+        )
+        .await
+        .unwrap();
+    // 1,000 is when they fell due, 1,001 the one behind them.
+    admin
+        .execute(
+            "INSERT INTO workspaces (id, org_id, name, created_at, updated_at, state, retired_at, purge_after)
+             SELECT 'stuck-' || n, $1, 'Stuck', 1, 1, 'retired', 1, 1000 FROM generate_series(1, 20) n
+             UNION ALL SELECT 'behind', $1, 'Behind', 1, 1, 'retired', 1, 1001",
+            &[&org],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "INSERT INTO users (id, display_name, created_at, updated_at)
+             SELECT 'usr_stuck' || n, 'Stuck', 1, 1 FROM generate_series(1, 200) n
+             UNION ALL SELECT 'usr_behind', 'Behind', 1, 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "INSERT INTO workspace_memberships (org_id, workspace_id, user_id, role, created_at, updated_at, expires_at)
+             SELECT $1, $2, 'usr_stuck' || n, 'member', 1, 1, 1000 FROM generate_series(1, 200) n
+             UNION ALL SELECT $1, $2, 'usr_behind', 'member', 1, 1, 1001",
+            &[&org, &scope.workspace_id],
+        )
+        .await
+        .unwrap();
+
+    let mut state = cognia_collab_server::AppState::new(
+        store.clone(),
+        GrantSigner::new(&[3; 32]).unwrap(),
+        Arc::new(TestAuthenticator),
+    );
+    state.now = Arc::new(|| 2_000);
+    let interval = std::time::Duration::from_secs(300);
+    let (mut purges, mut removals) = (SweepRetries::new(interval), SweepRetries::new(interval));
+    assert_eq!(sweep_retired_workspaces(&state, &mut purges).await.unwrap(), 1, "the workspace behind them");
+    assert_eq!(store.workspace_state(org, "behind").await.unwrap(), None);
+    assert_eq!(store.workspace_state(org, "stuck-1").await.unwrap(), Some(WorkspaceState::Retired));
+    assert_eq!(sweep_lapsed_seats(&state, &mut removals).await.unwrap(), 1, "the seat behind them");
+
+    // A second failure makes them wait one pass more, and what is no longer
+    // stuck goes on its next turn.
+    assert_eq!(sweep_retired_workspaces(&state, &mut purges).await.unwrap(), 0);
+    assert_eq!(sweep_lapsed_seats(&state, &mut removals).await.unwrap(), 0);
+    admin
+        .batch_execute("DROP TRIGGER refuse_stuck_workspace ON workspaces; DROP TRIGGER refuse_stuck_seat ON workspace_memberships;")
+        .await
+        .unwrap();
+    assert_eq!(sweep_retired_workspaces(&state, &mut purges).await.unwrap(), 0, "waiting");
+    assert_eq!(sweep_lapsed_seats(&state, &mut removals).await.unwrap(), 0, "waiting");
+    assert_eq!(sweep_retired_workspaces(&state, &mut purges).await.unwrap(), 20);
+    assert_eq!(sweep_lapsed_seats(&state, &mut removals).await.unwrap(), 200);
+
+    drop(state);
+    drop(store);
+    drop(admin_store);
+    drop(admin);
+    connection.await.unwrap().unwrap();
     database.cleanup().await;
 }
 
@@ -6067,10 +6189,12 @@ async fn org_search_pages_across_many_workspaces_in_one_order_in_postgres() {
     let rows = TeamFileRows::open(&database, &scope.org_id).await;
     let reader = scope.user_id.clone();
 
-    // Names that only a bytewise order of `workspace:path` keeps apart.
+    // Ids that only a bytewise order keeps apart, and two that read the same
+    // once a path is put behind them.
     let mut workspaces: Vec<String> = ["a", "a-b", "a:b", "B", "ab"].map(str::to_owned).to_vec();
     workspaces.extend((0..35).map(|i| format!("ws{i:02}")));
-    let mut expected: Vec<String> = Vec::new();
+    let found_at = |kind: &str, ws: &str, path: &str| (kind.to_owned(), ws.to_owned(), path.to_owned());
+    let mut expected: Vec<(String, String, String)> = Vec::new();
     for (index, ws) in workspaces.iter().enumerate() {
         rows.workspace(ws).await;
         rows.folder(&format!("notes{index}"), ws, "Notes", false, None).await;
@@ -6082,14 +6206,18 @@ async fn org_search_pages_across_many_workspaces_in_one_order_in_postgres() {
         for hidden in 0..6 {
             rows.entry(&format!("hidden{index}_{hidden}"), ws, &format!("Board/report-{hidden}.md"), None).await;
         }
-        expected.push(format!("e:{ws}:notes/report.md"));
+        expected.push(found_at("e", ws, "notes/report.md"));
         if index % 7 == 0 {
             rows.grant(&format!("one{index}"), ws, ("entry", &format!("hidden{index}_3")), &reader, 1, None, None).await;
-            expected.push(format!("e:{ws}:board/report-3.md"));
+            expected.push(found_at("e", ws, "board/report-3.md"));
         }
         if index % 5 != 0 {
-            expected.push(format!("f:{ws}:reports"));
+            expected.push(found_at("f", ws, "reports"));
         }
+    }
+    for (id, ws, path) in [("twin_a", "a", "b:report.md"), ("twin_b", "a:b", "report.md")] {
+        rows.entry(id, ws, path, None).await;
+        expected.push(found_at("e", ws, path));
     }
     // Reached through a grant alone, and not reached at all.
     for ws in ["guest", "lapsed", "unrelated"] {
@@ -6100,7 +6228,7 @@ async fn org_search_pages_across_many_workspaces_in_one_order_in_postgres() {
     }
     rows.grant("guest_grant", "guest", ("folder", "folder_guest"), &reader, 1, None, None).await;
     rows.grant("lapsed_grant", "lapsed", ("folder", "folder_lapsed"), &reader, 1, Some(5), None).await;
-    expected.extend(["e:guest:reports/a.md".to_owned(), "f:guest:reports".to_owned()]);
+    expected.extend([found_at("e", "guest", "reports/a.md"), found_at("f", "guest", "reports")]);
     rows.close().await;
     expected.sort();
 
@@ -6127,8 +6255,8 @@ async fn org_search_pages_across_many_workspaces_in_one_order_in_postgres() {
                 let name = hit.workspace_name.as_deref();
                 assert_eq!(name, Some(if hit.workspace_id == "guest" { "Guest room".into() } else { format!("Name {}", hit.workspace_id) }.as_str()));
                 found.push(match (&hit.entry, &hit.folder) {
-                    (Some(entry), None) => format!("e:{}:{}", hit.workspace_id, entry.path_key),
-                    (None, Some(folder)) => format!("f:{}:{}", hit.workspace_id, folder.path_key),
+                    (Some(entry), None) => found_at("e", &hit.workspace_id, &entry.path_key),
+                    (None, Some(folder)) => found_at("f", &hit.workspace_id, &folder.path_key),
                     other => panic!("{other:?}"),
                 });
             }
@@ -6212,5 +6340,108 @@ async fn shared_with_me_pages_newest_first_without_gaps_in_postgres() {
         Err(StoreError::Refused("invalid_cursor"))
     ));
     drop(store);
+    database.cleanup().await;
+}
+
+/// One workspace to run `team_files_scenarios` in, under the app role so that
+/// row-level security holds.
+async fn team_files_site(database: &TestDatabase) -> team_files_scenarios::Site {
+    use cognia_collab_server::{object_layer::{ObjectLayer, ObjectLimits}, object_storage::ObjectStorage};
+    use std::sync::Arc;
+
+    let scope = bootstrap("scenario");
+    PgStore::connect_admin(&database.url, 1).await.unwrap().bootstrap_operator(&scope).await.unwrap();
+    let app_url = TestDatabase::url_for(&std::env::var("COLLAB_RLS_APP_DATABASE_URL").unwrap(), &database.name);
+    let options = PgConnectOptions { migration_database_url: Some(&database.url), ..PgConnectOptions::default() };
+    let store = Arc::new(PgStore::connect_with_options(&app_url, 4, options).await.unwrap());
+    let objects = ObjectLayer::new(Arc::new(ObjectStorage::in_memory()), store.clone(), ObjectLimits::default());
+    let place = (scope.org_id.as_str(), scope.workspace_id.as_str(), scope.user_id.as_str());
+    team_files_scenarios::Site::new(store.clone(), store, Arc::new(objects), place)
+}
+
+/// The scenarios the in-memory store runs as unit tests, one database each.
+macro_rules! team_files_scenarios_in_postgres {
+    ($($name:ident => $scenario:ident),+ $(,)?) => {$(
+        #[tokio::test]
+        #[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+        async fn $name() {
+            let database = TestDatabase::create().await;
+            team_files_scenarios::$scenario(&team_files_site(&database).await).await;
+            database.cleanup().await;
+        }
+    )+};
+}
+
+team_files_scenarios_in_postgres! {
+    a_folder_deleted_for_good_leaves_the_others_from_its_path_in_postgres => a_folder_deleted_for_good_leaves_the_others_from_its_path,
+    what_was_trashed_on_its_own_outlives_its_folder_in_postgres => what_was_trashed_on_its_own_outlives_its_folder,
+    a_restriction_outlives_the_folder_deleted_for_good_in_postgres => a_restriction_outlives_the_folder_deleted_for_good,
+    emptying_the_trash_keeps_only_what_is_pinned_and_its_folders_in_postgres => emptying_the_trash_keeps_only_what_is_pinned_and_its_folders,
+    the_sweep_ends_each_deletion_by_its_own_age_in_postgres => the_sweep_ends_each_deletion_by_its_own_age,
+    a_purged_workspace_takes_its_trash_and_no_one_elses_in_postgres => a_purged_workspace_takes_its_trash_and_no_one_elses,
+    a_frozen_workspace_refuses_every_change_in_postgres => a_frozen_workspace_refuses_every_change,
+    a_moved_folder_meets_what_is_already_there_in_postgres => a_moved_folder_meets_what_is_already_there,
+    a_folder_change_that_cannot_finish_changes_nothing_in_postgres => a_folder_change_that_cannot_finish_changes_nothing,
+    a_listing_held_past_the_end_of_a_grant_is_read_again_in_postgres => a_listing_held_past_the_end_of_a_grant_is_read_again,
+}
+
+/// The workspace's path lock is held for as long as a folder change takes, so
+/// the number of statements must not grow with the folder.
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance and COLLAB_RLS_ADMIN_DATABASE_URL / COLLAB_RLS_APP_DATABASE_URL"]
+async fn a_folder_change_writes_every_path_in_one_statement_in_postgres() {
+    let database = TestDatabase::create().await;
+    let site = team_files_site(&database).await;
+    for n in 0..12 {
+        site.put(&format!("Big/Sub{}/file{n}.txt", n % 4), "body").await;
+        site.folder(&format!("Big/Hollow{n}"), false).await;
+    }
+    site.folder("Other/Hollow1", false).await;
+    let big = site.folder_id("Big").await;
+    let (admin, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(connection);
+    admin
+        .batch_execute(
+            "CREATE SEQUENCE written_team_file_entries; CREATE SEQUENCE written_team_file_folders;
+             GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO PUBLIC;
+             CREATE FUNCTION note_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               PERFORM nextval('written_' || TG_TABLE_NAME); RETURN NULL; END $$;
+             CREATE TRIGGER note_write AFTER UPDATE ON team_file_entries FOR EACH STATEMENT EXECUTE FUNCTION note_write();
+             CREATE TRIGGER note_write AFTER UPDATE ON team_file_folders FOR EACH STATEMENT EXECUTE FUNCTION note_write();",
+        )
+        .await
+        .unwrap();
+    let written = || async {
+        let row = admin
+            .query_one(
+                "SELECT nextval('written_team_file_entries'), nextval('written_team_file_folders')",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    let mut before = written().await;
+    let mut since = |now: (i64, i64)| {
+        let count = (now.0 - before.0 - 1, now.1 - before.1 - 1);
+        before = now;
+        count
+    };
+    site.rename_folder(&big, "Renamed").await.unwrap();
+    assert_eq!(since(written().await), (1, 1), "rename");
+    site.trash_folder(&big).await.unwrap();
+    assert_eq!(since(written().await), (1, 1), "trash");
+    assert_eq!(site.restore_folder(&big).await.unwrap(), 12);
+    assert_eq!(since(written().await), (1, 1), "restore");
+    assert_eq!(site.move_folder("Renamed", "Moved").await.unwrap().moved, 12);
+    assert_eq!(since(written().await), (1, 1), "move");
+    // Two of the folders become ones already there: what they held follows, in
+    // one statement more, and the deleted rows' own references are looked at.
+    assert_eq!(site.move_folder("Moved", "Other").await.unwrap().moved, 12);
+    let (entries, folders) = since(written().await);
+    assert!(entries <= 4 && folders <= 4, "merge: {entries} and {folders} statements");
+    drop(admin);
+    task.await.unwrap().unwrap();
+    drop(site);
     database.cleanup().await;
 }

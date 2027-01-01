@@ -10,8 +10,9 @@
 //!
 //! Visibility is decided per connection against the reader's workspace scope,
 //! which is cached for [`SCOPE_TTL_MS`] and re-read at once when a frame names
-//! the reader's own membership. Frames for workspaces the reader cannot see are
-//! dropped, not redacted: an id alone leaks existence.
+//! the reader's own membership. A frame for one person is no reason to read
+//! anybody else's. Frames for workspaces the reader cannot see are dropped, not
+//! redacted: an id alone leaks existence.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -173,6 +174,19 @@ impl FeedFrame {
         }
     }
 
+    /// The one person this frame is for, whatever anybody's scope is.
+    fn addressee(&self) -> Option<&str> {
+        match self {
+            Self::Notification { recipient_user_id, .. } => Some(recipient_user_id),
+            Self::Invalidate {
+                entity: FeedEntity::AccessRequest | FeedEntity::RunGrant,
+                user_id,
+                ..
+            } => user_id.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether this frame changes what `user_id` may see.
     fn concerns_membership_of(&self, user_id: &str) -> bool {
         matches!(
@@ -192,11 +206,12 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
         WorkspaceScope::All => true,
         WorkspaceScope::Only(ids) => ids.iter().any(|id| id == workspace),
     };
+    if let Some(person) = frame.addressee() {
+        return person == reader;
+    }
     match frame {
         FeedFrame::Resync => true,
-        FeedFrame::Notification {
-            recipient_user_id, ..
-        } => recipient_user_id == reader,
+        FeedFrame::Notification { .. } => false,
         FeedFrame::Invalidate {
             entity: FeedEntity::Membership,
             user_id,
@@ -222,11 +237,6 @@ pub fn frame_visible(frame: &FeedFrame, reader: &str, scope: &WorkspaceScope) ->
             entity: FeedEntity::FileSharingPolicy,
             ..
         } => true,
-        FeedFrame::Invalidate {
-            entity: FeedEntity::AccessRequest | FeedEntity::RunGrant,
-            user_id: Some(party),
-            ..
-        } => party == reader,
         FeedFrame::Invalidate {
             entity: FeedEntity::Invitation | FeedEntity::AccessReview,
             workspace_id: None,
@@ -450,6 +460,11 @@ async fn decide(
     frame: &FeedFrame,
 ) -> Delivery {
     let reader = claims.user_id.as_str();
+    // No scope makes it theirs, so none is read: one notification would have
+    // every other connection of the organization ask the database.
+    if frame.addressee().is_some_and(|person| person != reader) {
+        return Delivery::Skip;
+    }
     let now = (state.now)();
     if frame.concerns_membership_of(reader) || now - cached.read_at >= SCOPE_TTL_MS {
         let read = readable_scope(state.store.as_ref(), claims).await;
@@ -713,6 +728,46 @@ mod tests {
         assert!(settle_scope_read(&mut cached, 9_000, Ok(only(&["ws_b"]))).is_none());
         assert_eq!(cached.scope, only(&["ws_b"]));
         assert_eq!(cached.read_at, 9_000);
+    }
+
+    #[tokio::test]
+    async fn a_frame_for_one_person_has_nobody_else_read_their_scope_again() {
+        use crate::store::InMemoryStore;
+        use cognia_tenant_auth::{grant::GrantSigner, oidc::TestAuthenticator, OrgId, OrgRole, UserId, WorkspaceRole};
+        use std::{sync::Arc, time::Duration};
+
+        const ORG: &str = "org_aaaaaaaaaaaaaaaaaaaaaaaa";
+        const ANN: &str = "usr_aaaaaaaaaaaaaaaaaaaaaaaa";
+        const BEN: &str = "usr_bbbbbbbbbbbbbbbbbbbbbbbb";
+        const NOW: i64 = 1_000_000;
+        let store = Arc::new(InMemoryStore::new());
+        store.add_workspace(ORG, "w", "Design");
+        for user in [ANN, BEN] {
+            store.add_user(user, user);
+            store.add_org_member(ORG, user, OrgRole::Member);
+        }
+        store.add_workspace_member(ORG, "w", BEN, WorkspaceRole::Member);
+        let mut state = AppState::new(store, GrantSigner::new(&[7; 32]).unwrap(), Arc::new(TestAuthenticator));
+        state.now = Arc::new(|| NOW);
+        let claims = |user: &str| {
+            GrantClaims::issue(UserId::parse(user).unwrap(), OrgId::parse(ORG).unwrap(), None, Duration::from_secs(300))
+                .unwrap()
+        };
+        // Everybody's scope is due, and Ann's names a seat she has lost since.
+        let due = || ReaderScope { scope: only(&["w"]), read_at: NOW - SCOPE_TTL_MS };
+        let [for_readers, for_ben] = FeedFrame::access_request("war_1", "w", BEN);
+        let notification = FeedFrame::Notification { recipient_user_id: BEN.into(), seq: 1 };
+        for frame in [notification, for_ben, FeedFrame::run_grant("g", BEN)] {
+            let mut ann = due();
+            assert!(matches!(decide(&state, &claims(ANN), &mut ann, &frame).await, Delivery::Skip));
+            assert_eq!(ann.read_at, NOW - SCOPE_TTL_MS, "nothing was read for her");
+            let mut ben = due();
+            assert!(matches!(decide(&state, &claims(BEN), &mut ben, &frame).await, Delivery::Send));
+            assert_eq!(ben.read_at, NOW, "he is still checked");
+        }
+        let mut ann = due();
+        assert!(matches!(decide(&state, &claims(ANN), &mut ann, &for_readers).await, Delivery::Skip));
+        assert_eq!((ann.read_at, ann.scope), (NOW, only(&[])), "what a scope decides still has it read");
     }
 
     #[tokio::test]

@@ -12,25 +12,29 @@ use std::time::Duration;
 
 use crate::api::AppState;
 use crate::feed::{self, FeedFrame};
-use crate::store::StoreError;
+use crate::store::{LapsedSeat, StoreError};
+use crate::sweep_retries::SweepRetries;
 
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const SWEEP_BATCH: usize = 200;
 
-/// One pass: every seat lapsed at the pass's `now`, batch by batch. Returns
-/// how many were removed. A seat whose removal fails is logged and left for
-/// the next pass; a batch that removes nothing ends the pass, so a failing
-/// seat cannot spin it.
-pub async fn sweep_lapsed_seats(state: &AppState) -> Result<usize, StoreError> {
+/// One pass: every seat lapsed at the pass's `now`, page by page. Returns how
+/// many were removed. One that fails is logged, left behind and tried again
+/// in a later pass, as `retries` says.
+pub async fn sweep_lapsed_seats(state: &AppState, retries: &mut SweepRetries<LapsedSeat>) -> Result<usize, StoreError> {
     let now = (state.now)();
     let mut removed = 0;
+    let mut after = None;
+    retries.begin_pass();
     loop {
-        let lapsed = state.store.lapsed_seats(now, SWEEP_BATCH).await?;
-        let mut removed_here = 0;
-        for seat in &lapsed {
-            match state.store.expire_workspace_seat(seat, now).await {
+        let mut lapsed = state.store.lapsed_seats(now, after.as_ref(), SWEEP_BATCH).await?;
+        let full = lapsed.len() == SWEEP_BATCH;
+        after = lapsed.last().cloned();
+        lapsed.retain(|seat| !retries.must_wait(seat));
+        for seat in lapsed {
+            match state.store.expire_workspace_seat(&seat, now).await {
                 Ok(Some(affected)) => {
-                    removed_here += 1;
+                    removed += 1;
                     state.canvas_hub.revoke_user_tickets(&seat.org_id, Some(&seat.workspace_id), &seat.user_id);
                     for session_id in affected {
                         state.chat_hub.revoke_user_tickets(&session_id, &seat.user_id);
@@ -40,12 +44,13 @@ pub async fn sweep_lapsed_seats(state: &AppState) -> Result<usize, StoreError> {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(%error, org = %seat.org_id, workspace = %seat.workspace_id, "seat expiry failed; retrying next pass");
+                    let retry_in = retries.failed(seat.clone());
+                    tracing::warn!(%error, org = %seat.org_id, workspace = %seat.workspace_id, ?retry_in, "seat expiry failed");
                 }
             }
         }
-        removed += removed_here;
-        if lapsed.len() < SWEEP_BATCH || removed_here == 0 {
+        if !full {
+            retries.end_pass();
             return Ok(removed);
         }
     }
@@ -56,9 +61,10 @@ pub fn spawn_seat_expiry_sweeper(state: AppState) -> tokio::task::JoinHandle<()>
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut retries = SweepRetries::new(SWEEP_INTERVAL);
         loop {
             tick.tick().await;
-            match sweep_lapsed_seats(&state).await {
+            match sweep_lapsed_seats(&state, &mut retries).await {
                 Ok(0) => {}
                 Ok(removed) => tracing::info!(removed, "expired workspace seats removed"),
                 Err(error) => tracing::warn!(%error, "seat expiry pass failed; retrying next interval"),
@@ -88,6 +94,10 @@ mod tests {
         state
     }
 
+    async fn sweep(store: &InMemoryStore, now: i64) -> usize {
+        sweep_lapsed_seats(&state(store.clone(), now), &mut SweepRetries::new(SWEEP_INTERVAL)).await.unwrap()
+    }
+
     #[tokio::test]
     async fn a_lapsed_seat_is_removed_audited_and_announced_and_a_live_one_stays() {
         let store = InMemoryStore::new();
@@ -105,7 +115,7 @@ mod tests {
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
         assert!(store.list_workspace_memberships(ORG, "usr_guest").await.unwrap().is_empty());
         assert_eq!(store.membership(ORG, "usr_later", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Viewer));
-        let removed = sweep_lapsed_seats(&state(store.clone(), 2_000)).await.unwrap();
+        let removed = sweep(&store, 2_000).await;
         assert_eq!(removed, 1);
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
         assert_eq!(store.membership(ORG, "usr_stay", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Member));
@@ -124,8 +134,24 @@ mod tests {
             && change.kind == crate::standing::StandingChangeKind::WorkspaceRemoved));
 
         // A second pass finds nothing; the later seat goes once its end comes.
-        assert_eq!(sweep_lapsed_seats(&state(store.clone(), 2_000)).await.unwrap(), 0);
-        assert_eq!(sweep_lapsed_seats(&state(store.clone(), 5_000)).await.unwrap(), 1);
+        assert_eq!(sweep(&store, 2_000).await, 0);
+        assert_eq!(sweep(&store, 5_000).await, 1);
+    }
+
+    #[tokio::test]
+    async fn the_finder_pages_every_lapsed_seat_once_earliest_first() {
+        let store = InMemoryStore::new();
+        store.add_workspace(ORG, "proj-1", "Mercury");
+        for (user, ends) in [("usr_b", 2_000), ("usr_a", 2_000), ("usr_first", 1_000), ("usr_later", 9_000)] {
+            store.add_user(user, user);
+            store.add_workspace_member_until(ORG, "proj-1", user, WorkspaceRole::Member, ends);
+        }
+        let mut found = Vec::new();
+        while let Some(next) = store.lapsed_seats(2_000, found.last(), 1).await.unwrap().pop() {
+            found.push(next);
+        }
+        let users: Vec<_> = found.iter().map(|seat| seat.user_id.as_str()).collect();
+        assert_eq!(users, ["usr_first", "usr_a", "usr_b"]);
     }
 
     #[tokio::test]
@@ -136,7 +162,7 @@ mod tests {
         store.set_now(2_000);
         store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 1_000);
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
-        let lapsed = store.lapsed_seats(2_000, 10).await.unwrap();
+        let lapsed = store.lapsed_seats(2_000, None, 10).await.unwrap();
         assert_eq!(lapsed.len(), 1);
         // Renewed between the finder and the removal.
         store.add_workspace_member_until(ORG, "proj-1", "usr_guest", WorkspaceRole::Member, 9_000);

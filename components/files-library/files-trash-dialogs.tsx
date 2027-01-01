@@ -1,10 +1,11 @@
 "use client"
 
 /**
- * The Trash's two confirmations (ADR-0223): delete the chosen items forever,
- * and empty the whole Trash. Both say what "forever" means here — a file
- * uploaded into Files is deleted with its bytes; anything that lives in a
- * conversation or on the canvas leaves Files but stays where it lives.
+ * The Trash's confirmations (ADR-0223): delete the chosen items forever, empty
+ * the whole Trash, and delete a trashed folder forever. They say what "forever"
+ * means here — a file uploaded into Files is deleted with its bytes; anything
+ * that lives in a conversation or on the canvas leaves Files but stays where it
+ * lives; a folder takes what was trashed with it.
  */
 
 import { useTranslations } from "next-intl"
@@ -20,6 +21,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { displayTitle, type FilesActions } from "@/hooks/files-library/use-files-actions"
+import type { FilesTrashedFolder } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -105,5 +107,45 @@ export function FilesTrashDialogs({ entries, actions, onDeleted }: FilesTrashDia
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+export interface FilesFolderDeleteDialogProps {
+  /** The trashed folder to ask about; `null` while nothing is asked. */
+  folder: FilesTrashedFolder | null
+  actions: Pick<FilesActions, "purgeFolder">
+  onClose: () => void
+}
+
+export function FilesFolderDeleteDialog({
+  folder,
+  actions,
+  onClose,
+}: FilesFolderDeleteDialogProps) {
+  const t = useTranslations("files")
+  return (
+    <AlertDialog open={folder !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
+      <AlertDialogContent data-testid="files-delete-folder-dialog">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t("trashDialog.deleteFolderTitle", { name: folder?.name ?? "" })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>{t("trashDialog.folderDescription")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("trashDialog.cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              if (folder) void actions.purgeFolder(folder)
+              onClose()
+            }}
+            data-testid="files-delete-folder-confirm"
+          >
+            {t("trashDialog.deleteConfirm")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

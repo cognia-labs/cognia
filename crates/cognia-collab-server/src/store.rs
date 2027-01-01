@@ -442,12 +442,23 @@ pub struct OrgRosterSeat {
     pub expires_at: Option<i64>,
 }
 
-/// A seat whose end has passed, as the seat-expiry sweeper finds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A seat whose end has passed, as the seat-expiry sweeper finds it. Ordered
+/// as the finder pages.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LapsedSeat {
+    pub expires_at: i64,
     pub org_id: String,
     pub workspace_id: String,
     pub user_id: String,
+}
+
+/// A retired workspace whose grace has passed, as the purge sweeper finds it.
+/// Ordered as the finder pages.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PurgeableWorkspace {
+    pub purge_after: i64,
+    pub org_id: String,
+    pub workspace_id: String,
 }
 
 /// One org member's name, as a Host asks for it to label its own records.
@@ -1593,7 +1604,12 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     async fn workspace_state(&self, org_id: &str, workspace_id: &str) -> Result<Option<WorkspaceState>, StoreError>;
 
     /// Retired workspaces whose grace has passed, across orgs.
-    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError>;
+    async fn purgeable_workspaces(
+        &self,
+        now: i64,
+        after: Option<&PurgeableWorkspace>,
+        limit: usize,
+    ) -> Result<Vec<PurgeableWorkspace>, StoreError>;
 
     /// Purge a retired workspace whose grace has passed: its shared
     /// conversations, canvases, team files (bytes queued for reclaim),
@@ -1618,8 +1634,9 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     ) -> Result<(), StoreError>;
 
     /// Seats whose end is at or before `now`, earliest end first, at most
-    /// `limit`, across every org (the sweeper's finder).
-    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError>;
+    /// `limit` of those that follow `after`, across every org (the sweeper's
+    /// finder).
+    async fn lapsed_seats(&self, now: i64, after: Option<&LapsedSeat>, limit: usize) -> Result<Vec<LapsedSeat>, StoreError>;
 
     /// Remove one lapsed seat if it is still lapsed: a standing change, the
     /// holder's conversation standing recomputed, and a
@@ -3570,21 +3587,29 @@ impl Store for InMemoryStore {
             .map(|workspace| workspace.state))
     }
 
-    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError> {
+    async fn purgeable_workspaces(
+        &self,
+        now: i64,
+        after: Option<&PurgeableWorkspace>,
+        limit: usize,
+    ) -> Result<Vec<PurgeableWorkspace>, StoreError> {
         let tables = self.tables.read();
-        let mut due: Vec<(i64, String, String)> = tables
+        let mut due: Vec<PurgeableWorkspace> = tables
             .workspaces
             .values()
             .filter(|workspace| workspace.state == WorkspaceState::Retired)
             .filter_map(|workspace| {
-                workspace
-                    .purge_after
-                    .filter(|at| *at <= now)
-                    .map(|at| (at, workspace.org_id.clone(), workspace.id.clone()))
+                workspace.purge_after.filter(|at| *at <= now).map(|purge_after| PurgeableWorkspace {
+                    purge_after,
+                    org_id: workspace.org_id.clone(),
+                    workspace_id: workspace.id.clone(),
+                })
             })
+            .filter(|workspace| after.is_none_or(|after| workspace > after))
             .collect();
         due.sort();
-        Ok(due.into_iter().take(limit).map(|(_, org, id)| (org, id)).collect())
+        due.truncate(limit);
+        Ok(due)
     }
 
     async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError> {
@@ -3640,20 +3665,23 @@ impl Store for InMemoryStore {
         Ok(())
     }
 
-    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
+    async fn lapsed_seats(&self, now: i64, after: Option<&LapsedSeat>, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
         let tables = self.tables.read();
-        let mut lapsed: Vec<(i64, LapsedSeat)> = tables
+        let mut lapsed: Vec<LapsedSeat> = tables
             .seat_expiry
             .iter()
             .filter(|(key, at)| **at <= now && tables.workspace_memberships.contains_key(*key))
-            .map(|((org_id, workspace_id, user_id), at)| {
-                (*at, LapsedSeat { org_id: org_id.clone(), workspace_id: workspace_id.clone(), user_id: user_id.clone() })
+            .map(|((org_id, workspace_id, user_id), at)| LapsedSeat {
+                expires_at: *at,
+                org_id: org_id.clone(),
+                workspace_id: workspace_id.clone(),
+                user_id: user_id.clone(),
             })
+            .filter(|seat| after.is_none_or(|after| seat > after))
             .collect();
-        lapsed.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| {
-            (&left.1.org_id, &left.1.workspace_id, &left.1.user_id).cmp(&(&right.1.org_id, &right.1.workspace_id, &right.1.user_id))
-        }));
-        Ok(lapsed.into_iter().take(limit).map(|(_, seat)| seat).collect())
+        lapsed.sort();
+        lapsed.truncate(limit);
+        Ok(lapsed)
     }
 
     async fn expire_workspace_seat(&self, seat: &LapsedSeat, now: i64) -> Result<Option<Vec<String>>, StoreError> {
@@ -4652,6 +4680,9 @@ impl PgStore {
             .await?;
         transaction
             .batch_execute(include_str!("../migrations/0042_team_file_request_outcomes.sql"))
+            .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0043_team_file_trash_batches.sql"))
             .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
@@ -6957,7 +6988,12 @@ impl Store for PgStore {
         row.map(|row| WorkspaceState::parse(row.get::<_, &str>("state"))).transpose()
     }
 
-    async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError> {
+    async fn purgeable_workspaces(
+        &self,
+        now: i64,
+        after: Option<&PurgeableWorkspace>,
+        limit: usize,
+    ) -> Result<Vec<PurgeableWorkspace>, StoreError> {
         let mut client = self.client().await?;
         // The read-only finder policy of migration 0028: retired workspaces
         // across orgs. Each purge is a tenant-scoped transaction.
@@ -6967,10 +7003,17 @@ impl Store for PgStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = transaction
             .query(
-                "SELECT org_id, id FROM workspaces \
+                "SELECT purge_after, org_id, id FROM workspaces \
                  WHERE state = 'retired' AND purge_after <= $1 \
+                   AND ($3::bigint IS NULL OR (purge_after, org_id, id) > ($3, $4::text, $5::text)) \
                  ORDER BY purge_after, org_id, id LIMIT $2",
-                &[&now, &limit],
+                &[
+                    &now,
+                    &limit,
+                    &after.map(|after| after.purge_after),
+                    &after.map(|after| after.org_id.as_str()),
+                    &after.map(|after| after.workspace_id.as_str()),
+                ],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -6978,7 +7021,14 @@ impl Store for PgStore {
             .commit()
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        Ok(rows.iter().map(|row| (row.get("org_id"), row.get("id"))).collect())
+        Ok(rows
+            .iter()
+            .map(|row| PurgeableWorkspace {
+                purge_after: row.get("purge_after"),
+                org_id: row.get("org_id"),
+                workspace_id: row.get("id"),
+            })
+            .collect())
     }
 
     async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError> {
@@ -7089,7 +7139,7 @@ impl Store for PgStore {
         Ok(())
     }
 
-    async fn lapsed_seats(&self, now: i64, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
+    async fn lapsed_seats(&self, now: i64, after: Option<&LapsedSeat>, limit: usize) -> Result<Vec<LapsedSeat>, StoreError> {
         let mut client = self.client().await?;
         // The read-only finder policy of migration 0027: keys of seats with
         // an end, across orgs. Each removal is a tenant-scoped transaction.
@@ -7097,10 +7147,19 @@ impl Store for PgStore {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = transaction
             .query(
-                "SELECT org_id, workspace_id, user_id FROM workspace_memberships \
+                "SELECT expires_at, org_id, workspace_id, user_id FROM workspace_memberships \
                  WHERE expires_at IS NOT NULL AND expires_at <= $1 \
+                   AND ($3::bigint IS NULL \
+                     OR (expires_at, org_id, workspace_id, user_id) > ($3, $4::text, $5::text, $6::text)) \
                  ORDER BY expires_at, org_id, workspace_id, user_id LIMIT $2",
-                &[&now, &limit],
+                &[
+                    &now,
+                    &limit,
+                    &after.map(|after| after.expires_at),
+                    &after.map(|after| after.org_id.as_str()),
+                    &after.map(|after| after.workspace_id.as_str()),
+                    &after.map(|after| after.user_id.as_str()),
+                ],
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -7111,6 +7170,7 @@ impl Store for PgStore {
         Ok(rows
             .iter()
             .map(|row| LapsedSeat {
+                expires_at: row.get("expires_at"),
                 org_id: row.get("org_id"),
                 workspace_id: row.get("workspace_id"),
                 user_id: row.get("user_id"),

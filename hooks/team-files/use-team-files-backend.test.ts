@@ -33,9 +33,14 @@ function capabilities(state: string, role: string | null) {
   })
 }
 
-function setup(role: "viewer" | "member" | "maintainer" | null = "member", state = "available") {
+function setup(
+  role: "viewer" | "member" | "maintainer" | null = "member",
+  state = "available",
+  now?: () => number
+) {
   const server = new FakeTeamFilesServer({
     orgId: ORG,
+    ...(now ? { now } : {}),
     workspaces: [{ id: WS, name: "Design", ...(role ? { role } : {}) }],
   })
   const context = server.collabContext()
@@ -346,15 +351,44 @@ describe("useTeamFilesBackend", () => {
       "b.txt",
     ])
 
-    // Idle focus refresh uses sinceSeq and coalesces duplicate events.
+    // Idle focus refresh names what it holds and coalesces duplicate events.
     const beforeFocus = server.requests.length
     act(() => {
       window.dispatchEvent(new Event("focus"))
       window.dispatchEvent(new Event("focus"))
     })
     await waitFor(() => expect(server.requests.length).toBeGreaterThan(beforeFocus))
-    const focusListCalls = server.requests.slice(beforeFocus).filter((r) => r.includes("sinceSeq="))
+    const focusListCalls = server.requests.slice(beforeFocus).filter((r) => r.includes("since="))
     expect(focusListCalls).toHaveLength(1)
+  })
+
+  it("reads the listing again when access to something in it has run out", async () => {
+    let clock = 1_000
+    const { server, deps } = setup("member", "available", () => clock)
+    const vault = server.seedFolder(WS, "Vault", { restricted: true })
+    server.grants.set("grant_1", {
+      id: "grant_1",
+      workspaceId: WS,
+      resourceKind: "folder",
+      resourceId: vault.id,
+      granteeUserId: server.userId,
+      permission: "read",
+      grantedByUserId: null,
+      grantedAt: 1,
+      expiresAt: 2_000,
+    })
+    const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+    const vaultId = teamFolderId(WS, "Vault")
+    await waitFor(() =>
+      expect(result.current.source.folderMeta?.get(vaultId)).toMatchObject({ access: "read" })
+    )
+    const seq = server.currentSeq(WS)
+    clock = 2_000
+    act(() => void window.dispatchEvent(new Event("focus")))
+    await waitFor(() =>
+      expect(result.current.source.folderMeta?.get(vaultId)).toMatchObject({ access: "none" })
+    )
+    expect(server.currentSeq(WS)).toBe(seq)
   })
 
   it("rejects folder delete when a file was added after the listing snapshot (F09)", async () => {

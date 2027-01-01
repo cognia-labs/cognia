@@ -119,9 +119,11 @@ export interface TeamFileListPage {
   nextCursor?: string
   /** Workspace-wide monotonic change sequence observed when reading this page. */
   snapshotSeq?: number
+  /** Names what was listed and the access it was read with; hand it back as `since`. */
+  snapshot?: string
   /** Entries changed since `cursor`'s snapshot that now sort at or before `cursor`. */
   changedBeforeCursor?: TeamFileListItem[]
-  /** True when `sinceSeq` matched the workspace's current sequence and no rows were returned. */
+  /** True when `since` still names the current snapshot and no rows were returned. */
   unchanged?: boolean
   /** What the reader may do in the listed place itself. */
   access?: TeamFileAccess

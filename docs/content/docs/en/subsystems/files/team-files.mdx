@@ -28,9 +28,10 @@ Inside a workspace the page works as it does on your own files, with these diffe
   folder in view, **Mine** and **Shared with me** are files whose current version you, or someone
   else, uploaded, and **AI-generated** are files an agent uploaded. Favorites is shown but not
   offered yet.
-- **Folders.** A folder is a path, so a new folder stays on the page, marked "Kept once a file is in
-  it", until something is uploaded into it. A folder shows no item count or change time of its own.
-  Deleting a folder sends it and every file in it to the workspace's Trash.
+- **Folders.** A new folder is kept as soon as it is made, with or without files in it. A folder
+  shows no item count or change time of its own. Deleting a folder sends it and every file in it to
+  the workspace's Trash as one deletion, and restoring or permanently deleting it there touches only
+  what went with it.
 - **Changes** name the revision they read: a rename, move or trash made over someone else's change
   is reported as a conflict, never applied on top of it. An upload builds on the current version.
 - **Preview and download.** A file previews up to 50 MiB and downloads up to 2 GiB, both as tasks
@@ -126,7 +127,7 @@ Scheduled tasks, workflows and Bots do not take team files yet.
 
 A location is `team:WORKSPACE/PATH`. The workspace is its name (any case) or its id; a name two
 workspaces share is refused with both listed, so use the id. A path ending in `/` is a folder.
-Folders exist only as path prefixes: a folder with no files in it does not exist.
+A folder exists on its own, so one with no files in it can be listed, moved and deleted too.
 
 Paths are NFC, compared without regard to case, and keep the case they were first given. The server
 refuses empty, `.` and `..` segments, control characters, backslashes, a segment over 255 bytes, a

@@ -306,6 +306,18 @@ describe("FakeTeamFilesServer", () => {
     await expect(client.list(WS)).rejects.toMatchObject({ kind: "unavailable" })
   })
 
+  it("keeps each deletion of one path apart", async () => {
+    const { server, client } = setup()
+    server.seed(WS, "Plans/first.txt", new Uint8Array([1]))
+    const first = await client.trashFolder(WS, "Plans")
+    server.seed(WS, "Plans/second.txt", new Uint8Array([2]))
+    const second = await client.trashFolder(WS, "plans")
+    expect((await client.purgeFolder(WS, first.folderId!)).purgedEntries).toBe(1)
+    expect((await client.restoreFolder(WS, second.folderId!)).restoredEntries).toBe(1)
+    expect(server.live(WS, "Plans/second.txt")).not.toBeNull()
+    await expect(client.trashFolder(WS, "Nothing")).rejects.toMatchObject({ kind: "not_found" })
+  })
+
   it("supports persistent folders CRUD, whole-folder restore, restricted ACL, grants, search & shared-with-me", async () => {
     const { server, client } = setup()
     server.recipients.push({ userId: "usr_alice", displayName: "Alice" })

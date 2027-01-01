@@ -246,6 +246,15 @@ class ToolFailure extends Error {
   }
 }
 
+/** Conflicts that are not about a taken path. */
+const CONFLICT_WORDS: Record<string, string> = {
+  version_mismatch: "the file changed since it was read; read it again and retry",
+  revision_mismatch: "the file changed since it was read; read it again and retry",
+  into_itself: "a folder cannot go inside itself",
+  workspace_archived: "the workspace is archived; its files take no changes until it is restored",
+  workspace_retired: "the workspace is retired; its files take no changes until it is restored",
+}
+
 /** A refusal in words the agent can act on, with a stable code. */
 function describe(error: unknown): ToolError {
   if (error instanceof ToolFailure) return fail(error.code, error.message)
@@ -266,10 +275,7 @@ function describe(error: unknown): ToolError {
       disabled: "the organization has team files turned off",
       feature_unavailable: "team files are paused on this server",
       not_found: "no such file, folder or version",
-      conflict:
-        error.reason === "version_mismatch"
-          ? "the file changed since it was read; read it again and retry"
-          : "something already has that path",
+      conflict: CONFLICT_WORDS[error.reason ?? ""] ?? "something already has that path",
       too_large: `the file is larger than the workspace accepts${error.maxBytes ? ` (${error.maxBytes} bytes)` : ""}`,
       invalid: error.message,
       rate_limited: "too many uploads are open; try again shortly",
@@ -735,8 +741,7 @@ export async function runTeamFilesTool(
           await client.trash(workspace.id, file.id, { baseRevision: file.revision })
           return { ok: true, kind: "file", path: file.path }
         }
-        const trashed = await client.trashFolder(workspace.id, at.path)
-        if (trashed === 0) throw new ToolFailure("not_found", `nothing at ${at.path}`)
+        const { trashed } = await client.trashFolder(workspace.id, at.path)
         return { ok: true, kind: "folder", path: `${at.path}/`, files: trashed }
       }
 

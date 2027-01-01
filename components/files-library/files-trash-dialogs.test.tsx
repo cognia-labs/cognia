@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
-import { FilesTrashDialogs } from "./files-trash-dialogs"
+import { FilesFolderDeleteDialog, FilesTrashDialogs } from "./files-trash-dialogs"
 
 function entry(overrides: Partial<FilesEntry> = {}): FilesEntry {
   return {
@@ -106,4 +106,35 @@ it("cancels without deleting", async () => {
   await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }))
   expect(a.deleteForever).not.toHaveBeenCalled()
   expect(useFilesLibraryStore.getState().deleteForeverTarget).toBeNull()
+})
+
+describe("deleting a trashed folder forever", () => {
+  const folder = { id: "f_old", name: "Old plans", path: "Old plans", trashedAt: 1, revision: 3 }
+
+  it("asks by name and says the contents go for everyone", async () => {
+    const purgeFolder = jest.fn(async () => {})
+    const onClose = jest.fn()
+    render(<FilesFolderDeleteDialog folder={folder} actions={{ purgeFolder }} onClose={onClose} />)
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Delete folder “Old plans” forever?")
+    expect(dialog).toHaveTextContent("deleted for everyone in the workspace")
+    expect(purgeFolder).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByRole("button", { name: "Delete forever" }))
+    expect(purgeFolder).toHaveBeenCalledTimes(1)
+    expect(purgeFolder).toHaveBeenCalledWith(folder)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it("cancels without deleting, and is closed while nothing is asked", async () => {
+    const purgeFolder = jest.fn(async () => {})
+    const onClose = jest.fn()
+    const { rerender } = render(
+      <FilesFolderDeleteDialog folder={folder} actions={{ purgeFolder }} onClose={onClose} />
+    )
+    await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }))
+    expect(onClose).toHaveBeenCalled()
+    expect(purgeFolder).not.toHaveBeenCalled()
+    rerender(<FilesFolderDeleteDialog folder={null} actions={{ purgeFolder }} onClose={onClose} />)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  })
 })

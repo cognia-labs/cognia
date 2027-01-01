@@ -236,7 +236,7 @@
     "team_files_disabled": "Your organization has turned team files off.",
     "team_files_feature_unavailable": "Team files are paused on this server.",
     "team_files_folder_changed": "This folder changed while you were confirming. Review the updated list and try again.",
-    "team_files_folder_clash": "A folder with files in it already has that name.",
+    "team_files_folder_clash": "A file and a folder cannot have the same name here.",
     "team_files_forbidden": "You don’t have permission to do that here.",
     "team_files_restricted_folder": "This folder is restricted. Request access from a workspace maintainer.",
     "team_files_existing_only": "Only files that are already here can be updated for now, so this new name was not added.",
@@ -259,6 +259,8 @@
     "team_files_too_large": "The file is larger than this workspace accepts.",
     "team_files_unauthorized": "Your sign-in to the organization has expired. Sign in again.",
     "team_files_unavailable": "The collaboration server is unavailable. Try again later.",
+    "team_files_workspace_archived": "This workspace is archived. Its files can’t be changed until it is restored.",
+    "team_files_workspace_retired": "This workspace is retired. Its files can’t be changed until an organization owner or admin restores it.",
     "unknown": "Something went wrong. Try again.",
     "team_files_resource_unavailable": "It is in the Trash or was deleted, so access can’t be given."
   },
@@ -706,11 +708,13 @@
   "trashDialog": {
     "cancel": "Cancel",
     "deleteConfirm": "Delete forever",
+    "deleteFolderTitle": "Delete folder “{name}” forever?",
     "deleteManyTitle": "Delete {count, plural, one {# item} other {# items}} forever?",
     "deleteOneTitle": "Delete “{title}” forever?",
     "description": "Files you uploaded to Files are deleted from this device. Anything from a conversation or the canvas only leaves Files and stays where it is.",
     "emptyConfirm": "Empty Trash",
-    "emptyTitle": "Delete {count, plural, one {# item} other {# items}} in the Trash forever?"
+    "emptyTitle": "Delete {count, plural, one {# item} other {# items}} in the Trash forever?",
+    "folderDescription": "Everything that was moved to the Trash with this folder is deleted for everyone in the workspace. This cannot be undone."
   },
   "untitled": {
     "artifact": "Untitled artifact",

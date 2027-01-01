@@ -56,6 +56,8 @@ interface UploadRecord {
 interface EntryRecord {
   entry: Omit<TeamFileEntry, "currentVersion"> & { currentVersionId: string }
   changeSeq: number
+  /** The folder deletion that put it in the Trash; none when it went there on its own. */
+  trashBatchId?: string
 }
 
 interface TokenRecord {
@@ -154,7 +156,7 @@ export class FakeTeamFilesServer {
   private readonly now: () => number
   private sequence = 0
   private readonly workspaceSeq = new Map<string, number>()
-  private failures: { status: number; match?: RegExp }[] = []
+  private failures: { status: number; match?: RegExp; body?: object }[] = []
 
   constructor(options: FakeTeamFilesServerOptions) {
     this.orgId = options.orgId
@@ -176,8 +178,8 @@ export class FakeTeamFilesServer {
   }
 
   /** The next `count` requests (matching `match`, when given) answer `status`. */
-  failNext(count: number, status: number, match?: RegExp): void {
-    for (let index = 0; index < count; index++) this.failures.push({ status, match })
+  failNext(count: number, status: number, match?: RegExp, body?: object): void {
+    for (let index = 0; index < count; index++) this.failures.push({ status, match, body })
   }
 
   private id(prefix: string): string {
@@ -506,6 +508,22 @@ export class FakeTeamFilesServer {
     return { level, ...(restricted ? { restricted } : {}) }
   }
 
+  /** What a listing shows and to whom: the files' sequence, the role, and the access that runs now. */
+  private snapshotOf(workspaceId: string): string {
+    const now = this.now()
+    const held = [...this.grants.values()]
+      .filter(
+        (grant) =>
+          grant.workspaceId === workspaceId &&
+          grant.granteeUserId === this.userId &&
+          !grant.revokedAt &&
+          (!grant.expiresAt || grant.expiresAt > now)
+      )
+      .map((grant) => grant.id)
+    const role = this.workspaces.find((w) => w.id === workspaceId)?.role ?? "member"
+    return [this.currentSeq(workspaceId), role, ...held].join(".")
+  }
+
   /** `access` as a listing carries it. */
   private accessField(workspaceId: string, path: string, id?: string): { access?: TeamFileAccess } {
     return this.older ? {} : { access: this.accessAt(workspaceId, path, id).level }
@@ -680,8 +698,8 @@ export class FakeTeamFilesServer {
     this.requests.push(`${method} ${path}`)
     const failure = this.failures.findIndex((f) => !f.match || f.match.test(`${method} ${path}`))
     if (failure >= 0) {
-      const [{ status }] = this.failures.splice(failure, 1)
-      return json({ error: "injected" }, status)
+      const [{ status, body }] = this.failures.splice(failure, 1)
+      return json(body ?? { error: "injected" }, status)
     }
     const url = new URL(path, "https://collab.fake")
     let token: TokenRecord | null = null
@@ -897,6 +915,9 @@ export class FakeTeamFilesServer {
         matched.push(record)
         maxSeq = Math.max(maxSeq, record.changeSeq)
       }
+      const listed = this.liveFolder(workspaceId, folder)
+      if (listed) return this.folderRoute(workspaceId, [listed.id, "trash"], "POST", url, body)
+      if (matched.length === 0) return json({ error: "not found" }, 404)
       if (typeof fields.baseSeq === "number" && maxSeq > fields.baseSeq) {
         return conflict("folder_changed")
       }
@@ -1085,16 +1106,10 @@ export class FakeTeamFilesServer {
   private list(workspaceId: string, params: URLSearchParams): Response {
     const snapshotSeq = this.currentSeq(workspaceId)
     const rawCursor = params.get("cursor")
-    const sinceSeqParam = params.get("sinceSeq")
     const place = this.accessField(workspaceId, normalizeTeamFolder(params.get("prefix") ?? ""))
-    const sinceAccess = params.get("sinceAccess")
-    if (
-      !rawCursor &&
-      sinceSeqParam !== null &&
-      Number(sinceSeqParam) === snapshotSeq &&
-      (sinceAccess === null || sinceAccess === place.access)
-    ) {
-      return json({ items: [], snapshotSeq, unchanged: true })
+    const snapshot = this.older ? undefined : this.snapshotOf(workspaceId)
+    if (!rawCursor && snapshot !== undefined && params.get("since") === snapshot) {
+      return json({ items: [], snapshotSeq, snapshot, ...place, unchanged: true })
     }
     let cursorKey: string | null = null
     let cursorSeq = snapshotSeq
@@ -1173,6 +1188,7 @@ export class FakeTeamFilesServer {
     return json({
       items: page.map(([, value]) => value.item),
       snapshotSeq,
+      snapshot,
       ...place,
       ...(after.length > limit
         ? { nextCursor: `v1:${cursorSeq}:${page[page.length - 1]![0]}` }
@@ -1333,6 +1349,7 @@ export class FakeTeamFilesServer {
         rec.entry.trashedAt = now
         rec.entry.trashedByUserId = this.userId
         rec.entry.revision += 1
+        rec.trashBatchId = batchId
         rec.changeSeq = seq
         entryIds.push(rec.entry.id)
       }
@@ -1373,10 +1390,7 @@ export class FakeTeamFilesServer {
         if (sub.workspaceId !== workspaceId || sub.id === folder.id || sub.trashedAt === null) {
           continue
         }
-        if (
-          teamPathKey(sub.path).startsWith(`${oldKey}/`) &&
-          (!batchId || sub.trashBatchId === batchId)
-        ) {
+        if (sub.trashBatchId === batchId && teamPathKey(sub.path).startsWith(`${oldKey}/`)) {
           sub.path = `${target}${sub.path.slice(oldPrefix.length)}`
           sub.name = teamPathName(sub.path)
           sub.trashedAt = null
@@ -1389,6 +1403,7 @@ export class FakeTeamFilesServer {
       const entryIds: string[] = []
       for (const rec of this.entries.values()) {
         if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt === null) continue
+        if (rec.trashBatchId !== batchId) continue
         if (!teamPathKey(rec.entry.path).startsWith(`${oldKey}/`)) continue
         const nextPath = `${target}${rec.entry.path.slice(oldPrefix.length)}`
         if (this.live(workspaceId, nextPath)) return conflict("path_occupied")
@@ -1396,6 +1411,7 @@ export class FakeTeamFilesServer {
         rec.entry.name = teamPathName(nextPath)
         rec.entry.trashedAt = null
         rec.entry.trashedByUserId = null
+        delete rec.trashBatchId
         rec.entry.revision += 1
         rec.changeSeq = seq
         entryIds.push(rec.entry.id)
@@ -1419,6 +1435,7 @@ export class FakeTeamFilesServer {
       let purgedEntries = 0
       for (const [id, rec] of [...this.entries.entries()]) {
         if (rec.entry.workspaceId !== workspaceId || rec.entry.trashedAt === null) continue
+        if (rec.trashBatchId !== folder.trashBatchId) continue
         if (!teamPathKey(rec.entry.path).startsWith(`${key}/`)) continue
         const pinned = [...this.versions.values()].some(
           (v) => v.entryId === id && this.livePins(v.id).length > 0
@@ -1429,7 +1446,8 @@ export class FakeTeamFilesServer {
       }
       for (const [id, sub] of [...this.folders.entries()]) {
         if (sub.workspaceId !== workspaceId || sub.trashedAt === null) continue
-        if (id === folder.id || teamPathKey(sub.path).startsWith(`${key}/`)) {
+        const wentWith = sub.trashBatchId === folder.trashBatchId
+        if (id === folder.id || (wentWith && teamPathKey(sub.path).startsWith(`${key}/`))) {
           this.folders.delete(id)
         }
       }
@@ -2040,6 +2058,7 @@ export class FakeTeamFilesServer {
       entry.name = teamPathName(target)
       entry.trashedAt = null
       entry.trashedByUserId = null
+      delete record.trashBatchId
       entry.revision += 1
       record.changeSeq = this.nextSeq(workspaceId)
       return json(this.assemble(record))

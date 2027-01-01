@@ -42,6 +42,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::paging;
+
 /// The longest path, in UTF-8 bytes.
 pub const MAX_PATH_BYTES: usize = 1024;
 /// The longest segment, in UTF-8 bytes (what most file systems allow).
@@ -351,6 +353,10 @@ pub struct TeamFileFolder {
     pub trashed_by_user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_batch_id: Option<String>,
+    /// Deleted for good. The row is only kept for what was trashed before it
+    /// and is still inside, and nobody is shown it.
+    #[serde(skip_serializing)]
+    pub purged_at: Option<i64>,
     pub created_by_user_id: Option<String>,
     pub updated_by_user_id: Option<String>,
     pub created_at: i64,
@@ -358,6 +364,12 @@ pub struct TeamFileFolder {
     /// What the caller may do with it, where the answer is for one caller.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<TeamFileAccessLevel>,
+}
+
+impl TeamFileFolder {
+    pub(crate) fn place(&self) -> TeamPath {
+        TeamPath { path: self.path.clone(), key: self.path_key.clone() }
+    }
 }
 
 /// A version and the holders keeping it from retention.
@@ -485,11 +497,14 @@ pub struct TeamFileListPage {
     pub next_cursor: Option<String>,
     /// Workspace monotonic change sequence observed for this listing.
     pub snapshot_seq: i64,
+    /// What this listing shows and to whom. Handed back as `since`, it asks
+    /// whether either is another one by now.
+    pub snapshot: String,
     /// Items at or before the previous cursor whose `change_seq > cursor.snapshot_seq`
     /// (e.g. files renamed or created earlier in sort order while paging, A14).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_before_cursor: Vec<TeamFileListItem>,
-    /// True when `sinceSeq` matched `snapshotSeq` and items were omitted.
+    /// True when `since` still names this snapshot and items were omitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
     /// What the caller may do in the listed place itself.
@@ -765,12 +780,62 @@ pub struct TeamFileSearchHit {
     pub match_field: &'static str,
 }
 
+impl TeamFileSearchHit {
+    fn place(&self) -> SearchCursor {
+        let entry = self.entry.as_ref().map(|entry| &entry.path_key);
+        let path_key = entry.or(self.folder.as_ref().map(|folder| &folder.path_key));
+        SearchCursor {
+            folder: self.kind == TeamFileResourceKind::Folder,
+            workspace_id: self.workspace_id.clone(),
+            path_key: path_key.cloned().unwrap_or_default(),
+        }
+    }
+}
+
+/// The last hit a search page shows: its place in the order of the fields
+/// below. They are compared one by one, because an id or a path may hold any
+/// character that would keep them apart in one text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(into = "String")]
+pub struct SearchCursor {
+    /// Files come first.
+    pub(crate) folder: bool,
+    pub(crate) workspace_id: String,
+    pub(crate) path_key: String,
+}
+
+impl From<SearchCursor> for String {
+    fn from(cursor: SearchCursor) -> Self {
+        paging::encode(&(cursor.folder, cursor.workspace_id, cursor.path_key))
+    }
+}
+
+impl SearchCursor {
+    /// The cursor `raw` is, if this server issued it.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (folder, workspace_id, path_key) = paging::decode(Some(raw)).ok()??;
+        Some(Self { folder, workspace_id, path_key })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileSearchPage {
     pub items: Vec<TeamFileSearchHit>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<SearchCursor>,
+}
+
+impl TeamFileSearchPage {
+    /// The first `limit` of `hits` after the cursor, in its order.
+    pub(crate) fn of(mut hits: Vec<TeamFileSearchHit>, after: Option<&SearchCursor>, limit: usize) -> Self {
+        hits.retain(|hit| after.is_none_or(|after| hit.place() > *after));
+        hits.sort_by_cached_key(TeamFileSearchHit::place);
+        let more = hits.len() > limit;
+        hits.truncate(limit);
+        let next_cursor = if more { hits.last().map(TeamFileSearchHit::place) } else { None };
+        Self { items: hits, next_cursor }
+    }
 }
 
 /// One item in the grant-backed "Shared with me" inbox.
@@ -1396,6 +1461,7 @@ mod tests {
             trashed_at: None,
             trashed_by_user_id: None,
             trash_batch_id: None,
+            purged_at: None,
             created_by_user_id: None,
             updated_by_user_id: None,
             created_at: 1,

@@ -72,7 +72,7 @@ export interface UploadPlan {
   invalid: { localPath: string; error: Error }[]
 }
 
-/** Whether `folder` holds anything (folders exist only as path prefixes). */
+/** Whether there is a folder at `folder`, with or without anything in it. */
 export async function teamFolderExists(
   client: TeamFilesClient,
   workspaceId: string,
@@ -80,7 +80,17 @@ export async function teamFolderExists(
 ): Promise<boolean> {
   if (!folder) return true
   const page = await client.list(workspaceId, { prefix: folder, limit: 1 })
-  return page.items.length > 0
+  if (page.items.length > 0) return true
+  // A listing says nothing about an empty folder; the folder around it does.
+  const key = teamPathKey(folder)
+  const parent = folder.slice(0, Math.max(folder.lastIndexOf("/"), 0))
+  for await (const item of client.listAll(workspaceId, {
+    foldersOnly: true,
+    ...(parent ? { prefix: parent } : {}),
+  })) {
+    if (item.kind === "folder" && teamPathKey(item.path) === key) return true
+  }
+  return false
 }
 
 /**

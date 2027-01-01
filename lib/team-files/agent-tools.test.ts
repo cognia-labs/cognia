@@ -402,10 +402,21 @@ describe("writing team files", () => {
       kind: "folder",
       files: 1,
     })
-    expect(await call(T.trash, { location: "team:ws_design/none/" })).toMatchObject({
-      ok: false,
-      code: "not_found",
+    // A folder with no files in it is there too, until it has been trashed.
+    server.seedFolder(DESIGN.id, "hollow")
+    expect(await call(T.trash, { location: "team:ws_design/hollow/" })).toMatchObject({
+      ok: true,
+      kind: "folder",
+      path: "hollow/",
+      files: 0,
     })
+    expect(server.liveFolder(DESIGN.id, "hollow")).toBeNull()
+    for (const gone of ["hollow", "none"]) {
+      expect(await call(T.trash, { location: `team:ws_design/${gone}/` })).toMatchObject({
+        ok: false,
+        code: "not_found",
+      })
+    }
   })
 
   it("says why the server refused, in words the agent can act on", async () => {
@@ -418,5 +429,12 @@ describe("writing team files", () => {
         error: expect.stringContaining("does not allow"),
       }
     )
+    server.seed(DESIGN.id, "a.txt", text("a"))
+    server.failNext(1, 409, /\/trash$/, { error: "conflict", reason: "workspace_archived" })
+    expect(await call(T.trash, { location: "team:ws_design/a.txt" })).toMatchObject({
+      ok: false,
+      code: "workspace_archived",
+      error: expect.stringContaining("archived"),
+    })
   })
 })

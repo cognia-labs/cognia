@@ -1218,7 +1218,7 @@ async function rmSub(ctx: Ctx): Promise<number> {
   if (!boolFlag(args, "recursive")) {
     throw new FilesUsageError(t("usage.rmFolder", { location: where(ws, loc.path) }))
   }
-  const trashed = await client.trashFolder(ws.id, loc.path)
+  const { trashed } = await client.trashFolder(ws.id, loc.path)
   if (ctx.json) out.json({ workspace: ws, kind: "folder", path: loc.path, trashed })
   else out.write(`${t("rm.folder", { location: where(ws, loc.path), count: trashed })}\n`)
   return FILES_EXIT.ok

@@ -40,6 +40,7 @@ const actions = {
   newCanvasDocument: jest.fn(),
   moveFolder: jest.fn(async () => {}),
   setFolderStyle: jest.fn(async () => {}),
+  purgeFolder: jest.fn(async () => {}),
 }
 jest.mock("@/hooks/files-library/use-files-actions", () => ({
   ...jest.requireActual("@/hooks/files-library/use-files-actions"),
@@ -546,6 +547,21 @@ describe("in a team files place (ADR-0262 S5)", () => {
     )
     expect(screen.getByTestId("files-restore-folder-f_write")).toBeEnabled()
     expect(screen.getByTestId("files-purge-folder-f_write")).toBeDisabled()
+  })
+
+  it("asks before a trashed folder is deleted for everyone", async () => {
+    const folder = { id: "f_old", name: "Old", path: "Old", trashedAt: 1, revision: 1 }
+    __setPortForTesting("team-files", teamPort({}, { source: { trashedFolders: [folder] } }))
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "", trash: true },
+    })
+    render(<FilesLibrary />)
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("files-purge-folder-f_old"))
+    expect(actions.purgeFolder).not.toHaveBeenCalled()
+    await user.click(await screen.findByTestId("files-delete-folder-confirm"))
+    expect(actions.purgeFolder).toHaveBeenCalledWith(folder)
+    expect(screen.queryByTestId("files-delete-folder-dialog")).not.toBeInTheDocument()
   })
 
   it("says why a key does nothing (F04)", () => {

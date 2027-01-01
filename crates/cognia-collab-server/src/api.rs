@@ -8150,7 +8150,7 @@ mod tests {
         let (status, body) = call(app(store.clone()), set("PATCH", "member")).await;
         assert_eq!((status, body["reason"].clone()), (StatusCode::CONFLICT, serde_json::json!("seat_changed")));
         assert_eq!(role(store.clone()).await, None);
-        assert_eq!(store.lapsed_seats(1_000, 10).await.unwrap().len(), 1);
+        assert_eq!(store.lapsed_seats(1_000, None, 10).await.unwrap().len(), 1);
 
         // Removed by another manager meanwhile.
         let remove = request_with_body(

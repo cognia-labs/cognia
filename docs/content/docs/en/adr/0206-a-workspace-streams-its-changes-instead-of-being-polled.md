@@ -92,6 +92,11 @@ for writes (ADR-0158).
 Frames for workspaces the reader cannot see are dropped, not redacted. Even an
 id leaks existence, and a caller with no access gets 404 everywhere else.
 
+A frame for one person is decided by the name on it, before any scope is read
+(2027-01-01): a notification, and the copy of an access request or a run grant
+that names its person. Everybody else's socket drops it without reading their
+memberships again.
+
 ### 4. The client: the feed drives the scheduler, and polling degrades
 
 A new `lib/collab/feed.ts` opens the socket through the same transport
@@ -150,7 +155,11 @@ While the feed is down, the 60 s poll resumes unchanged. The stale badge
 - **More than one server instance.** Fanning out across instances needs
   Postgres `LISTEN/NOTIFY` or an external bus. It would apply to chat and
   Canvas as much as to the feed, so it belongs to whichever ADR first needs
-  horizontal scale.
+  horizontal scale. Until then a second instance on the same database is not
+  supported, and nothing stops one: a ticket opens a stream only on the
+  instance that issued it, and a change written through one instance is not
+  announced on the other, whose clients have stopped polling. They see it on
+  focus, on reconnecting or on the next change announced there.
 - **A feed for a paired phone.** A phone using the collaboration plane talks to
   the server directly, as the desktop does. Relaying the feed through the
   companion Host is not proposed.

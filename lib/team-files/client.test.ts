@@ -261,14 +261,12 @@ describe("TeamFilesClient routes", () => {
     expect(bodyOf(sent[0])).toEqual(body)
   })
 
-  it("unwraps the version, trash-folder and token lists", async () => {
+  it("unwraps the version and token lists", async () => {
     const { client } = recording(
       json({ versions: [{ id: "tfv_1" }] }),
-      json({ trashed: 4 }),
       json({ tokens: [{ id: "tft_1" }] })
     )
     expect(await client.versions(WS, "tfe_1")).toEqual([{ id: "tfv_1" }])
-    expect(await client.trashFolder(WS, "old")).toBe(4)
     expect(await client.tokens(WS)).toEqual([{ id: "tft_1" }])
   })
 

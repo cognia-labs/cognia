@@ -12,25 +12,33 @@ use std::time::Duration;
 
 use crate::api::AppState;
 use crate::feed::{self, FeedEntity, FeedFrame};
-use crate::store::StoreError;
+use crate::store::{PurgeableWorkspace, StoreError};
+use crate::sweep_retries::SweepRetries;
 
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 const SWEEP_BATCH: usize = 20;
 
 /// One pass: every retired workspace whose grace has passed at the pass's
-/// `now`, batch by batch. Returns how many were purged. A purge that fails
-/// is logged and left for the next pass; a batch that purges nothing ends
-/// the pass, so a failing workspace cannot spin it.
-pub async fn sweep_retired_workspaces(state: &AppState) -> Result<usize, StoreError> {
+/// `now`, page by page. Returns how many were purged. One that fails is
+/// logged, left behind and tried again in a later pass, as `retries` says.
+pub async fn sweep_retired_workspaces(
+    state: &AppState,
+    retries: &mut SweepRetries<PurgeableWorkspace>,
+) -> Result<usize, StoreError> {
     let now = (state.now)();
     let mut purged = 0;
+    let mut after = None;
+    retries.begin_pass();
     loop {
-        let due = state.store.purgeable_workspaces(now, SWEEP_BATCH).await?;
-        let mut purged_here = 0;
-        for (org_id, workspace_id) in &due {
+        let mut due = state.store.purgeable_workspaces(now, after.as_ref(), SWEEP_BATCH).await?;
+        let full = due.len() == SWEEP_BATCH;
+        after = due.last().cloned();
+        due.retain(|workspace| !retries.must_wait(workspace));
+        for workspace in due {
+            let PurgeableWorkspace { org_id, workspace_id, .. } = &workspace;
             match state.store.purge_workspace(org_id, workspace_id, now).await {
                 Ok(Some(seats)) => {
-                    purged_here += 1;
+                    purged += 1;
                     for user_id in &seats {
                         state.canvas_hub.revoke_user_tickets(org_id, Some(workspace_id), user_id);
                         feed::publish(state, org_id, FeedFrame::membership(user_id, None));
@@ -44,12 +52,13 @@ pub async fn sweep_retired_workspaces(state: &AppState) -> Result<usize, StoreEr
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(%error, org = %org_id, workspace = %workspace_id, "workspace purge failed; retrying next pass");
+                    let retry_in = retries.failed(workspace.clone());
+                    tracing::warn!(%error, org = %org_id, workspace = %workspace_id, ?retry_in, "workspace purge failed");
                 }
             }
         }
-        purged += purged_here;
-        if due.len() < SWEEP_BATCH || purged_here == 0 {
+        if !full {
+            retries.end_pass();
             return Ok(purged);
         }
     }
@@ -60,9 +69,10 @@ pub fn spawn_workspace_purge_sweeper(state: AppState) -> tokio::task::JoinHandle
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut retries = SweepRetries::new(SWEEP_INTERVAL);
         loop {
             tick.tick().await;
-            match sweep_retired_workspaces(&state).await {
+            match sweep_retired_workspaces(&state, &mut retries).await {
                 Ok(0) => {}
                 Ok(purged) => tracing::info!(purged, "retired workspaces purged"),
                 Err(error) => tracing::warn!(%error, "workspace purge pass failed; retrying next interval"),
@@ -94,6 +104,10 @@ mod tests {
         );
         state.now = Arc::new(move || now);
         state
+    }
+
+    async fn sweep(store: &InMemoryStore, now: i64) -> usize {
+        sweep_retired_workspaces(&state(store.clone(), now), &mut SweepRetries::new(SWEEP_INTERVAL)).await.unwrap()
     }
 
     fn admin(now: i64) -> AuthorizationContext {
@@ -150,11 +164,11 @@ mod tests {
         assert_eq!(retired.purge_after, Some(1_000 + RETIRE_GRACE_MS));
 
         // Inside the grace nothing goes.
-        assert_eq!(sweep_retired_workspaces(&state(store.clone(), 2_000)).await.unwrap(), 0);
+        assert_eq!(sweep(&store, 2_000).await, 0);
         assert_eq!(store.workspace_state(ORG, "proj-gone").await.unwrap(), Some(WorkspaceState::Retired));
 
         let due = 1_000 + RETIRE_GRACE_MS;
-        assert_eq!(sweep_retired_workspaces(&state(store.clone(), due)).await.unwrap(), 1);
+        assert_eq!(sweep(&store, due).await, 1);
         assert_eq!(store.workspace_state(ORG, "proj-gone").await.unwrap(), None);
         assert_eq!(store.membership(ORG, "usr_member", Some("proj-gone")).await.unwrap().workspace_role, None);
         assert!(store.get_issue(ORG, "iss-gone").await.unwrap().is_none());
@@ -178,7 +192,30 @@ mod tests {
             && change.kind == crate::standing::StandingChangeKind::WorkspaceRemoved));
 
         // A second pass finds nothing.
-        assert_eq!(sweep_retired_workspaces(&state(store.clone(), due)).await.unwrap(), 0);
+        assert_eq!(sweep(&store, due).await, 0);
+    }
+
+    #[tokio::test]
+    async fn the_finder_pages_every_due_workspace_once_earliest_first() {
+        let store = seeded();
+        store.add_workspace(ORG, "proj-also", "Mars");
+        for (workspace, at) in [("proj-kept", 1_000), ("proj-gone", 2_000), ("proj-also", 2_000)] {
+            store
+                .change_workspace(ORG, workspace, WorkspaceChange { name: None, state: Some(WorkspaceState::Retired) }, admin(at))
+                .await
+                .unwrap();
+        }
+        let mut found = Vec::new();
+        while let Some(next) = store
+            .purgeable_workspaces(2_000 + RETIRE_GRACE_MS, found.last(), 1)
+            .await
+            .unwrap()
+            .pop()
+        {
+            found.push(next);
+        }
+        let ids: Vec<_> = found.iter().map(|workspace| workspace.workspace_id.as_str()).collect();
+        assert_eq!(ids, ["proj-kept", "proj-also", "proj-gone"]);
     }
 
     #[tokio::test]
@@ -189,7 +226,7 @@ mod tests {
             .await
             .unwrap();
         let due = 1_000 + RETIRE_GRACE_MS;
-        assert_eq!(store.purgeable_workspaces(due, 10).await.unwrap().len(), 1);
+        assert_eq!(store.purgeable_workspaces(due, None, 10).await.unwrap().len(), 1);
         // Restored between the finder and the purge.
         store
             .change_workspace(ORG, "proj-gone", WorkspaceChange { name: None, state: Some(WorkspaceState::Active) }, admin(due - 1))

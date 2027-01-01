@@ -7,6 +7,7 @@
 
 use tokio_postgres::Row;
 
+use crate::admission::Requirement;
 use crate::paging;
 use crate::store::{insert_authorization_audit, PgStore, StoreError, Tables};
 use crate::team_files::{
@@ -17,7 +18,7 @@ use crate::team_files_acl::{
     grant_in_memory, resource_is_live, resource_is_live_in_memory, CreateAccessRequest,
     ReviewAccessRequest, ReviewedAccessRequest, UpsertGrant,
 };
-use crate::team_files_store::{make_audit_event, AuditContext, MemoryTeamFiles};
+use crate::team_files_store::{make_audit_event, unfrozen, AuditContext, MemoryTeamFiles};
 
 /// Where a listing continues: the time a request was made, and its id.
 pub type RequestKey = (i64, String);
@@ -113,8 +114,7 @@ fn as_it_stands(tables: &Tables, request: &TeamFileAccessRequest) -> TeamFileAcc
     let files = &tables.team_files;
     let place = match request.resource_kind {
         TeamFileResourceKind::Folder => files
-            .folders
-            .get(&request.resource_id)
+            .folder_in(&request.org_id, &request.workspace_id, &request.resource_id)
             .map(|folder| (folder.path.clone(), folder.trashed_at.is_some())),
         TeamFileResourceKind::Entry => files
             .entries
@@ -211,6 +211,7 @@ pub(crate) fn mem_create(
             "request": as_it_stands(tables, existing),
         })));
     }
+    unfrozen(tables, org, ws)?;
     let request = TeamFileAccessRequest {
         id: new_id("tfar_"),
         org_id: org.to_owned(),
@@ -261,7 +262,7 @@ pub(crate) fn mem_review(
         if !resource_is_live_in_memory(&tables.team_files, org, ws, request.resource_kind, &request.resource_id) {
             return Err(unavailable(&request));
         }
-        Some(grant_in_memory(tables, &grant_for(&request, &input)))
+        Some(grant_in_memory(tables, &grant_for(&request, &input))?)
     } else {
         None
     };
@@ -301,7 +302,7 @@ const REQUEST: &str = "SELECT r.id, r.org_id, r.workspace_id, w.name AS workspac
       r.created_at, r.updated_at \
     FROM team_file_access_requests r \
     LEFT JOIN workspaces w ON w.org_id = r.org_id AND w.id = r.workspace_id \
-    LEFT JOIN team_file_folders f ON r.resource_kind = 'folder' AND f.id = r.resource_id AND f.org_id = r.org_id \
+    LEFT JOIN team_file_folders f ON r.resource_kind = 'folder' AND f.id = r.resource_id AND f.org_id = r.org_id AND f.purged_at IS NULL \
     LEFT JOIN team_file_entries e ON r.resource_kind = 'entry' AND e.id = r.resource_id AND e.org_id = r.org_id \
     LEFT JOIN team_file_grants g ON g.id = r.grant_id AND g.org_id = r.org_id";
 
@@ -470,6 +471,7 @@ impl PgStore {
                 "request": read_request(&tx, org, row.get(0)).await?,
             })));
         }
+        self.team_admit(&tx, org, ws, Requirement::Unfrozen).await?;
         let id = new_id("tfar_");
         tx.execute(
             "INSERT INTO team_file_access_requests \
@@ -833,15 +835,14 @@ mod tests {
             assert_eq!((&root["access"], &root["items"][0]["access"]), (&json!(access), &json!(access)), "{user}");
         }
         // Access given or taken back makes a held listing stale.
-        let seq = get(&state, W, VIC).await["snapshotSeq"].as_i64().unwrap();
-        let since = |extra: &str| format!("{W}?sinceSeq={seq}{extra}");
-        assert_eq!(get(&state, &since(""), VIC).await["unchanged"], true);
-        assert_eq!(get(&state, &since("&sinceAccess=read"), VIC).await["unchanged"], true);
-        let changed = get(&state, &since("&sinceAccess=write"), VIC).await;
-        assert_eq!((&changed["unchanged"], &changed["access"]), (&Value::Null, &json!("read")), "their role is another now");
+        let listed = get(&state, W, VIC).await;
+        let since = format!("{W}?since={}", listed["snapshot"].as_str().unwrap());
+        assert_eq!(get(&state, &since, VIC).await["unchanged"], true);
+        let other_role = get(&state, &since, ANN).await;
+        assert_eq!((&other_role["unchanged"], &other_role["snapshotSeq"]), (&Value::Null, &listed["snapshotSeq"]));
         let body = json!({"resourceKind": "entry", "resourceId": file, "granteeUserId": VIC, "permission": "write"});
         post(&state, &format!("{W}/grants"), LEAD, body).await;
-        assert_eq!(get(&state, &since(""), VIC).await["unchanged"], Value::Null);
+        assert_eq!(get(&state, &since, VIC).await["unchanged"], Value::Null);
         let inside = get(&state, &format!("{W}?prefix=Notes"), VIC).await;
         assert_eq!((&inside["access"], &inside["items"][0]["access"]), (&json!("read"), &json!("write")));
         assert_eq!(get(&state, &format!("{W}/entries/{file}"), VIC).await["access"], "write");

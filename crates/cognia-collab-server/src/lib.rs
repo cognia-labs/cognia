@@ -81,6 +81,7 @@ pub mod rollout;
 pub mod seat_expiry;
 pub mod seat_reminders;
 pub mod scim;
+pub mod sweep_retries;
 pub mod workspace_purge;
 pub mod notifications;
 pub(crate) mod paging;
@@ -94,6 +95,13 @@ pub mod team_files_acl;
 pub mod team_files_api;
 pub mod team_files_requests;
 pub mod team_files_store;
+
+/// The scenarios name this crate the way `tests/postgres_rls.rs` has to.
+#[cfg(test)]
+extern crate self as cognia_collab_server;
+#[cfg(test)]
+#[path = "../tests/team_files_scenarios/mod.rs"]
+mod team_files_scenarios;
 
 pub use api::{router, AppState};
 pub use store::{InMemoryStore, OperatorBootstrap, PgStore, Store};

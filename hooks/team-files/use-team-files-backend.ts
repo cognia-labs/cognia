@@ -116,6 +116,8 @@ interface Listing {
   sharedItems?: TeamFileSharedItem[]
   nextCursor?: string
   snapshotSeq?: number
+  /** Another one when the workspace's files or this person's access changed. */
+  snapshot?: string
   /** What this person may do in the folder in view. */
   access?: FilesAccess
 }
@@ -218,8 +220,14 @@ function mergeListPage(base: ListedRows, page: TeamFileListPage): ListedRows {
     folders: [...folderByKey.values()],
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
+    ...(page.snapshot !== undefined ? { snapshot: page.snapshot } : {}),
     ...(page.access !== undefined ? { access: page.access } : {}),
   }
+}
+
+/** Whether two pages were read from the same files with the same access. */
+function sameState(a: ListedRows, b: ListedRows): boolean {
+  return a.snapshotSeq === b.snapshotSeq && a.snapshot === b.snapshot
 }
 
 function mergeById<T>(base: readonly T[], next: readonly T[], idOf: (item: T) => string): T[] {
@@ -274,12 +282,7 @@ async function readPage(
     ...paging,
     ...(section.path ? { prefix: section.path } : {}),
     view,
-    ...(options.since?.snapshotSeq !== undefined
-      ? {
-          sinceSeq: options.since.snapshotSeq,
-          ...(options.since.access !== undefined ? { sinceAccess: options.since.access } : {}),
-        }
-      : {}),
+    ...(options.since?.snapshot !== undefined ? { since: options.since.snapshot } : {}),
   })
   return page.unchanged ? null : mergeListPage(base, page)
 }
@@ -304,7 +307,7 @@ async function readFromStart(
       limit: limitFor(options.wanted - rowCount(rows)),
       cursor: rows.nextCursor,
     })
-    if (!next || next.snapshotSeq !== rows.snapshotSeq) break
+    if (!next || !sameState(next, rows)) break
     rows = next
   }
   return rows
@@ -654,7 +657,7 @@ export function useTeamFilesBackend(
       const listed = shown()
       if (!listed?.nextCursor) return null
       const next = await readPage(from, listed, { limit: pageLimit, cursor: listed.nextCursor })
-      if (!next || next.snapshotSeq === listed.snapshotSeq) return next
+      if (!next || sameState(next, listed)) return next
       // Deltas cannot express removals before the cursor, so a folder that has
       // changed is read again from its start, one page deeper than on screen.
       return readFromStart(from, { pageLimit, wanted: rowCount(listed) + pageLimit })

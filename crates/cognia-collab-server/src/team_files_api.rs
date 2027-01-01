@@ -53,7 +53,7 @@ use crate::store::StoreError;
 use crate::team_files::{
     generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash,
     AccessRequestStatus, ListCursor, PathError, PinHolderKind, Precondition, ResolvedAccess, Retention,
-    TeamFileAccessLevel, TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry,
+    SearchCursor, TeamFileAccessLevel, TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry,
     TeamFileFolder, TeamFileGrant, TeamFileGrantPermission, TeamFileResourceKind,
     TeamFileSearchPage, TeamFileSettingsRow, TeamFileSharedPage, TeamFileToken, TeamFileVersion,
     TeamFileView, TokenScope, UploadMethod, DEFAULT_LIST_LIMIT, DEFAULT_MAX_QUOTA_BYTES,
@@ -822,8 +822,7 @@ struct ListParams {
     #[serde(default)]
     view: TeamFileView,
     cursor: Option<String>,
-    since_seq: Option<i64>,
-    since_access: Option<TeamFileAccessLevel>,
+    since: Option<String>,
     limit: Option<usize>,
 }
 
@@ -872,8 +871,7 @@ async fn list(
                 user_id: caller.user_id,
                 actor: Some(actor_ctx),
                 cursor,
-                since_seq: params.since_seq,
-                since_access: params.since_access,
+                since: params.since,
                 limit,
             })
             .await?,
@@ -2688,6 +2686,7 @@ async fn purge_folder(
             workspace_id,
             folder_id,
             base_revision: params.base_revision,
+            now: (state.now)(),
             audit: Some(audit),
         })
         .await?;
@@ -3110,6 +3109,14 @@ struct SearchParams {
     limit: Option<usize>,
 }
 
+fn search_cursor(raw: Option<&str>) -> Result<Option<SearchCursor>> {
+    raw.map(|raw| {
+        SearchCursor::parse(raw)
+            .ok_or_else(|| TeamFailure::BadRequest("cursor is not one this server issued".into()))
+    })
+    .transpose()
+}
+
 async fn search_workspace(
     State(state): State<AppState>,
     Path((org_id, workspace_id)): Path<(String, String)>,
@@ -3145,7 +3152,7 @@ async fn search_workspace(
             query: params.q,
             folder_id: params.folder_id,
             actor: caller.context(),
-            cursor: params.cursor,
+            cursor: search_cursor(params.cursor.as_deref())?,
             limit,
         })
         .await?;
@@ -3184,7 +3191,7 @@ async fn search_org(
             workspace_caps,
             workspace_names,
             now: (state.now)(),
-            cursor: params.cursor,
+            cursor: search_cursor(params.cursor.as_deref())?,
             limit,
         })
         .await?;
@@ -6098,10 +6105,10 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{folders_page}");
         assert_eq!(paths(&folders_page), vec!["folder:alpha"]);
 
-        // sinceSeq short-circuits when unchanged.
-        let seq = folders_page["snapshotSeq"].as_i64().unwrap();
+        // A listing that is still current is not sent again.
+        let snapshot = folders_page["snapshot"].as_str().unwrap();
         let (status, unchanged) = f
-            .call("GET", &format!("?sinceSeq={seq}"), &member, Value::Null)
+            .call("GET", &format!("?since={snapshot}"), &member, Value::Null)
             .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(unchanged["unchanged"], true);
@@ -6943,20 +6950,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_with_me_refuses_a_cursor_it_did_not_make() {
+    async fn shared_with_me_and_search_refuse_a_cursor_they_did_not_make() {
         let f = Fixture::new();
-        let response = crate::router(f.state.clone())
-            .oneshot(
-                Request::builder()
-                    .uri(format!(
-                        "/v1/orgs/{ORG}/team-files/shared-with-me?cursor=nonsense"
-                    ))
-                    .header("authorization", f.grant(OUTSIDER))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        for (who, path) in [
+            (OUTSIDER, "team-files/shared-with-me?cursor=nonsense".to_owned()),
+            (MEMBER, "team-files/search?q=plan&cursor=e:w:plan".to_owned()),
+            (MEMBER, format!("workspaces/{WS}/team-files/search?q=plan&cursor=e:w:plan")),
+        ] {
+            let request = Request::builder()
+                .uri(format!("/v1/orgs/{ORG}/{path}"))
+                .header("authorization", f.grant(who))
+                .body(Body::empty())
+                .unwrap();
+            let response = crate::router(f.state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        }
     }
 }

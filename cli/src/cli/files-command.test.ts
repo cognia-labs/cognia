@@ -433,6 +433,21 @@ describe("filesCommand", () => {
       expect((await run(["rm", "team:Design/none"])).code).toBe(FILES_EXIT.notFound)
     })
 
+    it("treats a folder with nothing in it as the folder it is", async () => {
+      server.seedFolder(DESIGN, "Empty")
+      expect((await run(["stat", "team:Design/empty"])).code).toBe(FILES_EXIT.ok)
+      server.seed(DESIGN, "a.txt", bytes("a"))
+      await run(["mv", "team:Design/a.txt", "team:Design/Empty"])
+      expect(server.live(DESIGN, "Empty/a.txt")).not.toBeNull()
+
+      server.seedFolder(DESIGN, "Bare")
+      expect((await run(["rm", "team:Design/Bare"])).code).toBe(FILES_EXIT.usage)
+      const gone = await run(["rm", "team:Design/Bare", "--recursive", "--json"])
+      expect(gone.code).toBe(FILES_EXIT.ok)
+      expect(JSON.parse(gone.out())).toMatchObject({ kind: "folder", path: "Bare", trashed: 0 })
+      expect((await run(["rm", "team:Design/Bare", "--recursive"])).code).toBe(FILES_EXIT.notFound)
+    })
+
     it("lists versions with the current one marked", async () => {
       server.seed(DESIGN, "a.txt", bytes("v1"))
       server.seed(DESIGN, "a.txt", bytes("v2!"))

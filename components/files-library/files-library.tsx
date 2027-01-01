@@ -28,7 +28,7 @@
  * branch on which backend they draw.
  */
 
-import { useCallback, useMemo } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -52,7 +52,12 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { isFilesLens } from "@/lib/files-library/deep-link"
-import { capabilitiesFor, heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
+import {
+  capabilitiesFor,
+  heldBackOf,
+  type FilesHeldBack,
+  type FilesTrashedFolder,
+} from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { settingsHref } from "@/lib/settings/deep-link"
 import {
@@ -81,6 +86,7 @@ import { FilesRemoteNotice } from "./files-remote-notice"
 import { FilesSidebar } from "./files-sidebar"
 import { FilesTemplateStrip } from "./files-template-strip"
 import { FilesToolbar } from "./files-toolbar"
+import { FilesFolderDeleteDialog } from "./files-trash-dialogs"
 import { FilesMobileLibrary } from "./mobile/files-mobile-library"
 
 export { FILES_PAGE_SIZE } from "@/hooks/files-library/use-files-page"
@@ -137,6 +143,7 @@ function FilesLibraryBody() {
   // Mounted with the page, not the bar: a selection cleared while a zip is
   // being read must not answer its question with a no.
   const zipConfirm = useFilesZipConfirm()
+  const [folderToDelete, setFolderToDelete] = useState<FilesTrashedFolder | null>(null)
   const {
     entries,
     folders,
@@ -410,7 +417,7 @@ function FilesLibraryBody() {
                             className="h-7 px-2 text-xs text-destructive hover:text-destructive"
                             disabled={deleteHeldBack !== null}
                             title={deleteHeldBack ? heldBackHint(deleteHeldBack) : undefined}
-                            onClick={() => void actions.purgeFolder(folder)}
+                            onClick={() => setFolderToDelete(folder)}
                             aria-label={t("trash.deleteFolderForever")}
                             data-testid={`files-purge-folder-${folder.id}`}
                           >
@@ -538,6 +545,11 @@ function FilesLibraryBody() {
         folders={folders}
         actions={actions}
         onDeleted={selection.clear}
+      />
+      <FilesFolderDeleteDialog
+        folder={folderToDelete}
+        actions={actions}
+        onClose={() => setFolderToDelete(null)}
       />
       {zipConfirm.dialog}
     </FilesDndProvider>

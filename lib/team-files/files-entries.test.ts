@@ -194,6 +194,12 @@ describe("teamFilesErrorCode", () => {
     expect(teamFilesErrorCode(failure("conflict", "folder_clash"))).toBe("team_files_folder_clash")
     expect(teamFilesErrorCode(failure("conflict", "into_itself"))).toBe("team_files_into_itself")
     expect(teamFilesErrorCode(failure("conflict", "pinned"))).toBe("team_files_pinned")
+    expect(teamFilesErrorCode(failure("conflict", "workspace_archived"))).toBe(
+      "team_files_workspace_archived"
+    )
+    expect(teamFilesErrorCode(failure("conflict", "workspace_retired"))).toBe(
+      "team_files_workspace_retired"
+    )
     expect(teamFilesErrorCode(failure("conflict", "access_request_exists"))).toBe(
       "team_files_access_request_exists"
     )
