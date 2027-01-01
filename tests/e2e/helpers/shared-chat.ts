@@ -18,6 +18,12 @@ export interface CollabScenario {
   requests: Array<{ method: string; pathname: string; body: unknown }>
 }
 
+interface EventInput {
+  kind: string
+  payload: Record<string, unknown>
+  operationId: string
+}
+
 function json(route: Route, body: unknown, status = 200) {
   return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) })
 }
@@ -100,6 +106,23 @@ export async function installCollabScenario(
     scenario.sockets.add(socket)
     socket.onClose(() => scenario.sockets.delete(socket))
   })
+  const append = (input: EventInput) => {
+    scenario.sequence += 1
+    const event = {
+      id: `event-${scenario.sequence}`,
+      sessionId: "shared-e2e",
+      sequence: scenario.sequence,
+      kind: input.kind,
+      actor: { kind: "human", id: userId },
+      payload: input.payload,
+      createdAt: Date.now(),
+      operationId: input.operationId,
+    }
+    scenario.events.push(event)
+    for (const socket of scenario.sockets) socket.send(JSON.stringify(event))
+    return event
+  }
+
   await page.route(`${BASE_URL}/**`, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -194,22 +217,12 @@ export async function installCollabScenario(
     if (method === "GET" && /\/chat-sessions\/shared-e2e$/.test(url.pathname)) {
       return json(route, scenario.session)
     }
-    if (url.pathname.endsWith("/events") && method === "POST") {
-      scenario.sequence += 1
-      const input = body as { kind: string; payload: Record<string, unknown>; operationId: string }
-      const event = {
-        id: `event-${scenario.sequence}`,
-        sessionId: "shared-e2e",
-        sequence: scenario.sequence,
-        kind: input.kind,
-        actor: { kind: "human", id: userId },
-        payload: input.payload,
-        createdAt: Date.now(),
-        operationId: input.operationId,
-      }
-      scenario.events.push(event)
-      for (const socket of scenario.sockets) socket.send(JSON.stringify(event))
-      return json(route, event, 201)
+    if (url.pathname.endsWith("/events") && method === "POST")
+      return json(route, append(body as EventInput), 201)
+    if (url.pathname.endsWith("/import") && method === "POST") {
+      if (scenario.session?.status !== "importing")
+        return json(route, { code: "CONFLICT", message: "The room is already open" }, 409)
+      return json(route, (body as { events: EventInput[] }).events.map(append), 201)
     }
 
     if (url.pathname.endsWith("/members") && method === "GET") {

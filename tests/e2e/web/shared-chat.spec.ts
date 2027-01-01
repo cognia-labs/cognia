@@ -69,6 +69,23 @@ async function selectFullHistory(page: Page) {
   await expect(fullHistory).toBeChecked()
 }
 
+/** Asks for the review, which is what shows the history that would go. */
+async function reviewFullHistory(page: Page) {
+  await selectFullHistory(page)
+  await page.getByRole("button", { name: /convert and share/i }).click()
+  const review = page.getByRole("alertdialog", { name: "Share the full history?" })
+  await expect(review).toBeVisible()
+  return review
+}
+
+async function shareFullHistory(page: Page) {
+  const review = await reviewFullHistory(page)
+  await review.getByRole("button", { name: "Share history", exact: true }).click()
+  await expect(
+    page.getByRole("button", { name: "Open shared conversation controls" })
+  ).toBeVisible()
+}
+
 test.describe("web — shared AI chat", () => {
   let scenario: CollabScenario
   test.beforeEach(async ({ page }) => {
@@ -86,12 +103,11 @@ test.describe("web — shared AI chat", () => {
   })
 
   test("@critical imports full history only after explicit confirmation", async ({ page }) => {
-    await selectFullHistory(page)
-    await expect(page.getByText(/2 messages and 0 attachments/i)).toBeVisible()
-    await expect(page.getByText(/Everyone invited later can read the full history/i)).toBeVisible()
+    const review = await reviewFullHistory(page)
+    await expect(review.getByText(/2 messages and 0 attachments/i)).toBeVisible()
     expect(scenario.session).toBeNull()
     expect(scenario.events).toHaveLength(0)
-    await page.getByRole("button", { name: /convert and share/i }).click()
+    await review.getByRole("button", { name: "Share history", exact: true }).click()
     await expect
       .poll(() => scenario.events.filter((event) => event.kind === "message.created").length)
       .toBe(2)
@@ -109,11 +125,7 @@ test.describe("web — shared AI chat", () => {
   test("@critical manages Guest, queue, and high-risk approval from the shared drawer", async ({
     page,
   }) => {
-    await selectFullHistory(page)
-    await page.getByRole("button", { name: /convert and share/i }).click()
-    await expect(
-      page.getByRole("button", { name: "Open shared conversation controls" })
-    ).toBeVisible()
+    await shareFullHistory(page)
     await reloadIntoConversation(page, "Private history before sharing")
     await openTaskSummary(page)
 
@@ -136,6 +148,8 @@ test.describe("web — shared AI chat", () => {
       .getByRole("region", { name: "Members (2)" })
       .getByRole("button", { name: "Remove", exact: true })
       .click()
+    const confirm = page.getByRole("alertdialog", { name: "Remove External Reviewer?" })
+    await confirm.getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByText("External Reviewer")).toHaveCount(0)
   })
 })
@@ -145,11 +159,7 @@ test("@critical ordinary Send persists once and Request AI references that messa
 }) => {
   const scenario = await installCollabScenario(page)
   await configureStandaloneChat(page)
-  await selectFullHistory(page)
-  await page.getByRole("button", { name: /convert and share/i }).click()
-  await expect(
-    page.getByRole("button", { name: "Open shared conversation controls" })
-  ).toBeVisible()
+  await shareFullHistory(page)
   const composer = page.getByRole("textbox", { name: /message/i }).first()
   await composer.fill("Discuss before asking AI")
   await composer.press("Enter")
@@ -188,11 +198,7 @@ test("@critical a second participant joins by invitation and receives the first 
 }) => {
   const scenario = await installCollabScenario(page)
   await configureStandaloneChat(page)
-  await selectFullHistory(page)
-  await page.getByRole("button", { name: /convert and share/i }).click()
-  await expect(
-    page.getByRole("button", { name: "Open shared conversation controls" })
-  ).toBeVisible()
+  await shareFullHistory(page)
   const otherContext = await browser.newContext({
     baseURL: new URL(page.url()).origin,
     locale: "en-US",

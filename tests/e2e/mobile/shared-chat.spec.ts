@@ -54,6 +54,10 @@ test.describe("mobile — shared AI chat", () => {
     await expect(page.getByText(/This device reports no network connection/)).toHaveCount(0)
     expect(scenario.events).toHaveLength(0)
     await convert.click()
+    const review = page.getByRole("alertdialog", { name: "Share the full history?" })
+    await expect(review.getByText(/2 messages and 0 attachments/i)).toBeVisible()
+    expect(scenario.events).toHaveLength(0)
+    await review.getByRole("button", { name: "Share history", exact: true }).click()
     await expect
       .poll(() => scenario.events.filter((event) => event.kind === "message.created").length)
       .toBe(2)
