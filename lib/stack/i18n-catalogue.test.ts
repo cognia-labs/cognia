@@ -18,7 +18,7 @@ import { MERGE_BLOCK_REASONS } from "./merge"
 import { STACK_PROBLEM_KINDS, STACK_REMEDIES } from "./validate"
 
 /** Every non-ready forge, as the panel keys them. Mirrors `StackForge`. */
-const FORGE_UNAVAILABLE = ["noRemote", "unsupportedHost", "noCredential"] as const
+const FORGE_UNAVAILABLE = ["noRemote", "splitRemote", "unsupportedHost", "noCredential"] as const
 
 const LOCALES = ["en", "zh-CN"] as const
 

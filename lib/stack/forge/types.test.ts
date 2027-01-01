@@ -17,6 +17,8 @@ describe("forge state unions", () => {
     expect(FORGE_CI_STATES).toContain("unknown")
     // And the gate must keep treating them as opposites.
     const base: ForgeObservation = {
+      headSha: "h",
+      baseBranch: "main",
       ci: "none",
       review: "none",
       mergeable: true,
@@ -45,7 +47,7 @@ describe("forge state unions", () => {
 
   it("has a decision for every CI state, so none falls through the gate", () => {
     const seen = FORGE_CI_STATES.map((ci) =>
-      mergeBlockReason({ ci, review: "none", mergeable: true, conflict: false, merged: false })
+      mergeBlockReason({ ci, review: "none", mergeable: true, conflict: false })
     )
     // Exactly the two clean states pass; the other three each name a reason.
     expect(seen.filter((reason) => reason === null)).toHaveLength(2)
@@ -54,7 +56,7 @@ describe("forge state unions", () => {
 
   it("has a decision for every review state", () => {
     const seen = FORGE_REVIEW_STATES.map((review) =>
-      mergeBlockReason({ ci: "passing", review, mergeable: true, conflict: false, merged: false })
+      mergeBlockReason({ ci: "passing", review, mergeable: true, conflict: false })
     )
     expect(seen).toEqual([null, "changesRequested", "reviewRequired", null])
   })

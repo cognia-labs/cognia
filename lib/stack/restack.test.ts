@@ -79,6 +79,21 @@ describe("restackStack", () => {
     expect(injected.restack).toHaveBeenCalledWith("/repos/app", "release/2", ["me/a", "me/b"])
   })
 
+  it("moves a stack that is fine where it is when it is given a new base", async () => {
+    // What is recorded holds for the recorded trunk, and says nothing about
+    // whether the layers are on this one.
+    const injected = deps({
+      validate: jest.fn(async () => [
+        state({ branch: "me/a", parent: "main" }),
+        state({ branch: "me/b", parent: "me/a" }),
+      ]),
+    })
+    expect((await restackStack({ stack: STACK }, injected)).status).toBe("upToDate")
+    const moved = await restackStack({ stack: STACK, onto: "5quashed" }, injected)
+    expect(moved.status).toBe("restacked")
+    expect(injected.restack).toHaveBeenCalledWith("/repos/app", "5quashed", ["me/a", "me/b"])
+  })
+
   it("refuses, with the remedy, when a restack cannot fix the problem", async () => {
     // Offering a button that cannot work teaches people the button is broken.
     const injected = deps({
@@ -147,7 +162,9 @@ describe("restackStack", () => {
 
     const withRemote = deps()
     const result = await restackStack({ stack: STACK, remote: "origin" }, withRemote)
-    expect(withRemote.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/b"])
+    expect(withRemote.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/b"], {
+      "me/b": "b".repeat(40),
+    })
     if (result.status !== "restacked") throw new Error("unreachable")
     expect(result.pushed?.forceIfIncludes).toBe(true)
   })
@@ -159,7 +176,7 @@ describe("restackStack", () => {
     const injected = deps({
       push: jest.fn(async () => {
         order.push("push")
-        return { pushed: ["me/b"], forceIfIncludes: true }
+        return { pushed: ["me/b"], unchanged: [], atomic: true, forceIfIncludes: true }
       }),
     })
     await restackStack(

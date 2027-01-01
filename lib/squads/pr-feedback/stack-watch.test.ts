@@ -143,6 +143,10 @@ function harness(over: Partial<StackPrWatchDeps> = {}) {
     deleteTask: jest.fn(),
     comment: jest.fn(),
     liveRun: async () => undefined,
+    limitsOf: async () => ({
+      authority: { schemaVersion: 1, caps: "explicit-v1", tools: {} },
+      permissionCeiling: { permissionMode: "plan" },
+    }),
     getRun: jest.fn(async () => ({ status: "running" })),
     mintRunId: () => "run-2",
     start: jest.fn(async () => ({ started: true }) as never),
@@ -161,7 +165,12 @@ function harness(over: Partial<StackPrWatchDeps> = {}) {
       return unsubscribe
     },
     resolveRepo: async () =>
-      ({ fullName: "acme/repo", defaultBranch: "main", defaultBranchExists: true }) as never,
+      ({
+        fullName: "acme/repo",
+        remote: "origin",
+        defaultBranch: "main",
+        defaultBranchExists: true,
+      }) as never,
     resolveOctokit: async () => ({ request: jest.fn() }) as never,
     fetch: jest.fn(async (_kit, _repo, ref) => {
       const value = facts[(ref as { number: number }).number]!

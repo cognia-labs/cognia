@@ -7,17 +7,20 @@
  * Kept apart from {@link useStacks} because the two have different costs. The
  * local half is a handful of `git config` reads and runs every time the panel
  * opens; this half shells out for a credential and then makes one API call per
- * branch. So nothing here happens until the user asks for it — the forge is
- * resolved on the first publish or merge and reused for the rest of the
- * session, and a repository nobody publishes from never pays for any of it.
+ * branch. So nothing here happens until the user asks for it, and a repository
+ * nobody publishes from never pays for any of it.
  *
- * # Push, then publish
+ * The forge is resolved again for each publish and merge. Remotes and accounts
+ * change while the panel is open, and a remembered answer would write to the
+ * repository a remote used to name, or keep saying "no credential" after one
+ * was connected.
  *
- * `publishStack` opens pull requests; it does not push. A pull request for a
- * branch the remote has never seen is rejected, and — worse — a stack that was
- * restacked but not pushed publishes pull requests whose diffs are the old
- * commits. So publishing pushes the whole stack first, with the lease
- * `git_stack_push` applies, and only then walks the layers.
+ * # What is pushed is what was checked
+ *
+ * `publishStack` pushes the layers once nothing can refuse any more, and only
+ * then opens pull requests. The layers are read right before, and the push is
+ * bound to the tips that were read, so a branch that moved since the list was
+ * drawn stops the publish instead of going out unchecked.
  *
  * # The note is best effort
  *
@@ -31,49 +34,55 @@
  *
  * Publish and land are a person's buttons, so the outbound policy never holds
  * them (ADR-0239); each records a human receipt for the repository
- * before it writes (`recordHumanGithubWrite`).
+ * before it writes (`recordHumanGithubWrite`). The Git half goes through
+ * `personStackGit` for the same reason.
  */
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useCallback, useRef, useState } from "react"
 
+import { gitStackValidate } from "@/lib/git/commands"
 import { openStackForge, type StackForge } from "@/lib/stack/forge-session"
-import type { Stack, StackPullRequest } from "@/lib/stack/model"
+import type { ForgePullRequest } from "@/lib/stack/forge/types"
+import type { Stack } from "@/lib/stack/model"
 import { mergeStack, type MergeStackResult } from "@/lib/stack/merge"
-import { attachPullRequests } from "@/lib/stack/discover"
+import { lookUpPullRequests } from "@/lib/stack/discover"
+import { personStackGit } from "@/lib/stack/person-git"
 import { publishStack, type PublishStackResult } from "@/lib/stack/publish"
-import { restackNoteBody, type RestackAnnouncement } from "@/lib/stack/restack"
+import { restackNoteBody, restackStack, type RestackAnnouncement } from "@/lib/stack/restack"
+import { validateStack, type StackVerdict } from "@/lib/stack/validate"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import { repositoryOnHost } from "@/lib/policy/action-review/outbound-targets"
-import type { GitStackPushOutcome } from "@cognia/plugin-contract/types/git/index"
+import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
 
 /** A forge that is anything other than usable. */
 export type StackForgeUnavailable = Exclude<StackForge, { status: "ready" }>
 
 export type StackForgeOutcome =
   | { kind: "unavailable"; forge: StackForgeUnavailable }
-  | { kind: "published"; result: PublishStackResult; pushed: GitStackPushOutcome }
+  /** A layer moved since the list was read. Nothing was written. */
+  | { kind: "notReady"; verdict: StackVerdict }
+  | { kind: "published"; result: PublishStackResult }
   | { kind: "merged"; result: MergeStackResult }
 
 export interface UseStackForgeDeps {
   open(repositoryRoot: string): Promise<StackForge>
-  push(repositoryRoot: string, remote: string, branches: string[]): Promise<GitStackPushOutcome>
+  validate(repositoryRoot: string, branches: string[]): Promise<GitStackLayerState[]>
+  git: Pick<typeof personStackGit, "push" | "restack" | "setParent" | "fetch">
   publish: typeof publishStack
   merge: typeof mergeStack
-  attach: typeof attachPullRequests
+  lookUp: typeof lookUpPullRequests
   record: typeof recordHumanGithubWrite
 }
 
 const DEFAULT_DEPS: UseStackForgeDeps = {
   open: (repositoryRoot) =>
     openStackForge(repositoryRoot, undefined, { localAuthorization: LOCAL_PERSON_RUN }),
-  push: async (repositoryRoot, remote, branches) => {
-    const { gitStackPush } = await import("@/lib/git/commands")
-    return gitStackPush(repositoryRoot, remote, branches)
-  },
+  validate: gitStackValidate,
+  git: personStackGit,
   publish: publishStack,
   merge: mergeStack,
-  attach: attachPullRequests,
+  lookUp: lookUpPullRequests,
   record: recordHumanGithubWrite,
 }
 
@@ -83,7 +92,7 @@ export interface UseStackForgeResult {
   /** Id of the stack currently being published or merged. */
   busy: string | null
   /** Pull request per branch, for every layer anything has looked up. */
-  pullRequests: Record<string, StackPullRequest>
+  pullRequests: Record<string, ForgePullRequest>
   publish: (stack: Stack) => Promise<StackForgeOutcome>
   merge: (stack: Stack) => Promise<StackForgeOutcome>
   /**
@@ -97,7 +106,7 @@ export interface UseStackForgeResult {
 }
 
 /** Stable empty map, so a repository with nothing attached does not re-render. */
-const EMPTY_PULL_REQUESTS: Record<string, StackPullRequest> = {}
+const EMPTY_PULL_REQUESTS: Record<string, ForgePullRequest> = {}
 
 function branchesOf(stack: Stack): string[] {
   return [...stack.layers]
@@ -119,12 +128,11 @@ export function useStackForge(
   const [session, setSession] = useState<{ root: string; forge: StackForge } | null>(null)
   const [attached, setAttached] = useState<{
     root: string
-    pullRequests: Record<string, StackPullRequest>
+    pullRequests: Record<string, ForgePullRequest>
   }>({ root: "", pullRequests: {} })
 
-  // The resolved forge is also read from a callback that must not re-create
-  // itself when it changes — `announce` is handed to a restack already in
-  // flight.
+  // Also read from a callback that must not re-create itself when it changes:
+  // `announce` is handed to a restack already in flight.
   const forgeRef = useRef<{ root: string; forge: StackForge } | null>(null)
   const pendingRef = useRef<{ root: string; promise: Promise<StackForge> } | null>(null)
 
@@ -133,7 +141,6 @@ export function useStackForge(
 
   const ensure = useCallback(async (): Promise<StackForge | null> => {
     if (!root) return null
-    if (forgeRef.current?.root === root) return forgeRef.current.forge
     const resolved: UseStackForgeDeps = { ...DEFAULT_DEPS, ...deps }
     // One resolution at a time: two buttons pressed together would otherwise
     // each shell out for a credential.
@@ -153,7 +160,7 @@ export function useStackForge(
   }, [root, deps])
 
   const remember = useCallback(
-    (found: Record<string, StackPullRequest>) => {
+    (found: Record<string, ForgePullRequest>) => {
       setAttached((previous) =>
         previous.root === root
           ? { root, pullRequests: { ...previous.pullRequests, ...found } }
@@ -165,31 +172,39 @@ export function useStackForge(
 
   const publish = useCallback(
     async (stack: Stack): Promise<StackForgeOutcome> => {
-      const opened = await ensure()
-      if (!opened) return { kind: "unavailable", forge: { status: "noRemote" } }
-      if (opened.status !== "ready") return { kind: "unavailable", forge: opened }
+      const resolved: UseStackForgeDeps = { ...DEFAULT_DEPS, ...deps }
       setBusy(stack.id)
       try {
-        const resolved: UseStackForgeDeps = { ...DEFAULT_DEPS, ...deps }
-        await resolved.record({
-          targets: [repositoryOnHost(opened.repository, opened.host)],
-          operation: "github.publishStack",
-          surface: "stack-panel",
-        })
-        const pushed = await resolved.push(root, opened.remote, branchesOf(stack))
+        const opened = await ensure()
+        if (!opened) return { kind: "unavailable", forge: { status: "noRemote" } }
+        if (opened.status !== "ready") return { kind: "unavailable", forge: opened }
+        const branches = branchesOf(stack)
+        const states = await resolved.validate(root, branches)
+        const verdict = validateStack({ stack, states })
+        if (!verdict.ok) return { kind: "notReady", verdict }
+        const heads = new Map(states.map((state) => [state.branch, state.head ?? ""]))
         const result = await resolved.publish({
           stack,
           repository: opened.repository,
           adapter: opened.adapter,
+          heads,
+          push: async () => {
+            await resolved.record({
+              targets: [repositoryOnHost(opened.repository, opened.host)],
+              operation: "github.publishStack",
+              surface: "stack-panel",
+            })
+            return resolved.git.push(root, opened.remote, branches, Object.fromEntries(heads))
+          },
         })
-        if (result.status === "published") {
+        if (result.status === "published" || result.status === "interrupted") {
           remember(
             Object.fromEntries(
               result.layers.map((entry) => [entry.layer.branch, entry.pullRequest])
             )
           )
         }
-        return { kind: "published", result, pushed }
+        return { kind: "published", result }
       } finally {
         setBusy(null)
       }
@@ -199,21 +214,20 @@ export function useStackForge(
 
   const merge = useCallback(
     async (stack: Stack): Promise<StackForgeOutcome> => {
-      const opened = await ensure()
-      if (!opened) return { kind: "unavailable", forge: { status: "noRemote" } }
-      if (opened.status !== "ready") return { kind: "unavailable", forge: opened }
+      const resolved: UseStackForgeDeps = { ...DEFAULT_DEPS, ...deps }
       setBusy(stack.id)
       try {
-        const resolved: UseStackForgeDeps = { ...DEFAULT_DEPS, ...deps }
-        // Looked up fresh rather than taken from the map: merging acts on
-        // whichever pull request is open right now, and a number cached from
-        // earlier in the session outlives somebody closing it.
-        const withPulls = await resolved.attach(stack, opened.repository, opened.adapter)
+        const opened = await ensure()
+        if (!opened) return { kind: "unavailable", forge: { status: "noRemote" } }
+        if (opened.status !== "ready") return { kind: "unavailable", forge: opened }
+        // For the links in the list only. Landing looks each layer up itself,
+        // at the moment it is that layer's turn.
+        const found = await resolved.lookUp(stack, opened.repository, opened.adapter)
         remember(
           Object.fromEntries(
-            withPulls.layers
-              .filter((layer) => layer.pullRequest)
-              .map((layer) => [layer.branch, layer.pullRequest!])
+            [...found].flatMap(([branch, match]) =>
+              match.kind === "found" ? [[branch, match.pullRequest] as const] : []
+            )
           )
         )
         await resolved.record({
@@ -221,12 +235,21 @@ export function useStackForge(
           operation: "github.mergeStack",
           surface: "stack-panel",
         })
-        const result = await resolved.merge({
-          stack: withPulls,
-          repository: opened.repository,
-          adapter: opened.adapter,
-          remote: opened.remote,
-        })
+        const result = await resolved.merge(
+          {
+            stack,
+            repository: opened.repository,
+            adapter: opened.adapter,
+            remote: opened.remote,
+          },
+          {
+            validate: resolved.validate,
+            fetch: resolved.git.fetch,
+            setParent: resolved.git.setParent,
+            restack: (input) =>
+              restackStack(input, { ...resolved.git, validate: resolved.validate }),
+          }
+        )
         return { kind: "merged", result }
       } finally {
         setBusy(null)

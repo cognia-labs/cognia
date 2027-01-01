@@ -64,9 +64,16 @@ async function setup(over: Partial<StackUpdateDeps> = {}) {
       heads.c = "c2"
       return { status: "restacked", updates: [] } as unknown as RestackStackResult
     }),
-    push: jest.fn(async (_root: string, _remote: string, _branches: string[]) => {
-      order.push("push")
-    }),
+    push: jest.fn(
+      async (
+        _root: string,
+        _remote: string,
+        _branches: string[],
+        _expectedHeads: Record<string, string>
+      ) => {
+        order.push("push")
+      }
+    ),
     plan: jest.fn(async () => ({
       decision: { action: "allow" },
       targets: [],
@@ -103,7 +110,9 @@ describe("publishStackUpdate (R08)", () => {
         ],
       }),
     })
-    expect(deps.push.mock.calls).toEqual([["/repo", "upstream", ["a", "b", "c"]]])
+    expect(deps.push.mock.calls).toEqual([
+      ["/repo", "upstream", ["a", "b", "c"], { a: "a2", b: "b2", c: "c2" }],
+    ])
     // Nobody approved these commits.
     expect(await node("layer-b")).toMatchObject({ headSha: "b2", status: "ci_pending" })
     expect((await node("layer-b"))?.approvedHeadSha).toBeUndefined()

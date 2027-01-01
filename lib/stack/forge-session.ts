@@ -19,7 +19,10 @@
  * The remote is part of the answer. Publishing a stack means pushing its
  * branches first, and pushing them to a different remote than the one the pull
  * requests were resolved from opens pull requests against branches that do not
- * exist.
+ * exist. For the same reason the repository is read from where a push to that
+ * remote goes, and a remote that fetches from one repository and pushes to
+ * another is refused: the trunk would be in the first and the layers in the
+ * second.
  */
 
 import type { GitRemote } from "@cognia/plugin-contract/types/git/index"
@@ -43,6 +46,8 @@ export type StackForge =
     }
   /** No remote, or none that names a host. */
   | { status: "noRemote" }
+  /** One remote, two repositories: it fetches from `fetch` and pushes to `push`. */
+  | { status: "splitRemote"; remote: string; fetch: string; push: string }
   /** A real host with no adapter — GitLab, Gitea, GitHub Enterprise. */
   | { status: "unsupportedHost"; host: string; remote: string }
   /** The forge is known; there is no usable credential for it. */
@@ -112,15 +117,28 @@ export async function openStackForge(
   credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
 ): Promise<StackForge> {
   const resolved: StackForgeDeps = { ...DEFAULT_DEPS, ...deps }
-  const remotes = await resolved.remotes(repositoryRoot).catch(() => [] as GitRemote[])
+  const remotes = await resolved.remotes(repositoryRoot)
   const remote = pickForgeRemote(remotes)
   if (!remote) return { status: "noRemote" }
 
   // A failure to enumerate accounts is not a reason to refuse a github.com
   // remote: the empty list still recognises the public host.
   const hosts = await resolved.hosts().catch(() => [] as GithubHost[])
-  const parsed = parseForgeRemote(remote.fetchUrl || remote.pushUrl || "", hosts)
+  const fetchUrl = remote.fetchUrl?.trim() || remote.pushUrl?.trim() || ""
+  const pushUrl = remote.pushUrl?.trim() || fetchUrl
+  const parsed = parseForgeRemote(pushUrl, hosts)
   if (!parsed) return { status: "noRemote" }
+  const fetched = pushUrl === fetchUrl ? parsed : parseForgeRemote(fetchUrl, hosts)
+  const nameOf = (found: typeof fetched) =>
+    found?.forge === "github" ? `${found.host.id}/${found.fullName}` : (found?.host ?? fetchUrl)
+  if (nameOf(parsed).toLowerCase() !== nameOf(fetched).toLowerCase()) {
+    return {
+      status: "splitRemote",
+      remote: remote.name,
+      fetch: nameOf(fetched),
+      push: nameOf(parsed),
+    }
+  }
   if (parsed.forge !== "github") {
     return { status: "unsupportedHost", host: parsed.host, remote: remote.name }
   }

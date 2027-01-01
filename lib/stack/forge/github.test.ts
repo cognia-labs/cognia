@@ -112,17 +112,72 @@ describe("createGithubStackAdapter", () => {
         {
           number: 7,
           html_url: "https://github.com/octo/app/pull/7",
+          state: "open",
+          merge_commit_sha: "test-merge",
           base: { ref: "me/a" },
-          head: { sha: "abc" },
+          head: { sha: "abc", ref: "me/b" },
         },
       ],
     }))
-    const found = await createGithubStackAdapter({ octokit: api }).findByBranch("octo/app", "me/b")
-    expect(found).toEqual({
-      number: 7,
-      url: "https://github.com/octo/app/pull/7",
-      baseBranch: "me/a",
-      headSha: "abc",
+    const found = await createGithubStackAdapter({ octokit: api }).listByBranch("octo/app", "me/b")
+    expect(found).toEqual([
+      {
+        number: 7,
+        url: "https://github.com/octo/app/pull/7",
+        baseBranch: "me/a",
+        headSha: "abc",
+        state: "open",
+      },
+    ])
+  })
+
+  it("lists every pull request of the branch, and no other branch's", async () => {
+    const row = (number: number, over: Record<string, unknown>) => ({
+      number,
+      base: { ref: "main" },
+      head: { sha: `h${number}`, ref: "me/b" },
+      state: "closed",
+      ...over,
+    })
+    const api = octokit(() => ({
+      status: 200,
+      data: [
+        row(9, { state: "open" }),
+        row(8, { merged_at: "2026-12-01T00:00:00Z", merge_commit_sha: "landed" }),
+        row(7, {}),
+        row(6, { head: { sha: "h6", ref: "me/other" } }),
+      ],
+    }))
+    const found = await createGithubStackAdapter({ octokit: api }).listByBranch("octo/app", "me/b")
+    expect(found.map(({ number, state, mergeSha }) => [number, state, mergeSha])).toEqual([
+      [9, "open", undefined],
+      [8, "merged", "landed"],
+      [7, "closed", undefined],
+    ])
+    expect(api.calls[0]!.params).toMatchObject({ head: "octo:me/b", state: "all" })
+  })
+
+  it("lands the checked head and base, and names why GitHub did not", async () => {
+    const pull = { state: "open", merged: false, head: { sha: "abc" }, base: { ref: "main" } }
+    const target = { headSha: "abc", baseBranch: "main", method: "squash" } as const
+    const api = octokit((route) =>
+      route.startsWith("PUT ")
+        ? { status: 200, data: { merged: true, sha: "m1" } }
+        : { status: 200, data: pull }
+    )
+    await expect(
+      createGithubStackAdapter({ octokit: api }).merge("octo/app", 7, target)
+    ).resolves.toEqual({ mergeSha: "m1" })
+    expect(api.calls.find((call) => call.route.startsWith("PUT "))!.params).toMatchObject({
+      sha: "abc",
+      merge_method: "squash",
+    })
+    const moved = createGithubStackAdapter({
+      octokit: octokit(() => ({ status: 200, data: { ...pull, head: { sha: "later" } } })),
+    })
+    await expect(moved.merge("octo/app", 7, target)).rejects.toMatchObject({
+      name: "ForgeMergeRefusedError",
+      reason: "headMoved",
     })
   })
 
@@ -130,8 +185,8 @@ describe("createGithubStackAdapter", () => {
     // A publish must not abort halfway through a stack because one lookup 404s.
     const api = octokit(() => ({ status: 404 }))
     expect(
-      await createGithubStackAdapter({ octokit: api }).findByBranch("octo/app", "me/b")
-    ).toBeNull()
+      await createGithubStackAdapter({ octokit: api }).listByBranch("octo/app", "me/b")
+    ).toEqual([])
   })
 
   it("registers the chain bottom-to-top through the stacks endpoint", async () => {

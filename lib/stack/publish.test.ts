@@ -1,4 +1,5 @@
 import { createFakeForge } from "./forge/fake"
+import type { CreatePullRequestInput } from "./forge/types"
 import type { Stack } from "./model"
 import { publishStack, stackBodyNote } from "./publish"
 
@@ -116,6 +117,89 @@ describe("publishStack", () => {
     const result = await publishStack({ stack: STACK, repository: "octo/app", adapter })
     expect(result).toEqual({ status: "forkOnly", repository: "octo/app", fork: "me/app" })
     expect(adapter.pullRequests.size).toBe(0)
+  })
+
+  it("asks everything that can refuse before the first write", async () => {
+    const push = jest.fn()
+    const input = { stack: STACK, repository: "octo/app", push }
+    const forkOnly = createFakeForge({ capabilities: { canPushToTarget: false } })
+    expect((await publishStack({ ...input, adapter: forkOnly })).status).toBe("forkOnly")
+
+    const adapter = createFakeForge()
+    const existing = { repository: "octo/app", branch: "me/b", title: "", order: 0, total: 1 }
+    await adapter.createPullRequest({ ...existing, baseBranch: "release" })
+    await adapter.createPullRequest({ ...existing, baseBranch: "next" })
+    expect(await publishStack({ ...input, adapter })).toEqual({
+      status: "ambiguous",
+      branch: "me/b",
+      numbers: [2, 1],
+    })
+
+    const unreadable = {
+      ...adapter,
+      listByBranch: async () => Promise.reject(new Error("offline")),
+    }
+    await expect(publishStack({ ...input, adapter: unreadable })).rejects.toThrow("offline")
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it("pushes once, before any pull request refers to the branches", async () => {
+    const adapter = createFakeForge()
+    const pushed = { pushed: ["me/a"], unchanged: [], atomic: true, forceIfIncludes: true }
+    const push = jest.fn(async () => {
+      expect(adapter.pullRequests.size).toBe(0)
+      return pushed
+    })
+    const result = await publishStack({ stack: STACK, repository: "octo/app", adapter, push })
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ status: "published", pushed })
+  })
+
+  it("does not open a second pull request for a layer that has landed", async () => {
+    const adapter = createFakeForge()
+    await publishStack({ stack: STACK, repository: "octo/app", adapter })
+    adapter.pullRequests.get(1)!.state = "merged"
+    const push = jest.fn()
+    const heads = new Map([["me/a", "me/a-sha"]])
+    const input = { stack: STACK, repository: "octo/app", adapter, push }
+    expect(await publishStack({ ...input, heads })).toEqual({
+      status: "landed",
+      branch: "me/a",
+      pullRequest: 1,
+    })
+    expect(push).not.toHaveBeenCalled()
+    // The same branch name with other commits is new work.
+    push.mockResolvedValue({ pushed: [], unchanged: [], atomic: true, forceIfIncludes: true })
+    expect(await publishStack({ ...input, heads: new Map([["me/a", "new"]]) })).toMatchObject({
+      status: "published",
+      layers: [{ action: "created" }, { action: "unchanged" }, { action: "unchanged" }],
+    })
+  })
+
+  it("returns what was done when a later layer fails", async () => {
+    const adapter = createFakeForge()
+    const pushed = { pushed: ["me/a", "me/b"], unchanged: [], atomic: true, forceIfIncludes: true }
+    const failing = {
+      ...adapter,
+      createPullRequest: async (input: CreatePullRequestInput) => {
+        if (input.branch === "me/b") throw new Error("rate limited")
+        return adapter.createPullRequest(input)
+      },
+    }
+    expect(
+      await publishStack({
+        stack: STACK,
+        repository: "octo/app",
+        adapter: failing,
+        push: async () => pushed,
+      })
+    ).toMatchObject({
+      status: "interrupted",
+      branch: "me/b",
+      error: new Error("rate limited"),
+      pushed,
+      layers: [{ layer: { branch: "me/a" }, action: "created" }],
+    })
   })
 
   it("does not register a stack of one", async () => {

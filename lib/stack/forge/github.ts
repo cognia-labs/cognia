@@ -28,6 +28,11 @@
  * reports the refusal and the caller states it.
  */
 
+import {
+  mergePullRequestAtHead,
+  PullRequestMergeRefusedError,
+  type PullRequestMergeRefusal,
+} from "@/lib/github/pull-request-merge"
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import {
   parseRepoFullName,
@@ -35,15 +40,17 @@ import {
   type OctokitLike,
 } from "@/lib/github/pr-observe/types"
 
-import type {
-  CreatePullRequestInput,
-  ForgeCiState,
-  ForgeMergeMethod,
-  ForgeObservation,
-  ForgePullRequest,
-  ForgeReviewState,
-  ForgeStackAdapter,
-  ForgeStackCapabilities,
+import {
+  ForgeMergeRefusedError,
+  type CreatePullRequestInput,
+  type ForgeCiState,
+  type ForgeMergeMethod,
+  type ForgeMergeRefusal,
+  type ForgeObservation,
+  type ForgePullRequest,
+  type ForgeReviewState,
+  type ForgeStackAdapter,
+  type ForgeStackCapabilities,
 } from "./types"
 
 export interface GithubStackAdapterOptions {
@@ -57,6 +64,16 @@ function ensureSuccess(status: number, operation: string): void {
   if (status < 200 || status >= 300) {
     throw new Error(`GitHub ${operation} failed with ${status}`)
   }
+}
+
+const MERGE_REFUSALS: Record<PullRequestMergeRefusal, ForgeMergeRefusal> = {
+  head_moved: "headMoved",
+  base_moved: "baseMoved",
+  closed: "closed",
+  not_mergeable: "notMergeable",
+  checks_required: "checksRequired",
+  merge_queue_required: "mergeQueueRequired",
+  merged_elsewhere: "mergedElsewhere",
 }
 
 function statusOf(error: unknown): number | undefined {
@@ -105,17 +122,24 @@ interface RawPull {
   number?: number
   html_url?: string
   url?: string
+  state?: string
+  merged_at?: string | null
+  merge_commit_sha?: string | null
   base?: { ref?: string }
-  head?: { sha?: string }
+  head?: { sha?: string; ref?: string }
 }
 
 function toPullRequest(raw: RawPull, fallbackBase: string): ForgePullRequest | null {
   if (typeof raw.number !== "number") return null
+  const merged = Boolean(raw.merged_at)
   return {
     number: raw.number,
     url: raw.html_url ?? raw.url ?? "",
     baseBranch: raw.base?.ref ?? fallbackBase,
     headSha: raw.head?.sha ?? "",
+    state: merged ? "merged" : raw.state === "closed" ? "closed" : "open",
+    // On an open one GitHub puts its own test merge in the same field.
+    ...(merged && raw.merge_commit_sha ? { mergeSha: raw.merge_commit_sha } : {}),
   }
 }
 
@@ -141,6 +165,8 @@ export function createGithubStackAdapter(options: GithubStackAdapterOptions): Fo
         (options.now ?? Date.now)()
       )
       return {
+        headSha: observation.fetched ? observation.pr.headSha : "",
+        baseBranch: observation.fetched ? observation.pr.targetBranch : "",
         ci: ciStateFrom(observation.fetched, observation.ci.summary),
         review: reviewStateFrom(observation.fetched, observation.review.decision),
         mergeable: observation.fetched && observation.mergeability.mergeable,
@@ -195,24 +221,30 @@ export function createGithubStackAdapter(options: GithubStackAdapterOptions): Fo
       } satisfies ForgeStackCapabilities
     },
 
-    async findByBranch(repository, branch) {
+    async listByBranch(repository, branch) {
       const repo = repositoryOf(repository)
       try {
         const response = await octokit.request("GET /repos/{owner}/{repo}/pulls", {
           owner: repo.owner,
           repo: repo.name,
           head: `${repo.owner}:${branch}`,
-          state: "open",
-          per_page: 1,
+          state: "all",
+          per_page: 100,
         })
-        if (response.status === 404) return null
+        if (response.status === 404) return []
+        ensureSuccess(response.status, "list pull requests")
         const list = Array.isArray(response.data) ? (response.data as RawPull[]) : []
-        const first = list[0]
-        return first ? toPullRequest(first, "") : null
+        return (
+          list
+            // A `head` GitHub cannot parse is ignored, which lists everything.
+            .filter((raw) => raw.head?.ref === branch)
+            .map((raw) => toPullRequest(raw, ""))
+            .filter((pull): pull is ForgePullRequest => pull !== null)
+        )
       } catch (error) {
         // A missing repository or branch is "no pull request", not a failure
         // that should abort a publish half way through a stack.
-        if (statusOf(error) === 404) return null
+        if (statusOf(error) === 404) return []
         throw error
       }
     },
@@ -246,21 +278,21 @@ export function createGithubStackAdapter(options: GithubStackAdapterOptions): Fo
 
     observe,
 
-    async merge(repository, pullRequest, method) {
-      const repo = repositoryOf(repository)
-      const response = await octokit.request(
-        "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge",
-        {
-          owner: repo.owner,
-          repo: repo.name,
-          pull_number: pullRequest,
-          merge_method: method,
+    async merge(repository, pullRequest, { headSha, baseBranch, method }) {
+      try {
+        const { mergeSha } = await mergePullRequestAtHead(octokit, {
+          repoFullName: repository,
+          number: pullRequest,
+          headSha,
+          baseBranch,
+          mergeMethod: method,
+        })
+        return { mergeSha }
+      } catch (error) {
+        if (error instanceof PullRequestMergeRefusedError) {
+          throw new ForgeMergeRefusedError(MERGE_REFUSALS[error.reason], error.message)
         }
-      )
-      ensureSuccess(response.status, "merge pull request")
-      const data = response.data as { merged?: boolean; message?: string }
-      if (data.merged === false) {
-        throw new Error(data.message || "GitHub refused to merge the pull request")
+        throw error
       }
     },
 

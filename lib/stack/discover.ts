@@ -20,7 +20,8 @@
  * things to publish, restack and land, which happen to rest on the same work.
  */
 
-import type { Stack, StackAuthoringModel } from "./model"
+import type { ForgePullRequest, ForgeStackAdapter } from "./forge/types"
+import { baseBranches, type Stack, type StackAuthoringModel } from "./model"
 
 export interface DiscoverStacksDeps {
   /** Every recorded parent pointer, as `[child, parent]`. */
@@ -45,17 +46,29 @@ export function stackIdFor(tipBranch: string): string {
   return `stack:${tipBranch}`
 }
 
-/**
- * Every stack recorded in this repository, each bottom layer first.
- *
- * Cycles are dropped rather than throwing. A pointer loop is corrupt data
- * someone can fix with one `git config --unset`, and refusing to show any
- * stack because one is broken hides the nine that are fine.
- */
+export interface StackGraph {
+  /** Every stack, each bottom layer first. */
+  stacks: Stack[]
+  /**
+   * Branches recorded as each other's parent, each loop starting at its
+   * alphabetically first branch. A loop has no bottom, so it is no stack; it is
+   * listed because clearing one of its pointers is how somebody repairs it.
+   */
+  loops: string[][]
+}
+
+/** Every stack recorded in this repository. Loops are left out. */
 export async function discoverStacks(
   input: DiscoverStacksInput,
   deps?: Partial<DiscoverStacksDeps>
 ): Promise<Stack[]> {
+  return (await readStackGraph(input, deps)).stacks
+}
+
+export async function readStackGraph(
+  input: DiscoverStacksInput,
+  deps?: Partial<DiscoverStacksDeps>
+): Promise<StackGraph> {
   const resolved: DiscoverStacksDeps = { ...DEFAULT_DEPS, ...deps }
   const pairs = await resolved.parents(input.repositoryRoot)
   const parentOf = new Map(pairs)
@@ -83,7 +96,27 @@ export async function discoverStacks(
   }
   // Deterministic: the tip branch names, sorted. A list that reorders itself
   // between reads makes a panel impossible to use.
-  return stacks.sort((left, right) => left.id.localeCompare(right.id))
+  return {
+    stacks: stacks.sort((left, right) => left.id.localeCompare(right.id)),
+    loops: findLoops(parentOf),
+  }
+}
+
+function findLoops(parentOf: Map<string, string>): string[][] {
+  const loops: string[][] = []
+  const settled = new Set<string>()
+  for (const start of [...parentOf.keys()].sort()) {
+    const path: string[] = []
+    let current: string | undefined = start
+    while (current !== undefined && !settled.has(current) && !path.includes(current)) {
+      path.push(current)
+      current = parentOf.get(current)
+    }
+    if (current !== undefined && path.includes(current))
+      loops.push(path.slice(path.indexOf(current)))
+    for (const branch of path) settled.add(branch)
+  }
+  return loops
 }
 
 /**
@@ -117,28 +150,65 @@ function walkDown(
   }
 }
 
+export type PullRequestMatch =
+  | { kind: "none" }
+  | { kind: "found"; pullRequest: ForgePullRequest }
+  /** Several are open and none of them is on the expected base. */
+  | { kind: "ambiguous"; numbers: number[] }
+
 /**
- * Fill in each layer's pull request, or leave it absent.
+ * Which of a branch's pull requests is this layer's.
+ *
+ * An open one on the base the layer should have, else the only open one: its
+ * base has drifted and is the caller's to correct. With none open, one that
+ * landed counts only when it landed exactly the commit the branch is at, since
+ * a branch name gets used again.
+ */
+export function matchPullRequest(
+  candidates: readonly ForgePullRequest[],
+  expected: { baseBranch: string; headSha?: string | null }
+): PullRequestMatch {
+  const open = candidates.filter((candidate) => candidate.state === "open")
+  const onBase = open.find((candidate) => candidate.baseBranch === expected.baseBranch)
+  if (onBase) return { kind: "found", pullRequest: onBase }
+  if (open.length === 1) return { kind: "found", pullRequest: open[0]! }
+  if (open.length > 1) {
+    return { kind: "ambiguous", numbers: open.map((candidate) => candidate.number) }
+  }
+  const landed = candidates.find(
+    (candidate) =>
+      candidate.state === "merged" &&
+      Boolean(expected.headSha) &&
+      candidate.headSha === expected.headSha
+  )
+  return landed ? { kind: "found", pullRequest: landed } : { kind: "none" }
+}
+
+/**
+ * Each layer's pull request, or why there is none to name.
  *
  * One lookup per branch. Not cached: a cached pull request number outlives the
  * pull request being closed, and a stack panel showing a link to a closed pull
- * request is how someone merges the wrong thing.
+ * request is how someone merges the wrong thing. A lookup that fails fails the
+ * whole read, because "could not be read" is not "does not have one".
  */
-export async function attachPullRequests(
-  stack: Stack,
+export async function lookUpPullRequests(
+  stack: Pick<Stack, "trunk" | "layers">,
   repository: string,
-  adapter: {
-    findByBranch(
-      repository: string,
-      branch: string
-    ): Promise<Stack["layers"][number]["pullRequest"] | null>
-  }
-): Promise<Stack> {
-  const layers = await Promise.all(
-    stack.layers.map(async (layer) => {
-      const found = await adapter.findByBranch(repository, layer.branch).catch(() => null)
-      return found ? { ...layer, pullRequest: found } : layer
-    })
+  adapter: Pick<ForgeStackAdapter, "listByBranch">,
+  heads?: ReadonlyMap<string, string>
+): Promise<Map<string, PullRequestMatch>> {
+  const bases = baseBranches(stack)
+  return new Map(
+    await Promise.all(
+      stack.layers.map(async (layer) => {
+        const candidates = await adapter.listByBranch(repository, layer.branch)
+        const match = matchPullRequest(candidates, {
+          baseBranch: bases.get(layer.branch) ?? stack.trunk,
+          headSha: heads?.get(layer.branch),
+        })
+        return [layer.branch, match] as const
+      })
+    )
   )
-  return { ...stack, layers }
 }

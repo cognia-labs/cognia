@@ -12,13 +12,15 @@
  * nothing else.
  */
 
-import type {
-  CreatePullRequestInput,
-  ForgeMergeMethod,
-  ForgeObservation,
-  ForgePullRequest,
-  ForgeStackAdapter,
-  ForgeStackCapabilities,
+import {
+  ForgeMergeRefusedError,
+  type CreatePullRequestInput,
+  type ForgeMergeMethod,
+  type ForgeMergeTarget,
+  type ForgeObservation,
+  type ForgePullRequest,
+  type ForgeStackAdapter,
+  type ForgeStackCapabilities,
 } from "./types"
 
 export interface FakeForgeOptions {
@@ -32,11 +34,13 @@ export interface FakeForge extends ForgeStackAdapter {
   readonly merged: Array<{ pullRequest: number; method: ForgeMergeMethod }>
   readonly comments: Array<{ pullRequest: number; body: string }>
   readonly registered: Array<{ repository: string; pullRequests: number[] }>
+  /** What a push does to the branch's open pull request. */
+  setHead(branch: string, headSha: string): void
   /** Change what an observation reports, mid-test. */
   setObservation(branch: string, observation: Partial<ForgeObservation>): void
 }
 
-const HEALTHY: ForgeObservation = {
+const HEALTHY: Omit<ForgeObservation, "headSha" | "baseBranch"> = {
   ci: "passing",
   review: "approved",
   mergeable: true,
@@ -75,22 +79,28 @@ export function createFakeForge(options: FakeForgeOptions = {}): FakeForge {
     setObservation(branch, observation) {
       observations.set(branch, { ...observations.get(branch), ...observation })
     },
+    setHead(branch, headSha) {
+      for (const entry of pullRequests.values()) {
+        if (entry.branch === branch && entry.state === "open") entry.headSha = headSha
+      }
+    },
     async capabilities() {
       return capabilities
     },
-    async findByBranch(repository, branch) {
-      for (const entry of pullRequests.values()) {
-        if (entry.repository === repository && entry.branch === branch) return { ...entry }
-      }
-      return null
+    async listByBranch(repository, branch) {
+      return [...pullRequests.values()]
+        .filter((entry) => entry.repository === repository && entry.branch === branch)
+        .reverse()
+        .map((entry) => ({ ...entry }))
     },
     async createPullRequest(input: CreatePullRequestInput) {
       const number = nextNumber++
-      const created = {
+      const created: ForgePullRequest & { branch: string; repository: string } = {
         number,
         url: `https://fake/${input.repository}/pull/${number}`,
         baseBranch: input.baseBranch,
         headSha: `${input.branch}-sha`,
+        state: "open",
         branch: input.branch,
         repository: input.repository,
       }
@@ -102,12 +112,26 @@ export function createFakeForge(options: FakeForgeOptions = {}): FakeForge {
     },
     async observe(_repository, pullRequest) {
       const entry = find(pullRequest)
-      const wasMerged = merged.some((row) => row.pullRequest === pullRequest)
-      return { ...HEALTHY, merged: wasMerged, ...observations.get(entry.branch) }
+      return {
+        ...HEALTHY,
+        headSha: entry.headSha,
+        baseBranch: entry.baseBranch,
+        merged: entry.state === "merged",
+        ...observations.get(entry.branch),
+      }
     },
-    async merge(_repository, pullRequest, method) {
-      find(pullRequest)
-      merged.push({ pullRequest, method })
+    async merge(_repository, pullRequest, target: ForgeMergeTarget) {
+      const entry = find(pullRequest)
+      if (entry.headSha !== target.headSha) {
+        throw new ForgeMergeRefusedError("headMoved", "the head moved")
+      }
+      if (entry.baseBranch !== target.baseBranch) {
+        throw new ForgeMergeRefusedError("baseMoved", "the base moved")
+      }
+      merged.push({ pullRequest, method: target.method })
+      entry.state = "merged"
+      entry.mergeSha = `merge-of-${pullRequest}`
+      return { mergeSha: entry.mergeSha }
     },
     async comment(_repository, pullRequest, body) {
       find(pullRequest)

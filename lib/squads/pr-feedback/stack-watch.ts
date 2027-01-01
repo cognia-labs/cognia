@@ -226,7 +226,7 @@ export class StackPrWatch {
       graphId: node.graphId,
       repositoryId: node.repositoryId,
       repositoryRoot,
-      remote: repo.remote ?? "origin",
+      remote: repo.remote,
       baseBranch: node.baseBranch,
       bottom: node.order === 0,
       repo: repo.fullName,

@@ -34,7 +34,13 @@ export interface RestackDeps {
   validate(repositoryRoot: string, branches: string[]): Promise<GitStackLayerState[]>
   restack(repositoryRoot: string, onto: string, branches: string[]): Promise<GitRestackOutcome>
   setParent(repositoryRoot: string, branch: string, parent: string | null): Promise<void>
-  push(repositoryRoot: string, remote: string, branches: string[]): Promise<GitStackPushOutcome>
+  /** `expectedHeads`: the tips that were moved there; any other is not pushed. */
+  push(
+    repositoryRoot: string,
+    remote: string,
+    branches: string[],
+    expectedHeads: Record<string, string>
+  ): Promise<GitStackPushOutcome>
 }
 
 const DEFAULT_DEPS: RestackDeps = {
@@ -50,9 +56,9 @@ const DEFAULT_DEPS: RestackDeps = {
     const { gitStackSetParent } = await import("@/lib/git/commands")
     return gitStackSetParent(repositoryRoot, branch, parent)
   },
-  push: async (repositoryRoot, remote, branches) => {
+  push: async (repositoryRoot, remote, branches, expectedHeads) => {
     const { gitStackPush } = await import("@/lib/git/commands")
-    return gitStackPush(repositoryRoot, remote, branches)
+    return gitStackPush(repositoryRoot, remote, branches, expectedHeads)
   },
 }
 
@@ -67,7 +73,11 @@ export interface RestackAnnouncement {
 
 export interface RestackStackInput {
   stack: Stack
-  /** New base for the bottom layer. Defaults to the stack's own trunk. */
+  /**
+   * New base for the bottom layer: a branch or a commit. Without one the stack
+   * stays on its trunk and only layers that fell behind move. With one it always
+   * runs, since what was recorded says nothing about the new base.
+   */
   onto?: string
   /** Push the moved branches when set. Omit to restack locally only. */
   remote?: string
@@ -121,8 +131,8 @@ export async function restackStack(
     states,
     ...(input.forkOnlyRepository ? { forkOnlyRepository: input.forkOnlyRepository } : {}),
   })
-  if (verdict.ok) return { status: "upToDate", verdict }
-  if (!canRestack(verdict)) return { status: "refused", verdict }
+  if (verdict.ok && input.onto === undefined) return { status: "upToDate", verdict }
+  if (!verdict.ok && !canRestack(verdict)) return { status: "refused", verdict }
 
   // A layer git was never told about is not an error to report back — it is
   // the one problem in the list that this function is supposed to fix. Written
@@ -157,7 +167,8 @@ export async function restackStack(
     pushed = await resolved.push(
       root,
       input.remote,
-      updates.map((update) => update.branch)
+      updates.map((update) => update.branch),
+      Object.fromEntries(updates.map((update) => [update.branch, update.to]))
     )
   }
   if (input.announce && updates.length) {

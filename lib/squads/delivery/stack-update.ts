@@ -46,7 +46,12 @@ export interface StackUpdateDeps {
   resolveRepo: (path: string) => Promise<ResolvedTeamRepoLike | null>
   validate: (repositoryRoot: string, branches: string[]) => Promise<GitStackLayerState[]>
   restack: (input: RestackStackInput) => Promise<RestackStackResult>
-  push: (repositoryRoot: string, remote: string, branches: string[]) => Promise<unknown>
+  push: (
+    repositoryRoot: string,
+    remote: string,
+    branches: string[],
+    expectedHeads: Record<string, string>
+  ) => Promise<unknown>
   plan: typeof planStackWrite
   pushHold: (hold: HeldIntegrationJobPush) => Promise<void>
   isHeld: (jobId: string) => boolean
@@ -130,7 +135,8 @@ export async function publishStackUpdate(
   if (moved(before).length === 0) return { status: "unchanged" }
 
   const repo = await deps.resolveRepo(repositoryRoot)
-  if (!repo || repo.pushMismatch) throw new Error("The repository has no GitHub remote to push to")
+  if (!repo?.remote || repo.pushMismatch)
+    throw new Error("The repository has no GitHub remote to push to")
   const { decision, targets } = await deps.plan({
     team,
     runId,
@@ -214,8 +220,10 @@ export async function publishStackUpdate(
   const publish = moved(after)
   await deps.push(
     repositoryRoot,
-    repo.remote ?? "origin",
-    publish.map((node) => node.branch)
+    repo.remote,
+    publish.map((node) => node.branch),
+    // What is recorded as pushed below has to be what was pushed.
+    Object.fromEntries(publish.map((node) => [node.branch, after.get(node.branch) ?? ""]))
   )
   await recordPushedHeads(publish, after, deps.now())
   return {

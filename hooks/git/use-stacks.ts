@@ -19,19 +19,33 @@
  * offered in the toast of the restack that caused it is not an undo — the
  * moment someone needs it most is after they have closed the panel and looked
  * at the damage.
+ *
+ * A read that fails is said to have failed. An empty list means no stacks, a
+ * layer without earlier tips means none were kept; neither may also mean that
+ * Git could not be asked. What was last read stays on screen meanwhile.
+ *
+ * Every write is a person's button, so it goes through `personStackGit`.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
-import { discoverStacks } from "@/lib/stack/discover"
+import { useGitCan } from "@/hooks/git/use-git-can"
+import { gitStackHistory, gitStackPending, gitStackValidate } from "@/lib/git/commands"
+import { readStackGraph, type StackGraph } from "@/lib/stack/discover"
 import type { Stack } from "@/lib/stack/model"
+import { personStackGit, STACK_ACTION_COMMANDS, type StackAction } from "@/lib/stack/person-git"
 import {
   restackStack,
   type RestackAnnouncement,
   type RestackStackResult,
 } from "@/lib/stack/restack"
 import { validateStack, type StackVerdict } from "@/lib/stack/validate"
-import type { GitStackLayerState } from "@cognia/plugin-contract/types/git/index"
+import { gitErrorDetail } from "@/lib/utils/git-error"
+import type {
+  GitPendingRestack,
+  GitRestackOutcome,
+  GitStackLayerState,
+} from "@cognia/plugin-contract/types/git/index"
 
 /** A tip a restack pinned before moving the branch off it. */
 export interface StackHistoryEntry {
@@ -42,11 +56,15 @@ export interface StackHistoryEntry {
 
 export interface StackRow {
   stack: Stack
-  verdict: StackVerdict
+  /** `null` when the layers could not be read, which {@link readError} explains. */
+  verdict: StackVerdict | null
+  readError: string | null
   /** Per-branch truth, so a row can point at the layer that is wrong. */
   states: GitStackLayerState[]
   /** Previous tips per branch, newest first. Empty when nothing moved it. */
   history: Record<string, StackHistoryEntry[]>
+  /** Why {@link history} is incomplete. */
+  historyError: string | null
 }
 
 /** How a restack is run: locally, or pushed with a note on each pull request. */
@@ -58,9 +76,15 @@ export interface RestackOptions {
 }
 
 export interface UseStacksDeps {
-  discover(repositoryRoot: string): Promise<Stack[]>
+  discover(repositoryRoot: string): Promise<StackGraph>
   validate(repositoryRoot: string, branches: string[]): Promise<GitStackLayerState[]>
+  /** The restack that waits for its conflict to be resolved, if there is one. */
+  pending(repositoryRoot: string): Promise<GitPendingRestack | null>
   restack(stack: Stack, options: RestackOptions): Promise<RestackStackResult>
+  /** Go on with {@link pending}. */
+  resume(repositoryRoot: string, pending: GitPendingRestack): Promise<GitRestackOutcome>
+  /** Throw {@link pending} away. No branch has moved by then. */
+  abandon(repositoryRoot: string): Promise<void>
   setParent(repositoryRoot: string, branch: string, parent: string | null): Promise<void>
   /** Previously pinned tips for a branch, newest first, as `[ref, oid]`. */
   history(repositoryRoot: string, branch: string): Promise<Array<[string, string]>>
@@ -69,40 +93,42 @@ export interface UseStacksDeps {
 }
 
 const DEFAULT_DEPS: UseStacksDeps = {
-  discover: (repositoryRoot) => discoverStacks({ repositoryRoot }),
-  validate: async (repositoryRoot, branches) => {
-    const { gitStackValidate } = await import("@/lib/git/commands")
-    return gitStackValidate(repositoryRoot, branches)
-  },
+  discover: (repositoryRoot) => readStackGraph({ repositoryRoot }),
+  validate: gitStackValidate,
+  pending: gitStackPending,
   restack: (stack, options) =>
-    restackStack({
-      stack,
-      ...(options.remote ? { remote: options.remote } : {}),
-      ...(options.announce ? { announce: options.announce } : {}),
-    }),
-  setParent: async (repositoryRoot, branch, parent) => {
-    const { gitStackSetParent } = await import("@/lib/git/commands")
-    return gitStackSetParent(repositoryRoot, branch, parent)
-  },
-  history: async (repositoryRoot, branch) => {
-    const { gitStackHistory } = await import("@/lib/git/commands")
-    return gitStackHistory(repositoryRoot, branch)
-  },
-  revert: async (repositoryRoot, branch, historyRef) => {
-    const { gitStackRevert } = await import("@/lib/git/commands")
-    return gitStackRevert(repositoryRoot, branch, historyRef)
-  },
+    restackStack(
+      {
+        stack,
+        ...(options.remote ? { remote: options.remote } : {}),
+        ...(options.announce ? { announce: options.announce } : {}),
+      },
+      personStackGit
+    ),
+  resume: (repositoryRoot, pending) =>
+    personStackGit.restack(repositoryRoot, pending.onto, pending.branches),
+  abandon: personStackGit.cancel,
+  setParent: personStackGit.setParent,
+  history: gitStackHistory,
+  revert: personStackGit.revert,
 }
 
 export interface UseStacksResult {
   rows: StackRow[]
+  /** Branches recorded as each other's parent, which belong to no stack. */
+  loops: string[][]
+  pending: GitPendingRestack | null
+  /** Why the last read failed. What is shown is then from the read before. */
+  error: string | null
   loading: boolean
-  /** Id of the stack currently being acted on, or null. */
+  /** Id of the stack, or name of the branch, being acted on, or null. */
   busy: string | null
-  /** The last action's outcome, for a surface that reports rather than toasts. */
-  lastResult: RestackStackResult | null
+  /** Whether this client may do all that `action` takes. */
+  can: (action: StackAction) => boolean
   refresh: () => void
   restack: (stack: Stack, options?: RestackOptions) => Promise<RestackStackResult | null>
+  resume: () => Promise<GitRestackOutcome | null>
+  abandon: () => Promise<void>
   /** Record or clear a branch's parent — this is how a stack gets built. */
   setParent: (branch: string, parent: string | null) => Promise<void>
   /**
@@ -115,50 +141,78 @@ export interface UseStacksResult {
   undo: (branch: string, historyRef: string) => Promise<void>
 }
 
+/** What `busy` says while the waiting restack is continued or given up. */
+export const PENDING_RESTACK = "pending-restack"
+
+interface StacksRead {
+  root: string
+  rows: StackRow[]
+  loops: string[][]
+  pending: GitPendingRestack | null
+  error: string | null
+}
+
+const NOTHING_READ: Omit<StacksRead, "root" | "error"> = { rows: [], loops: [], pending: null }
+
+async function readRow(stack: Stack, deps: UseStacksDeps): Promise<StackRow> {
+  const root = stack.repositoryRoot
+  const branches = [...stack.layers]
+    .sort((left, right) => left.order - right.order)
+    .map((layer) => layer.branch)
+  const [states, pinned] = await Promise.all([
+    deps.validate(root, branches).then(
+      (value) => ({ value, error: null }),
+      (error: unknown) => ({ value: null, error: gitErrorDetail(error) })
+    ),
+    Promise.allSettled(branches.map((branch) => deps.history(root, branch))),
+  ])
+  const unread = pinned.find((entry) => entry.status === "rejected")
+  return {
+    stack,
+    states: states.value ?? [],
+    verdict: states.value ? validateStack({ stack, states: states.value }) : null,
+    readError: states.error,
+    history: Object.fromEntries(
+      branches.map((branch, index) => {
+        const entry = pinned[index]!
+        const tips = entry.status === "fulfilled" ? entry.value : []
+        return [branch, tips.map(([ref, oid]) => ({ ref, oid }))]
+      })
+    ),
+    historyError: unread ? gitErrorDetail(unread.reason) : null,
+  }
+}
+
 export function useStacks(
   repositoryRoot: string | null | undefined,
   deps?: Partial<UseStacksDeps>
 ): UseStacksResult {
   const root = repositoryRoot?.trim() ?? ""
+  const canRun = useGitCan()
   const [nonce, setNonce] = useState(0)
-  const [settled, setSettled] = useState<{ key: string; rows: StackRow[] } | null>(null)
+  const [read, setRead] = useState<StacksRead | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [lastResult, setLastResult] = useState<RestackStackResult | null>(null)
-  const requestKey = `${root}|${nonce}`
 
   useEffect(() => {
     if (!root) return
     let cancelled = false
     const resolved: UseStacksDeps = { ...DEFAULT_DEPS, ...deps }
     void (async () => {
-      const stacks = await resolved.discover(root).catch(() => [] as Stack[])
-      const rows: StackRow[] = []
-      for (const stack of stacks) {
-        const branches = [...stack.layers]
-          .sort((left, right) => left.order - right.order)
-          .map((layer) => layer.branch)
-        const states = await resolved
-          .validate(root, branches)
-          .catch(() => [] as GitStackLayerState[])
-        // Best effort per branch: a repository with no pinned tips answers
-        // with an empty list, and a client with no git bridge answers the same
-        // way. Neither is a reason to withhold the stack itself.
-        const pinned = await Promise.all(
-          branches.map(async (branch) => {
-            const entries = await resolved
-              .history(root, branch)
-              .catch(() => [] as Array<[string, string]>)
-            return [branch, entries.map(([ref, oid]) => ({ ref, oid }))] as const
-          })
-        )
-        rows.push({
-          stack,
-          states,
-          verdict: validateStack({ stack, states }),
-          history: Object.fromEntries(pinned),
-        })
+      try {
+        const [graph, pending] = await Promise.all([
+          resolved.discover(root),
+          resolved.pending(root),
+        ])
+        const rows = await Promise.all(graph.stacks.map((stack) => readRow(stack, resolved)))
+        if (!cancelled) setRead({ root, rows, loops: graph.loops, pending, error: null })
+      } catch (error) {
+        if (cancelled) return
+        setRead((last) => ({
+          ...(last?.root === root ? last : NOTHING_READ),
+          root,
+          error: gitErrorDetail(error),
+        }))
       }
-      if (!cancelled) setSettled({ key: requestKey, rows })
     })()
     return () => {
       cancelled = true
@@ -166,69 +220,67 @@ export function useStacks(
     // `deps` is a test seam and stable in production; an inline object would
     // re-read git on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestKey, root])
+  }, [nonce, root])
 
-  const settledForKey = settled?.key === requestKey ? settled : null
-  const rows = useMemo(() => settledForKey?.rows ?? [], [settledForKey])
-
+  const current = read?.root === root ? read : null
   const refresh = useCallback(() => setNonce((value) => value + 1), [])
 
-  const restack = useCallback(
-    async (stack: Stack, options: RestackOptions = {}) => {
-      if (!root) return null
-      const resolved: UseStacksDeps = { ...DEFAULT_DEPS, ...deps }
-      setBusy(stack.id)
+  /** Run one write, then read again: also one that failed may have moved something. */
+  const act = useCallback(
+    async <T>(subject: string, write: (deps: UseStacksDeps) => Promise<T>): Promise<T> => {
+      setBusy(subject)
       try {
-        const result = await resolved.restack(stack, options)
-        setLastResult(result)
-        return result
+        return await write({ ...DEFAULT_DEPS, ...deps })
       } finally {
         setBusy(null)
-        // Always re-read: a refused restack changed nothing but a conflicted
-        // one moved some layers, and the panel must not claim otherwise.
-        setNonce((value) => value + 1)
+        refresh()
       }
     },
-    [root, deps]
+    [deps, refresh]
   )
 
+  const restack = useCallback(
+    async (stack: Stack, options: RestackOptions = {}) =>
+      root ? act(stack.id, (git) => git.restack(stack, options)) : null,
+    [root, act]
+  )
+  const pending = current?.pending ?? null
+  const resume = useCallback(
+    async () => (root && pending ? act(PENDING_RESTACK, (git) => git.resume(root, pending)) : null),
+    [root, pending, act]
+  )
+  const abandon = useCallback(async () => {
+    if (root) await act(PENDING_RESTACK, (git) => git.abandon(root))
+  }, [root, act])
   const setParent = useCallback(
     async (branch: string, parent: string | null) => {
-      if (!root) return
-      const resolved: UseStacksDeps = { ...DEFAULT_DEPS, ...deps }
-      setBusy(branch)
-      try {
-        await resolved.setParent(root, branch, parent)
-      } finally {
-        setBusy(null)
-        setNonce((value) => value + 1)
-      }
+      if (root) await act(branch, (git) => git.setParent(root, branch, parent))
     },
-    [root, deps]
+    [root, act]
   )
-
   const undo = useCallback(
     async (branch: string, historyRef: string) => {
-      if (!root) return
-      const resolved: UseStacksDeps = { ...DEFAULT_DEPS, ...deps }
-      setBusy(branch)
-      try {
-        await resolved.revert(root, branch, historyRef)
-      } finally {
-        setBusy(null)
-        setNonce((value) => value + 1)
-      }
+      if (root) await act(branch, (git) => git.revert(root, branch, historyRef))
     },
-    [root, deps]
+    [root, act]
+  )
+  const can = useCallback(
+    (action: StackAction) => STACK_ACTION_COMMANDS[action].every((command) => canRun(command)),
+    [canRun]
   )
 
   return {
-    rows,
-    loading: Boolean(root) && !settledForKey,
+    rows: current?.rows ?? NOTHING_READ.rows,
+    loops: current?.loops ?? NOTHING_READ.loops,
+    pending,
+    error: current?.error ?? null,
+    loading: Boolean(root) && !current,
     busy,
-    lastResult,
+    can,
     refresh,
     restack,
+    resume,
+    abandon,
     setParent,
     undo,
   }

@@ -9,9 +9,11 @@ jest.mock("@/lib/stack/forge-session", () => ({
 }))
 import type { StackForge } from "@/lib/stack/forge-session"
 import { createFakeForge } from "@/lib/stack/forge/fake"
-import { mergeStack } from "@/lib/stack/merge"
 import type { Stack } from "@/lib/stack/model"
-import type { GitStackPushOutcome } from "@cognia/plugin-contract/types/git/index"
+import type {
+  GitStackLayerState,
+  GitStackPushOutcome,
+} from "@cognia/plugin-contract/types/git/index"
 
 import { repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 
@@ -28,21 +30,59 @@ const STACK: Stack = {
   ],
 }
 
-const PUSHED: GitStackPushOutcome = { pushed: ["me/a", "me/b"], forceIfIncludes: true }
+const PUSHED: GitStackPushOutcome = {
+  pushed: ["me/a", "me/b"],
+  unchanged: [],
+  atomic: true,
+  forceIfIncludes: true,
+}
 
 function ready(adapter = createFakeForge()): StackForge {
   return { status: "ready", repository: "acme/app", remote: "origin", adapter }
 }
 
+/** The commits the fake forge says a newly opened pull request is at. */
+const HEADS: Record<string, string> = { "me/a": "me/a-sha", "me/b": "me/b-sha" }
+
+function state(branch: string, over: Partial<GitStackLayerState> = {}): GitStackLayerState {
+  return {
+    branch,
+    parent: branch === "me/a" ? "main" : "me/a",
+    head: HEADS[branch]!,
+    containsParent: true,
+    checkedOutIn: null,
+    ...over,
+  }
+}
+
 function deps(over: Partial<UseStackForgeDeps> = {}) {
   const adapter = createFakeForge()
+  const parents = new Map<string, string | null>([
+    ["me/a", "main"],
+    ["me/b", "me/a"],
+  ])
+  const git = {
+    push: jest.fn(async () => PUSHED),
+    restack: jest.fn(async () => ({ method: "replay" as const, updates: [], conflict: null })),
+    setParent: jest.fn(async (_root: string, branch: string, parent: string | null) => {
+      parents.set(branch, parent)
+    }),
+    fetch: jest.fn(async () => {}),
+  }
   const injected = {
     open: jest.fn(async () => ready(adapter)),
-    push: jest.fn(async () => PUSHED),
+    validate: jest.fn(async (_root: string, branches: string[]) =>
+      branches.map((branch) => state(branch, { parent: parents.get(branch) ?? null }))
+    ),
+    git,
     record: jest.fn(async () => undefined),
     ...over,
-  } as Partial<UseStackForgeDeps> & { open: jest.Mock; push: jest.Mock; record: jest.Mock }
-  return { injected, adapter }
+  }
+  return {
+    injected: injected as Partial<UseStackForgeDeps> & { open: jest.Mock; record: jest.Mock },
+    adapter,
+    git,
+  }
 }
 
 describe("useStackForge", () => {
@@ -56,7 +96,7 @@ describe("useStackForge", () => {
   })
 
   it("pushes the whole stack before opening any pull request", async () => {
-    const { injected, adapter } = deps()
+    const { injected, adapter, git } = deps()
     const { result } = renderHook(() => useStackForge("/repos/app", injected))
 
     let outcome: Awaited<ReturnType<typeof result.current.publish>> | null = null
@@ -64,7 +104,8 @@ describe("useStackForge", () => {
       outcome = await result.current.publish(STACK)
     })
 
-    expect(injected.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/a", "me/b"])
+    // Bound to the tips that were checked: a branch that moves now is not pushed.
+    expect(git.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/a", "me/b"], HEADS)
     expect(outcome).toMatchObject({ kind: "published" })
     // A person's publish is recorded as theirs, before anything is pushed (ADR-0239).
     expect(injected.record).toHaveBeenCalledWith({
@@ -73,7 +114,7 @@ describe("useStackForge", () => {
       surface: "stack-panel",
     })
     expect(injected.record.mock.invocationCallOrder[0]).toBeLessThan(
-      injected.push.mock.invocationCallOrder[0]!
+      git.push.mock.invocationCallOrder[0]!
     )
     // Bottom first, each based on the one below: a pull request whose base does
     // not exist yet is rejected outright.
@@ -94,7 +135,7 @@ describe("useStackForge", () => {
   })
 
   it("reports an unusable forge instead of throwing at a button", async () => {
-    const { injected } = deps({
+    const { injected, git } = deps({
       open: jest.fn(
         async () =>
           ({ status: "noCredential", repository: "acme/app", remote: "origin" }) as StackForge
@@ -109,47 +150,55 @@ describe("useStackForge", () => {
       kind: "unavailable",
       forge: { status: "noCredential", repository: "acme/app", remote: "origin" },
     })
-    expect(injected.push).not.toHaveBeenCalled()
+    expect(git.push).not.toHaveBeenCalled()
   })
 
-  it("resolves the forge once and reuses it", async () => {
+  it("asks again where the remote points each time", async () => {
+    // Between two presses somebody connected an account, or changed the remote.
     const { injected } = deps()
+    injected.open.mockResolvedValueOnce({ status: "noRemote" })
     const { result } = renderHook(() => useStackForge("/repos/app", injected))
     await act(async () => {
-      await result.current.publish(STACK)
-      await result.current.publish(STACK)
+      expect(await result.current.publish(STACK)).toMatchObject({ kind: "unavailable" })
+      expect(await result.current.publish(STACK)).toMatchObject({ kind: "published" })
     })
-    expect(injected.open).toHaveBeenCalledTimes(1)
+    expect(injected.open).toHaveBeenCalledTimes(2)
   })
 
-  it("looks pull requests up again before merging rather than trusting the map", async () => {
-    // A number cached earlier in the session outlives someone closing the pull
-    // request; merging is the one place that must not act on a stale one.
-    const { injected, adapter } = deps()
-    const attach = jest.fn(async (stack: Stack) => stack)
-    const { result } = renderHook(() =>
-      useStackForge("/repos/app", { ...injected, attach: attach as never })
-    )
+  it("writes nothing when a layer has moved since the list was read", async () => {
+    const { injected, git } = deps({
+      validate: async (_root, branches) =>
+        branches.map((branch) => state(branch, { containsParent: branch === "me/a" })),
+    })
+    const { result } = renderHook(() => useStackForge("/repos/app", injected))
     await act(async () => {
-      await result.current.publish(STACK)
+      expect(await result.current.publish(STACK)).toMatchObject({
+        kind: "notReady",
+        verdict: { remedy: "restack" },
+      })
+    })
+    expect(git.push).not.toHaveBeenCalled()
+    expect(injected.record).not.toHaveBeenCalled()
+  })
+
+  it("shows the pull requests a stack already has when it is landed", async () => {
+    // They were opened by an earlier session, so nothing here remembers them.
+    const { injected } = deps()
+    const earlier = renderHook(() => useStackForge("/repos/app", injected))
+    await act(async () => {
+      await earlier.result.current.publish(STACK)
+    })
+    const { result } = renderHook(() => useStackForge("/repos/app", injected))
+    expect(result.current.pullRequests).toEqual({})
+    await act(async () => {
       await result.current.merge(STACK)
     })
-    expect(attach).toHaveBeenCalledWith(STACK, "acme/app", adapter)
+    expect(Object.keys(result.current.pullRequests).sort()).toEqual(["me/a", "me/b"])
   })
 
-  it("merges bottom first once the stack has pull requests", async () => {
-    const { injected, adapter } = deps()
-    // `mergeStack` restacks and re-parents the layers above each merge, which
-    // is real git. Its own deps seam is what a test drives it through.
-    const merge: UseStackForgeDeps["merge"] = (input) =>
-      mergeStack(input, {
-        setParent: async () => {},
-        restack: async () => ({
-          status: "upToDate",
-          verdict: { ok: true, problems: [], remedy: "none" },
-        }),
-      })
-    const { result } = renderHook(() => useStackForge("/repos/app", { ...injected, merge }))
+  it("lands bottom first, moving the rest as this person", async () => {
+    const { injected, adapter, git } = deps()
+    const { result } = renderHook(() => useStackForge("/repos/app", injected))
     await act(async () => {
       await result.current.publish(STACK)
     })
@@ -159,6 +208,8 @@ describe("useStackForge", () => {
     })
     expect(outcome).toMatchObject({ kind: "merged", result: { status: "merged" } })
     expect(adapter.merged.map((entry) => entry.pullRequest)).toEqual([1, 2])
+    expect(git.fetch).toHaveBeenCalledWith("/repos/app", "origin")
+    expect(git.restack).toHaveBeenCalled()
     expect(injected.record).toHaveBeenLastCalledWith(
       expect.objectContaining({ operation: "github.mergeStack", surface: "stack-panel" })
     )

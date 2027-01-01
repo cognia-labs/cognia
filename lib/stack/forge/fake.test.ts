@@ -1,4 +1,5 @@
 import { createFakeForge } from "./fake"
+import { ForgeMergeRefusedError } from "./types"
 
 /**
  * The fake is what the publish and merge tests trust. A fake that reports
@@ -17,10 +18,10 @@ describe("createFakeForge", () => {
       total: 2,
     })
     expect(first.number).toBe(1)
-    expect(await forge.findByBranch("octo/app", "me/a")).toMatchObject({ number: 1 })
-    expect(await forge.findByBranch("octo/app", "me/b")).toBeNull()
+    expect(await forge.listByBranch("octo/app", "me/a")).toMatchObject([{ number: 1 }])
+    expect(await forge.listByBranch("octo/app", "me/b")).toEqual([])
     // Branches are scoped to their repository, not global.
-    expect(await forge.findByBranch("other/app", "me/a")).toBeNull()
+    expect(await forge.listByBranch("other/app", "me/a")).toEqual([])
   })
 
   it("moves a base on retarget rather than creating a second pull request", async () => {
@@ -34,7 +35,7 @@ describe("createFakeForge", () => {
       total: 1,
     })
     await forge.retarget("octo/app", 1, "main")
-    expect((await forge.findByBranch("octo/app", "me/a"))?.baseBranch).toBe("main")
+    expect((await forge.listByBranch("octo/app", "me/a"))[0]?.baseBranch).toBe("main")
     expect(forge.pullRequests.size).toBe(1)
   })
 
@@ -50,7 +51,14 @@ describe("createFakeForge", () => {
       total: 1,
     })
     expect((await forge.observe("octo/app", 1)).merged).toBe(false)
-    await forge.merge("octo/app", 1, "squash")
+    const target = { headSha: "me/a-sha", baseBranch: "main", method: "squash" } as const
+    await expect(forge.merge("octo/app", 1, { ...target, headSha: "old" })).rejects.toThrow(
+      ForgeMergeRefusedError
+    )
+    await expect(forge.merge("octo/app", 1, { ...target, baseBranch: "x" })).rejects.toThrow(
+      ForgeMergeRefusedError
+    )
+    await forge.merge("octo/app", 1, target)
     expect((await forge.observe("octo/app", 1)).merged).toBe(true)
   })
 
@@ -79,7 +87,9 @@ describe("createFakeForge", () => {
   it("refuses to touch a pull request it never created", async () => {
     const forge = createFakeForge()
     await expect(forge.retarget("octo/app", 99, "main")).rejects.toThrow("no pull request 99")
-    await expect(forge.merge("octo/app", 99, "squash")).rejects.toThrow("no pull request 99")
+    await expect(
+      forge.merge("octo/app", 99, { headSha: "h", baseBranch: "main", method: "squash" })
+    ).rejects.toThrow("no pull request 99")
     await expect(forge.comment("octo/app", 99, "hi")).rejects.toThrow("no pull request 99")
   })
 })

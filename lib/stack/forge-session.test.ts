@@ -178,11 +178,42 @@ describe("openStackForge", () => {
     expect(forge).toMatchObject({ status: "noCredential" })
   })
 
-  it("survives a repository whose remotes cannot be read", async () => {
-    const forge = await openStackForge("/repo", {
-      remotes: () => Promise.reject(new Error("not a repository")),
+  it("does not call remotes it could not read 'no remote'", async () => {
+    await expect(
+      openStackForge("/repo", { remotes: () => Promise.reject(new Error("timed out")) })
+    ).rejects.toThrow("timed out")
+  })
+
+  it("takes the repository from where a push goes", async () => {
+    const same = {
+      name: "origin",
+      fetchUrl: "https://github.com/Acme/app.git",
+      pushUrl: "git@github.com:acme/app.git",
+    }
+    expect(await openStackForge("/repo", deps({ remotes: [same] }))).toMatchObject({
+      status: "ready",
+      repository: "acme/app",
     })
-    expect(forge).toEqual({ status: "noRemote" })
+  })
+
+  it("refuses a remote that pushes to another repository than it fetches from", async () => {
+    const split = (pushUrl: string) =>
+      openStackForge(
+        "/repo",
+        deps({
+          remotes: [{ name: "origin", fetchUrl: "https://github.com/acme/app.git", pushUrl }],
+        })
+      )
+    expect(await split("git@github.com:me/app.git")).toEqual({
+      status: "splitRemote",
+      remote: "origin",
+      fetch: "github.com/acme/app",
+      push: "github.com/me/app",
+    })
+    expect(await split("https://gitlab.com/acme/app.git")).toMatchObject({
+      status: "splitRemote",
+      push: "gitlab.com",
+    })
   })
 })
 

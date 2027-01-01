@@ -23,7 +23,11 @@ export interface ForgePullRequest {
   url: string
   /** The branch the forge currently has this pull request based on. */
   baseBranch: string
+  /** The commit the forge has for it, which a push reaches a moment later. */
   headSha: string
+  state: "open" | "merged" | "closed"
+  /** The commit it landed as. Only on a merged one. */
+  mergeSha?: string
   /** Set when this pull request belongs to one of the forge's own stacks. */
   nativeStackId?: string
 }
@@ -54,6 +58,9 @@ export const FORGE_REVIEW_STATES = [
 export type ForgeReviewState = (typeof FORGE_REVIEW_STATES)[number]
 
 export interface ForgeObservation {
+  /** What the states below are about; empty when it could not be read. */
+  headSha: string
+  baseBranch: string
   ci: ForgeCiState
   review: ForgeReviewState
   mergeable: boolean
@@ -94,16 +101,59 @@ export interface CreatePullRequestInput {
   total: number
 }
 
+/** Why a forge did not land a pull request it was asked to land. */
+export const FORGE_MERGE_REFUSALS = [
+  "headMoved",
+  "baseMoved",
+  "closed",
+  "notMergeable",
+  "checksRequired",
+  "mergeQueueRequired",
+  /** It was retargeted at the last moment and landed on another branch. */
+  "mergedElsewhere",
+] as const
+export type ForgeMergeRefusal = (typeof FORGE_MERGE_REFUSALS)[number]
+
+export class ForgeMergeRefusedError extends Error {
+  constructor(
+    readonly reason: ForgeMergeRefusal,
+    message: string
+  ) {
+    super(message)
+    this.name = "ForgeMergeRefusedError"
+  }
+}
+
+/** One pull request, as it was checked. Landing any other state is refused. */
+export interface ForgeMergeTarget {
+  headSha: string
+  baseBranch: string
+  method: ForgeMergeMethod
+}
+
 export interface ForgeStackAdapter {
   /** Stable id, for logs and for telling two adapters apart in a test. */
   readonly id: string
   capabilities(repository: string): Promise<ForgeStackCapabilities>
-  /** The open pull request for this branch, or null. */
-  findByBranch(repository: string, branch: string): Promise<ForgePullRequest | null>
+  /**
+   * Every pull request whose head is this branch of the repository itself, open
+   * or not, newest first. One branch can have several: on different bases, or an
+   * old one that was closed. Which one a layer means is `matchPullRequest`'s
+   * decision, not the forge's order.
+   */
+  listByBranch(repository: string, branch: string): Promise<ForgePullRequest[]>
   createPullRequest(input: CreatePullRequestInput): Promise<ForgePullRequest>
   retarget(repository: string, pullRequest: number, baseBranch: string): Promise<void>
   observe(repository: string, pullRequest: number): Promise<ForgeObservation>
-  merge(repository: string, pullRequest: number, method: ForgeMergeMethod): Promise<void>
+  /**
+   * Land exactly `target`. Throws {@link ForgeMergeRefusedError} when the pull
+   * request is no longer that, and resolves to the commit it landed as.
+   */
+  merge(
+    repository: string,
+    pullRequest: number,
+    target: ForgeMergeTarget
+  ): Promise<{ mergeSha: string }>
   comment(repository: string, pullRequest: number, body: string): Promise<void>
   /**
    * Register a chain as one of the forge's own stacks, returning its id.

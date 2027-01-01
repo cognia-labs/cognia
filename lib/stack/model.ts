@@ -65,15 +65,6 @@ export type StackAuthoringModel =
  */
 export const CHANGE_ID_TRAILER = "Cognia-Change-Id"
 
-export interface StackPullRequest {
-  number: number
-  url: string
-  /** Branch the forge currently has this pull request based on. */
-  baseBranch: string
-  /** The forge's own stack object, when it has one. */
-  nativeStackId?: string
-}
-
 export interface StackLayer {
   /**
    * Stable across restacks. The branch name in `branchPerLayer`, the change id
@@ -88,7 +79,6 @@ export interface StackLayer {
   order: number
   /** Present only in the commit-per-pull-request model. */
   changeId?: string
-  pullRequest?: StackPullRequest
 }
 
 export interface Stack {
