@@ -40,6 +40,32 @@ export interface WorkflowBatchPage {
   nextRowNumber?: number
 }
 
+/**
+ * A batch as the published app's API answers it. Whose batch it is, which
+ * runner holds it and the keys that make it retry-safe stay on the host.
+ */
+export type PublicWorkflowBatchJob = Omit<
+  WorkflowBatchJob,
+  | "accountId"
+  | "appId"
+  | "versionId"
+  | "actor"
+  | "idempotencyKey"
+  | "runnerLeaseOwner"
+  | "runnerLeaseExpiresAt"
+>
+
+export type PublicWorkflowBatchRow = Omit<
+  WorkflowBatchRow,
+  "accountId" | "jobId" | "idempotencyKey"
+>
+
+export interface PublicWorkflowBatchPage {
+  job: PublicWorkflowBatchJob
+  rows: PublicWorkflowBatchRow[]
+  nextRowNumber?: number
+}
+
 export interface WorkflowBatchRow {
   id: string
   accountId: string

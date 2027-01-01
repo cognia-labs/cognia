@@ -97570,7 +97570,7 @@ components:
       additionalProperties: false
     WorkflowAppBatchJob:
       type: object
-      description: Batch progress. The host may send further fields of its own bookkeeping.
+      description: Batch progress.
       required:
         - id
         - appSlug

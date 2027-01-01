@@ -665,7 +665,7 @@ export const ROUTE_SCHEMAS = {
         completedAt: millisAt,
       },
       ["completedAt"],
-      "Batch progress. The host may send further fields of its own bookkeeping.",
+      "Batch progress.",
     ),
   },
   WorkflowAppBatchPage: answer(

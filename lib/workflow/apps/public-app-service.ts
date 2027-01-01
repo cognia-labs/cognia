@@ -42,6 +42,14 @@ import {
   submitPortalHumanInput,
   uploadPortalHumanInputFile,
 } from "./human-input-service"
+import type {
+  PublicWorkflowBatchJob,
+  PublicWorkflowBatchPage,
+  PublicWorkflowBatchRow,
+  WorkflowBatchJob,
+  WorkflowBatchPage,
+  WorkflowBatchRow,
+} from "@/types/workflow/batch"
 import type { HumanInputValue } from "@/types/workflow/human-input"
 import { WorkflowAppQuotaError } from "./quota-service"
 import {
@@ -296,6 +304,55 @@ function humanInputScope(payload: Record<string, unknown>) {
   }
 }
 
+// Field by field, so that a field added to the stored record stays on the host
+// until someone names it here and in the API description
+// (`WorkflowAppBatchJob` in `scripts/build/companion-route-contracts.mjs`).
+function publicBatchJob(job: WorkflowBatchJob): PublicWorkflowBatchJob {
+  return {
+    id: job.id,
+    appSlug: job.appSlug,
+    appReleaseId: job.appReleaseId,
+    status: job.status,
+    concurrency: job.concurrency,
+    totalRows: job.totalRows,
+    queuedRows: job.queuedRows,
+    activeRows: job.activeRows,
+    waitingRows: job.waitingRows,
+    succeededRows: job.succeededRows,
+    failedRows: job.failedRows,
+    cancelledRows: job.cancelledRows,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    expiresAt: job.expiresAt,
+    totalDeadlineAt: job.totalDeadlineAt,
+    ...(job.completedAt !== undefined ? { completedAt: job.completedAt } : {}),
+  }
+}
+
+function publicBatchRow(row: WorkflowBatchRow): PublicWorkflowBatchRow {
+  return {
+    id: row.id,
+    rowNumber: row.rowNumber,
+    input: row.input,
+    status: row.status,
+    attempts: row.attempts,
+    ...(row.runId !== undefined ? { runId: row.runId } : {}),
+    ...(row.output !== undefined ? { output: row.output } : {}),
+    ...(row.error !== undefined ? { error: row.error } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    expiresAt: row.expiresAt,
+  }
+}
+
+function publicBatchPage(page: WorkflowBatchPage): PublicWorkflowBatchPage {
+  return {
+    job: publicBatchJob(page.job),
+    rows: page.rows.map(publicBatchRow),
+    ...(page.nextRowNumber !== undefined ? { nextRowNumber: page.nextRowNumber } : {}),
+  }
+}
+
 async function dispatch(command: PublicWorkflowAppBridgeCommand, payload: Record<string, unknown>) {
   if (command === "workflow_app_bootstrap") return bootstrap(payload)
   if (command === "workflow_app_domain_resolve") {
@@ -355,24 +412,26 @@ async function dispatch(command: PublicWorkflowAppBridgeCommand, payload: Record
           })
         })
       }
-      return job
+      return publicBatchJob(job)
     }
     case "workflow_app_batch_get":
-      return getWorkflowBatchPage({
-        ...session,
-        jobId: requiredString(payload, "jobId"),
-        afterRowNumber: optionalBoundedInteger(
-          payload,
-          "afterRowNumber",
-          0,
-          Number.MAX_SAFE_INTEGER
-        ),
-        limit: optionalBoundedInteger(payload, "limit", 1, 200),
-      })
+      return publicBatchPage(
+        await getWorkflowBatchPage({
+          ...session,
+          jobId: requiredString(payload, "jobId"),
+          afterRowNumber: optionalBoundedInteger(
+            payload,
+            "afterRowNumber",
+            0,
+            Number.MAX_SAFE_INTEGER
+          ),
+          limit: optionalBoundedInteger(payload, "limit", 1, 200),
+        })
+      )
     case "workflow_app_batch_pause": {
       const jobId = requiredString(payload, "jobId")
       await authorizeWorkflowBatch({ ...session, jobId })
-      return pauseWorkflowBatch(session.accountId, jobId)
+      return publicBatchJob(await pauseWorkflowBatch(session.accountId, jobId))
     }
     case "workflow_app_batch_resume": {
       const jobId = requiredString(payload, "jobId")
@@ -380,12 +439,12 @@ async function dispatch(command: PublicWorkflowAppBridgeCommand, payload: Record
       void resumeWorkflowBatch(session.accountId, jobId).catch((err: unknown) => {
         loggers.app.error("public workflow app batch resume failed", toError(err), { jobId })
       })
-      return job
+      return publicBatchJob(job)
     }
     case "workflow_app_batch_cancel": {
       const jobId = requiredString(payload, "jobId")
       await authorizeWorkflowBatch({ ...session, jobId })
-      return cancelWorkflowBatch(session.accountId, jobId)
+      return publicBatchJob(await cancelWorkflowBatch(session.accountId, jobId))
     }
     case "workflow_app_batch_export": {
       const jobId = requiredString(payload, "jobId")

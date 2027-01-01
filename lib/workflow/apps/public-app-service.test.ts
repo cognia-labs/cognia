@@ -71,9 +71,13 @@ import { admitWorkflowAppRun, getWorkflowAppRun, listWorkflowAppRunEvents } from
 import { sendChatflowMessage } from "./chatflow-service"
 import { dispatchPublicWorkflowAppBridgeCommand } from "./public-app-service"
 import {
+  authorizeWorkflowBatch,
+  cancelWorkflowBatch,
   createWorkflowBatch,
   getWorkflowBatchPage,
   getWorkflowBatchTemplate,
+  pauseWorkflowBatch,
+  resumeWorkflowBatch,
   runWorkflowBatch,
 } from "./batch-service"
 import {
@@ -471,6 +475,103 @@ it("creates, starts, and pages an owner-scoped fixed-release CSV batch", async (
     jobId: "batch_1",
     afterRowNumber: 10,
     limit: 50,
+  })
+})
+
+describe("what a batch answer carries", () => {
+  const publicJob = {
+    id: "batch_1",
+    appSlug: "review",
+    appReleaseId: "rel_1",
+    status: "running" as const,
+    concurrency: 2,
+    totalRows: 2,
+    queuedRows: 1,
+    activeRows: 0,
+    waitingRows: 0,
+    succeededRows: 0,
+    failedRows: 1,
+    cancelledRows: 0,
+    createdAt: 1,
+    updatedAt: 2,
+    expiresAt: 3,
+    totalDeadlineAt: 4,
+  }
+  const storedJob = {
+    ...publicJob,
+    accountId: "acct_a",
+    appId: "app_1",
+    versionId: "ver_1",
+    actor,
+    idempotencyKey: "batch-request-1",
+    runnerLeaseOwner: "runner_1",
+    runnerLeaseExpiresAt: 5,
+  }
+  const publicRow = {
+    id: "row_1",
+    rowNumber: 1,
+    input: { topic: "Release" },
+    status: "failed" as const,
+    attempts: 1,
+    runId: "run_1",
+    output: { partial: true },
+    error: { code: "run_failed", message: "The run failed" },
+    createdAt: 1,
+    updatedAt: 2,
+    expiresAt: 3,
+  }
+  const storedRow = {
+    ...publicRow,
+    accountId: "acct_a",
+    jobId: "batch_1",
+    idempotencyKey: "batch_1:1",
+  }
+  const session = { accountId: "acct_a", appSlug: "review", actor }
+
+  beforeEach(() => {
+    jest.mocked(authorizeWorkflowBatch).mockResolvedValue(storedJob)
+    jest.mocked(createWorkflowBatch).mockResolvedValue(storedJob)
+    jest.mocked(pauseWorkflowBatch).mockResolvedValue({ ...storedJob, status: "pausing" })
+    jest.mocked(resumeWorkflowBatch).mockResolvedValue(storedJob)
+    jest
+      .mocked(cancelWorkflowBatch)
+      .mockResolvedValue({ ...storedJob, status: "cancelled", completedAt: 9 })
+  })
+
+  it.each([
+    ["workflow_app_batch_create", { csv: "topic\r\nA", idempotencyKey: "k" }, publicJob],
+    ["workflow_app_batch_pause", { jobId: "batch_1" }, { ...publicJob, status: "pausing" }],
+    ["workflow_app_batch_resume", { jobId: "batch_1" }, publicJob],
+    [
+      "workflow_app_batch_cancel",
+      { jobId: "batch_1" },
+      { ...publicJob, status: "cancelled", completedAt: 9 },
+    ],
+  ] as const)("%s keeps the host's own fields to itself", async (command, payload, data) => {
+    await expect(
+      dispatchPublicWorkflowAppBridgeCommand(command, { ...session, ...payload })
+    ).resolves.toEqual({ ok: true, data })
+  })
+
+  it("keeps them out of a page and of each of its rows", async () => {
+    const { runId: _run, output: _output, error: _error, ...queued } = publicRow
+    jest.mocked(getWorkflowBatchPage).mockResolvedValue({
+      job: storedJob,
+      rows: [
+        storedRow,
+        { ...queued, accountId: "acct_a", jobId: "batch_1", idempotencyKey: "batch_1:2" },
+      ],
+      nextRowNumber: 2,
+    })
+    await expect(
+      dispatchPublicWorkflowAppBridgeCommand("workflow_app_batch_get", {
+        ...session,
+        jobId: "batch_1",
+      })
+    ).resolves.toEqual({
+      ok: true,
+      data: { job: publicJob, rows: [publicRow, queued], nextRowNumber: 2 },
+    })
   })
 })
 
