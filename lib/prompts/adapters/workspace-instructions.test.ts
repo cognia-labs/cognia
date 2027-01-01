@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 
-const mockPutProject = jest.fn(async (_project: unknown) => {})
+const mockChangeProject = jest.fn()
 jest.mock("@/lib/db/projects", () => ({
   ...jest.requireActual("@/lib/db/projects"),
-  putProject: (project: unknown) => mockPutProject(project),
+  changeProject: (...args: unknown[]) => mockChangeProject(...args),
 }))
 
 import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-instructions"
@@ -22,7 +22,12 @@ function seed(customInstructions?: string) {
 }
 
 beforeEach(() => {
-  mockPutProject.mockReset().mockResolvedValue(undefined)
+  // The stored row here is the one the store shows.
+  mockChangeProject
+    .mockReset()
+    .mockImplementation(async (id: string, change: (row: unknown) => unknown) =>
+      change(useProjectStore.getState().projects.find((p) => p.id === id))
+    )
   seed()
 })
 
@@ -57,15 +62,16 @@ describe("workspaceInstructionsPromptAdapter", () => {
 
   it("writes the row before reporting the save", async () => {
     await adapter.save!(KEY, "Use pnpm.", undefined, ctx)
-    expect(mockPutProject).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "ws-1", customInstructions: "Use pnpm." })
-    )
+    await expect(mockChangeProject.mock.results[0]?.value).resolves.toMatchObject({
+      id: "ws-1",
+      customInstructions: "Use pnpm.",
+    })
   })
 
   // F13: the save used to resolve with the new text while the write failed.
   it("fails the save when the row cannot be written, keeping the stored text", async () => {
     seed("Old.")
-    mockPutProject.mockRejectedValueOnce(
+    mockChangeProject.mockRejectedValueOnce(
       Object.assign(new Error("quota"), { name: "QuotaExceededError" })
     )
     await expect(adapter.save!(KEY, "New.", undefined, ctx)).rejects.toThrow("quota")

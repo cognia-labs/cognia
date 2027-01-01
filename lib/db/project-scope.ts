@@ -25,6 +25,11 @@ import { managedGatewayLinksOf } from "@/lib/ai/agent/external/session/session-m
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { removeMessageProjections, searchProjectionStores } from "./chat-search-text"
 import { recordTombstones } from "./tombstones"
+import {
+  deleteRetrievalCorpus,
+  renameRetrievalCorpus,
+  retrievalCorpusTables,
+} from "./retrieval-control"
 
 export { DEFAULT_PROJECT_ID } from "./project-defaults"
 
@@ -196,6 +201,7 @@ const SESSION_OWNED_TABLES = [
   "agentPlans",
   "loops",
   "artifacts",
+  "canvasDocuments",
   "connectorDrafts",
   "conversationOverrides",
 ] as const satisfies readonly (typeof PROJECT_SCOPED_TABLES)[number][]
@@ -247,36 +253,88 @@ function relabelRow(table: string, row: Record<string, unknown>, projectId: stri
   }
 }
 
+/** The rows hanging off a document (artifact or canvas) that carry its workspace too. */
+function documentChildTables(db: ReturnType<typeof getDb>) {
+  return [
+    db.artifactVersions,
+    db.canvasVersions,
+    db.canvasComments,
+    db.canvasSessions,
+    db.contextComments,
+  ]
+}
+
 /** The tables a move re-stamps, for a caller opening the transaction. */
 export function sessionOwnedRowTables(db: ReturnType<typeof getDb>) {
   return [
     ...SESSION_OWNED_TABLES.map((name) => db.table(name)),
     db.libraryItems,
-    db.artifactVersions,
+    ...documentChildTables(db),
   ]
 }
 
-async function transferArtifacts(
+interface DocumentIds {
+  artifacts: readonly string[]
+  canvasDocuments: readonly string[]
+}
+
+/** `name`'s documents alone, when it is a document table. */
+function documentIdsOf(name: SessionOwnedTable, ids: readonly string[]): DocumentIds | undefined {
+  if (name === "artifacts") return { artifacts: ids, canvasDocuments: [] }
+  if (name === "canvasDocuments") return { artifacts: [], canvasDocuments: ids }
+  return undefined
+}
+
+/** The comments left on these documents, or nothing when there are none to look for. */
+function documentComments(db: ReturnType<typeof getDb>, ids: DocumentIds) {
+  const resources = [
+    ...ids.artifacts.map((id) => ["artifact", id]),
+    ...ids.canvasDocuments.map((id) => ["canvas-document", id]),
+  ]
+  if (resources.length === 0) return undefined
+  return db.contextComments.where("[resourceKind+resourceId]").anyOf(resources)
+}
+
+/**
+ * Move documents' children with them and, once the transaction commits, the
+ * copies the stores hold: the canvas bridge writes the store's copy back over
+ * the row, so a store left behind would undo the move.
+ */
+async function transferDocuments(
   db: ReturnType<typeof getDb>,
-  artifactIds: readonly string[],
+  ids: DocumentIds,
   projectId: string,
   sessionIds: readonly string[] = [],
   detached?: string,
   scope?: { isActive(): boolean }
 ) {
-  if (artifactIds.length) {
+  if (ids.artifacts.length) {
     await db.artifactVersions
       .where("artifactId")
-      .anyOf([...artifactIds])
+      .anyOf([...ids.artifacts])
       .modify({ projectId })
   }
+  if (ids.canvasDocuments.length) {
+    for (const name of ["canvasVersions", "canvasComments", "canvasSessions"] as const) {
+      await db
+        .table(name)
+        .where("documentId")
+        .anyOf([...ids.canvasDocuments])
+        .modify({ projectId })
+    }
+  }
+  await documentComments(db, ids)?.modify({ projectId })
   let root = Dexie.currentTransaction!
   while (root.parent) root = root.parent
   root.on("complete", () => {
     if ((scope && !scope.isActive()) || db !== getDb()) return
     Dexie.ignoreTransaction(() => {
       transferProjectArtifacts(
-        { artifactIds: new Set(artifactIds), sessionIds: new Set(sessionIds) },
+        {
+          artifactIds: new Set(ids.artifacts),
+          canvasIds: new Set(ids.canvasDocuments),
+          sessionIds: new Set(sessionIds),
+        },
         projectId,
         detached
       )
@@ -298,23 +356,27 @@ export async function restampSessionOwnedRows(
   db: ReturnType<typeof getDb> = getDb()
 ): Promise<void> {
   await db.transaction("rw", sessionOwnedRowTables(db), async () => {
-    const artifactIds: string[] = []
+    const ids = { artifacts: [] as string[], canvasDocuments: [] as string[] }
     for (const name of SESSION_OWNED_TABLES) {
       await db
         .table(name)
         .where("sessionId")
         .equals(sessionId)
         .modify((row: Record<string, unknown>) => {
-          if (name === "artifacts") artifactIds.push(row.id as string)
+          if (name === "artifacts" || name === "canvasDocuments") ids[name].push(row.id as string)
           if (row.projectId !== projectId) relabelRow(name, row, projectId, now)
         })
     }
-    await transferArtifacts(db, artifactIds, projectId, [sessionId])
+    await transferDocuments(db, ids, projectId, [sessionId])
     // Older Files entries can lack the origin index even though the source is still present.
-    if (artifactIds.length) {
+    const libraryKeys = [
+      ...ids.artifacts.map((id) => libraryItemKey("artifact", id)),
+      ...ids.canvasDocuments.map((id) => libraryItemKey("canvas", id)),
+    ]
+    if (libraryKeys.length) {
       await db.libraryItems
         .where(":id")
-        .anyOf(artifactIds.map((id) => libraryItemKey("artifact", id)))
+        .anyOf(libraryKeys)
         .modify((row) => {
           if (row.originSessionId === sessionId) return false
           row.originSessionId = sessionId
@@ -335,7 +397,7 @@ interface SessionOwnedPartition {
    * they are labeled) and labeled rows whose conversation no longer exists.
    */
   owned: string[]
-  /** Labeled rows whose conversation lives in another workspace, by that workspace. */
+  /** Labeled rows whose conversation is not the workspace's, by where they belong. */
   elsewhere: Map<string, string[]>
 }
 
@@ -343,10 +405,10 @@ interface SessionOwnedPartition {
  * Split one session-owned table's rows for a workspace by the conversation
  * that holds them. Reads keys through the indexes; only rows labeled with the
  * workspace but held by a conversation outside it are read whole, which is
- * none unless a move predates re-stamping. A labeled row of a conversation
- * that names no workspace is left where it is: it is neither the workspace's
- * to delete nor anyone's to claim. Must run inside a transaction that holds
- * the table and `sessions`.
+ * none unless a move predates re-stamping. One whose conversation names no
+ * workspace belongs in Default: it is not the workspace's to delete, and its
+ * label would otherwise name one that is gone. Must run inside a transaction
+ * that holds the table and `sessions`.
  */
 async function partitionSessionOwnedRows(
   db: ReturnType<typeof getDb>,
@@ -380,8 +442,8 @@ async function partitionSessionOwnedRows(
       owned.add(key)
       return
     }
-    const holderProject = holders.get(holderId)
-    if (!holderProject || holderProject === projectId) return
+    const holderProject = holders.get(holderId) ?? DEFAULT_PROJECT_ID
+    if (holderProject === projectId) return
     const keys = elsewhere.get(holderProject) ?? []
     keys.push(key)
     elsewhere.set(holderProject, keys)
@@ -445,6 +507,35 @@ export async function workspaceAppInstalls(
   return owned.length ? db.artifactAppInstalls.where("artifactId").anyOf(owned).toArray() : []
 }
 
+/** What a workspace holds, decided by the same ownership rules its removal uses. */
+export interface WorkspaceContentCounts {
+  conversations: number
+  canvases: number
+  artifacts: number
+  knowledgeFiles: number
+  issues: number
+}
+
+export async function countWorkspaceContents(
+  projectId: string,
+  sessionIds: readonly string[],
+  db = getDb()
+): Promise<WorkspaceContentCounts> {
+  const [canvases, artifacts, project, issues] = await Promise.all([
+    partitionSessionOwnedRows(db, "canvasDocuments", projectId, sessionIds),
+    partitionSessionOwnedRows(db, "artifacts", projectId, sessionIds),
+    db.projects.get(projectId),
+    db.issues.where("projectId").equals(projectId).count(),
+  ])
+  return {
+    conversations: sessionIds.length,
+    canvases: canvases.owned.length,
+    artifacts: artifacts.owned.length,
+    knowledgeFiles: project?.knowledgeBase?.length ?? 0,
+    issues,
+  }
+}
+
 async function relabelPartitionElsewhere(
   db: ReturnType<typeof getDb>,
   name: SessionOwnedTable,
@@ -458,7 +549,8 @@ async function relabelPartitionElsewhere(
       .where(":id")
       .anyOf([...keys])
       .modify((row: Record<string, unknown>) => relabelRow(name, row, owner, now))
-    if (name === "artifacts") await transferArtifacts(db, keys, owner, [], undefined, scope)
+    const documents = documentIdsOf(name, keys)
+    if (documents) await transferDocuments(db, documents, owner, [], undefined, scope)
   }
 }
 
@@ -489,6 +581,49 @@ const SESSION_CHILD_TABLES = [
  * Removing a workspace is not the same decision as destroying what was in it.
  */
 export type ProjectRemovalMode = "detach" | "delete-data"
+
+/** `name`, or `stem (2).ext`, `stem (3).ext` … when `taken` already has it. */
+function freeFileName(name: string, taken: ReadonlySet<string>): string {
+  const dot = name.lastIndexOf(".")
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""]
+  let candidate = name
+  for (let n = 2; taken.has(candidate); n += 1) candidate = `${stem} (${n})${ext}`
+  return candidate
+}
+
+/**
+ * Move a workspace's knowledge files to `landingId`. The files live on the
+ * workspace's own row, and search reads only the chunks of files a workspace
+ * lists, so the files and the index built from them move with the chunks. The
+ * vectors stay in the collection each chunk names.
+ */
+async function moveKnowledgeFiles(
+  db: ReturnType<typeof getDb>,
+  projectId: string,
+  landingId: string,
+  now: number,
+  corpusIdOf: (projectId: string, fileId: string) => string
+): Promise<void> {
+  const files = (await db.projects.get(projectId))?.knowledgeBase ?? []
+  const landing = await db.projects.get(landingId)
+  if (files.length === 0 || !landing) return
+  const kept = landing.knowledgeBase ?? []
+  const taken = new Set(kept.map((file) => file.name))
+  const moved = files.map((file) => {
+    const name = freeFileName(file.name, taken)
+    taken.add(name)
+    return { ...file, name }
+  })
+  await db.projects.put({
+    ...landing,
+    knowledgeBase: [...kept, ...moved],
+    updatedAt: new Date(Math.max(now, +new Date(landing.updatedAt) + 1)),
+  })
+  await db.projects.update(projectId, { knowledgeBase: [] })
+  for (const { id } of files) {
+    await renameRetrievalCorpus(corpusIdOf(projectId, id), corpusIdOf(landingId, id), db)
+  }
+}
 
 /**
  * Hand a workspace's contents to the Default workspace instead of destroying
@@ -521,14 +656,19 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  * workspace that is gone. A conversation frozen for a cross-host handoff
  * refuses the whole move (`SessionHandoffLockedError`).
  *
- * Returns the workspace the contents landed in.
+ * The issue tracker and the knowledge files with their index move as well, and
+ * nothing of either is deleted.
+ *
+ * Returns the workspace the contents landed in, as it is afterwards.
  */
 export async function detachProjectContents(
   projectId: string,
   settle?: () => Promise<void>
-): Promise<string> {
+): Promise<Project> {
   const scope = captureProjectCleanup(projectId)
   const fallback = await ensureDefaultProject(scope)
+  const { issueWorkspaceTables, moveIssueDataToWorkspace } = await import("./issue-projects")
+  const { projectCorpusId } = await import("@/lib/project-knowledge/ingest/persist")
   scope.assertActive()
   if (fallback.id === projectId) {
     throw new Error("the Default workspace cannot be detached into itself")
@@ -539,17 +679,20 @@ export async function detachProjectContents(
     ...PROJECT_SCOPED_TABLES.map((name) => db.table(name)),
     db.sessionFolders,
     db.libraryItems,
-    db.artifactVersions,
-    ...(settle ? [db.projects] : []),
+    ...documentChildTables(db),
+    ...issueWorkspaceTables(db),
+    ...retrievalCorpusTables(db),
+    db.projects,
   ]
-  await db.transaction("rw", tables, async () => {
+  return db.transaction("rw", tables, async () => {
     const projectSessions = await scopedWhere(db.sessions, projectId).toArray()
     assertNoHandoffLock(projectSessions)
     const sessionIds = projectSessions.map((session) => session.id)
     for (const name of SESSION_OWNED_TABLES) {
       const { owned, elsewhere } = await partitionSessionOwnedRows(db, name, projectId, sessionIds)
-      if (name === "artifacts")
-        await transferArtifacts(db, owned, fallback.id, sessionIds, projectId, scope)
+      const documents = documentIdsOf(name, owned)
+      if (documents)
+        await transferDocuments(db, documents, fallback.id, sessionIds, projectId, scope)
       if (owned.length > 0) {
         await db
           .table(name)
@@ -592,11 +735,13 @@ export async function detachProjectContents(
       }
     }
     await relabelLibraryItemsForRemovedProject(db, projectId, fallback.id, sessionIds)
+    await moveIssueDataToWorkspace(projectId, fallback.id, now, db)
+    await moveKnowledgeFiles(db, projectId, fallback.id, now, projectCorpusId)
     scope.assertActive()
     await settle?.()
     scope.assertActive()
+    return (await db.projects.get(fallback.id)) ?? fallback
   })
-  return fallback.id
 }
 
 /**
@@ -669,7 +814,8 @@ function captureProjectCleanup(projectId: string) {
 export async function deleteProjectCascade(
   projectId: string,
   confirmedInstallIds: readonly string[] = [],
-  uninstallForDeletion?: (installIds: readonly string[]) => Promise<void>,
+  /** Uninstalls one app. Called for each in turn, so each can be recorded as it goes. */
+  uninstallForDeletion?: (install: { installId: string; displayName: string }) => Promise<void>,
   /**
    * Runs inside the cascade's transaction, last: the removal's record that the
    * contents are gone commits with the deletion. The cleanup steps have not run
@@ -681,6 +827,9 @@ export async function deleteProjectCascade(
   const { db } = scope
   const cleanup: ProjectCleanupStep[] = ["media", "runtime-objects", "vectors"]
   const { deleteOutboundJobs, outboundDeletionTables } = await import("./outbound-jobs")
+  const { agentTeamRunContentHashes, purgeManagedChildSessions } =
+    await import("./agent-team-runtime")
+  const { projectCorpusId } = await import("@/lib/project-knowledge/ingest/persist")
   const { deleteLibraryItemsForProjectInTransaction, libraryProjectCascadeTables } =
     await import("./files-library-items")
   scope.assertActive()
@@ -697,8 +846,10 @@ export async function deleteProjectCascade(
     assertAppsConfirmed(projectId, installs, confirmedInstallIds)
     if (!uninstallForDeletion)
       throw new Error("Installed apps cannot be uninstalled on this device.")
-    scope.assertActive()
-    await uninstallForDeletion(installs.map((install) => install.installId))
+    for (const install of installs) {
+      scope.assertActive()
+      await uninstallForDeletion(install)
+    }
   }
   const runIds = (await db.agentTeamRuns
     .where("projectId")
@@ -717,7 +868,6 @@ export async function deleteProjectCascade(
     await cleanupManagedExternalAgentSessions(sessionsBeforeCleanup, scope)
   }
   if (childrenBeforeCleanup.some((row) => row.sessionId?.startsWith("cognia-gateway:"))) {
-    const { purgeManagedChildSessions } = await import("./agent-team-runtime")
     await purgeManagedChildSessions(childrenBeforeCleanup, scope)
   }
   const cleanedSessionLinks = new Set(managedSessionLinks.map((link) => link.nativeId))
@@ -735,11 +885,14 @@ export async function deleteProjectCascade(
     ...outboundDeletionTables(db),
     ...libraryProjectCascadeTables(db),
     db.artifactAppInstalls,
+    db.contextComments,
     db.sessionFolders,
     ...searchProjectionStores(db),
-    ...(settle ? [db.projects] : []),
+    ...retrievalCorpusTables(db),
+    db.projects,
   ]
   const orphanCandidates = new Set<string>()
+  const contentCandidates = new Set<string>()
 
   const removed = await db.transaction("rw", tables, async () => {
     const now = Date.now()
@@ -857,10 +1010,21 @@ export async function deleteProjectCascade(
       const refs = await db.messageMediaRefs.where("sessionId").anyOf(sessionIds).toArray()
       for (const ref of refs) orphanCandidates.add(ref.hash)
     }
+    for (const hash of await agentTeamRunContentHashes(currentRuns, db)) contentCandidates.add(hash)
     for (const { table, parentTable, fk } of CHILD_TABLES) {
       const ids = parentIds.get(parentTable) ?? []
       if (ids.length > 0) await db.table(table).where(fk).anyOf(ids).delete()
     }
+    await documentComments(db, {
+      artifacts: artifactIds,
+      canvasDocuments: ownedOf("canvasDocuments"),
+    })?.delete()
+    // A comment on a file of the workspace's folders names the workspace itself.
+    await db.contextComments
+      .where("projectId")
+      .equals(projectId)
+      .and((row) => row.resourceKind === "project-file")
+      .delete()
     for (const t of PROJECT_SCOPED_TABLES) {
       if (SESSION_OWNED_SET.has(t)) {
         const name = t as SessionOwnedTable
@@ -900,43 +1064,51 @@ export async function deleteProjectCascade(
       await db.sessionFolders.bulkDelete(deletedFolderIds)
     }
     await removeMessageProjections(db, deletedMessageIds)
+    // The chunks are gone, so the files go from the row and the index with them.
+    const knowledge = (await db.projects.get(projectId))?.knowledgeBase ?? []
+    if (knowledge.length > 0) await db.projects.update(projectId, { knowledgeBase: [] })
+    for (const file of knowledge)
+      await deleteRetrievalCorpus(projectCorpusId(projectId, file.id), db)
     scope.assertActive()
     await settle?.(cleanup)
     scope.assertActive()
     return {
       artifactIds: new Set(artifactIds),
       sessionIds: new Set(sessionIds),
-      canvasIds: new Set(parentIds.get("canvasDocuments")),
+      canvasIds: new Set(ownedOf("canvasDocuments")),
     }
   })
 
   if (scope.isActive()) purgeProjectBuckets(projectId, undefined, removed)
-  const residue = await runProjectCleanup(projectId, cleanup, scope, () =>
-    collectUnreferencedMessageMedia(orphanCandidates, { db })
-  )
+  const residue = await runProjectCleanup(projectId, cleanup, scope, {
+    media: () => collectUnreferencedMessageMedia(orphanCandidates, { db }),
+    runtimeObjects: () => deleteOrphanedRuntimeObjects(db, contentCandidates),
+  })
   return { residue }
 }
 
 /**
- * Finish the cleanup a committed cascade left behind. Media is swept whole:
- * the candidates died with the transaction, and an unreferenced blob is
- * unreferenced whichever workspace it came from. Returns the steps still owed.
+ * Finish the cleanup a committed cascade left behind. Media and runtime objects
+ * are swept whole: the candidates died with the transaction, and an
+ * unreferenced blob is unreferenced whichever workspace it came from. Returns
+ * the steps still owed.
  */
 export async function retryProjectCleanup(
   projectId: string,
   steps: readonly ProjectCleanupStep[]
 ): Promise<ProjectCleanupStep[]> {
   const scope = captureProjectCleanup(projectId)
-  return runProjectCleanup(projectId, steps, scope, () =>
-    sweepUnreferencedMessageMedia({ db: scope.db })
-  )
+  return runProjectCleanup(projectId, steps, scope, {
+    media: () => sweepUnreferencedMessageMedia({ db: scope.db }),
+    runtimeObjects: () => deleteOrphanedRuntimeObjects(scope.db),
+  })
 }
 
 async function runProjectCleanup(
   projectId: string,
   steps: readonly ProjectCleanupStep[],
   scope: ReturnType<typeof captureProjectCleanup>,
-  collectMedia: () => Promise<number>
+  collect: { media: () => Promise<unknown>; runtimeObjects: () => Promise<unknown> }
 ): Promise<ProjectCleanupStep[]> {
   const remaining: ProjectCleanupStep[] = []
   for (const step of new Set(steps)) {
@@ -945,8 +1117,8 @@ async function runProjectCleanup(
       continue
     }
     try {
-      if (step === "media") await collectMedia()
-      else if (step === "runtime-objects") await sweepOrphanedRuntimeObjects(scope.db)
+      if (step === "media") await collect.media()
+      else if (step === "runtime-objects") await collect.runtimeObjects()
       else await purgeProjectVectorCollection(projectId, scope)
     } catch (error) {
       loggers.store.warn(`project ${step} cleanup failed`, { projectId, error: String(error) })
@@ -957,37 +1129,21 @@ async function runProjectCleanup(
 }
 
 /**
- * Content-addressed runtime objects have no projectId by design because a
- * digest may be referenced by more than one run. Collect live references and
- * remove only unreferenced objects.
+ * Delete the runtime objects no run names any more: of `candidates`, what the
+ * deleted runs named, or of every stored object when they are not known.
  */
-async function sweepOrphanedRuntimeObjects(db: ReturnType<typeof getDb>): Promise<void> {
-  await db.transaction(
-    "rw",
-    [
-      db.agentTeamTrajectory,
-      db.agentTeamEvidence,
-      db.agentTeamRetrospectives,
-      db.agentTeamContentObjects,
-    ],
-    async () => {
-      const [trajectory, evidence, retrospectives] = await Promise.all([
-        db.agentTeamTrajectory.toArray(),
-        db.agentTeamEvidence.toArray(),
-        db.agentTeamRetrospectives.toArray(),
-      ])
-      const liveContentHashes = new Set<string>([
-        ...trajectory.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-        ...evidence.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-        ...retrospectives.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-      ])
-      const contentHashes = (await db.agentTeamContentObjects
-        .toCollection()
-        .primaryKeys()) as string[]
-      const orphanedHashes = contentHashes.filter((hash) => !liveContentHashes.has(hash))
-      if (orphanedHashes.length > 0) await db.agentTeamContentObjects.bulkDelete(orphanedHashes)
-    }
-  )
+async function deleteOrphanedRuntimeObjects(
+  db: ReturnType<typeof getDb>,
+  candidates?: ReadonlySet<string>
+): Promise<void> {
+  const { agentTeamContentTables, deleteUnreferencedAgentTeamContent } =
+    await import("./agent-team-runtime")
+  await db.transaction("rw", agentTeamContentTables(db), async () => {
+    await deleteUnreferencedAgentTeamContent(
+      candidates ?? ((await db.agentTeamContentObjects.toCollection().primaryKeys()) as string[]),
+      db
+    )
+  })
 }
 
 /**

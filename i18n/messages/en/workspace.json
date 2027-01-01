@@ -131,19 +131,19 @@
     "noMatchesDescription": "Nothing here matches the current filter. Clear it to see the whole inventory."
   },
   "manage": {
-    "previewFailed": "Couldn't check the affected apps. Cancel and try again before deleting workspace data.",
-    "previewLoading": "Checking conversations and installed apps…",
+    "previewFailed": "Couldn't check what removing this workspace would change, so nothing can be removed yet. Cancel and try again.",
+    "previewLoading": "Checking what this would change…",
     "activeBadge": "Active",
     "addRoot": "Add folder",
     "addRootManual": "Type an absolute path…",
     "browseServer": "Browse server",
     "confirmDelete": "Remove and delete everything",
-    "confirmDetach": "Remove, keep conversations",
+    "confirmDetach": "Remove, keep contents",
     "defaultName": "New Workspace",
     "delete": "Delete",
     "deleted": "Workspace deleted",
     "description": "A workspace bundles a primary directory and extra mounted folders. The active workspace drives the working directory, the Source Control panel, and the terminal scope.",
-    "detached": "Workspace removed — its conversations moved to Default",
+    "detached": "Workspace removed — its contents moved to Default",
     "deleteFailed": "The workspace could not be removed. It is still available; retry after its data and external agent sessions can be processed.",
     "empty": "No workspaces yet",
     "knowledge": {
@@ -167,6 +167,7 @@
       "removeFile": "Remove file",
       "removeFileTitle": "Remove this file?",
       "removeFileDescription": "“{name}” and every chunk indexed from it will be removed from this workspace's knowledge base. A pasted note has no other copy.",
+      "removeFileFailed": "Couldn't remove {name}. It is still in the knowledge base.",
       "confirmRemoveFile": "Remove file",
       "cancel": "Cancel",
       "status": {
@@ -264,7 +265,7 @@
     "unarchived": "Workspace restored. Its scheduled tasks, bots and auto-replies run again.",
     "archivedHeading": "Archived",
     "archivedNote": "Archived: hidden from every workspace picker, and its scheduled tasks, bots and auto-replies start no new runs. Its conversations are kept; restore it to work here again.",
-    "defaultLocked": "Default can't be archived or removed. Removed workspaces hand their conversations to it.",
+    "defaultLocked": "Default can't be archived or removed. Removed workspaces hand their contents to it.",
     "deleteRunning": "A conversation in this workspace is still running. Stop it, then remove the workspace.",
     "deleteIssueRunning": "An agent is still working on an issue in this workspace. Cancel its run, then remove the workspace.",
     "knowledgeAfterCreate": "Create the workspace to add knowledge files.",
@@ -287,17 +288,21 @@
     "removedRemoteSchedules": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stayed as it was.",
     "deleteHostApps": "Apps installed on the Host from this workspace can only be uninstalled there. If there are any, the Host refuses “{action}” and nothing changes.",
     "deleteAppsChanged": "The apps this would uninstall have changed. Review the list and confirm again.",
+    "deleteSchedulesChanged": "This workspace's schedules changed meanwhile, and nothing was removed. Review the list and confirm again.",
+    "deleteHostContents": "The Host holds this workspace. It moves or deletes its contents and schedules as you pick; they can't all be listed here.",
+    "deleteHostLinks": "Share links made on this device keep working; revoke them in My Shares.",
     "removedMissingSchedules": "{count, plural, one {# schedule was} other {# schedules were}} already gone.",
     "removedRetargetedSchedules": "{count, plural, one {# schedule was} other {# schedules were}} pointed elsewhere meanwhile and left as they are.",
     "removalIncomplete": {
-      "titleDetach": "Removing this workspace (keeping its conversations) didn't finish",
+      "titleDetach": "Removing this workspace (keeping its contents) didn't finish",
       "titleDelete": "Removing this workspace and deleting its contents didn't finish",
+      "uninstalledApps": "Already uninstalled, with their data: {names}",
       "done": "Done: {stages}",
       "left": "Left: {stages}",
       "failure": "Stopped at {stage}: {message}",
       "retry": "Retry removal",
       "stage": {
-        "contentsDetach": "conversations moved to Default",
+        "contentsDetach": "contents moved to Default",
         "contentsDelete": "contents deleted",
         "cleanup": "cleanup",
         "schedules": "schedules settled",
@@ -310,8 +315,25 @@
         "vectors": "the workspace's remote search index"
       }
     },
-    "removalSchedules": {
-      "detachMove": "Keeping conversations: {count, plural, one {# schedule moves} other {# schedules move}} to Default with them ({names}).",
+    "removalEffects": {
+      "detachContents": "Keeping contents: {items} move to Default. Folders linked to its issue projects are unlinked; the folders themselves stay as they are.",
+      "deleteContents": "Deleting contents: {items} are deleted and can't be restored.",
+      "noContents": "It holds no conversations, files or issues.",
+      "contents": {
+        "conversations": "{count, plural, one {# conversation} other {# conversations}}",
+        "artifacts": "{count, plural, one {# artifact} other {# artifacts}}",
+        "canvases": "{count, plural, one {# canvas} other {# canvases}}",
+        "knowledgeFiles": "{count, plural, one {# knowledge file} other {# knowledge files}}",
+        "issues": "{count, plural, one {# issue} other {# issues}}"
+      },
+      "bots": "{count, plural, one {# bot moves} other {# bots move}} to Default, whichever you choose.",
+      "held": {
+        "summary": "It is archived, so what it kept stopped is paused and stays stopped until you start it again: {items}.",
+        "schedules": "{count, plural, one {# schedule} other {# schedules}} ({names})",
+        "bots": "{count, plural, one {# bot} other {# bots}}",
+        "conversations": "auto-replies in {count, plural, one {# conversation} other {# conversations}}"
+      },
+      "detachMove": "Keeping contents: {count, plural, one {# schedule moves} other {# schedules move}} to Default with them ({names}).",
       "deletePause": "Deleting contents: {count, plural, one {# schedule posts} other {# schedules post}} into these conversations and will be paused ({names}).",
       "deleteUnbind": "Deleting contents: {count, plural, one {# schedule becomes} other {# schedules become}} visible in every workspace ({names}).",
       "remote": "{count, plural, one {# schedule runs} other {# schedules run}} on another Host and stays as it is."

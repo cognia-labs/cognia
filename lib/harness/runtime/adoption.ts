@@ -470,10 +470,12 @@ export async function defaultAdoptionDeps(): Promise<AdoptionDeps> {
           .updateProject(projectId, { defaultCharacterId: characterId ?? undefined })
         return
       }
-      const project = (await projects.getAllProjects()).find((p) => p.id === projectId)
-      if (!project)
+      if (!(await projects.getAllProjects()).some((p) => p.id === projectId))
         throw new HarnessAdoptionError("no-workspace", `Workspace ${projectId} not found`)
-      await projects.putProject({ ...project, defaultCharacterId: characterId ?? undefined })
+      await projects.changeProject(projectId, (stored) => ({
+        ...stored,
+        defaultCharacterId: characterId ?? undefined,
+      }))
     },
     recordGovernance: governance.recordHarnessAdoptionGovernance,
     recordRollbackGovernance: governance.recordHarnessRollbackGovernance,

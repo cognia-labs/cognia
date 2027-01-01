@@ -268,6 +268,7 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
     if (
       !sameTrigger(task.trigger, want.trigger) ||
       task.status !== "active" ||
+      (task.projectId ?? null) !== (workspaceId ?? null) ||
       task.notification?.onStart !== false ||
       task.notification?.onComplete !== false ||
       task.config?.overlapPolicy !== BOT_TRIGGER_TASK_OVERLAP
@@ -275,6 +276,7 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
       await api.updateTask(task.id, {
         trigger: want.trigger,
         status: "active",
+        projectId: workspaceId ?? null,
         notification: { ...task.notification, onStart: false, onComplete: false },
         config: { overlapPolicy: BOT_TRIGGER_TASK_OVERLAP },
       })

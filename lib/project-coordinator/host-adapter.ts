@@ -15,7 +15,7 @@ import type {
   Project,
   ProjectCoordinatorConfig,
 } from "@cognia/plugin-contract/types/plugin/_compat"
-import { getAllProjects, putProject } from "@/lib/db/projects"
+import { changeProject, getAllProjects } from "@/lib/db/projects"
 import { patchCoordinatorConfig } from "./config"
 
 /** Minimal per-session slice view needed to detect settled thread turns. */
@@ -134,10 +134,10 @@ export interface DexieProjectAccessCache {
 export function createDexieProjectAccessCache(
   deps: {
     getAllProjects: () => Promise<Project[]>
-    putProject: (project: Project) => Promise<void>
+    changeProject: (id: string, change: (stored: Project) => Project) => Promise<Project>
     now?: () => number
     onPersistError?: (projectId: string, error: unknown) => void
-  } = { getAllProjects, putProject }
+  } = { getAllProjects, changeProject }
 ): DexieProjectAccessCache {
   const byId = new Map<string, Project>()
   const now = deps.now ?? Date.now
@@ -157,13 +157,17 @@ export function createDexieProjectAccessCache(
     updateCoordinator(projectId, patch) {
       const current = byId.get(projectId)
       if (!current) throw new Error(`Workspace ${projectId} was not found`)
-      const updated: Project = {
-        ...current,
-        coordinator: patchCoordinatorConfig(current.coordinator, patch),
-        updatedAt: new Date(now()),
-      }
+      const at = new Date(now())
+      const change = (row: Project): Project => ({
+        ...row,
+        coordinator: patchCoordinatorConfig(row.coordinator, patch),
+        updatedAt: at,
+      })
+      const updated = change(current)
       byId.set(projectId, updated)
-      void deps.putProject(updated).catch((error) => deps.onPersistError?.(projectId, error))
+      void deps
+        .changeProject(projectId, change)
+        .catch((error) => deps.onPersistError?.(projectId, error))
       return updated
     },
   }

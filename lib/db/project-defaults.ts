@@ -17,6 +17,16 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
  */
 export const DEFAULT_PROJECT_ID = "project-default"
 
+/** Default can be neither archived nor removed: a workspace that goes leaves its contents there. */
+export class DefaultWorkspaceError extends Error {
+  readonly code = "workspace_default"
+
+  constructor(action: "archived" | "removed") {
+    super(`the Default workspace cannot be ${action}`)
+    this.name = "DefaultWorkspaceError"
+  }
+}
+
 /**
  * The data-default name for the fallback workspace. A plain literal — this is
  * a stored data value, not a rendered JSX string, mirroring the existing

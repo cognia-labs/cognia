@@ -27,6 +27,7 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { deriveProjectKey, isValidProjectKey } from "@/lib/issues/identifier"
 import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { getDb } from "./schema"
+import { DEFAULT_PROJECT_ID } from "./project-defaults"
 import { captureProjectRemovalScope } from "./projects"
 import { retireIssueCounter } from "./issue-counters"
 import { deleteIssueEventsForIssues } from "./issue-events"
@@ -451,10 +452,10 @@ async function detachSurvivors(
  * Throw `IssueRunActiveError` while an agent still works on one of workspace
  * `projectId`'s issues.
  *
- * Removing a workspace deletes its issues and their runs whichever way its
- * conversations are settled, and a deleted run row leaves its engine working
- * with nothing left to settle or stop it through. So the person stops the run
- * first, as for deleting the issue or its project. Workspace removal asks this
+ * Removing a workspace takes the folders its agents work in, and with "delete
+ * data" the run rows too, which would leave an engine working with nothing left
+ * to settle or stop it through. So the person stops the run first, as for
+ * deleting the issue or its project. Workspace removal asks this
  * before its first irreversible step; `deleteIssueDataForWorkspace` asks again
  * inside its transaction.
  */
@@ -466,6 +467,41 @@ export async function assertNoActiveIssueRunsInWorkspace(projectId: string): Pro
   await assertNoActiveIssueRuns(issueIds)
 }
 
+/** The tables {@link moveIssueDataToWorkspace} writes, for the caller's transaction. */
+export function issueWorkspaceTables(db: ReturnType<typeof getDb>) {
+  return [db.issueProjects, db.issues, db.issueRuns, db.issueCycles]
+}
+
+/**
+ * Hand a removed workspace's tracker to `landingId`: its containers, issues,
+ * cycles and runs, whole, so every relation between them still holds. Keys and
+ * numbers are unique across workspaces and stay as they are. A folder the
+ * container linked was mounted on the workspace that goes, so that link goes.
+ * Each row is stamped for the paired devices that pull it by `updatedAt`.
+ * Runs in a transaction holding {@link issueWorkspaceTables}.
+ */
+export async function moveIssueDataToWorkspace(
+  projectId: string,
+  landingId: string,
+  now: number,
+  db: ReturnType<typeof getDb>
+): Promise<void> {
+  const rehome = (row: { projectId: string; updatedAt: number }) => {
+    row.projectId = landingId
+    row.updatedAt = Math.max(now, row.updatedAt + 1)
+  }
+  await db.issueProjects
+    .where("projectId")
+    .equals(projectId)
+    .modify((row) => {
+      rehome(row)
+      row.resources = row.resources.filter((resource) => resource.kind !== "workspace-root")
+    })
+  await db.issues.where("projectId").equals(projectId).modify(rehome)
+  await db.issueCycles.where("projectId").equals(projectId).modify(rehome)
+  await db.issueRuns.where("projectId").equals(projectId).modify(rehome)
+}
+
 /**
  * Cascade every tracker row belonging to one WORKSPACE.
  *
@@ -475,6 +511,10 @@ export async function assertNoActiveIssueRunsInWorkspace(projectId: string): Pro
  * that workspace survived as an orphan: unreachable (both consoles scope by
  * the workspace that no longer exists), un-deletable, still counted by the
  * `&key` uniqueness index, and still replicated to paired devices.
+ *
+ * A removal that keeps the workspace's contents (`detach`) moved its tracker
+ * with them (`detachProjectContents`). What was filed after that follows here
+ * instead of being deleted.
  *
  * Returns the container ids it removed so callers can log the blast radius.
  * Throws `IssueRunActiveError`, deleting nothing, while one of the workspace's
@@ -536,8 +576,8 @@ export async function deleteIssueDataForWorkspace(
         }
         const project = await db.projects.get(projectId)
         options.verifyProject?.(project)
+        const removal = readRemovalMarker(project)
         if (project) {
-          const removal = readRemovalMarker(project)
           await recordTombstones("projects", [projectId], Date.now(), undefined, db)
           if (removal?.done.includes("contents")) {
             await db.syncTombstones.update(["projects", projectId], {
@@ -545,6 +585,11 @@ export async function deleteIssueDataForWorkspace(
             })
           }
           await db.projects.delete(projectId)
+        }
+        if (removal?.mode === "detach") {
+          await moveIssueDataToWorkspace(projectId, DEFAULT_PROJECT_ID, Date.now(), db)
+          scope.assertActive()
+          return []
         }
       }
       deletedIssueIds = issueIds

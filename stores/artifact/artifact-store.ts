@@ -44,6 +44,7 @@ import {
   registerArtifactSources,
   registerArtifactTransfer,
   workspaceOwnsArtifact,
+  workspaceOwnsCanvas,
   registerProjectBucketPurger,
   type WorkspaceArtifactSelection,
 } from "@/lib/project/project-bucket-purge"
@@ -1462,10 +1463,11 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             Object.entries(state.artifactVersions).filter(([id]) => keep(id))
           )
           purgedCanvasIds = Object.entries(state.canvasDocuments)
-            .filter(([, d]) => d.projectId === projectId)
+            .filter(([, document]) => workspaceOwnsCanvas(document, projectId, selection))
             .map(([id]) => id)
+          const purged = new Set(purgedCanvasIds)
           const canvasDocuments = Object.fromEntries(
-            Object.entries(state.canvasDocuments).filter(([, d]) => d.projectId !== projectId)
+            Object.entries(state.canvasDocuments).filter(([id]) => !purged.has(id))
           )
           // Keep reviews whose target (artifact OR canvas document) survives the
           // purge — canvas reviews share this map, keyed by document id.
@@ -3275,13 +3277,10 @@ registerArtifactTransfer("artifacts", (selection, projectId, detached) => {
       artifacts[artifact.id] = { ...artifact, projectId }
     }
     let canvasDocuments = state.canvasDocuments
-    if (detached) {
-      for (const doc of Object.values(state.canvasDocuments)) {
-        if (doc.projectId !== detached) continue
-        if (canvasDocuments === state.canvasDocuments)
-          canvasDocuments = { ...state.canvasDocuments }
-        canvasDocuments[doc.id] = { ...doc, projectId }
-      }
+    for (const doc of Object.values(state.canvasDocuments)) {
+      if (doc.projectId === projectId || !workspaceOwnsCanvas(doc, detached, selection)) continue
+      if (canvasDocuments === state.canvasDocuments) canvasDocuments = { ...state.canvasDocuments }
+      canvasDocuments[doc.id] = { ...doc, projectId }
     }
     return artifacts === state.artifacts && canvasDocuments === state.canvasDocuments
       ? state

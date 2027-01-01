@@ -8,6 +8,7 @@ import {
   assertRetrievalOperationAllowed,
   cancelStoredRetrievalJob,
   claimNextRetrievalJob,
+  deleteRetrievalCorpus,
   deleteRetrievalEntity,
   enqueueRetrievalJob,
   failRetrievalGeneration,
@@ -18,6 +19,8 @@ import {
   markRetrievalGenerationValidating,
   pruneRetrievalControlData,
   reconcileRetrievalCorpus,
+  renameRetrievalCorpus,
+  retrievalCorpusTables,
   retryStoredRetrievalJob,
   setRetrievalKillSwitch,
   saveRetrievalProfile,
@@ -415,5 +418,58 @@ describe("retrieval control repository", () => {
 
     await setRetrievalKillSwitch({ engaged: false, changedBy: "user", now: 2 })
     await expect(assertRetrievalOperationAllowed("ingest")).resolves.toBeUndefined()
+  })
+})
+
+describe("a corpus whose owner moves or goes (W03)", () => {
+  async function corpus(id: string) {
+    await stageRetrievalGeneration({
+      id: `g-${id}`,
+      corpusId: id,
+      domain: "project",
+      profileFingerprint: "fp",
+      createdAt: 1,
+    })
+    await getDb().retrievalActivePointers.put({ corpusId: id, generationId: `g-${id}` } as never)
+    await enqueueRetrievalJob({
+      id: `job-${id}`,
+      dedupeKey: `reindex:${id}`,
+      kind: "reindex",
+      corpusId: id,
+      queuedAt: 1,
+      maxAttempts: 1,
+    })
+  }
+  const within = (work: () => Promise<void>) =>
+    getDb().transaction("rw", retrievalCorpusTables(getDb()), work)
+  const rows = async (id: string) =>
+    Promise.all([
+      getDb().retrievalGenerations.where("corpusId").equals(id).primaryKeys(),
+      getDb()
+        .retrievalActivePointers.get(id)
+        .then((pointer) => pointer?.generationId),
+      getDb().retrievalJobs.where("corpusId").equals(id).toArray(),
+    ])
+
+  beforeEach(async () => {
+    await corpus("project:a:file:f")
+    await corpus("project:other:file:f")
+  })
+
+  it("keeps the index under the new id, and lets the old one be queued again", async () => {
+    await within(() => renameRetrievalCorpus("project:a:file:f", "project:b:file:f", getDb()))
+    expect(await rows("project:b:file:f")).toEqual([
+      ["g-project:a:file:f"],
+      "g-project:a:file:f",
+      [expect.objectContaining({ dedupeKey: "reindex:project:b:file:f" })],
+    ])
+    expect(await rows("project:a:file:f")).toEqual([[], undefined, []])
+    expect((await rows("project:other:file:f"))[1]).toBe("g-project:other:file:f")
+  })
+
+  it("forgets only the deleted one", async () => {
+    await within(() => deleteRetrievalCorpus("project:a:file:f", getDb()))
+    expect(await rows("project:a:file:f")).toEqual([[], undefined, []])
+    expect((await rows("project:other:file:f"))[0]).toEqual(["g-project:other:file:f"])
   })
 })

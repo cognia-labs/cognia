@@ -149,6 +149,37 @@ describe("WorkspaceKnowledgeSection", () => {
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
   })
 
+  it("says so when a file could not be removed (X03)", async () => {
+    liveQueryMock.mockReturnValue(new Map())
+    removeKnowledgeFile.mockRejectedValueOnce(new Error("disk full"))
+    const user = userEvent.setup()
+    render(<WorkspaceKnowledgeSection project={project()} />)
+    await user.click(screen.getByRole("button", { name: "removeFile" }))
+    await user.click(await screen.findByRole("button", { name: "confirmRemoveFile" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("removeFileFailed:guide.md", {
+        description: "disk full",
+      })
+    )
+  })
+
+  it("keeps pasted text in the field until it is saved (X03)", async () => {
+    liveQueryMock.mockReturnValue(new Map())
+    addKnowledgeFile.mockRejectedValueOnce(new Error("disk full"))
+    const user = userEvent.setup()
+    render(<WorkspaceKnowledgeSection project={project()} />)
+    const field = screen.getByRole("textbox", { name: "pastePlaceholder" })
+    await user.type(field, "a note")
+    await user.click(screen.getByRole("button", { name: "pasteText" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("importFailed:pastedDefaultName,disk full")
+    )
+    expect(field).toHaveValue("a note")
+    await user.click(screen.getByRole("button", { name: "pasteText" }))
+    await waitFor(() => expect(field).toHaveValue(""))
+    expect(addKnowledgeFile).toHaveBeenCalledTimes(2)
+  })
+
   it("cancelling the remove confirmation keeps the file", async () => {
     liveQueryMock.mockReturnValue(new Map())
     const user = userEvent.setup()

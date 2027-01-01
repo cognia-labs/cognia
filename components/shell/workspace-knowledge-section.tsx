@@ -75,6 +75,7 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [pasteName, setPasteName] = useState("")
   const [pasteText, setPasteText] = useState("")
+  const [pasting, setPasting] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [reindexingAll, setReindexingAll] = useState(false)
   /** The file awaiting a remove confirmation. */
@@ -183,7 +184,7 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
           }
           const content = processed.content || processed.embeddableContent || ""
           if (!content.trim()) throw new Error(t("emptyFile"))
-          addKnowledgeFile(project.id, {
+          await addKnowledgeFile(project.id, {
             name: file.name,
             type: inferKnowledgeFileTypeFromFilename(file.name) as KnowledgeFile["type"],
             content,
@@ -233,17 +234,34 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
     }
   }
 
-  const handlePaste = () => {
+  // The pasted text has no other copy: it leaves the field only once it is saved.
+  const handlePaste = async () => {
     const text = pasteText.trim()
     if (!text) return
-    addKnowledgeFile(project.id, {
-      name: pasteName.trim() || t("pastedDefaultName"),
-      type: "text",
-      content: text,
-      size: text.length,
-    })
-    setPasteName("")
-    setPasteText("")
+    const name = pasteName.trim() || t("pastedDefaultName")
+    setPasting(true)
+    try {
+      await addKnowledgeFile(project.id, {
+        name,
+        type: "text",
+        content: text,
+        size: text.length,
+      })
+      setPasteName("")
+      setPasteText("")
+    } catch (error) {
+      toast.error(t("importFailed", { name, message: errorText(error) }))
+    } finally {
+      setPasting(false)
+    }
+  }
+
+  const removeFile = async (file: KnowledgeFile) => {
+    try {
+      await removeKnowledgeFile(project.id, file.id)
+    } catch (error) {
+      toast.error(t("removeFileFailed", { name: file.name }), { description: errorText(error) })
+    }
   }
 
   const setEnabled = (enabled: boolean) => {
@@ -370,8 +388,8 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
           variant="secondary"
           size="sm"
           className="w-full"
-          disabled={!pasteText.trim()}
-          onClick={handlePaste}
+          disabled={pasting || !pasteText.trim()}
+          onClick={() => void handlePaste()}
         >
           {t("pasteText")}
         </Button>
@@ -417,7 +435,7 @@ export function WorkspaceKnowledgeSection({ project }: Props) {
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
-                if (removeTarget) removeKnowledgeFile(project.id, removeTarget.id)
+                if (removeTarget) void removeFile(removeTarget)
                 setRemoveTarget(null)
               }}
             >

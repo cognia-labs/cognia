@@ -23,6 +23,16 @@
  *   the user can see it and decide. Deleting a schedule is not a side effect
  *   this dialog promises.
  *
+ * An archived workspace starts no run of a task that names it (its own binding,
+ * its frozen execution context or the conversation it posts into,
+ * `lib/scheduler/archived-workspace-gate.ts`). Where its contents land is not
+ * archived, so those tasks are paused by the same write that takes the
+ * workspace from them (`hold`): removing the workspace must not be what starts
+ * them again.
+ *
+ * A Bot's schedules are the Bot's: it writes them from its own triggers, and
+ * they go where it goes (`removed-workspace-automation.ts`). They are in no plan.
+ *
  * Either way a task that froze an execution binding naming the removed
  * workspace (`payload.executionContext`, migrated rows) loses it too, as the
  * workspace's conversations lose theirs in `detachProjectContents`. A chat
@@ -51,12 +61,15 @@ import type { ScheduledTask, UpdateScheduledTaskInput } from "@/types/scheduler"
 import type { ProjectRemovalMode } from "@/lib/db/project-scope"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
 
-type RebindableTask = Pick<ScheduledTask, "id" | "name" | "projectId" | "owner" | "status"> & {
+type RebindableTask = Pick<
+  ScheduledTask,
+  "id" | "name" | "type" | "projectId" | "owner" | "status"
+> & {
   payload?: ScheduledTask["payload"]
 }
 
-/** What the removal does to one task, as the confirm lists it. */
-export type ScheduleRebindAction = "move" | "unbind" | "pause" | "clear-binding"
+/** What the removal does to one task, as the confirm lists it. `hold` only pauses it. */
+export type ScheduleRebindAction = "move" | "unbind" | "pause" | "clear-binding" | "hold"
 
 export interface ScheduleRebindStep {
   taskId: string
@@ -64,7 +77,14 @@ export interface ScheduleRebindStep {
   action: ScheduleRebindAction
   /** A placeholder of a task that runs on another Host: reported, never written. */
   remote: boolean
+  /** Active, but stopped by the archived workspace: paused so that it stays stopped. */
+  hold?: true
+  /** The workspace's conversation a held task posts into, which alone may be what held it. */
+  sessionId?: string
 }
+
+/** The workspace being removed, as far as its schedules are concerned. */
+export type RemovedWorkspace = { id: string; isArchived?: boolean }
 
 export type ScheduleRebindOutcome =
   /** Written as planned. */
@@ -118,23 +138,23 @@ async function defaultDeps(): Promise<RebindWorkspaceSchedulesDeps> {
 }
 
 /**
- * Decide what removing workspace `projectId` in `mode` does to each schedule.
+ * Decide what removing `workspace` in `mode` does to each schedule.
  * `sessionIds` are the workspace's conversations (read before the removal
  * deletes them). Tasks the removal does not touch are not listed.
  */
 export async function planWorkspaceScheduleRebind(
-  projectId: string,
+  workspace: RemovedWorkspace,
   mode: ProjectRemovalMode,
   sessionIds: readonly string[],
   deps?: Pick<RebindWorkspaceSchedulesDeps, "listTasks">
 ): Promise<ScheduleRebindStep[]> {
   const { listTasks } = deps ?? (await defaultDeps())
-  return scheduleSteps(await listTasks(), projectId, mode, new Set(sessionIds))
+  return scheduleSteps(await listTasks(), workspace, mode, new Set(sessionIds))
 }
 
 /** Both choices in a single confirmation use exactly the same task snapshot. */
 export async function previewWorkspaceSchedules(
-  projectId: string,
+  workspace: RemovedWorkspace,
   sessionIds: readonly string[],
   deps?: Pick<RebindWorkspaceSchedulesDeps, "listTasks">
 ) {
@@ -142,19 +162,30 @@ export async function previewWorkspaceSchedules(
   const tasks = await listTasks()
   const conversations = new Set(sessionIds)
   return {
-    detach: scheduleSteps(tasks, projectId, "detach", conversations),
-    "delete-data": scheduleSteps(tasks, projectId, "delete-data", conversations),
+    detach: scheduleSteps(tasks, workspace, "detach", conversations),
+    "delete-data": scheduleSteps(tasks, workspace, "delete-data", conversations),
   }
+}
+
+/** Whether two plans do the same to the same schedules, whatever those are called now. */
+export function sameSchedulePlan(
+  a: readonly ScheduleRebindStep[],
+  b: readonly ScheduleRebindStep[]
+): boolean {
+  const keys = (steps: readonly ScheduleRebindStep[]) =>
+    steps.map((s) => JSON.stringify([s.taskId, s.action, s.remote, s.hold === true])).sort()
+  return JSON.stringify(keys(a)) === JSON.stringify(keys(b))
 }
 
 function scheduleSteps(
   tasks: RebindableTask[],
-  projectId: string,
+  { id: projectId, isArchived }: RemovedWorkspace,
   mode: ProjectRemovalMode,
   conversations: ReadonlySet<string>
 ): ScheduleRebindStep[] {
   const steps: ScheduleRebindStep[] = []
   for (const task of tasks) {
+    if (task.type === "bot") continue
     const owned = task.projectId === projectId
     const sessionId = payloadOf(task).sessionId
     const postsHere = typeof sessionId === "string" && conversations.has(sessionId)
@@ -163,16 +194,24 @@ function scheduleSteps(
     if (mode === "delete-data" && postsHere) action = "pause"
     else if (owned) action = mode === "detach" ? "move" : "unbind"
     else if (bound) action = "clear-binding"
+    const hold = isArchived === true && task.status === "active" && (owned || bound || postsHere)
+    if (!action && hold) action = "hold"
     if (!action) continue
-    steps.push({ taskId: task.id, name: task.name, action, remote: isOwnedElsewhere(task.owner) })
+    steps.push({
+      taskId: task.id,
+      name: task.name,
+      action,
+      remote: isOwnedElsewhere(task.owner),
+      ...(hold ? { hold, ...(postsHere ? { sessionId } : {}) } : {}),
+    })
   }
   return steps
 }
 
 /**
  * The write a task still needs, from what it names now. Empty when it no longer
- * names the workspace or, for a pause, when the conversation it posts into is
- * one the removal did not delete.
+ * names the workspace or a conversation it was held for and, for a pause, when
+ * the conversation it posts into is one the removal did not delete.
  */
 function updateFor(
   step: ScheduleRebindStep,
@@ -183,16 +222,21 @@ function updateFor(
 ): Pick<UpdateScheduledTaskInput, "projectId" | "payload" | "status"> {
   const payload: Record<string, unknown> = {}
   if (bindingNames(task, fromProjectId)) payload.executionContext = undefined
-  const pause = step.action === "pause" && conversationGone
-  if (pause) payload.sessionId = undefined
+  const silenced = step.action === "pause" && conversationGone
+  if (silenced) payload.sessionId = undefined
   const owned = task.projectId === fromProjectId
+  const stillHeld =
+    step.hold === true &&
+    (owned ||
+      "executionContext" in payload ||
+      (step.sessionId !== undefined && payloadOf(task).sessionId === step.sessionId))
   return {
     ...(owned ? { projectId: step.action === "move" ? toProjectId : null } : {}),
     ...(Object.keys(payload).length > 0
       ? { payload: payload as UpdateScheduledTaskInput["payload"] }
       : {}),
     // Only a running schedule is paused: a disabled or expired one stays so.
-    ...(pause && task.status === "active" ? { status: "paused" as const } : {}),
+    ...((silenced || stillHeld) && task.status === "active" ? { status: "paused" as const } : {}),
   }
 }
 
@@ -207,6 +251,7 @@ function wasRetargeted(
   if (step.action === "pause") {
     return typeof payloadOf(task).sessionId === "string" && !conversationGone
   }
+  if (step.action === "hold") return payloadOf(task).sessionId !== step.sessionId
   if (step.action === "clear-binding") return false
   const landing = step.action === "move" ? toProjectId : null
   const projectId = task.projectId ?? null

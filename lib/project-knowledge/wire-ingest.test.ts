@@ -135,6 +135,22 @@ describe("controller.reconcile", () => {
     expect(ingestMock.mock.calls[0][0].deps).toBe(keywordOnly)
   })
 
+  it("purges a file's vectors from the collection each of them is in (W03)", async () => {
+    listByFileMock.mockResolvedValue([
+      { vectorDocId: "v1", vectorCollection: "cognia_project_removed" },
+      { vectorDocId: "v2", vectorCollection: "cognia_project_removed" },
+      { vectorDocId: "v3", vectorCollection: "cognia_project_p" },
+      { vectorDocId: "" },
+    ])
+    const controller = createProjectKnowledgeIngestController()
+    await controller.reconcile([project("p", [{ id: "moved", content: "x" }])])
+    await controller.reconcile([project("p", [])])
+    expect(store.deleteDocuments.mock.calls).toEqual([
+      ["cognia_project_removed", ["v1", "v2"]],
+      ["cognia_project_p", ["v3"]],
+    ])
+  })
+
   it("purges a deleted file's vectors through the cleanup store without an embedding", async () => {
     const cleanupStore = { deleteDocuments: jest.fn(async () => undefined) }
     depsMock.mockResolvedValue({ vectorBackend: "qdrant", cleanupStore })

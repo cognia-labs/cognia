@@ -10,6 +10,8 @@ import {
   purgeProjectBuckets,
   registerArtifactSources,
   registerProjectBucketPurger,
+  workspaceOwnsArtifact,
+  workspaceOwnsCanvas,
 } from "./project-bucket-purge"
 
 beforeEach(() => {
@@ -125,5 +127,31 @@ it("removes only deleted IDs from current preferences and never touches another 
     activeArtifactIdBySession: { second: "keep" },
     openArtifactIdsBySession: { first: ["keep"], second: ["keep"] },
     artifactWorkspace: { recentArtifactIds: ["keep"] },
+  })
+})
+
+describe("which documents a workspace's purge or move takes (W01)", () => {
+  const selection = {
+    artifactIds: new Set(["named"]),
+    sessionIds: new Set(["here"]),
+    canvasIds: new Set(["named"]),
+  }
+  const document = (sessionId: string | undefined, projectId?: string, id = "doc") =>
+    ({ id, sessionId, projectId }) as { id: string; sessionId: string; projectId?: string }
+
+  it.each([
+    ["one its database rows name", document("elsewhere", "B", "named"), true],
+    ["one a conversation of the workspace holds, whatever its label", document("here", "B"), true],
+    ["one another conversation holds, whatever its label", document("elsewhere", "A"), false],
+    ["one no conversation holds, by its label", document(undefined, "A"), true],
+    ["one no conversation holds, labelled elsewhere", document(undefined, "B"), false],
+  ])("%s", (_, row, taken) => {
+    expect(workspaceOwnsArtifact(row, "A", selection)).toBe(taken)
+    expect(workspaceOwnsCanvas(row, "A", selection)).toBe(taken)
+  })
+
+  it("goes by the label alone when nobody says what the workspace holds", () => {
+    expect(workspaceOwnsCanvas(document("elsewhere", "A"), "A")).toBe(true)
+    expect(workspaceOwnsCanvas(document("here", "B"), "A")).toBe(false)
   })
 })

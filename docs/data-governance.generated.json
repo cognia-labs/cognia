@@ -1,5 +1,5 @@
 {
-  "latestVersion": 309,
+  "latestVersion": 311,
   "staticTableCount": 407,
   "companionSyncTableCount": 61,
   "companionSyncTables": [
@@ -131,7 +131,7 @@
     "calibrationRuns": "runId, [setId+createdAt], createdAt, setId",
     "cannedResponses": "id, *labelIds, category, isBuiltIn, sortOrder, title, updatedAt",
     "canvasComments": "id, [documentId+createdAt], documentId, parentId, projectId, resolvedAt",
-    "canvasDocuments": "id, [projectId+updatedAt], createdAt, language, projectId, title, type, updatedAt",
+    "canvasDocuments": "id, [projectId+updatedAt], createdAt, language, projectId, sessionId, title, type, updatedAt",
     "canvasSessions": "id, createdAt, documentId, ownerId, projectId",
     "canvasVersions": "id, [documentId+createdAt], documentId, isAutoSave, projectId",
     "capabilityGrants": "id, [connectionId+consumerPluginId], [connectionId+providerFingerprint], accountId, connectionId, consumerPluginId, expiresAt, providerFingerprint, sessionId, workflowId",

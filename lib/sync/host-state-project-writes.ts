@@ -131,8 +131,7 @@ export async function validateHostProjectIntent(
  * receipt's code.
  */
 export async function applyHostProjectIntent(intent: HostProjectIntent): Promise<void> {
-  const { useProjectStore, pickFallbackActiveProject } =
-    await import("@/stores/project/project-store")
+  const { useProjectStore } = await import("@/stores/project/project-store")
   // `persist()` and the removal admission both need a hydrated store, and a
   // headless Host may never have mounted the initializer that loads it.
   await useProjectStore.getState().load()
@@ -146,17 +145,9 @@ export async function applyHostProjectIntent(intent: HostProjectIntent): Promise
         projectUpdatesFromChanges(intent.changes, current)
       )
       return
-    case "project.archive": {
+    case "project.archive":
       await store.updateProjectDurably(intent.projectId, { isArchived: intent.archived })
-      // An archived workspace is out of every picker, so it cannot stay the
-      // one this Host works in: the pointer moves as the manager moves it.
-      const after = useProjectStore.getState()
-      if (intent.archived && after.activeProjectId === intent.projectId) {
-        const fallback = pickFallbackActiveProject(after.projects, intent.projectId)
-        after.setActiveProject(fallback?.id ?? null)
-      }
       return
-    }
     case "project.remove":
       await store.deleteProject(intent.projectId, intent.mode)
       return

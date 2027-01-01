@@ -49,6 +49,18 @@ describe("removal marker", () => {
     expect(metadataWithRemovalMarker({ [REMOVAL_METADATA_KEY]: marker }, undefined)).toBeUndefined()
   })
 
+  it("keeps the apps already uninstalled, by name (W05)", () => {
+    const stopped = { ...marker, done: [], uninstalledApps: ["Todo", "Timer"] }
+    expect(readRemovalMarker({ metadata: metadataWithRemovalMarker(undefined, stopped) })).toEqual(
+      stopped
+    )
+    expect(
+      readRemovalMarker({
+        metadata: { [REMOVAL_METADATA_KEY]: { ...marker, uninstalledApps: ["Todo", 7] } },
+      })?.uninstalledApps
+    ).toEqual(["Todo"])
+  })
+
   it("reads a malformed marker as none", () => {
     for (const raw of [
       null,

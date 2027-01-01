@@ -340,6 +340,8 @@ export type ConversationConfigSource =
   | "sla-escalation"
   /** An IM room's settings section wrote its reply mode (ADR-0177). */
   | "room.settings"
+  /** Its archived workspace was removed, which kept it from replying until then. */
+  | "workspace.removal"
 
 /**
  * Persist one conversation configuration section and its audit entry in the

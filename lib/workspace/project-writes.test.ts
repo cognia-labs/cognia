@@ -166,9 +166,10 @@ describe("on its own Host", () => {
       kind: "removed",
       summary: { schedules: [] },
     })
-    expect(store.deleteProject).toHaveBeenCalledWith("p1", "detach")
-    await removeWorkspace("p1", "delete-data", ["confirmed-id"])
-    expect(store.deleteProject).toHaveBeenCalledWith("p1", "delete-data", ["confirmed-id"])
+    expect(store.deleteProject).toHaveBeenCalledWith("p1", "detach", undefined)
+    const confirmed = { installIds: ["confirmed-id"], schedules: [] }
+    await removeWorkspace("p1", "delete-data", confirmed)
+    expect(store.deleteProject).toHaveBeenCalledWith("p1", "delete-data", confirmed)
   })
 
   it("writes locally an update naming a field the wire does not carry", async () => {

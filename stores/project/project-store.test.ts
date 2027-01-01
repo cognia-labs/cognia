@@ -48,6 +48,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 // The removal record's own rules (revision, lease) run for real over a one-table
 // fake, so a test edits the TABLE to model another window.
 const projectRows = new Map<string, Project>()
+const mockRowPut = jest.fn(async (row: Project) => void projectRows.set(row.id, row))
 jest.mock("@/lib/db/schema", () => ({
   // Resolved per call: the real module reaches this store while it loads.
   captureDatabaseScope: () =>
@@ -57,7 +58,7 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     projects: {
       get: async (id: string) => projectRows.get(id),
-      put: async (row: Project) => void projectRows.set(row.id, row),
+      put: (row: Project) => mockRowPut(row),
     },
     transaction: async (...args: unknown[]) => (args.at(-1) as () => Promise<unknown>)(),
   }),
@@ -90,8 +91,18 @@ jest.mock("@/lib/db/project-scope", () => ({
 const planWorkspaceScheduleRebind = jest.fn()
 const applyWorkspaceScheduleRebind = jest.fn()
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
+  ...jest.requireActual("@/lib/workspace/rebind-workspace-schedules"),
   planWorkspaceScheduleRebind: (...args: unknown[]) => planWorkspaceScheduleRebind(...args),
   applyWorkspaceScheduleRebind: (...args: unknown[]) => applyWorkspaceScheduleRebind(...args),
+}))
+
+const moveWorkspaceBots = jest.fn()
+const listAutoReplies = jest.fn()
+const holdAutoReplies = jest.fn()
+jest.mock("@/lib/workspace/removed-workspace-automation", () => ({
+  moveWorkspaceBots: (...args: unknown[]) => moveWorkspaceBots(...args),
+  listAutoReplies: (...args: unknown[]) => listAutoReplies(...args),
+  holdAutoReplies: (...args: unknown[]) => holdAutoReplies(...args),
 }))
 
 const listWorkspaceSessions = jest.fn()
@@ -152,6 +163,7 @@ beforeEach(() => {
   dispatchSessionLinked.mockClear()
   dispatchSessionUnlinked.mockClear()
   projectRows.clear()
+  mockRowPut.mockClear()
   getAllProjects.mockReset().mockResolvedValue([])
   putProject.mockReset().mockImplementation(async (row: Project) => {
     projectRows.set(row.id, row)
@@ -169,11 +181,14 @@ beforeEach(() => {
     })
   detachProjectContents.mockReset().mockImplementation(async (_id, settle) => {
     await settle()
-    return "project-default"
+    return ensureDefaultProject()
   })
   retryProjectCleanup.mockReset().mockResolvedValue([])
   planWorkspaceScheduleRebind.mockReset().mockResolvedValue([])
   applyWorkspaceScheduleRebind.mockReset().mockResolvedValue([])
+  moveWorkspaceBots.mockReset().mockResolvedValue(undefined)
+  listAutoReplies.mockReset().mockResolvedValue([])
+  holdAutoReplies.mockReset().mockResolvedValue(undefined)
   listWorkspaceSessions.mockReset().mockResolvedValue([])
   hasActiveSession.mockReset().mockReturnValue(false)
 })
@@ -351,11 +366,14 @@ describe("deleteProject dispatch", () => {
   it("releases project subjects on deletion but retains them while archived", async () => {
     const project = useProjectStore.getState().createProject({ name: "leased", rootDir: "/repo" })
     const archivedAt = new Date(project.updatedAt.getTime() + 1000)
+    projectRows.set(project.id, project)
+    useProjectStore.setState({ loaded: true })
     jest.useFakeTimers({ now: archivedAt })
     try {
-      useProjectStore.getState().archiveProject(project.id)
+      await useProjectStore.getState().updateProjectDurably(project.id, { isArchived: true })
     } finally {
       jest.useRealTimers()
+      useProjectStore.setState({ loaded: false })
     }
     expect(releaseProjectPortLeases).not.toHaveBeenCalled()
     await useProjectStore.getState().deleteProject(project.id)
@@ -416,8 +434,8 @@ describe("deleteProject dispatch", () => {
       }
       const uninstallForDeletion = jest.fn().mockResolvedValue(undefined)
       if (stage === "uninstall") {
-        deleteProjectCascade.mockImplementationOnce(async (_id, confirmed, uninstall) => {
-          await uninstall(confirmed)
+        deleteProjectCascade.mockImplementationOnce(async (_id, _confirmed, uninstall) => {
+          await uninstall({ installId: "app", displayName: "App" })
           return { residue: [] }
         })
         mockLoadPort.mockImplementationOnce(async () => {
@@ -435,7 +453,7 @@ describe("deleteProject dispatch", () => {
       }
       const outcome = await useProjectStore
         .getState()
-        .deleteProject(project.id, "delete-data", ["app"])
+        .deleteProject(project.id, "delete-data", { installIds: ["app"] })
         .catch((error: unknown) => error)
       expect(uninstallForDeletion).not.toHaveBeenCalled()
       expect(projectRows.get(project.id)).toEqual(replacement)
@@ -456,12 +474,12 @@ describe("deleteProject dispatch", () => {
   it("resolves the uninstall port only for confirmed installs and keeps the project on refusal", async () => {
     const project = projectFixture({ id: "installed" })
     useProjectStore.setState({ projects: [project], loaded: true })
-    deleteProjectCascade.mockImplementation(async (_id, confirmed, uninstall) => {
-      await uninstall(confirmed)
+    deleteProjectCascade.mockImplementation(async (_id, _confirmed, uninstall) => {
+      await uninstall({ installId: "app", displayName: "App" })
       return { residue: [] }
     })
     const remove = () =>
-      useProjectStore.getState().deleteProject(project.id, "delete-data", ["app"])
+      useProjectStore.getState().deleteProject(project.id, "delete-data", { installIds: ["app"] })
     mockLoadPort.mockResolvedValueOnce(null)
     await expect(remove()).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
     expect(mockLoadPort).toHaveBeenCalledWith("artifact-installs")
@@ -471,6 +489,150 @@ describe("deleteProject dispatch", () => {
     await remove()
     expect(uninstallForDeletion).toHaveBeenCalledWith(["app"])
     expect(deleteProjectRow).toHaveBeenCalled()
+  })
+
+  it("records each app as soon as it is uninstalled, before the next one can fail (W05)", async () => {
+    const project = projectFixture({ id: "two-apps" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    const remaining = [
+      { installId: "one", displayName: "Todo" },
+      { installId: "two", displayName: "Timer" },
+    ]
+    deleteProjectCascade.mockImplementation(async (_id, _confirmed, uninstall, settle) => {
+      while (remaining.length > 0) {
+        await uninstall(remaining[0])
+        remaining.shift()
+      }
+      await settle([])
+      return { residue: [] }
+    })
+    const uninstallForDeletion = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("native unavailable"))
+      .mockResolvedValue(undefined)
+    mockLoadPort.mockResolvedValue({ uninstallForDeletion })
+    const remove = (mode: "detach" | "delete-data") =>
+      useProjectStore.getState().deleteProject(project.id, mode, { installIds: ["one", "two"] })
+
+    await expect(remove("delete-data")).rejects.toMatchObject({
+      code: "workspace_removal_incomplete",
+    })
+    const stopped = () =>
+      readRemovalMarker(useProjectStore.getState().projects.find((p) => p.id === project.id))
+    expect(stopped()).toMatchObject({
+      mode: "delete-data",
+      done: [],
+      uninstalledApps: ["Todo"],
+      failure: { stage: "contents", message: "native unavailable" },
+    })
+
+    // Nothing else is settled, so the next attempt may still keep the contents;
+    // the app stays named until the workspace is gone.
+    detachProjectContents.mockRejectedValueOnce(new Error("disk full"))
+    await expect(remove("detach")).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
+    expect(stopped()).toMatchObject({ mode: "detach", uninstalledApps: ["Todo"] })
+
+    await remove("delete-data")
+    expect(uninstallForDeletion.mock.calls).toEqual([[["one"]], [["two"]], [["two"]]])
+    expect(deleteProjectRow).toHaveBeenCalled()
+  })
+
+  it("refuses a removal whose schedules are not the ones that were confirmed (W07)", async () => {
+    const project = projectFixture({ id: "late-schedule" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    const shown = [{ taskId: "t1", name: "Nightly", action: "move" as const, remote: false }]
+    const now = [...shown, { taskId: "t2", name: "Hourly", action: "move" as const, remote: false }]
+    planWorkspaceScheduleRebind.mockResolvedValueOnce(now)
+
+    await expect(
+      useProjectStore.getState().deleteProject(project.id, "detach", { schedules: shown })
+    ).rejects.toMatchObject({ code: "workspace_schedules_changed" })
+    expect(readRemovalMarker(projectRows.get(project.id) ?? project)).toBeUndefined()
+    expect(detachProjectContents).not.toHaveBeenCalled()
+    expect(isWorkspaceBeingRemoved(project.id)).toBe(false)
+
+    planWorkspaceScheduleRebind.mockResolvedValueOnce([{ ...shown[0], name: "Renamed" }])
+    await useProjectStore.getState().deleteProject(project.id, "detach", { schedules: shown })
+    expect(deleteProjectRow).toHaveBeenCalled()
+  })
+
+  it("stops an archived workspace's automation with the write that moves it (W04)", async () => {
+    const order: string[] = []
+    const replies = [{ sessionId: "s1", adapterId: "lark", conversationKey: "k" }]
+    listAutoReplies.mockResolvedValue(replies)
+    holdAutoReplies.mockImplementation(async () => void order.push("replies"))
+    moveWorkspaceBots.mockImplementation(async () => void order.push("bots"))
+    applyWorkspaceScheduleRebind.mockImplementation(async () => (order.push("schedules"), []))
+    detachProjectContents.mockImplementation(async (_id, settle) => {
+      order.push("contents begin")
+      await settle()
+      order.push("contents commit")
+      return ensureDefaultProject()
+    })
+    const sessions = [{ id: "s1", projectId: "archived" }]
+    listWorkspaceSessions.mockResolvedValue(sessions)
+    useProjectStore.setState({
+      projects: [
+        projectFixture({ id: "archived", isArchived: true }),
+        projectFixture({ id: "live" }),
+      ],
+      loaded: true,
+    })
+
+    // Nothing is held for a removal that fails before the contents moved:
+    // restoring the workspace must be all it takes to run again.
+    detachProjectContents.mockRejectedValueOnce(new Error("disk full"))
+    await expect(useProjectStore.getState().deleteProject("archived")).rejects.toMatchObject({
+      code: "workspace_removal_incomplete",
+    })
+    expect(order).toEqual([])
+
+    await useProjectStore.getState().deleteProject("archived")
+    expect(order).toEqual(["contents begin", "replies", "contents commit", "bots", "schedules"])
+    expect(listAutoReplies).toHaveBeenCalledWith(sessions)
+    expect(holdAutoReplies).toHaveBeenCalledWith(replies)
+    const scope = expect.objectContaining({ assertActive: expect.any(Function) })
+    expect(moveWorkspaceBots).toHaveBeenLastCalledWith("archived", "project-default", true, scope)
+
+    // One that was running keeps what it runs, and its Bots follow it.
+    listAutoReplies.mockClear()
+    await useProjectStore.getState().deleteProject("live", "delete-data")
+    expect(listAutoReplies).not.toHaveBeenCalled()
+    expect(moveWorkspaceBots).toHaveBeenLastCalledWith("live", "project-default", false, scope)
+  })
+
+  it("plans from the stored row, and refuses one archived while it planned (W07)", async () => {
+    const shown = projectFixture({ id: "renamed-elsewhere" })
+    const stored = { ...shown, isArchived: true }
+    projectRows.set(shown.id, stored)
+    useProjectStore.setState({ projects: [shown], loaded: true })
+    planWorkspaceScheduleRebind.mockImplementationOnce(async (planned) => {
+      expect(planned).toBe(stored)
+      projectRows.set(shown.id, shown)
+      return []
+    })
+
+    await expect(useProjectStore.getState().deleteProject(shown.id)).rejects.toMatchObject({
+      code: "workspace_schedules_changed",
+    })
+    expect(readRemovalMarker(projectRows.get(shown.id))).toBeUndefined()
+    expect(detachProjectContents).not.toHaveBeenCalled()
+  })
+
+  it("hands back the links to revoke, also when a Retry is what finishes it (S09)", async () => {
+    const project = projectFixture({ id: "shared-links" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    applyWorkspaceScheduleRebind.mockRejectedValueOnce(new Error("scheduler busy"))
+    await expect(
+      useProjectStore
+        .getState()
+        .deleteProject(project.id, "detach", { revokeShareLinksOf: ["s1", "s2"] })
+    ).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
+
+    await expect(useProjectStore.getState().deleteProject(project.id)).resolves.toMatchObject({
+      revokeShareLinksOf: ["s1", "s2"],
+    })
   })
 
   it("retains the lease when project cleanup refuses deletion", async () => {
@@ -687,54 +849,72 @@ describe("setActiveProject dispatch", () => {
   })
 })
 
-describe("addKnowledgeFile dispatch", () => {
-  it("fires dispatchKnowledgeFileAdd after the file is appended", () => {
-    const project = useProjectStore.getState().createProject({ name: "Alpha" })
+describe("knowledge files", () => {
+  const note = { name: "note", type: "text", content: "old", size: 3 } as const
+  const store = () => useProjectStore.getState()
+  const files = (id: string) => store().projects.find((p) => p.id === id)!.knowledgeBase
+  async function workspace() {
+    useProjectStore.setState({ loaded: true })
+    const project = store().createProject({ name: "Knowledge" })
+    return { project, file: await store().addKnowledgeFile(project.id, note) }
+  }
+
+  it("returns the file it added once it is saved, and tells plugins", async () => {
+    const { project, file } = await workspace()
+    expect(file).toMatchObject({ ...note, id: expect.stringMatching(/^kbfile-/) })
+    expect(projectRows.get(project.id)?.knowledgeBase).toEqual([file])
+    expect(dispatchKnowledgeFileAdd.mock.calls).toEqual([[project.id, file]])
+  })
+
+  it("edits a file in place and announces the new list", async () => {
+    const { project, file } = await workspace()
+    dispatchProjectUpdate.mockClear()
+    await store().updateKnowledgeFile(project.id, file.id, "new content")
+    expect(files(project.id)).toEqual([
+      expect.objectContaining({ id: file.id, content: "new content", size: 11 }),
+    ])
+    expect(dispatchProjectUpdate).toHaveBeenCalledTimes(1)
+    expect(dispatchProjectUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: project.id }),
+      { knowledgeBase: files(project.id) }
+    )
+  })
+
+  it("removes a file, and has nothing to do for one that is gone", async () => {
+    const { project, file } = await workspace()
+    await store().removeKnowledgeFile(project.id, file.id)
+    expect(files(project.id)).toEqual([])
+    expect(dispatchKnowledgeFileRemove.mock.calls).toEqual([[project.id, file.id]])
+    mockRowPut.mockClear()
+    await store().removeKnowledgeFile(project.id, file.id)
+    expect(mockRowPut).not.toHaveBeenCalled()
+    expect(dispatchKnowledgeFileRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects what could not be saved, keeps the list and announces nothing (X03)", async () => {
+    const { project, file } = await workspace()
     dispatchKnowledgeFileAdd.mockClear()
-    useProjectStore.getState().addKnowledgeFile(project.id, {
-      name: "n",
-      type: "text",
-      content: "hello",
-      size: 5,
-    } as never)
-    expect(dispatchKnowledgeFileAdd).toHaveBeenCalledTimes(1)
-    const [pid, file] = dispatchKnowledgeFileAdd.mock.calls[0]
-    expect(pid).toBe(project.id)
-    expect((file as { name: string }).name).toBe("n")
-    expect((file as { id: string }).id).toMatch(/^kbfile-/)
-  })
-
-  it("does not fire dispatchKnowledgeFileAdd when the project id is unknown", () => {
-    useProjectStore.getState().addKnowledgeFile("missing", {
-      name: "n",
-      type: "text",
-      content: "x",
-      size: 1,
-    } as never)
+    dispatchProjectUpdate.mockClear()
+    const diskFull = new Error("disk full")
+    mockRowPut.mockRejectedValueOnce(diskFull)
+    await expect(store().addKnowledgeFile(project.id, note)).rejects.toBe(diskFull)
+    mockRowPut.mockRejectedValueOnce(diskFull)
+    await expect(store().updateKnowledgeFile(project.id, file.id, "x")).rejects.toBe(diskFull)
+    mockRowPut.mockRejectedValueOnce(diskFull)
+    await expect(store().removeKnowledgeFile(project.id, file.id)).rejects.toBe(diskFull)
+    expect(files(project.id)).toEqual([file])
     expect(dispatchKnowledgeFileAdd).not.toHaveBeenCalled()
-  })
-})
-
-describe("removeKnowledgeFile dispatch", () => {
-  it("fires dispatchKnowledgeFileRemove with project + file id", () => {
-    const project = useProjectStore.getState().createProject({ name: "Alpha" })
-    useProjectStore.getState().addKnowledgeFile(project.id, {
-      name: "n",
-      type: "text",
-      content: "hello",
-      size: 5,
-    } as never)
-    const fileId = useProjectStore.getState().projects[0].knowledgeBase[0].id
-    dispatchKnowledgeFileRemove.mockClear()
-    useProjectStore.getState().removeKnowledgeFile(project.id, fileId)
-    expect(dispatchKnowledgeFileRemove).toHaveBeenCalledWith(project.id, fileId)
-  })
-
-  it("does not fire when the file id is unknown", () => {
-    const project = useProjectStore.getState().createProject({ name: "Alpha" })
-    dispatchKnowledgeFileRemove.mockClear()
-    useProjectStore.getState().removeKnowledgeFile(project.id, "missing-file")
+    expect(dispatchProjectUpdate).not.toHaveBeenCalled()
     expect(dispatchKnowledgeFileRemove).not.toHaveBeenCalled()
+  })
+
+  it("rejects a workspace or a file that does not exist", async () => {
+    const { project } = await workspace()
+    await expect(store().addKnowledgeFile("missing", note)).rejects.toThrow("not found")
+    await expect(store().removeKnowledgeFile("missing", "f")).rejects.toThrow("not found")
+    await expect(store().updateKnowledgeFile(project.id, "missing", "x")).rejects.toThrow(
+      "not found"
+    )
   })
 })
 
@@ -770,153 +950,59 @@ describe("removeSessionFromProject dispatch", () => {
   })
 })
 
-describe("archive, knowledge file, and tag mutations", () => {
-  it("archives and unarchives a project", () => {
-    const project = useProjectStore.getState().createProject({ name: "Archive me" })
+describe("archiving (X01)", () => {
+  const store = () => useProjectStore.getState()
 
-    useProjectStore.getState().archiveProject(project.id)
-    expect(useProjectStore.getState().projects.find((p) => p.id === project.id)?.isArchived).toBe(
-      true
+  it("refuses Default for every caller, and leaves it selectable", async () => {
+    const fallback = projectFixture()
+    useProjectStore.setState({ projects: [fallback], loaded: true })
+    await expect(
+      store().updateProjectDurably(fallback.id, { isArchived: true })
+    ).rejects.toMatchObject({ code: "workspace_default" })
+    expect(() => store().updateProject(fallback.id, { isArchived: true })).toThrow(
+      "Default workspace cannot be archived"
     )
-
-    useProjectStore.getState().unarchiveProject(project.id)
-    expect(useProjectStore.getState().projects.find((p) => p.id === project.id)?.isArchived).toBe(
-      false
-    )
+    expect(mockRowPut).not.toHaveBeenCalled()
+    expect(store().setActiveProject(fallback.id)).toBe(true)
   })
 
-  it("updates a knowledge file in place", () => {
-    const project = useProjectStore.getState().createProject({ name: "Knowledge" })
-    useProjectStore.getState().addKnowledgeFile(project.id, {
-      name: "note",
-      type: "text",
-      content: "old",
-      size: 3,
-    } as never)
-    const fileId = useProjectStore.getState().projects[0].knowledgeBase[0].id
-
-    useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "new content")
-
-    const file = useProjectStore.getState().projects[0].knowledgeBase[0]
-    expect(file.content).toBe("new content")
-    expect(file.size).toBe("new content".length)
-  })
-
-  it("adds and removes tags without duplicating existing tags", () => {
-    const project = useProjectStore.getState().createProject({ name: "Tags" })
-
-    useProjectStore.getState().addTag(project.id, "alpha")
-    useProjectStore.getState().addTag(project.id, "alpha")
-    expect(useProjectStore.getState().projects[0].tags).toEqual(["alpha"])
-
-    useProjectStore.getState().removeTag(project.id, "alpha")
-    expect(useProjectStore.getState().projects[0].tags).toEqual([])
-  })
-
-  it("announces an in-place knowledge edit with the new file list", () => {
-    const project = useProjectStore.getState().createProject({ name: "Knowledge" })
-    useProjectStore.getState().addKnowledgeFile(project.id, {
-      name: "note",
-      type: "text",
-      content: "old",
-      size: 3,
-    } as never)
-    const fileId = useProjectStore.getState().projects[0].knowledgeBase[0].id
-    dispatchProjectUpdate.mockClear()
-
-    useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "new")
-
-    expect(dispatchProjectUpdate).toHaveBeenCalledTimes(1)
-    const [row, updates] = dispatchProjectUpdate.mock.calls[0] as [
-      { id: string },
-      { knowledgeBase: Array<{ content: string }> },
-    ]
-    expect(row.id).toBe(project.id)
-    expect(updates.knowledgeBase[0].content).toBe("new")
-  })
-
-  it("announces archive and tag changes to plugins, but not no-ops", () => {
-    const project = useProjectStore.getState().createProject({ name: "Events" })
-    dispatchProjectUpdate.mockClear()
-
-    useProjectStore.getState().archiveProject(project.id)
-    useProjectStore.getState().unarchiveProject(project.id)
-    useProjectStore.getState().addTag(project.id, "alpha")
-    useProjectStore.getState().addTag(project.id, "alpha")
-    useProjectStore.getState().removeTag(project.id, "missing")
-    useProjectStore.getState().removeTag(project.id, "alpha")
-    useProjectStore.getState().archiveProject("unknown")
-
-    expect(dispatchProjectUpdate.mock.calls.map(([, updates]) => updates)).toEqual([
-      { isArchived: true },
-      { isArchived: false },
-      { tags: ["alpha"] },
-      { tags: [] },
-    ])
-    expect(dispatchProjectUpdate.mock.calls[0][0]).toMatchObject({
-      id: project.id,
-      isArchived: true,
+  it("moves the active pointer once the archive is written, not before", async () => {
+    const working = projectFixture({ id: "working" })
+    const other = projectFixture({ id: "other" })
+    useProjectStore.setState({
+      projects: [working, other],
+      activeProjectId: working.id,
+      loaded: true,
     })
+    projectRows.set(working.id, working)
+    mockRowPut.mockRejectedValueOnce(new Error("disk full"))
+    await expect(store().updateProjectDurably(working.id, { isArchived: true })).rejects.toThrow()
+    expect(store().activeProjectId).toBe(working.id)
+
+    await store().updateProjectDurably(working.id, { isArchived: true })
+    expect(store().activeProjectId).toBe(other.id)
+    expect(dispatchProjectSwitch).toHaveBeenCalledWith(other.id, working.id)
+    // Restoring it does not take the pointer back.
+    await store().updateProjectDurably(working.id, { isArchived: false })
+    expect(store().activeProjectId).toBe(other.id)
   })
+})
 
-  it("preserves non-target projects across scoped mutations", () => {
-    const untouched = useProjectStore.getState().createProject({ name: "Untouched" })
-    const target = useProjectStore.getState().createProject({ name: "Target" })
-    const expectUntouchedProjectToSurvive = (mutate: () => void) => {
-      const before = useProjectStore.getState().projects.find((p) => p.id === untouched.id)
-      mutate()
-      const after = useProjectStore.getState().projects.find((p) => p.id === untouched.id)
-      expect(after).toBe(before)
-    }
-
-    expectUntouchedProjectToSurvive(() => useProjectStore.getState().archiveProject(target.id))
-    expectUntouchedProjectToSurvive(() => useProjectStore.getState().unarchiveProject(target.id))
-
-    expectUntouchedProjectToSurvive(() =>
-      useProjectStore.getState().addKnowledgeFile(target.id, {
-        name: "first",
-        type: "text",
-        content: "one",
-        size: 3,
-      } as never)
-    )
-    useProjectStore.getState().addKnowledgeFile(target.id, {
-      name: "second",
-      type: "text",
-      content: "two",
-      size: 3,
-    } as never)
-    const [firstFile] = useProjectStore
-      .getState()
-      .projects.find((p) => p.id === target.id)!.knowledgeBase
-
-    expectUntouchedProjectToSurvive(() =>
-      useProjectStore.getState().updateKnowledgeFile(target.id, firstFile.id, "updated")
-    )
-    expectUntouchedProjectToSurvive(() =>
-      useProjectStore.getState().removeKnowledgeFile(target.id, firstFile.id)
-    )
-    expectUntouchedProjectToSurvive(() =>
-      useProjectStore.getState().addSessionToProject(target.id, "session-1")
-    )
-    expectUntouchedProjectToSurvive(() =>
-      useProjectStore.getState().removeSessionFromProject(target.id, "session-1")
-    )
-    expectUntouchedProjectToSurvive(() => useProjectStore.getState().addTag(target.id, "alpha"))
-    expectUntouchedProjectToSurvive(() => useProjectStore.getState().removeTag(target.id, "alpha"))
-
-    expect(useProjectStore.getState().projects.find((p) => p.id === untouched.id)).toEqual(
-      expect.objectContaining({ name: "Untouched", knowledgeBase: [], sessionIds: [] })
-    )
-  })
-
-  it("removes tags from projects that do not yet have a tag list", () => {
-    const project = useProjectStore.getState().createProject({ name: "No tags" })
-
-    useProjectStore.getState().removeTag(project.id, "missing")
-
-    expect(useProjectStore.getState().projects[0].tags).toEqual([])
-  })
+it("leaves every other workspace alone across scoped mutations", async () => {
+  const store = () => useProjectStore.getState()
+  useProjectStore.setState({ loaded: true })
+  const untouched = store().createProject({ name: "Untouched" })
+  const target = store().createProject({ name: "Target" })
+  const file = { name: "first", type: "text", content: "one", size: 3 } as const
+  await store().updateProjectDurably(target.id, { isArchived: true })
+  await store().updateProjectDurably(target.id, { isArchived: false })
+  const added = await store().addKnowledgeFile(target.id, file)
+  await store().addKnowledgeFile(target.id, { ...file, name: "second" })
+  await store().updateKnowledgeFile(target.id, added.id, "updated")
+  await store().removeKnowledgeFile(target.id, added.id)
+  store().addSessionToProject(target.id, "session-1")
+  store().removeSessionFromProject(target.id, "session-1")
+  expect(store().projects.find((p) => p.id === untouched.id)).toBe(untouched)
 })
 
 import { primaryRootOf, additionalDirsOf } from "@/lib/workspace/roots"
@@ -1078,7 +1164,7 @@ describe("project-store roots", () => {
 
       expect(deleteProjectCascade).toHaveBeenCalledWith(
         "p_gone",
-        [],
+        undefined,
         expect.any(Function),
         expect.any(Function)
       )
@@ -1212,8 +1298,8 @@ describe("project-store roots", () => {
       await useProjectStore.getState().deleteProject("p_b", "delete-data")
 
       expect(planWorkspaceScheduleRebind.mock.calls).toEqual([
-        ["p_a", "detach", []],
-        ["p_b", "delete-data", []],
+        [expect.objectContaining({ id: "p_a" }), "detach", []],
+        [expect.objectContaining({ id: "p_b" }), "delete-data", []],
       ])
       expect(applyWorkspaceScheduleRebind.mock.calls).toEqual([
         [
@@ -1249,10 +1335,11 @@ describe("project-store roots", () => {
   })
 })
 
-it("invalidates derived source structure and embedding text on a knowledge edit", () => {
+it("invalidates derived source structure and embedding text on a knowledge edit", async () => {
+  useProjectStore.setState({ loaded: true })
   const project = useProjectStore.getState().createProject({ name: "Knowledge lifecycle" })
   const structure = { version: 1 as const, contentHash: "old", textLength: 3, nodes: [], pages: [] }
-  useProjectStore.getState().addKnowledgeFile(project.id, {
+  await useProjectStore.getState().addKnowledgeFile(project.id, {
     name: "guide.pdf",
     type: "pdf",
     content: "old",
@@ -1264,7 +1351,7 @@ it("invalidates derived source structure and embedding text on a knowledge edit"
   })
   const fileId = useProjectStore.getState().projects.find((p) => p.id === project.id)!
     .knowledgeBase[0].id
-  useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "changed text")
+  await useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "changed text")
   const updated = useProjectStore.getState().projects.find((p) => p.id === project.id)!
     .knowledgeBase[0]
   expect(updated.structure).toBeUndefined()
@@ -1274,7 +1361,8 @@ it("invalidates derived source structure and embedding text on a knowledge edit"
   expect(updated.content).toBe("changed text")
 })
 
-it("preserves valid derived metadata when a knowledge edit leaves source text unchanged", () => {
+it("preserves valid derived metadata when a knowledge edit leaves source text unchanged", async () => {
+  useProjectStore.setState({ loaded: true })
   const project = useProjectStore.getState().createProject({ name: "Knowledge unchanged" })
   const structure = {
     version: 1 as const,
@@ -1283,7 +1371,7 @@ it("preserves valid derived metadata when a knowledge edit leaves source text un
     nodes: [],
     pages: [],
   }
-  useProjectStore.getState().addKnowledgeFile(project.id, {
+  await useProjectStore.getState().addKnowledgeFile(project.id, {
     name: "guide.md",
     type: "markdown",
     content: "old",
@@ -1293,7 +1381,7 @@ it("preserves valid derived metadata when a knowledge edit leaves source text un
   })
   const fileId = useProjectStore.getState().projects.find((p) => p.id === project.id)!
     .knowledgeBase[0].id
-  useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "old")
+  await useProjectStore.getState().updateKnowledgeFile(project.id, fileId, "old")
   const updated = useProjectStore.getState().projects.find((p) => p.id === project.id)!
     .knowledgeBase[0]
   expect(updated.structure).toEqual(structure)
@@ -1415,31 +1503,13 @@ describe("Host scoped project hydration", () => {
     expect(putProject).not.toHaveBeenCalled()
   })
 
-  it("short-circuits no-op archive, unarchive, tag, session, and knowledge mutations without touching Dexie", () => {
-    const project = projectFixture({
-      id: "p-noop",
-      isArchived: false,
-      tags: ["alpha"],
-      sessionIds: ["s-1"],
-      knowledgeBase: [],
-    })
+  it("does not write for a session it never listed", () => {
+    const project = projectFixture({ id: "p-noop", sessionIds: ["s-1"] })
     useProjectStore.setState({ projects: [project], loaded: true })
     putProject.mockClear()
-
     const before = useProjectStore.getState()
-    useProjectStore.getState().unarchiveProject("p-noop")
-    useProjectStore.getState().removeTag("p-noop", "missing-tag")
     useProjectStore.getState().removeSessionFromProject("p-noop", "missing-session")
-    useProjectStore.getState().updateKnowledgeFile("p-noop", "missing-file", "x")
-    useProjectStore.getState().removeKnowledgeFile("p-noop", "missing-file")
     expect(useProjectStore.getState()).toBe(before)
     expect(putProject).not.toHaveBeenCalled()
-
-    useProjectStore.getState().archiveProject("p-noop")
-    expect(putProject).toHaveBeenCalledTimes(1)
-    const archivedState = useProjectStore.getState()
-    useProjectStore.getState().archiveProject("p-noop")
-    expect(useProjectStore.getState()).toBe(archivedState)
-    expect(putProject).toHaveBeenCalledTimes(1)
   })
 })

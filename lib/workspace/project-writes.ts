@@ -31,10 +31,12 @@ import { isRemoteHostActive, subscribeActiveRemoteTransport } from "@/lib/tauri/
 import {
   useProjectStore,
   type CreateProjectOptions,
+  type ProjectEdit,
   type ProjectRemovalSummary,
   type ProjectUpdates,
 } from "@/stores/project/project-store"
 import { normalizeRoots } from "./roots"
+import type { RemovalConfirmation } from "./workspace-removal"
 
 /**
  * True when this device is acting as a paired client whose `projects` table is
@@ -164,13 +166,16 @@ function currentProject(id: string): Project {
   return project
 }
 
-/** Save the manager's edit of a workspace. */
+/**
+ * Save an edit of a workspace. Written here, a function is applied to the row
+ * as it is stored; sent to a Host, to this device's copy of it.
+ */
 export async function saveWorkspaceChanges(
   id: string,
-  updates: ProjectUpdates
+  change: ProjectEdit
 ): Promise<ProjectWriteOutcome> {
   const current = currentProject(id)
-  const plan = hostProjectChanges(current, updates)
+  const plan = hostProjectChanges(current, typeof change === "function" ? change(current) : change)
   if (plan.sendable) {
     if (!plan.changes) return { kind: "written", project: current }
     if (await sendToHost({ kind: "project.update", projectId: id, changes: plan.changes })) {
@@ -185,7 +190,7 @@ export async function saveWorkspaceChanges(
   }
   return {
     kind: "written",
-    project: await useProjectStore.getState().updateProjectDurably(id, updates),
+    project: await useProjectStore.getState().updateProjectDurably(id, change),
   }
 }
 
@@ -207,11 +212,11 @@ export async function setWorkspaceArchived(
   }
 }
 
-/** Remove a workspace in the mode the person picked. */
+/** Remove a workspace in the mode the person picked, doing what `confirmation` showed them. */
 export async function removeWorkspace(
   id: string,
   mode: ProjectRemovalMode,
-  confirmedInstallIds: readonly string[] = []
+  confirmation?: RemovalConfirmation
 ): Promise<ProjectRemovalOutcome> {
   currentProject(id)
   if (await sendToHost({ kind: "project.remove", projectId: id, mode })) {
@@ -220,10 +225,7 @@ export async function removeWorkspace(
   if (isPairedWorkspaceClient()) {
     throw new WorkspaceHostManagedWriteError("remove")
   }
-  const { deleteProject } = useProjectStore.getState()
-  const summary = confirmedInstallIds.length
-    ? await deleteProject(id, mode, confirmedInstallIds)
-    : await deleteProject(id, mode)
+  const summary = await useProjectStore.getState().deleteProject(id, mode, confirmation)
   return { kind: "removed", summary }
 }
 

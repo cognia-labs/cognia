@@ -120,6 +120,46 @@ export async function getRetrievalGenerationFingerprints(
   return new Map(rows.flatMap((row) => (row ? [[row.id, row.profileFingerprint] as const] : [])))
 }
 
+/** The control rows of a corpus: its generations, the active one, and its queued rebuilds. */
+export function retrievalCorpusTables(db: ReturnType<typeof getDb>) {
+  return [db.retrievalGenerations, db.retrievalActivePointers, db.retrievalJobs]
+}
+
+/**
+ * Keep a corpus's index when its owner gets a new id: the chunks name their
+ * generation, and a generation no pointer names would be rebuilt from scratch.
+ * Runs in a transaction holding {@link retrievalCorpusTables}.
+ */
+export async function renameRetrievalCorpus(
+  from: string,
+  to: string,
+  db: ReturnType<typeof getDb>
+): Promise<void> {
+  await db.retrievalGenerations.where("corpusId").equals(from).modify({ corpusId: to })
+  const pointer = await db.retrievalActivePointers.get(from)
+  if (pointer) {
+    await db.retrievalActivePointers.delete(from)
+    await db.retrievalActivePointers.put({ ...pointer, corpusId: to })
+  }
+  await db.retrievalJobs
+    .where("corpusId")
+    .equals(from)
+    .modify((job) => {
+      job.corpusId = to
+      job.dedupeKey = job.dedupeKey.replace(from, () => to)
+    })
+}
+
+/** Forget a deleted corpus's index. Same transaction contract as {@link renameRetrievalCorpus}. */
+export async function deleteRetrievalCorpus(
+  corpusId: string,
+  db: ReturnType<typeof getDb>
+): Promise<void> {
+  await db.retrievalGenerations.where("corpusId").equals(corpusId).delete()
+  await db.retrievalActivePointers.delete(corpusId)
+  await db.retrievalJobs.where("corpusId").equals(corpusId).delete()
+}
+
 export async function activateRetrievalGeneration(
   id: string,
   now: number = Date.now()

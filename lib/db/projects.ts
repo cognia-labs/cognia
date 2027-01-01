@@ -1,8 +1,9 @@
-// Persistence for the workspace/project model. `useProjectStore` keeps the
-// authoritative in-memory list + active pointer; these thin async writers
-// mirror every mutation to Dexie so workspaces survive a reload. The store
-// hydrates from `getAllProjects()` + `loadActiveProjectId()` on boot and
-// fire-and-forgets `putProject` / `deleteProjectRow` after each mutation.
+// Persistence for the workspace/project model. The `projects` table is the
+// authority; `useProjectStore` keeps an in-memory copy of it, hydrated from
+// `getAllProjects()` + `loadActiveProjectId()` on boot. A new row is written
+// whole (`putProject`). Every later edit goes through `changeProject`, which
+// changes the row as it is stored: the copy in memory may be older than what a
+// removal, another window or the Host wrote since.
 //
 // The active-workspace pointer lives on the `AppSettings` singleton (not a
 // second one-row table) — it reuses the already-hydrated settings store and
@@ -26,9 +27,29 @@ export async function getAllProjects(): Promise<Project[]> {
   return getDb().projects.toArray()
 }
 
-/** Upsert a single project row (keyed by `id`). */
+/** Write a whole project row (keyed by `id`): a new one, never an edit. */
 export async function putProject(project: Project): Promise<void> {
   await getDb().projects.put(project)
+}
+
+/**
+ * Edit one stored row. `change` gets the row as the table has it and returns
+ * the next one, or the same object when there is nothing to change. Returns the
+ * row as stored; rejects for an unknown id and with whatever `change` throws,
+ * with nothing written.
+ */
+export async function changeProject(
+  id: string,
+  change: (stored: Project) => Project
+): Promise<Project> {
+  const db = getDb()
+  return db.transaction("rw", db.projects, async () => {
+    const stored = await db.projects.get(id)
+    if (!stored) throw new Error(`Workspace ${id} not found`)
+    const next = change(stored)
+    if (next !== stored) await db.projects.put(next)
+    return next
+  })
 }
 
 /**
@@ -209,9 +230,4 @@ export async function findWorkspaceIdForPath(
   } catch {
     return null
   }
-}
-
-/** Whether a removal that has not finished already moved or deleted this workspace's contents. */
-export function projectContentsRemoved(project: Project | undefined): boolean {
-  return readRemovalMarker(project)?.done.includes("contents") ?? false
 }

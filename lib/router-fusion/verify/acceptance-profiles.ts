@@ -44,6 +44,7 @@
  * `ACCEPTANCE_PROFILE_MISSING` rather than run on a guess.
  */
 
+import { metadataWithRemovalMarker, readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import type { ActionExclusion } from "@cognia/router-fusion"
 import {
   PROJECT_ACCEPTANCE_PROFILES_METADATA_KEY,
@@ -117,10 +118,12 @@ const DEFAULT_HOST: AcceptanceProfileHost = {
       store.updateProject(projectId, { metadata })
       return
     }
-    const { getAllProjects, putProject } = await import("@/lib/db/projects")
-    const row = (await getAllProjects()).find((p) => p.id === projectId)
-    if (!row) throw new Error(`project ${projectId} not found`)
-    await putProject({ ...row, metadata, updatedAt: new Date() })
+    const { changeProject } = await import("@/lib/db/projects")
+    await changeProject(projectId, (row) => ({
+      ...row,
+      metadata: metadataWithRemovalMarker(metadata, readRemovalMarker(row)),
+      updatedAt: new Date(),
+    }))
   },
   now: () => Date.now(),
 }

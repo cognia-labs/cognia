@@ -293,6 +293,20 @@ describe("syncBotTriggerSchedules", () => {
     )
   })
 
+  it("takes its tasks along when the installation moves to another workspace", async () => {
+    const trigger: PluginBotTriggerDef = { id: "daily", kind: "schedule", cron: "0 9 * * *" }
+    await syncBotTriggerSchedules(resolved([trigger], { workspaceId: "ws_gone" }))
+    const [before] = tasks.values()
+    await syncBotTriggerSchedules(resolved([trigger], { workspaceId: "ws_default" }))
+    expect([...tasks.values()]).toEqual([{ ...before, projectId: "ws_default" }])
+    // Account-wide, it belongs to none of them.
+    await syncBotTriggerSchedules(resolved([trigger]))
+    expect([...tasks.values()]).toEqual([{ ...before, projectId: null }])
+    schedulerApi.updateTask.mockClear()
+    await syncBotTriggerSchedules(resolved([trigger]))
+    expect(schedulerApi.updateTask).not.toHaveBeenCalled()
+  })
+
   it("leaves another installation's rows alone", async () => {
     await syncBotTriggerSchedules(resolved([{ id: "daily", kind: "schedule", cron: "0 9 * * *" }]))
     await syncBotTriggerSchedules(

@@ -45,7 +45,6 @@ import { removeSessionProjections, searchProjectionStores } from "./chat-search-
 import { recordTombstones } from "./tombstones"
 import { deletePlansForSessionsInTransaction } from "./plans"
 import { DEFAULT_PROJECT_ID, rehomeRemovedSession, resolveScopeProjectId } from "./project-scope"
-import { projectContentsRemoved } from "./projects"
 import { getSettings } from "./settings"
 import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
@@ -87,6 +86,7 @@ import {
   type SessionListReadCache,
 } from "./session-list"
 import { isTauri } from "@/lib/platform/detect"
+import { projectContentsRemoved } from "@/lib/workspace/workspace-removal"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
 import { sameTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
 import { newRowId } from "./row-id"

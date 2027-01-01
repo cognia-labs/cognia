@@ -65,6 +65,18 @@ export interface ProjectRemovalMarker {
   schedules: ScheduleRebindStep[]
   /** Each schedule's result, once the stage ran. */
   scheduleResults?: ScheduleRebindResult[]
+  /**
+   * Apps already uninstalled, by name, each recorded as soon as it was gone.
+   * They come before the contents and cannot be undone, so a removal that stops
+   * between two of them has changed something even with no stage done.
+   */
+  uninstalledApps?: string[]
+  /**
+   * The conversations whose share links the person asked to revoke. Kept here
+   * because it is carried out once the workspace is gone, which may be a Retry
+   * that asks nothing again.
+   */
+  revokeShareLinksOf?: string[]
   /** Cleanup a committed deletion left behind; the row stays until it is done. */
   residue: ProjectCleanupStep[]
   /** Active cross-process lease while a removal is executing; cleared on stop/failure. */
@@ -117,6 +129,14 @@ export function readRemovalMarker(
     ...(Array.isArray(value.scheduleResults)
       ? { scheduleResults: value.scheduleResults as ScheduleRebindResult[] }
       : {}),
+    ...(Array.isArray(value.uninstalledApps)
+      ? { uninstalledApps: value.uninstalledApps.filter((name) => typeof name === "string") }
+      : {}),
+    ...(Array.isArray(value.revokeShareLinksOf)
+      ? {
+          revokeShareLinksOf: value.revokeShareLinksOf.filter((id) => typeof id === "string"),
+        }
+      : {}),
     residue,
     ...(lease ? { lease } : {}),
     ...(failure &&
@@ -126,6 +146,13 @@ export function readRemovalMarker(
       ? { failure }
       : {}),
   }
+}
+
+/** Whether a removal that has not finished already moved or deleted this workspace's contents. */
+export function projectContentsRemoved(
+  project: Pick<Project, "metadata"> | null | undefined
+): boolean {
+  return readRemovalMarker(project)?.done.includes("contents") ?? false
 }
 
 /** True when any process currently holds a non-expired removal lease on `project` (F27 / X11). */
@@ -143,8 +170,7 @@ export function acceptsWorkspaceMove(
   now = Date.now()
 ): boolean {
   if (!project || project.isArchived || isWorkspaceBeingRemoved(project.id)) return false
-  const removal = readRemovalMarker(project)
-  return !removal?.done.includes("contents") && !(removal?.lease && removal.lease.expiresAt > now)
+  return !projectContentsRemoved(project) && !hasActiveRemovalLease(project, now)
 }
 
 /** True when a DIFFERENT process holds a non-expired removal lease on `project` (F27 / X11). */
@@ -185,6 +211,29 @@ export class WorkspaceBusyError extends Error {
   ) {
     super(`Workspace ${projectId} cannot be removed: ${reason}`)
     this.name = "WorkspaceBusyError"
+  }
+}
+
+/** What the person saw in the confirm and agreed to. */
+export interface RemovalConfirmation {
+  /** The installed apps "delete data" uninstalls. */
+  installIds?: readonly string[]
+  /** What happens to each schedule. Absent: nobody was shown a plan. */
+  schedules?: readonly ScheduleRebindStep[]
+  /** The conversations whose share links are revoked once the workspace is gone. */
+  revokeShareLinksOf?: readonly string[]
+}
+
+/**
+ * The workspace's schedules are no longer the ones the person confirmed.
+ * Refused at admission: nothing was moved, deleted or paused.
+ */
+export class WorkspaceSchedulesChangedError extends Error {
+  readonly code = "workspace_schedules_changed"
+
+  constructor(readonly projectId: string) {
+    super(`The schedules of workspace ${projectId} changed after the removal was confirmed`)
+    this.name = "WorkspaceSchedulesChangedError"
   }
 }
 

@@ -6,6 +6,7 @@ jest.mock("@/lib/db/projects", () => ({
   getAllProjects: jest.fn(async () => []),
   loadActiveProjectId: jest.fn(async () => null),
   putProject: jest.fn(async () => undefined),
+  changeProject: jest.fn(async () => undefined),
   deleteProjectRow: jest.fn(async () => undefined),
   persistActiveProjectId: jest.fn(async () => undefined),
 }))

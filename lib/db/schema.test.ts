@@ -7422,3 +7422,26 @@ it("v308 adds how far each learner has read a conversation, and keeps the jobs a
     await Dexie.delete(name)
   }
 })
+
+it("v311 finds the canvases a conversation already held", async () => {
+  const name = "canvas-conversation-v311"
+  const previous = new Dexie(name)
+  previous.version(309).stores({
+    ...CURRENT_SCHEMA,
+    canvasDocuments: CURRENT_SCHEMA.canvasDocuments!.replace(", sessionId", ""),
+  })
+  await previous.open()
+  const held = { id: "c1", sessionId: "s1", projectId: "A", title: "Held", updatedAt: 1 }
+  const own = { id: "c2", projectId: "A", title: "Own", updatedAt: 1 }
+  await previous.table("canvasDocuments").bulkPut([held, own])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.canvasDocuments.where("sessionId").equals("s1").toArray()).toEqual([held])
+    expect(await current.canvasDocuments.get("c2")).toEqual(own)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

@@ -460,7 +460,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 309
+export const CURRENT_SCHEMA_VERSION = 311
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1242,6 +1242,8 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   templateInstances: `${SCHEMA_V247.templateInstances}, [source.snapshot.provenance.source+source.snapshot.provenance.pluginId]`,
   collabIssues: `${SCHEMA_V247.collabIssues}, [orgId+workspaceId+updatedAt]`,
   messages: `${SCHEMA_V247.messages}, [platformMessageId+platformConversationKey]`,
+  // v311: a conversation's canvases, which follow it between workspaces.
+  canvasDocuments: `${SCHEMA_V247.canvasDocuments}, sessionId`,
   ...MEDIA_PACK_SCHEMA,
   ...ACTION_REVIEW_AUTH_SCHEMA,
   authConnections: "&id, &identityKey, lineageId, providerId, status",

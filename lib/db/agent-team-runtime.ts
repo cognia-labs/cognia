@@ -56,6 +56,7 @@ import {
 } from "@cognia/agent-orchestration/rules"
 import type { TeamRunStore } from "@cognia/agent-orchestration/store"
 import { sumRunUsage } from "@cognia/agent-orchestration/usage"
+import type { Table } from "dexie"
 import { captureDatabaseScope, getDb } from "./schema"
 import { appendRunEventInsideTransaction, type AppendRunEventInput } from "./execution-runs"
 
@@ -786,6 +787,57 @@ export async function purgeAgentTeamRun(runId: string): Promise<void> {
   await purgeAgentTeamRunRows(runId, db, new Set(children.map((child) => child.sessionId)))
 }
 
+function agentTeamContentReferences(db: ReturnType<typeof getDb>) {
+  return [db.agentTeamTrajectory, db.agentTeamEvidence, db.agentTeamRetrospectives] as const
+}
+
+/** The tables {@link deleteUnreferencedAgentTeamContent} holds. */
+export function agentTeamContentTables(db: ReturnType<typeof getDb>) {
+  return [...agentTeamContentReferences(db), db.agentTeamContentObjects]
+}
+
+/** The content these runs' rows name: what deleting the runs may leave unreferenced. */
+export async function agentTeamRunContentHashes(
+  runIds: readonly string[],
+  db: ReturnType<typeof getDb>
+): Promise<Set<string>> {
+  const hashes = new Set<string>()
+  if (runIds.length === 0) return hashes
+  for (const table of agentTeamContentReferences(db)) {
+    await (table as Table<{ contentHash?: string }, string>)
+      .where("runId")
+      .anyOf([...runIds])
+      .each((row) => {
+        if (row.contentHash) hashes.add(row.contentHash)
+      })
+  }
+  return hashes
+}
+
+/**
+ * Drop the content objects among `candidates` that no run names any more. An
+ * object is addressed by its digest, so runs of several workspaces can share
+ * one. Nothing is read when there is no candidate, and the search for
+ * references ends once every candidate is known to be in use. Must run inside
+ * a transaction holding {@link agentTeamContentTables}.
+ */
+export async function deleteUnreferencedAgentTeamContent(
+  candidates: Iterable<string>,
+  db: ReturnType<typeof getDb>
+): Promise<void> {
+  const orphaned = new Set(candidates)
+  for (const table of agentTeamContentReferences(db)) {
+    if (orphaned.size === 0) return
+    await (table as Table<{ contentHash?: string }, string>)
+      .toCollection()
+      .until(() => orphaned.size === 0)
+      .each((row) => {
+        if (row.contentHash) orphaned.delete(row.contentHash)
+      })
+  }
+  await db.agentTeamContentObjects.bulkDelete([...orphaned])
+}
+
 async function purgeAgentTeamRunRows(
   runId: string,
   db: ReturnType<typeof getDb>,
@@ -808,16 +860,7 @@ async function purgeAgentTeamRunRows(
       db.runModelCalls,
     ],
     async () => {
-      const [removedTrajectory, removedEvidence, removedRetrospectives] = await Promise.all([
-        db.agentTeamTrajectory.where("runId").equals(runId).toArray(),
-        db.agentTeamEvidence.where("runId").equals(runId).toArray(),
-        db.agentTeamRetrospectives.where("runId").equals(runId).toArray(),
-      ])
-      const candidateHashes = new Set(
-        [...removedTrajectory, ...removedEvidence, ...removedRetrospectives].flatMap((row) =>
-          row.contentHash ? [row.contentHash] : []
-        )
-      )
+      const candidateHashes = await agentTeamRunContentHashes([runId], db)
       const children = await db.agentTeamChildRuns.where("runId").equals(runId).toArray()
       if (
         children.some(
@@ -848,18 +891,7 @@ async function purgeAgentTeamRunRows(
           .anyOf(graphIds as string[])
           .delete()
       }
-      const [trajectory, evidence, retrospectives] = await Promise.all([
-        db.agentTeamTrajectory.toArray(),
-        db.agentTeamEvidence.toArray(),
-        db.agentTeamRetrospectives.toArray(),
-      ])
-      const liveHashes = new Set<string>([
-        ...trajectory.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-        ...evidence.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-        ...retrospectives.flatMap((row) => (row.contentHash ? [row.contentHash] : [])),
-      ])
-      const orphaned = [...candidateHashes].filter((hash) => !liveHashes.has(hash))
-      if (orphaned.length > 0) await db.agentTeamContentObjects.bulkDelete(orphaned)
+      await deleteUnreferencedAgentTeamContent(candidateHashes, db)
     }
   )
 }

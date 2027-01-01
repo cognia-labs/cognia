@@ -45,6 +45,7 @@ jest.mock("./workspace-folder-picker", () => ({
 }))
 const listWorkspaceEnvironmentsMock = jest.fn(async () => [] as unknown[])
 jest.mock("@/lib/task-workspace/client", () => ({
+  ...jest.requireActual("@/lib/task-workspace/client"),
   listWorkspaceEnvironments: () => listWorkspaceEnvironmentsMock(),
 }))
 jest.mock("@cognia/logging", () => {
@@ -82,6 +83,7 @@ jest.mock("@/lib/db/projects", () => ({
   getAllProjects: jest.fn(async () => []),
   loadActiveProjectId: jest.fn(async () => null),
   putProject: jest.fn(async () => undefined),
+  changeProject: jest.fn(async () => undefined),
   deleteProjectRow: jest.fn(async () => undefined),
   persistActiveProjectId: jest.fn(async () => undefined),
 }))

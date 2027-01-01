@@ -78,6 +78,7 @@ import {
   loadedArtifactSources,
   loadedCanvasSources,
   purgeProjectBuckets,
+  transferProjectArtifacts,
 } from "@/lib/project/project-bucket-purge"
 
 const initial = {
@@ -3009,6 +3010,40 @@ describe("workspace (project) isolation", () => {
     expect(s.artifacts[b.id]).toBeDefined()
     // Active pointers that referenced purged rows are cleared.
     expect(s.activeCanvasId).toBeNull()
+  })
+
+  it("moves and purges a canvas with the conversation that holds it, not its label (W01)", () => {
+    const canvas = (sessionId: string, projectId: string) => {
+      mockActiveProjectId = projectId
+      const id = useArtifactStore.getState().createCanvasDocument({
+        createdBy: "user",
+        title: sessionId,
+        content: "y",
+        language: "javascript",
+        type: "code",
+      })
+      useArtifactStore.setState((state) => ({
+        canvasDocuments: {
+          ...state.canvasDocuments,
+          [id]: { ...state.canvasDocuments[id]!, sessionId, projectId },
+        },
+      }))
+      return id
+    }
+    const moved = canvas("moved", "proj-A")
+    const stays = canvas("stays", "proj-A")
+    const label = (id: string) => useArtifactStore.getState().canvasDocuments[id]?.projectId
+    const selection = { artifactIds: new Set<string>(), sessionIds: new Set(["moved"]) }
+
+    transferProjectArtifacts(selection, "proj-B")
+    expect([label(moved), label(stays)]).toEqual(["proj-B", "proj-A"])
+
+    // A's removal: the conversation that left keeps its canvas even where the label is stale.
+    const stale = canvas("moved", "proj-A")
+    useArtifactStore
+      .getState()
+      .purgeProject("proj-A", { ...selection, sessionIds: new Set(["stays"]) })
+    expect([label(moved), label(stale), label(stays)]).toEqual(["proj-B", "proj-A", undefined])
   })
 })
 

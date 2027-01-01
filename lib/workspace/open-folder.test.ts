@@ -22,6 +22,9 @@ jest.mock("@/lib/db/projects", () => ({
   getAllProjects: jest.fn(async () => []),
   loadActiveProjectId: jest.fn(async () => null),
   putProject: jest.fn(async () => undefined),
+  changeProject: jest.fn(async (id: string, change: (row: unknown) => unknown) =>
+    change(useProjectStore.getState().projects.find((p) => p.id === id))
+  ),
   deleteProjectRow: jest.fn(async () => undefined),
   persistActiveProjectId: jest.fn(async () => undefined),
 }))

@@ -102,10 +102,15 @@ jest.mock("@cognia/logging", () => {
 })
 
 // Keep the store off Dexie — persistence is exercised in the store's own tests.
+// The removal's account guard is the real one.
 jest.mock("@/lib/db/projects", () => ({
+  captureProjectRemovalScope: jest.requireActual("@/lib/db/projects").captureProjectRemovalScope,
+  WorkspaceChangedDuringRemovalError:
+    jest.requireActual("@/lib/db/projects").WorkspaceChangedDuringRemovalError,
   getAllProjects: jest.fn(async () => []),
   loadActiveProjectId: jest.fn(async () => null),
   putProject: jest.fn(async () => undefined),
+  changeProject: jest.fn(),
   deleteProjectRow: jest.fn(async () => undefined),
   persistActiveProjectId: jest.fn(async () => undefined),
   claimProjectRemovalLease: jest.fn(
@@ -137,23 +142,26 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 
 // The removal's data steps are pinned in `lib/db/project-scope.test.ts` and
 // the store's own suite; here only what the dialog does with them.
+const mockDefaultProject = {
+  id: "project-default",
+  name: "Default",
+  roots: [],
+  knowledgeBase: [],
+  sessionIds: [],
+  sessionCount: 0,
+  messageCount: 0,
+  createdAt: new Date(0),
+  updatedAt: new Date(0),
+  lastAccessedAt: new Date(0),
+}
+const mockCountContents = jest.fn()
 jest.mock("@/lib/db/project-scope", () => ({
   WorkspaceAppsUnconfirmedError: class extends Error {},
-  ensureDefaultProject: jest.fn(async () => ({
-    id: "project-default",
-    name: "Default",
-    roots: [],
-    knowledgeBase: [],
-    sessionIds: [],
-    sessionCount: 0,
-    messageCount: 0,
-    createdAt: new Date(0),
-    updatedAt: new Date(0),
-    lastAccessedAt: new Date(0),
-  })),
+  countWorkspaceContents: (...a: unknown[]) => mockCountContents(...a),
+  ensureDefaultProject: jest.fn(async () => mockDefaultProject),
   detachProjectContents: jest.fn(async (_id: string, settle: () => Promise<void>) => {
     await settle()
-    return "project-default"
+    return mockDefaultProject
   }),
   deleteProjectCascade: jest.fn(
     async (
@@ -179,8 +187,11 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 }))
 
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
-  planWorkspaceScheduleRebind: (...a: unknown[]) => planSchedulesMock(...a),
-  previewWorkspaceSchedules: async (id: string, ids: string[]) => ({
+  sameSchedulePlan: jest.requireActual("@/lib/workspace/rebind-workspace-schedules")
+    .sameSchedulePlan,
+  planWorkspaceScheduleRebind: ({ id }: { id: string }, ...a: unknown[]) =>
+    planSchedulesMock(id, ...a),
+  previewWorkspaceSchedules: async ({ id }: { id: string }, ids: string[]) => ({
     detach: await planSchedulesMock(id, "detach", ids),
     "delete-data": await planSchedulesMock(id, "delete-data", ids),
   }),
@@ -213,6 +224,13 @@ jest.mock("@/components/shell/workspace-knowledge-section", () => ({
   WorkspaceKnowledgeSection: ({ project }: { project: { id: string } }) => (
     <section data-testid="workspace-knowledge-stub">{project.id}</section>
   ),
+}))
+
+// Which links it revokes, and how it reports them, is the option's own suite's.
+const revokeLinksMock = jest.fn()
+jest.mock("@/components/share/revoke-share-links-option", () => ({
+  RevokeShareLinksOption: () => null,
+  useRevokeShareLinksAfterDelete: () => revokeLinksMock,
 }))
 
 // The installed-apps notice and its port are pinned in their own suite.
@@ -269,8 +287,12 @@ const defaultExportDirMock = (
 const listWorkspaceDirMock = (
   jest.requireMock("@/lib/files/workspace-fs") as { listWorkspaceDir: jest.Mock }
 ).listWorkspaceDir
-const putProjectMock = (jest.requireMock("@/lib/db/projects") as { putProject: jest.Mock })
-  .putProject
+const { putProject: putProjectMock, changeProject: changeProjectMock } = jest.requireMock(
+  "@/lib/db/projects"
+) as { putProject: jest.Mock; changeProject: jest.Mock }
+/** The stored row, which here is whatever the store last showed. */
+const changeStoredRow = async (id: string, change: (row: unknown) => unknown) =>
+  change(useProjectStore.getState().projects.find((p) => p.id === id))
 
 beforeEach(() => {
   isTauriMock.mockReturnValue(true)
@@ -282,9 +304,17 @@ beforeEach(() => {
   listWorkspaceSessionsMock.mockReset().mockResolvedValue([])
   assertIssueRunsMock.mockReset().mockResolvedValue(undefined)
   hasActiveSessionMock.mockReset().mockReturnValue(false)
+  mockCountContents.mockReset().mockResolvedValue({
+    conversations: 0,
+    artifacts: 0,
+    canvases: 0,
+    knowledgeFiles: 0,
+    issues: 0,
+  })
   planSchedulesMock.mockReset().mockResolvedValue([])
   applySchedulesMock.mockReset().mockResolvedValue([])
   putProjectMock.mockReset().mockResolvedValue(undefined)
+  changeProjectMock.mockReset().mockImplementation(changeStoredRow)
   enqueueHostIntentMock.mockReset().mockResolvedValue(null)
   act(() => {
     // Loaded, as the app's boot initializer leaves it: saves report success
@@ -322,6 +352,19 @@ function renderEditing(name = "Stored") {
   const [id] = seed(name)
   const view = renderDialog({ initialId: id })
   return { id, ...view }
+}
+
+type RemovalButton = "workspace-delete-detach" | "workspace-delete-data"
+
+/** Arm the removal and wait until the confirm knows what it would change. */
+async function armRemoval() {
+  fireEvent.click(screen.getByTestId("workspace-delete"))
+  await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
+}
+
+async function confirmRemoval(button: RemovalButton = "workspace-delete-detach") {
+  await armRemoval()
+  await act(async () => fireEvent.click(screen.getByTestId(button)))
 }
 
 function addManualRoot(path: string) {
@@ -458,11 +501,12 @@ describe("WorkspaceManageDialog", () => {
     expect(useProjectStore.getState().projects[0]?.defaultCharacterId).toBe("char_reviewer")
     // One row write, with the agent in it.
     expect(putProjectMock).toHaveBeenCalledTimes(1)
+    expect(changeProjectMock).not.toHaveBeenCalled()
   })
 
   it("says so, and keeps the stored row, when saving fails (F12)", async () => {
     const { id } = renderEditing("Stored")
-    putProjectMock.mockRejectedValueOnce(new Error("disk full"))
+    changeProjectMock.mockRejectedValueOnce(new Error("disk full"))
     fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Renamed" } })
     await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
     expect(toastError).toHaveBeenCalledWith("saveFailed")
@@ -641,8 +685,7 @@ describe("WorkspaceManageDialog", () => {
     })
     renderEditing()
     // First click arms the confirm, second removes.
-    fireEvent.click(screen.getByRole("button", { name: "delete" }))
-    fireEvent.click(screen.getByRole("button", { name: "confirmDetach" }))
+    await confirmRemoval()
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("detached"))
     // Gone; the Default it handed its conversations to is what is left.
     expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(["project-default"])
@@ -679,6 +722,29 @@ describe("WorkspaceManageDialog", () => {
     expect(screen.getByTestId("workspace-delete-cancel")).toBeEnabled()
   })
 
+  it("offers nothing when it cannot tell what would change", async () => {
+    renderEditing()
+    planSchedulesMock.mockRejectedValue(new Error("scheduler db closed"))
+    fireEvent.click(screen.getByTestId("workspace-delete"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("previewFailed")
+    expect(screen.getByTestId("workspace-delete-detach")).toBeDisabled()
+    expect(screen.getByTestId("workspace-delete-data")).toBeDisabled()
+    expect(screen.getByTestId("workspace-delete-cancel")).toBeEnabled()
+  })
+
+  it("removes nothing when a schedule appeared after the confirm was read", async () => {
+    const { id } = renderEditing()
+    await armRemoval()
+    planSchedulesMock.mockResolvedValue([
+      { taskId: "new", name: "New", action: "move", remote: false },
+    ])
+    fireEvent.click(screen.getByTestId("workspace-delete-detach"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("deleteSchedulesChanged"))
+    expect(applySchedulesMock).not.toHaveBeenCalled()
+    expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
+    expect(screen.getByTestId("workspace-delete-confirm")).toBeInTheDocument()
+  })
+
   it("keeps installed apps when deletion is refused before contents", async () => {
     installedAppsRef.current = [{ installId: "i1", displayName: "Note" }]
     uninstallAppsMock.mockClear()
@@ -698,6 +764,7 @@ describe("WorkspaceManageDialog", () => {
   })
 
   it("passes only the confirmed app ids to the removal after showing the notice (ADR-0261)", async () => {
+    appQueries.length = 0
     const order: string[] = []
     const remove = jest.fn(async (_id: string, mode?: string): Promise<undefined> => {
       order.push(`delete:${mode}`)
@@ -710,13 +777,17 @@ describe("WorkspaceManageDialog", () => {
     try {
       useProjectStore.setState({ deleteProject: remove })
       const { id } = renderEditing()
-      expect(appQueries.at(-1)).toBeNull()
+      // Nothing is read until the confirm is open.
+      expect(appQueries).toEqual([])
       fireEvent.click(screen.getByTestId("workspace-delete"))
       expect(await screen.findByText("uninstalls Todo app")).toBeInTheDocument()
       expect(appQueries.at(-1)).toMatchObject({ projectId: id })
       await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
       await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
-      expect(remove).toHaveBeenCalledWith(id, "delete-data", ["i1"])
+      expect(remove).toHaveBeenCalledWith(id, "delete-data", {
+        installIds: ["i1"],
+        schedules: [],
+      })
       expect(order).toEqual(["delete:delete-data"])
     } finally {
       installedAppsRef.current = []
@@ -731,9 +802,8 @@ describe("WorkspaceManageDialog", () => {
     try {
       useProjectStore.setState({ deleteProject: remove })
       renderEditing()
-      fireEvent.click(screen.getByTestId("workspace-delete"))
-      await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
-      expect(remove).toHaveBeenCalledWith(expect.any(String), "detach")
+      await confirmRemoval()
+      expect(remove).toHaveBeenCalledWith(expect.any(String), "detach", { schedules: [] })
       expect(uninstallAppsMock).not.toHaveBeenCalled()
     } finally {
       installedAppsRef.current = []
@@ -748,8 +818,7 @@ describe("WorkspaceManageDialog", () => {
     ])
     hasActiveSessionMock.mockImplementation((sessionId) => sessionId === "s-mine")
 
-    fireEvent.click(screen.getByTestId("workspace-delete"))
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    await confirmRemoval()
 
     // The store's admission refused it before anything moved (F27).
     expect(applySchedulesMock).not.toHaveBeenCalled()
@@ -765,8 +834,7 @@ describe("WorkspaceManageDialog", () => {
       { id: "s-mine", projectId: id, handoffLock: { ticketId: "t", state: "frozen", at: 1 } },
     ] as never)
 
-    fireEvent.click(screen.getByTestId("workspace-delete"))
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    await confirmRemoval()
 
     expect(toastError).toHaveBeenCalledWith("deleteLocked")
     expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
@@ -790,7 +858,11 @@ describe("WorkspaceManageDialog", () => {
   })
 
   it("shows a removal that stopped part way, and retries it in its own mode (F03)", async () => {
-    const remove = jest.fn(async () => undefined)
+    const remove = jest.fn(async () => ({
+      mode: "delete-data" as const,
+      schedules: [],
+      revokeShareLinksOf: ["s1"],
+    }))
     useProjectStore.setState({ deleteProject: remove })
     const [id] = seed("Half removed")
     act(() =>
@@ -822,8 +894,14 @@ describe("WorkspaceManageDialog", () => {
     expect(screen.getByTestId("workspace-removal-left")).toHaveTextContent("left")
     expect(screen.getByTestId("workspace-removal-failure")).toHaveTextContent("failure")
 
+    // What it held has left: restoring it, or filing knowledge in it, does nothing.
+    expect(screen.queryByTestId("workspace-archive")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-knowledge-stub")).not.toBeInTheDocument()
+
     await act(async () => fireEvent.click(screen.getByTestId("workspace-removal-retry")))
-    expect(remove).toHaveBeenCalledWith(id, "delete-data")
+    expect(remove).toHaveBeenCalledWith(id, "delete-data", undefined)
+    // Asked for in the first attempt's confirm, and carried out by this one (S09).
+    expect(revokeLinksMock).toHaveBeenCalledWith(["s1"])
   })
 
   it("reports schedules that stayed on another Host when the removal finishes (F34)", async () => {
@@ -831,22 +909,21 @@ describe("WorkspaceManageDialog", () => {
       { taskId: "t1", name: "Remote", action: "move", remote: true, outcome: "remote" },
     ])
     renderEditing()
-    fireEvent.click(screen.getByTestId("workspace-delete"))
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
-    expect(toastSuccess).toHaveBeenCalledWith("detached", {
-      description: "removedRemoteSchedules",
-    })
+    await confirmRemoval()
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("detached", {
+        description: "removedRemoteSchedules",
+      })
+    )
   })
 
-  it.each(["workspace-delete", "workspace-delete-data"] as const)(
+  it.each(["workspace-delete-detach", "workspace-delete-data"] as const)(
     "refuses removal while an agent works on one of the workspace's issues (%s, X18)",
     async (button) => {
       const { id } = renderEditing()
       assertIssueRunsMock.mockRejectedValue(new IssueRunActiveError("i1", "r1"))
 
-      fireEvent.click(screen.getByTestId("workspace-delete"))
-      await waitFor(() => expect(screen.getByTestId(button)).toBeEnabled())
-      await act(async () => fireEvent.click(screen.getByTestId(button)))
+      await confirmRemoval(button)
 
       expect(assertIssueRunsMock).toHaveBeenCalledWith(id)
       expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual([id])
@@ -864,8 +941,7 @@ describe("WorkspaceManageDialog", () => {
     useProjectStore.setState({ deleteProject: remove })
     renderEditing()
 
-    fireEvent.click(screen.getByTestId("workspace-delete"))
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    await confirmRemoval()
 
     expect(remove).toHaveBeenCalled()
     expect(toastError).toHaveBeenCalledWith("deleteIssueRunning")
@@ -885,7 +961,7 @@ describe("WorkspaceManageDialog", () => {
     fireEvent.click(screen.getByTestId("workspace-delete"))
     await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
     await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
-    expect(screen.getByTestId("workspace-delete")).toBeDisabled()
+    expect(screen.getByTestId("workspace-delete-detach")).toBeDisabled()
     expect(screen.getByTestId("workspace-delete-data")).toBeDisabled()
     expect(toastSuccess).not.toHaveBeenCalled()
     await act(async () => fail(new Error("External task is still active")))
@@ -977,7 +1053,7 @@ describe("WorkspaceManageDialog archive", () => {
       useProjectStore.getState().setActiveProject(active)
     })
     renderDialog()
-    putProjectMock.mockRejectedValueOnce(new Error("disk full"))
+    changeProjectMock.mockRejectedValueOnce(new Error("disk full"))
 
     await archiveConfirmed()
 
@@ -1007,6 +1083,27 @@ describe("WorkspaceManageDialog archive", () => {
     expect(toastSuccess).toHaveBeenCalledWith("archivedSwitched")
   })
 
+  it("offers only Restore on a Default a plugin once archived (X01)", async () => {
+    const [spare] = seed("Spare")
+    act(() => {
+      useProjectStore.setState((state) => ({
+        projects: [
+          ...state.projects,
+          { ...state.projects[0], id: "project-default", name: "Default", isArchived: true },
+        ],
+      }))
+      useProjectStore.getState().setActiveProject(spare)
+    })
+    renderDialog({ initialId: "project-default" })
+
+    await act(async () => fireEvent.click(screen.getByTestId("workspace-archive")))
+
+    expect(
+      useProjectStore.getState().projects.find((p) => p.id === "project-default")?.isArchived
+    ).toBe(false)
+    expect(screen.queryByTestId("workspace-archive")).not.toBeInTheDocument()
+  })
+
   it("cannot archive the only workspace while it is active", () => {
     const [only] = seed("Only")
     act(() => useProjectStore.getState().setActiveProject(only))
@@ -1022,7 +1119,7 @@ describe("WorkspaceManageDialog on a paired client (F13)", () => {
 
   it("sends a rename to the Host and leaves the row to table sync", async () => {
     const { id } = renderEditing("Stored")
-    putProjectMock.mockClear()
+    changeProjectMock.mockClear()
     fireEvent.change(screen.getByLabelText("nameLabel"), { target: { value: "Renamed" } })
     await act(async () => fireEvent.click(screen.getByTestId("workspace-save")))
 
@@ -1030,7 +1127,7 @@ describe("WorkspaceManageDialog on a paired client (F13)", () => {
       action: { kind: "project.update", projectId: id, changes: { name: "Renamed" } },
     })
     expect(toastSuccess).toHaveBeenCalledWith("sentToHost")
-    expect(putProjectMock).not.toHaveBeenCalled()
+    expect(changeProjectMock).not.toHaveBeenCalled()
     expect(useProjectStore.getState().projects.find((p) => p.id === id)?.name).toBe("Stored")
   })
 
@@ -1046,8 +1143,7 @@ describe("WorkspaceManageDialog on a paired client (F13)", () => {
     })
     expect(useProjectStore.getState().projects.find((p) => p.id === shelve)?.isArchived).toBe(false)
 
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
-    await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+    await confirmRemoval()
     expect(enqueueHostIntentMock).toHaveBeenLastCalledWith({
       action: { kind: "project.remove", projectId: shelve, mode: "detach" },
     })

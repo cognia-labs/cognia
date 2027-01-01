@@ -7,6 +7,7 @@
 import { useProjectStore } from "@/stores/project/project-store"
 import type {
   PluginProjectAPI,
+  ProjectChangeResult,
   ProjectFilter,
   ProjectFileInput,
 } from "@cognia/plugin-contract/types/plugin/plugin"
@@ -29,6 +30,18 @@ import {
   getKnowledgeReaderForSession,
   getKnowledgeAccessForSession,
 } from "@/lib/knowledge-base/runtime/session-reader"
+import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
+import { getSession, listWorkspaceSessions } from "@/lib/db/sessions"
+import { PermissionError } from "@/lib/plugin/security/permission-guard"
+import {
+  createWorkspace,
+  isPairedWorkspaceClient,
+  removeWorkspace,
+  saveWorkspaceChanges,
+  setWorkspaceArchived,
+  WorkspaceHostManagedWriteError,
+  type ProjectWriteOutcome,
+} from "@/lib/workspace/project-writes"
 import { createPluginSystemLogger } from "../core/logger"
 import { createApiGuardedAPI, hasApiOrGuardPermission } from "./api-permission-gate"
 
@@ -139,6 +152,52 @@ export function createProjectAPI(
     projectReaders.set(projectId, { reader, settingsKey })
     return reader
   }
+  // Every write goes the way the app's own does: made here, or sent to the Host
+  // this device is paired to. It needs the store hydrated, which a headless Host
+  // does on first use.
+  const loadedStore = async () => {
+    await useProjectStore.getState().load()
+    return useProjectStore.getState()
+  }
+  const changed = (
+    what: string,
+    ...outcomes: { kind: "written" | "removed" | "sent-to-host" }[]
+  ): ProjectChangeResult => {
+    const sent = outcomes.some((outcome) => outcome.kind === "sent-to-host")
+    logger.info(sent ? `${what} (sent to the Host)` : what)
+    return { status: sent ? "sent-to-host" : "done" }
+  }
+  /** Knowledge files have no Host command yet, and this copy of them is the Host's. */
+  const knowledgeStore = async () => {
+    if (isPairedWorkspaceClient()) throw new WorkspaceHostManagedWriteError("update")
+    return loadedStore()
+  }
+  const changeTags = async (projectId: string, next: (tags: string[]) => string[]) => {
+    await loadedStore()
+    return changed(
+      `Changed the tags of project ${projectId}`,
+      await saveWorkspaceChanges(projectId, ({ tags }) => ({ tags: next(tags ?? []) }))
+    )
+  }
+  const moveSession = async (sessionId: string, projectId: string) => {
+    if (!hasApiOrGuardPermission(pluginId, "session:write")) {
+      throw new PermissionError(
+        `Plugin "${pluginId}" lacks the "session:write" permission required to move a session`,
+        pluginId,
+        "session:write"
+      )
+    }
+    const { moveSessionWorkspaceRouted } = await import("@/lib/chat/session-workspace-move-writes")
+    const result = await moveSessionWorkspaceRouted(sessionId, projectId)
+    if (result.status === "refused" && result.reason !== "same-workspace") {
+      throw Object.assign(new Error(`Session ${sessionId} was not moved: ${result.reason}`), {
+        code: result.reason,
+      })
+    }
+    return changed(`Moved session ${sessionId} to project ${projectId}`, {
+      kind: result.status === "sent-to-host" ? "sent-to-host" : "written",
+    })
+  }
   const api: PluginProjectAPI = {
     getCurrentProject: () => {
       const store = useProjectStore.getState()
@@ -156,27 +215,35 @@ export function createProjectAPI(
     },
 
     createProject: async (options) => {
-      const store = useProjectStore.getState()
-      const project = store.createProject(options)
+      await loadedStore()
+      const project = await createWorkspace(options)
       logger.info(`Created project: ${project.id}`)
       return project
     },
 
-    updateProject: async (id: string, updates) => {
-      const store = useProjectStore.getState()
-      store.updateProject(id, updates)
-      logger.info(`Updated project: ${id}`)
+    updateProject: async (id, { isArchived, ...updates }) => {
+      await loadedStore()
+      const outcomes: ProjectWriteOutcome[] = []
+      // Its own command, and the one that can be refused: first, so a refusal
+      // leaves the whole update undone.
+      if (isArchived !== undefined) outcomes.push(await setWorkspaceArchived(id, isArchived))
+      if (Object.keys(updates).length > 0) outcomes.push(await saveWorkspaceChanges(id, updates))
+      return changed(`Updated project: ${id}`, ...outcomes)
     },
 
     deleteProject: async (id: string) => {
-      const store = useProjectStore.getState()
-      await store.deleteProject(id)
-      logger.info(`Deleted project: ${id}`)
+      await loadedStore()
+      return changed(`Deleted project: ${id}`, await removeWorkspace(id, "detach"))
     },
 
     setActiveProject: async (id: string | null) => {
-      const store = useProjectStore.getState()
-      store.setActiveProject(id)
+      const store = await loadedStore()
+      if (id !== null && !store.projects.some((p) => p.id === id)) {
+        throw new Error(`Project not found: ${id}`)
+      }
+      if (!store.setActiveProject(id)) {
+        throw new Error(`Project ${id} is archived or being removed`)
+      }
       logger.info(`Set active project: ${id}`)
     },
 
@@ -230,19 +297,17 @@ export function createProjectAPI(
     },
 
     archiveProject: async (id: string) => {
-      const store = useProjectStore.getState()
-      store.archiveProject(id)
-      logger.info(`Archived project: ${id}`)
+      await loadedStore()
+      return changed(`Archived project: ${id}`, await setWorkspaceArchived(id, true))
     },
 
     unarchiveProject: async (id: string) => {
-      const store = useProjectStore.getState()
-      store.unarchiveProject(id)
-      logger.info(`Unarchived project: ${id}`)
+      await loadedStore()
+      return changed(`Unarchived project: ${id}`, await setWorkspaceArchived(id, false))
     },
 
     addKnowledgeFile: async (projectId: string, file: ProjectFileInput) => {
-      const store = useProjectStore.getState()
+      const store = await knowledgeStore()
       if (
         !file ||
         typeof file.name !== "string" ||
@@ -273,31 +338,19 @@ export function createProjectAPI(
         mimeType: file.mimeType,
       }
 
-      if (!store.projects.some((p) => p.id === projectId)) {
-        throw new Error(`Project not found: ${projectId}`)
-      }
-      store.addKnowledgeFile(projectId, knowledgeFile)
-
-      // Read AFTER the mutation. `store` is the pre-mutation snapshot: the store
-      // replaces the row immutably, so reading it returned the previous last
-      // file, or undefined for a workspace with no knowledge yet.
-      const project = useProjectStore.getState().projects.find((p) => p.id === projectId)
-      const addedFile = project?.knowledgeBase[project.knowledgeBase.length - 1]
-      if (!addedFile) throw new Error(`Knowledge file was not added to project ${projectId}`)
-
+      const addedFile = await store.addKnowledgeFile(projectId, knowledgeFile)
       logger.info(`Added knowledge file to project ${projectId}: ${file.name}`)
 
       return addedFile
     },
 
     removeKnowledgeFile: async (projectId: string, fileId: string) => {
-      const store = useProjectStore.getState()
-      store.removeKnowledgeFile(projectId, fileId)
+      await (await knowledgeStore()).removeKnowledgeFile(projectId, fileId)
       logger.info(`Removed knowledge file ${fileId} from project ${projectId}`)
     },
 
     updateKnowledgeFile: async (projectId: string, fileId: string, content: string) => {
-      const store = useProjectStore.getState()
+      const store = await knowledgeStore()
       if (typeof content !== "string") throw new RetrievalReadingError("invalid_arguments")
       if (
         !store.projects
@@ -306,7 +359,7 @@ export function createProjectAPI(
       ) {
         throw new RetrievalReadingError("source_unavailable")
       }
-      store.updateKnowledgeFile(projectId, fileId, content)
+      await store.updateKnowledgeFile(projectId, fileId, content)
       logger.info(`Updated knowledge file ${fileId} in project ${projectId}`)
     },
 
@@ -337,23 +390,21 @@ export function createProjectAPI(
       return result
     },
 
-    linkSession: async (projectId: string, sessionId: string) => {
-      const store = useProjectStore.getState()
-      store.addSessionToProject(projectId, sessionId)
-      logger.info(`Linked session ${sessionId} to project ${projectId}`)
-    },
+    linkSession: (projectId: string, sessionId: string) => moveSession(sessionId, projectId),
 
     unlinkSession: async (projectId: string, sessionId: string) => {
-      const store = useProjectStore.getState()
-      store.removeSessionFromProject(projectId, sessionId)
-      logger.info(`Unlinked session ${sessionId} from project ${projectId}`)
+      if (projectId === DEFAULT_PROJECT_ID) {
+        throw new Error("A session leaves the Default project by moving to another one")
+      }
+      // It is not in this project: there is nothing to take out of it.
+      if ((await getSession(sessionId))?.projectId !== projectId) return { status: "done" }
+      return moveSession(sessionId, DEFAULT_PROJECT_ID)
     },
 
-    getProjectSessions: async (projectId: string) => {
-      const store = useProjectStore.getState()
-      const project = store.projects.find((p) => p.id === projectId)
-      return project?.sessionIds || []
-    },
+    getProjectSessions: async (projectId: string) =>
+      (await listWorkspaceSessions(projectId))
+        .filter((session) => session.projectId === projectId)
+        .map((session) => session.id),
 
     onProjectChange: (handler: (project: Project | null) => void) => {
       let lastProjectId: string | null = null
@@ -371,17 +422,11 @@ export function createProjectAPI(
       return unsubscribe
     },
 
-    addTag: async (projectId: string, tag: string) => {
-      const store = useProjectStore.getState()
-      store.addTag(projectId, tag)
-      logger.info(`Added tag "${tag}" to project ${projectId}`)
-    },
+    addTag: (projectId: string, tag: string) =>
+      changeTags(projectId, (tags) => (tags.includes(tag) ? tags : [...tags, tag])),
 
-    removeTag: async (projectId: string, tag: string) => {
-      const store = useProjectStore.getState()
-      store.removeTag(projectId, tag)
-      logger.info(`Removed tag "${tag}" from project ${projectId}`)
-    },
+    removeTag: (projectId: string, tag: string) =>
+      changeTags(projectId, (tags) => tags.filter((entry) => entry !== tag)),
   }
 
   return createApiGuardedAPI(

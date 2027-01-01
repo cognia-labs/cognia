@@ -412,6 +412,34 @@ export async function setBotInstallationPaused(
 }
 
 /**
+ * Put an installation in another workspace, as the removal of its own does, and
+ * bring its schedules along. `pause` stops it in the same write, so there is no
+ * moment in which it runs in the new one unpaused.
+ */
+export async function moveBotInstallation(
+  id: string,
+  workspaceId: string,
+  pause: boolean
+): Promise<BotInstallationRow | undefined> {
+  const row = await mutateBotInstallationRow(id, (existing) => {
+    assertRunsHere("bot-installation", existing.owner)
+    if (existing.syncedFromHost) throw new Error("A mirrored Bot moves on its owning host")
+    const named = existing.projectId ? { projectId: workspaceId } : { workspaceId }
+    const { workspaceId: _workspace, projectId: _project, ...rest } = existing
+    return {
+      ...rest,
+      ...named,
+      scope: { kind: existing.scope.kind, ...named },
+      ...(pause && existing.status === "enabled" ? { paused: true } : {}),
+      ...nextHumanRevision(existing, { humanEdit: true }),
+      updatedAt: Date.now(),
+    }
+  })
+  if (row) await syncSchedules(row)
+  return row
+}
+
+/**
  * Record which machine runs an installation (ADR-0224) and bring its
  * schedules in line. The one writer of `owner`; `updateBotInstallation`
  * refuses a placeholder, so this is also the only way out of one.

@@ -4632,7 +4632,20 @@ export interface ProjectFileInput {
 }
 
 /**
- * Project API for plugins
+ * What a change to a project did. On a device paired to a Host the projects are
+ * the Host's: `"sent-to-host"` means the change is queued there and shows here
+ * once the Host has made it, or not at all if the Host refuses it.
+ */
+export interface ProjectChangeResult {
+  status: "done" | "sent-to-host"
+}
+
+/**
+ * Project API for plugins.
+ *
+ * A change resolves once it is saved, or sent to the Host that owns the
+ * projects. One that was refused or could not be saved rejects, and so does one
+ * that names a project that does not exist.
  */
 export interface PluginProjectAPI {
   /** Get the currently active project */
@@ -4644,28 +4657,32 @@ export interface PluginProjectAPI {
   /** Get a project by ID */
   getProject: (id: string) => Promise<Project | null>
 
-  /** Create a new project */
+  /** Create a new project. Rejects on a paired device: projects are created on the Host. */
   createProject: (options: CreateProjectInput) => Promise<Project>
 
   /** Update a project */
-  updateProject: (id: string, updates: UpdateProjectInput) => Promise<void>
+  updateProject: (id: string, updates: UpdateProjectInput) => Promise<ProjectChangeResult>
 
-  /** Delete a project */
-  deleteProject: (id: string) => Promise<void>
+  /**
+   * Delete a project. Its conversations, files and issues move to the Default
+   * project, which itself cannot be deleted. A removal that stopped part way
+   * rejects with `code: "workspace_removal_incomplete"`; calling again finishes it.
+   */
+  deleteProject: (id: string) => Promise<ProjectChangeResult>
 
-  /** Set the active project */
+  /** Set the active project. Rejects for one that is archived or being removed. */
   setActiveProject: (id: string | null) => Promise<void>
 
   /** List projects with optional filtering */
   listProjects: (filter?: ProjectFilter) => Promise<Project[]>
 
-  /** Archive a project */
-  archiveProject: (id: string) => Promise<void>
+  /** Archive a project. The Default project cannot be archived. */
+  archiveProject: (id: string) => Promise<ProjectChangeResult>
 
   /** Unarchive a project */
-  unarchiveProject: (id: string) => Promise<void>
+  unarchiveProject: (id: string) => Promise<ProjectChangeResult>
 
-  /** Add a file to project knowledge base */
+  /** Add a file to project knowledge base. On a paired device its files are edited on the Host. */
   addKnowledgeFile: (projectId: string, file: ProjectFileInput) => Promise<KnowledgeFile>
 
   /** Remove a file from project knowledge base */
@@ -4689,23 +4706,28 @@ export interface PluginProjectAPI {
     request: PluginKnowledgeRangeRequest
   ) => Promise<PluginKnowledgeLocation>
 
-  /** Link a session to a project */
-  linkSession: (projectId: string, sessionId: string) => Promise<void>
+  /**
+   * Move a session to a project, as the app's "Move to workspace" does: with its
+   * messages and files, and working in the project's folders from then on. Needs
+   * `session:write` too. Rejects with `code` set to why it stays where it is, for
+   * example `"session-running"`, `"session-archived"` or `"session-shared"`.
+   */
+  linkSession: (projectId: string, sessionId: string) => Promise<ProjectChangeResult>
 
-  /** Unlink a session from a project */
-  unlinkSession: (projectId: string, sessionId: string) => Promise<void>
+  /** Move a session out of a project, to the Default project. Needs `session:write` too. */
+  unlinkSession: (projectId: string, sessionId: string) => Promise<ProjectChangeResult>
 
-  /** Get all sessions for a project */
+  /** The ids of the sessions that belong to a project */
   getProjectSessions: (projectId: string) => Promise<string[]>
 
   /** Subscribe to project changes */
   onProjectChange: (handler: (project: Project | null) => void) => () => void
 
   /** Add a tag to a project */
-  addTag: (projectId: string, tag: string) => Promise<void>
+  addTag: (projectId: string, tag: string) => Promise<ProjectChangeResult>
 
   /** Remove a tag from a project */
-  removeTag: (projectId: string, tag: string) => Promise<void>
+  removeTag: (projectId: string, tag: string) => Promise<ProjectChangeResult>
 }
 
 /** Asynchronous document operations exposed to sandboxed project webviews. */

@@ -55,6 +55,8 @@ import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import { pickFallbackActiveProject, useProjectStore } from "@/stores/project/project-store"
+import { useRevokeShareLinksAfterDelete } from "@/components/share/revoke-share-links-option"
+import { WorkspaceDeleteConfirm } from "@/components/shell/workspace-delete-confirm"
 import { WorkspaceKnowledgeSection } from "@/components/shell/workspace-knowledge-section"
 import { WorkspaceCoordinationSection } from "@/components/project-coordinator/workspace-coordination-section"
 import { WorkspaceFolderPicker } from "@/components/shell/workspace-folder-picker"
@@ -63,18 +65,15 @@ import { normalizeRoots } from "@/lib/workspace/roots"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-instructions"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
-import { listWorkspaceSessions } from "@/lib/db/sessions"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
 import { WorkspaceAppsUnconfirmedError, type ProjectRemovalMode } from "@/lib/db/project-scope"
-import {
-  previewWorkspaceSchedules,
-  type ScheduleRebindStep,
-} from "@/lib/workspace/rebind-workspace-schedules"
 import {
   readRemovalMarker,
   WorkspaceBusyError,
   WorkspaceRemovalIncompleteError,
+  WorkspaceSchedulesChangedError,
   type ProjectRemovalMarker,
+  type RemovalConfirmation,
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
 import {
@@ -89,11 +88,6 @@ import { HostStateActionNotOfferedError } from "@/lib/sync/host-state-offered-ac
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { revokeWorkspaceRoot, trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
-import {
-  InstalledAppsDeletionNotice,
-  useInstalledAppsPreview,
-} from "@/components/artifacts/installed-apps-deletion"
-import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -505,7 +499,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }
 
   const handleArchive = async () => {
-    if (!editing || isDefault || writing) return
+    if (!editing || (isDefault && !editing.isArchived) || writing) return
     // Archiving stops the workspace's scheduled tasks, bots and auto-replies
     // from starting new runs, so it asks first; restoring does not.
     if (!editing.isArchived && !confirmingArchive) {
@@ -520,17 +514,14 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
         toast.success(t(outcome.kind === "sent-to-host" ? "sentToHost" : "unarchived"))
         return
       }
-      // An archived workspace is out of every picker, so it cannot stay the
-      // one the app is working in. The pointer moves to the most recently used
-      // one once the archive is written, never before. Sent to a Host, it
-      // moves when the archived row comes back (the store repairs it then).
+      // The app stops working in it once the archive is written: the store moves
+      // the pointer to this fallback. Sent to a Host, when the archived row comes back.
       if (isActive && !archiveFallback) return
       const outcome = await setWorkspaceArchived(editing.id, true)
       if (outcome.kind === "sent-to-host") {
         toast.success(t("sentToHost"))
         return
       }
-      if (isActive && archiveFallback) setActiveProject(archiveFallback.id)
       toast.success(
         isActive ? t("archivedSwitched", { name: archiveFallback?.name ?? "" }) : t("archived")
       )
@@ -550,68 +541,19 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     }
   }
 
-  // What "delete data" would uninstall, asked only while the delete is armed.
   const contentsDone = removal?.done.includes("contents") ?? false
-  const confirmingId = confirmingDelete && !contentsDone ? (editing?.id ?? null) : null
-  const preview = useClientLiveQuery(
-    async () => {
-      if (!confirmingId) return null
-      const sessions = await listWorkspaceSessions(confirmingId).catch(() => null)
-      if (!sessions) return { projectId: confirmingId, sessionIds: null }
-      return {
-        projectId: confirmingId,
-        sessionIds: sessions
-          .filter((session) => session.projectId === confirmingId)
-          .map((session) => session.id),
-      }
-    },
-    [confirmingId],
-    null
-  )
-  const currentPreview = preview?.projectId === confirmingId ? preview : null
-  const selection = currentPreview?.sessionIds
-    ? { projectId: currentPreview.projectId, sessionIds: currentPreview.sessionIds }
-    : null
-  const apps = useInstalledAppsPreview(selection)
-  const installedAppsAffected = apps ?? []
-  const previewFailed = currentPreview?.sessionIds === null || apps === null
 
-  // What removing does to the workspace's schedules, in each mode, shown in
-  // the armed confirm before anything is removed.
-  // Keyed by the workspace and conversations it was planned for, so a plan
-  // never shows under another selection or after the confirm is disarmed.
-  const sessionKey = (selection?.sessionIds ?? []).join("\n")
-  const planKey = selection ? `${confirmingId}\n${sessionKey}` : null
-  const [plannedSchedules, setPlannedSchedules] = useState<{
-    key: string
-    plans: Record<ProjectRemovalMode, ScheduleRebindStep[]>
-  } | null>(null)
-  const schedulePlans = planKey && plannedSchedules?.key === planKey ? plannedSchedules.plans : null
-  useEffect(() => {
-    if (!confirmingId || !planKey) return
-    let cancelled = false
-    const sessionIds = sessionKey ? sessionKey.split("\n") : []
-    void previewWorkspaceSchedules(confirmingId, sessionIds)
-      .then((plans) => {
-        if (!cancelled) setPlannedSchedules({ key: planKey, plans })
-      })
-      .catch((error: unknown) => {
-        // The confirm still works without the list; it just cannot show it.
-        log.warn("workspace.schedulePlanFailed", { error: String(error) })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [confirmingId, planKey, sessionKey])
+  const revokeShareLinks = useRevokeShareLinksAfterDelete()
 
-  const removeWorkspace = async (mode: ProjectRemovalMode) => {
+  const removeWorkspace = async (
+    mode: ProjectRemovalMode,
+    confirmation?: RemovalConfirmation
+  ): Promise<void> => {
     if (!editing || deleting) return
     const id = editing.id
     setDeleting(true)
     try {
-      const confirmed =
-        mode === "delete-data" ? installedAppsAffected.map((app) => app.installId) : []
-      const outcome = await removeWorkspaceRow(id, mode, confirmed)
+      const outcome = await removeWorkspaceRow(id, mode, confirmation)
       setConfirmingDelete(false)
       // Sent to a Host, the workspace leaves this list when the Host has
       // removed it and table sync says so.
@@ -632,6 +574,8 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       const done = t((outcome.summary?.mode ?? mode) === "detach" ? "detached" : "deleted")
       if (notes.length > 0) toast.success(done, { description: notes.join(" ") })
       else toast.success(done)
+      const linksOf = outcome.summary?.revokeShareLinksOf ?? []
+      if (linksOf.length > 0) revokeShareLinks(linksOf)
     } catch (err) {
       if (err instanceof IssueRunActiveError) {
         toast.error(t("deleteIssueRunning"))
@@ -644,6 +588,11 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       if (err instanceof WorkspaceAppsUnconfirmedError) {
         // Installed since the confirm was read; the notice lists it now.
         toast.error(t("deleteAppsChanged"))
+        return
+      }
+      if (err instanceof WorkspaceSchedulesChangedError) {
+        // The confirm is live, so it lists the new plan now.
+        toast.error(t("deleteSchedulesChanged"))
         return
       }
       if (err instanceof WorkspaceRemovalInProgressError) {
@@ -669,22 +618,6 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     } finally {
       setDeleting(false)
     }
-  }
-
-  const handleDelete = () => {
-    if (!editing || deleting) return
-    if (!confirmingDelete) {
-      setConfirmingDelete(true)
-      return
-    }
-    // Removing a workspace is not the same decision as destroying the
-    // conversations that were in it, so the confirming state asks which one
-    // this is instead of assuming the destructive reading.
-    void removeWorkspace("detach")
-  }
-
-  const handleDeleteWithData = () => {
-    void removeWorkspace("delete-data")
   }
 
   const renderRow = (p: Project) => (
@@ -871,8 +804,9 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                       marker={removal}
                       busy={deleting}
                       onRetry={() => {
-                        if (!contentsDone && removal.mode === "delete-data")
-                          setConfirmingDelete(true)
+                        // Nothing is settled before the contents are: what
+                        // happens to them is still the person's to confirm.
+                        if (!contentsDone) setConfirmingDelete(true)
                         else void removeWorkspace(removal.mode)
                       }}
                     />
@@ -1196,33 +1130,36 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                       ) : null}
                     </Surface>
 
-                    <Surface
-                      radius="panel"
-                      elevation={1}
-                      className="border p-4 @2xl/workspace-editor:col-span-2"
-                    >
-                      {editing ? (
-                        pairedClient ? (
+                    {/* Once its contents have left it holds no knowledge, and takes none. */}
+                    {contentsDone ? null : (
+                      <Surface
+                        radius="panel"
+                        elevation={1}
+                        className="border p-4 @2xl/workspace-editor:col-span-2"
+                      >
+                        {editing ? (
+                          pairedClient ? (
+                            <p
+                              className="text-xs text-muted-foreground"
+                              data-testid="workspace-knowledge-host-only"
+                            >
+                              {t("hostManagedSection")}
+                            </p>
+                          ) : (
+                            <WorkspaceKnowledgeSection project={editing} />
+                          )
+                        ) : (
+                          // Knowledge files are written straight to the row,
+                          // and a draft has no row yet.
                           <p
                             className="text-xs text-muted-foreground"
-                            data-testid="workspace-knowledge-host-only"
+                            data-testid="workspace-knowledge-after-create"
                           >
-                            {t("hostManagedSection")}
+                            {t("knowledgeAfterCreate")}
                           </p>
-                        ) : (
-                          <WorkspaceKnowledgeSection project={editing} />
-                        )
-                      ) : (
-                        // Knowledge files are written straight to the row,
-                        // and a draft has no row yet.
-                        <p
-                          className="text-xs text-muted-foreground"
-                          data-testid="workspace-knowledge-after-create"
-                        >
-                          {t("knowledgeAfterCreate")}
-                        </p>
-                      )}
-                    </Surface>
+                        )}
+                      </Surface>
+                    )}
 
                     {/* Written through, like knowledge: coordination, the
                         workspace's spending limit and its notification rule
@@ -1241,7 +1178,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
 
                 <div className="flex flex-col gap-3 border-t bg-background/95 px-4 py-3 backdrop-blur-sm @lg/workspace-editor:flex-row @lg/workspace-editor:items-center @lg/workspace-editor:justify-between">
                   <div className="flex flex-wrap items-center gap-2">
-                    {editing && !isActive && !editing.isArchived && (
+                    {editing && !isActive && !editing.isArchived && !contentsDone && (
                       <Button
                         type="button"
                         variant="secondary"
@@ -1293,7 +1230,14 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                         </Button>
                       </div>
                     ) : null}
-                    {editing && !isDefault && !confirmingDelete && !confirmingArchive ? (
+                    {/* Default is never archived from here, but a plugin could once do it.
+                        What has left a half-removed workspace, restoring it
+                        would not bring back. */}
+                    {editing &&
+                    !contentsDone &&
+                    (!isDefault || editing.isArchived) &&
+                    !confirmingDelete &&
+                    !confirmingArchive ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -1315,82 +1259,19 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                     ) : null}
                     {editing && !isDefault && !contentsDone ? (
                       confirmingDelete ? (
-                        /*
-                          Armed, the two destructive readings and the way out
-                          sit inside one tinted strip. They used to be two loose
-                          destructive buttons in the ordinary footer with no
-                          cancel at all, so the only exit from an accidental
-                          Delete was to pick one of them.
-                        */
-                        <div
-                          className="flex animate-in flex-wrap items-center gap-1.5 rounded-control border border-destructive/40 bg-destructive/5 px-2 py-1.5 fade-in-0 duration-150"
-                          data-testid="workspace-delete-confirm"
-                        >
-                          <span className="text-xs font-medium text-destructive">
-                            {t("deleteQuestion")}
-                          </span>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            className="h-7"
-                            onClick={handleDelete}
-                            disabled={deleting}
-                            data-testid="workspace-delete"
-                          >
-                            {t("confirmDetach")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            className="h-7"
-                            onClick={handleDeleteWithData}
-                            disabled={deleting || !selection || !apps}
-                            data-testid="workspace-delete-data"
-                          >
-                            {t("confirmDelete")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7"
-                            onClick={() => setConfirmingDelete(false)}
-                            disabled={deleting}
-                            data-testid="workspace-delete-cancel"
-                          >
-                            {t("cancelDelete")}
-                          </Button>
-                          {previewFailed ? (
-                            <span role="alert" className="text-xs text-destructive">
-                              {t("previewFailed")}
-                            </span>
-                          ) : !selection || !apps ? (
-                            <span role="status" className="text-xs text-muted-foreground">
-                              {t("previewLoading")}
-                            </span>
-                          ) : null}
-                          <InstalledAppsDeletionNotice
-                            installs={installedAppsAffected}
-                            variant="inline"
-                          />
-                          {pairedClient ? (
-                            <span
-                              className="text-xs text-muted-foreground"
-                              data-testid="workspace-delete-host-apps"
-                            >
-                              {t("deleteHostApps", { action: t("confirmDelete") })}
-                            </span>
-                          ) : null}
-                          {schedulePlans ? <RemovalSchedulesNotice plans={schedulePlans} /> : null}
-                        </div>
+                        <WorkspaceDeleteConfirm
+                          key={editing.id}
+                          workspace={editing}
+                          busy={deleting}
+                          onRemove={removeWorkspace}
+                          onCancel={() => setConfirmingDelete(false)}
+                        />
                       ) : (
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={handleDelete}
+                          onClick={() => setConfirmingDelete(true)}
                           disabled={deleting}
                           className="gap-1"
                           data-testid="workspace-delete"
@@ -1506,6 +1387,11 @@ function RemovalIncompleteNote({
       <p className="font-medium text-destructive">
         {t(marker.mode === "detach" ? "titleDetach" : "titleDelete")}
       </p>
+      {marker.uninstalledApps?.length ? (
+        <p className="break-words text-muted-foreground" data-testid="workspace-removal-apps">
+          {t("uninstalledApps", { names: marker.uninstalledApps.join(", ") })}
+        </p>
+      ) : null}
       {marker.done.length > 0 ? (
         <p className="text-muted-foreground" data-testid="workspace-removal-done">
           {t("done", { stages: marker.done.map(stageLabel).join(" · ") })}
@@ -1539,38 +1425,5 @@ function RemovalIncompleteNote({
         {t("retry")}
       </Button>
     </Surface>
-  )
-}
-
-/** What each removal mode does to the workspace's schedules. */
-function RemovalSchedulesNotice({
-  plans,
-}: {
-  plans: Record<ProjectRemovalMode, ScheduleRebindStep[]>
-}) {
-  const t = useTranslations("workspace.manage.removalSchedules")
-  const local = (steps: ScheduleRebindStep[]) => steps.filter((step) => !step.remote)
-  const moving = local(plans.detach).filter((step) => step.action === "move")
-  const pausing = local(plans["delete-data"]).filter((step) => step.action === "pause")
-  const unbinding = local(plans["delete-data"]).filter((step) => step.action === "unbind")
-  const remote = plans.detach.filter((step) => step.remote).length
-  if (moving.length + pausing.length + unbinding.length + remote === 0) return null
-  const names = (steps: ScheduleRebindStep[]) => steps.map((step) => step.name).join(", ")
-  return (
-    <ul
-      className="w-full list-disc space-y-0.5 pl-4 text-xs text-muted-foreground"
-      data-testid="workspace-delete-schedules"
-    >
-      {moving.length > 0 ? (
-        <li>{t("detachMove", { count: moving.length, names: names(moving) })}</li>
-      ) : null}
-      {pausing.length > 0 ? (
-        <li>{t("deletePause", { count: pausing.length, names: names(pausing) })}</li>
-      ) : null}
-      {unbinding.length > 0 ? (
-        <li>{t("deleteUnbind", { count: unbinding.length, names: names(unbinding) })}</li>
-      ) : null}
-      {remote > 0 ? <li>{t("remote", { count: remote })}</li> : null}
-    </ul>
   )
 }

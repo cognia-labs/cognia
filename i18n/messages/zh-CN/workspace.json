@@ -131,19 +131,19 @@
     "noMatchesDescription": "当前筛选条件下没有结果。清除筛选即可看到完整清单。"
   },
   "manage": {
-    "previewFailed": "无法确认受影响的应用。请取消后重试，再删除工作区数据。",
-    "previewLoading": "正在检查对话和已安装的应用…",
+    "previewFailed": "无法确认移除此工作区会改变什么，暂时不能移除。请取消后重试。",
+    "previewLoading": "正在检查会受影响的内容…",
     "activeBadge": "活动",
     "addRoot": "添加文件夹",
     "addRootManual": "输入绝对路径…",
     "browseServer": "浏览服务器",
     "confirmDelete": "移除并删除全部内容",
-    "confirmDetach": "移除，保留对话",
+    "confirmDetach": "移除，保留内容",
     "defaultName": "新工作区",
     "delete": "删除",
     "deleted": "工作区已删除",
     "description": "工作区包含一个主目录和额外挂载的文件夹。活动工作区决定工作目录、源代码管理面板和终端范围。",
-    "detached": "工作区已移除——其对话已迁到 Default",
+    "detached": "工作区已移除——其内容已迁到 Default",
     "deleteFailed": "无法移除工作区，工作区仍然保留。请在能够处理其数据及外部 Agent 会话后重试。",
     "empty": "暂无工作区",
     "knowledge": {
@@ -167,6 +167,7 @@
       "removeFile": "移除文件",
       "removeFileTitle": "移除此文件？",
       "removeFileDescription": "“{name}”及其所有已索引的片段将从该工作区的知识库中移除。粘贴的笔记没有其他副本。",
+      "removeFileFailed": "无法移除 {name}，它仍在知识库中。",
       "confirmRemoveFile": "移除文件",
       "cancel": "取消",
       "status": {
@@ -264,7 +265,7 @@
     "unarchived": "工作区已恢复。其定时任务、机器人和自动回复会重新运行。",
     "archivedHeading": "已归档",
     "archivedNote": "已归档：不会出现在任何工作区选择器中，其定时任务、机器人和自动回复也不会再开始新的运行。对话会保留，恢复后即可继续在此工作。",
-    "defaultLocked": "默认工作区不能归档或移除。被移除的工作区会把对话移交给它。",
+    "defaultLocked": "默认工作区不能归档或移除。被移除的工作区会把内容移交给它。",
     "deleteRunning": "此工作区中仍有对话在运行。请先停止，再移除工作区。",
     "deleteIssueRunning": "此工作区中仍有 Agent 正在处理议题。请先取消该运行，再移除工作区。",
     "knowledgeAfterCreate": "创建工作区后即可添加知识文件。",
@@ -287,17 +288,21 @@
     "removedRemoteSchedules": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。",
     "deleteHostApps": "由此工作区产物安装在 Host 上的应用只能在 Host 上卸载。如果有，Host 会拒绝“{action}”，不会有任何改动。",
     "deleteAppsChanged": "将被卸载的应用已变化，请查看列表后重新确认。",
+    "deleteSchedulesChanged": "此工作区的定时任务期间发生了变化，没有移除任何内容。请查看列表后重新确认。",
+    "deleteHostContents": "此工作区由主机持有。主机会按你的选择迁移或删除其内容和定时任务，这里无法全部列出。",
+    "deleteHostLinks": "在此设备上创建的分享链接仍然有效，可在“我的分享”中撤销。",
     "removedMissingSchedules": "{count, plural, other {# 个定时任务}}已不存在。",
     "removedRetargetedSchedules": "{count, plural, other {# 个定时任务}}期间已改投其他位置，保持不变。",
     "removalIncomplete": {
-      "titleDetach": "移除此工作区（保留对话）未完成",
+      "titleDetach": "移除此工作区（保留内容）未完成",
       "titleDelete": "移除此工作区并删除全部内容未完成",
+      "uninstalledApps": "以下应用及其数据已卸载：{names}",
       "done": "已完成：{stages}",
       "left": "剩余：{stages}",
       "failure": "停在{stage}：{message}",
       "retry": "重试移除",
       "stage": {
-        "contentsDetach": "对话已迁到 Default",
+        "contentsDetach": "内容已迁到 Default",
         "contentsDelete": "内容已删除",
         "cleanup": "清理",
         "schedules": "定时任务已处理",
@@ -310,8 +315,25 @@
         "vectors": "工作区的远程检索索引"
       }
     },
-    "removalSchedules": {
-      "detachMove": "保留对话：{count, plural, other {# 个定时任务}}随对话迁到 Default（{names}）。",
+    "removalEffects": {
+      "detachContents": "保留内容：{items}迁到 Default。议题项目关联的文件夹会解除关联，文件夹本身保持不变。",
+      "deleteContents": "删除内容：{items}将被删除，无法恢复。",
+      "noContents": "其中没有对话、文件或议题。",
+      "contents": {
+        "conversations": "{count, plural, other {# 个对话}}",
+        "artifacts": "{count, plural, other {# 个产物}}",
+        "canvases": "{count, plural, other {# 个画布}}",
+        "knowledgeFiles": "{count, plural, other {# 个知识文件}}",
+        "issues": "{count, plural, other {# 个议题}}"
+      },
+      "bots": "无论选择哪一项，{count, plural, other {# 个机器人}}都会迁到 Default。",
+      "held": {
+        "summary": "此工作区已归档。因归档而停止的项目会先暂停，在你重新启动之前不会运行：{items}。",
+        "schedules": "{count, plural, other {# 个定时任务}}（{names}）",
+        "bots": "{count, plural, other {# 个机器人}}",
+        "conversations": "{count, plural, other {# 个对话}}的自动回复"
+      },
+      "detachMove": "保留内容：{count, plural, other {# 个定时任务}}随内容迁到 Default（{names}）。",
       "deletePause": "删除内容：{count, plural, other {# 个定时任务}}向这些对话发消息，将被暂停（{names}）。",
       "deleteUnbind": "删除内容：{count, plural, other {# 个定时任务}}将在所有工作区中显示（{names}）。",
       "remote": "{count, plural, other {# 个定时任务}}在另一台 Host 上运行，保持原样。"

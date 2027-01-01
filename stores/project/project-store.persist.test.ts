@@ -34,6 +34,7 @@ import { getDb } from "@/lib/db/schema"
 import { getAllProjects, loadActiveProjectId, persistActiveProjectId } from "@/lib/db/projects"
 import { saveSettings } from "@/lib/db/settings"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
+import { readRemovalMarker } from "@/lib/workspace/workspace-removal"
 import { useProjectStore } from "./project-store"
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -216,7 +217,7 @@ describe("mutations persist (only after load)", () => {
     try {
       await expect(
         useProjectStore.getState().updateProjectDurably(p.id, { customInstructions: "Lost?" })
-      ).rejects.toBe(quota)
+      ).rejects.toMatchObject({ name: "QuotaExceededError" })
     } finally {
       put.mockRestore()
     }
@@ -338,8 +339,11 @@ describe("mutations persist (only after load)", () => {
       await settleIssueRun(run.id, { status: "cancelled", reason: "stopped by a person" })
       await useProjectStore.getState().deleteProject(p.id, mode)
       expect(await getDb().projects.get(p.id)).toBeUndefined()
-      expect(await getDb().issues.get(issue.id)).toBeUndefined()
-      expect(await getDb().issueRuns.get(run.id)).toBeUndefined()
+      // Kept with the rest of the contents, or deleted with them (W02).
+      const left = [await getDb().issues.get(issue.id), await getDb().issueRuns.get(run.id)]
+      expect(left.map((row) => row?.projectId)).toEqual(
+        mode === "detach" ? [DEFAULT_PROJECT_ID, DEFAULT_PROJECT_ID] : [undefined, undefined]
+      )
     }
   )
 
@@ -349,6 +353,86 @@ describe("mutations persist (only after load)", () => {
     useProjectStore.getState().setActiveProject(p.id)
     await settleActivePointerWrites()
     expect(await loadActiveProjectId()).toBe(p.id)
+  })
+})
+
+describe("the stored row is what an edit changes", () => {
+  const note = { name: "a.md", type: "markdown", content: "a", size: 1 } as const
+  const store = () => useProjectStore.getState()
+  const stored = (id: string) => getDb().projects.get(id)
+
+  async function loadedWorkspace(name: string) {
+    await store().load()
+    return store().createProjectDurably({ name })
+  }
+
+  it("keeps the edits made in the same tick a workspace is created", async () => {
+    await store().load()
+    const { id } = store().createProject({ name: "New" })
+    store().updateProject(id, { description: "first" })
+    store().addSessionToProject(id, "s1")
+    await waitForCondition(async () =>
+      expect(await stored(id)).toMatchObject({ description: "first", sessionIds: ["s1"] })
+    )
+  })
+
+  it("leaves what was written beside it, whichever edit follows (W03)", async () => {
+    const { id } = await loadedWorkspace("Landing")
+    const landed = { ...note, id: "landed", createdAt: new Date(1), updatedAt: new Date(1) }
+    // As a removal does: the files it moved here, which this copy has not seen yet.
+    const land = () => getDb().projects.update(id, { knowledgeBase: [landed] } as never)
+    const edits: Array<[string, () => unknown, Record<string, unknown>]> = [
+      ["rename", () => store().updateProjectDurably(id, { name: "Renamed" }), { name: "Renamed" }],
+      ["open", () => store().setActiveProject(id), {}],
+      ["pin", () => store().updateProject(id, { pinned: true }), { pinned: true }],
+      ["link", () => store().addSessionToProject(id, "s1"), { sessionIds: ["s1"] }],
+      ["unlink", () => store().removeSessionFromProject(id, "s1"), { sessionIds: [] }],
+    ]
+    for (const [name, edit, changed] of edits) {
+      useProjectStore.setState((state) => ({
+        projects: state.projects.map((p) => (p.id === id ? { ...p, knowledgeBase: [] } : p)),
+      }))
+      await land()
+      await edit()
+      await waitForCondition(async () => expect(await stored(id)).toMatchObject(changed))
+      await flush()
+      expect([name, (await stored(id))?.knowledgeBase]).toEqual([name, [landed]])
+    }
+
+    const added = await store().addKnowledgeFile(id, { ...note, name: "b.md" })
+    expect((await stored(id))?.knowledgeBase).toEqual([landed, added])
+    // What is on screen catches up with the row it changed.
+    expect(store().projects.find((p) => p.id === id)?.knowledgeBase).toEqual([landed, added])
+  })
+
+  it("counts both of two edits derived from the row at the same time", async () => {
+    const { id } = await loadedWorkspace("Tagged")
+    const tag = (next: string) =>
+      store().updateProjectDurably(id, ({ tags }) => ({ tags: [...(tags ?? []), next] }))
+    await Promise.all([tag("a"), tag("b")])
+    expect((await stored(id))?.tags).toEqual(["a", "b"])
+  })
+
+  it("takes no file and no restore once its contents have left, and keeps the record of it", async () => {
+    const { applyWorkspaceScheduleRebind } = jest.requireMock(
+      "@/lib/workspace/rebind-workspace-schedules"
+    ) as { applyWorkspaceScheduleRebind: jest.Mock }
+    const { id } = await loadedWorkspace("Half gone")
+    applyWorkspaceScheduleRebind.mockRejectedValueOnce(new Error("scheduler busy"))
+    await expect(store().deleteProject(id)).rejects.toThrow()
+
+    const removing = { code: "workspace_removal_in_progress" }
+    await expect(store().addKnowledgeFile(id, note)).rejects.toMatchObject(removing)
+    await expect(store().updateProjectDurably(id, { isArchived: false })).rejects.toMatchObject(
+      removing
+    )
+    // A plugin writes `metadata` whole, and the record of the removal is in it.
+    await store().updateProjectDurably(id, { metadata: { plugin: 1 } })
+    expect(readRemovalMarker(await stored(id))?.done).toEqual(["contents"])
+    expect((await stored(id))?.metadata).toMatchObject({ plugin: 1 })
+
+    await store().deleteProject(id)
+    expect(await stored(id)).toBeUndefined()
   })
 })
 

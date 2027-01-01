@@ -1,4 +1,5 @@
 import { activeAccountStorageKey } from "@/lib/accounts/account-storage-registry"
+import { STANDALONE_CANVAS_SESSION_ID } from "@/lib/db/files-library-types"
 
 export interface WorkspaceArtifactSelection {
   artifactIds: ReadonlySet<string>
@@ -6,17 +7,41 @@ export interface WorkspaceArtifactSelection {
   canvasIds?: ReadonlySet<string>
 }
 
+/**
+ * Whether the workspace's move or purge takes this loaded document. It follows
+ * the conversation that holds it, as its row does (`lib/db/project-scope.ts`);
+ * the workspace label decides only for one that no conversation holds.
+ */
+function ownsDocument(
+  document: { id: string; sessionId?: string; projectId?: string },
+  projectId: string | undefined,
+  selection: WorkspaceArtifactSelection | undefined,
+  ids: ReadonlySet<string> | undefined
+): boolean {
+  if (!selection) return document.projectId === projectId
+  const { sessionId } = document
+  const held = Boolean(sessionId) && sessionId !== STANDALONE_CANVAS_SESSION_ID
+  return (
+    ids?.has(document.id) === true ||
+    (held && selection.sessionIds.has(sessionId!)) ||
+    (!held && projectId !== undefined && document.projectId === projectId)
+  )
+}
+
 export function workspaceOwnsArtifact(
   artifact: { id: string; sessionId: string; projectId?: string },
   projectId: string | undefined,
   selection?: WorkspaceArtifactSelection
 ): boolean {
-  if (!selection) return artifact.projectId === projectId
-  return (
-    selection.artifactIds.has(artifact.id) ||
-    selection.sessionIds.has(artifact.sessionId) ||
-    (projectId !== undefined && !artifact.sessionId && artifact.projectId === projectId)
-  )
+  return ownsDocument(artifact, projectId, selection, selection?.artifactIds)
+}
+
+export function workspaceOwnsCanvas(
+  canvas: { id: string; sessionId?: string; projectId?: string },
+  projectId: string | undefined,
+  selection?: WorkspaceArtifactSelection
+): boolean {
+  return ownsDocument(canvas, projectId, selection, selection?.canvasIds)
 }
 
 export {

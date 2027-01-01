@@ -706,11 +706,28 @@ export async function reconcileLibraryPins(
  * `lib/db/project-scope.ts`).
  */
 export function libraryProjectCascadeTables(db: Db) {
-  return [db.libraryItems, db.messageMediaRefs, db.sessions, db.artifacts, db.artifactVersions]
+  return [
+    db.libraryItems,
+    db.messageMediaRefs,
+    db.sessions,
+    db.artifacts,
+    db.artifactVersions,
+    db.canvasDocuments,
+  ]
 }
 
 export async function resolveProjectLibraryItemOrigins(db: Db, projectId: string) {
   const labeled = await db.libraryItems.where("projectId").equals(projectId).toArray()
+  // An older canvas entry can lack its origin too. One made in the workbench has none.
+  const canvases = labeled.filter((row) => row.kind === "canvas" && !row.originSessionId)
+  const documents = await db.canvasDocuments.bulkGet(canvases.map((row) => row.sourceId))
+  for (const [index, document] of documents.entries()) {
+    const origin = document?.sessionId
+    if (!origin || origin === STANDALONE_CANVAS_SESSION_ID) continue
+    const row = canvases[index]!
+    row.originSessionId = origin
+    await db.libraryItems.update(row.key, { originSessionId: origin })
+  }
   const missing = labeled.filter((row) => row.kind === "artifact" && !row.originSessionId)
   // Older moves could restamp the artifact before Files recorded its conversation.
   for (let start = 0; start < missing.length; start += 64) {

@@ -13,17 +13,24 @@ import {
 import type { KnowledgeBaseSource } from "@/types/knowledge-base"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 
+jest.mock("@/lib/db/mobile-outbound-queue", () => ({
+  enqueueHostStateIntentIfAvailable: async () => null,
+}))
+
 // Mock project store
 const mockProjects: Project[] = []
 let mockActiveProjectId: string | null = null
 const mockSubscribers: Array<(state: unknown) => void> = []
 
+// The write commands run for real over this store; what they do to the database,
+// a conversation and a paired Host is pinned in `project-api.writes.test.ts`.
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: {
     getState: jest.fn(() => ({
       projects: mockProjects,
       activeProjectId: mockActiveProjectId,
-      createProject: jest.fn((options) => {
+      load: async () => undefined,
+      createProjectDurably: jest.fn(async (options) => {
         const project: Project = {
           id: `project-${Date.now()}`,
           name: options.name || "New Project",
@@ -43,11 +50,10 @@ jest.mock("@/stores/project/project-store", () => ({
         mockProjects.push(project)
         return project
       }),
-      updateProject: jest.fn((id, updates) => {
-        const idx = mockProjects.findIndex((p) => p.id === id)
-        if (idx >= 0) {
-          Object.assign(mockProjects[idx], updates, { updatedAt: new Date() })
-        }
+      updateProjectDurably: jest.fn(async (id, edit) => {
+        const project = mockProjects.find((p) => p.id === id)!
+        const updates = typeof edit === "function" ? edit(project) : edit
+        return Object.assign(project, updates, { updatedAt: new Date() })
       }),
       deleteProject: jest.fn((id) => {
         const idx = mockProjects.findIndex((p) => p.id === id)
@@ -55,16 +61,9 @@ jest.mock("@/stores/project/project-store", () => ({
       }),
       setActiveProject: jest.fn((id) => {
         mockActiveProjectId = id
+        return true
       }),
-      archiveProject: jest.fn((id) => {
-        const project = mockProjects.find((p) => p.id === id)
-        if (project) project.isArchived = true
-      }),
-      unarchiveProject: jest.fn((id) => {
-        const project = mockProjects.find((p) => p.id === id)
-        if (project) project.isArchived = false
-      }),
-      addKnowledgeFile: jest.fn((projectId, file) => {
+      addKnowledgeFile: jest.fn(async (projectId, file) => {
         const project = mockProjects.find((p) => p.id === projectId)
         if (project) {
           const newFile: KnowledgeFile = {
@@ -74,7 +73,9 @@ jest.mock("@/stores/project/project-store", () => ({
             updatedAt: new Date(),
           }
           project.knowledgeBase.push(newFile)
+          return newFile
         }
+        throw new Error(`Workspace ${projectId} not found`)
       }),
       removeKnowledgeFile: jest.fn((projectId, fileId) => {
         const project = mockProjects.find((p) => p.id === projectId)
@@ -88,33 +89,6 @@ jest.mock("@/stores/project/project-store", () => ({
         if (project) {
           const file = project.knowledgeBase.find((f) => f.id === fileId)
           if (file) file.content = content
-        }
-      }),
-      addSessionToProject: jest.fn((projectId, sessionId) => {
-        const project = mockProjects.find((p) => p.id === projectId)
-        if (project && !project.sessionIds.includes(sessionId)) {
-          project.sessionIds.push(sessionId)
-        }
-      }),
-      removeSessionFromProject: jest.fn((projectId, sessionId) => {
-        const project = mockProjects.find((p) => p.id === projectId)
-        if (project) {
-          const idx = project.sessionIds.indexOf(sessionId)
-          if (idx >= 0) project.sessionIds.splice(idx, 1)
-        }
-      }),
-      addTag: jest.fn((projectId, tag) => {
-        const project = mockProjects.find((p) => p.id === projectId)
-        if (project && !project.tags?.includes(tag)) {
-          if (!project.tags) project.tags = []
-          project.tags.push(tag)
-        }
-      }),
-      removeTag: jest.fn((projectId, tag) => {
-        const project = mockProjects.find((p) => p.id === projectId)
-        if (project?.tags) {
-          const idx = project.tags.indexOf(tag)
-          if (idx >= 0) project.tags.splice(idx, 1)
         }
       }),
     })),
@@ -292,6 +266,7 @@ describe("Project API", () => {
 
   describe("setActiveProject", () => {
     it("should set active project", async () => {
+      mockProjects.push({ id: "proj-to-activate" } as Project)
       const api = createProjectAPI(testPluginId)
       await api.setActiveProject("proj-to-activate")
 
@@ -475,41 +450,12 @@ describe("Project API", () => {
       expect(mockProjects[0].knowledgeBase.length).toBe(2)
     })
 
-    it("returns the file it added, read after the store replaced the row", async () => {
-      // The real store swaps the project object on every mutation, so the
-      // snapshot taken before the write still holds the old knowledge list.
-      const { useProjectStore } = jest.requireMock("@/stores/project/project-store") as {
-        useProjectStore: { getState: jest.Mock }
-      }
-      const live = useProjectStore.getState()
-      useProjectStore.getState.mockImplementationOnce(() => ({
-        ...live,
-        projects: [...mockProjects],
-        addKnowledgeFile: (projectId: string, input: Omit<KnowledgeFile, "id">) => {
-          const idx = mockProjects.findIndex((p) => p.id === projectId)
-          mockProjects[idx] = {
-            ...mockProjects[idx],
-            knowledgeBase: [
-              ...mockProjects[idx].knowledgeBase,
-              { ...input, id: "file-new", createdAt: new Date(), updatedAt: new Date() },
-            ],
-          }
-        },
-      }))
-      const api = createProjectAPI(testPluginId)
-
-      const file = await api.addKnowledgeFile("kb-proj", { name: "fresh.md", content: "x" })
-
-      expect(file.id).toBe("file-new")
-      expect(file.name).toBe("fresh.md")
-    })
-
     it("refuses a knowledge file for a project that does not exist", async () => {
       const api = createProjectAPI(testPluginId)
 
       await expect(
         api.addKnowledgeFile("no-such-project", { name: "a.md", content: "x" })
-      ).rejects.toThrow("Project not found")
+      ).rejects.toThrow("not found")
     })
 
     it("should infer file type from extension", async () => {
@@ -589,45 +535,6 @@ describe("Project API", () => {
       const files = await api.getKnowledgeFiles("non-existent")
 
       expect(files).toEqual([])
-    })
-  })
-
-  describe("Session linking", () => {
-    beforeEach(() => {
-      mockProjects.push({
-        id: "session-proj",
-        name: "Session Project",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        lastAccessedAt: new Date(),
-        roots: [],
-        knowledgeBase: [],
-        sessionIds: ["session-1"],
-        sessionCount: 0,
-        messageCount: 0,
-        isArchived: false,
-      })
-    })
-
-    it("should link session to project", async () => {
-      const api = createProjectAPI(testPluginId)
-      await api.linkSession("session-proj", "session-2")
-
-      expect(mockProjects[0].sessionIds).toContain("session-2")
-    })
-
-    it("should unlink session from project", async () => {
-      const api = createProjectAPI(testPluginId)
-      await api.unlinkSession("session-proj", "session-1")
-
-      expect(mockProjects[0].sessionIds).not.toContain("session-1")
-    })
-
-    it("should get project sessions", async () => {
-      const api = createProjectAPI(testPluginId)
-      const sessions = await api.getProjectSessions("session-proj")
-
-      expect(sessions).toContain("session-1")
     })
   })
 

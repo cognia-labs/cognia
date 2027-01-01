@@ -110,12 +110,21 @@ export function createProjectKnowledgeIngestController(): ProjectKnowledgeIngest
   const removeFile = async (projectId: string, fileId: string): Promise<void> => {
     // Best-effort remote purge (collect ids before dropping the local rows).
     try {
-      const existing = await listProjectChunksByFile(projectId, fileId)
-      const vectorIds = existing.map((c) => c.vectorDocId).filter(Boolean)
-      if (vectorIds.length > 0) {
+      // By each row's own collection: a file that came with a removed workspace
+      // still has its vectors in that workspace's collection.
+      const vectors = new Map<string, string[]>()
+      for (const { vectorCollection, vectorDocId } of await listProjectChunksByFile(
+        projectId,
+        fileId
+      )) {
+        if (!vectorDocId) continue
+        const collection = vectorCollection || projectVectorCollectionName(projectId)
+        vectors.set(collection, [...(vectors.get(collection) ?? []), vectorDocId])
+      }
+      if (vectors.size > 0) {
         const store = ingestStoreOf(await buildRetrievalIngestDeps())
         if (store?.deleteDocuments) {
-          await store.deleteDocuments(projectVectorCollectionName(projectId), vectorIds)
+          for (const [collection, ids] of vectors) await store.deleteDocuments(collection, ids)
         }
       }
     } catch {

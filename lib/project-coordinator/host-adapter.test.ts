@@ -49,14 +49,13 @@ describe("project-coordinator host-adapter", () => {
   })
 
   it("loads and persists coordinator patches through the Dexie project cache", async () => {
-    const persisted: Project[] = []
+    // Renamed since the cache was read: the patch must not put the old name back.
+    let stored = { id: "p1", name: "Renamed", coordinator: { enabled: true } } as Project
     const cache = createDexieProjectAccessCache({
       getAllProjects: async () => [
         { id: "p1", name: "Repo", coordinator: { enabled: true } } as Project,
       ],
-      putProject: async (project) => {
-        persisted.push(project)
-      },
+      changeProject: async (_id, change) => (stored = change(stored)),
       now: () => 999,
     })
 
@@ -67,8 +66,10 @@ describe("project-coordinator host-adapter", () => {
     const updated = cache.updateCoordinator("p1", { goal: "Ship v2" })
     expect(updated.coordinator).toEqual({ enabled: true, goal: "Ship v2" })
     expect(updated.updatedAt).toEqual(new Date(999))
-    expect(persisted).toHaveLength(1)
-    expect(persisted[0].coordinator?.goal).toBe("Ship v2")
+    expect(stored).toMatchObject({
+      name: "Renamed",
+      coordinator: { enabled: true, goal: "Ship v2" },
+    })
     expect(() => cache.updateCoordinator("unknown", { enabled: false })).toThrow(/unknown/)
   })
 })

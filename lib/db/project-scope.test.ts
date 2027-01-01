@@ -31,6 +31,8 @@ import { getSettings, saveSettings } from "./settings"
 import { loggers } from "@cognia/logging"
 import { commitTranscriptIndexPage } from "./chat-transcript-index"
 import { enqueueOutbound } from "./outbound-jobs"
+import { deleteProjectRow } from "./projects"
+import { metadataWithRemovalMarker } from "@/lib/workspace/workspace-removal"
 
 import {
   assertWorkspaceAppsConfirmed,
@@ -186,7 +188,10 @@ describe("project-scope helper", () => {
       expect(await db.artifacts.get("art")).toBeDefined()
       mockRemoveApps.mockImplementationOnce(async () => db.artifactAppInstalls.delete("inst"))
       await deleteProjectCascade("A", ["inst"], mockRemoveApps)
-      expect(mockRemoveApps).toHaveBeenCalledWith(["inst"])
+      // One call for each app, so the removal can record each as it goes (W05).
+      expect(mockRemoveApps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ installId: "inst" })
+      )
       expect(await db.artifacts.get("art")).toBeUndefined()
     })
     it("settles the deleted workspace's outbound executions without touching another workspace", async () => {
@@ -611,7 +616,7 @@ describe("project-scope helper", () => {
         }
         let landing: string | undefined
         if (mode === "delete") await deleteProjectCascade("A")
-        else landing = await detachProjectContents("A")
+        else landing = (await detachProjectContents("A")).id
         expect(await db.libraryItems.get("artifact:artifact-moved")).toMatchObject({
           originSessionId: "moved",
           projectId: "B",
@@ -925,6 +930,25 @@ describe("project-scope helper", () => {
       expect(await db.workflowRuns.get("runB")).toBeDefined()
     }, 30000)
 
+    it("deletes knowledge files, their chunks and their index together", async () => {
+      const db = getDb()
+      await db.projects.put({
+        id: "A",
+        name: "Alpha",
+        updatedAt: 1,
+        knowledgeBase: [{ id: "f", name: "a.md", content: "a", type: "markdown" }],
+      } as never)
+      await db.projectChunks.put({ id: "pc", projectId: "A", fileId: "f" } as never)
+      const corpusId = "project:A:file:f"
+      await db.retrievalGenerations.put({ id: "gen", corpusId } as never)
+      await db.retrievalActivePointers.put({ corpusId, generationId: "gen" } as never)
+      await deleteProjectCascade("A")
+      expect((await db.projects.get("A"))?.knowledgeBase).toEqual([])
+      expect(await db.projectChunks.count()).toBe(0)
+      expect(await db.retrievalGenerations.count()).toBe(0)
+      expect(await db.retrievalActivePointers.count()).toBe(0)
+    }, 30000)
+
     it("is a no-op for a project with no data", async () => {
       await expect(deleteProjectCascade("empty")).resolves.toEqual({ residue: [] })
     }, 30000)
@@ -1019,6 +1043,14 @@ describe("project-scope helper", () => {
           updatedAt: 1,
         },
       ])
+
+      // The same bytes, named by a run of each workspace.
+      await db.agentTeamEvidence.put({
+        id: "evidenceA",
+        runId: "runA",
+        contentHash: "hashB",
+        createdAt: 1,
+      } as never)
 
       const swept: string[][] = []
       const observeSweep = () => {
@@ -1168,6 +1200,131 @@ describe("project-scope helper", () => {
       expect(tombstoned.sort()).toEqual(["m-orphan", "m-stays", "m-stray"])
     }, 30000)
 
+    it("keeps the canvas of a conversation moved out, and deletes the workspace's own", async () => {
+      const db = getDb()
+      await db.sessions.bulkPut([
+        { id: "moved", title: "moved", projectId: "A", createdAt: 1, updatedAt: 1 },
+        { id: "stays", title: "stays", projectId: "A", createdAt: 1, updatedAt: 1 },
+      ] as never)
+      const canvas = { title: "c", content: "", language: "ts", type: "code", createdAt: 1 }
+      await db.canvasDocuments.bulkPut([
+        { ...canvas, id: "c-moved", sessionId: "moved", projectId: "A", updatedAt: 1 },
+        { ...canvas, id: "c-stays", sessionId: "stays", projectId: "A", updatedAt: 1 },
+        { ...canvas, id: "c-alone", sessionId: "standalone", projectId: "A", updatedAt: 1 },
+        // A conversation's canvas can carry an old label.
+        { ...canvas, id: "c-stray", sessionId: "stays", projectId: "C", updatedAt: 1 },
+      ] as never)
+      for (const id of ["c-moved", "c-stays", "c-alone"]) {
+        await db.canvasVersions.put({ id: `v-${id}`, documentId: id, projectId: "A" } as never)
+        await db.contextComments.put({
+          id: `n-${id}`,
+          resourceKind: "canvas-document",
+          resourceId: id,
+          projectId: "A",
+          createdAt: 1,
+        } as never)
+      }
+      await db.contextComments.put({
+        id: "n-file",
+        resourceKind: "project-file",
+        resourceId: "A:root:notes.md",
+        projectId: "A",
+        createdAt: 1,
+      } as never)
+      await db.libraryItems.put({
+        key: "canvas:c-moved",
+        kind: "canvas",
+        sourceId: "c-moved",
+        projectId: "A",
+      } as never)
+
+      await db.sessions.update("moved", { projectId: "B" })
+      await restampSessionOwnedRows("moved", "B", 100)
+      expect(await db.canvasDocuments.get("c-moved")).toMatchObject({ projectId: "B" })
+      expect(await db.canvasVersions.get("v-c-moved")).toMatchObject({ projectId: "B" })
+      expect(await db.contextComments.get("n-c-moved")).toMatchObject({ projectId: "B" })
+      expect(await db.libraryItems.get("canvas:c-moved")).toMatchObject({
+        projectId: "B",
+        originSessionId: "moved",
+      })
+      expect(await db.canvasDocuments.get("c-stays")).toMatchObject({ projectId: "A" })
+
+      await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: [] })
+
+      expect(await db.canvasDocuments.toCollection().primaryKeys()).toEqual(["c-moved"])
+      expect(await db.canvasVersions.toCollection().primaryKeys()).toEqual(["v-c-moved"])
+      expect(await db.contextComments.toCollection().primaryKeys()).toEqual(["n-c-moved"])
+      expect(await db.libraryItems.get("canvas:c-moved")).toBeDefined()
+    }, 30000)
+
+    it("keeps a canvas whose conversation left by a move that did not re-stamp it", async () => {
+      const db = getDb()
+      await db.sessions.put({ id: "moved", projectId: "B", createdAt: 1, updatedAt: 1 } as never)
+      await db.canvasDocuments.put({ id: "c", sessionId: "moved", projectId: "A" } as never)
+      await db.canvasVersions.put({ id: "v", documentId: "c", projectId: "A" } as never)
+      await db.libraryItems.put({
+        key: "canvas:c",
+        kind: "canvas",
+        sourceId: "c",
+        projectId: "A",
+      } as never)
+
+      await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: [] })
+
+      expect(await db.canvasDocuments.get("c")).toMatchObject({ projectId: "B" })
+      expect(await db.canvasVersions.get("v")).toMatchObject({ projectId: "B" })
+      expect(await db.libraryItems.get("canvas:c")).toMatchObject({ projectId: "B" })
+    }, 30000)
+
+    it.each(["delete-data", "detach"] as const)(
+      "files in Default what belongs to a conversation of no workspace (%s)",
+      async (mode) => {
+        const db = getDb()
+        await ensureDefaultProject()
+        await db.projects.put({ id: "A", name: "A", updatedAt: new Date(1) } as never)
+        await db.sessions.put({ id: "loose", createdAt: 1, updatedAt: 1 } as never)
+        await db.canvasDocuments.put({ id: "c", sessionId: "loose", projectId: "A" } as never)
+        await db.canvasVersions.put({ id: "v", documentId: "c", projectId: "A" } as never)
+        await db.messages.put({ id: "m", sessionId: "loose", projectId: "A" } as never)
+
+        if (mode === "detach") await detachProjectContents("A")
+        else await deleteProjectCascade("A")
+
+        const landed = { projectId: DEFAULT_PROJECT_ID }
+        expect(await db.canvasDocuments.get("c")).toMatchObject(landed)
+        expect(await db.canvasVersions.get("v")).toMatchObject(landed)
+        expect(await db.messages.get("m")).toMatchObject(landed)
+        // The conversation itself is filed nowhere, as before.
+        expect((await db.sessions.get("loose"))?.projectId).toBeUndefined()
+      },
+      30000
+    )
+
+    it("reads no other run's history when the workspace has no runs of its own", async () => {
+      const db = getDb()
+      await db.agentTeamTrajectory.put({
+        id: "t1",
+        runId: "elsewhere",
+        sequence: 1,
+        kind: "message",
+        createdAt: 1,
+        contentHash: "used",
+      } as never)
+      await db.agentTeamContentObjects.bulkPut([
+        { hash: "used", mimeType: "text/plain", byteLength: 1, createdAt: 1 },
+      ] as never)
+      const reads = [db.agentTeamTrajectory, db.agentTeamEvidence, db.agentTeamRetrospectives].map(
+        (table) => jest.spyOn(table, "toCollection")
+      )
+      try {
+        await expect(deleteProjectCascade("A")).resolves.toEqual({ residue: [] })
+        for (const read of reads) expect(read).not.toHaveBeenCalled()
+      } finally {
+        for (const read of reads) read.mockRestore()
+      }
+      expect(await db.agentTeamContentObjects.get("used")).toBeDefined()
+    }, 30000)
+
     it("refuses to delete a conversation frozen for a handoff, leaving the workspace whole", async () => {
       const db = getDb()
       mockDeleteExternalSession.mockClear()
@@ -1286,13 +1443,148 @@ describe("project-scope helper", () => {
 
       const landedIn = await detachProjectContents("project-a")
 
-      expect(landedIn).toBe(DEFAULT_PROJECT_ID)
+      expect(landedIn.id).toBe(DEFAULT_PROJECT_ID)
       const moved = await db.sessions.get("s1")
       expect(moved?.projectId).toBe(DEFAULT_PROJECT_ID)
       // Dropped so the next send rebuilds the binding cleanly rather than
       // failing forever against a workspace that is gone.
       expect(moved?.executionContext).toBeUndefined()
       expect(await db.sessions.count()).toBeGreaterThan(0)
+    })
+
+    it("moves the issue tracker with every relation intact, and deletes none of it", async () => {
+      const db = getDb()
+      await db.projects.put({ id: "A", name: "Alpha", knowledgeBase: [], updatedAt: 1 } as never)
+      await db.issueProjects.put({
+        id: "box",
+        projectId: "A",
+        key: "ALF",
+        name: "Work",
+        updatedAt: 5,
+        resources: [
+          { kind: "workspace-root", rootId: "ra", addedAt: 1 },
+          { kind: "github-repo", repoFullName: "o/r", addedAt: 1 },
+        ],
+      } as never)
+      await db.issues.bulkPut([
+        { id: "i1", projectId: "A", issueProjectId: "box", cycleId: "cy", updatedAt: 5 },
+        { id: "i2", projectId: "A", issueProjectId: "box", parentId: "i1", updatedAt: 5 },
+        { id: "other", projectId: "B", issueProjectId: "x", updatedAt: 5 },
+      ] as never)
+      await db.issueEvents.put({ id: "e1", issueId: "i1", ts: 1, kind: "created" } as never)
+      await db.issueCycles.put({
+        id: "cy",
+        projectId: "A",
+        issueProjectId: "box",
+        updatedAt: 5,
+      } as never)
+      await db.issueRuns.put({
+        id: "r1",
+        issueId: "i1",
+        projectId: "A",
+        status: "completed",
+        updatedAt: 5,
+      } as never)
+
+      await detachProjectContents("A")
+      // Filed while the removal was finishing its other stages.
+      await db.issues.put({ id: "late", projectId: "A", updatedAt: 5 } as never)
+      await db.projects.update("A", {
+        metadata: metadataWithRemovalMarker(
+          {},
+          { mode: "detach", startedAt: 1, done: ["contents"], schedules: [], residue: [] }
+        ),
+      })
+      await deleteProjectRow("A")
+
+      expect(await db.projects.get("A")).toBeUndefined()
+      for (const id of ["i1", "i2", "late"]) {
+        const issue = await db.issues.get(id)
+        expect(issue).toMatchObject({ projectId: DEFAULT_PROJECT_ID })
+        expect(issue!.updatedAt).toBeGreaterThan(5)
+      }
+      expect(await db.issues.get("i2")).toMatchObject({ parentId: "i1", issueProjectId: "box" })
+      expect(await db.issues.get("other")).toMatchObject({ projectId: "B", updatedAt: 5 })
+      expect(await db.issueProjects.get("box")).toMatchObject({
+        projectId: DEFAULT_PROJECT_ID,
+        key: "ALF",
+        resources: [{ kind: "github-repo", repoFullName: "o/r" }],
+      })
+      expect(await db.issueCycles.get("cy")).toMatchObject({ projectId: DEFAULT_PROJECT_ID })
+      expect(await db.issueRuns.get("r1")).toMatchObject({ projectId: DEFAULT_PROJECT_ID })
+      expect(await db.issueEvents.get("e1")).toBeDefined()
+      expect(await db.syncTombstones.where("table").equals("issues").count()).toBe(0)
+    })
+
+    it("moves knowledge files together with their chunks and index", async () => {
+      const db = getDb()
+      const file = (id: string, name: string) => ({ id, name, content: name, type: "markdown" })
+      await db.projects.bulkPut([
+        { id: "A", name: "Alpha", updatedAt: 1, knowledgeBase: [file("fa", "notes.md")] },
+        {
+          id: DEFAULT_PROJECT_ID,
+          name: "Default",
+          updatedAt: 1,
+          knowledgeBase: [file("fd", "notes.md")],
+        },
+      ] as never)
+      await db.projectChunks.put({
+        id: "pc",
+        projectId: "A",
+        fileId: "fa",
+        vectorDocId: "A__fa__0",
+        vectorCollection: "cognia_project_A",
+        generationId: "gen",
+        content: "text",
+        contentRedacted: "text",
+        contentHash: "h",
+        tokenCount: 1,
+        charStart: 0,
+        charEnd: 4,
+        createdAt: 1,
+      } as never)
+      await db.retrievalGenerations.put({
+        id: "gen",
+        corpusId: "project:A:file:fa",
+        domain: "project",
+        status: "active",
+        profileFingerprint: "p",
+        createdAt: 1,
+      } as never)
+      await db.retrievalActivePointers.put({
+        corpusId: "project:A:file:fa",
+        generationId: "gen",
+        domain: "project",
+        profileFingerprint: "p",
+        updatedAt: 1,
+      } as never)
+
+      const landing = await detachProjectContents("A")
+
+      expect(landing.knowledgeBase.map(({ id, name }) => [id, name])).toEqual([
+        ["fd", "notes.md"],
+        ["fa", "notes (2).md"],
+      ])
+      expect((await db.projects.get("A"))?.knowledgeBase).toEqual([])
+      const moved = `project:${DEFAULT_PROJECT_ID}:file:fa`
+      expect(await db.retrievalGenerations.get("gen")).toMatchObject({ corpusId: moved })
+      expect(await db.retrievalActivePointers.toArray()).toEqual([
+        expect.objectContaining({ corpusId: moved, generationId: "gen" }),
+      ])
+      const { port } = await import("@/lib/project-knowledge/retrieval-domain")
+      const { rows } = await port.searchRows({
+        projectId: DEFAULT_PROJECT_ID,
+        fileIds: landing.knowledgeBase.map(({ id }) => id),
+        fileNames: {},
+      })
+      // The vectors were not copied, so the row still names where they are.
+      expect(rows).toEqual([
+        expect.objectContaining({
+          id: "A__fa__0",
+          sourceId: "fa",
+          vectorCollection: "cognia_project_A",
+        }),
+      ])
     })
 
     it("keeps an SSH conversation bound to its machine (W03)", async () => {

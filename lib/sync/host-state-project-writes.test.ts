@@ -5,18 +5,12 @@ import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const store = {
   projects: [] as Project[],
-  activeProjectId: null as string | null,
   load: jest.fn(async () => undefined),
   updateProjectDurably: jest.fn(async (_id: string, _updates: Partial<Project>) => ({}) as Project),
   deleteProject: jest.fn(async (_id: string, _mode: string) => undefined),
-  setActiveProject: jest.fn((id: string | null) => {
-    store.activeProjectId = id
-  }),
 }
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => store },
-  pickFallbackActiveProject: (projects: Project[], excludeId?: string | null) =>
-    projects.find((project) => project.id !== excludeId && !project.isArchived) ?? null,
 }))
 
 import { WorkspaceAppsUnconfirmedError } from "@/lib/db/project-scope"
@@ -60,11 +54,9 @@ describe("host-state-project-writes", () => {
   beforeEach(async () => {
     await fixture.restore()
     store.projects = []
-    store.activeProjectId = null
     for (const mock of [store.load, store.updateProjectDurably, store.deleteProject]) {
       mock.mockClear()
     }
-    store.setActiveProject.mockClear()
   })
   afterAll(fixture.dispose)
 
@@ -144,20 +136,14 @@ describe("host-state-project-writes", () => {
     expect(store.deleteProject).toHaveBeenCalledWith("p1", "delete-data")
   })
 
-  it("moves this Host's active pointer off a workspace it archives", async () => {
-    store.projects = [project("p1"), project("p2")]
-    store.activeProjectId = "p1"
-    store.updateProjectDurably.mockImplementationOnce(async (id, updates) => {
-      store.projects = store.projects.map((row) => (row.id === id ? { ...row, ...updates } : row))
-      return store.projects[0]!
-    })
+  it("archives and restores through the store, which moves this Host's active pointer", async () => {
+    store.projects = [project("p1")]
     await applyHostProjectIntent({ kind: "project.archive", projectId: "p1", archived: true })
-    expect(store.updateProjectDurably).toHaveBeenCalledWith("p1", { isArchived: true })
-    expect(store.setActiveProject).toHaveBeenCalledWith("p2")
-
-    store.setActiveProject.mockClear()
-    await applyHostProjectIntent({ kind: "project.archive", projectId: "p2", archived: false })
-    expect(store.setActiveProject).not.toHaveBeenCalled()
+    await applyHostProjectIntent({ kind: "project.archive", projectId: "p1", archived: false })
+    expect(store.updateProjectDurably.mock.calls).toEqual([
+      ["p1", { isArchived: true }],
+      ["p1", { isArchived: false }],
+    ])
   })
 
   it("refuses a workspace that went away before the write", async () => {
