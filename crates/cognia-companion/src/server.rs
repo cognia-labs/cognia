@@ -99,6 +99,11 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
             true,
             "/api/_rpc/session_attachment_upload_chunk" | "/api/_rpc/files_library_upload_chunk",
         ) => REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES,
+        // An image for a new Lark app. The handler checks its bearer before it
+        // reads any of the body.
+        (true, "/connectors/internal/lark/app-avatar") => {
+            cognia_connectors::state::STAGED_AVATAR_REQUEST_BYTES
+        }
         _ => BODY_LIMIT_BYTES,
     };
     let service = tower::service_fn(
@@ -2424,6 +2429,47 @@ mod tests {
                     "{command}, content-length={with_length}"
                 );
             }
+        }
+    }
+
+    /// The largest image the staging route takes passes the budget in front of
+    /// it, and the webhooks beside it keep the small one.
+    #[tokio::test]
+    async fn the_connector_ingress_admits_an_app_avatar_and_bounds_webhooks() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use cognia_connectors::state::{ConnectorsState, MAX_STAGED_AVATAR_BYTES};
+        use tower::ServiceExt as _;
+        struct Silent;
+        impl cognia_connectors::axum_app::EventEmitter for Silent {
+            fn emit(&self, _topic: &str, _payload: serde_json::Value) {}
+        }
+        let connectors = ConnectorsState::new();
+        let token = connectors.inner.lock().staging_token.clone();
+        let router = Router::new()
+            .nest(
+                "/connectors",
+                cognia_connectors::axum_app::build_router(connectors, std::sync::Arc::new(Silent)),
+            )
+            .layer(from_fn(limit_public_request_body));
+        let image = serde_json::json!({
+            "bytesB64": STANDARD.encode(vec![7_u8; MAX_STAGED_AVATAR_BYTES]),
+            "contentType": "image/png",
+        })
+        .to_string();
+        for (path, expected) in [
+            ("/connectors/internal/lark/app-avatar", StatusCode::OK),
+            ("/connectors/webhook/telegram/any", StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .header("content-length", image.len())
+                .body(axum::body::Body::from(image.clone()))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path}");
         }
     }
 

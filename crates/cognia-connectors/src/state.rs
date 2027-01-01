@@ -88,6 +88,10 @@ pub const MAX_STAGED_AVATARS: usize = 64;
 /// bundled portraits exceed ~100 KiB, so 4 MiB leaves generous headroom for
 /// user-supplied images without making the endpoint a memory DoS.
 pub const MAX_STAGED_AVATAR_BYTES: usize = 4 * 1024 * 1024;
+/// The request that carries such an image: its base64 form and the JSON around
+/// it. Every body limit in front of the staging route has to admit this much,
+/// or an image the cap above allows is refused before the handler sees it.
+pub const STAGED_AVATAR_REQUEST_BYTES: usize = MAX_STAGED_AVATAR_BYTES.div_ceil(3) * 4 + 4 * 1024;
 /// Allowed `ttl_secs` bounds for a staged avatar.
 pub const STAGED_AVATAR_MIN_TTL_SECS: u64 = 60;
 pub const STAGED_AVATAR_MAX_TTL_SECS: u64 = 3600;

@@ -174,7 +174,7 @@ paths:
                 bytesB64:
                   type: string
                   contentEncoding: base64
-                  description: The image. The whole request is limited to 2 MiB.
+                  description: The image, at most 4 MiB before encoding.
                 contentType:
                   type: string
                   enum: [image/png, image/jpeg, image/webp, image/gif]
@@ -199,7 +199,7 @@ paths:
             text/plain:
               schema: { type: string }
         "401": { description: The staging token is missing or wrong. No body. }
-        "413": { description: The request is larger than 2 MiB. }
+        "413": { description: The request is larger than a 4 MiB image needs. }
         "415": { description: The body is not JSON. }
         "422": { description: A field is missing or has the wrong type. }
 

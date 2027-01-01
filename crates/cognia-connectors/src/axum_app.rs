@@ -21,7 +21,7 @@
 
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Path, RawQuery, State},
+    extract::{DefaultBodyLimit, FromRequest, Path, RawQuery, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -34,7 +34,7 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
 use super::sigverify::declarative::{DeclarativeRequest, WebhookVerificationSpec};
-use super::state::ConnectorsState;
+use super::state::{ConnectorsState, STAGED_AVATAR_REQUEST_BYTES};
 use super::ws_server;
 
 /// Sink for connector events. The live impl wraps a `tauri::AppHandle`;
@@ -77,7 +77,8 @@ pub struct EmitterExt(pub Arc<dyn EventEmitter>);
 
 /// Hard cap on inbound request bodies. axum's implicit default is already
 /// 2 MiB, but we pin it explicitly so an axum upgrade cannot silently change
-/// the limit. Platform webhook payloads are far below this.
+/// the limit. Platform webhook payloads are far below this. Only the avatar
+/// staging route takes more, see [`STAGED_AVATAR_REQUEST_BYTES`].
 const MAX_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// Build the connectors axum `Router<ConnectorsState>` (state not yet
@@ -91,7 +92,11 @@ pub fn build_unresolved_router() -> Router<ConnectorsState> {
             get(oauth_connector_callback),
         )
         .route("/oauth/docs/{provider}/callback", get(oauth_docs_callback))
-        .route("/internal/lark/app-avatar", post(lark_app_avatar_stage))
+        .route(
+            "/internal/lark/app-avatar",
+            post(lark_app_avatar_stage)
+                .layer(DefaultBodyLimit::max(STAGED_AVATAR_REQUEST_BYTES)),
+        )
         .route("/lark/app-avatar/{token}", get(lark_app_avatar_serve))
         .route("/webhook/{adapter_type}/{adapter_id}", any(webhook_handler));
     ws_server::register_routes(base).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
@@ -137,13 +142,10 @@ struct LarkAppAvatarStageBody {
     ttl_secs: Option<u64>,
 }
 
-async fn lark_app_avatar_stage(
-    State(state): State<ConnectorsState>,
-    headers: HeaderMap,
-    Json(body): Json<LarkAppAvatarStageBody>,
-) -> Response {
+async fn lark_app_avatar_stage(State(state): State<ConnectorsState>, request: Request) -> Response {
     let expected = state.inner.lock().staging_token.clone();
-    let provided = headers
+    let provided = request
+        .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
@@ -154,6 +156,12 @@ async fn lark_app_avatar_stage(
     if !authorized {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Read only now: a caller without the token must not make the server hold
+    // an image-sized body.
+    let Json(body) = match Json::<LarkAppAvatarStageBody>::from_request(request, &()).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     if !STAGED_AVATAR_CONTENT_TYPES.contains(&body.content_type.as_str()) {
         return (
             StatusCode::BAD_REQUEST,
@@ -4147,6 +4155,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn stage_image(app: Router, bearer: &str, bytes: usize) -> Response {
+        use base64::Engine;
+        let body = serde_json::json!({
+            "bytesB64": base64::engine::general_purpose::STANDARD.encode(vec![7u8; bytes]),
+            "contentType": "image/png",
+            "ttlSecs": 3600,
+        })
+        .to_string();
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/internal/lark/app-avatar")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The image cap is the one that decides: the largest image it allows goes
+    /// through, and one more byte is refused for its size.
+    #[tokio::test]
+    async fn app_avatar_stage_takes_an_image_up_to_its_own_cap() {
+        use crate::state::MAX_STAGED_AVATAR_BYTES;
+        let state = ConnectorsState::new();
+        let token = state.inner.lock().staging_token.clone();
+        let (app, _) = test_router_with(state);
+
+        let staged = stage_image(app.clone(), &token, MAX_STAGED_AVATAR_BYTES).await;
+        assert_eq!(staged.status(), StatusCode::OK);
+
+        let too_large = stage_image(app.clone(), &token, MAX_STAGED_AVATAR_BYTES + 1).await;
+        assert_eq!(too_large.status(), StatusCode::BAD_REQUEST);
+
+        let far_too_large = stage_image(app, &token, MAX_STAGED_AVATAR_BYTES * 2).await;
+        assert_eq!(far_too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    /// Without the token the body is not read at all.
+    #[tokio::test]
+    async fn app_avatar_stage_refuses_a_stranger_before_reading_the_body() {
+        let (app, _) = test_router_with(ConnectorsState::new());
+        let read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = read.clone();
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+        }));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/internal/lark/app-avatar")
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(!read.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]
