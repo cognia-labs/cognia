@@ -734,15 +734,21 @@
         "ignore": {},
         "log": {},
         "merge": {},
+        "operation": {},
+        "push_target": {},
+        "recovery": {},
         "ref": {},
+        "reflog": {},
         "remote": {},
         "repo": {},
         "sequencer": {},
+        "snapshot": {},
         "stack": {
           "children": {
             "capabilities": {},
             "history": {},
-            "parent": {}
+            "parent": {},
+            "pending": {}
           }
         },
         "stash": {},

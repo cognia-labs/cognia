@@ -33,7 +33,7 @@ Cognia 已经拥有 Task Workspace 的快照与 patch、Git worktree 通道、Wo
 
 2. **状态机。** 每个受管工作区在 `provisioning → active → (archived | conflict) → (restorable | removing) → removed` 之间迁移。Registry 受控路径之外的任何迁移一律 fail closed。`active`、`pinned`、`permanent`、`locked`、`dirty`、`untracked`、`unpushed`、`unapplied`、`conflict` 都不参与自动 prune。目录回收与快照过期是两个独立的定时作业，各自写审计。
 
-3. **签名所有权。** `ownerType ∈ {user, imported, session, team, scheduled}` 与 `owner_ref` 是身份；`cognia/task/**` 之类的分支前缀不再作为所有权凭据。启动 reconcile 只认领签名可验证的行；未认领的磁盘现存 worktree 标记为 `imported`，永不自动 prune。受管 worktree 携带 `git worktree lock --reason "cognia:<workspaceId>"`；只有 Registry 受控删除路径可以解锁。`components/source-control/worktree-panel.tsx` 拒绝对任何受管行执行 force remove。Host 命令会在 reconcile 仓库后再次检查所有权，因此 direct Tauri、Companion 与 headless caller 都无法绕过 renderer。
+3. **签名所有权。** `ownerType ∈ {user, imported, session, team, scheduled}` 与 `owner_ref` 是身份；`cognia/task/**` 之类的分支前缀不再作为所有权凭据。启动 reconcile 只认领签名可验证的行；未认领的磁盘现存 worktree 标记为 `imported`，永不自动 prune。受管 worktree 携带 `git worktree lock --reason "cognia:<workspaceId>"`；只有 Registry 受控删除路径可以解锁。`components/source-control/worktree-panel.tsx` 拒绝对任何受管行执行 force remove。Host 命令会在删除前再次检查所有权，检查本身不改变任何状态：没有 Registry 行、也没有锁声明的 linked worktree 由用户自行删除（2027-01-01；此前先导入再检查，面板提供的删除因此全部被拒），因此 direct Tauri、Companion 与 headless caller 都无法绕过 renderer。
 
 4. **默认 detached HEAD。** `service::create_execution` 使用 `git worktree add --detach <path> <base>`。仅当用户显式执行 `Create branch here` 时才创建分支，届时 Registry 根据 base kind 在 `-b <name>` 与 `git branch --track` 之间选择。彻底消除每次 dispatch 遗留 `cognia/task/**` 分支。
 

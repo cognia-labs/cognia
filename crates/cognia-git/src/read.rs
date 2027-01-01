@@ -7,12 +7,15 @@
 //! (`twin/code_repo.rs`) should migrate onto in a follow-up so the libgit2
 //! mechanics live in one place.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use git2::{Repository, RepositoryState};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 
 use super::error::{GitError, Result};
-use super::types::{GitOperation, GitRepoState};
+use super::types::{GitOperation, GitRepoState, HeadExpectation};
 
 /// Open a repository, searching upward from `path` for the `.git` dir (so a
 /// subdirectory of the repo still resolves, matching `git` CLI behavior).
@@ -200,6 +203,67 @@ pub fn head_branch(repo: &Repository) -> Option<String> {
     }
 }
 
+/// Commit HEAD resolves to, or `None` before the first commit.
+pub fn head_oid(repo: &Repository) -> Option<String> {
+    let commit = repo.head().ok()?.peel_to_commit().ok()?;
+    Some(commit.id().to_string())
+}
+
+/// The object a full ref name points at, or `None` when there is no such ref.
+pub fn ref_target(repo_path: &str, refname: &str) -> Result<Option<String>> {
+    let repo = open_repo(repo_path)?;
+    let found = match repo.find_reference(refname) {
+        Ok(reference) => reference.resolve()?.target().map(|oid| oid.to_string()),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(found)
+}
+
+/// A full object id, as every "only if it is still this" argument must be: an
+/// abbreviation or a name would be resolved again at the moment of the check.
+pub fn validate_oid(oid: &str) -> Result<()> {
+    if matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    Err(GitError::InvalidArgument(
+        format!("not a full object id: {oid}").into(),
+    ))
+}
+
+/// Refuse when HEAD is no longer the branch and commit the caller was looking
+/// at. The branch is part of it because two branches can share a commit.
+pub fn expect_head(repo: &Repository, expected: Option<&HeadExpectation>) -> Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let actual = HeadExpectation {
+        branch: head_branch(repo),
+        head: head_oid(repo),
+    };
+    if *expected == actual {
+        return Ok(());
+    }
+    let describe = |state: &HeadExpectation| {
+        format!(
+            "{} at {}",
+            state.branch.as_deref().unwrap_or("a detached HEAD"),
+            state
+                .head
+                .as_deref()
+                .map_or("no commit", |oid| oid.get(..8).unwrap_or(oid))
+        )
+    };
+    Err(GitError::TargetChanged(
+        format!(
+            "confirmed for {}, but the repository is on {}",
+            describe(expected),
+            describe(&actual)
+        )
+        .into(),
+    ))
+}
+
 /// `true` when HEAD points directly at a commit rather than a branch ref.
 pub fn is_detached(repo: &Repository) -> bool {
     repo.head_detached().unwrap_or(false)
@@ -230,6 +294,11 @@ pub fn upstream_oid(repo: &Repository) -> Option<String> {
 /// 3. `branch.<current>.remote`
 /// 4. sole remote → `origin` → first alphabetically.
 pub fn resolve_push_remote(repo: &Repository) -> Option<String> {
+    resolve_push_remote_for(repo, head_branch(repo).as_deref())
+}
+
+/// [`resolve_push_remote`] for a branch that need not be the current one.
+pub fn resolve_push_remote_for(repo: &Repository, branch: Option<&str>) -> Option<String> {
     let remotes = repo.remotes().ok()?;
     let mut names: Vec<String> = remotes
         .iter()
@@ -242,7 +311,7 @@ pub fn resolve_push_remote(repo: &Repository) -> Option<String> {
 
     let has_remote = |candidate: &str| names.iter().any(|n| n == candidate);
     if let Ok(cfg) = repo.config().and_then(|mut c| c.snapshot()) {
-        if let Some(branch) = head_branch(repo) {
+        if let Some(branch) = branch {
             if let Ok(r) = cfg.get_str(&format!("branch.{branch}.pushRemote")) {
                 if has_remote(r) {
                     return Some(r.to_string());
@@ -254,7 +323,7 @@ pub fn resolve_push_remote(repo: &Repository) -> Option<String> {
                 return Some(r.to_string());
             }
         }
-        if let Some(branch) = head_branch(repo) {
+        if let Some(branch) = branch {
             if let Ok(r) = cfg.get_str(&format!("branch.{branch}.remote")) {
                 if has_remote(r) {
                     return Some(r.to_string());
@@ -299,8 +368,41 @@ pub fn ahead_behind(repo: &Repository) -> (usize, usize) {
         Some(oid) => oid,
         None => return (0, 0),
     };
-    repo.graph_ahead_behind(local_oid, upstream_oid)
-        .unwrap_or((0, 0))
+    divergence(repo, local_oid, upstream_oid)
+}
+
+type DivergenceKey = (PathBuf, git2::Oid, git2::Oid);
+
+/// Pairs kept before starting over; an entry is a path and two ids.
+const DIVERGENCE_ENTRIES: usize = 4096;
+
+static DIVERGENCE: Lazy<Mutex<HashMap<DivergenceKey, (usize, usize)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// `(ahead, behind)` of one commit versus another.
+///
+/// Two commits never change how far apart they are, and the branch list asks
+/// for every branch on every refresh, so the walk is done once per pair. Not in
+/// a shallow clone, where fetching more history does change the answer.
+pub fn divergence(repo: &Repository, local: git2::Oid, upstream: git2::Oid) -> (usize, usize) {
+    if local == upstream {
+        return (0, 0);
+    }
+    let count = || repo.graph_ahead_behind(local, upstream).unwrap_or((0, 0));
+    if repo.is_shallow() {
+        return count();
+    }
+    let key = (super::query_cache::common_dir_of(repo), local, upstream);
+    if let Some(known) = DIVERGENCE.lock().get(&key) {
+        return *known;
+    }
+    let counted = count();
+    let mut known = DIVERGENCE.lock();
+    if known.len() >= DIVERGENCE_ENTRIES {
+        known.clear();
+    }
+    known.insert(key, counted);
+    counted
 }
 
 /// Repository operation state (merge/rebase/cherry-pick/revert in progress).

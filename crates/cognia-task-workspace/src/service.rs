@@ -2565,10 +2565,11 @@ impl TaskWorkspaceService {
     /// that bypass the manual Worktree panel (Companion, headless, or direct
     /// Tauri commands).
     ///
-    /// Unknown linked worktrees are imported before the ownership check, so an
-    /// external worktree cannot be force-removed in the same request that first
-    /// exposes it to Cognia. Adopted/managed worktrees remain removable only via
-    /// the Registry lifecycle commands, which verify their signed Git lock.
+    /// The answer is the one the worktree list shows: removable here is what the
+    /// list offers Remove for, which is a linked worktree no registry row and no
+    /// lock claims. Asking changes nothing. Importing the worktree first, so as
+    /// to refuse it for being imported, made every Remove the list offers fail
+    /// and took the action away from the row in the same breath.
     pub fn ensure_manual_worktree_removal_allowed(
         &self,
         source_root: &Path,
@@ -2582,45 +2583,62 @@ impl TaskWorkspaceService {
         } else {
             source_root.join(target)
         };
-        let records = self.registry.list().map_err(|error| error.to_string())?;
-        let mut outcome = crate::ReconcileOutcome {
-            reclaimed: Vec::new(),
-            orphaned: Vec::new(),
-            imported: Vec::new(),
-        };
-        self.reconcile_git_source(&source_root, &records, &mut outcome)?;
-
         let target_key = normalized_path_key(&target);
-        if read_git_worktree_inventory(&source_root)?
-            .iter()
-            .any(|row| {
-                normalized_path_key(&row.path) == target_key
-                    && row
-                        .lock_reason
-                        .as_deref()
-                        .and_then(crate::registry::parse_integration_lock_reason)
-                        .is_some()
-            })
+        let record = self
+            .registry
+            .list()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|record| normalized_path_key(Path::new(&record.execution_root)) == target_key);
+        let inventory = read_git_worktree_inventory(&source_root)?;
+        let is_main = inventory
+            .first()
+            .is_some_and(|row| normalized_path_key(&row.path) == target_key);
+        let row = inventory
+            .into_iter()
+            .find(|row| normalized_path_key(&row.path) == target_key);
+        let owner = row.as_ref().and_then(|row| row.lock_reason.as_deref());
+        if owner
+            .and_then(crate::registry::parse_integration_lock_reason)
+            .is_some()
         {
             return Err(format!(
                 "worktree {} is owned by the host integration queue; manual removal is not allowed",
                 target.display()
             ));
         }
-        if let Some(record) = self
-            .registry
-            .list()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|record| normalized_path_key(Path::new(&record.execution_root)) == target_key)
-        {
+        if let Some(record) = record {
+            let way_out = match environment_ownership(&record) {
+                crate::WorkspaceEnvironmentOwnership::Imported => {
+                    "adopt it first, then archive and delete it"
+                }
+                _ => "use the workspace Archive or Delete action",
+            };
             return Err(format!(
-                "worktree {} is owned by workspace {} ({:?}); use the workspace Archive or Delete action",
+                "worktree {} is owned by workspace {} ({:?}); {way_out}",
                 target.display(),
                 record.workspace_id,
                 record.environment_kind
             ));
         }
+        if is_main {
+            return Err(format!(
+                "{} is the main checkout; it cannot be removed",
+                target.display()
+            ));
+        }
+        if let Some(reason) = owner {
+            return Err(format!(
+                "worktree {} is locked ({}); unlock it where it was locked",
+                target.display(),
+                if reason.is_empty() {
+                    "no reason given"
+                } else {
+                    reason
+                }
+            ));
+        }
+        // Not in the inventory: git's own answer is the accurate one.
         Ok(())
     }
 
@@ -12219,39 +12237,71 @@ mod tests {
     }
 
     #[test]
-    fn manual_removal_imports_and_blocks_an_unknown_external_worktree() {
+    fn manual_removal_answers_what_the_list_offers() {
         let data = TempDir::new().unwrap();
         let repository = TempDir::new().unwrap();
         let worktrees = TempDir::new().unwrap();
         let external = worktrees.path().join("external");
         git2::Repository::init(repository.path()).unwrap();
         seed_git_repository(repository.path());
-        let add = Command::new("git")
-            .args(["-C"])
-            .arg(repository.path())
-            .args(["worktree", "add", "--detach"])
-            .arg(&external)
-            .output()
-            .unwrap();
-        assert!(
-            add.status.success(),
-            "{}",
-            String::from_utf8_lossy(&add.stderr)
-        );
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(repository.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let path = external.to_string_lossy().into_owned();
+        git(&["worktree", "add", "--detach", &path]);
         let service = TaskWorkspaceService::open(ServiceConfig::new(data.path().into())).unwrap();
+        let offers_remove = || {
+            service
+                .list_workspace_environments(Some(repository.path()))
+                .unwrap()
+                .iter()
+                .find(|row| {
+                    normalized_path_key(Path::new(&row.path)) == normalized_path_key(&external)
+                })
+                .unwrap()
+                .allowed_actions
+                .contains(&crate::WorkspaceEnvironmentAction::Remove)
+        };
+        let allowed =
+            || service.ensure_manual_worktree_removal_allowed(repository.path(), &external);
+
+        assert!(offers_remove());
+        allowed().unwrap();
+        // Asking did not take the worktree over, and the answer stays the same.
+        assert!(service.list_managed_workspaces().unwrap().is_empty());
+        assert!(offers_remove());
+        allowed().unwrap();
+
+        git(&["worktree", "lock", "--reason", "on a USB drive", &path]);
+        assert!(!offers_remove());
+        assert!(allowed().unwrap_err().contains("on a USB drive"));
+        git(&["worktree", "unlock", &path]);
+
+        service
+            .bind_workspace_source("repository:manual:test", repository.path(), 10)
+            .unwrap();
+        assert_eq!(
+            service.reconcile_known_worktrees().unwrap().imported.len(),
+            1
+        );
+        assert!(!offers_remove());
+        let error = allowed().unwrap_err();
+        assert!(error.contains("adopt it first"), "{error}");
 
         let error = service
-            .ensure_manual_worktree_removal_allowed(repository.path(), &external)
+            .ensure_manual_worktree_removal_allowed(repository.path(), repository.path())
             .unwrap_err();
-
-        assert!(error.contains("is owned by workspace"));
-        assert!(error.contains("Imported"));
-        let records = service.list_managed_workspaces().unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            records[0].environment_kind,
-            crate::WorkspaceEnvironmentKind::Imported
-        );
+        assert!(error.contains("main checkout"), "{error}");
         assert!(external.exists());
     }
 

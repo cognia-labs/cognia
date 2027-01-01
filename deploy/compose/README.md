@@ -1360,13 +1360,15 @@ twin_job_resume, twin_job_retry, video_analyze, video_get_info, video_trim
 ```text
 git_blame, git_checkout_branch, git_cherry_pick, git_clone, git_clone_guarded, git_commit,
 git_create_branch, git_create_tag, git_delete_branch, git_delete_tag, git_diff_staged_all,
-git_discard, git_discard_all, git_fetch, git_init, git_interactive_rebase, git_merge,
-git_merge_abort, git_pull, git_push, git_push_tag, git_rebase, git_remote_add, git_remote_remove,
+git_discard, git_discard_all, git_discard_preview, git_fetch, git_init, git_interactive_rebase,
+git_merge, git_merge_abort, git_pull, git_push, git_push_tag, git_push_target, git_rebase,
+git_recovery_drop, git_recovery_restore, git_reflog, git_remote_add, git_remote_remove,
 git_rename_branch, git_reset, git_resolve_conflict, git_restore, git_revert, git_sequencer_abort,
-git_sequencer_continue, git_stack_capabilities, git_stack_history, git_stack_push,
-git_stack_restack, git_stack_revert, git_stack_set_parent, git_stack_validate, git_stage,
-git_stash_apply, git_stash_drop, git_stash_pop, git_stash_push, git_sync, git_unstage,
-git_worktree_add, git_worktree_commit, git_worktree_list, git_worktree_prune, git_worktree_remove
+git_sequencer_continue, git_stack_cancel, git_stack_capabilities, git_stack_history,
+git_stack_pending, git_stack_push, git_stack_restack, git_stack_revert, git_stack_set_parent,
+git_stack_validate, git_stage, git_stash_apply, git_stash_drop, git_stash_pop, git_stash_push,
+git_sync, git_unstage, git_worktree_add, git_worktree_commit, git_worktree_list, git_worktree_prune,
+git_worktree_remove
 ```
 
 </details>
@@ -1475,7 +1477,7 @@ workflow_waitpoint_decide
 
 - Stops/releases existing work; no new process or resumed execution is requested.
 
-  `external_agent_cancel_run`, `external_agent_release_run`, `team_run_pause`, `team_run_stop`, `workflow_cancel_run`
+  `external_agent_cancel_run`, `external_agent_release_run`, `git_operation_cancel`, `team_run_pause`, `team_run_stop`, `workflow_cancel_run`
 
 - Focuses an existing terminal view; it does not create a PTY (desktop-write-source.ts).
 

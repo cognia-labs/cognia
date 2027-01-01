@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::{open_repo, validate_rev_arg};
+use super::read::{divergence, open_repo, validate_rev_arg};
 use super::types::{GitBranch, GitWorktree};
 
 /// List local + remote branches with upstream tracking and ahead/behind.
@@ -36,9 +36,7 @@ fn list_for(repo: &Repository) -> Result<Vec<GitBranch>> {
                 Ok(up) => {
                     let up_name = up.name().ok().flatten().map(str::to_string);
                     let (a, b) = match (branch.get().target(), up.get().target()) {
-                        (Some(local), Some(remote)) => {
-                            repo.graph_ahead_behind(local, remote).unwrap_or((0, 0))
-                        }
+                        (Some(local), Some(remote)) => divergence(repo, local, remote),
                         _ => (0, 0),
                     };
                     (up_name, a, b)
@@ -51,6 +49,13 @@ fn list_for(repo: &Repository) -> Result<Vec<GitBranch>> {
             name,
             is_current,
             is_remote,
+            // `origin/HEAD` can name a branch that is gone.
+            tip_oid: branch
+                .get()
+                .resolve()
+                .ok()
+                .and_then(|reference| reference.target())
+                .map(|oid| oid.to_string()),
             upstream,
             ahead,
             behind,
@@ -108,14 +113,21 @@ pub fn annotate_placements(branches: Vec<GitBranch>, worktrees: &[GitWorktree]) 
         .collect()
 }
 
-/// `git switch <name>` (falls back to `checkout` on very old git).
-pub async fn checkout(repo_path: &str, name: &str) -> Result<()> {
+/// `git switch <name>`.
+///
+/// Never `git checkout <name>`, not even when `switch` fails. `checkout` falls
+/// back to treating a name that is not a branch as a path, so switching to a
+/// branch somebody just deleted would restore the file of the same name, throw
+/// its edits away and report success.
+///
+/// With `detach`, `name` is any commit and no branch is checked out after it.
+pub async fn checkout(repo_path: &str, name: &str, detach: bool) -> Result<()> {
     validate_rev_arg(name, "branch name")?;
     let cwd = std::path::PathBuf::from(repo_path);
-    if exec::run(&cwd, ["switch", name]).await.is_ok() {
-        return Ok(());
+    if detach {
+        return exec::run(&cwd, ["switch", "--detach", name]).await;
     }
-    exec::run(&cwd, ["checkout", name]).await
+    exec::run(&cwd, ["switch", name]).await
 }
 
 /// Create a branch, optionally checking it out, optionally from a base ref.
@@ -140,27 +152,72 @@ pub async fn create(repo_path: &str, name: &str, checkout: bool, from: Option<&s
     exec::run(&cwd, args).await
 }
 
-/// `git branch -d/-D -- <name>`.
-pub async fn delete(repo_path: &str, name: &str, force: bool) -> Result<()> {
+/// Delete a local branch.
+///
+/// Without `force` this is `git branch -d`, which refuses unmerged work. With
+/// it the branch goes regardless, so `expected_oid` — the tip the person was
+/// shown — has to still be the tip: a branch that got another commit, or was
+/// deleted and created again under the same name, is a different thing to
+/// delete. The deleted tip is pinned first (see [`super::recovery`]).
+pub async fn delete(
+    repo_path: &str,
+    name: &str,
+    force: bool,
+    expected_oid: Option<&str>,
+) -> Result<()> {
     validate_rev_arg(name, "branch name")?;
     let cwd = std::path::PathBuf::from(repo_path);
+    let refname = format!("refs/heads/{name}");
+    if let Some(expected) = expected_oid.filter(|oid| !oid.trim().is_empty()) {
+        super::read::validate_oid(expected)?;
+        let actual = super::read::ref_target(repo_path, &refname)?;
+        if actual.as_deref() != Some(expected) {
+            return Err(GitError::TargetChanged(
+                format!("{name} is no longer at the commit that was confirmed").into(),
+            ));
+        }
+    }
+    if force {
+        super::recovery::pin_ref(repo_path, &refname).await?;
+    }
     let flag = if force { "-D" } else { "-d" };
     exec::run(&cwd, ["branch", flag, "--", name]).await
 }
 
 /// `git branch -m [old] <new>` — renames the current branch when `old` is None.
+///
+/// Stacks record their parent by name, so the ones that name this branch are
+/// moved along with it.
 pub async fn rename(repo_path: &str, old: Option<&str>, new: &str) -> Result<()> {
     if let Some(o) = old {
         validate_rev_arg(o, "branch name")?;
     }
     validate_rev_arg(new, "new branch name")?;
+    let previous = match old {
+        Some(name) => Some(name.to_string()),
+        None => super::read::head_branch(&open_repo(repo_path)?),
+    };
     let cwd = std::path::PathBuf::from(repo_path);
     let mut args = vec!["branch".to_string(), "-m".to_string()];
     if let Some(o) = old {
         args.push(o.to_string());
     }
     args.push(new.to_string());
-    exec::run(&cwd, args).await
+    exec::run(&cwd, args).await?;
+    if let Some(previous) = previous {
+        super::stack::follow_rename(repo_path, &previous, new)
+            .await
+            .map_err(|error| {
+                GitError::CommandFailed(
+                    format!(
+                        "renamed {previous} to {new}, but the stack records that name it could \
+                         not all be moved: {error}"
+                    )
+                    .into(),
+                )
+            })?;
+    }
+    Ok(())
 }
 
 // ── The trunk ──────────────────────────────────────────────────────────────
@@ -314,6 +371,7 @@ mod tests {
             name: name.to_string(),
             is_current: false,
             is_remote,
+            tip_oid: None,
             upstream: None,
             ahead: 0,
             behind: 0,

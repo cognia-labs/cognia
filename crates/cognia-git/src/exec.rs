@@ -36,7 +36,7 @@ pub fn redact(text: &str) -> String {
 /// Build a `git` command rooted at `cwd` with the standard non-interactive
 /// environment. Never calls `.env_clear()` — the ambient credential manager,
 /// SSH agent, `HOME`/`USERPROFILE`, `PATH`, and `GIT_*` all pass through.
-fn base_command(cwd: &Path) -> Command {
+pub(crate) fn base_command(cwd: &Path) -> Command {
     let mut cmd = Command::from(background_command("git"));
     cmd.current_dir(cwd)
         // Fail fast instead of blocking on a hidden credential prompt.
@@ -119,7 +119,7 @@ pub fn classify_failure(stderr: &str) -> GitError {
 }
 
 /// Translate a spawn failure (couldn't even launch `git`) into a typed error.
-fn spawn_error(e: std::io::Error) -> GitError {
+pub(crate) fn spawn_error(e: std::io::Error) -> GitError {
     if e.kind() == std::io::ErrorKind::NotFound {
         GitError::GitNotInstalled
     } else {
@@ -298,7 +298,7 @@ where
 
 /// Run `git <args>` in `cwd` with extra environment variables layered on top
 /// of the standard non-interactive base (used by interactive rebase to point
-/// `GIT_SEQUENCE_EDITOR` / `GIT_EDITOR` at generated scripts).
+/// `GIT_SEQUENCE_EDITOR` at a generated script).
 pub async fn run_with_env<I, S>(cwd: &Path, args: I, envs: &[(&str, &str)]) -> Result<(), GitError>
 where
     I: IntoIterator<Item = S>,
@@ -314,6 +314,65 @@ where
         return Err(classify_failure(&String::from_utf8_lossy(&output.stderr)));
     }
     Ok(())
+}
+
+/// [`capture`], reading no more than `max_bytes` of the answer. Git is stopped
+/// as soon as there is more, so the cost is set by the budget and not by the
+/// size of what was asked about. The flag says whether anything was left out.
+pub async fn capture_at_most<I, S>(
+    cwd: &Path,
+    args: I,
+    max_bytes: usize,
+) -> Result<(String, bool), GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut perf = cognia_instrument::guard("git.exec");
+    let mut child = base_command(cwd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            perf.fail();
+            spawn_error(error)
+        })?;
+    let stderr = child.stderr.take();
+    let read_stderr = tokio::spawn(async move {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let _ = pipe.read_to_end(&mut buffer).await;
+        }
+        buffer
+    });
+    let mut buffer = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut buffer)
+            .await
+            .map_err(|error| GitError::CommandFailed(format!("read git output: {error}").into()))?;
+    }
+    if buffer.len() > max_bytes {
+        let _ = child.kill().await;
+        let _ = read_stderr.await;
+        buffer.truncate(max_bytes);
+        // Never half a character: the last one may have been cut.
+        while std::str::from_utf8(&buffer).is_err_and(|error| error.error_len().is_none()) {
+            buffer.pop();
+        }
+        return Ok((String::from_utf8_lossy(&buffer).into_owned(), true));
+    }
+    let status = child.wait().await.map_err(spawn_error)?;
+    let stderr = read_stderr.await.unwrap_or_default();
+    if !status.success() {
+        perf.fail();
+        return Err(classify_failure(&String::from_utf8_lossy(&stderr)));
+    }
+    Ok((String::from_utf8_lossy(&buffer).into_owned(), false))
 }
 
 /// Run `git <args>` in `cwd`, returning trimmed stdout.
@@ -364,6 +423,35 @@ where
             spawn_error(error)
         })?;
     Ok(output.status.success())
+}
+
+/// Ask git a yes/no question whose "no" is exactly exit status 1.
+///
+/// `merge-base --is-ancestor` exits 1 for "no" and 128 when a revision does not
+/// resolve or the object store cannot be read. [`succeeds`] answers "no" for
+/// both, which turns a failed read into a confident statement about history.
+pub async fn answers<I, S>(cwd: &Path, args: I) -> Result<bool, GitError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut perf = cognia_instrument::guard("git.exec");
+    let output = base_command(cwd)
+        .args(args)
+        .output()
+        .await
+        .map_err(|error| {
+            perf.fail();
+            spawn_error(error)
+        })?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => {
+            perf.fail();
+            Err(classify_failure(&String::from_utf8_lossy(&output.stderr)))
+        }
+    }
 }
 
 /// Run `git <args>` in `cwd` and return everything it produced, exit status
@@ -508,45 +596,37 @@ mod tests {
             ]);
             command
         };
-        assert!(
-            checkout("main", true)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(
-            checkout("requested", false)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(checkout("main", true)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success());
+        assert!(checkout("requested", false)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success());
         assert!(marker.exists(), "control must execute the ambient hook");
         assert_eq!(
             std::fs::read_to_string(path.join("payload.txt")).unwrap(),
             "ambient-filter"
         );
 
-        assert!(
-            checkout("main", true)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(checkout("main", true)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success());
         std::fs::remove_file(&marker).unwrap();
-        assert!(
-            checkout("requested", true)
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(checkout("requested", true)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success());
         assert!(
             !marker.exists(),
             "isolated checkout must not run the ambient hook"

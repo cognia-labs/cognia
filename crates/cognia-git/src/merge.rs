@@ -13,7 +13,7 @@ use super::read::{
     blob_text, norm_repo_path, open_repo, safe_workdir_path, validate_repo_relative_path,
     validate_rev_arg,
 };
-use super::types::{ConflictSide, ConflictSideState, GitConflict};
+use super::types::{ConflictSide, ConflictSideState, ConflictStages, GitConflict};
 
 fn read_stage(
     repo: &Repository,
@@ -54,6 +54,7 @@ fn list_for(repo: &Repository) -> Result<Vec<GitConflict>> {
             .map(|e| norm_repo_path(&String::from_utf8_lossy(&e.path)))
             .unwrap_or_default();
 
+        let stages = stages_of(&entry);
         let (ours_text, ours_state) = read_stage(repo, entry.our.as_ref());
         let (theirs_text, theirs_state) = read_stage(repo, entry.their.as_ref());
         let (base_text, base_state) = read_stage(repo, entry.ancestor.as_ref());
@@ -70,9 +71,34 @@ fn list_for(repo: &Repository) -> Result<Vec<GitConflict>> {
             theirs_state,
             base_state,
             is_binary,
+            stages,
         });
     }
     Ok(out)
+}
+
+/// The three objects that make a conflict this conflict. The same path can
+/// conflict again in the next commit of a rebase with different ones.
+fn stages_of(entry: &git2::IndexConflict) -> ConflictStages {
+    let oid = |side: &Option<git2::IndexEntry>| side.as_ref().map(|entry| entry.id.to_string());
+    ConflictStages {
+        ours: oid(&entry.our),
+        theirs: oid(&entry.their),
+        base: oid(&entry.ancestor),
+    }
+}
+
+fn expect_stages(
+    path: &str,
+    actual: &ConflictStages,
+    expected: Option<&ConflictStages>,
+) -> Result<()> {
+    match expected {
+        Some(expected) if expected != actual => Err(GitError::TargetChanged(
+            format!("{path} is in a different conflict than the one that was resolved").into(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn cwd(repo_path: &str) -> std::path::PathBuf {
@@ -80,9 +106,15 @@ fn cwd(repo_path: &str) -> std::path::PathBuf {
 }
 
 /// Write the renderer's merged buffer to disk and stage it as resolved.
-pub async fn resolve_manual(repo_path: &str, path: &str, content: &str) -> Result<()> {
+pub async fn resolve_manual(
+    repo_path: &str,
+    path: &str,
+    content: &str,
+    expected: Option<&ConflictStages>,
+) -> Result<()> {
     let repo = open_repo(repo_path)?;
     let info = find_conflicted_entry(&repo, path)?;
+    expect_stages(path, &info.stages, expected)?;
     if info.is_binary {
         return Err(GitError::InvalidArgument(
             format!("cannot resolve binary conflict with text content: {path}").into(),
@@ -115,9 +147,15 @@ pub async fn resolve_manual(repo_path: &str, path: &str, content: &str) -> Resul
 
 /// Check out one side of a conflict (or remove the file when that side deleted
 /// it) and stage it as resolved.
-pub async fn resolve_side(repo_path: &str, path: &str, side: ConflictSide) -> Result<()> {
+pub async fn resolve_side(
+    repo_path: &str,
+    path: &str,
+    side: ConflictSide,
+    expected: Option<&ConflictStages>,
+) -> Result<()> {
     let repo = open_repo(repo_path)?;
     let info = find_conflicted_entry(&repo, path)?;
+    expect_stages(path, &info.stages, expected)?;
     let c = repo
         .workdir()
         .ok_or_else(|| GitError::NotARepo(repo_path.to_string().into()))?
@@ -145,6 +183,7 @@ struct ConflictEntryMeta {
     ours_state: ConflictSideState,
     theirs_state: ConflictSideState,
     is_binary: bool,
+    stages: ConflictStages,
 }
 
 fn find_conflicted_entry(repo: &Repository, path: &str) -> Result<ConflictEntryMeta> {
@@ -168,6 +207,7 @@ fn find_conflicted_entry(repo: &Repository, path: &str) -> Result<ConflictEntryM
                 ours_state,
                 theirs_state,
                 is_binary,
+                stages: stages_of(&entry),
             });
         }
     }
@@ -334,7 +374,7 @@ mod tests {
         }
         let tmp = conflicted_repo();
         let rp = tmp.path().to_string_lossy().into_owned();
-        resolve_side(&rp, "a.txt", ConflictSide::Ours)
+        resolve_side(&rp, "a.txt", ConflictSide::Ours, None)
             .await
             .unwrap();
         assert!(list_conflicts(&rp).unwrap().is_empty());
@@ -351,7 +391,7 @@ mod tests {
         }
         let tmp = conflicted_repo();
         let rp = tmp.path().to_string_lossy().into_owned();
-        resolve_manual(&rp, "a.txt", "merged result\n")
+        resolve_manual(&rp, "a.txt", "merged result\n", None)
             .await
             .unwrap();
         assert!(list_conflicts(&rp).unwrap().is_empty());
@@ -375,6 +415,7 @@ mod tests {
             &repo.path().to_string_lossy(),
             &secret.to_string_lossy(),
             "overwrite\n",
+            None,
         )
         .await
         .expect_err("conflict resolution must stay inside the repository");
@@ -398,7 +439,7 @@ mod tests {
         std::fs::remove_file(repo.path().join("a.txt")).unwrap();
         symlink(&secret, repo.path().join("a.txt")).unwrap();
 
-        let error = resolve_manual(&repo.path().to_string_lossy(), "a.txt", "overwrite\n")
+        let error = resolve_manual(&repo.path().to_string_lossy(), "a.txt", "overwrite\n", None)
             .await
             .expect_err("manual conflict resolution must not follow a symlink");
 
@@ -444,7 +485,7 @@ mod tests {
         assert_eq!(conflicts[0].theirs_state, ConflictSideState::Absent);
         assert!(!conflicts[0].is_binary);
 
-        resolve_side(&rp, "a.txt", ConflictSide::Theirs)
+        resolve_side(&rp, "a.txt", ConflictSide::Theirs, None)
             .await
             .unwrap();
         assert!(list_conflicts(&rp).unwrap().is_empty());
@@ -491,16 +532,50 @@ mod tests {
         assert_eq!(conflicts[0].theirs_state, ConflictSideState::Binary);
 
         // Manual text write (e.g. "accept both" producing "\n") must be rejected.
-        let err = resolve_manual(&rp, "bin.dat", "\n")
+        let err = resolve_manual(&rp, "bin.dat", "\n", None)
             .await
             .expect_err("binary conflict must reject manual text resolution");
         assert!(matches!(err, GitError::InvalidArgument(_)));
 
         // Choosing theirs preserves the exact binary bytes.
-        resolve_side(&rp, "bin.dat", ConflictSide::Theirs)
+        resolve_side(&rp, "bin.dat", ConflictSide::Theirs, None)
             .await
             .unwrap();
         assert!(list_conflicts(&rp).unwrap().is_empty());
         assert_eq!(std::fs::read(p.join("bin.dat")).unwrap(), theirs_bytes);
+    }
+
+    #[tokio::test]
+    async fn a_resolution_written_for_one_conflict_is_not_used_for_the_next() {
+        let tmp = conflicted_repo();
+        let p = tmp.path();
+        let rp = p.to_string_lossy().into_owned();
+        let first = list_conflicts(&rp).unwrap().remove(0);
+
+        // The same file conflicts again, over other text, while the dialog for
+        // the first one is still open.
+        merge_abort(&rp).await.unwrap();
+        std::fs::write(p.join("a.txt"), "ours, later\n").unwrap();
+        git(p, &["commit", "-aqm", "ours again"]);
+        assert!(merge(&rp, "feature").await.is_err());
+        let second = list_conflicts(&rp).unwrap().remove(0);
+        assert_ne!(first.stages, second.stages);
+
+        let on_disk = std::fs::read_to_string(p.join("a.txt")).unwrap();
+        for stale in [
+            resolve_manual(&rp, "a.txt", "old draft\n", Some(&first.stages)).await,
+            resolve_side(&rp, "a.txt", ConflictSide::Ours, Some(&first.stages)).await,
+        ] {
+            assert!(
+                matches!(stale, Err(GitError::TargetChanged(_))),
+                "{stale:?}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(p.join("a.txt")).unwrap(), on_disk);
+
+        resolve_manual(&rp, "a.txt", "new draft\n", Some(&second.stages))
+            .await
+            .unwrap();
+        assert!(list_conflicts(&rp).unwrap().is_empty());
     }
 }

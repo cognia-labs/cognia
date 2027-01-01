@@ -1,49 +1,35 @@
 //! Interactive rebase (system git): list the commits in `base..HEAD`, then run
 //! `git rebase -i <base>` with a generated todo plan.
 //!
-//! Mechanism (the decided approach): we never open a real editor. Two generated
-//! shell scripts are wired in per-command:
-//!   - `GIT_SEQUENCE_EDITOR` overwrites git's todo file with our plan
-//!     (pick/reword/squash/fixup/drop, already reordered).
-//!   - `GIT_EDITOR` pops a queue of editor responses in todo order — a reworded
-//!     message file for `reword`, "accept the default" for `squash`. `pick`,
-//!     `fixup`, and `drop` never open an editor.
+//! No real editor is opened. A generated `GIT_SEQUENCE_EDITOR` overwrites git's
+//! todo file with our plan, already reordered. A `reword` becomes a `pick`
+//! followed by an `exec` that amends the commit with the new message: that
+//! stores the message as it was given, where an editor step would drop every
+//! line starting with `#`, and it stays in the todo list, so the rebase can be
+//! continued after a conflict from anywhere.
 //!
-//! Scripts use forward-slash paths so Git-for-Windows' bundled `sh` accepts
+//! Paths use forward slashes so Git-for-Windows' bundled `sh` accepts
 //! them. A conflict leaves the rebase in progress; the renderer's in-progress
 //! banner then drives continue/abort (shared with the sequencer ops).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use git2::{Oid, Repository, Sort};
 
 use super::error::{GitError, Result};
 use super::exec;
-use super::read::{open_repo, operation_in_progress, validate_rev_arg};
-use super::types::{GitCommit, GitOperation, RebaseAction, RebaseTodoEntry};
+use super::read::{expect_head, open_repo, operation_in_progress, validate_rev_arg};
+use super::types::{GitCommit, GitOperation, HeadExpectation, RebaseAction, RebaseTodoEntry};
 
 const STATE_DIR_NAME: &str = "cognia-irebase";
 
-/// Path inside `git_dir` holding active reword scripts across conflict pauses.
-pub(crate) fn state_dir(repo: &Repository) -> PathBuf {
+/// Where the plan and the new messages are kept until the rebase is over.
+fn state_dir(repo: &Repository) -> PathBuf {
     repo.path().join(STATE_DIR_NAME)
 }
 
-/// If an interactive rebase left a persisted `GIT_EDITOR` script in `git_dir`,
-/// return the `sh '...'` value `sequencer_continue` should pass to git.
-pub(crate) fn active_editor_env(repo_path: &str) -> Option<String> {
-    let repo = open_repo(repo_path).ok()?;
-    let editor_path = state_dir(&repo).join("editor.sh");
-    if editor_path.is_file() {
-        Some(format!("sh '{}'", fwd(&editor_path)))
-    } else {
-        None
-    }
-}
-
-/// Remove persisted interactive-rebase editor state once the rebase finishes
-/// or aborts.
+/// Remove that state once the rebase finishes or aborts.
 pub(crate) fn cleanup_state(repo_path: &str) {
     if let Ok(repo) = open_repo(repo_path) {
         let _ = std::fs::remove_dir_all(state_dir(&repo));
@@ -101,7 +87,8 @@ fn list_commits_between(repo: &Repository, base_oid: Oid, head: Oid) -> Result<V
 fn verb(action: RebaseAction) -> &'static str {
     match action {
         RebaseAction::Pick => "pick",
-        RebaseAction::Reword => "reword",
+        // Reworded by the step `build_todo` puts after it.
+        RebaseAction::Reword => "pick",
         RebaseAction::Squash => "squash",
         RebaseAction::Fixup => "fixup",
         RebaseAction::Drop => "drop",
@@ -116,14 +103,22 @@ fn sh_single_quote(value: &str) -> String {
     value.replace('\'', "'\\''")
 }
 
-/// Build the todo file body from the (already-ordered) plan.
-pub fn build_todo(entries: &[RebaseTodoEntry]) -> String {
+fn message_path(dir: &Path, sha: &str) -> PathBuf {
+    dir.join(format!("msg-{sha}.txt"))
+}
+
+/// Build the todo file body from the (already-ordered) plan. `dir` holds the
+/// messages of the reworded commits.
+fn build_todo(entries: &[RebaseTodoEntry], dir: &Path) -> String {
     let mut todo = String::new();
     for e in entries {
-        todo.push_str(verb(e.action));
-        todo.push(' ');
-        todo.push_str(&e.sha);
-        todo.push('\n');
+        todo.push_str(&format!("{} {}\n", verb(e.action), e.sha));
+        if e.action == RebaseAction::Reword {
+            todo.push_str(&format!(
+                "exec git commit --amend --quiet --allow-empty --cleanup=verbatim -F '{}'\n",
+                sh_single_quote(&fwd(&message_path(dir, &e.sha)))
+            ));
+        }
     }
     todo
 }
@@ -134,13 +129,15 @@ pub async fn run(repo_path: &str, base: &str, entries: &[RebaseTodoEntry]) -> Re
 }
 
 /// Run an interactive rebase after verifying the plan matches the current
-/// `HEAD`, `base`, and `base..HEAD` commit set (rejecting stale plans and merge
-/// commits before modifying the branch).
+/// branch, `HEAD`, `base`, and `base..HEAD` commit set (rejecting stale plans
+/// and merge commits before modifying the branch). The branch is checked as
+/// well as the commit: two branches can share one, and a rebase rewrites
+/// whichever is checked out.
 pub async fn run_checked(
     repo_path: &str,
     base: &str,
     entries: &[RebaseTodoEntry],
-    expected_head: Option<&str>,
+    expected: Option<&HeadExpectation>,
     expected_base: Option<&str>,
 ) -> Result<()> {
     if entries.is_empty() {
@@ -152,10 +149,6 @@ pub async fn run_checked(
         .workdir()
         .ok_or_else(|| GitError::NotARepo(repo_path.to_string().into()))?
         .to_path_buf();
-    let git_dir = repo
-        .path()
-        .canonicalize()
-        .unwrap_or_else(|_| repo.path().to_path_buf());
 
     let actual_base = repo
         .revparse_single(base)
@@ -164,21 +157,10 @@ pub async fn run_checked(
         .id();
     let actual_head = repo.head()?.peel_to_commit()?.id();
 
-    if let Some(eh) = expected_head.filter(|s| !s.trim().is_empty()) {
-        if eh != actual_head.to_string() {
-            return Err(GitError::InvalidArgument(
-                format!(
-                    "HEAD moved from {} to {} since the rebase plan was created",
-                    eh.chars().take(7).collect::<String>(),
-                    &actual_head.to_string()[..7]
-                )
-                .into(),
-            ));
-        }
-    }
+    expect_head(&repo, expected)?;
     if let Some(eb) = expected_base.filter(|s| !s.trim().is_empty()) {
         if eb != actual_base.to_string() {
-            return Err(GitError::InvalidArgument(
+            return Err(GitError::TargetChanged(
                 format!(
                     "base commit changed from {} to {} since the rebase plan was created",
                     eb.chars().take(7).collect::<String>(),
@@ -232,6 +214,18 @@ pub async fn run_checked(
                 .into(),
             ));
         }
+        if entry.action == RebaseAction::Reword
+            && entry
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        {
+            return Err(GitError::InvalidArgument(
+                format!("no message given for commit {}", &full_sha[..7]).into(),
+            ));
+        }
         if !seen_plan.insert(full_sha.clone()) {
             return Err(GitError::InvalidArgument(
                 format!("duplicate commit {} in rebase plan", &full_sha[..7]).into(),
@@ -254,14 +248,7 @@ pub async fn run_checked(
     std::fs::create_dir_all(&dir)
         .map_err(|e| GitError::CommandFailed(format!("irebase state dir: {e}").into()))?;
 
-    let result = run_in_dir(
-        &cwd,
-        &git_dir,
-        &actual_base.to_string(),
-        &normalized_entries,
-        &dir,
-    )
-    .await;
+    let result = run_in_dir(&cwd, &actual_base.to_string(), &normalized_entries, &dir).await;
     let still_rebasing = open_repo(repo_path)
         .ok()
         .and_then(|r| operation_in_progress(&r))
@@ -274,59 +261,37 @@ pub async fn run_checked(
 
 async fn run_in_dir(
     cwd: &Path,
-    git_dir: &Path,
     base_oid: &str,
     entries: &[RebaseTodoEntry],
     dir: &Path,
 ) -> Result<()> {
-    let write = |name: &str, content: &str| -> Result<PathBuf> {
-        let p = dir.join(name);
-        std::fs::write(&p, content)
-            .map_err(|e| GitError::CommandFailed(format!("irebase {name}: {e}").into()))?;
-        Ok(p)
+    let write = |path: PathBuf, content: &str| -> Result<PathBuf> {
+        std::fs::write(&path, content).map_err(|e| {
+            GitError::CommandFailed(format!("irebase {}: {e}", path.display()).into())
+        })?;
+        Ok(path)
     };
 
-    let todo_path = write("todo.txt", &build_todo(entries))?;
-
-    // Key every reword message by its exact canonical commit SHA rather than a
-    // positional queue index. Git invokes GIT_EDITOR once per contiguous squash
-    // group (not once per squash line), and pauses across conflicts; reading
-    // the last executed verb + SHA from `<git_dir>/rebase-merge/done` ensures
-    // reword messages stay bound to their commits across both squashes and
-    // conflict continuations.
-    let mut rewords: HashMap<&str, &str> = HashMap::new();
     for e in entries {
         if e.action == RebaseAction::Reword {
-            let msg = e.message.as_deref().unwrap_or_default();
-            rewords.insert(e.sha.as_str(), msg);
-            write(&format!("msg-{}.txt", e.sha), msg)?;
+            let message = e.message.as_deref().unwrap_or_default();
+            let newline = if message.ends_with('\n') { "" } else { "\n" };
+            write(message_path(dir, &e.sha), &format!("{message}{newline}"))?;
         }
     }
-    let _ = rewords;
-
-    let seq_script = format!(
-        "#!/bin/sh\ncat '{}' > \"$1\"\n",
-        sh_single_quote(&fwd(&todo_path))
-    );
-    let seq_path = write("seq-editor.sh", &seq_script)?;
-
-    let editor_script = format!(
-        "#!/bin/sh\ngit_dir='{}'\nmsg_dir='{}'\nlast=$(grep -E '^[[:alpha:]]' \"$git_dir/rebase-merge/done\" 2>/dev/null | tail -n 1)\ncmd=$(printf '%s\\n' \"$last\" | awk '{{print $1}}')\nsha=$(printf '%s\\n' \"$last\" | awk '{{print $2}}')\nif [ \"$cmd\" = \"reword\" ] || [ \"$cmd\" = \"r\" ]; then\n  full=$(git --git-dir=\"$git_dir\" rev-parse \"$sha\" 2>/dev/null || printf '%s' \"$sha\")\n  if [ -f \"$msg_dir/msg-$full.txt\" ]; then\n    cat \"$msg_dir/msg-$full.txt\" > \"$1\"\n  fi\nfi\n",
-        sh_single_quote(&fwd(git_dir)),
-        sh_single_quote(&fwd(dir)),
-    );
-    let editor_path = write("editor.sh", &editor_script)?;
-
+    let todo_path = write(dir.join("todo.txt"), &build_todo(entries, dir))?;
+    let seq_path = write(
+        dir.join("seq-editor.sh"),
+        &format!(
+            "#!/bin/sh\ncat '{}' > \"$1\"\n",
+            sh_single_quote(&fwd(&todo_path))
+        ),
+    )?;
     let seq_env = format!("sh '{}'", sh_single_quote(&fwd(&seq_path)));
-    let editor_env = format!("sh '{}'", sh_single_quote(&fwd(&editor_path)));
-
     exec::run_with_env(
         cwd,
         ["rebase", "-i", base_oid],
-        &[
-            ("GIT_SEQUENCE_EDITOR", seq_env.as_str()),
-            ("GIT_EDITOR", editor_env.as_str()),
-        ],
+        &[("GIT_SEQUENCE_EDITOR", seq_env.as_str())],
     )
     .await
 }
@@ -345,12 +310,21 @@ mod tests {
 
     #[test]
     fn build_todo_emits_verbs_in_order() {
-        let todo = build_todo(&[
-            entry("aaa", RebaseAction::Pick),
-            entry("bbb", RebaseAction::Drop),
-            entry("ccc", RebaseAction::Squash),
-        ]);
-        assert_eq!(todo, "pick aaa\ndrop bbb\nsquash ccc\n");
+        let todo = build_todo(
+            &[
+                entry("aaa", RebaseAction::Pick),
+                entry("bbb", RebaseAction::Drop),
+                entry("ccc", RebaseAction::Squash),
+                entry("ddd", RebaseAction::Reword),
+            ],
+            Path::new("/tmp/it's"),
+        );
+        assert_eq!(
+            todo,
+            "pick aaa\ndrop bbb\nsquash ccc\npick ddd\n\
+             exec git commit --amend --quiet --allow-empty --cleanup=verbatim \
+             -F '/tmp/it'\\''s/msg-ddd.txt'\n"
+        );
     }
 
     fn git_on_path() -> bool {
@@ -432,7 +406,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reword_changes_the_message() {
+    async fn reword_stores_the_message_exactly_as_it_was_given() {
         if !git_on_path() {
             return;
         }
@@ -452,22 +426,32 @@ mod tests {
         let rp = p.to_string_lossy().into_owned();
         let commits = list_commits(&rp, "HEAD~1").unwrap();
         assert_eq!(commits.len(), 1);
+        // A `#` line is a comment to git's editor step, and two blank lines are
+        // one to its default clean-up.
+        let message =
+            "brand new message\n\n#42 broke this.\n\n\nDetails.\n\nFixes: #42\nReviewed-by: T <t@e.com>";
         let plan = vec![RebaseTodoEntry {
             sha: commits[0].hash.clone(),
             action: RebaseAction::Reword,
-            message: Some("brand new message".to_string()),
+            message: Some(message.to_string()),
         }];
         run(&rp, "HEAD~1", &plan).await.unwrap();
-        let subject = String::from_utf8(
-            std::process::Command::new("git")
-                .args(["log", "-1", "--format=%s"])
-                .current_dir(p)
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap();
-        assert_eq!(subject.trim(), "brand new message");
+        let stored = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%B"])
+            .current_dir(p)
+            .output()
+            .unwrap()
+            .stdout;
+        assert_eq!(String::from_utf8(stored).unwrap().trim_end(), message);
+
+        let commits = list_commits(&rp, "HEAD~1").unwrap();
+        let blank = vec![RebaseTodoEntry {
+            sha: commits[0].hash.clone(),
+            action: RebaseAction::Reword,
+            message: Some(" \n".into()),
+        }];
+        let err = run(&rp, "HEAD~1", &blank).await.unwrap_err();
+        assert!(matches!(err, GitError::InvalidArgument(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -502,8 +486,12 @@ mod tests {
         let plan = vec![entry(&commits[0].hash, RebaseAction::Pick)];
 
         for (head, base) in [(Some("abcdef日"), None), (None, Some("abcdef日"))] {
-            let result = run_checked(&rp, base_sha.trim(), &plan, head, base).await;
-            assert!(matches!(result, Err(GitError::InvalidArgument(_))));
+            let expected = head.map(|head: &str| HeadExpectation {
+                branch: Some("main".into()),
+                head: Some(head.into()),
+            });
+            let result = run_checked(&rp, base_sha.trim(), &plan, expected.as_ref(), base).await;
+            assert!(matches!(result, Err(GitError::TargetChanged(_))));
         }
         // A new commit lands after the plan was generated.
         std::fs::write(p.join("c.txt"), "c\n").unwrap();
@@ -686,5 +674,53 @@ mod tests {
             .await
             .expect_err("merge commit in rebase plan must be rejected cleanly");
         assert!(matches!(err, GitError::InvalidArgument(_)));
+    }
+
+    #[tokio::test]
+    async fn a_plan_is_not_run_on_another_branch_with_the_same_head() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.email", "t@e.com"]);
+        git(p, &["config", "user.name", "T"]);
+        for name in ["base", "one", "two"] {
+            std::fs::write(p.join(format!("{name}.txt")), name).unwrap();
+            git(p, &["add", "."]);
+            git(p, &["commit", "-q", "-m", name]);
+        }
+        let rp = p.to_string_lossy().into_owned();
+        let repo = crate::read::open_repo(&rp).unwrap();
+        let seen = HeadExpectation {
+            branch: crate::read::head_branch(&repo),
+            head: crate::read::head_oid(&repo),
+        };
+        let commits = list_commits(&rp, "HEAD~2").unwrap();
+        let base = repo.revparse_single("HEAD~2").unwrap().id().to_string();
+        let plan: Vec<_> = commits
+            .iter()
+            .enumerate()
+            .map(|(i, commit)| {
+                entry(
+                    &commit.hash,
+                    if i == 0 {
+                        RebaseAction::Pick
+                    } else {
+                        RebaseAction::Drop
+                    },
+                )
+            })
+            .collect();
+        git(p, &["switch", "-q", "-c", "copy"]);
+        let err = run_checked(&rp, &base, &plan, Some(&seen), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GitError::TargetChanged(_)), "{err:?}");
+        assert_eq!(head_count(p), 3);
+
+        git(p, &["switch", "-q", "main"]);
+        run_checked(&rp, &base, &plan, Some(&seen), None)
+            .await
+            .unwrap();
+        assert_eq!(head_count(p), 2);
     }
 }

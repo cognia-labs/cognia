@@ -424,6 +424,7 @@ mod tests {
                 "git_status",
                 &json!({
                     "branch": "dev",
+                    "headOid": "cafe",
                     "upstream": "origin/dev",
                     "ahead": 1,
                     "behind": 0,

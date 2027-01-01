@@ -22,6 +22,7 @@ use std::sync::Arc;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
+use super::history::LogWalk;
 use super::types::{GitBlameLine, GitCommit};
 
 /// Entries kept at most. A key is cheap; the bound is for the values.
@@ -35,8 +36,6 @@ pub enum QueryKey {
         common_dir: PathBuf,
         head: String,
         path: Option<String>,
-        skip: usize,
-        max_count: usize,
     },
     Blame {
         common_dir: PathBuf,
@@ -47,25 +46,15 @@ pub enum QueryKey {
 
 #[derive(Debug, Clone)]
 pub enum QueryValue {
-    Log(Arc<Vec<GitCommit>>),
+    /// One walk per start commit and path, which every page of it extends.
+    Log(Arc<Mutex<LogWalk>>),
     Blame(Arc<Vec<GitBlameLine>>),
 }
 
 impl QueryValue {
     fn approximate_bytes(&self) -> usize {
         match self {
-            QueryValue::Log(commits) => commits
-                .iter()
-                .map(|c| {
-                    96 + c.hash.len()
-                        + c.short_hash.len()
-                        + c.summary.len()
-                        + c.body.len()
-                        + c.author_name.len()
-                        + c.author_email.len()
-                        + c.parents.iter().map(String::len).sum::<usize>()
-                })
-                .sum(),
+            QueryValue::Log(walk) => walk.lock().approximate_bytes(),
             QueryValue::Blame(lines) => lines
                 .iter()
                 .map(|l| {
@@ -78,6 +67,16 @@ impl QueryValue {
                 .sum(),
         }
     }
+}
+
+pub(crate) fn commit_bytes(commit: &GitCommit) -> usize {
+    96 + commit.hash.len()
+        + commit.short_hash.len()
+        + commit.summary.len()
+        + commit.body.len()
+        + commit.author_name.len()
+        + commit.author_email.len()
+        + commit.parents.iter().map(String::len).sum::<usize>()
 }
 
 struct Entry {
@@ -138,6 +137,10 @@ impl QueryCache {
 
     pub fn insert(&mut self, key: QueryKey, value: QueryValue) {
         let bytes = value.approximate_bytes();
+        self.insert_sized(key, value, bytes);
+    }
+
+    fn insert_sized(&mut self, key: QueryKey, value: QueryValue, bytes: usize) {
         // A single answer bigger than the whole budget is served, not kept.
         if bytes > self.max_bytes {
             return;
@@ -200,15 +203,19 @@ pub fn global() -> &'static Mutex<QueryCache> {
     &CACHE
 }
 
-pub fn cached_log(key: &QueryKey) -> Option<Arc<Vec<GitCommit>>> {
+pub fn cached_log(key: &QueryKey) -> Option<Arc<Mutex<LogWalk>>> {
     match global().lock().get(key) {
-        Some(QueryValue::Log(commits)) => Some(commits),
+        Some(QueryValue::Log(walk)) => Some(walk),
         _ => None,
     }
 }
 
-pub fn store_log(key: QueryKey, commits: Arc<Vec<GitCommit>>) {
-    global().lock().insert(key, QueryValue::Log(commits));
+/// Keep a walk, or count again what a walk that went on weighs now.
+pub fn store_log(key: QueryKey, walk: Arc<Mutex<LogWalk>>) {
+    let value = QueryValue::Log(walk);
+    // Measured outside the cache's own lock: another page may be walking.
+    let bytes = value.approximate_bytes();
+    global().lock().insert_sized(key, value, bytes);
 }
 
 pub fn cached_blame(key: &QueryKey) -> Option<Arc<Vec<GitBlameLine>>> {
@@ -233,16 +240,15 @@ pub fn common_dir_of(repo: &git2::Repository) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn commit(hash: &str, summary: &str) -> GitCommit {
-        GitCommit {
-            hash: hash.to_string(),
+    fn line(hash: &str, summary: &str) -> GitBlameLine {
+        GitBlameLine {
+            line_number: 1,
+            commit_hash: hash.to_string(),
             short_hash: hash.chars().take(7).collect(),
-            summary: summary.to_string(),
-            body: String::new(),
             author_name: "a".into(),
-            author_email: "a@example.com".into(),
             authored_at_ms: 0,
-            parents: vec![],
+            summary: summary.to_string(),
+            content: String::new(),
         }
     }
 
@@ -251,18 +257,16 @@ mod tests {
             common_dir: PathBuf::from("/repo/.git"),
             head: head.into(),
             path: None,
-            skip: 0,
-            max_count: 50,
         }
     }
 
     #[test]
     fn a_hit_returns_the_stored_value_and_counts() {
         let mut cache = QueryCache::new(8, 1 << 20);
-        let value = QueryValue::Log(Arc::new(vec![commit("aaaaaaa1", "one")]));
+        let value = QueryValue::Blame(Arc::new(vec![line("aaaaaaa1", "one")]));
         cache.insert(log_key("h1"), value);
         assert!(
-            matches!(cache.get(&log_key("h1")), Some(QueryValue::Log(c)) if c[0].summary == "one")
+            matches!(cache.get(&log_key("h1")), Some(QueryValue::Blame(c)) if c[0].summary == "one")
         );
         assert!(cache.get(&log_key("h2")).is_none());
         let stats = cache.stats();
@@ -272,11 +276,11 @@ mod tests {
     #[test]
     fn evicts_the_least_recently_used_entry_at_the_entry_cap() {
         let mut cache = QueryCache::new(2, 1 << 20);
-        cache.insert(log_key("h1"), QueryValue::Log(Arc::new(vec![])));
-        cache.insert(log_key("h2"), QueryValue::Log(Arc::new(vec![])));
+        cache.insert(log_key("h1"), QueryValue::Blame(Arc::new(vec![])));
+        cache.insert(log_key("h2"), QueryValue::Blame(Arc::new(vec![])));
         // Touch h1 so h2 becomes the oldest.
         assert!(cache.get(&log_key("h1")).is_some());
-        cache.insert(log_key("h3"), QueryValue::Log(Arc::new(vec![])));
+        cache.insert(log_key("h3"), QueryValue::Blame(Arc::new(vec![])));
         assert!(cache.get(&log_key("h1")).is_some());
         assert!(cache.get(&log_key("h2")).is_none());
         assert!(cache.get(&log_key("h3")).is_some());
@@ -284,15 +288,15 @@ mod tests {
 
     #[test]
     fn evicts_by_bytes_and_never_keeps_an_oversized_answer() {
-        let big = "x".repeat(400);
+        let big = "x".repeat(450);
         let mut cache = QueryCache::new(16, 1_000);
         cache.insert(
             log_key("h1"),
-            QueryValue::Log(Arc::new(vec![commit("aaaaaaa1", &big)])),
+            QueryValue::Blame(Arc::new(vec![line("aaaaaaa1", &big)])),
         );
         cache.insert(
             log_key("h2"),
-            QueryValue::Log(Arc::new(vec![commit("aaaaaaa2", &big)])),
+            QueryValue::Blame(Arc::new(vec![line("aaaaaaa2", &big)])),
         );
         // The second insert pushed the total over 1000 bytes: h1 is gone.
         assert!(cache.get(&log_key("h1")).is_none());
@@ -302,7 +306,7 @@ mod tests {
         let huge = "y".repeat(2_000);
         cache.insert(
             log_key("h3"),
-            QueryValue::Log(Arc::new(vec![commit("aaaaaaa3", &huge)])),
+            QueryValue::Blame(Arc::new(vec![line("aaaaaaa3", &huge)])),
         );
         assert!(cache.get(&log_key("h3")).is_none());
         assert!(
@@ -316,12 +320,12 @@ mod tests {
         let mut cache = QueryCache::new(4, 1 << 20);
         cache.insert(
             log_key("h1"),
-            QueryValue::Log(Arc::new(vec![commit("a", "x")])),
+            QueryValue::Blame(Arc::new(vec![line("a", "x")])),
         );
         let once = cache.stats().bytes;
         cache.insert(
             log_key("h1"),
-            QueryValue::Log(Arc::new(vec![commit("a", "x")])),
+            QueryValue::Blame(Arc::new(vec![line("a", "x")])),
         );
         assert_eq!(cache.stats().bytes, once);
         assert_eq!(cache.stats().entries, 1);

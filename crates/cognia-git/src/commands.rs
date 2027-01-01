@@ -5,22 +5,31 @@
 //! Every command returns `Result<T, GitError>` so the renderer can switch on
 //! `err.kind` (see `error.rs`).
 
+use std::collections::BTreeMap;
+
 #[cfg(feature = "tauri-host")]
 use tauri::{AppHandle, State};
 
 use super::branch::DefaultBranch;
 use super::error::GitError;
-use super::stack::{RestackOutcome, StackCapabilities, StackLayerState, StackPushOutcome};
+use super::operation::OperationStatus;
+use super::recovery::{RecoveryEntry, RecoveryRestoreOutcome};
+use super::remote::{GitPushResult, GitPushTarget, PushRequest};
+use super::stack::{
+    PendingRestack, RestackOutcome, StackCapabilities, StackLayerState, StackPushOutcome,
+};
+use super::stage::{DiscardOutcome, DiscardPreview};
 use super::types::{
-    AheadBehind, ConflictSide, GitBlameLine, GitBranch, GitCommit, GitConflict, GitDiff,
-    GitFileChange, GitFileDiffStat, GitIdentity, GitRef, GitRemote, GitRepoState, GitStashEntry,
-    GitStatus, GitTag, GitWorktree, RebaseTodoEntry,
+    AheadBehind, ConflictSide, ConflictStages, GitBlameLine, GitBranch, GitCommit, GitConflict,
+    GitDiff, GitFileChange, GitFileDiffStat, GitIdentity, GitRef, GitReflogEntry, GitRemote,
+    GitRepoState, GitStashEntry, GitStatus, GitTag, GitWorktree, HeadExpectation, RebaseTodoEntry,
+    RepoSnapshot,
 };
 #[cfg(feature = "tauri-host")]
 use super::watcher::GitWatcherState;
 use super::{
-    blame, branch, commit, diff, diff_stat, history, interactive_rebase, merge, read, remote, repo,
-    reset, restore, sequencer, stack, stage, stash, status, tag, worktree,
+    blame, branch, commit, diff, diff_stat, history, interactive_rebase, merge, operation, read,
+    recovery, remote, repo, reset, restore, sequencer, stack, stage, stash, status, tag, worktree,
 };
 
 /// Run a synchronous git2 read on the blocking pool.
@@ -54,6 +63,44 @@ pub async fn git_status(repo_path: String) -> Result<GitStatus, GitError> {
     blocking("git_status", move || status::status(&repo_path)).await
 }
 
+/// What the Source Control view shows, in one read. Asked for separately, its
+/// parts describe different moments, and the worktrees are listed twice.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_snapshot(repo_path: String) -> Result<RepoSnapshot, GitError> {
+    let empty = |repo_state| RepoSnapshot {
+        repo_state,
+        status: None,
+        branches: Vec::new(),
+        stashes: Vec::new(),
+        conflicts: Vec::new(),
+        worktrees: Vec::new(),
+        stack_parents: Vec::new(),
+    };
+    let probe = repo_path.clone();
+    let repo_state = blocking("git_snapshot", move || Ok(read::repo_state(&probe))).await?;
+    if !repo_state.is_repo {
+        return Ok(empty(repo_state));
+    }
+    let path = repo_path.clone();
+    let read = blocking("git_snapshot", move || {
+        Ok(RepoSnapshot {
+            status: Some(status::status(&path)?),
+            branches: branch::list_branches(&path)?,
+            stashes: stash::list_stashes(&path)?,
+            conflicts: merge::list_conflicts(&path)?,
+            stack_parents: stack::parent_map(&path)?.into_iter().collect(),
+            ..empty(repo_state)
+        })
+    });
+    // A worktree list that could not be read costs the placements, as it does
+    // in `git_branches`, not the view.
+    let (read, worktrees) = tokio::join!(read, worktree::list(&repo_path));
+    let (mut snapshot, worktrees) = (read?, worktrees.unwrap_or_default());
+    snapshot.branches = branch::annotate_placements(snapshot.branches, &worktrees);
+    snapshot.worktrees = worktrees;
+    Ok(snapshot)
+}
+
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn git_diff_stat(repo_path: String) -> Result<Vec<GitFileDiffStat>, GitError> {
     blocking("git_diff_stat", move || diff_stat::diff_stat(&repo_path)).await
@@ -84,9 +131,10 @@ pub async fn git_diff_commit(
     repo_path: String,
     sha: String,
     path: String,
+    orig_path: Option<String>,
 ) -> Result<GitDiff, GitError> {
     blocking("git_diff_commit", move || {
-        diff::commit_file_diff(&repo_path, &sha, &path)
+        diff::commit_file_diff(&repo_path, &sha, &path, orig_path.as_deref())
     })
     .await
 }
@@ -132,8 +180,11 @@ pub async fn git_diff_refs_file(
 /// prompt input. Async (shells out via `exec`), so it is NOT wrapped in
 /// `blocking`.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_diff_staged_all(repo_path: String) -> Result<String, GitError> {
-    diff::staged_all_text(&repo_path).await
+pub async fn git_diff_staged_all(
+    repo_path: String,
+    max_bytes: Option<usize>,
+) -> Result<String, GitError> {
+    diff::staged_all_text(&repo_path, max_bytes).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -154,9 +205,17 @@ pub async fn git_file_history(
     repo_path: String,
     path: String,
     max_count: usize,
+    skip: Option<usize>,
+    start_ref: Option<String>,
 ) -> Result<Vec<GitCommit>, GitError> {
     blocking("git_file_history", move || {
-        history::log(&repo_path, max_count, 0, Some(&path))
+        history::log_from(
+            &repo_path,
+            max_count,
+            skip.unwrap_or(0),
+            Some(&path),
+            start_ref.as_deref(),
+        )
     })
     .await
 }
@@ -252,15 +311,64 @@ pub async fn git_discard(
     repo_path: String,
     paths: Vec<String>,
     hunk_patch: Option<String>,
-) -> Result<(), GitError> {
+    confirmed: Option<DiscardPreview>,
+) -> Result<DiscardOutcome, GitError> {
     match hunk_patch {
-        Some(patch) => stage::discard_hunk(&repo_path, &patch).await,
-        None => stage::discard(&repo_path, &paths).await,
+        Some(patch) => {
+            stage::discard_hunk(&repo_path, &patch).await?;
+            Ok(DiscardOutcome::default())
+        }
+        None => stage::discard(&repo_path, &paths, confirmed.as_ref()).await,
     }
 }
 
+/// What a discard of `paths`, or of every working-tree change, would touch.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_discard_all(repo_path: String, include_untracked: bool) -> Result<(), GitError> {
+pub async fn git_discard_preview(
+    repo_path: String,
+    paths: Option<Vec<String>>,
+) -> Result<DiscardPreview, GitError> {
+    blocking("git_discard_preview", move || {
+        stage::discard_preview(&repo_path, paths.as_deref())
+    })
+    .await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_recovery_list(repo_path: String) -> Result<Vec<RecoveryEntry>, GitError> {
+    blocking("git_recovery_list", move || recovery::list(&repo_path)).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_recovery_restore(
+    repo_path: String,
+    id: String,
+    paths: Option<Vec<String>>,
+) -> Result<RecoveryRestoreOutcome, GitError> {
+    recovery::restore(&repo_path, &id, paths).await
+}
+
+/// Where HEAD has been, newest first.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_reflog(repo_path: String, max: usize) -> Result<Vec<GitReflogEntry>, GitError> {
+    blocking("git_reflog", move || recovery::reflog(&repo_path, max)).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_recovery_drop(repo_path: String, id: String) -> Result<(), GitError> {
+    recovery::drop(&repo_path, &id).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_discard_all(
+    repo_path: String,
+    include_untracked: bool,
+    disposable: Option<bool>,
+) -> Result<DiscardOutcome, GitError> {
+    if disposable.unwrap_or(false) {
+        stage::discard_all_disposable(&repo_path).await?;
+        return Ok(DiscardOutcome::default());
+    }
     stage::discard_all(&repo_path, include_untracked).await
 }
 
@@ -270,13 +378,18 @@ pub async fn git_commit(
     message: String,
     amend: bool,
     signoff: bool,
+    expected: Option<HeadExpectation>,
 ) -> Result<String, GitError> {
-    commit::commit(&repo_path, &message, amend, signoff).await
+    commit::commit(&repo_path, &message, amend, signoff, expected.as_ref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_checkout_branch(repo_path: String, name: String) -> Result<(), GitError> {
-    branch::checkout(&repo_path, &name).await
+pub async fn git_checkout_branch(
+    repo_path: String,
+    name: String,
+    detach: Option<bool>,
+) -> Result<(), GitError> {
+    branch::checkout(&repo_path, &name, detach.unwrap_or(false)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -294,8 +407,9 @@ pub async fn git_delete_branch(
     repo_path: String,
     name: String,
     force: bool,
+    expected_oid: Option<String>,
 ) -> Result<(), GitError> {
-    branch::delete(&repo_path, &name, force).await
+    branch::delete(&repo_path, &name, force, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -339,6 +453,7 @@ pub async fn git_fetch(
     prune: bool,
     refspec: Option<String>,
     token: Option<repo::SecretToken>,
+    operation_id: Option<String>,
 ) -> Result<(), GitError> {
     if let Some(token) = token {
         // A credentialed fetch names exactly what it wants; there is no
@@ -359,7 +474,15 @@ pub async fn git_fetch(
             remote::fetch_revision(&repo_path, remote.as_deref().unwrap_or("origin"), &revision)
                 .await
         }
-        None => remote::fetch(&repo_path, remote.as_deref(), prune).await,
+        None => {
+            remote::fetch(
+                &repo_path,
+                remote.as_deref(),
+                prune,
+                operation_id.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -369,11 +492,38 @@ pub async fn git_pull(
     remote: Option<String>,
     branch: Option<String>,
     rebase: bool,
+    operation_id: Option<String>,
 ) -> Result<(), GitError> {
-    remote::pull(&repo_path, remote.as_deref(), branch.as_deref(), rebase).await
+    remote::pull(
+        &repo_path,
+        remote.as_deref(),
+        branch.as_deref(),
+        rebase,
+        operation_id.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_push_target(
+    repo_path: String,
+    remote: Option<String>,
+    branch: Option<String>,
+    set_upstream: Option<bool>,
+) -> Result<GitPushTarget, GitError> {
+    blocking("git_push_target", move || {
+        remote::push_target(
+            &repo_path,
+            remote.as_deref(),
+            branch.as_deref(),
+            set_upstream.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn git_push(
     repo_path: String,
     remote: Option<String>,
@@ -381,21 +531,48 @@ pub async fn git_push(
     set_upstream: bool,
     force_with_lease: bool,
     expected_remote_oid: Option<String>,
-) -> Result<(), GitError> {
-    remote::push_with_lease(
+    target: Option<GitPushTarget>,
+    operation_id: Option<String>,
+) -> Result<GitPushResult, GitError> {
+    remote::push(
         &repo_path,
-        remote.as_deref(),
-        branch.as_deref(),
-        set_upstream,
-        force_with_lease,
-        expected_remote_oid.as_deref(),
+        &PushRequest {
+            remote,
+            branch,
+            set_upstream,
+            force_with_lease,
+            expected_remote_oid,
+            confirmed: target,
+            operation: operation_id,
+        },
     )
     .await
 }
 
+/// Progress of the network operation that was started with this id.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_sync(repo_path: String) -> Result<AheadBehind, GitError> {
-    remote::sync(&repo_path).await
+pub async fn git_operation_status(
+    repo_path: String,
+    operation_id: String,
+) -> Result<Option<OperationStatus>, GitError> {
+    Ok(operation::status(&repo_path, &operation_id))
+}
+
+/// Stop it. What the operation did in the end is its own call's answer.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_operation_cancel(
+    repo_path: String,
+    operation_id: String,
+) -> Result<bool, GitError> {
+    Ok(operation::cancel(&repo_path, &operation_id))
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_sync(
+    repo_path: String,
+    operation_id: Option<String>,
+) -> Result<AheadBehind, GitError> {
+    remote::sync(&repo_path, operation_id.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -429,8 +606,13 @@ pub async fn git_push_tag(repo_path: String, remote: String, name: String) -> Re
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_reset(repo_path: String, mode: String, target: String) -> Result<(), GitError> {
-    reset::reset(&repo_path, &mode, &target).await
+pub async fn git_reset(
+    repo_path: String,
+    mode: String,
+    target: String,
+    expected: Option<HeadExpectation>,
+) -> Result<(), GitError> {
+    reset::reset(&repo_path, &mode, &target, expected.as_ref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -438,9 +620,18 @@ pub async fn git_restore(
     repo_path: String,
     paths: Vec<String>,
     staged: bool,
+    worktree: Option<bool>,
     source: Option<String>,
 ) -> Result<(), GitError> {
-    restore::restore(&repo_path, &paths, staged, source.as_deref()).await
+    restore::restore(
+        &repo_path,
+        &paths,
+        staged,
+        // Without `staged` the working tree is the only thing left to restore.
+        worktree.unwrap_or(!staged),
+        source.as_deref(),
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -531,8 +722,26 @@ pub async fn git_stack_push(
     repo_path: String,
     remote: String,
     branches: Vec<String>,
+    expected_heads: Option<BTreeMap<String, String>>,
 ) -> Result<StackPushOutcome, GitError> {
-    stack::push_stack(&repo_path, &remote, &branches).await
+    stack::push_stack(
+        &repo_path,
+        &remote,
+        &branches,
+        &expected_heads.unwrap_or_default(),
+    )
+    .await
+}
+
+/// The restack that stopped on a conflict and waits to be continued, if any.
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_stack_pending(repo_path: String) -> Result<Option<PendingRestack>, GitError> {
+    stack::pending_restack(&repo_path).await
+}
+
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_stack_cancel(repo_path: String) -> Result<(), GitError> {
+    stack::abandon_restack(&repo_path).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -551,14 +760,14 @@ pub async fn git_interactive_rebase(
     repo_path: String,
     base: String,
     entries: Vec<RebaseTodoEntry>,
-    expected_head: Option<String>,
+    expected: Option<HeadExpectation>,
     expected_base: Option<String>,
 ) -> Result<(), GitError> {
     interactive_rebase::run_checked(
         &repo_path,
         &base,
         &entries,
-        expected_head.as_deref(),
+        expected.as_ref(),
         expected_base.as_deref(),
     )
     .await
@@ -586,7 +795,7 @@ pub async fn git_stash_pop(
     index: usize,
     expected_oid: Option<String>,
 ) -> Result<(), GitError> {
-    stash::pop_checked(&repo_path, index, expected_oid.as_deref()).await
+    stash::pop(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -595,7 +804,7 @@ pub async fn git_stash_apply(
     index: usize,
     expected_oid: Option<String>,
 ) -> Result<(), GitError> {
-    stash::apply_checked(&repo_path, index, expected_oid.as_deref()).await
+    stash::apply(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -604,7 +813,7 @@ pub async fn git_stash_drop(
     index: usize,
     expected_oid: Option<String>,
 ) -> Result<(), GitError> {
-    stash::drop_checked(&repo_path, index, expected_oid.as_deref()).await
+    stash::drop(&repo_path, index, expected_oid.as_deref()).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -613,11 +822,12 @@ pub async fn git_resolve_conflict(
     path: String,
     merged_content: Option<String>,
     side: Option<ConflictSide>,
+    expected_stages: Option<ConflictStages>,
 ) -> Result<(), GitError> {
     if let Some(content) = merged_content {
-        merge::resolve_manual(&repo_path, &path, &content).await
+        merge::resolve_manual(&repo_path, &path, &content, expected_stages.as_ref()).await
     } else if let Some(side) = side {
-        merge::resolve_side(&repo_path, &path, side).await
+        merge::resolve_side(&repo_path, &path, side, expected_stages.as_ref()).await
     } else {
         Err(GitError::InvalidArgument(
             "git_resolve_conflict needs mergedContent or side".into(),
@@ -693,8 +903,12 @@ pub async fn git_set_identity(
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn git_ignore_add(repo_path: String, pattern: String) -> Result<(), GitError> {
-    repo::ignore_add(&repo_path, &pattern).await
+pub async fn git_ignore_add(
+    repo_path: String,
+    pattern: String,
+    is_path: Option<bool>,
+) -> Result<(), GitError> {
+    repo::ignore_add(&repo_path, &pattern, is_path.unwrap_or(false)).await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -764,6 +978,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_snapshot_says_what_the_single_reads_say() {
+        if !git_on_path() {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        run_git(&root, &["init", "-b", "main"]);
+        run_git(&root, &["config", "user.name", "T"]);
+        run_git(&root, &["config", "user.email", "t@e.com"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        run_git(&root, &["add", "a.txt"]);
+        run_git(&root, &["commit", "-m", "first"]);
+        run_git(&root, &["branch", "base"]);
+        run_git(&root, &["branch", "--set-upstream-to=base", "main"]);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        run_git(&root, &["stash"]);
+        std::fs::write(root.join("a.txt"), "three\n").unwrap();
+        run_git(&root, &["commit", "-am", "second"]);
+        std::fs::write(root.join("b.txt"), "new\n").unwrap();
+        let other = tmp.path().join("other");
+        run_git(
+            &root,
+            &["worktree", "add", "-b", "side", other.to_str().unwrap()],
+        );
+        run_git(&root, &["config", "branch.side.cognia-parent", "main"]);
+
+        let path = root.to_string_lossy().into_owned();
+        let snapshot = git_snapshot(path.clone()).await.unwrap();
+        assert_eq!(
+            snapshot.repo_state,
+            git_repo_state(path.clone()).await.unwrap()
+        );
+        assert_eq!(
+            snapshot.status,
+            Some(git_status(path.clone()).await.unwrap())
+        );
+        assert_eq!(snapshot.branches, git_branches(path.clone()).await.unwrap());
+        assert_eq!(
+            snapshot.stashes,
+            git_stash_list(path.clone()).await.unwrap()
+        );
+        assert_eq!(
+            snapshot.worktrees,
+            git_worktree_list(path.clone()).await.unwrap()
+        );
+        assert_eq!(snapshot.stack_parents, [("side".into(), "main".into())]);
+
+        assert_eq!(snapshot.worktrees.len(), 2);
+        let status = snapshot.status.unwrap();
+        assert_eq!((status.ahead, status.behind), (1, 0));
+        let side = snapshot.branches.iter().find(|b| b.name == "side").unwrap();
+        assert_eq!(side.tip_oid, status.head_oid);
+        assert!(side.checked_out_in.is_some());
+
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let empty = git_snapshot(plain.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert!(!empty.repo_state.is_repo);
+        assert_eq!(empty.status, None);
+    }
+
+    #[tokio::test]
     async fn blocking_maps_a_panic_to_command_failed() {
         // The blocking wrapper must turn a spawn_blocking panic into a typed
         // CommandFailed instead of unwinding the command task.
@@ -784,7 +1063,7 @@ mod tests {
     async fn resolve_conflict_without_content_or_side_is_invalid_argument() {
         // The third dispatch branch: neither mergedContent nor side provided
         // fails fast with InvalidArgument, before touching the repo.
-        let r = git_resolve_conflict("/nonexistent".into(), "f.txt".into(), None, None).await;
+        let r = git_resolve_conflict("/nonexistent".into(), "f.txt".into(), None, None, None).await;
         assert!(matches!(r, Err(GitError::InvalidArgument(_))));
     }
 

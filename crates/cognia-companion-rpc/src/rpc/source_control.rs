@@ -347,6 +347,8 @@ fn git_error_to_rpc(error: cognia_git::error::GitError) -> (StatusCode, Json<Rpc
         | GitError::PatchFailed(_)
         | GitError::NotARepo(_)
         | GitError::NotFound(_)
+        | GitError::TargetChanged(_)
+        | GitError::Cancelled
         | GitError::AuthRequired(_) => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -544,7 +546,7 @@ fn prepare_remote_args(
             object.insert("worktreePath".into(), Value::String(resolved));
             authorize_discovered_repository(&target)?;
         }
-        "git_repo_state" | "git_is_repo" => {
+        "git_repo_state" | "git_is_repo" | "git_snapshot" => {
             if cognia_git::read::repository_boundaries(&resolved).is_ok() {
                 authorize_discovered_repository(&target)?;
             }
@@ -578,6 +580,31 @@ fn relative_to_workspace(path: &str, target: &RemoteGitTarget) -> Option<String>
         .map(|relative| relative.to_string_lossy().replace('\\', "/"))
 }
 
+fn relative_root_dir(repo_state: &mut Value, target: &RemoteGitTarget) {
+    if let Some(root_dir) = repo_state.get("rootDir").and_then(Value::as_str) {
+        repo_state["rootDir"] = relative_to_workspace(root_dir, target)
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+    }
+}
+
+/// A worktree outside the workspace is not this device's to see.
+fn relative_worktrees(worktrees: &mut Value, target: &RemoteGitTarget) {
+    let entries = worktrees
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.get("path")?.as_str()?;
+            let relative = relative_to_workspace(path, target)?;
+            let mut entry = entry.clone();
+            entry["path"] = Value::String(relative);
+            Some(entry)
+        })
+        .collect();
+    *worktrees = Value::Array(entries);
+}
+
 fn sanitize_remote_result(name: &str, value: Value, target: &RemoteGitTarget) -> Value {
     if matches!(name, "git_clone" | "git_clone_guarded") {
         if let Some(workspace_ref) = &target.workspace_ref {
@@ -590,25 +617,12 @@ fn sanitize_remote_result(name: &str, value: Value, target: &RemoteGitTarget) ->
     }
     let mut value = value;
     if name == "git_repo_state" {
-        if let Some(root_dir) = value.get("rootDir").and_then(Value::as_str) {
-            value["rootDir"] = relative_to_workspace(root_dir, target)
-                .map(Value::String)
-                .unwrap_or(Value::Null);
-        }
+        relative_root_dir(&mut value, target);
     } else if name == "git_worktree_list" {
-        let entries = value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.get("path")?.as_str()?;
-                let relative = relative_to_workspace(path, target)?;
-                let mut entry = entry.clone();
-                entry["path"] = Value::String(relative);
-                Some(entry)
-            })
-            .collect();
-        value = Value::Array(entries);
+        relative_worktrees(&mut value, target);
+    } else if name == "git_snapshot" {
+        relative_root_dir(&mut value["repoState"], target);
+        relative_worktrees(&mut value["worktrees"], target);
     } else if name == "git_remotes" {
         if let Some(remotes) = value.as_array_mut() {
             for remote in remotes {
@@ -619,6 +633,19 @@ fn sanitize_remote_result(name: &str, value: Value, target: &RemoteGitTarget) ->
                         }
                     }
                 }
+            }
+        }
+    }
+    // The same address, in a push target.
+    let shown = match name {
+        "git_push_target" => Some("/url"),
+        "git_push" => Some("/target/url"),
+        _ => None,
+    };
+    if let Some(shown) = shown {
+        if let Some(url) = value.pointer_mut(shown) {
+            if url.as_str().is_some_and(is_local_remote_url) {
+                *url = Value::String("local://redacted".into());
             }
         }
     }
@@ -659,6 +686,7 @@ fn sanitize_value(value: Value, target: &RemoteGitTarget) -> Value {
 pub(super) const COMMANDS: &[&str] = &[
     "git_is_repo",
     "git_repo_state",
+    "git_snapshot",
     "git_status",
     "git_diff_stat",
     "git_diff_file",
@@ -674,6 +702,11 @@ pub(super) const COMMANDS: &[&str] = &[
     "git_unstage",
     "git_discard",
     "git_discard_all",
+    "git_discard_preview",
+    "git_recovery_list",
+    "git_reflog",
+    "git_recovery_restore",
+    "git_recovery_drop",
     "git_commit",
     "git_checkout_branch",
     "git_create_branch",
@@ -682,7 +715,10 @@ pub(super) const COMMANDS: &[&str] = &[
     "git_fetch",
     "git_pull",
     "git_push",
+    "git_push_target",
     "git_sync",
+    "git_operation_status",
+    "git_operation_cancel",
     "git_stash_push",
     "git_stash_pop",
     "git_stash_apply",
@@ -736,6 +772,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "git_stack_history",
     "git_stack_revert",
     "git_stack_push",
+    "git_stack_pending",
+    "git_stack_cancel",
     "git_workspace_list",
 ];
 
@@ -793,6 +831,13 @@ pub(super) async fn dispatch(
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
         }
+        "git_snapshot" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_snapshot(repo_path)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
         "git_diff_stat" => {
             let repo_path: String = required(&args, "repoPath")?;
             cognia_git::commands::git_diff_stat(repo_path)
@@ -821,7 +866,8 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let sha: String = required(&args, "sha")?;
             let path: String = required(&args, "path")?;
-            cognia_git::commands::git_diff_commit(repo_path, sha, path)
+            let orig_path: Option<String> = optional(&args, "origPath")?;
+            cognia_git::commands::git_diff_commit(repo_path, sha, path, orig_path)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
@@ -848,7 +894,9 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let path: String = required(&args, "path")?;
             let max_count: usize = required(&args, "maxCount")?;
-            cognia_git::commands::git_file_history(repo_path, path, max_count)
+            let skip: Option<usize> = optional(&args, "skip")?;
+            let start_ref: Option<String> = optional(&args, "startRef")?;
+            cognia_git::commands::git_file_history(repo_path, path, max_count, skip, start_ref)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
@@ -903,7 +951,49 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let paths: Vec<String> = required(&args, "paths")?;
             let hunk_patch: Option<String> = optional(&args, "hunkPatch")?;
-            cognia_git::commands::git_discard(repo_path, paths, hunk_patch)
+            let confirmed: Option<cognia_git::stage::DiscardPreview> =
+                optional(&args, "confirmed")?;
+            cognia_git::commands::git_discard(repo_path, paths, hunk_patch, confirmed)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_discard_preview" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let paths: Option<Vec<String>> = optional(&args, "paths")?;
+            cognia_git::commands::git_discard_preview(repo_path, paths)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_recovery_list" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_recovery_list(repo_path)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_reflog" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let max: usize = required(&args, "max")?;
+            cognia_git::commands::git_reflog(repo_path, max)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_recovery_restore" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let id: String = required(&args, "id")?;
+            let paths: Option<Vec<String>> = optional(&args, "paths")?;
+            cognia_git::commands::git_recovery_restore(repo_path, id, paths)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_recovery_drop" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let id: String = required(&args, "id")?;
+            cognia_git::commands::git_recovery_drop(repo_path, id)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -911,17 +1001,19 @@ pub(super) async fn dispatch(
         "git_discard_all" => {
             let repo_path: String = required(&args, "repoPath")?;
             let include_untracked: bool = required(&args, "includeUntracked")?;
-            cognia_git::commands::git_discard_all(repo_path, include_untracked)
+            let disposable: Option<bool> = optional(&args, "disposable")?;
+            cognia_git::commands::git_discard_all(repo_path, include_untracked, disposable)
                 .await
-                .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
+                .and_then(to_json)
         }
         "git_commit" => {
             let repo_path: String = required(&args, "repoPath")?;
             let message: String = required(&args, "message")?;
             let amend: bool = required(&args, "amend")?;
             let signoff: bool = required(&args, "signoff")?;
-            cognia_git::commands::git_commit(repo_path, message, amend, signoff)
+            let expected: Option<cognia_git::types::HeadExpectation> = optional(&args, "expected")?;
+            cognia_git::commands::git_commit(repo_path, message, amend, signoff, expected)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
@@ -929,7 +1021,8 @@ pub(super) async fn dispatch(
         "git_checkout_branch" => {
             let repo_path: String = required(&args, "repoPath")?;
             let name: String = required(&args, "name")?;
-            cognia_git::commands::git_checkout_branch(repo_path, name)
+            let detach: Option<bool> = optional(&args, "detach")?;
+            cognia_git::commands::git_checkout_branch(repo_path, name, detach)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -948,7 +1041,8 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let name: String = required(&args, "name")?;
             let force: bool = required(&args, "force")?;
-            cognia_git::commands::git_delete_branch(repo_path, name, force)
+            let expected_oid: Option<String> = optional(&args, "expectedOid")?;
+            cognia_git::commands::git_delete_branch(repo_path, name, force, expected_oid)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -975,7 +1069,8 @@ pub(super) async fn dispatch(
                 };
                 authorize_configured_remotes(&repo_path, effective, target)?;
             }
-            cognia_git::commands::git_fetch(repo_path, remote, prune, refspec, token)
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            cognia_git::commands::git_fetch(repo_path, remote, prune, refspec, token, operation_id)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -988,7 +1083,8 @@ pub(super) async fn dispatch(
             if let Some(target) = remote_target.as_ref() {
                 authorize_configured_remotes(&repo_path, remote.as_deref(), target)?;
             }
-            cognia_git::commands::git_pull(repo_path, remote, branch, rebase)
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            cognia_git::commands::git_pull(repo_path, remote, branch, rebase, operation_id)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -1000,8 +1096,14 @@ pub(super) async fn dispatch(
             let set_upstream: bool = optional(&args, "setUpstream")?.unwrap_or(false);
             let force_with_lease: bool = optional(&args, "forceWithLease")?.unwrap_or(false);
             let expected_remote_oid: Option<String> = optional(&args, "expectedRemoteOid")?;
+            let confirmed: Option<cognia_git::remote::GitPushTarget> = optional(&args, "target")?;
+            let operation_id: Option<String> = optional(&args, "operationId")?;
             if let Some(target) = remote_target.as_ref() {
-                authorize_configured_remotes(&repo_path, remote.as_deref(), target)?;
+                let writes_to = confirmed
+                    .as_ref()
+                    .map(|confirmed| confirmed.remote.as_str())
+                    .or(remote.as_deref());
+                authorize_configured_remotes(&repo_path, writes_to, target)?;
             }
             cognia_git::commands::git_push(
                 repo_path,
@@ -1010,17 +1112,46 @@ pub(super) async fn dispatch(
                 set_upstream,
                 force_with_lease,
                 expected_remote_oid,
+                confirmed,
+                operation_id,
             )
             .await
-            .map(|_| Value::Null)
             .map_err(git_error_to_rpc)
+            .and_then(to_json)
+        }
+        "git_push_target" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let remote: Option<String> = optional(&args, "remote")?;
+            let branch: Option<String> = optional(&args, "branch")?;
+            let set_upstream: Option<bool> = optional(&args, "setUpstream")?;
+            cognia_git::commands::git_push_target(repo_path, remote, branch, set_upstream)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_operation_status" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let operation_id: String = required(&args, "operationId")?;
+            cognia_git::commands::git_operation_status(repo_path, operation_id)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_operation_cancel" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            let operation_id: String = required(&args, "operationId")?;
+            cognia_git::commands::git_operation_cancel(repo_path, operation_id)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
         }
         "git_sync" => {
             let repo_path: String = required(&args, "repoPath")?;
             if let Some(target) = remote_target.as_ref() {
                 authorize_configured_remotes(&repo_path, None, target)?;
             }
-            cognia_git::commands::git_sync(repo_path)
+            let operation_id: Option<String> = optional(&args, "operationId")?;
+            cognia_git::commands::git_sync(repo_path, operation_id)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
@@ -1067,10 +1198,18 @@ pub(super) async fn dispatch(
             let path: String = required(&args, "path")?;
             let merged_content: Option<String> = optional(&args, "mergedContent")?;
             let side: Option<cognia_git::types::ConflictSide> = optional(&args, "side")?;
-            cognia_git::commands::git_resolve_conflict(repo_path, path, merged_content, side)
-                .await
-                .map(|_| Value::Null)
-                .map_err(git_error_to_rpc)
+            let expected_stages: Option<cognia_git::types::ConflictStages> =
+                optional(&args, "expectedStages")?;
+            cognia_git::commands::git_resolve_conflict(
+                repo_path,
+                path,
+                merged_content,
+                side,
+                expected_stages,
+            )
+            .await
+            .map(|_| Value::Null)
+            .map_err(git_error_to_rpc)
         }
         "git_merge_abort" => {
             let repo_path: String = required(&args, "repoPath")?;
@@ -1101,7 +1240,8 @@ pub(super) async fn dispatch(
         }
         "git_diff_staged_all" => {
             let repo_path: String = required(&args, "repoPath")?;
-            cognia_git::commands::git_diff_staged_all(repo_path)
+            let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
+            cognia_git::commands::git_diff_staged_all(repo_path, max_bytes)
                 .await
                 .map(Value::String)
                 .map_err(git_error_to_rpc)
@@ -1173,7 +1313,7 @@ pub(super) async fn dispatch(
             let hook_context: Option<
                 cognia_task_workspace_host::host_surface::ManualWorktreeHookContext,
             > = optional(&args, "hookContext")?;
-            cognia_task_workspace_host::host_surface::git_worktree_remove_checked(
+            cognia_task_workspace_host::host_surface::git_worktree_remove(
                 repo_path,
                 path,
                 force,
@@ -1254,7 +1394,8 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let mode: String = required(&args, "mode")?;
             let target: String = required(&args, "target")?;
-            cognia_git::commands::git_reset(repo_path, mode, target)
+            let expected: Option<cognia_git::types::HeadExpectation> = optional(&args, "expected")?;
+            cognia_git::commands::git_reset(repo_path, mode, target, expected)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -1263,8 +1404,9 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let paths: Vec<String> = required(&args, "paths")?;
             let staged: bool = required(&args, "staged")?;
+            let worktree: Option<bool> = optional(&args, "worktree")?;
             let source: Option<String> = optional(&args, "source")?;
-            cognia_git::commands::git_restore(repo_path, paths, staged, source)
+            cognia_git::commands::git_restore(repo_path, paths, staged, worktree, source)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -1311,13 +1453,13 @@ pub(super) async fn dispatch(
             let repo_path: String = required(&args, "repoPath")?;
             let base: String = required(&args, "base")?;
             let entries: Vec<cognia_git::types::RebaseTodoEntry> = required(&args, "entries")?;
-            let expected_head: Option<String> = optional(&args, "expectedHead")?;
+            let expected: Option<cognia_git::types::HeadExpectation> = optional(&args, "expected")?;
             let expected_base: Option<String> = optional(&args, "expectedBase")?;
             cognia_git::commands::git_interactive_rebase(
                 repo_path,
                 base,
                 entries,
-                expected_head,
+                expected,
                 expected_base,
             )
             .await
@@ -1384,7 +1526,8 @@ pub(super) async fn dispatch(
         "git_ignore_add" => {
             let repo_path: String = required(&args, "repoPath")?;
             let pattern: String = required(&args, "pattern")?;
-            cognia_git::commands::git_ignore_add(repo_path, pattern)
+            let is_path: Option<bool> = optional(&args, "isPath")?;
+            cognia_git::commands::git_ignore_add(repo_path, pattern, is_path)
                 .await
                 .map(|_| Value::Null)
                 .map_err(git_error_to_rpc)
@@ -1483,10 +1626,26 @@ pub(super) async fn dispatch(
             if let Some(target) = remote_target.as_ref() {
                 authorize_configured_remotes(&repo_path, Some(&remote), target)?;
             }
-            cognia_git::commands::git_stack_push(repo_path, remote, branches)
+            let expected_heads: Option<std::collections::BTreeMap<String, String>> =
+                optional(&args, "expectedHeads")?;
+            cognia_git::commands::git_stack_push(repo_path, remote, branches, expected_heads)
                 .await
                 .map_err(git_error_to_rpc)
                 .and_then(to_json)
+        }
+        "git_stack_pending" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_stack_pending(repo_path)
+                .await
+                .map_err(git_error_to_rpc)
+                .and_then(to_json)
+        }
+        "git_stack_cancel" => {
+            let repo_path: String = required(&args, "repoPath")?;
+            cognia_git::commands::git_stack_cancel(repo_path)
+                .await
+                .map(|_| Value::Null)
+                .map_err(git_error_to_rpc)
         }
         "git_workspace_list" => {
             let account_id = account_id

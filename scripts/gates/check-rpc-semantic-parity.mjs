@@ -115,6 +115,28 @@ export const HOST_CHOSEN_PARAMS = {
     "path to the Node binary used to launch the extension host sidecar",
   "plugin_endpoint_sign_in.helper_path":
     "path to the sign-in helper that the host runs (crates/cognia-companion-rpc/src/mcp_oauth/endpoint.rs)",
+  "mcp_oauth_authenticate.helper_path": "same sign-in helper as plugin_endpoint_sign_in",
+  "mcp_oauth_refresh.helper_path": "same sign-in helper as plugin_endpoint_sign_in",
+}
+
+/**
+ * A device never sends a host path. Where its schema takes a `workspaceId`,
+ * `prepare_remote_args` resolves that and a relative path into these.
+ */
+const DEVICE_ADDRESSED_PARAMS = new Set([
+  "repo_path",
+  "worktree_path",
+  "git_init.path",
+  "git_clone.destination",
+  "git_clone_guarded.destination",
+  "git_worktree_add.path",
+  "git_worktree_remove.path",
+])
+
+/** Arguments a paired device may not send, with the reason. */
+export const DEVICE_WITHHELD_PARAMS = {
+  "git_fetch.token":
+    "a credential for one host-chosen ref; the host's own git credentials serve a device's fetch",
 }
 
 /**
@@ -397,7 +419,9 @@ export function normalizeField(name) {
 
 /**
  * Every `#[tauri::command]` in one file, with its real (non-injected) wire
- * parameters. Pure.
+ * parameters. Pure. A library crate writes the attribute as
+ * `#[cfg_attr(feature = "tauri-host", tauri::command)]` (ADR-0196), which is
+ * the same command.
  *
  * @param {string} rawSource
  * @param {string} file repo-relative path, for reporting
@@ -406,7 +430,7 @@ export function normalizeField(name) {
 export function parseTauriCommands(rawSource, file) {
   const source = stripRustComments(rawSource)
   const out = []
-  const attrRe = /#\[tauri::command[^\]]*\]/g
+  const attrRe = /#\[(?:cfg_attr\([^\]]*?,\s*)?tauri::command\b[^\]]*\]/g
   let attr
   while ((attr = attrRe.exec(source)) !== null) {
     const after = source.slice(attr.index + attr[0].length)
@@ -711,7 +735,8 @@ function insideNestedBlock(body, index) {
  * @returns {boolean}
  */
 export function consumesWholeArgs(body) {
-  const callRe = /\b([A-Za-z_][\w:]*)\s*(?:::<[^>]*>)?\s*\(([^()]*)\)/g
+  // An empty call inside the list, as in `from_value(args.clone())`, is allowed.
+  const callRe = /\b([A-Za-z_][\w:]*)\s*(?:::<[^>]*>)?\s*\(((?:[^()]|\(\s*\))*)\)/g
   for (const [, fn, argList] of body.matchAll(callRe)) {
     // The field readers also receive `&args`, but they name a single field —
     // they are the opposite of a whole-blob hand-off.
@@ -1209,6 +1234,34 @@ export function analyze(input) {
         "schema-missing-params",
         `contract inputSchema omits ${missing.map((p) => `\`${p.name}\``).join(", ")} — ` +
           `and the schema is ENFORCED at runtime, so sending them is a 422`
+      )
+    }
+  }
+
+  // --- 2b. The same, for what a paired device may send ---------------------
+  // A device's request is checked against the device-plane overlay, not the
+  // catalog entry compared above. Ten git commands had grown arguments there
+  // and nowhere else, so the desktop worked and every device got a 422.
+  for (const [name, schema] of devicePlaneOverrides) {
+    const tauri = tauriCommands.get(name)
+    if (!tauri || tauri.params.length === 0) continue
+    const arm = arms.get(name)
+    if (arm && (isBridgeArm(arm.body) || consumesWholeArgs(arm.body))) continue
+    const accepted = new Set([...acceptedPropertyNames(schema)].map(normalizeField))
+    if (accepted.size === 0) continue // opaque
+    const addressed = (param) =>
+      accepted.has(normalizeField("workspaceId")) &&
+      (DEVICE_ADDRESSED_PARAMS.has(param) || DEVICE_ADDRESSED_PARAMS.has(`${name}.${param}`))
+    const missing = tauri.params
+      .filter((p) => !accepted.has(normalizeField(p.name)))
+      .filter((p) => !addressed(p.name) && !isHostChosen(name, p.name))
+      .filter((p) => !Object.hasOwn(DEVICE_WITHHELD_PARAMS, `${name}.${p.name}`))
+    if (missing.length > 0) {
+      add(
+        name,
+        "device-schema-missing-params",
+        `the device-plane schema omits ${missing.map((p) => `\`${p.name}\``).join(", ")} — ` +
+          `a paired device that sends them gets a 422`
       )
     }
   }

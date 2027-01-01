@@ -36895,6 +36895,8 @@ paths:
               properties:
                 name:
                   type: string
+                detach:
+                  type: boolean
                 workspaceId:
                   type: string
                   minLength: 1
@@ -37336,6 +37338,21 @@ paths:
                   type: boolean
                 signoff:
                   type: boolean
+                expected:
+                  type: object
+                  required:
+                    - branch
+                    - head
+                  properties:
+                    branch:
+                      type:
+                        - string
+                        - "null"
+                    head:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -37851,6 +37868,10 @@ paths:
                   type: string
                 force:
                   type: boolean
+                expectedOid:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38022,6 +38043,10 @@ paths:
                   type: string
                 path:
                   type: string
+                origPath:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38105,6 +38130,12 @@ paths:
                 path:
                   type: string
                 staged:
+                  type: boolean
+                origPath:
+                  type:
+                    - string
+                    - "null"
+                includeFullContent:
                   type: boolean
                 workspaceId:
                   type: string
@@ -38193,6 +38224,10 @@ paths:
                   type: string
                 path:
                   type: string
+                origPath:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38355,6 +38390,9 @@ paths:
               required:
                 - workspaceId
               properties:
+                maxBytes:
+                  type: integer
+                  minimum: 0
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38524,6 +38562,46 @@ paths:
                   type:
                     - string
                     - "null"
+                confirmed:
+                  type: object
+                  required:
+                    - expected
+                    - targets
+                  properties:
+                    expected:
+                      type: object
+                      required:
+                        - branch
+                        - head
+                      properties:
+                        branch:
+                          type:
+                            - string
+                            - "null"
+                        head:
+                          type:
+                            - string
+                            - "null"
+                      additionalProperties: false
+                    targets:
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - path
+                          - tracked
+                          - stamp
+                        properties:
+                          path:
+                            type: string
+                          tracked:
+                            type: boolean
+                          stamp:
+                            type:
+                              - string
+                              - "null"
+                        additionalProperties: false
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38552,7 +38630,7 @@ paths:
                     type: string
                     format: uuid
                   result:
-                    $ref: "#/components/schemas/NullResult"
+                    $ref: "#/components/schemas/GitDiscardOutcome"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -38610,6 +38688,8 @@ paths:
               properties:
                 includeUntracked:
                   type: boolean
+                disposable:
+                  type: boolean
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38638,7 +38718,7 @@ paths:
                     type: string
                     format: uuid
                   result:
-                    $ref: "#/components/schemas/NullResult"
+                    $ref: "#/components/schemas/GitDiscardOutcome"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -38672,6 +38752,88 @@ paths:
       security:
         - dpopAccess: []
       x-cognia-response-schema-source: contract
+  /api/_rpc/git_discard_preview:
+    post:
+      operationId: publicRpcGitDiscardPreview
+      tags:
+        - rpc-dispatch
+      summary: git_discard_preview (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+              properties:
+                paths:
+                  type: array
+                  items:
+                    type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitDiscardPreview"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
   /api/_rpc/git_fetch:
     post:
       operationId: publicRpcGitFetch
@@ -38702,6 +38864,10 @@ paths:
                 refspec:
                   type: string
                   pattern: ^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$
+                operationId:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38787,6 +38953,13 @@ paths:
                   type: string
                 maxCount:
                   type: integer
+                skip:
+                  type: integer
+                  minimum: 0
+                startRef:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -38950,6 +39123,8 @@ paths:
               properties:
                 pattern:
                   type: string
+                isPath:
+                  type: boolean
                 workspaceId:
                   type: string
                   minLength: 1
@@ -39126,6 +39301,25 @@ paths:
                     type: object
                     additionalProperties: {}
                     example: {}
+                expected:
+                  type: object
+                  required:
+                    - branch
+                    - head
+                  properties:
+                    branch:
+                      type:
+                        - string
+                        - "null"
+                    head:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
+                expectedBase:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -39289,6 +39483,10 @@ paths:
                   type: integer
                 skip:
                   type: integer
+                startRef:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -39519,6 +39717,169 @@ paths:
       security:
         - dpopAccess: []
       x-cognia-response-schema-source: contract
+  /api/_rpc/git_operation_cancel:
+    post:
+      operationId: publicRpcGitOperationCancel
+      tags:
+        - rpc-dispatch
+      summary: git_operation_cancel (git.write)
+      description: "Device-reachable write command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - operationId
+                - workspaceId
+              properties:
+                operationId:
+                  type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/BooleanResult"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_operation_status:
+    post:
+      operationId: publicRpcGitOperationStatus
+      tags:
+        - rpc-dispatch
+      summary: git_operation_status (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - operationId
+                - workspaceId
+              properties:
+                operationId:
+                  type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitOperationStatusOrNull"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
   /api/_rpc/git_pull:
     post:
       operationId: publicRpcGitPull
@@ -39550,6 +39911,10 @@ paths:
                     - "null"
                 rebase:
                   type: boolean
+                operationId:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -39645,6 +40010,44 @@ paths:
                   type: boolean
                 forceWithLease:
                   type: boolean
+                expectedRemoteOid:
+                  type:
+                    - string
+                    - "null"
+                target:
+                  type: object
+                  required:
+                    - remote
+                    - url
+                    - remoteId
+                    - branch
+                    - sourceOid
+                    - targetRef
+                    - remoteOid
+                  properties:
+                    remote:
+                      type: string
+                    url:
+                      type: string
+                    remoteId:
+                      type: string
+                    branch:
+                      type:
+                        - string
+                        - "null"
+                    sourceOid:
+                      type: string
+                    targetRef:
+                      type: string
+                    remoteOid:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
+                operationId:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -39673,7 +40076,7 @@ paths:
                     type: string
                     format: uuid
                   result:
-                    $ref: "#/components/schemas/NullResult"
+                    $ref: "#/components/schemas/GitPushResult"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -39795,6 +40198,94 @@ paths:
           $ref: "#/components/responses/RpcProblem503"
       security:
         - dpopAccess: []
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_push_target:
+    post:
+      operationId: publicRpcGitPushTarget
+      tags:
+        - rpc-dispatch
+      summary: git_push_target (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+              properties:
+                remote:
+                  type:
+                    - string
+                    - "null"
+                branch:
+                  type:
+                    - string
+                    - "null"
+                setUpstream:
+                  type: boolean
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitPushTarget"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
       x-cognia-response-schema-source: contract
   /api/_rpc/git_read_blob_at_ref:
     post:
@@ -40016,6 +40507,342 @@ paths:
                     format: uuid
                   result:
                     $ref: "#/components/schemas/GitCommitList"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_recovery_drop:
+    post:
+      operationId: publicRpcGitRecoveryDrop
+      tags:
+        - rpc-dispatch
+      summary: git_recovery_drop (git.write)
+      description: "Device-reachable write command. Risk: high; approval: interactive."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+                - workspaceId
+                - adminLease
+              properties:
+                id:
+                  type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+                adminLease:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/NullResult"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_recovery_list:
+    post:
+      operationId: publicRpcGitRecoveryList
+      tags:
+        - rpc-dispatch
+      summary: git_recovery_list (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitRecoveryEntryList"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_recovery_restore:
+    post:
+      operationId: publicRpcGitRecoveryRestore
+      tags:
+        - rpc-dispatch
+      summary: git_recovery_restore (git.write)
+      description: "Device-reachable write command. Risk: high; approval: interactive."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+                - workspaceId
+                - adminLease
+              properties:
+                id:
+                  type: string
+                paths:
+                  type: array
+                  items:
+                    type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+                adminLease:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitRecoveryRestoreOutcome"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_reflog:
+    post:
+      operationId: publicRpcGitReflog
+      tags:
+        - rpc-dispatch
+      summary: git_reflog (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+                - max
+              properties:
+                max:
+                  type: integer
+                  minimum: 0
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitReflogEntryList"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -40577,6 +41404,21 @@ paths:
                   type: string
                 target:
                   type: string
+                expected:
+                  type: object
+                  required:
+                    - branch
+                    - head
+                  properties:
+                    branch:
+                      type:
+                        - string
+                        - "null"
+                    head:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -40674,6 +41516,26 @@ paths:
                   enum:
                     - ours
                     - theirs
+                expectedStages:
+                  type: object
+                  required:
+                    - ours
+                    - theirs
+                    - base
+                  properties:
+                    ours:
+                      type:
+                        - string
+                        - "null"
+                    theirs:
+                      type:
+                        - string
+                        - "null"
+                    base:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -40769,6 +41631,8 @@ paths:
                   type:
                     - string
                     - "null"
+                worktree:
+                  type: boolean
                 workspaceId:
                   type: string
                   minLength: 1
@@ -41176,6 +42040,167 @@ paths:
       security:
         - dpopAccess: []
       x-cognia-response-schema-source: contract
+  /api/_rpc/git_snapshot:
+    post:
+      operationId: publicRpcGitSnapshot
+      tags:
+        - rpc-dispatch
+      summary: git_snapshot (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitRepoSnapshot"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
+  /api/_rpc/git_stack_cancel:
+    post:
+      operationId: publicRpcGitStackCancel
+      tags:
+        - rpc-dispatch
+      summary: git_stack_cancel (git.write)
+      description: "Device-reachable write command. Risk: high; approval: interactive."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+                - adminLease
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+                adminLease:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/NullResult"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
   /api/_rpc/git_stack_capabilities:
     post:
       operationId: publicRpcGitStackCapabilities
@@ -41414,6 +42439,84 @@ paths:
       parameters:
         - $ref: "#/components/parameters/DpopProof"
       x-cognia-response-schema-source: contract
+  /api/_rpc/git_stack_pending:
+    post:
+      operationId: publicRpcGitStackPending
+      tags:
+        - rpc-dispatch
+      summary: git_stack_pending (workspace.read)
+      description: "Device-reachable read command. Risk: low; approval: none."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workspaceId
+              properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                relativePath:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    $ref: "#/components/schemas/GitPendingRestackOrNull"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      parameters:
+        - $ref: "#/components/parameters/DpopProof"
+      x-cognia-response-schema-source: contract
   /api/_rpc/git_stack_push:
     post:
       operationId: publicRpcGitStackPush
@@ -41445,6 +42548,11 @@ paths:
                   items:
                     type: string
                   example: []
+                expectedHeads:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  example: {}
                 workspaceId:
                   type: string
                   minLength: 1
@@ -41976,6 +43084,10 @@ paths:
               properties:
                 index:
                   type: integer
+                expectedOid:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -42062,6 +43174,10 @@ paths:
               properties:
                 index:
                   type: integer
+                expectedOid:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -42226,6 +43342,10 @@ paths:
               properties:
                 index:
                   type: integer
+                expectedOid:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -42478,6 +43598,10 @@ paths:
                 - workspaceId
                 - adminLease
               properties:
+                operationId:
+                  type:
+                    - string
+                    - "null"
                 workspaceId:
                   type: string
                   minLength: 1
@@ -42811,6 +43935,31 @@ paths:
                   type:
                     - string
                     - "null"
+                hookContext:
+                  type: object
+                  required: []
+                  properties:
+                    sessionId:
+                      type:
+                        - string
+                        - "null"
+                    source:
+                      type:
+                        - string
+                        - "null"
+                    ownerType:
+                      type:
+                        - string
+                        - "null"
+                    ownerRef:
+                      type:
+                        - string
+                        - "null"
+                    reason:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -43154,6 +44303,35 @@ paths:
                   type:
                     - string
                     - "null"
+                expectedBranchOid:
+                  type:
+                    - string
+                    - "null"
+                hookContext:
+                  type: object
+                  required: []
+                  properties:
+                    sessionId:
+                      type:
+                        - string
+                        - "null"
+                    source:
+                      type:
+                        - string
+                        - "null"
+                    ownerType:
+                      type:
+                        - string
+                        - "null"
+                    ownerRef:
+                      type:
+                        - string
+                        - "null"
+                    reason:
+                      type:
+                        - string
+                        - "null"
+                  additionalProperties: false
                 workspaceId:
                   type: string
                   minLength: 1
@@ -93287,6 +94465,7 @@ components:
           - git_diff_stat
           - git_discard
           - git_discard_all
+          - git_discard_preview
           - git_fetch
           - git_file_history
           - git_identity
@@ -93297,12 +94476,19 @@ components:
           - git_log
           - git_merge
           - git_merge_abort
+          - git_operation_cancel
+          - git_operation_status
           - git_pull
           - git_push
           - git_push_tag
+          - git_push_target
           - git_read_blob_at_ref
           - git_rebase
           - git_rebase_commits
+          - git_recovery_drop
+          - git_recovery_list
+          - git_recovery_restore
+          - git_reflog
           - git_refs
           - git_remote_add
           - git_remote_remove
@@ -93316,9 +94502,12 @@ components:
           - git_sequencer_abort
           - git_sequencer_continue
           - git_set_identity
+          - git_snapshot
+          - git_stack_cancel
           - git_stack_capabilities
           - git_stack_history
           - git_stack_parents
+          - git_stack_pending
           - git_stack_push
           - git_stack_restack
           - git_stack_revert
@@ -102594,6 +103783,7 @@ components:
         - name
         - isCurrent
         - isRemote
+        - tipOid
         - upstream
         - ahead
         - behind
@@ -102620,6 +103810,10 @@ components:
             - "null"
         checkoutLocked:
           type: boolean
+        tipOid:
+          type:
+            - string
+            - "null"
       additionalProperties: false
     GitFileChangeList:
       type: array
@@ -102647,6 +103841,9 @@ components:
           type: boolean
         group:
           $ref: "#/components/schemas/GitStatusGroup"
+        stamp:
+          type: string
+          description: Changes whenever this row's diff could; absent when that is not known.
       additionalProperties: false
     GitFileStatus:
       type: string
@@ -102680,6 +103877,7 @@ components:
         - theirsState
         - baseState
         - isBinary
+        - stages
       properties:
         path:
           type: string
@@ -102699,6 +103897,8 @@ components:
           $ref: "#/components/schemas/ConflictSideState"
         isBinary:
           type: boolean
+        stages:
+          $ref: "#/components/schemas/GitConflictStages"
       additionalProperties: false
     ConflictSideState:
       type: string
@@ -102737,6 +103937,7 @@ components:
         - hunks
         - isBinary
         - contentOmitted
+        - hunksTruncated
       properties:
         path:
           type: string
@@ -102752,7 +103953,10 @@ components:
           type: boolean
         contentOmitted:
           type: boolean
-          description: Both full texts were too large and were left out; the hunks are complete.
+          description: Both full texts were too large and were left out.
+        hunksTruncated:
+          type: boolean
+          description: The hunks end early. A hunk that was cut has an empty patch and cannot be staged.
       additionalProperties: false
       description: Rust never sends `language`; the renderer derives it from the path extension after receipt.
     GitHunk:
@@ -102981,12 +104185,20 @@ components:
       required:
         - pushed
         - forceIfIncludes
+        - unchanged
+        - atomic
       properties:
         pushed:
           type: array
           items:
             type: string
         forceIfIncludes:
+          type: boolean
+        unchanged:
+          type: array
+          items:
+            type: string
+        atomic:
           type: boolean
       additionalProperties: false
     GitRestackOutcome:
@@ -103084,6 +104296,7 @@ components:
         - message
         - branch
         - oid
+        - untrackedOid
       properties:
         index:
           type: integer
@@ -103095,6 +104308,10 @@ components:
             - "null"
         oid:
           type: string
+        untrackedOid:
+          type:
+            - string
+            - "null"
       additionalProperties: false
     GitStatus:
       type: object
@@ -103109,6 +104326,7 @@ components:
         - merge
         - isRebasing
         - isMerging
+        - headOid
       properties:
         branch:
           type:
@@ -103142,6 +104360,10 @@ components:
           type: string
         publishRemote:
           type: string
+        headOid:
+          type:
+            - string
+            - "null"
       additionalProperties: false
     AheadBehind:
       type: object
@@ -113464,6 +114686,340 @@ components:
         backupPath:
           type: string
       additionalProperties: false
+    GitConflictStages:
+      type: object
+      x-cognia-wire-source: cognia-git::types::ConflictStages
+      required:
+        - ours
+        - theirs
+        - base
+      properties:
+        ours:
+          type:
+            - string
+            - "null"
+        theirs:
+          type:
+            - string
+            - "null"
+        base:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitDiscardOutcome:
+      type: object
+      x-cognia-wire-source: cognia-git::stage::DiscardOutcome
+      required:
+        - discarded
+        - failed
+        - recoveryId
+      properties:
+        discarded:
+          type: array
+          items:
+            type: string
+        failed:
+          type: array
+          items:
+            $ref: "#/components/schemas/GitDiscardFailure"
+        recoveryId:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitDiscardFailure:
+      type: object
+      x-cognia-wire-source: cognia-git::stage::DiscardFailure
+      required:
+        - path
+        - error
+      properties:
+        path:
+          type: string
+        error:
+          type: string
+      additionalProperties: false
+    GitDiscardPreview:
+      type: object
+      x-cognia-wire-source: cognia-git::stage::DiscardPreview
+      required:
+        - expected
+        - targets
+      properties:
+        expected:
+          $ref: "#/components/schemas/GitHeadExpectation"
+        targets:
+          type: array
+          items:
+            $ref: "#/components/schemas/GitDiscardTarget"
+      additionalProperties: false
+    GitHeadExpectation:
+      type: object
+      x-cognia-wire-source: cognia-git::types::HeadExpectation
+      required:
+        - branch
+        - head
+      properties:
+        branch:
+          type:
+            - string
+            - "null"
+        head:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitDiscardTarget:
+      type: object
+      x-cognia-wire-source: cognia-git::stage::DiscardTarget
+      required:
+        - path
+        - tracked
+        - stamp
+      properties:
+        path:
+          type: string
+        tracked:
+          type: boolean
+        stamp:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitOperationStatusOrNull:
+      oneOf:
+        - $ref: "#/components/schemas/GitOperationStatus"
+        - type: "null"
+    GitOperationStatus:
+      type: object
+      x-cognia-wire-source: cognia-git::operation::OperationStatus
+      required:
+        - step
+        - activity
+        - percent
+        - stopping
+      properties:
+        step:
+          type: string
+        activity:
+          type:
+            - string
+            - "null"
+        percent:
+          type:
+            - integer
+            - "null"
+        stopping:
+          type: boolean
+      additionalProperties: false
+    GitPushResult:
+      type: object
+      x-cognia-wire-source: cognia-git::remote::GitPushResult
+      required:
+        - target
+        - upToDate
+      properties:
+        target:
+          $ref: "#/components/schemas/GitPushTarget"
+        upToDate:
+          type: boolean
+      additionalProperties: false
+    GitPushTarget:
+      type: object
+      x-cognia-wire-source: cognia-git::remote::GitPushTarget
+      required:
+        - remote
+        - url
+        - remoteId
+        - branch
+        - sourceOid
+        - targetRef
+        - remoteOid
+      properties:
+        remote:
+          type: string
+        url:
+          type: string
+        remoteId:
+          type: string
+        branch:
+          type:
+            - string
+            - "null"
+        sourceOid:
+          type: string
+        targetRef:
+          type: string
+        remoteOid:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitRecoveryEntryList:
+      type: array
+      items:
+        $ref: "#/components/schemas/GitRecoveryEntry"
+    GitRecoveryEntry:
+      type: object
+      x-cognia-wire-source: cognia-git::recovery::RecoveryEntry
+      required:
+        - id
+        - kind
+        - createdAtMs
+        - expiresAtMs
+        - rootDir
+        - branch
+        - oid
+        - subject
+        - files
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - discard
+            - reset
+            - branchDelete
+            - stashDrop
+        createdAtMs:
+          type: integer
+        expiresAtMs:
+          type: integer
+        rootDir:
+          type: string
+        branch:
+          type:
+            - string
+            - "null"
+        oid:
+          type:
+            - string
+            - "null"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/GitRecoveredFile"
+        subject:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    GitRecoveredFile:
+      type: object
+      x-cognia-wire-source: cognia-git::recovery::RecoveredFile
+      required:
+        - path
+        - kind
+      properties:
+        path:
+          type: string
+        kind:
+          type: string
+          enum:
+            - untracked
+            - modified
+            - deleted
+      additionalProperties: false
+    GitRecoveryRestoreOutcome:
+      type: object
+      x-cognia-wire-source: cognia-git::recovery::RecoveryRestoreOutcome
+      required:
+        - restored
+        - skipped
+      properties:
+        restored:
+          type: array
+          items:
+            type: string
+        skipped:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
+    GitReflogEntryList:
+      type: array
+      items:
+        $ref: "#/components/schemas/GitReflogEntry"
+    GitReflogEntry:
+      type: object
+      x-cognia-wire-source: cognia-git::types::GitReflogEntry
+      required:
+        - oid
+        - action
+        - subject
+        - atMs
+      properties:
+        oid:
+          type: string
+        action:
+          type: string
+        subject:
+          type:
+            - string
+            - "null"
+        atMs:
+          type: integer
+      additionalProperties: false
+    GitRepoSnapshot:
+      type: object
+      x-cognia-wire-source: cognia-git::types::RepoSnapshot
+      required:
+        - repoState
+        - status
+        - branches
+        - stashes
+        - conflicts
+        - worktrees
+        - stackParents
+      properties:
+        repoState:
+          $ref: "#/components/schemas/GitRepoState"
+        status:
+          oneOf:
+            - $ref: "#/components/schemas/GitStatus"
+            - type: "null"
+        branches:
+          $ref: "#/components/schemas/GitBranchList"
+        stashes:
+          $ref: "#/components/schemas/GitStashEntryList"
+        conflicts:
+          $ref: "#/components/schemas/GitConflictList"
+        worktrees:
+          $ref: "#/components/schemas/GitWorktreeList"
+        stackParents:
+          $ref: "#/components/schemas/GitStackBranchPairList"
+      additionalProperties: false
+    GitPendingRestackOrNull:
+      oneOf:
+        - $ref: "#/components/schemas/GitPendingRestack"
+        - type: "null"
+    GitPendingRestack:
+      type: object
+      x-cognia-wire-source: cognia-git::stack::PendingRestack
+      required:
+        - onto
+        - branches
+        - branch
+        - worktree
+        - unresolved
+      properties:
+        onto:
+          type: string
+        branches:
+          type: array
+          items:
+            type: string
+        branch:
+          type: string
+        worktree:
+          type: string
+        unresolved:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
 x-cognia-generated:
   sources:
     - protocol/companion-commands.json
@@ -113472,10 +115028,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - scripts/build/companion-route-contracts.mjs
     - scripts/build/companion-request-schema-contracts.mjs
-  publicCommandCount: 891
-  generatedRequestSchemaCount: 891
+  publicCommandCount: 902
+  generatedRequestSchemaCount: 902
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 891
+  contractRequestSchemaCount: 902
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 891
+  generatedResponseSchemaCount: 902
   legacyCompatibility: false

@@ -41,7 +41,10 @@ external agents, connectors, and local Tauri execution now acquire Registry
 Bundles and fail closed instead of writing through to the live project root.
 The legacy Agent Team allocator/reconciler/judge have been removed. The manual
 Worktree panel uses Registry ownership and refuses removal of owned or
-imported rows. The host repeats this check after reconcile.
+imported rows. The host repeats this check before it removes anything,
+and the check changes nothing: a linked worktree that no registry row and no
+lock claims is the person's to remove (2027-01-01; importing it first refused
+every removal the panel offered).
 
 The rollout remains incomplete. `.cognia/workspace.json` parsing and the
 existing Project Environment executor have not yet been joined into one

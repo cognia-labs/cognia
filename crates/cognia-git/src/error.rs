@@ -109,6 +109,14 @@ pub enum GitError {
     #[error("the disk is full: {0}")]
     DiskFull(Detail),
 
+    /// What the caller confirmed is no longer what is there: the branch moved,
+    /// HEAD is on another branch, the file changed since it was previewed.
+    ///
+    /// Nothing was written. Distinct from `InvalidArgument` because the answer
+    /// is to show the new state and ask again, not to fix the request.
+    #[error("the target changed since it was confirmed: {0}")]
+    TargetChanged(Detail),
+
     #[error("git is not installed or not on PATH")]
     GitNotInstalled,
 

@@ -1,10 +1,13 @@
-//! Commit history (Timeline) — repo-wide and per-file, via a git2 revwalk.
-//! Reuses the same libgit2 walk shape as `twin/code_repo.rs`.
+//! Commit history (Timeline) — repo-wide and per-file.
 
-use git2::{Commit, Delta, DiffFindOptions, DiffOptions, Oid, Repository, Sort};
+use git2::{Commit, Delta, DiffFindOptions, Oid, Repository, Tree};
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use super::error::{GitError, Result};
 use super::query_cache::{self, QueryKey};
@@ -104,25 +107,117 @@ pub fn log_from(
         }
         None => repo.head().ok().and_then(|head| head.target()),
     };
-    // Unborn HEAD: nothing to key on, and `log_for` answers empty anyway.
+    // Unborn HEAD: nothing to key on, and nothing to walk.
     let Some(head) = start_oid else {
         return Ok(Vec::new());
     };
     // ADR-0227 §6: the walk is a function of the start commit, so the commit id
-    // is the key and nothing is ever invalidated.
+    // is the key and nothing is ever invalidated. What is kept is the walk
+    // itself, stopped where the last page ended: page ten continues from page
+    // nine instead of reading the first nine again.
     let key = QueryKey::Log {
         common_dir: query_cache::common_dir_of(&repo),
         head: head.to_string(),
         path: path.map(str::to_string),
-        skip,
-        max_count,
     };
-    if let Some(hit) = query_cache::cached_log(&key) {
-        return Ok(hit.as_ref().clone());
+    let walk = query_cache::cached_log(&key)
+        .unwrap_or_else(|| Arc::new(Mutex::new(LogWalk::new(head, path))));
+    let page = walk.lock().page(&repo, skip, max_count)?;
+    query_cache::store_log(key, walk);
+    Ok(page)
+}
+
+/// A newest-first walk over history that can stop and go on later.
+///
+/// libgit2's own walker borrows the repository handle, which lives for one
+/// command, so it cannot be kept between two pages.
+#[derive(Debug)]
+pub struct LogWalk {
+    /// Commits whose children were all visited, newest first; of two with the
+    /// same time, the one that was reached first.
+    frontier: BinaryHeap<(i64, Reverse<usize>, Oid)>,
+    seen: HashSet<Oid>,
+    start: Option<Oid>,
+    /// The name the file had at the point the walk has reached.
+    path: Option<String>,
+    found: Vec<GitCommit>,
+    #[cfg(test)]
+    visited: usize,
+}
+
+impl LogWalk {
+    fn new(start: Oid, path: Option<&str>) -> Self {
+        Self {
+            frontier: BinaryHeap::new(),
+            seen: HashSet::new(),
+            start: Some(start),
+            path: path.map(str::to_string),
+            found: Vec::new(),
+            #[cfg(test)]
+            visited: 0,
+        }
     }
-    let commits = log_for_oid(&repo, head, max_count, skip, path)?;
-    query_cache::store_log(key, Arc::new(commits.clone()));
-    Ok(commits)
+
+    pub fn approximate_bytes(&self) -> usize {
+        let commits: usize = self.found.iter().map(query_cache::commit_bytes).sum();
+        commits + self.seen.len() * 32 + self.frontier.len() * 48
+    }
+
+    fn page(&mut self, repo: &Repository, skip: usize, max_count: usize) -> Result<Vec<GitCommit>> {
+        let end = skip.saturating_add(max_count);
+        if let Some(start) = self.start {
+            self.reach(&repo.find_commit(start)?);
+            self.start = None;
+        }
+        while self.found.len() < end {
+            let Some((_, _, oid)) = self.frontier.peek().copied() else {
+                break;
+            };
+            // Read everything first: an error leaves the walk where it was, and
+            // the next request tries this commit again.
+            let commit = repo.find_commit(oid)?;
+            let parents = commit
+                .parent_ids()
+                .filter(|parent| !self.seen.contains(parent))
+                .map(|parent| repo.find_commit(parent))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let step = match self.path.as_deref() {
+                Some(path) => commit_path_step(repo, &commit, path)?,
+                None => PathStep::Touched { renamed_from: None },
+            };
+            self.frontier.pop();
+            #[cfg(test)]
+            {
+                self.visited += 1;
+            }
+            for parent in &parents {
+                self.reach(parent);
+            }
+            if let PathStep::Touched { renamed_from } = step {
+                if renamed_from.is_some() {
+                    self.path = renamed_from;
+                }
+                self.found.push(to_record(&commit));
+            }
+        }
+        Ok(self
+            .found
+            .iter()
+            .skip(skip)
+            .take(max_count)
+            .cloned()
+            .collect())
+    }
+
+    fn reach(&mut self, commit: &Commit<'_>) {
+        if self.seen.insert(commit.id()) {
+            self.frontier.push((
+                commit.time().seconds(),
+                Reverse(self.seen.len()),
+                commit.id(),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -135,48 +230,7 @@ fn log_for(
     let Some(head) = repo.head().ok().and_then(|head| head.target()) else {
         return Ok(Vec::new());
     };
-    log_for_oid(repo, head, max_count, skip, path)
-}
-
-fn log_for_oid(
-    repo: &Repository,
-    start_oid: Oid,
-    max_count: usize,
-    skip: usize,
-    path: Option<&str>,
-) -> Result<Vec<GitCommit>> {
-    let mut walker = repo.revwalk()?;
-    walker.set_sorting(Sort::TIME)?;
-    walker.push(start_oid)?;
-
-    let mut out = Vec::new();
-    let mut skipped = 0usize;
-    let mut tracked_path = path.map(str::to_string);
-
-    for oid in walker {
-        if out.len() >= max_count {
-            break;
-        }
-        let oid = oid?;
-        let commit = repo.find_commit(oid)?;
-
-        if let Some(current_path) = tracked_path.as_deref() {
-            match commit_path_step(repo, &commit, current_path)? {
-                PathStep::Unchanged => continue,
-                PathStep::Touched { renamed_from } => {
-                    if let Some(previous_path) = renamed_from {
-                        tracked_path = Some(previous_path);
-                    }
-                }
-            }
-        }
-        if skipped < skip {
-            skipped += 1;
-            continue;
-        }
-        out.push(to_record(&commit));
-    }
-    Ok(out)
+    LogWalk::new(head, path).page(repo, skip, max_count)
 }
 
 enum PathStep {
@@ -186,39 +240,77 @@ enum PathStep {
 
 fn commit_path_step(repo: &Repository, commit: &Commit<'_>, path: &str) -> Result<PathStep> {
     let new_tree = commit.tree()?;
-    let parent_tree = if commit.parent_count() == 0 {
-        None
-    } else {
-        Some(commit.parent(0)?.tree()?)
+    let Some(parent_tree) = (match commit.parent_count() {
+        0 => None,
+        _ => Some(commit.parent(0)?.tree()?),
+    }) else {
+        return Ok(match entry_at(&new_tree, path)? {
+            Some(_) => PathStep::Touched { renamed_from: None },
+            None => PathStep::Unchanged,
+        });
     };
-    let mut opts = DiffOptions::new();
-    // Literal match: a glob here would attribute other files' commits to `path`.
-    opts.pathspec(path).disable_pathspec_match(true);
-    let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
-    let Some(first_delta) = diff.deltas().next() else {
+    if new_tree.id() == parent_tree.id() {
         return Ok(PathStep::Unchanged);
+    }
+    // Two lookups, not a diff of the whole tree: most commits in a long history
+    // did not touch this file, and this is the step all of them pay for.
+    let (new, old) = (entry_at(&new_tree, path)?, entry_at(&parent_tree, path)?);
+    if new == old {
+        return Ok(PathStep::Unchanged);
+    }
+    let renamed_from = match (new, old) {
+        (Some((oid, _)), None) => renamed_in(repo, &parent_tree, &new_tree, path, oid)?,
+        _ => None,
     };
+    Ok(PathStep::Touched { renamed_from })
+}
 
-    let mut renamed_from = None;
-    if first_delta.status() == Delta::Added && parent_tree.is_some() {
-        // The file appeared at `path` in this commit. Run rename detection once
-        // on this commit's tree diff so file history follows renames (`--follow`).
-        let mut full_diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), None)?;
-        let mut find_opts = DiffFindOptions::new();
-        find_opts.renames(true);
-        full_diff.find_similar(Some(&mut find_opts))?;
-        let target = Path::new(path);
-        for delta in full_diff.deltas() {
-            if delta.status() == Delta::Renamed && delta.new_file().path() == Some(target) {
-                if let Some(old_path) = delta.old_file().path() {
-                    renamed_from = Some(norm_repo_path(&old_path.to_string_lossy()));
-                    break;
-                }
-            }
+/// What `tree` has at `path`, by object id and mode.
+fn entry_at(tree: &Tree<'_>, path: &str) -> Result<Option<(Oid, i32)>> {
+    match tree.get_path(Path::new(path)) {
+        Ok(entry) => Ok(Some((entry.id(), entry.filemode()))),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Where a file that appears at `path` came from, if the same commit took it
+/// away somewhere else, so file history follows renames (`--follow`).
+fn renamed_in(
+    repo: &Repository,
+    parent_tree: &Tree<'_>,
+    new_tree: &Tree<'_>,
+    path: &str,
+    oid: Oid,
+) -> Result<Option<String>> {
+    let mut diff = repo.diff_tree_to_tree(Some(parent_tree), Some(new_tree), None)?;
+    let name_of = |delta: &git2::DiffDelta<'_>| {
+        delta
+            .old_file()
+            .path()
+            .map(|old| norm_repo_path(&old.to_string_lossy()))
+    };
+    let mut any_deleted = false;
+    for delta in diff.deltas().filter(|d| d.status() == Delta::Deleted) {
+        any_deleted = true;
+        if delta.old_file().id() == oid {
+            return Ok(name_of(&delta));
         }
     }
-
-    Ok(PathStep::Touched { renamed_from })
+    // Comparing contents is the expensive part, and it can only ever pair this
+    // file with one that went away.
+    if !any_deleted {
+        return Ok(None);
+    }
+    let mut find_opts = DiffFindOptions::new();
+    find_opts.renames(true);
+    diff.find_similar(Some(&mut find_opts))?;
+    let target = Path::new(path);
+    let renamed = diff
+        .deltas()
+        .find(|delta| delta.status() == Delta::Renamed && delta.new_file().path() == Some(target))
+        .and_then(|delta| name_of(&delta));
+    Ok(renamed)
 }
 
 fn to_record(commit: &Commit<'_>) -> GitCommit {
@@ -430,5 +522,79 @@ mod tests {
         let page2 = log_from(&root, 1, 1, None, Some(&head_at_page1.to_string())).unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].summary, "c1");
+    }
+
+    #[test]
+    fn the_next_page_goes_on_where_the_last_one_ended() {
+        let (tmp, repo) = init();
+        for i in 0..30 {
+            let name = if i % 10 == 0 { "rare.txt" } else { "busy.txt" };
+            fs::write(tmp.path().join(name), format!("{i}\n")).unwrap();
+            commit_all(&repo, &format!("c{i}"), 1000 + i);
+        }
+        let head = repo.head().unwrap().target().unwrap();
+        let mut walk = LogWalk::new(head, None);
+        walk.page(&repo, 0, 10).unwrap();
+        assert_eq!(walk.visited, 10);
+        let second = walk.page(&repo, 10, 10).unwrap();
+        assert_eq!(walk.visited, 20, "the first page was not read again");
+        assert_eq!(second[0].summary, "c19");
+        // Going back costs nothing.
+        assert_eq!(walk.page(&repo, 0, 3).unwrap()[0].summary, "c29");
+        assert_eq!(walk.visited, 20);
+        // Past the end.
+        assert!(walk.page(&repo, 40, 10).unwrap().is_empty());
+        assert_eq!(walk.visited, 30);
+
+        let mut sparse = LogWalk::new(head, Some("rare.txt"));
+        let first = sparse.page(&repo, 0, 1).unwrap();
+        assert_eq!(first[0].summary, "c20");
+        let visited = sparse.visited;
+        assert_eq!(sparse.page(&repo, 1, 1).unwrap()[0].summary, "c10");
+        assert_eq!(sparse.visited, visited + 10);
+    }
+
+    #[test]
+    fn merged_branches_are_interleaved_by_time_and_listed_once() {
+        let (tmp, repo) = init();
+        fs::write(tmp.path().join("a.txt"), "1\n").unwrap();
+        let base = commit_all(&repo, "base", 1000);
+        let base = repo.find_commit(base).unwrap();
+        let tree = base.tree().unwrap();
+        let at = |secs| Signature::new("T", "t@e.com", &git2::Time::new(secs, 0)).unwrap();
+        let commit = |message: &str, secs, parents: &[&Commit<'_>]| {
+            let sig = at(secs);
+            let oid = repo
+                .commit(None, &sig, &sig, message, &tree, parents)
+                .unwrap();
+            repo.find_commit(oid).unwrap()
+        };
+        let left = commit("left", 3000, &[&base]);
+        let right = commit("right", 2000, &[&base]);
+        let merge = commit("merge", 4000, &[&left, &right]);
+        let log = LogWalk::new(merge.id(), None).page(&repo, 0, 10).unwrap();
+        let order: Vec<&str> = log.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(order, ["merge", "left", "right", "base"]);
+    }
+
+    #[test]
+    fn a_shallow_clone_ends_where_its_history_does() {
+        let (tmp, repo) = init();
+        for i in 0..3 {
+            fs::write(tmp.path().join("a.txt"), format!("{i}\n")).unwrap();
+            commit_all(&repo, &format!("c{i}"), 1000 + i);
+        }
+        let target = TempDir::new().unwrap();
+        let clone = target.path().join("clone");
+        let cloned = std::process::Command::new("git")
+            .args(["clone", "-q", "--depth", "2"])
+            .arg(format!("file://{}", tmp.path().display()))
+            .arg(&clone)
+            .status()
+            .unwrap();
+        assert!(cloned.success());
+        let root = clone.to_str().unwrap();
+        assert_eq!(log(root, 10, 0, None).unwrap().len(), 2);
+        assert_eq!(log(root, 10, 0, Some("a.txt")).unwrap().len(), 2);
     }
 }

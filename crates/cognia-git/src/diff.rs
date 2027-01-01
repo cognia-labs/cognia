@@ -19,51 +19,56 @@ use super::types::{GitDiff, GitDiffLine, GitFileChange, GitFileStatus, GitHunk, 
 
 const CONTEXT_LINES: u32 = 3;
 
-/// Combined byte size of the two full texts above which a file diff ships only
-/// its hunks. Both texts cross IPC on every read and are then handed to a
-/// Monaco DiffEditor that re-diffs them on the UI thread; a regenerated lock
-/// file or bundle of tens of megabytes stalled the dock for seconds to show a
-/// change the hunks already describe completely.
+/// The most text one file diff carries, unless the caller asks for all of it.
+/// The hunks are paid for first and the two full texts travel only when they
+/// still fit: every byte crosses IPC on each read, and a regenerated lock file
+/// of tens of megabytes stalled the dock for seconds to show a change the hunks
+/// already describe.
 pub const FULL_CONTENT_CAP: usize = 4 * 1024 * 1024;
+/// The hunks' share of that. Each line is in there twice, once in the patch and
+/// once as a row.
+pub const HUNK_BYTE_CAP: usize = 2 * 1024 * 1024;
+/// A row is a DOM node on the other side, which is dear well before its bytes.
+pub const HUNK_LINE_CAP: usize = 20_000;
 
 /// The one place a [`GitDiff`] is assembled: binary files carry nothing, and
-/// text past [`FULL_CONTENT_CAP`] keeps its hunks but drops the full texts
-/// unless `include_full_content` is explicitly requested.
+/// what does not fit the budget is left out and said to be.
 fn assemble(
     path: &str,
     old_content: String,
     new_content: String,
-    hunks: Vec<GitHunk>,
-    is_binary: bool,
+    extracted: Extracted,
     include_full_content: bool,
 ) -> GitDiff {
-    if is_binary {
-        return GitDiff {
-            path: norm(path),
-            old_content: String::new(),
-            new_content: String::new(),
-            hunks: Vec::new(),
-            is_binary,
-            content_omitted: false,
-        };
-    }
-    let content_omitted =
-        !include_full_content && (old_content.len() + new_content.len() > FULL_CONTENT_CAP);
+    let Extracted {
+        hunks,
+        is_binary,
+        bytes,
+        truncated,
+    } = extracted;
+    let (old_content, new_content, hunks) = if is_binary {
+        (String::new(), String::new(), Vec::new())
+    } else {
+        (old_content, new_content, hunks)
+    };
+    let content_omitted = !is_binary
+        && !include_full_content
+        && (truncated || old_content.len() + new_content.len() + bytes > FULL_CONTENT_CAP);
+    let keep = |content: String| {
+        if content_omitted {
+            String::new()
+        } else {
+            content
+        }
+    };
     GitDiff {
         path: norm(path),
-        old_content: if content_omitted {
-            String::new()
-        } else {
-            old_content
-        },
-        new_content: if content_omitted {
-            String::new()
-        } else {
-            new_content
-        },
+        old_content: keep(old_content),
+        new_content: keep(new_content),
         hunks,
         is_binary,
         content_omitted,
+        hunks_truncated: truncated && !is_binary,
     }
 }
 
@@ -115,30 +120,57 @@ impl HunkBuild {
     }
 }
 
-/// Walk a single-file diff into `(header_block, hunks, is_binary)`.
-fn extract_hunks(diff: &Diff<'_>) -> Result<(String, Vec<GitHunk>, bool)> {
-    let mut header_block = String::new();
-    let mut hunks: Vec<GitHunk> = Vec::new();
-    let mut cur: Option<HunkBuild> = None;
-    let mut is_binary = false;
+#[derive(Default)]
+struct Extracted {
+    hunks: Vec<GitHunk>,
+    is_binary: bool,
+    /// What the hunks weigh.
+    bytes: usize,
+    /// Hunks, or the rest of the last one, were left out.
+    truncated: bool,
+}
 
-    diff.print(DiffFormat::Patch, |delta, hunk, line| {
+/// Walk a single-file diff into its hunks, stopping at the budget unless the
+/// caller wants `everything`.
+///
+/// A hunk cut short by the budget keeps its rows and loses its patch: applied,
+/// half a hunk is a different change from the one on screen.
+fn extract_hunks(diff: &Diff<'_>, everything: bool) -> Result<Extracted> {
+    let mut header_block = String::new();
+    let mut out = Extracted::default();
+    let mut cur: Option<HunkBuild> = None;
+    let mut rows = 0usize;
+
+    let walked = diff.print(DiffFormat::Patch, |delta, hunk, line| {
         if delta.flags().is_binary() {
-            is_binary = true;
+            out.is_binary = true;
         }
         let content = std::str::from_utf8(line.content()).unwrap_or("");
         match line.origin() {
             'F' => header_block.push_str(content),
             'H' => {
                 if let Some(prev) = cur.take() {
-                    hunks.push(prev.finish(&header_block));
+                    out.hunks.push(prev.finish(&header_block));
                 }
+                if !everything && (out.bytes >= HUNK_BYTE_CAP || rows >= HUNK_LINE_CAP) {
+                    out.truncated = true;
+                    return false;
+                }
+                out.bytes += header_block.len() + content.len() * 2;
                 if let Some(dh) = hunk {
                     cur = Some(HunkBuild::new(&dh, content.to_string()));
                 }
             }
             origin @ ('+' | '-' | ' ') => {
                 if let Some(b) = cur.as_mut() {
+                    if !everything
+                        && (rows >= HUNK_LINE_CAP || out.bytes + content.len() * 2 > HUNK_BYTE_CAP)
+                    {
+                        out.truncated = true;
+                        return false;
+                    }
+                    rows += 1;
+                    out.bytes += content.len() * 2 + 1;
                     b.body.push(origin);
                     b.body.push_str(content);
                     b.lines.push(GitDiffLine {
@@ -147,7 +179,7 @@ fn extract_hunks(diff: &Diff<'_>) -> Result<(String, Vec<GitHunk>, bool)> {
                     });
                 }
             }
-            'B' => is_binary = true,
+            'B' => out.is_binary = true,
             // EOFNL markers ('=', '>', '<') — append verbatim, no origin prefix.
             _ => {
                 if let Some(b) = cur.as_mut() {
@@ -156,13 +188,20 @@ fn extract_hunks(diff: &Diff<'_>) -> Result<(String, Vec<GitHunk>, bool)> {
             }
         }
         true
-    })
-    .map_err(GitError::from)?;
+    });
+    // Stopping the walk is reported by libgit2 as an error of its own.
+    if !out.truncated {
+        walked.map_err(GitError::from)?;
+    }
 
     if let Some(prev) = cur.take() {
-        hunks.push(prev.finish(&header_block));
+        let mut hunk = prev.finish(&header_block);
+        if out.truncated {
+            hunk.patch = String::new();
+        }
+        out.hunks.push(hunk);
     }
-    Ok((header_block, hunks, is_binary))
+    Ok(out)
 }
 
 /// Options for a one-path (or rename pair) diff. Paths are matched LITERALLY:
@@ -207,13 +246,7 @@ fn file_diff_for(
     include_full_content: bool,
 ) -> Result<GitDiff> {
     validate_repo_relative_path(path)?;
-    let orig = match orig_path.filter(|o| !o.is_empty() && *o != path) {
-        Some(o) => {
-            validate_repo_relative_path(o)?;
-            Some(o)
-        }
-        None => None,
-    };
+    let orig = renamed_from(path, orig_path)?;
     let old_lookup = orig.unwrap_or(path);
     let (old_content, new_content, mut diff) = if staged {
         let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
@@ -242,20 +275,28 @@ fn file_diff_for(
         diff.find_similar(Some(&mut find_opts))?;
     }
 
-    let (_, hunks, is_binary) = extract_hunks(&diff)?;
+    let extracted = extract_hunks(&diff, include_full_content)?;
     Ok(assemble(
         path,
         old_content,
         new_content,
-        hunks,
-        is_binary,
+        extracted,
         include_full_content,
     ))
 }
 
 /// Diff of `path` in `sha` against its first parent (for the Timeline view).
-pub fn commit_file_diff(repo_path: &str, sha: &str, path: &str) -> Result<GitDiff> {
+///
+/// `orig_path` is the name the file had in the parent. Without it a rename
+/// reads as a whole new file, because the parent has nothing at `path`.
+pub fn commit_file_diff(
+    repo_path: &str,
+    sha: &str,
+    path: &str,
+    orig_path: Option<&str>,
+) -> Result<GitDiff> {
     validate_repo_relative_path(path)?;
+    let orig = renamed_from(path, orig_path)?;
     let repo = open_repo(repo_path)?;
     let commit = resolve_commit(&repo, sha)?;
     let new_tree = commit.tree()?;
@@ -265,24 +306,32 @@ pub fn commit_file_diff(repo_path: &str, sha: &str, path: &str) -> Result<GitDif
         Some(commit.parent(0)?.tree()?)
     };
 
-    let mut opts = base_opts(path, None);
-    let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
-    let (_, hunks, is_binary) = extract_hunks(&diff)?;
+    let mut opts = base_opts(path, orig);
+    let mut diff =
+        repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
+    if orig.is_some() {
+        let mut find_opts = DiffFindOptions::new();
+        find_opts.renames(true);
+        diff.find_similar(Some(&mut find_opts))?;
+    }
+    let extracted = extract_hunks(&diff, false)?;
 
     let old_content = parent_tree
         .as_ref()
-        .and_then(|t| tree_blob_text(&repo, t, path))
+        .and_then(|t| tree_blob_text(&repo, t, orig.unwrap_or(path)))
         .unwrap_or_default();
     let new_content = tree_blob_text(&repo, &new_tree, path).unwrap_or_default();
 
-    Ok(assemble(
-        path,
-        old_content,
-        new_content,
-        hunks,
-        is_binary,
-        false,
-    ))
+    Ok(assemble(path, old_content, new_content, extracted, false))
+}
+
+/// The other name of a renamed file, when there is one that differs.
+fn renamed_from<'p>(path: &str, orig_path: Option<&'p str>) -> Result<Option<&'p str>> {
+    let Some(orig) = orig_path.filter(|orig| !orig.is_empty() && *orig != path) else {
+        return Ok(None);
+    };
+    validate_repo_relative_path(orig)?;
+    Ok(Some(orig))
 }
 
 /// List the files changed by `sha` (vs first parent) for the commit-detail view.
@@ -325,6 +374,7 @@ fn deltas_to_changes(diff: &Diff<'_>) -> Vec<GitFileChange> {
             status,
             staged: false,
             group: GitStatusGroup::Changes,
+            stamp: None,
         });
     }
     out
@@ -377,13 +427,7 @@ pub fn diff_refs_file_with_options(
     orig_path: Option<&str>,
 ) -> Result<GitDiff> {
     validate_repo_relative_path(path)?;
-    let orig = match orig_path.filter(|o| !o.is_empty() && *o != path) {
-        Some(o) => {
-            validate_repo_relative_path(o)?;
-            Some(o)
-        }
-        None => None,
-    };
+    let orig = renamed_from(path, orig_path)?;
     let repo = open_repo(repo_path)?;
     let (old_tree, new_tree) = merge_base_trees(&repo, base, target)?;
     let mut opts = base_opts(path, orig);
@@ -393,20 +437,13 @@ pub fn diff_refs_file_with_options(
         find_opts.renames(true);
         diff.find_similar(Some(&mut find_opts))?;
     }
-    let (_, hunks, is_binary) = extract_hunks(&diff)?;
+    let extracted = extract_hunks(&diff, false)?;
 
     let old_lookup = orig.unwrap_or(path);
     let old_content = tree_blob_text(&repo, &old_tree, old_lookup).unwrap_or_default();
     let new_content = tree_blob_text(&repo, &new_tree, path).unwrap_or_default();
 
-    Ok(assemble(
-        path,
-        old_content,
-        new_content,
-        hunks,
-        is_binary,
-        false,
-    ))
+    Ok(assemble(path, old_content, new_content, extracted, false))
 }
 
 fn tree_blob_text(repo: &Repository, tree: &Tree<'_>, path: &str) -> Option<String> {
@@ -421,16 +458,23 @@ fn resolve_commit<'r>(repo: &'r Repository, sha: &str) -> Result<Commit<'r>> {
     repo.find_commit(oid).map_err(GitError::from)
 }
 
-/// Full staged (index ↔ HEAD) unified diff as a single text blob — the prompt
+/// Staged (index ↔ HEAD) unified diff as a single text blob — the prompt
 /// input for AI commit-message generation. Shells out to system `git` (via
 /// `exec`) so the output is exactly what the user would see from
 /// `git diff --cached`, with all files grouped under proper headers.
-pub async fn staged_all_text(repo_path: &str) -> Result<String> {
-    super::exec::capture(
-        std::path::Path::new(repo_path),
-        ["diff", "--cached", "--no-color"],
-    )
-    .await
+///
+/// With `max_bytes` git is stopped once that much was read: a prompt uses a few
+/// kilobytes of it, and the staged change can be a vendored tree. An answer
+/// shorter than `max_bytes` by more than a character is therefore complete.
+pub async fn staged_all_text(repo_path: &str, max_bytes: Option<usize>) -> Result<String> {
+    let root = std::path::Path::new(repo_path);
+    let args = ["diff", "--cached", "--no-color"];
+    match max_bytes {
+        Some(max_bytes) => super::exec::capture_at_most(root, args, max_bytes)
+            .await
+            .map(|(text, _)| text),
+        None => super::exec::capture(root, args).await,
+    }
 }
 
 #[cfg(test)]
@@ -576,6 +620,67 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_change_is_cut_to_the_budget_and_cannot_be_staged_in_part() {
+        let (tmp, repo) = init_committed();
+        let body: String = (0..65_536)
+            .map(|i| format!("{i:08} {}\n", "y".repeat(76)))
+            .collect();
+        assert!(body.len() > 5 * 1024 * 1024);
+        fs::write(tmp.path().join("big.txt"), &body).unwrap();
+
+        let d = file_diff_for(&repo, "big.txt", false, None, false).unwrap();
+        assert!(d.content_omitted && d.hunks_truncated);
+        assert_eq!(d.hunks.len(), 1);
+        assert!(!d.hunks[0].lines.is_empty());
+        assert!(d.hunks[0].lines.len() <= HUNK_LINE_CAP);
+        assert_eq!(d.hunks[0].patch, "", "half a hunk is not a patch");
+        let wire = serde_json::to_vec(&d).unwrap().len();
+        assert!(wire < FULL_CONTENT_CAP, "{wire} bytes");
+
+        // Asked for, all of it is there, and its patch is whole again.
+        let full = file_diff_for(&repo, "big.txt", false, None, true).unwrap();
+        assert!(!full.hunks_truncated && !full.content_omitted);
+        assert_eq!(full.hunks[0].lines.len(), 65_536);
+        assert!(full.hunks[0]
+            .patch
+            .ends_with(&format!("+{}", &body[body.len() - 86..])));
+
+        // Many hunks: the ones that fit stay stageable.
+        let rows: Vec<String> = (0..60_000)
+            .map(|i| format!("{i:08} {}\n", "z".repeat(40)))
+            .collect();
+        fs::write(tmp.path().join("rows.txt"), rows.concat()).unwrap();
+        commit_all(&repo, "rows");
+        let changed: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                if i % 20 == 0 {
+                    format!("new {row}")
+                } else {
+                    row.clone()
+                }
+            })
+            .collect();
+        fs::write(tmp.path().join("rows.txt"), changed).unwrap();
+        let d = file_diff_for(&repo, "rows.txt", false, None, false).unwrap();
+        assert!(d.hunks_truncated);
+        let (last, whole) = d.hunks.split_last().unwrap();
+        assert!(whole.len() > 100);
+        assert!(whole.iter().all(|hunk| hunk.patch.contains("@@")));
+        assert!(last.patch.is_empty() || last.patch.contains("@@"));
+    }
+
+    #[test]
+    fn one_line_that_exceeds_the_budget_is_left_out() {
+        let (tmp, repo) = init_committed();
+        fs::write(tmp.path().join("bundle.js"), "a".repeat(6 * 1024 * 1024)).unwrap();
+        let d = file_diff_for(&repo, "bundle.js", false, None, false).unwrap();
+        assert!(d.hunks_truncated && d.content_omitted);
+        assert!(serde_json::to_vec(&d).unwrap().len() < 4096);
+    }
+
+    #[test]
     fn small_diff_keeps_full_texts() {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("a.txt"), "line1\nCHANGED\nline3\n").unwrap();
@@ -591,12 +696,12 @@ mod tests {
             "a.txt",
             String::new(),
             String::new(),
-            Vec::new(),
-            false,
+            Extracted::default(),
             false,
         );
         let json = serde_json::to_value(&d).unwrap();
         assert_eq!(json["contentOmitted"], serde_json::Value::Bool(false));
+        assert_eq!(json["hunksTruncated"], serde_json::Value::Bool(false));
     }
 
     #[test]
@@ -642,7 +747,13 @@ mod tests {
         let (tmp, repo) = init_committed();
         fs::write(tmp.path().join("a.txt"), "line1\nv2\nline3\n").unwrap();
         let oid = commit_all(&repo, "edit a");
-        let d = commit_file_diff(&tmp.path().to_string_lossy(), &oid.to_string(), "a.txt").unwrap();
+        let d = commit_file_diff(
+            &tmp.path().to_string_lossy(),
+            &oid.to_string(),
+            "a.txt",
+            None,
+        )
+        .unwrap();
         assert_eq!(d.old_content, "line1\nline2\nline3\n");
         assert_eq!(d.new_content, "line1\nv2\nline3\n");
         assert_eq!(d.hunks.len(), 1);
@@ -734,7 +845,7 @@ mod tests {
         index.add_path(Path::new("a.txt")).unwrap();
         index.write().unwrap();
 
-        let text = staged_all_text(&tmp.path().to_string_lossy())
+        let text = staged_all_text(&tmp.path().to_string_lossy(), None)
             .await
             .unwrap();
         assert!(text.contains("a.txt"));
@@ -748,9 +859,41 @@ mod tests {
             return;
         }
         let (tmp, _repo) = init_committed();
-        let text = staged_all_text(&tmp.path().to_string_lossy())
+        let text = staged_all_text(&tmp.path().to_string_lossy(), None)
             .await
             .unwrap();
         assert!(text.trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_staged_diff_stops_at_the_bytes_that_were_asked_for() {
+        let (tmp, repo) = init_committed();
+        fs::write(
+            tmp.path().join("a.txt"),
+            "\u{4f60}\u{597d}\n".repeat(200_000),
+        )
+        .unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        let root = tmp.path().to_string_lossy();
+        for budget in [1_000, 1_001, 1_002] {
+            let text = staged_all_text(&root, Some(budget)).await.unwrap();
+            assert!(text.starts_with("diff --git"));
+            assert!(
+                text.len() <= budget && text.len() + 4 > budget,
+                "{}",
+                text.len()
+            );
+            assert!(!text.contains('\u{fffd}'), "a character was cut in half");
+        }
+        let all = staged_all_text(&root, None).await.unwrap();
+        assert_eq!(
+            staged_all_text(&root, Some(all.len() + 10))
+                .await
+                .unwrap()
+                .trim(),
+            all.trim()
+        );
     }
 }

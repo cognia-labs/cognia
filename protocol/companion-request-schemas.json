@@ -11123,6 +11123,9 @@
         "name": {
           "type": "string"
         },
+        "detach": {
+          "type": "boolean"
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11242,6 +11245,24 @@
         },
         "signoff": {
           "type": "boolean"
+        },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         },
         "workspaceId": {
           "type": "string",
@@ -11393,6 +11414,10 @@
         "force": {
           "type": "boolean"
         },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11446,6 +11471,10 @@
         "path": {
           "type": "string"
         },
+        "origPath": {
+          "type": "string",
+          "nullable": true
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11468,6 +11497,13 @@
           "type": "string"
         },
         "staged": {
+          "type": "boolean"
+        },
+        "origPath": {
+          "type": "string",
+          "nullable": true
+        },
+        "includeFullContent": {
           "type": "boolean"
         },
         "workspaceId": {
@@ -11497,6 +11533,10 @@
         },
         "path": {
           "type": "string"
+        },
+        "origPath": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11538,6 +11578,10 @@
         "workspaceId"
       ],
       "properties": {
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11582,6 +11626,58 @@
           "type": "string",
           "nullable": true
         },
+        "confirmed": {
+          "type": "object",
+          "required": [
+            "expected",
+            "targets"
+          ],
+          "properties": {
+            "expected": {
+              "type": "object",
+              "required": [
+                "branch",
+                "head"
+              ],
+              "properties": {
+                "branch": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "head": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "additionalProperties": false
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "tracked",
+                  "stamp"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "tracked": {
+                    "type": "boolean"
+                  },
+                  "stamp": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11607,6 +11703,9 @@
         "includeUntracked": {
           "type": "boolean"
         },
+        "disposable": {
+          "type": "boolean"
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11617,6 +11716,28 @@
         "adminLease": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_discard_preview": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -11638,6 +11759,10 @@
         "refspec": {
           "type": "string",
           "pattern": "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11666,6 +11791,14 @@
         },
         "maxCount": {
           "type": "integer"
+        },
+        "skip": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "startRef": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11703,6 +11836,9 @@
       "properties": {
         "pattern": {
           "type": "string"
+        },
+        "isPath": {
+          "type": "boolean"
         },
         "workspaceId": {
           "type": "string",
@@ -11758,6 +11894,28 @@
             "additionalProperties": true
           }
         },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "expectedBase": {
+          "type": "string",
+          "nullable": true
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -11801,6 +11959,10 @@
         },
         "skip": {
           "type": "integer"
+        },
+        "startRef": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11858,6 +12020,46 @@
       },
       "additionalProperties": false
     },
+    "git_operation_cancel": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "workspaceId"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_operation_status": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "workspaceId"
+      ],
+      "properties": {
+        "operationId": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_pull": {
       "type": "object",
       "required": [
@@ -11875,6 +12077,10 @@
         },
         "rebase": {
           "type": "boolean"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11910,6 +12116,52 @@
         },
         "forceWithLease": {
           "type": "boolean"
+        },
+        "expectedRemoteOid": {
+          "type": "string",
+          "nullable": true
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "remote",
+            "url",
+            "remoteId",
+            "branch",
+            "sourceOid",
+            "targetRef",
+            "remoteOid"
+          ],
+          "properties": {
+            "remote": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "remoteId": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "sourceOid": {
+              "type": "string"
+            },
+            "targetRef": {
+              "type": "string"
+            },
+            "remoteOid": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -11950,6 +12202,33 @@
         "adminLease": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_push_target": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "remote": {
+          "type": "string",
+          "nullable": true
+        },
+        "branch": {
+          "type": "string",
+          "nullable": true
+        },
+        "setUpstream": {
+          "type": "boolean"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -12017,6 +12296,99 @@
       "properties": {
         "base": {
           "type": "string"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_drop": {
+      "type": "object",
+      "required": [
+        "id",
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_list": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_restore": {
+      "type": "object",
+      "required": [
+        "id",
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_reflog": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "max"
+      ],
+      "properties": {
+        "max": {
+          "type": "integer",
+          "minimum": 0
         },
         "workspaceId": {
           "type": "string",
@@ -12174,6 +12546,24 @@
         "target": {
           "type": "string"
         },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -12211,6 +12601,29 @@
           ],
           "nullable": true
         },
+        "expectedStages": {
+          "type": "object",
+          "required": [
+            "ours",
+            "theirs",
+            "base"
+          ],
+          "properties": {
+            "ours": {
+              "type": "string",
+              "nullable": true
+            },
+            "theirs": {
+              "type": "string",
+              "nullable": true
+            },
+            "base": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -12246,6 +12659,9 @@
         "source": {
           "type": "string",
           "nullable": true
+        },
+        "worktree": {
+          "type": "boolean"
         },
         "workspaceId": {
           "type": "string",
@@ -12362,6 +12778,43 @@
       },
       "additionalProperties": false
     },
+    "git_snapshot": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_stack_cancel": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "adminLease"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "git_stack_capabilities": {
       "type": "object",
       "required": [
@@ -12415,6 +12868,22 @@
       },
       "additionalProperties": false
     },
+    "git_stack_pending": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_stack_push": {
       "type": "object",
       "required": [
@@ -12434,6 +12903,12 @@
             "type": "string"
           },
           "example": []
+        },
+        "expectedHeads": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "workspaceId": {
           "type": "string",
@@ -12605,6 +13080,10 @@
         "index": {
           "type": "integer"
         },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -12629,6 +13108,10 @@
       "properties": {
         "index": {
           "type": "integer"
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -12670,6 +13153,10 @@
       "properties": {
         "index": {
           "type": "integer"
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         },
         "workspaceId": {
           "type": "string",
@@ -12739,6 +13226,10 @@
         "adminLease"
       ],
       "properties": {
+        "operationId": {
+          "type": "string",
+          "nullable": true
+        },
         "workspaceId": {
           "type": "string",
           "minLength": 1
@@ -12821,6 +13312,33 @@
         "baseRef": {
           "type": "string",
           "nullable": true
+        },
+        "hookContext": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "nullable": true
+            },
+            "source": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerType": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerRef": {
+              "type": "string",
+              "nullable": true
+            },
+            "reason": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         },
         "workspaceId": {
           "type": "string",
@@ -12919,6 +13437,37 @@
         "deleteBranch": {
           "type": "string",
           "nullable": true
+        },
+        "expectedBranchOid": {
+          "type": "string",
+          "nullable": true
+        },
+        "hookContext": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "nullable": true
+            },
+            "source": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerType": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerRef": {
+              "type": "string",
+              "nullable": true
+            },
+            "reason": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         },
         "workspaceId": {
           "type": "string",
@@ -25507,6 +26056,9 @@
         },
         "name": {
           "type": "string"
+        },
+        "detach": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -25583,6 +26135,24 @@
         },
         "signoff": {
           "type": "boolean"
+        },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -25691,6 +26261,10 @@
         },
         "force": {
           "type": "boolean"
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -25727,6 +26301,10 @@
         },
         "path": {
           "type": "string"
+        },
+        "origPath": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -25746,6 +26324,13 @@
           "type": "string"
         },
         "staged": {
+          "type": "boolean"
+        },
+        "origPath": {
+          "type": "string",
+          "nullable": true
+        },
+        "includeFullContent": {
           "type": "boolean"
         }
       },
@@ -25771,6 +26356,10 @@
         },
         "path": {
           "type": "string"
+        },
+        "origPath": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -25803,6 +26392,10 @@
       "properties": {
         "repoPath": {
           "type": "string"
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -25837,6 +26430,58 @@
         },
         "hunkPatch": {
           "type": "string"
+        },
+        "confirmed": {
+          "type": "object",
+          "required": [
+            "expected",
+            "targets"
+          ],
+          "properties": {
+            "expected": {
+              "type": "object",
+              "required": [
+                "branch",
+                "head"
+              ],
+              "properties": {
+                "branch": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "head": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "additionalProperties": false
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "tracked",
+                  "stamp"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "tracked": {
+                    "type": "boolean"
+                  },
+                  "stamp": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -25853,6 +26498,27 @@
         },
         "includeUntracked": {
           "type": "boolean"
+        },
+        "disposable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_discard_preview": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -25881,6 +26547,10 @@
           "type": "string",
           "minLength": 1,
           "description": "One-shot credential for this fetch only (a Bot run's bound integration account). Requires an explicit refspec."
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -25903,6 +26573,14 @@
           "type": "integer",
           "format": "int64",
           "minimum": 0
+        },
+        "skip": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "startRef": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -25931,6 +26609,9 @@
         },
         "pattern": {
           "type": "string"
+        },
+        "isPath": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -25967,6 +26648,28 @@
             "type": "object",
             "additionalProperties": true
           }
+        },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "expectedBase": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26003,6 +26706,10 @@
           "type": "integer",
           "format": "int64",
           "minimum": 0
+        },
+        "startRef": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26035,6 +26742,38 @@
       },
       "additionalProperties": false
     },
+    "git_operation_cancel": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "operationId"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_operation_status": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "operationId"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "operationId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_pull": {
       "type": "object",
       "required": [
@@ -26052,6 +26791,10 @@
         },
         "rebase": {
           "type": "boolean"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26076,6 +26819,52 @@
         },
         "forceWithLease": {
           "type": "boolean"
+        },
+        "expectedRemoteOid": {
+          "type": "string",
+          "nullable": true
+        },
+        "target": {
+          "type": "object",
+          "required": [
+            "remote",
+            "url",
+            "remoteId",
+            "branch",
+            "sourceOid",
+            "targetRef",
+            "remoteOid"
+          ],
+          "properties": {
+            "remote": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "remoteId": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "sourceOid": {
+              "type": "string"
+            },
+            "targetRef": {
+              "type": "string"
+            },
+            "remoteOid": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26096,6 +26885,29 @@
         },
         "name": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_push_target": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "remote": {
+          "type": "string",
+          "nullable": true
+        },
+        "branch": {
+          "type": "string",
+          "nullable": true
+        },
+        "setUpstream": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -26151,6 +26963,73 @@
         },
         "base": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_drop": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "id"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_list": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_recovery_restore": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "id"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_reflog": {
+      "type": "object",
+      "required": [
+        "repoPath",
+        "max"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -26262,6 +27141,24 @@
         },
         "target": {
           "type": "string"
+        },
+        "expected": {
+          "type": "object",
+          "required": [
+            "branch",
+            "head"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "nullable": true
+            },
+            "head": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -26285,6 +27182,29 @@
         "side": {
           "type": "object",
           "additionalProperties": true
+        },
+        "expectedStages": {
+          "type": "object",
+          "required": [
+            "ours",
+            "theirs",
+            "base"
+          ],
+          "properties": {
+            "ours": {
+              "type": "string",
+              "nullable": true
+            },
+            "theirs": {
+              "type": "string",
+              "nullable": true
+            },
+            "base": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -26311,6 +27231,9 @@
         },
         "source": {
           "type": "string"
+        },
+        "worktree": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -26378,6 +27301,30 @@
       },
       "additionalProperties": false
     },
+    "git_snapshot": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_stack_cancel": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_stack_capabilities": {
       "type": "object",
       "required": [
@@ -26418,6 +27365,18 @@
       },
       "additionalProperties": false
     },
+    "git_stack_pending": {
+      "type": "object",
+      "required": [
+        "repoPath"
+      ],
+      "properties": {
+        "repoPath": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "git_stack_push": {
       "type": "object",
       "required": [
@@ -26435,6 +27394,12 @@
         "branches": {
           "type": "array",
           "items": {
+            "type": "string"
+          }
+        },
+        "expectedHeads": {
+          "type": "object",
+          "additionalProperties": {
             "type": "string"
           }
         }
@@ -26558,6 +27523,10 @@
           "type": "integer",
           "format": "int64",
           "minimum": 0
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26576,6 +27545,10 @@
           "type": "integer",
           "format": "int64",
           "minimum": 0
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26606,6 +27579,10 @@
           "type": "integer",
           "format": "int64",
           "minimum": 0
+        },
+        "expectedOid": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26651,6 +27628,10 @@
       "properties": {
         "repoPath": {
           "type": "string"
+        },
+        "operationId": {
+          "type": "string",
+          "nullable": true
         }
       },
       "additionalProperties": false
@@ -26708,6 +27689,33 @@
         },
         "baseRef": {
           "type": "string"
+        },
+        "hookContext": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "nullable": true
+            },
+            "source": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerType": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerRef": {
+              "type": "string",
+              "nullable": true
+            },
+            "reason": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -26771,6 +27779,37 @@
         },
         "deleteBranch": {
           "type": "string"
+        },
+        "expectedBranchOid": {
+          "type": "string",
+          "nullable": true
+        },
+        "hookContext": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "nullable": true
+            },
+            "source": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerType": {
+              "type": "string",
+              "nullable": true
+            },
+            "ownerRef": {
+              "type": "string",
+              "nullable": true
+            },
+            "reason": {
+              "type": "string",
+              "nullable": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

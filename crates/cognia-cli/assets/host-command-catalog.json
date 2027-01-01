@@ -41317,6 +41317,7 @@
             "name",
             "isCurrent",
             "isRemote",
+            "tipOid",
             "upstream",
             "ahead",
             "behind",
@@ -41353,6 +41354,12 @@
             },
             "checkoutLocked": {
               "type": "boolean"
+            },
+            "tipOid": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false
@@ -41385,6 +41392,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "detach": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -41660,6 +41670,28 @@
           },
           "signoff": {
             "type": "boolean"
+          },
+          "expected": {
+            "type": "object",
+            "required": [
+              "branch",
+              "head"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -41744,6 +41776,10 @@
                 "changes",
                 "merge"
               ]
+            },
+            "stamp": {
+              "type": "string",
+              "description": "Changes whenever this row's diff could; absent when that is not known."
             }
           },
           "additionalProperties": false
@@ -41790,7 +41826,8 @@
             "oursState",
             "theirsState",
             "baseState",
-            "isBinary"
+            "isBinary",
+            "stages"
           ],
           "properties": {
             "path": {
@@ -41837,6 +41874,36 @@
             },
             "isBinary": {
               "type": "boolean"
+            },
+            "stages": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::types::ConflictStages",
+              "required": [
+                "ours",
+                "theirs",
+                "base"
+              ],
+              "properties": {
+                "ours": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "theirs": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -42014,6 +42081,12 @@
           },
           "force": {
             "type": "boolean"
+          },
+          "expectedOid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -42088,6 +42161,12 @@
           },
           "path": {
             "type": "string"
+          },
+          "origPath": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -42102,7 +42181,8 @@
           "newContent",
           "hunks",
           "isBinary",
-          "contentOmitted"
+          "contentOmitted",
+          "hunksTruncated"
         ],
         "properties": {
           "path": {
@@ -42176,7 +42256,11 @@
           },
           "contentOmitted": {
             "type": "boolean",
-            "description": "Both full texts were too large and were left out; the hunks are complete."
+            "description": "Both full texts were too large and were left out."
+          },
+          "hunksTruncated": {
+            "type": "boolean",
+            "description": "The hunks end early. A hunk that was cut has an empty patch and cannot be staged."
           }
         },
         "additionalProperties": false,
@@ -42213,6 +42297,15 @@
           },
           "staged": {
             "type": "boolean"
+          },
+          "origPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeFullContent": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -42227,7 +42320,8 @@
           "newContent",
           "hunks",
           "isBinary",
-          "contentOmitted"
+          "contentOmitted",
+          "hunksTruncated"
         ],
         "properties": {
           "path": {
@@ -42301,7 +42395,11 @@
           },
           "contentOmitted": {
             "type": "boolean",
-            "description": "Both full texts were too large and were left out; the hunks are complete."
+            "description": "Both full texts were too large and were left out."
+          },
+          "hunksTruncated": {
+            "type": "boolean",
+            "description": "The hunks end early. A hunk that was cut has an empty patch and cannot be staged."
           }
         },
         "additionalProperties": false,
@@ -42342,6 +42440,12 @@
           },
           "path": {
             "type": "string"
+          },
+          "origPath": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -42356,7 +42460,8 @@
           "newContent",
           "hunks",
           "isBinary",
-          "contentOmitted"
+          "contentOmitted",
+          "hunksTruncated"
         ],
         "properties": {
           "path": {
@@ -42430,7 +42535,11 @@
           },
           "contentOmitted": {
             "type": "boolean",
-            "description": "Both full texts were too large and were left out; the hunks are complete."
+            "description": "Both full texts were too large and were left out."
+          },
+          "hunksTruncated": {
+            "type": "boolean",
+            "description": "The hunks end early. A hunk that was cut has an empty patch and cannot be staged."
           }
         },
         "additionalProperties": false,
@@ -42516,6 +42625,10 @@
                 "changes",
                 "merge"
               ]
+            },
+            "stamp": {
+              "type": "string",
+              "description": "Changes whenever this row's diff could; absent when that is not known."
             }
           },
           "additionalProperties": false
@@ -42544,6 +42657,10 @@
         "properties": {
           "repoPath": {
             "type": "string"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -42637,13 +42754,112 @@
           },
           "hunkPatch": {
             "type": "string"
+          },
+          "confirmed": {
+            "type": "object",
+            "required": [
+              "expected",
+              "targets"
+            ],
+            "properties": {
+              "expected": {
+                "type": "object",
+                "required": [
+                  "branch",
+                  "head"
+                ],
+                "properties": {
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "tracked",
+                    "stamp"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "tracked": {
+                      "type": "boolean"
+                    },
+                    "stamp": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "null"
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::stage::DiscardOutcome",
+        "required": [
+          "discarded",
+          "failed",
+          "recoveryId"
+        ],
+        "properties": {
+          "discarded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::stage::DiscardFailure",
+              "required": [
+                "path",
+                "error"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "recoveryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -42672,13 +42888,152 @@
           },
           "includeUntracked": {
             "type": "boolean"
+          },
+          "disposable": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "null"
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::stage::DiscardOutcome",
+        "required": [
+          "discarded",
+          "failed",
+          "recoveryId"
+        ],
+        "properties": {
+          "discarded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::stage::DiscardFailure",
+              "required": [
+                "path",
+                "error"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "recoveryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_discard_preview",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_discard_preview (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::stage::DiscardPreview",
+        "required": [
+          "expected",
+          "targets"
+        ],
+        "properties": {
+          "expected": {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::types::HeadExpectation",
+            "required": [
+              "branch",
+              "head"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::stage::DiscardTarget",
+              "required": [
+                "path",
+                "tracked",
+                "stamp"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "tracked": {
+                  "type": "boolean"
+                },
+                "stamp": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -42721,6 +43076,12 @@
             "type": "string",
             "minLength": 1,
             "description": "One-shot credential for this fetch only (a Bot run's bound integration account). Requires an explicit refspec."
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -42762,6 +43123,16 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startRef": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -42892,6 +43263,9 @@
           },
           "pattern": {
             "type": "string"
+          },
+          "isPath": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -42967,6 +43341,34 @@
               "additionalProperties": {},
               "example": {}
             }
+          },
+          "expected": {
+            "type": "object",
+            "required": [
+              "branch",
+              "head"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "expectedBase": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -43041,6 +43443,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "startRef": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -43162,6 +43570,111 @@
       "outputTyped": true
     },
     {
+      "name": "git_operation_cancel",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "git_operation_cancel (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "operationId"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "boolean"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_operation_status",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_operation_status (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "operationId"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::operation::OperationStatus",
+            "required": [
+              "step",
+              "activity",
+              "percent",
+              "stopping"
+            ],
+            "properties": {
+              "step": {
+                "type": "string"
+              },
+              "activity": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "percent": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "stopping": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "git_pull",
       "category": "development",
       "resource": "git",
@@ -43191,6 +43704,12 @@
           },
           "rebase": {
             "type": "boolean"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -43234,13 +43753,121 @@
           },
           "forceWithLease": {
             "type": "boolean"
+          },
+          "expectedRemoteOid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "object",
+            "required": [
+              "remote",
+              "url",
+              "remoteId",
+              "branch",
+              "sourceOid",
+              "targetRef",
+              "remoteOid"
+            ],
+            "properties": {
+              "remote": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "remoteId": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sourceOid": {
+                "type": "string"
+              },
+              "targetRef": {
+                "type": "string"
+              },
+              "remoteOid": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
       },
       "outputSchemaSource": "contract",
       "outputSchema": {
-        "type": "null"
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::remote::GitPushResult",
+        "required": [
+          "target",
+          "upToDate"
+        ],
+        "properties": {
+          "target": {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::remote::GitPushTarget",
+            "required": [
+              "remote",
+              "url",
+              "remoteId",
+              "branch",
+              "sourceOid",
+              "targetRef",
+              "remoteOid"
+            ],
+            "properties": {
+              "remote": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "remoteId": {
+                "type": "string"
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sourceOid": {
+                "type": "string"
+              },
+              "targetRef": {
+                "type": "string"
+              },
+              "remoteOid": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "upToDate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -43280,6 +43907,92 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_push_target",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_push_target (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "setUpstream": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::remote::GitPushTarget",
+        "required": [
+          "remote",
+          "url",
+          "remoteId",
+          "branch",
+          "sourceOid",
+          "targetRef",
+          "remoteOid"
+        ],
+        "properties": {
+          "remote": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "remoteId": {
+            "type": "string"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceOid": {
+            "type": "string"
+          },
+          "targetRef": {
+            "type": "string"
+          },
+          "remoteOid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -43436,6 +44149,279 @@
               "items": {
                 "type": "string"
               }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_recovery_drop",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_recovery_drop (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "id"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_recovery_list",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_recovery_list (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "x-cognia-wire-source": "cognia-git::recovery::RecoveryEntry",
+          "required": [
+            "id",
+            "kind",
+            "createdAtMs",
+            "expiresAtMs",
+            "rootDir",
+            "branch",
+            "oid",
+            "subject",
+            "files"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "discard",
+                "reset",
+                "branchDelete",
+                "stashDrop"
+              ]
+            },
+            "createdAtMs": {
+              "type": "integer"
+            },
+            "expiresAtMs": {
+              "type": "integer"
+            },
+            "rootDir": {
+              "type": "string"
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "oid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::recovery::RecoveredFile",
+                "required": [
+                  "path",
+                  "kind"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "untracked",
+                      "modified",
+                      "deleted"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "subject": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_recovery_restore",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_recovery_restore (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "id"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::recovery::RecoveryRestoreOutcome",
+        "required": [
+          "restored",
+          "skipped"
+        ],
+        "properties": {
+          "restored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_reflog",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_reflog (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath",
+          "max"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "x-cognia-wire-source": "cognia-git::types::GitReflogEntry",
+          "required": [
+            "oid",
+            "action",
+            "subject",
+            "atMs"
+          ],
+          "properties": {
+            "oid": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            },
+            "subject": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "atMs": {
+              "type": "integer"
             }
           },
           "additionalProperties": false
@@ -43764,6 +44750,28 @@
           },
           "target": {
             "type": "string"
+          },
+          "expected": {
+            "type": "object",
+            "required": [
+              "branch",
+              "head"
+            ],
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -43807,6 +44815,35 @@
             "type": "object",
             "additionalProperties": {},
             "example": {}
+          },
+          "expectedStages": {
+            "type": "object",
+            "required": [
+              "ours",
+              "theirs",
+              "base"
+            ],
+            "properties": {
+              "ours": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "theirs": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -43852,6 +44889,9 @@
           },
           "source": {
             "type": "string"
+          },
+          "worktree": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -44002,6 +45042,599 @@
       "outputTyped": true
     },
     {
+      "name": "git_snapshot",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_snapshot (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "cognia-git::types::RepoSnapshot",
+        "required": [
+          "repoState",
+          "status",
+          "branches",
+          "stashes",
+          "conflicts",
+          "worktrees",
+          "stackParents"
+        ],
+        "properties": {
+          "repoState": {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::types::GitRepoState",
+            "required": [
+              "isRepo",
+              "rootDir",
+              "detachedHead",
+              "operationInProgress"
+            ],
+            "properties": {
+              "isRepo": {
+                "type": "boolean"
+              },
+              "rootDir": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "detachedHead": {
+                "type": "boolean"
+              },
+              "operationInProgress": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "merge",
+                  "rebase",
+                  "cherryPick",
+                  "revert",
+                  null
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "object",
+                "x-cognia-wire-source": "cognia-git::types::GitStatus",
+                "required": [
+                  "branch",
+                  "upstream",
+                  "ahead",
+                  "behind",
+                  "staged",
+                  "changes",
+                  "merge",
+                  "isRebasing",
+                  "isMerging",
+                  "headOid"
+                ],
+                "properties": {
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "upstream": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "ahead": {
+                    "type": "integer"
+                  },
+                  "behind": {
+                    "type": "integer"
+                  },
+                  "staged": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "x-cognia-wire-source": "cognia-git::types::GitFileChange",
+                      "required": [
+                        "path",
+                        "origPath",
+                        "status",
+                        "staged",
+                        "group"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "origPath": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "modified",
+                            "added",
+                            "deleted",
+                            "renamed",
+                            "untracked",
+                            "conflicted",
+                            "typeChanged"
+                          ]
+                        },
+                        "staged": {
+                          "type": "boolean"
+                        },
+                        "group": {
+                          "type": "string",
+                          "enum": [
+                            "staged",
+                            "changes",
+                            "merge"
+                          ]
+                        },
+                        "stamp": {
+                          "type": "string",
+                          "description": "Changes whenever this row's diff could; absent when that is not known."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "changes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "x-cognia-wire-source": "cognia-git::types::GitFileChange",
+                      "required": [
+                        "path",
+                        "origPath",
+                        "status",
+                        "staged",
+                        "group"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "origPath": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "modified",
+                            "added",
+                            "deleted",
+                            "renamed",
+                            "untracked",
+                            "conflicted",
+                            "typeChanged"
+                          ]
+                        },
+                        "staged": {
+                          "type": "boolean"
+                        },
+                        "group": {
+                          "type": "string",
+                          "enum": [
+                            "staged",
+                            "changes",
+                            "merge"
+                          ]
+                        },
+                        "stamp": {
+                          "type": "string",
+                          "description": "Changes whenever this row's diff could; absent when that is not known."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "merge": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "x-cognia-wire-source": "cognia-git::types::GitFileChange",
+                      "required": [
+                        "path",
+                        "origPath",
+                        "status",
+                        "staged",
+                        "group"
+                      ],
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "origPath": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "modified",
+                            "added",
+                            "deleted",
+                            "renamed",
+                            "untracked",
+                            "conflicted",
+                            "typeChanged"
+                          ]
+                        },
+                        "staged": {
+                          "type": "boolean"
+                        },
+                        "group": {
+                          "type": "string",
+                          "enum": [
+                            "staged",
+                            "changes",
+                            "merge"
+                          ]
+                        },
+                        "stamp": {
+                          "type": "string",
+                          "description": "Changes whenever this row's diff could; absent when that is not known."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "isRebasing": {
+                    "type": "boolean"
+                  },
+                  "isMerging": {
+                    "type": "boolean"
+                  },
+                  "upstreamOid": {
+                    "type": "string"
+                  },
+                  "publishRemote": {
+                    "type": "string"
+                  },
+                  "headOid": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::types::GitBranch",
+              "required": [
+                "name",
+                "isCurrent",
+                "isRemote",
+                "tipOid",
+                "upstream",
+                "ahead",
+                "behind",
+                "checkedOutIn",
+                "checkoutLocked"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "isCurrent": {
+                  "type": "boolean"
+                },
+                "isRemote": {
+                  "type": "boolean"
+                },
+                "upstream": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "ahead": {
+                  "type": "integer"
+                },
+                "behind": {
+                  "type": "integer"
+                },
+                "checkedOutIn": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "checkoutLocked": {
+                  "type": "boolean"
+                },
+                "tipOid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "stashes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::types::GitStashEntry",
+              "required": [
+                "index",
+                "message",
+                "branch",
+                "oid",
+                "untrackedOid"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "oid": {
+                  "type": "string"
+                },
+                "untrackedOid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::types::GitConflict",
+              "required": [
+                "path",
+                "ours",
+                "theirs",
+                "base",
+                "oursState",
+                "theirsState",
+                "baseState",
+                "isBinary",
+                "stages"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "ours": {
+                  "type": "string"
+                },
+                "theirs": {
+                  "type": "string"
+                },
+                "base": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "oursState": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "binary",
+                    "absent"
+                  ],
+                  "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+                },
+                "theirsState": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "binary",
+                    "absent"
+                  ],
+                  "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+                },
+                "baseState": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "binary",
+                    "absent"
+                  ],
+                  "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+                },
+                "isBinary": {
+                  "type": "boolean"
+                },
+                "stages": {
+                  "type": "object",
+                  "x-cognia-wire-source": "cognia-git::types::ConflictStages",
+                  "required": [
+                    "ours",
+                    "theirs",
+                    "base"
+                  ],
+                  "properties": {
+                    "ours": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "theirs": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "base": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "worktrees": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "x-cognia-wire-source": "cognia-git::types::GitWorktree",
+              "required": [
+                "path",
+                "branch",
+                "head",
+                "locked",
+                "lockReason",
+                "prunable",
+                "pruneReason",
+                "isMain"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "head": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "locked": {
+                  "type": "boolean"
+                },
+                "lockReason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "prunable": {
+                  "type": "boolean"
+                },
+                "pruneReason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "isMain": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "stackParents": {
+            "type": "array",
+            "x-cognia-wire-source": "Vec<(String, String)> — a Rust tuple serialises as a two-element JSON array, not an object.",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "git_stack_cancel",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "write",
+      "capability": "git.write",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "git_stack_cancel (git.write)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "git_stack_capabilities",
       "category": "development",
       "resource": "git",
@@ -44139,6 +45772,76 @@
       "outputTyped": true
     },
     {
+      "name": "git_stack_pending",
+      "category": "development",
+      "resource": "git",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workspace.read",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "git_stack_pending (workspace.read)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "repoPath"
+        ],
+        "properties": {
+          "repoPath": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "x-cognia-wire-source": "cognia-git::stack::PendingRestack",
+            "required": [
+              "onto",
+              "branches",
+              "branch",
+              "worktree",
+              "unresolved"
+            ],
+            "properties": {
+              "onto": {
+                "type": "string"
+              },
+              "branches": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "branch": {
+                "type": "string"
+              },
+              "worktree": {
+                "type": "string"
+              },
+              "unresolved": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "git_stack_push",
       "category": "development",
       "resource": "git",
@@ -44170,6 +45873,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "expectedHeads": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {}
           }
         },
         "additionalProperties": false
@@ -44180,7 +45890,9 @@
         "x-cognia-wire-source": "cognia-git::stack::StackPushOutcome",
         "required": [
           "pushed",
-          "forceIfIncludes"
+          "forceIfIncludes",
+          "unchanged",
+          "atomic"
         ],
         "properties": {
           "pushed": {
@@ -44190,6 +45902,15 @@
             }
           },
           "forceIfIncludes": {
+            "type": "boolean"
+          },
+          "unchanged": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "atomic": {
             "type": "boolean"
           }
         },
@@ -44528,6 +46249,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "expectedOid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -44565,6 +46292,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "expectedOid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -44610,7 +46343,8 @@
             "index",
             "message",
             "branch",
-            "oid"
+            "oid",
+            "untrackedOid"
           ],
           "properties": {
             "index": {
@@ -44627,6 +46361,12 @@
             },
             "oid": {
               "type": "string"
+            },
+            "untrackedOid": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false
@@ -44661,6 +46401,12 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "expectedOid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -44749,7 +46495,8 @@
           "changes",
           "merge",
           "isRebasing",
-          "isMerging"
+          "isMerging",
+          "headOid"
         ],
         "properties": {
           "branch": {
@@ -44814,6 +46561,10 @@
                     "changes",
                     "merge"
                   ]
+                },
+                "stamp": {
+                  "type": "string",
+                  "description": "Changes whenever this row's diff could; absent when that is not known."
                 }
               },
               "additionalProperties": false
@@ -44863,6 +46614,10 @@
                     "changes",
                     "merge"
                   ]
+                },
+                "stamp": {
+                  "type": "string",
+                  "description": "Changes whenever this row's diff could; absent when that is not known."
                 }
               },
               "additionalProperties": false
@@ -44912,6 +46667,10 @@
                     "changes",
                     "merge"
                   ]
+                },
+                "stamp": {
+                  "type": "string",
+                  "description": "Changes whenever this row's diff could; absent when that is not known."
                 }
               },
               "additionalProperties": false
@@ -44928,6 +46687,12 @@
           },
           "publishRemote": {
             "type": "string"
+          },
+          "headOid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -44955,6 +46720,12 @@
         "properties": {
           "repoPath": {
             "type": "string"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
@@ -45157,6 +46928,43 @@
           },
           "baseRef": {
             "type": "string"
+          },
+          "hookContext": {
+            "type": "object",
+            "required": [],
+            "properties": {
+              "sessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ownerType": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ownerRef": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -45352,6 +47160,49 @@
           },
           "deleteBranch": {
             "type": "string"
+          },
+          "expectedBranchOid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hookContext": {
+            "type": "object",
+            "required": [],
+            "properties": {
+              "sessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ownerType": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ownerRef": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -135875,6 +137726,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "fee6382940a19a50aa9eff9c51decc99d3e87d805c808327337341bb2dd215e6",
-  "executionHash": "b325d98ec2b89854c4b04bf82ae6dc058976ef7cad43e6da294ca4908a3342c5"
+  "catalogHash": "4bb6049e6ad90ca24b4c8092636ef8589f303cdc8ff316d3ece2919060a60252",
+  "executionHash": "e1e4233bea2577da0143ac88ceb59be98bbcfa5d8f53f059aa4ca75647749357"
 }

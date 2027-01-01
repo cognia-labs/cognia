@@ -7,10 +7,14 @@ use git2::{Repository, Status, StatusOptions};
 
 use super::error::Result;
 use super::read::{
-    ahead_behind, head_branch, norm_repo_path, open_repo, operation_in_progress,
+    ahead_behind, head_branch, head_oid, norm_repo_path, open_repo, operation_in_progress,
     resolve_push_remote, upstream_oid, upstream_shorthand,
 };
+use super::recovery::file_stamp;
 use super::types::{GitFileChange, GitFileStatus, GitOperation, GitStatus, GitStatusGroup};
+
+/// Above this many changed files the rows carry no stamp.
+const STAMPED_ROWS: usize = 2_000;
 
 fn norm(path: &str) -> String {
     norm_repo_path(path)
@@ -20,6 +24,17 @@ fn norm(path: &str) -> String {
 pub fn status(repo_path: &str) -> Result<GitStatus> {
     let repo = open_repo(repo_path)?;
     status_for(&repo)
+}
+
+/// Every path with a working-tree change, both sides of a rename included:
+/// discarding one has to bring the old name back as well as take the new one.
+pub fn working_tree_paths(repo: &Repository) -> Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for change in status_for(repo)?.changes {
+        paths.extend(change.orig_path);
+        paths.push(change.path);
+    }
+    Ok(paths)
 }
 
 fn status_for(repo: &Repository) -> Result<GitStatus> {
@@ -32,6 +47,10 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
 
     let statuses = repo.statuses(Some(&mut opts))?;
 
+    // A stamp costs one file inspection. Past this many rows the reader gets
+    // none and treats every row as changed.
+    let stamped = statuses.len() <= STAMPED_ROWS;
+    let workdir = repo.workdir();
     let mut staged = Vec::new();
     let mut changes = Vec::new();
     let mut merge = Vec::new();
@@ -47,6 +66,7 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
                 status: GitFileStatus::Conflicted,
                 staged: false,
                 group: GitStatusGroup::Merge,
+                stamp: None,
             });
             continue;
         }
@@ -73,12 +93,17 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
             } else {
                 None
             };
+            let stamp = delta
+                .as_ref()
+                .filter(|_| stamped)
+                .map(|d| format!("{}:{}", d.old_file().id(), d.new_file().id()));
             staged.push(GitFileChange {
                 path: norm(&path),
                 orig_path,
                 status: staged_status(st),
                 staged: true,
                 group: GitStatusGroup::Staged,
+                stamp,
             });
         }
 
@@ -104,24 +129,39 @@ fn status_for(repo: &Repository) -> Result<GitStatus> {
             } else {
                 None
             };
+            let stamp = delta
+                .as_ref()
+                .zip(workdir)
+                .filter(|_| stamped)
+                .and_then(|(d, root)| {
+                    let file = file_stamp(&root.join(&path)).ok()?;
+                    Some(format!(
+                        "{}:{}",
+                        d.old_file().id(),
+                        file.as_deref().unwrap_or("absent")
+                    ))
+                });
             changes.push(GitFileChange {
                 path: norm(&path),
                 orig_path,
                 status: worktree_status(st),
                 staged: false,
                 group: GitStatusGroup::Changes,
+                stamp,
             });
         }
     }
 
     let op = operation_in_progress(repo);
+    let (ahead, behind) = ahead_behind(repo);
     Ok(GitStatus {
         branch: head_branch(repo),
+        head_oid: head_oid(repo),
         upstream: upstream_shorthand(repo),
         upstream_oid: upstream_oid(repo),
         publish_remote: resolve_push_remote(repo),
-        ahead: ahead_behind(repo).0,
-        behind: ahead_behind(repo).1,
+        ahead,
+        behind,
         staged,
         changes,
         merge,
@@ -187,6 +227,40 @@ mod tests {
                 .unwrap();
         }
         (tmp, repo)
+    }
+
+    #[test]
+    fn a_stamp_moves_with_the_file_it_describes_and_only_with_that() {
+        let (tmp, repo) = init_committed();
+        let row = |name: &str, staged: bool| {
+            let now = status_for(&repo).unwrap();
+            let rows = if staged { now.staged } else { now.changes };
+            rows.into_iter()
+                .find(|change| change.path == name)
+                .and_then(|change| change.stamp)
+        };
+        fs::write(tmp.path().join("tracked.txt"), "one\n").unwrap();
+        fs::write(tmp.path().join("other.txt"), "one\n").unwrap();
+        let first = row("tracked.txt", false);
+        assert!(first.is_some());
+        assert_eq!(first, row("tracked.txt", false));
+
+        fs::write(tmp.path().join("other.txt"), "one and more\n").unwrap();
+        assert_eq!(first, row("tracked.txt", false));
+
+        fs::write(tmp.path().join("tracked.txt"), "one and more\n").unwrap();
+        let second = row("tracked.txt", false);
+        assert_ne!(first, second);
+
+        // Staging moves the other side of the same row.
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("tracked.txt")).unwrap();
+        index.write().unwrap();
+        let staged = row("tracked.txt", true);
+        assert!(staged.is_some());
+        fs::write(tmp.path().join("tracked.txt"), "one and more\nlast\n").unwrap();
+        assert_ne!(second, row("tracked.txt", false));
+        assert_eq!(staged, row("tracked.txt", true));
     }
 
     #[test]

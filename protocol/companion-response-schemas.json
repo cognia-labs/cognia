@@ -4790,6 +4790,7 @@
         "name",
         "isCurrent",
         "isRemote",
+        "tipOid",
         "upstream",
         "ahead",
         "behind",
@@ -4820,6 +4821,9 @@
         },
         "checkoutLocked": {
           "type": "boolean"
+        },
+        "tipOid": {
+          "type": ["string", "null"]
         }
       },
       "additionalProperties": false
@@ -4896,7 +4900,8 @@
         "oursState",
         "theirsState",
         "baseState",
-        "isBinary"
+        "isBinary",
+        "stages"
       ],
       "properties": {
         "path": {
@@ -4922,6 +4927,9 @@
         },
         "isBinary": {
           "type": "boolean"
+        },
+        "stages": {
+          "$ref": "#/$defs/GitConflictStages"
         }
       },
       "additionalProperties": false
@@ -4931,6 +4939,23 @@
       "items": {
         "$ref": "#/$defs/GitConflict"
       }
+    },
+    "GitConflictStages": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::types::ConflictStages",
+      "required": ["ours", "theirs", "base"],
+      "properties": {
+        "ours": {
+          "type": ["string", "null"]
+        },
+        "theirs": {
+          "type": ["string", "null"]
+        },
+        "base": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
     },
     "GitDefaultBranch": {
       "type": "object",
@@ -4953,7 +4978,15 @@
     "GitDiff": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitDiff",
-      "required": ["path", "oldContent", "newContent", "hunks", "isBinary", "contentOmitted"],
+      "required": [
+        "path",
+        "oldContent",
+        "newContent",
+        "hunks",
+        "isBinary",
+        "contentOmitted",
+        "hunksTruncated"
+      ],
       "properties": {
         "path": {
           "type": "string"
@@ -4975,7 +5008,11 @@
         },
         "contentOmitted": {
           "type": "boolean",
-          "description": "Both full texts were too large and were left out; the hunks are complete."
+          "description": "Both full texts were too large and were left out."
+        },
+        "hunksTruncated": {
+          "type": "boolean",
+          "description": "The hunks end early. A hunk that was cut has an empty patch and cannot be staged."
         }
       },
       "additionalProperties": false,
@@ -4991,6 +5028,77 @@
         },
         "content": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitDiscardTarget": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::stage::DiscardTarget",
+      "required": ["path", "tracked", "stamp"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "tracked": {
+          "type": "boolean"
+        },
+        "stamp": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitDiscardOutcome": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::stage::DiscardOutcome",
+      "required": ["discarded", "failed", "recoveryId"],
+      "properties": {
+        "discarded": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitDiscardFailure"
+          }
+        },
+        "recoveryId": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitDiscardFailure": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::stage::DiscardFailure",
+      "required": ["path", "error"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitDiscardPreview": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::stage::DiscardPreview",
+      "required": ["expected", "targets"],
+      "properties": {
+        "expected": {
+          "$ref": "#/$defs/GitHeadExpectation"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitDiscardTarget"
+          }
         }
       },
       "additionalProperties": false
@@ -5014,6 +5122,10 @@
         },
         "group": {
           "$ref": "#/$defs/GitStatusGroup"
+        },
+        "stamp": {
+          "type": "string",
+          "description": "Changes whenever this row's diff could; absent when that is not known."
         }
       },
       "additionalProperties": false
@@ -5050,6 +5162,20 @@
     "GitFileStatus": {
       "type": "string",
       "enum": ["modified", "added", "deleted", "renamed", "untracked", "conflicted", "typeChanged"]
+    },
+    "GitHeadExpectation": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::types::HeadExpectation",
+      "required": ["branch", "head"],
+      "properties": {
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "head": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
     },
     "GitHunk": {
       "type": "object",
@@ -5100,6 +5226,234 @@
     "GitOperation": {
       "type": "string",
       "enum": ["merge", "rebase", "cherryPick", "revert"]
+    },
+    "GitOperationStatus": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::operation::OperationStatus",
+      "required": ["step", "activity", "percent", "stopping"],
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "activity": {
+          "type": ["string", "null"]
+        },
+        "percent": {
+          "type": ["integer", "null"]
+        },
+        "stopping": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitOperationStatusOrNull": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GitOperationStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "GitPendingRestack": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::stack::PendingRestack",
+      "required": ["onto", "branches", "branch", "worktree", "unresolved"],
+      "properties": {
+        "onto": {
+          "type": "string"
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "branch": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": "string"
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitPendingRestackOrNull": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GitPendingRestack"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "GitPushTarget": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::remote::GitPushTarget",
+      "required": ["remote", "url", "remoteId", "branch", "sourceOid", "targetRef", "remoteOid"],
+      "properties": {
+        "remote": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "remoteId": {
+          "type": "string"
+        },
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "sourceOid": {
+          "type": "string"
+        },
+        "targetRef": {
+          "type": "string"
+        },
+        "remoteOid": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitPushResult": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::remote::GitPushResult",
+      "required": ["target", "upToDate"],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/GitPushTarget"
+        },
+        "upToDate": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitRecoveredFile": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::recovery::RecoveredFile",
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["untracked", "modified", "deleted"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitRecoveryEntry": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::recovery::RecoveryEntry",
+      "required": [
+        "id",
+        "kind",
+        "createdAtMs",
+        "expiresAtMs",
+        "rootDir",
+        "branch",
+        "oid",
+        "subject",
+        "files"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["discard", "reset", "branchDelete", "stashDrop"]
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "rootDir": {
+          "type": "string"
+        },
+        "branch": {
+          "type": ["string", "null"]
+        },
+        "oid": {
+          "type": ["string", "null"]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitRecoveredFile"
+          }
+        },
+        "subject": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitRecoveryEntryList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GitRecoveryEntry"
+      }
+    },
+    "GitRecoveryRestoreOutcome": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::recovery::RecoveryRestoreOutcome",
+      "required": ["restored", "skipped"],
+      "properties": {
+        "restored": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitReflogEntry": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::types::GitReflogEntry",
+      "required": ["oid", "action", "subject", "atMs"],
+      "properties": {
+        "oid": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "subject": {
+          "type": ["string", "null"]
+        },
+        "atMs": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitReflogEntryList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GitReflogEntry"
+      }
     },
     "GitRef": {
       "type": "object",
@@ -5171,6 +5525,50 @@
         "operationInProgress": {
           "type": ["string", "null"],
           "enum": ["merge", "rebase", "cherryPick", "revert", null]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GitRepoSnapshot": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia-git::types::RepoSnapshot",
+      "required": [
+        "repoState",
+        "status",
+        "branches",
+        "stashes",
+        "conflicts",
+        "worktrees",
+        "stackParents"
+      ],
+      "properties": {
+        "repoState": {
+          "$ref": "#/$defs/GitRepoState"
+        },
+        "status": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/GitStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branches": {
+          "$ref": "#/$defs/GitBranchList"
+        },
+        "stashes": {
+          "$ref": "#/$defs/GitStashEntryList"
+        },
+        "conflicts": {
+          "$ref": "#/$defs/GitConflictList"
+        },
+        "worktrees": {
+          "$ref": "#/$defs/GitWorktreeList"
+        },
+        "stackParents": {
+          "$ref": "#/$defs/GitStackBranchPairList"
         }
       },
       "additionalProperties": false
@@ -5281,7 +5679,7 @@
     "GitStackPushOutcome": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::stack::StackPushOutcome",
-      "required": ["pushed", "forceIfIncludes"],
+      "required": ["pushed", "forceIfIncludes", "unchanged", "atomic"],
       "properties": {
         "pushed": {
           "type": "array",
@@ -5290,6 +5688,15 @@
           }
         },
         "forceIfIncludes": {
+          "type": "boolean"
+        },
+        "unchanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "atomic": {
           "type": "boolean"
         }
       },
@@ -5318,7 +5725,7 @@
     "GitStashEntry": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitStashEntry",
-      "required": ["index", "message", "branch", "oid"],
+      "required": ["index", "message", "branch", "oid", "untrackedOid"],
       "properties": {
         "index": {
           "type": "integer"
@@ -5331,6 +5738,9 @@
         },
         "oid": {
           "type": "string"
+        },
+        "untrackedOid": {
+          "type": ["string", "null"]
         }
       },
       "additionalProperties": false
@@ -5353,7 +5763,8 @@
         "changes",
         "merge",
         "isRebasing",
-        "isMerging"
+        "isMerging",
+        "headOid"
       ],
       "properties": {
         "branch": {
@@ -5397,6 +5808,9 @@
         },
         "publishRemote": {
           "type": "string"
+        },
+        "headOid": {
+          "type": ["string", "null"]
         }
       },
       "additionalProperties": false
@@ -21665,10 +22079,13 @@
       "$ref": "#/$defs/GitFileDiffStatList"
     },
     "git_discard": {
-      "$ref": "#/$defs/NullResult"
+      "$ref": "#/$defs/GitDiscardOutcome"
     },
     "git_discard_all": {
-      "$ref": "#/$defs/NullResult"
+      "$ref": "#/$defs/GitDiscardOutcome"
+    },
+    "git_discard_preview": {
+      "$ref": "#/$defs/GitDiscardPreview"
     },
     "git_fetch": {
       "$ref": "#/$defs/NullResult"
@@ -21700,14 +22117,35 @@
     "git_merge_abort": {
       "$ref": "#/$defs/NullResult"
     },
+    "git_operation_cancel": {
+      "$ref": "#/$defs/BooleanResult"
+    },
+    "git_operation_status": {
+      "$ref": "#/$defs/GitOperationStatusOrNull"
+    },
     "git_pull": {
       "$ref": "#/$defs/NullResult"
     },
     "git_push": {
-      "$ref": "#/$defs/NullResult"
+      "$ref": "#/$defs/GitPushResult"
     },
     "git_push_tag": {
       "$ref": "#/$defs/NullResult"
+    },
+    "git_push_target": {
+      "$ref": "#/$defs/GitPushTarget"
+    },
+    "git_recovery_list": {
+      "$ref": "#/$defs/GitRecoveryEntryList"
+    },
+    "git_reflog": {
+      "$ref": "#/$defs/GitReflogEntryList"
+    },
+    "git_recovery_drop": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "git_recovery_restore": {
+      "$ref": "#/$defs/GitRecoveryRestoreOutcome"
     },
     "git_read_blob_at_ref": {
       "$ref": "#/$defs/NullableStringResult"
@@ -21736,6 +22174,9 @@
     "git_repo_state": {
       "$ref": "#/$defs/GitRepoState"
     },
+    "git_snapshot": {
+      "$ref": "#/$defs/GitRepoSnapshot"
+    },
     "git_reset": {
       "$ref": "#/$defs/NullResult"
     },
@@ -21760,11 +22201,17 @@
     "git_stack_capabilities": {
       "$ref": "#/$defs/GitStackCapabilities"
     },
+    "git_stack_cancel": {
+      "$ref": "#/$defs/NullResult"
+    },
     "git_stack_history": {
       "$ref": "#/$defs/GitStackBranchPairList"
     },
     "git_stack_parents": {
       "$ref": "#/$defs/GitStackBranchPairList"
+    },
+    "git_stack_pending": {
+      "$ref": "#/$defs/GitPendingRestackOrNull"
     },
     "git_stack_push": {
       "$ref": "#/$defs/GitStackPushOutcome"

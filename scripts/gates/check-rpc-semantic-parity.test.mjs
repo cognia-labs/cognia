@@ -104,6 +104,29 @@ async fn claude_set_provider_env(
   assert.equal(command.returnType, "Result<(), String>")
 })
 
+test("parseTauriCommands reads a library crate's feature-gated commands", () => {
+  // ADR-0196 puts the command attribute behind `tauri-host`. Unread, every
+  // command of such a crate passed this gate without being looked at.
+  const source = `
+#[cfg_attr(feature = "tauri-host", tauri::command)]
+pub async fn git_log(repo_path: String, start_ref: Option<String>) -> Result<(), String> { todo!() }
+
+#[cfg_attr(feature = "tauri-host", tauri::command(async))]
+#[allow(clippy::too_many_arguments)]
+pub fn git_other(repo_path: String) {}
+
+#[cfg_attr(feature = "tauri-host", derive(Clone))]
+pub fn not_a_command(repo_path: String) {}
+`
+  assert.deepEqual(
+    parseTauriCommands(source, "x.rs").map((c) => [c.name, c.params.map((p) => p.name)]),
+    [
+      ["git_log", ["repo_path", "start_ref"]],
+      ["git_other", ["repo_path"]],
+    ]
+  )
+})
+
 test("parseTauriCommands separates Channel params from wire params", () => {
   const source = `
 #[tauri::command]
@@ -451,6 +474,7 @@ test("armReadFields covers every field-reader spelling, aliases included", () =>
 test("consumesWholeArgs recognises whole-blob hand-offs but not field reads", () => {
   // Struct deserialization — automation_consent_respond.
   assert.ok(consumesWholeArgs("let a: ConsentRespondArgs = serde_json::from_value(args)?;"))
+  assert.ok(consumesWholeArgs("let a: RunRequest = serde_json::from_value(args.clone())?;"))
   // Downstream forwarding — the background_job_* family.
   assert.ok(consumesWholeArgs('crate::jobs::dispatch_host_rpc("jobs.read", &args).await'))
   // A field reader also takes `&args`, and must NOT count: treating it as a
@@ -1004,6 +1028,36 @@ test("flags a contract schema narrower than the command it fronts", () => {
   const schemaGaps = findings.filter((f) => f.kind === "schema-missing-params")
   assert.equal(schemaGaps.length, 1)
   assert.match(schemaGaps[0].detail, /command_id/)
+})
+
+test("flags a device-plane schema narrower than the command, past a complete catalog", () => {
+  const properties = (...names) => Object.fromEntries(names.map((name) => [name, {}]))
+  const analyzeDevice = (...accepted) =>
+    analyze(
+      baseInput({
+        tauriCommands: new Map([["git_log", command(["repo_path", "max", "start_ref"])]]),
+        catalog: new Map([
+          [
+            "git_log",
+            {
+              inputSchema: { properties: properties("repoPath", "max", "startRef") },
+              outputSchema: {},
+            },
+          ],
+        ]),
+        devicePlaneOverrides: new Map([["git_log", { properties: properties(...accepted) }]]),
+      })
+    ).filter((f) => f.kind.includes("schema-missing-params"))
+
+  const gaps = analyzeDevice("workspaceId", "relativePath", "max")
+  assert.deepEqual(
+    gaps.map((f) => f.key),
+    ["git_log:device-schema-missing-params"]
+  )
+  assert.match(gaps[0].detail, /omits `start_ref` /)
+  // `repo_path` is what the workspace address resolves to, so only there.
+  assert.deepEqual(analyzeDevice("workspaceId", "max", "startRef"), [])
+  assert.match(analyzeDevice("max", "startRef")[0].detail, /omits `repo_path` /)
 })
 
 test("browser commands are not reported as arm-less", () => {

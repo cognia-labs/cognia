@@ -16,10 +16,25 @@ export interface GitFileChange {
   status: GitFileStatus
   staged: boolean
   group: GitStatusGroup
+  /** Changes whenever this row's diff could. Absent means it may have. */
+  stamp?: string
+}
+
+/**
+ * The branch and commit a person was looking at when they confirmed something.
+ * `branch: null` is a detached HEAD, `head: null` a repository without commits:
+ * both are states to match, not "unknown". A command given one refuses with
+ * `targetChanged` when the repository is no longer there.
+ */
+export interface GitHeadExpectation {
+  branch: string | null
+  head: string | null
 }
 
 export interface GitStatus {
   branch: string | null
+  /** Commit HEAD is on; `null` before the first commit. */
+  headOid?: string | null
   upstream: string | null
   /** Commit OID of the upstream tracking ref when status was read. */
   upstreamOid?: string | null
@@ -60,11 +75,17 @@ export interface GitDiff {
   /**
    * The two sides together exceeded the host's full-text cap
    * (`FULL_CONTENT_CAP` in `crates/cognia-git/src/diff.rs`), so `oldContent` /
-   * `newContent` are empty and only the hunks were sent. Optional because
+   * `newContent` are empty and only hunks were sent. Optional because
    * client-built diffs (agent runs, delegate patches, editor compare) never
    * set it.
    */
   contentOmitted?: boolean
+  /**
+   * The hunks did not fit either and end early; the last one has an empty
+   * `patch` when it was cut in the middle. Read for a decision, or to write
+   * anything back, the file has to be asked for whole (`includeFullContent`).
+   */
+  hunksTruncated?: boolean
   /** Resolved client-side from the path extension (not sent by Rust). */
   language?: string | null
 }
@@ -73,6 +94,8 @@ export interface GitBranch {
   name: string
   isCurrent: boolean
   isRemote: boolean
+  /** The commit it points at; what deleting it is confirmed against. */
+  tipOid?: string | null
   upstream: string | null
   ahead: number
   behind: number
@@ -100,10 +123,22 @@ export interface GitBranch {
 
 export interface GitStashEntry {
   index: number
-  /** Immutable stash commit OID so pop/apply/drop never target a shifted slot. */
-  oid?: string
+  /** The stash commit. It names the entry; `index` shifts with every stash. */
+  oid: string
+  /** The commit holding the untracked files it took along, when it did. */
+  untrackedOid?: string | null
   message: string
   branch: string | null
+}
+
+/** One place HEAD has been. */
+export interface GitReflogEntry {
+  oid: string
+  /** What moved it there, in Git's words: `commit: …`, `reset: moving to …`. */
+  action: string
+  /** Subject of the commit, `null` once the commit itself is gone. */
+  subject: string | null
+  atMs: number
 }
 
 /**
@@ -124,8 +159,17 @@ export interface GitWorktree {
 
 export type ConflictSideState = "text" | "binary" | "absent"
 
+/** Blob ids of the three sides; `null` where a side has no such file. */
+export interface GitConflictStages {
+  ours: string | null
+  theirs: string | null
+  base: string | null
+}
+
 export interface GitConflict {
   path: string
+  /** Which conflict this is; a resolution is only taken for the same one. */
+  stages?: GitConflictStages
   ours: string
   theirs: string
   base: string | null
@@ -144,6 +188,83 @@ export interface GitCommit {
   authorEmail: string
   authoredAtMs: number
   parents: string[]
+}
+
+/** Exactly what a push writes and where; confirmed as shown, pushed as shown. */
+export interface GitPushTarget {
+  remote: string
+  /** Where that remote pushes to, without credentials. For reading only. */
+  url: string
+  /** Identifies that place; `url` may be shortened for a paired device. */
+  remoteId: string
+  /** The local branch, when a branch is what is pushed. */
+  branch: string | null
+  /** The commit that is sent. */
+  sourceOid: string
+  /** Full name of the ref written on the remote. */
+  targetRef: string
+  /** Where that ref was when this repository last heard of it. */
+  remoteOid: string | null
+}
+
+export interface GitPushResult {
+  target: GitPushTarget
+  /** The remote already had this commit at that ref. */
+  upToDate: boolean
+}
+
+/** One file a discard would touch, and what it looked like when it was shown. */
+export interface GitDiscardTarget {
+  path: string
+  tracked: boolean
+  stamp: string | null
+}
+
+export interface GitDiscardPreview {
+  expected: GitHeadExpectation
+  targets: GitDiscardTarget[]
+}
+
+export interface GitDiscardOutcome {
+  discarded: string[]
+  failed: Array<{ path: string; error: string }>
+  /** The recovery entry holding what was taken away. */
+  recoveryId: string | null
+}
+
+export type GitRecoveryKind = "discard" | "reset" | "branchDelete" | "stashDrop"
+
+/** Something the Host kept before throwing it away, for a limited time. */
+export interface GitRecoveryEntry {
+  id: string
+  kind: GitRecoveryKind
+  createdAtMs: number
+  expiresAtMs: number
+  /** The worktree it happened in. */
+  rootDir: string
+  branch: string | null
+  /** The pinned commit, for everything but `discard`. */
+  oid: string | null
+  /** Subject of that commit; for a stash, its message. */
+  subject: string | null
+  /** The files, for `discard`. */
+  files: Array<{ path: string; kind: "untracked" | "modified" | "deleted" }>
+}
+
+export interface GitRecoveryRestoreOutcome {
+  restored: string[]
+  /** Left alone because something else is at the path now. */
+  skipped: string[]
+}
+
+/** Where a running fetch, pull or push has got to. */
+export interface GitOperationStatus {
+  /** The git command running now. */
+  step: string
+  /** Git's own name for what it is counting, e.g. `Receiving objects`. */
+  activity: string | null
+  percent: number | null
+  stopping: boolean
 }
 
 export interface GitRemote {
@@ -240,6 +361,22 @@ export interface GitRepoState {
   operationInProgress: GitOperationKind | null
 }
 
+/**
+ * Everything the Source Control view shows about a repository, read together
+ * so its parts describe the same moment. Only `repoState` is filled for a
+ * directory that is not a repository.
+ */
+export interface GitRepoSnapshot {
+  repoState: GitRepoState
+  status: GitStatus | null
+  branches: GitBranch[]
+  stashes: GitStashEntry[]
+  conflicts: GitConflict[]
+  worktrees: GitWorktree[]
+  /** `[child, parent]` pairs of the recorded stacks. */
+  stackParents: Array<[string, string]>
+}
+
 export interface AheadBehind {
   ahead: number
   behind: number
@@ -258,6 +395,8 @@ export type GitErrorKind =
   | "mergeConflict"
   /** Git refused to move a branch a second worktree already holds. */
   | "branchCheckedOutElsewhere"
+  /** What was confirmed changed since it was shown; nothing was written. */
+  | "targetChanged"
   /** `branch -d` refused an unmerged branch. `-D` is the escalation. */
   | "branchNotFullyMerged"
   | "authRequired"
@@ -474,8 +613,25 @@ export interface GitRestackOutcome {
   conflict: GitStackConflict | null
 }
 
+/** A restack that stopped on a conflict. Running it again continues it. */
+export interface GitPendingRestack {
+  onto: string
+  branches: string[]
+  /** The layer that stopped. */
+  branch: string
+  /** The worktree holding the conflict. */
+  worktree: string
+  /** Paths still unmerged there; empty once everything is staged. */
+  unresolved: string[]
+}
+
 export interface GitStackPushOutcome {
+  /** Branches the remote did not have at this commit before. */
   pushed: string[]
+  /** Branches the remote already had at this commit. */
+  unchanged: string[]
+  /** False when the remote could not promise all-or-nothing. */
+  atomic: boolean
   /** False when this git could only offer the weaker `--force-with-lease`. */
   forceIfIncludes: boolean
 }

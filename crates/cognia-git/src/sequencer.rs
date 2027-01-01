@@ -49,25 +49,11 @@ fn in_progress_subcommand(repo_path: &str) -> Result<&'static str> {
 
 /// `git <op> --continue` for whichever sequencer op is mid-flight.
 ///
-/// For an interactive rebase paused on a conflict, preserves the persisted
-/// `GIT_EDITOR` script so remaining `reword` steps still receive their edited
-/// commit messages, then cleans up once the rebase finishes.
+/// An interactive rebase keeps the messages of its remaining rewords on disk
+/// until it is over.
 pub async fn sequencer_continue(repo_path: &str) -> Result<()> {
     let sub = in_progress_subcommand(repo_path)?;
-    let result = if sub == "rebase" {
-        if let Some(editor_env) = interactive_rebase::active_editor_env(repo_path) {
-            exec::run_with_env(
-                &cwd(repo_path),
-                [sub, "--continue"],
-                &[("GIT_EDITOR", editor_env.as_str())],
-            )
-            .await
-        } else {
-            exec::run(&cwd(repo_path), [sub, "--continue"]).await
-        }
-    } else {
-        exec::run(&cwd(repo_path), [sub, "--continue"]).await
-    };
+    let result = exec::run(&cwd(repo_path), [sub, "--continue"]).await;
     if sub == "rebase" {
         let still_rebasing = open_repo(repo_path)
             .ok()
@@ -83,11 +69,13 @@ pub async fn sequencer_continue(repo_path: &str) -> Result<()> {
 /// `git <op> --abort` for whichever sequencer op is mid-flight.
 pub async fn sequencer_abort(repo_path: &str) -> Result<()> {
     let sub = in_progress_subcommand(repo_path)?;
-    let result = exec::run(&cwd(repo_path), [sub, "--abort"]).await;
+    exec::run(&cwd(repo_path), [sub, "--abort"]).await?;
+    // Only once it is over: a rebase that could not be aborted is still going,
+    // and its remaining rewords need the messages kept here.
     if sub == "rebase" {
         interactive_rebase::cleanup_state(repo_path);
     }
-    result
+    Ok(())
 }
 
 #[cfg(test)]

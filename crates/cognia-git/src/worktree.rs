@@ -33,12 +33,14 @@ fn canonical_or_raw(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
 }
 
+/// Check that `delete_branch` may go away together with the worktree at `path`,
+/// and return the commit it is on: what is deleted later is that, or nothing.
 async fn verify_worktree_branch_binding(
     main_repo: &str,
     path: &str,
     delete_branch: &str,
     expected_branch_oid: Option<&str>,
-) -> Result<()> {
+) -> Result<String> {
     validate_rev_arg(delete_branch, "worktree branch")?;
     let worktrees = list(main_repo).await?;
     let target_canon = canonical_or_raw(path);
@@ -64,25 +66,30 @@ async fn verify_worktree_branch_binding(
     }
     if let Some(expected_oid) = expected_branch_oid.filter(|o| !o.trim().is_empty()) {
         if wt.head.as_deref() != Some(expected_oid) {
-            return Err(GitError::InvalidArgument(
+            return Err(GitError::TargetChanged(
                 format!(
-                    "refusing to delete branch '{delete_branch}': tip moved from {expected_oid} to {:?}",
-                    wt.head
+                    "refusing to delete branch '{delete_branch}': it moved from {expected_oid} to {}",
+                    wt.head.as_deref().unwrap_or("nothing")
                 )
                 .into(),
             ));
         }
     }
-    if worktrees
+    if let Some(other) = worktrees
         .iter()
-        .any(|w| w.is_main && w.branch.as_deref() == Some(delete_branch))
+        .find(|other| other.path != wt.path && other.branch.as_deref() == Some(delete_branch))
     {
-        return Err(GitError::InvalidArgument(
-            format!("refusing to delete branch '{delete_branch}' checked out in main worktree")
-                .into(),
+        return Err(GitError::BranchCheckedOutElsewhere(
+            format!(
+                "refusing to delete branch '{delete_branch}': it is also checked out at {}",
+                other.path
+            )
+            .into(),
         ));
     }
-    Ok(())
+    wt.head.clone().ok_or_else(|| {
+        GitError::CommandFailed(format!("worktree at {path} does not say what it is on").into())
+    })
 }
 
 /// `git -C <main_repo> worktree add -b <branch> <path> [<base_ref>]`.
@@ -166,22 +173,34 @@ pub async fn remove(
     force: bool,
     delete_branch: Option<&str>,
 ) -> Result<()> {
-    remove_checked(main_repo, path, force, delete_branch, None).await
+    match remove_checked(main_repo, path, force, delete_branch, None).await? {
+        None => Ok(()),
+        Some(why) => Err(GitError::CommandFailed(
+            format!("worktree at {path} was removed, but {why}").into(),
+        )),
+    }
 }
 
 /// Remove a worktree, verifying BEFORE removing anything that `delete_branch`
 /// (and optional `expected_branch_oid`) actually belongs to `path`.
+///
+/// `Ok` means the worktree is gone. With a reason inside, its branch is not: two
+/// steps, and the second can fail for a good cause.
 pub async fn remove_checked(
     main_repo: &str,
     path: &str,
     force: bool,
     delete_branch: Option<&str>,
     expected_branch_oid: Option<&str>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     validate_worktree_path_arg(path)?;
-    if let Some(branch) = delete_branch {
-        verify_worktree_branch_binding(main_repo, path, branch, expected_branch_oid).await?;
-    }
+    let tip = match delete_branch {
+        Some(branch) => Some((
+            branch,
+            verify_worktree_branch_binding(main_repo, path, branch, expected_branch_oid).await?,
+        )),
+        None => None,
+    };
     let cwd = PathBuf::from(main_repo);
     let mut args: Vec<String> = vec!["worktree".into(), "remove".into()];
     if force {
@@ -191,24 +210,35 @@ pub async fn remove_checked(
     args.push(path.into());
     exec::run(&cwd, args).await?;
 
-    if let Some(branch) = delete_branch {
-        // Prune the administrative entry first so the branch is no longer
-        // "checked out in a worktree" and `-D` can reclaim it.
-        if let Err(err) = delete_branch_after_remove(&cwd, branch).await {
-            return Err(GitError::CommandFailed(
-                format!(
-                    "worktree at {path} was removed, but deleting branch '{branch}' failed: {err}"
-                )
-                .into(),
-            ));
-        }
-    }
-    Ok(())
+    Ok(match tip {
+        Some((branch, oid)) => delete_branch_after_remove(main_repo, branch, &oid).await,
+        None => None,
+    })
 }
 
-async fn delete_branch_after_remove(cwd: &Path, branch: &str) -> Result<()> {
-    exec::run(cwd, ["worktree", "prune"]).await?;
-    exec::run(cwd, ["branch", "-D", "--", branch]).await
+/// Delete the branch a removed worktree was on, if it is still where it was
+/// when that was decided. Something else may have committed to it while the
+/// directory went away, and that commit is on no other branch. Returns why the
+/// branch is kept, if it is.
+async fn delete_branch_after_remove(main_repo: &str, branch: &str, oid: &str) -> Option<String> {
+    let cwd = Path::new(main_repo);
+    let refname = format!("refs/heads/{branch}");
+    let deleted = async {
+        super::recovery::pin_ref(main_repo, &refname).await?;
+        exec::run(cwd, ["update-ref", "-d", &refname, oid]).await
+    }
+    .await;
+    if let Err(err) = deleted {
+        return Some(format!("branch '{branch}' is kept: {err}"));
+    }
+    // What `git branch -d` clears as well. A branch that never had any settings
+    // has no section to remove.
+    let _ = exec::run(
+        cwd,
+        ["config", "--remove-section", &format!("branch.{branch}")],
+    )
+    .await;
+    None
 }
 
 /// ADR-0111 managed-worktree remove: refuses when the lock reason does not
@@ -221,9 +251,13 @@ pub async fn remove_managed(
     delete_branch: Option<&str>,
 ) -> Result<()> {
     validate_worktree_path_arg(path)?;
-    if let Some(branch) = delete_branch {
-        verify_worktree_branch_binding(main_repo, path, branch, None).await?;
-    }
+    let tip = match delete_branch {
+        Some(branch) => Some((
+            branch,
+            verify_worktree_branch_binding(main_repo, path, branch, None).await?,
+        )),
+        None => None,
+    };
     let cwd = PathBuf::from(main_repo);
     let actual = lock_reason(main_repo, path).await?;
     if actual.as_deref() != Some(expected_lock_reason) {
@@ -236,17 +270,15 @@ pub async fn remove_managed(
     }
     unlock(main_repo, path).await?;
     exec::run(&cwd, ["worktree", "remove", "--force", "--", path]).await?;
-    if let Some(branch) = delete_branch {
-        if let Err(err) = delete_branch_after_remove(&cwd, branch).await {
-            return Err(GitError::CommandFailed(
-                format!(
-                    "worktree at {path} was removed, but deleting branch '{branch}' failed: {err}"
-                )
-                .into(),
-            ));
-        }
+    let Some((branch, oid)) = tip else {
+        return Ok(());
+    };
+    match delete_branch_after_remove(main_repo, branch, &oid).await {
+        None => Ok(()),
+        Some(why) => Err(GitError::CommandFailed(
+            format!("worktree at {path} was removed, but {why}").into(),
+        )),
     }
-    Ok(())
 }
 
 /// ADR-0111 detached-worktree "Create branch here" — the only place
@@ -860,5 +892,69 @@ locked cognia:ws-42
             .unwrap()
             .success();
         assert!(branch_exists);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_branch_that_moved_while_its_worktree_went_away_is_kept() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let main = tmp.path().join("main");
+        let side = tmp.path().join("side");
+        let git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(tmp.path(), &["init", "-q", "-b", "main", "main"]);
+        git(&main, &["config", "user.email", "t@e.com"]);
+        git(&main, &["config", "user.name", "T"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let root = main.to_str().unwrap();
+        add(root, side.to_str().unwrap(), "side", None)
+            .await
+            .unwrap();
+        let shown = git(&main, &["rev-parse", "side"]);
+        git(&side, &["commit", "-q", "--allow-empty", "-m", "new work"]);
+        let moved = git(&main, &["rev-parse", "side"]);
+
+        // Confirmed against the old tip: nothing is removed.
+        let err = remove_checked(
+            root,
+            side.to_str().unwrap(),
+            true,
+            Some("side"),
+            Some(&shown),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, GitError::TargetChanged(_)), "{err:?}");
+        assert!(side.exists());
+
+        // The commit lands after the check, during the removal itself.
+        let why = delete_branch_after_remove(root, "side", &shown)
+            .await
+            .unwrap();
+        assert!(why.contains("is kept"), "{why}");
+        assert_eq!(git(&main, &["rev-parse", "side"]), moved);
+
+        remove_checked(
+            root,
+            side.to_str().unwrap(),
+            true,
+            Some("side"),
+            Some(&moved),
+        )
+        .await
+        .unwrap();
+        assert!(!side.exists());
+        assert_eq!(git(&main, &["branch", "--list", "side"]), "");
+        let kept = crate::recovery::list(root).unwrap();
+        assert!(kept
+            .iter()
+            .any(|entry| entry.oid.as_deref() == Some(moved.as_str())));
     }
 }

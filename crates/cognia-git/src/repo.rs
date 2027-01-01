@@ -614,10 +614,41 @@ async fn set_identity_with_env(
     exec::run_with_env(&repo_cwd, ["config", scope, "user.email", email], envs).await
 }
 
-/// Append `pattern` as a line to the repo-root `.gitignore`, creating the file
-/// if missing. A pattern that already exists as a line is a no-op.
-pub async fn ignore_add(repo_path: &str, pattern: &str) -> Result<()> {
-    let pattern = pattern.trim();
+/// The `.gitignore` line that matches exactly one path and nothing else.
+///
+/// Anchored with a leading `/`, because a bare name matches in every folder,
+/// and with everything a pattern gives a meaning to escaped: `page[1].tsx`
+/// written as is ignores `page1.tsx` and not the file it names.
+pub fn ignore_line_for_path(path: &str) -> Result<String> {
+    super::read::validate_repo_relative_path(path)?;
+    if path.contains(['\n', '\r']) {
+        return Err(GitError::InvalidArgument(
+            "a path with a line break cannot be written to .gitignore".into(),
+        ));
+    }
+    let path = super::read::norm_repo_path(path);
+    let mut line = String::from("/");
+    let kept = path.trim_end_matches(' ').len();
+    for (position, character) in path.char_indices() {
+        if matches!(character, '\\' | '*' | '?' | '[' | ']') || position >= kept {
+            line.push('\\');
+        }
+        line.push(character);
+    }
+    Ok(line)
+}
+
+/// Append a line to the repo-root `.gitignore`, creating the file if missing.
+/// A line that is already there is a no-op. With `is_path` the value is one
+/// file to ignore; otherwise it is a pattern, written as given.
+pub async fn ignore_add(repo_path: &str, value: &str, is_path: bool) -> Result<()> {
+    let literal;
+    let pattern = if is_path {
+        literal = ignore_line_for_path(value)?;
+        literal.as_str()
+    } else {
+        value.trim()
+    };
     if pattern.is_empty() {
         return Err(GitError::InvalidArgument("empty ignore pattern".into()));
     }
@@ -637,7 +668,10 @@ pub async fn ignore_add(repo_path: &str, pattern: &str) -> Result<()> {
             ))
         }
     };
-    if existing.lines().any(|l| l.trim() == pattern) {
+    if existing
+        .lines()
+        .any(|line| line == pattern || (!is_path && line.trim() == pattern))
+    {
         return Ok(());
     }
 
@@ -1176,7 +1210,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         Repository::init(tmp.path()).unwrap();
         let rp = tmp.path().to_string_lossy().into_owned();
-        ignore_add(&rp, "dist/").await.unwrap();
+        ignore_add(&rp, "dist/", false).await.unwrap();
         assert_eq!(
             fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
             "dist/\n"
@@ -1190,7 +1224,7 @@ mod tests {
         // Existing file without a trailing newline.
         fs::write(tmp.path().join(".gitignore"), "node_modules").unwrap();
         let rp = tmp.path().to_string_lossy().into_owned();
-        ignore_add(&rp, "dist/").await.unwrap();
+        ignore_add(&rp, "dist/", false).await.unwrap();
         assert_eq!(
             fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
             "node_modules\ndist/\n"
@@ -1203,7 +1237,7 @@ mod tests {
         Repository::init(tmp.path()).unwrap();
         fs::write(tmp.path().join(".gitignore"), "dist/\n").unwrap();
         let rp = tmp.path().to_string_lossy().into_owned();
-        ignore_add(&rp, " dist/ ").await.unwrap();
+        ignore_add(&rp, " dist/ ", false).await.unwrap();
         assert_eq!(
             fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
             "dist/\n"
@@ -1215,6 +1249,30 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         Repository::init(tmp.path()).unwrap();
         let rp = tmp.path().to_string_lossy().into_owned();
-        assert!(ignore_add(&rp, "  ").await.is_err());
+        assert!(ignore_add(&rp, "  ", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn ignoring_a_file_ignores_that_file_and_no_other() {
+        let tmp = TempDir::new().unwrap();
+        let repo = Repository::init(tmp.path()).unwrap();
+        let rp = tmp.path().to_string_lossy().into_owned();
+        fs::create_dir(tmp.path().join("sub")).unwrap();
+        for (ignored, others) in [
+            ("a*.txt", ["ab.txt", "sub/a*.txt"]),
+            ("[x].log", ["x.log", "sub/[x].log"]),
+            ("!keep", ["keep", "sub/!keep"]),
+            ("#note", ["note", "sub/#note"]),
+            ("trail ", ["trail", "sub/trail "]),
+        ] {
+            ignore_add(&rp, ignored, true).await.unwrap();
+            assert!(repo.is_path_ignored(ignored).unwrap(), "{ignored:?}");
+            for other in others {
+                assert!(
+                    !repo.is_path_ignored(other).unwrap(),
+                    "{ignored:?} took {other:?}"
+                );
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@
 
 use git2::Repository;
 
-use super::error::Result;
+use super::error::{GitError, Result};
 use super::exec;
 use super::types::GitStashEntry;
 
@@ -22,11 +22,20 @@ pub fn list_stashes(repo_path: &str) -> Result<Vec<GitStashEntry>> {
         out.push(GitStashEntry {
             index,
             oid: oid.to_string(),
+            untracked_oid: None,
             message: message.to_string(),
             branch,
         });
         true
     })?;
+    // A stash made with `-u` has a third parent holding the untracked files.
+    for entry in &mut out {
+        entry.untracked_oid = git2::Oid::from_str(&entry.oid)
+            .and_then(|oid| repo.find_commit(oid))
+            .and_then(|commit| commit.parent_id(2))
+            .ok()
+            .map(|oid| oid.to_string());
+    }
     Ok(out)
 }
 
@@ -57,57 +66,98 @@ pub async fn push(
     exec::run(&cwd(repo_path), args).await
 }
 
-fn resolve_stash_index(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<usize> {
-    let Some(expected) = expected_oid.filter(|o| !o.trim().is_empty()) else {
-        return Ok(index);
+/// The stash entry `index` names, checked against the commit the caller saw.
+///
+/// The list is a stack: a stash pushed meanwhile shifts every entry down one,
+/// and the index then names somebody else's work.
+fn resolve_stash(
+    repo_path: &str,
+    index: usize,
+    expected_oid: Option<&str>,
+) -> Result<GitStashEntry> {
+    let mut entries = list_stashes(repo_path)?;
+    let expected = expected_oid.filter(|oid| !oid.trim().is_empty());
+    let found = match expected {
+        Some(expected) => entries.iter().position(|entry| entry.oid == expected),
+        None => entries.iter().position(|entry| entry.index == index),
     };
-    let entries = list_stashes(repo_path)?;
-    entries
-        .iter()
-        .find(|entry| entry.oid == expected)
-        .map(|entry| entry.index)
+    found
+        .map(|position| entries.swap_remove(position))
         .ok_or_else(|| {
-            super::error::GitError::NotFound(
-                format!("stash entry {expected} no longer exists").into(),
+            GitError::NotFound(
+                match expected {
+                    Some(oid) => format!("stash entry {oid} no longer exists"),
+                    None => format!("there is no stash entry {index}"),
+                }
+                .into(),
             )
         })
 }
 
-/// `git stash pop stash@{index}`.
-pub async fn pop(repo_path: &str, index: usize) -> Result<()> {
-    pop_checked(repo_path, index, None).await
+/// Apply a stash entry and remove it once it applied.
+///
+/// The commit itself is applied, not the slot, so what lands in the working
+/// tree cannot change between looking it up and using it.
+pub async fn pop(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<()> {
+    let entry = resolve_stash(repo_path, index, expected_oid)?;
+    exec::run(&cwd(repo_path), ["stash", "apply", &entry.oid]).await?;
+    drop_entry(repo_path, &entry).await
 }
 
-/// Pop a stash entry verified against its immutable commit OID when supplied.
-pub async fn pop_checked(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<()> {
-    let resolved = resolve_stash_index(repo_path, index, expected_oid)?;
-    exec::run(&cwd(repo_path), ["stash", "pop", &stash_ref(resolved)]).await
+/// Apply a stash entry, leaving it in the list.
+pub async fn apply(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<()> {
+    let entry = resolve_stash(repo_path, index, expected_oid)?;
+    exec::run(&cwd(repo_path), ["stash", "apply", &entry.oid]).await
 }
 
-/// `git stash apply stash@{index}`.
-pub async fn apply(repo_path: &str, index: usize) -> Result<()> {
-    apply_checked(repo_path, index, None).await
+/// Remove a stash entry from the list. It can be put back for a while, see
+/// [`super::recovery`].
+pub async fn drop(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<()> {
+    let entry = resolve_stash(repo_path, index, expected_oid)?;
+    let kept = super::recovery::pin_stash(repo_path, &entry).await?;
+    let dropped = drop_entry(repo_path, &entry).await;
+    if dropped.is_err() {
+        super::recovery::drop(repo_path, &kept).await?;
+    }
+    dropped
 }
 
-/// Apply a stash entry verified against its immutable commit OID when supplied.
-pub async fn apply_checked(
-    repo_path: &str,
-    index: usize,
-    expected_oid: Option<&str>,
-) -> Result<()> {
-    let resolved = resolve_stash_index(repo_path, index, expected_oid)?;
-    exec::run(&cwd(repo_path), ["stash", "apply", &stash_ref(resolved)]).await
+/// Put a stash commit back on top of the list.
+pub(crate) async fn store(repo_path: &str, message: &str, oid: &str) -> Result<()> {
+    exec::run(&cwd(repo_path), ["stash", "store", "-m", message, oid]).await
 }
 
-/// `git stash drop stash@{index}`.
-pub async fn drop(repo_path: &str, index: usize) -> Result<()> {
-    drop_checked(repo_path, index, None).await
+/// `git stash drop` only takes a slot, and another process can push between
+/// reading the slot and dropping it. Git names the commit it dropped, so a
+/// wrong one is noticed and stored again.
+async fn drop_entry(repo_path: &str, entry: &GitStashEntry) -> Result<()> {
+    let root = cwd(repo_path);
+    let said = exec::capture(&root, ["stash", "drop", &stash_ref(entry.index)]).await?;
+    let dropped = said
+        .rsplit_once('(')
+        .map(|(_, rest)| rest.trim_end().trim_end_matches(')').to_string());
+    match dropped {
+        Some(oid) if oid != entry.oid && super::read::validate_oid(&oid).is_ok() => {
+            let message = exec::capture(&root, ["log", "-1", "--format=%s", &oid]).await?;
+            store(repo_path, message.trim(), &oid).await?;
+            Err(GitError::TargetChanged(
+                "the stash list changed while an entry was being removed; nothing was lost".into(),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
-/// Drop a stash entry verified against its immutable commit OID when supplied.
-pub async fn drop_checked(repo_path: &str, index: usize, expected_oid: Option<&str>) -> Result<()> {
-    let resolved = resolve_stash_index(repo_path, index, expected_oid)?;
-    exec::run(&cwd(repo_path), ["stash", "drop", &stash_ref(resolved)]).await
+/// Store uncommitted changes to tracked files in the stash without touching
+/// them. Does nothing when there are none.
+pub(crate) async fn keep_before(repo_path: &str, message: &str) -> Result<()> {
+    let root = cwd(repo_path);
+    let oid = exec::capture(&root, ["stash", "create", message]).await?;
+    let oid = oid.trim();
+    if oid.is_empty() {
+        return Ok(());
+    }
+    store(repo_path, message, oid).await
 }
 
 fn stash_ref(index: usize) -> String {
@@ -172,7 +222,7 @@ mod tests {
         assert_eq!(stashes.len(), 1);
         assert_eq!(stashes[0].index, 0);
 
-        pop(&rp, 0).await.unwrap();
+        pop(&rp, 0, None).await.unwrap();
         assert!(list_stashes(&rp).unwrap().is_empty());
         assert_eq!(std::fs::read_to_string(p.join("a.txt")).unwrap(), "v2\n");
     }
@@ -186,7 +236,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drop_checked_targets_oid_even_after_new_stash_shifts_indices() {
+    async fn drop_targets_oid_even_after_new_stash_shifts_indices() {
         if !git_on_path() {
             return;
         }
@@ -213,14 +263,40 @@ mod tests {
         push(&rp, Some("new"), false, false).await.unwrap();
 
         // Dropping with stale index 0 + `old_oid` drops `old` and preserves `new`.
-        drop_checked(&rp, 0, Some(&old_oid)).await.unwrap();
+        drop(&rp, 0, Some(&old_oid)).await.unwrap();
         let remaining = list_stashes(&rp).unwrap();
         assert_eq!(remaining.len(), 1);
         assert!(remaining[0].message.contains("new"));
 
         // Dropping the already-gone OID again returns NotFound without touching `new`.
-        let err = drop_checked(&rp, 0, Some(&old_oid)).await.unwrap_err();
+        let err = drop(&rp, 0, Some(&old_oid)).await.unwrap_err();
         assert!(matches!(err, super::super::error::GitError::NotFound(_)));
         assert_eq!(list_stashes(&rp).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_slot_that_shifted_underneath_puts_the_entry_back() {
+        let tmp = TempDir::new().unwrap();
+        let p = tmp.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.email", "t@e.com"]);
+        git(p, &["config", "user.name", "T"]);
+        std::fs::write(p.join("a.txt"), "base\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "init"]);
+        let rp = p.to_string_lossy().into_owned();
+        std::fs::write(p.join("a.txt"), "old\n").unwrap();
+        push(&rp, Some("old"), false, false).await.unwrap();
+        // The slot was looked up, and then somebody else pushed.
+        let looked_up = list_stashes(&rp).unwrap().remove(0);
+        std::fs::write(p.join("a.txt"), "new\n").unwrap();
+        push(&rp, Some("new"), false, false).await.unwrap();
+
+        let err = drop_entry(&rp, &looked_up).await.unwrap_err();
+        assert!(matches!(err, GitError::TargetChanged(_)), "{err:?}");
+        let left: Vec<_> = list_stashes(&rp).unwrap();
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(left.iter().any(|entry| entry.message.contains("new")));
+        assert!(left.iter().any(|entry| entry.oid == looked_up.oid));
     }
 }

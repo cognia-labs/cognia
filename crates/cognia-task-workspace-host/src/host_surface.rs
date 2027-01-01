@@ -1735,7 +1735,7 @@ async fn delete_workspace_branch(execution_root: &str, branch: &str) -> Result<(
     // Detached at the branch tip, HEAD keeps every commit, so force is safe.
     // An environment that moved off the branch gets the merged-only delete,
     // which refuses rather than strand commits only the branch holds.
-    cognia_git::branch::delete(execution_root, branch, on_branch)
+    cognia_git::branch::delete(execution_root, branch, on_branch, None)
         .await
         .map_err(|error| error.to_string())
 }
@@ -1751,7 +1751,7 @@ async fn rollback_workspace_branch(
     )
     .await
     .map_err(|error| error.to_string())?;
-    cognia_git::branch::delete(execution_root, branch, true)
+    cognia_git::branch::delete(execution_root, branch, true, None)
         .await
         .map_err(|error| error.to_string())
 }
@@ -1837,22 +1837,15 @@ pub async fn git_worktree_add(
 }
 
 /// Host-side protected form of the generic Source Control worktree removal.
-/// Registry-owned and newly discovered external worktrees must flow through
-/// Archive/Delete or explicit Adopt instead of this manual command. A removal
-/// reports `WorktreeRemove` from the Host, as [`git_worktree_add`] reports
-/// its creation.
+/// Worktrees the Registry owns, or has imported, go through Archive/Delete or
+/// explicit Adopt instead of this manual command. A removal reports
+/// `WorktreeRemove` from the Host, as [`git_worktree_add`] reports its creation.
+///
+/// The desktop's command and the Host RPC a paired client reaches both run
+/// this, with the same arguments: `expected_branch_oid` is the tip the person
+/// was shown when they chose to delete the branch as well.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn git_worktree_remove(
-    repo_path: String,
-    path: String,
-    force: bool,
-    delete_branch: Option<String>,
-    hook_context: Option<ManualWorktreeHookContext>,
-) -> Result<(), String> {
-    git_worktree_remove_checked(repo_path, path, force, delete_branch, None, hook_context).await
-}
-
-pub async fn git_worktree_remove_checked(
     repo_path: String,
     path: String,
     force: bool,
@@ -1871,47 +1864,39 @@ pub async fn git_worktree_remove_checked(
     .await?;
     // Git reads a relative path from the repository.
     let hold = end_processes_in(&Path::new(&repo_path).join(&path)).await?;
-    let remove_res = cognia_git::worktree::remove_checked(
+    let branch_kept = cognia_git::worktree::remove_checked(
         &repo_path,
         &path,
         force,
         delete_branch.as_deref(),
         expected_branch_oid.as_deref(),
     )
-    .await;
-    let worktree_gone = match &remove_res {
-        Ok(()) => true,
-        // Partial failure: the worktree directory was removed, only branch
-        // deletion failed afterward — still emit the WorktreeRemove hook so
-        // listeners reconcile the vanished worktree.
-        Err(err) => err.to_string().contains("was removed, but deleting branch"),
-    };
-    if worktree_gone {
-        if let Some(hold) = hold {
-            hold.forget();
-        }
-        let context = hook_context.unwrap_or_default();
-        let fields = manual_worktree_hook_fields(
-            &repo_path,
-            &path,
-            &ManualWorktreeChange::Removed {
-                deleted_branch: if remove_res.is_ok() {
-                    delete_branch.as_deref()
-                } else {
-                    None
-                },
-                force,
-            },
-            &context,
-        );
-        spawn_worktree_hook(
-            cognia_hooks::HookEvent::WorktreeRemove,
-            context.session_id.unwrap_or_default(),
-            repo_path,
-            fields,
-        );
+    .await
+    .map_err(|error| error.to_string())?;
+    // From here on the directory is gone, whatever became of its branch.
+    if let Some(hold) = hold {
+        hold.forget();
     }
-    remove_res.map_err(|error| error.to_string())
+    let context = hook_context.unwrap_or_default();
+    let fields = manual_worktree_hook_fields(
+        &repo_path,
+        &path,
+        &ManualWorktreeChange::Removed {
+            deleted_branch: delete_branch.as_deref().filter(|_| branch_kept.is_none()),
+            force,
+        },
+        &context,
+    );
+    spawn_worktree_hook(
+        cognia_hooks::HookEvent::WorktreeRemove,
+        context.session_id.unwrap_or_default(),
+        repo_path,
+        fields,
+    );
+    match branch_kept {
+        Some(why) => Err(format!("worktree at {path} was removed, but {why}")),
+        None => Ok(()),
+    }
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -3352,7 +3337,7 @@ mod tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn generic_worktree_remove_fails_closed_for_external_inventory() {
+    async fn a_manual_worktree_is_removed_as_it_was_confirmed() {
         let _guard = test_guard();
         let data = TempDir::new().unwrap();
         let repository = TempDir::new().unwrap();
@@ -3370,28 +3355,35 @@ mod tests {
         let external_arg = external.to_string_lossy().into_owned();
         run_git(
             repository.path(),
-            &["worktree", "add", "--detach", &external_arg],
+            &["worktree", "add", "-b", "side", &external_arg],
         );
+        let tip = || {
+            cognia_git::read::ref_target(&repository.path().to_string_lossy(), "refs/heads/side")
+                .unwrap()
+        };
+        let shown = tip();
+        run_git(&external, &["commit", "--allow-empty", "-m", "since then"]);
         install(data.path().to_path_buf()).unwrap();
+        let remove = |path: String, expected: Option<String>| {
+            git_worktree_remove(
+                repository.path().to_string_lossy().into_owned(),
+                path,
+                true,
+                Some("side".into()),
+                expected,
+                None,
+            )
+        };
 
-        let error = git_worktree_remove(
-            repository.path().to_string_lossy().into_owned(),
-            external_arg,
-            true,
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(error.contains("is owned by workspace"));
+        // The branch has a commit nobody confirmed deleting.
+        let error = remove(external_arg.clone(), shown).await.unwrap_err();
+        assert!(error.contains("moved"), "{error}");
         assert!(external.exists());
-        let records = task_workspace_managed_list().await.unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(
-            records[0].environment_kind,
-            cognia_task_workspace::WorkspaceEnvironmentKind::Imported
-        );
+        assert!(task_workspace_managed_list().await.unwrap().is_empty());
+
+        remove(external_arg, tip()).await.unwrap();
+        assert!(!external.exists());
+        assert_eq!(tip(), None);
     }
 
     #[cfg(unix)]

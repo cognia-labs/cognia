@@ -45,6 +45,21 @@ pub struct GitFileChange {
     pub status: GitFileStatus,
     pub staged: bool,
     pub group: GitStatusGroup,
+    /// Identity of the two sides this row compares: it changes whenever the
+    /// diff could. `None` when that is not known, which a reader has to take
+    /// as "changed".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
+}
+
+/// The branch and commit a person was looking at when they confirmed
+/// something. `branch: None` is a detached HEAD, `head: None` a repository
+/// without commits; both are states to match, not "unknown".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadExpectation {
+    pub branch: Option<String>,
+    pub head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,6 +67,9 @@ pub struct GitFileChange {
 pub struct GitStatus {
     /// Short branch name, or `None` when HEAD is detached/unborn.
     pub branch: Option<String>,
+    /// Commit HEAD is on, or `None` before the first commit. With `branch`,
+    /// what a confirmation is bound to (see [`HeadExpectation`]).
+    pub head_oid: Option<String>,
     /// Upstream tracking ref (e.g. `origin/main`), if any.
     pub upstream: Option<String>,
     /// Commit OID of the upstream tracking ref when status was read, used to
@@ -118,10 +136,14 @@ pub struct GitDiff {
     pub new_content: String,
     pub hunks: Vec<GitHunk>,
     pub is_binary: bool,
-    /// Both sides together exceeded `diff::FULL_CONTENT_CAP`, so the full texts
-    /// were left out and only the hunks travel. Every hunk (with its stageable
-    /// patch) is still present; the client renders them without Monaco.
+    /// The diff would have exceeded `diff::FULL_CONTENT_CAP`, so the full texts
+    /// were left out and only the hunks travel; the client renders them without
+    /// Monaco.
     pub content_omitted: bool,
+    /// The hunks did not fit either and end early. The last one has no `patch`
+    /// when it was cut in the middle. Whoever reads them for a decision, or
+    /// writes anything back, has to ask for the whole file first.
+    pub hunks_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -130,6 +152,8 @@ pub struct GitBranch {
     pub name: String,
     pub is_current: bool,
     pub is_remote: bool,
+    /// The commit it points at; what deleting it is confirmed against.
+    pub tip_oid: Option<String>,
     pub upstream: Option<String>,
     pub ahead: usize,
     pub behind: usize,
@@ -161,8 +185,22 @@ pub struct GitStashEntry {
     /// Immutable commit OID of the stash entry so apply/pop/drop never act on a
     /// shifted stack slot.
     pub oid: String,
+    /// The commit holding the untracked files it took along, when it did.
+    pub untracked_oid: Option<String>,
     pub message: String,
     pub branch: Option<String>,
+}
+
+/// One place HEAD has been, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitReflogEntry {
+    pub oid: String,
+    /// What moved it there, in Git's words: `commit: …`, `reset: moving to …`.
+    pub action: String,
+    /// Subject of the commit, `None` once the commit itself is gone.
+    pub subject: Option<String>,
+    pub at_ms: i64,
 }
 
 /// One entry from `git worktree list --porcelain`. Used by the agent-team
@@ -199,6 +237,16 @@ pub enum ConflictSideState {
     Absent,
 }
 
+/// Blob ids of the three sides of a conflict. A side that deleted the file, or
+/// a base that never had it, is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictStages {
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub base: Option<String>,
+}
+
 /// A single conflicted path with its three sides extracted from the index
 /// stages. `base` is `None` for add/add conflicts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -212,6 +260,8 @@ pub struct GitConflict {
     pub theirs_state: ConflictSideState,
     pub base_state: ConflictSideState,
     pub is_binary: bool,
+    /// Which conflict this is; a resolution is only accepted for the same one.
+    pub stages: ConflictStages,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -319,6 +369,22 @@ pub struct GitRepoState {
     pub root_dir: Option<String>,
     pub detached_head: bool,
     pub operation_in_progress: Option<GitOperation>,
+}
+
+/// Everything the Source Control view shows about a repository, read together
+/// so its parts describe the same moment. Only `repo_state` is filled for a
+/// directory that is not a repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoSnapshot {
+    pub repo_state: GitRepoState,
+    pub status: Option<GitStatus>,
+    pub branches: Vec<GitBranch>,
+    pub stashes: Vec<GitStashEntry>,
+    pub conflicts: Vec<GitConflict>,
+    pub worktrees: Vec<GitWorktree>,
+    /// `[child, parent]` pairs of the recorded stacks.
+    pub stack_parents: Vec<(String, String)>,
 }
 
 /// Result of a sync (pull + push) — the post-sync divergence plus per-stage
