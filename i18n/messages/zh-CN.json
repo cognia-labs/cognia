@@ -72595,6 +72595,50 @@
       "taken": "已有同名列表。",
       "unlisted": "不在列表中的文件"
     },
+    "multiCommit": {
+      "busy": "这个仓库正在提交。",
+      "close": "关闭",
+      "commit": "提交 {count} 个仓库",
+      "commitAndPush": "提交并推送 {count} 个仓库",
+      "committed": "已提交 {sha}",
+      "conflicts": "请先解决冲突",
+      "description": "每个仓库单独生成一次提交。某个仓库失败，不影响其他仓库。",
+      "failed": {
+        "commit": "未提交",
+        "push": "已提交 {sha}，未推送"
+      },
+      "files": "{count} 个文件",
+      "messageLabel": "所有仓库的提交信息",
+      "messagePlaceholder": "没有单独填写的仓库都用这条提交信息",
+      "ownMessageLabel": "{name} 的提交信息",
+      "push": "提交后推送",
+      "pushed": "{sha} 已推送到 {remote}/{branch}",
+      "retry": "重试 {count} 个仓库",
+      "reviewAgain": "重新查看",
+      "running": {
+        "commit": "正在提交…",
+        "push": "正在推送…"
+      },
+      "sameMessage": "与上面相同",
+      "scope": {
+        "all": "全部更改（{count} 个文件）",
+        "list": "{name}（{count}）",
+        "staged": "已暂存的 {count} 个文件",
+        "unlisted": "不在列表中的 {count} 个文件"
+      },
+      "scopeLabel": "{name} 的提交范围",
+      "setIdentity": "设置姓名和邮箱…",
+      "summary": "{done} 个完成，{failed} 个失败",
+      "title": "提交多个仓库"
+    },
+    "overview": {
+      "ahead": "{count} 个提交待推送",
+      "behind": "{count} 个提交待拉取",
+      "changes": "{count} 个文件有更改",
+      "commitSeveral": "提交 {count} 个仓库…",
+      "conflicts": "{count} 个文件有更改，其中 {conflicts} 个有冲突",
+      "unread": "刚才读取失败：{message}"
+    },
     "read": {
       "failed": "加载失败：{message}",
       "failedTitle": "无法加载",

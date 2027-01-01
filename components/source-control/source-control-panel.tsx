@@ -50,6 +50,8 @@ import { parseGitTarget } from "@/lib/git/target"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
 import { offeredWorkspace, useGitRepo } from "@/hooks/git/use-git-repo"
 import { useGitActions } from "@/hooks/git/use-git-actions"
+import { useRepositoryOptions } from "@/hooks/git/use-repository-options"
+import { useRepositoryOverview } from "@/hooks/git/use-repository-overview"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useGitStore } from "@/stores/git/git-store"
 import { BranchHeader } from "./branch-header"
@@ -66,7 +68,9 @@ import { RestoreDialog, type RestoreTarget } from "./restore-dialog"
 import { PanelRootChip } from "@/components/workspace/panel-root-chip"
 import { useGitBranchIndicator } from "@/hooks/git/use-git-branch-indicator"
 import { RootSwitcher } from "./root-switcher"
+import { MultiCommitDialog } from "./multi-commit-dialog"
 import { RepositoryNavigator } from "./repository-navigator"
+import { changeCount, RepositoryOverviewList } from "./repository-overview"
 import { StackPanel } from "./stack-panel"
 import { StashPanel } from "./stash-panel"
 import {
@@ -216,13 +220,17 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
     />
   )
 
-  const rootSwitcher = (
-    <RootSwitcher
-      taskCopies={indicator.taskCopies}
-      remoteWorkspaces={remote ? remoteWorkspaces : undefined}
-      onSelectRemoteWorkspace={selectRemoteWorkspace}
-    />
-  )
+  const repositories = {
+    taskCopies: indicator.taskCopies,
+    remoteWorkspaces: remote ? remoteWorkspaces : undefined,
+    onSelectRemoteWorkspace: selectRemoteWorkspace,
+  }
+  const overview = useRepositoryOverview(useRepositoryOptions(repositories), {
+    enabled: available && view === "changes",
+  })
+  const several = overview.rows.length > 1
+  const [commitSeveralOpen, setCommitSeveralOpen] = useState(false)
+  const rootSwitcher = <RootSwitcher {...repositories} />
 
   if (!available) {
     return (
@@ -343,9 +351,9 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
     setTimelineOpen(true)
   }
 
-  const changeCount = status
-    ? status.merge.length + status.staged.length + status.changes.length
-    : 0
+  const changed = several
+    ? overview.rows.reduce((sum, row) => sum + changeCount(row.status), 0)
+    : changeCount(status)
   const listShown = view === "changes" && status !== null
   const notices = (
     <>
@@ -358,6 +366,27 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       <StaleStatusBanner message={loadError && status ? loadError : null} onRetry={refreshSafely} />
       <WriteUnavailableBanner />
     </>
+  )
+
+  const changes = status && (
+    <div className="flex h-full min-h-0 flex-col">
+      {notices}
+      <div className="min-h-0 flex-1">
+        <ChangesView
+          rootDir={rootDir}
+          status={status}
+          actions={actions}
+          committing={committing}
+          compactCommit={isNarrow || several}
+          selectedPath={selectedPath}
+          onSelectFile={(path, staged) => selectFile(path, staged)}
+          onViewHistory={(path) => openTimelineFor(path)}
+          onViewBlame={(path) => setBlameTarget({ path })}
+          onRestore={(path, staged) => setRestoreTarget({ path, staged })}
+          onOpenHistory={() => openTimelineFor(null)}
+        />
+      </div>
+    </div>
   )
 
   return (
@@ -382,7 +411,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 : candidate === "agents"
                   ? BotIcon
                   : GitBranchIcon,
-            ...(candidate === "changes" && changeCount > 0 ? { count: changeCount } : {}),
+            ...(candidate === "changes" && changed > 0 ? { count: changed } : {}),
             testId: `sc-view-${candidate}`,
           })),
           value: view,
@@ -566,25 +595,17 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 maxSize={isNarrow ? undefined : SOURCE_CONTROL_LIST_WIDTH.max}
                 groupResizeBehavior={isNarrow ? undefined : "preserve-pixel-size"}
               >
-                {status && (
-                  <div className="flex h-full min-h-0 flex-col">
-                    {notices}
-                    <div className="min-h-0 flex-1">
-                      <ChangesView
-                        rootDir={rootDir}
-                        status={status}
-                        actions={actions}
-                        committing={committing}
-                        compactCommit={isNarrow}
-                        selectedPath={selectedPath}
-                        onSelectFile={(path, staged) => selectFile(path, staged)}
-                        onViewHistory={(path) => openTimelineFor(path)}
-                        onViewBlame={(path) => setBlameTarget({ path })}
-                        onRestore={(path, staged) => setRestoreTarget({ path, staged })}
-                        onOpenHistory={() => openTimelineFor(null)}
-                      />
-                    </div>
-                  </div>
+                {changes && several ? (
+                  <RepositoryOverviewList
+                    overview={overview}
+                    onCommitSeveral={
+                      can("git_commit") ? () => setCommitSeveralOpen(true) : undefined
+                    }
+                  >
+                    {changes}
+                  </RepositoryOverviewList>
+                ) : (
+                  changes
                 )}
               </ResizablePanel>
               <ResizableHandle withHandle className="bg-border" />
@@ -667,6 +688,12 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         </motion.div>
       )}
 
+      <MultiCommitDialog
+        open={commitSeveralOpen}
+        onOpenChange={setCommitSeveralOpen}
+        overview={overview}
+        onActiveChanged={refresh}
+      />
       <StashPanel
         open={stashOpen}
         onOpenChange={setStashOpen}

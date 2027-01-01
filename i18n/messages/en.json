@@ -72595,6 +72595,50 @@
       "taken": "Another list has this name.",
       "unlisted": "Files in no list"
     },
+    "multiCommit": {
+      "busy": "A commit is already running in this repository.",
+      "close": "Close",
+      "commit": "{count, plural, one {Commit # repository} other {Commit # repositories}}",
+      "commitAndPush": "{count, plural, one {Commit and push # repository} other {Commit and push # repositories}}",
+      "committed": "Committed {sha}",
+      "conflicts": "Settle the conflicts first",
+      "description": "Each repository gets a commit of its own. One that fails leaves the others as they are.",
+      "failed": {
+        "commit": "Not committed",
+        "push": "Committed {sha}, not pushed"
+      },
+      "files": "{count, plural, one {# file} other {# files}}",
+      "messageLabel": "Message for all repositories",
+      "messagePlaceholder": "Message for every repository that has none of its own",
+      "ownMessageLabel": "Message for {name}",
+      "push": "Push after committing",
+      "pushed": "{sha} is on {remote}/{branch}",
+      "retry": "{count, plural, one {Retry # repository} other {Retry # repositories}}",
+      "reviewAgain": "Look Again",
+      "running": {
+        "commit": "Committing…",
+        "push": "Pushing…"
+      },
+      "sameMessage": "Same message as above",
+      "scope": {
+        "all": "{count, plural, one {All changes (# file)} other {All changes (# files)}}",
+        "list": "{name} ({count})",
+        "staged": "{count, plural, one {# staged file} other {# staged files}}",
+        "unlisted": "{count, plural, one {# file in no list} other {# files in no list}}"
+      },
+      "scopeLabel": "What the commit in {name} takes",
+      "setIdentity": "Set Name and Email…",
+      "summary": "{done} done, {failed} failed",
+      "title": "Commit several repositories"
+    },
+    "overview": {
+      "ahead": "{count, plural, one {# commit to push} other {# commits to push}}",
+      "behind": "{count, plural, one {# commit to pull} other {# commits to pull}}",
+      "changes": "{count, plural, one {# changed file} other {# changed files}}",
+      "commitSeveral": "Commit {count} repositories…",
+      "conflicts": "{count, plural, one {# changed file} other {# changed files}}, {conflicts} in conflict",
+      "unread": "Could not be read just now: {message}"
+    },
     "read": {
       "failed": "Could not load: {message}",
       "failedTitle": "Could not load",

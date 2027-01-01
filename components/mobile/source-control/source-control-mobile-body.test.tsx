@@ -33,6 +33,15 @@ const actions = {
   can: (_command: string) => true,
 }
 jest.mock("@/hooks/git/use-git-actions", () => ({ useGitActions: () => actions }))
+let mockRows: { root: string; label: string; active: boolean; status: unknown }[] = []
+const mockSelectRepository = jest.fn()
+jest.mock("@/hooks/git/use-repository-overview", () => ({
+  useRepositoryOverview: () => ({ rows: mockRows, select: mockSelectRepository }),
+}))
+jest.mock("@/components/source-control/multi-commit-dialog", () => ({
+  MultiCommitDialog: ({ open, density }: { open: boolean; density: string }) =>
+    open ? <div data-testid="multi-commit-stub">{density}</div> : null,
+}))
 
 const selectFile = jest.fn()
 const selectCommit = jest.fn()
@@ -199,6 +208,7 @@ function status(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockRows = []
   repo.available = true
   repo.rootDir = "/repo"
   repo.remote = false
@@ -578,5 +588,20 @@ describe("permissions and busy states", () => {
       fireEvent.click(screen.getByTestId("sc-mobile-refresh"))
     })
     expect(repo.refresh).toHaveBeenCalled()
+  })
+
+  it("lists several repositories with the open one's changes and commit box in place", () => {
+    const dirty = { ...status(), changes: [{ path: "a" }] }
+    mockRows = [
+      { root: "/repo", label: "repo", active: true, status: dirty },
+      { root: "/other", label: "other", active: false, status: dirty },
+    ]
+    render(<SourceControlMobileBody />)
+    const open = screen.getByTestId("repository-overview-open")
+    expect(open).toContainElement(screen.getByTestId("commit-box"))
+    fireEvent.click(screen.getByTestId("repository-row-/other"))
+    expect(mockSelectRepository).toHaveBeenCalledWith("/other")
+    fireEvent.click(screen.getByTestId("commit-several"))
+    expect(screen.getByTestId("multi-commit-stub")).toHaveTextContent("touch")
   })
 })

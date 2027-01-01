@@ -37,6 +37,16 @@ jest.mock("@/hooks/git/use-git-repo", () => ({
 jest.mock("@/hooks/git/use-git-actions", () => ({
   useGitActions: () => actionCfg,
 }))
+// The reading of the other repositories has a test of its own.
+let mockRows: RepositoryRow[] = []
+const mockSelectRepository = jest.fn()
+jest.mock("@/hooks/git/use-repository-overview", () => ({
+  useRepositoryOverview: () => ({
+    rows: mockRows,
+    select: mockSelectRepository,
+    refresh: jest.fn(),
+  }),
+}))
 jest.mock("@/lib/git/commands", () => ({
   gitInit: jest.fn().mockResolvedValue(undefined),
   isSourceControlUiAvailable: () => true,
@@ -382,6 +392,7 @@ import {
 } from "./source-control-panel"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
+import type { RepositoryRow } from "@/hooks/git/use-repository-overview"
 import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 /** Tooltips need their provider, which the app mounts in its root layout. */
@@ -400,6 +411,8 @@ const status: GitStatus = {
 }
 
 beforeEach(() => {
+  mockRows = []
+  mockSelectRepository.mockReset()
   repoCfg.available = true
   repoCfg.rootDir = "/repo"
   repoCfg.remote = false
@@ -692,6 +705,39 @@ describe("SourceControlPanel", () => {
     expect(
       within(screen.getByTestId("sync-toolbar-stub")).getByTestId("branch-header-stub")
     ).toBeInTheDocument()
+  })
+
+  describe("with several repositories", () => {
+    beforeEach(() => {
+      const row = (root: string, active: boolean): RepositoryRow => ({
+        root,
+        label: root.slice(1),
+        kind: "originals",
+        status,
+        error: null,
+        active,
+      })
+      mockRows = [row("/repo", true), row("/other", false)]
+    })
+
+    it("lists them with the open one's changes in place, and counts all changes", () => {
+      render(<SourceControlPanel />)
+      const open = screen.getByTestId("repository-overview-open")
+      expect(within(open).getByTestId("changes-view-stub")).toBeInTheDocument()
+      expect(screen.getByTestId("sc-view-changes")).toHaveTextContent("4")
+      fireEvent.click(screen.getByTestId("repository-row-/other"))
+      expect(mockSelectRepository).toHaveBeenCalledWith("/other")
+    })
+
+    it("opens the dialog that commits several, unless this device may not commit", () => {
+      const view = render(<SourceControlPanel />)
+      fireEvent.click(screen.getByTestId("commit-several"))
+      expect(screen.getByTestId("multi-commit-dialog")).toBeInTheDocument()
+      view.unmount()
+      actionCfg.can.mockImplementation((command: string) => command !== "git_commit")
+      render(<SourceControlPanel />)
+      expect(screen.queryByTestId("commit-several")).not.toBeInTheDocument()
+    })
   })
 
   it("hides the sequencer banner when idle", () => {

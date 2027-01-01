@@ -70,7 +70,9 @@ import { CommitBox } from "@/components/source-control/commit-box"
 import { CommitDetail } from "@/components/source-control/commit-detail"
 import { ConflictResolver } from "@/components/source-control/conflict-resolver"
 import { DiffPane } from "@/components/source-control/diff-pane"
+import { MultiCommitDialog } from "@/components/source-control/multi-commit-dialog"
 import { RecoveryPanel } from "@/components/source-control/recovery-panel"
+import { RepositoryOverviewList } from "@/components/source-control/repository-overview"
 import { RootSwitcher } from "@/components/source-control/root-switcher"
 import { StashPanel } from "@/components/source-control/stash-panel"
 import {
@@ -105,6 +107,8 @@ import {
 } from "@/components/ui/empty"
 import { useGitActions } from "@/hooks/git/use-git-actions"
 import { useGitRepo } from "@/hooks/git/use-git-repo"
+import { useRepositoryOptions } from "@/hooks/git/use-repository-options"
+import { useRepositoryOverview } from "@/hooks/git/use-repository-overview"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitStore } from "@/stores/git/git-store"
@@ -201,13 +205,15 @@ export function SourceControlMobileBody({
   // state); the rejection itself has nowhere further to go.
   const refreshSafely = useCallback(() => refresh().catch(() => undefined), [refresh])
 
-  const rootSwitcher = (
-    <RootSwitcher
-      density="touch"
-      remoteWorkspaces={remote ? remoteWorkspaces : undefined}
-      onSelectRemoteWorkspace={selectRemoteWorkspace}
-    />
-  )
+  const repositories = {
+    remoteWorkspaces: remote ? remoteWorkspaces : undefined,
+    onSelectRemoteWorkspace: selectRemoteWorkspace,
+  }
+  const overview = useRepositoryOverview(useRepositoryOptions(repositories), {
+    enabled: available && view === "changes",
+  })
+  const [commitSeveralOpen, setCommitSeveralOpen] = useState(false)
+  const rootSwitcher = <RootSwitcher density="touch" {...repositories} />
 
   if (!available) {
     return (
@@ -286,6 +292,63 @@ export function SourceControlMobileBody({
   const pickedCommit = selectedCommit
     ? commitShell(selectedCommit, [timelineRepo, timelineFile])
     : null
+
+  const changes = (
+<>
+            {/* `status` is null until the first load resolves, and
+                `ChangesView` requires it. An empty list here would read as
+                "no changes", which is the one thing it must not say while it
+                does not know. */}
+            {status ? (
+              <PullToRefresh onRefresh={refreshSafely} className="min-h-0 flex-1">
+                <ChangesView
+                  variant="review"
+                  density="touch"
+                  rootDir={rootDir}
+                  status={status}
+                  actions={actions}
+                  committing={committing}
+                  selectedPath={selectedPath}
+                  onSelectFile={onSelectFile}
+                  // A row's context menu (a long press on touch) reaches the
+                  // file's own history, as on the desktop.
+                  onViewHistory={can("git_log") ? (path) => openTimeline(path) : undefined}
+                />
+              </PullToRefresh>
+            ) : (
+              <div
+                role="status"
+                aria-label={t("repository.loading")}
+                className="min-h-0 flex-1 px-3 py-6"
+                data-testid="sc-mobile-loading"
+              >
+                {skeletonVisible ? (
+                  <div aria-hidden>
+                    <Skeleton className="h-4 w-32" />
+                    <Skeleton className="mt-3 h-4 w-full" />
+                    <Skeleton className="mt-2 h-4 w-2/3" />
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* The commit box is pinned rather than scrolled to. It is the one
+                action the screen exists for, and a message field that walks
+                off the bottom of a list is a field nobody finds. */}
+            {status ? (
+              <div className="shrink-0 border-t px-2 py-2">
+                <CommitBox
+                  rootDir={rootDir}
+                  status={status}
+                  committing={committing}
+                  actions={actions}
+                  density="touch"
+                  compact
+                />
+              </div>
+            ) : null}
+          </>
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="source-control-mobile-body">
@@ -515,64 +578,26 @@ export function SourceControlMobileBody({
               </Button>
             </EmptyContent>
           </Empty>
+        ) : status && overview.rows.length > 1 ? (
+          <RepositoryOverviewList
+            overview={overview}
+            density="touch"
+            onCommitSeveral={can("git_commit") ? () => setCommitSeveralOpen(true) : undefined}
+          >
+            <div className="flex h-full min-h-0 flex-col">{changes}</div>
+          </RepositoryOverviewList>
         ) : (
-          <>
-            {/* `status` is null until the first load resolves, and
-                `ChangesView` requires it. An empty list here would read as
-                "no changes", which is the one thing it must not say while it
-                does not know. */}
-            {status ? (
-              <PullToRefresh onRefresh={refreshSafely} className="min-h-0 flex-1">
-                <ChangesView
-                  variant="review"
-                  density="touch"
-                  rootDir={rootDir}
-                  status={status}
-                  actions={actions}
-                  committing={committing}
-                  selectedPath={selectedPath}
-                  onSelectFile={onSelectFile}
-                  // A row's context menu (a long press on touch) reaches the
-                  // file's own history, as on the desktop.
-                  onViewHistory={can("git_log") ? (path) => openTimeline(path) : undefined}
-                />
-              </PullToRefresh>
-            ) : (
-              <div
-                role="status"
-                aria-label={t("repository.loading")}
-                className="min-h-0 flex-1 px-3 py-6"
-                data-testid="sc-mobile-loading"
-              >
-                {skeletonVisible ? (
-                  <div aria-hidden>
-                    <Skeleton className="h-4 w-32" />
-                    <Skeleton className="mt-3 h-4 w-full" />
-                    <Skeleton className="mt-2 h-4 w-2/3" />
-                  </div>
-                ) : null}
-              </div>
-            )}
-
-            {/* The commit box is pinned rather than scrolled to. It is the one
-                action the screen exists for, and a message field that walks
-                off the bottom of a list is a field nobody finds. */}
-            {status ? (
-              <div className="shrink-0 border-t px-2 py-2">
-                <CommitBox
-                  rootDir={rootDir}
-                  status={status}
-                  committing={committing}
-                  actions={actions}
-                  density="touch"
-                  compact
-                />
-              </div>
-            ) : null}
-          </>
+          changes
         )}
       </motion.div>
 
+      <MultiCommitDialog
+        open={commitSeveralOpen}
+        onOpenChange={setCommitSeveralOpen}
+        overview={overview}
+        onActiveChanged={refresh}
+        density="touch"
+      />
       <ResponsiveDetailSheet
         open={diffOpen && Boolean(selectedPath)}
         onOpenChange={setDiffOpen}

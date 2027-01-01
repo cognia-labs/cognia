@@ -35,7 +35,6 @@ import {
   gitMergeAbort,
   gitOperationCancel,
   gitPull,
-  gitPush,
   gitPushTarget,
   gitRebase,
   gitInteractiveRebase,
@@ -60,6 +59,7 @@ import {
   runGitUserAction,
   type GitRestoreTarget,
 } from "@/lib/git/commands"
+import { pushCommit } from "@/lib/git/push-commit"
 import { repoFolderName } from "@/lib/git/repo-label"
 import { useGitCan } from "@/hooks/git/use-git-can"
 import {
@@ -477,16 +477,16 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
         runWithValue(
           "push",
           "git_push",
-          async (root, operationId) => {
-            const { branch, setUpstream, forceWithLease, source } = options
-            let { target } = options
-            if (source && !target) {
-              target = await gitPushTarget(root, { branch, setUpstream })
-              if (target.sourceOid !== source) {
-                throw { kind: "targetChanged" } satisfies GitErrorPayload
-              }
-            }
-            return gitPush(root, { branch, setUpstream, forceWithLease, target, operationId })
+          (root, operationId) => {
+            const { branch, setUpstream, forceWithLease, source, target } = options
+            return pushCommit(root, {
+              branch,
+              setUpstream,
+              forceWithLease,
+              source,
+              target,
+              operationId,
+            })
           },
           options.expectedRootDir
         ),

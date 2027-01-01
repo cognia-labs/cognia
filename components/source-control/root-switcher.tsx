@@ -29,53 +29,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useGitStore } from "@/stores/git/git-store"
-import { useProjectStore } from "@/stores/project/project-store"
-import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
-import type { RemoteGitWorkspace } from "@/lib/git/commands"
 import { parseGitTarget } from "@/lib/git/target"
 import { repoFolderName } from "@/lib/git/repo-label"
-import { offeredWorkspace, remoteWorkspaceRoot } from "@/hooks/git/use-git-repo"
+import { useRepositoryOptions, type RepositorySources } from "@/hooks/git/use-repository-options"
 
-const EMPTY_ROOTS: WorkspaceRoot[] = []
-
-interface SwitcherOption {
-  id: string
-  /** The root it binds, as the Git store holds it. */
-  root: string
-  /** Whether what is bound belongs to it, a worktree of it included. */
-  active: boolean
-  label: string
-  title?: string
-  primary?: boolean
-  select: () => void
-}
-
-function rootLabel(root: WorkspaceRoot): string {
-  if (root.label) return root.label
-  const segments = root.path.split(/[\\/]/).filter(Boolean)
-  return segments[segments.length - 1] ?? root.path
-}
-
-interface RootSwitcherProps {
-  /**
-   * Explicit workspace roots for resource-scoped hosts such as the chat
-   * Workbench. The full Source Control route omits this and keeps following the
-   * globally active workspace.
-   */
-  roots?: WorkspaceRoot[]
-  /**
-   * The conversation's task copies, one per repository (ADR-0147, 2026-11-08
-   * amendment). Listed first, ahead of the workspace's own checkouts, since
-   * they are where a managed conversation's changes are.
-   */
-  taskCopies?: WorkspaceRoot[]
-  remoteWorkspaces?: RemoteGitWorkspace[]
-  onSelectRemoteWorkspace?: (workspace: RemoteGitWorkspace) => void
+interface RootSwitcherProps extends RepositorySources {
   density?: "compact" | "touch"
 }
 
 export function RootSwitcher({
-  roots: explicitRoots,
+  roots,
   taskCopies,
   remoteWorkspaces,
   onSelectRemoteWorkspace,
@@ -83,43 +46,12 @@ export function RootSwitcher({
 }: RootSwitcherProps = {}) {
   const t = useTranslations("sourceControl")
   const rootDir = useGitStore((s) => s.rootDir)
-  const setRootDir = useGitStore((s) => s.setRootDir)
-  const activeProjectRoots = useProjectStore((s) => {
-    const id = s.activeProjectId
-    const project = id ? s.projects.find((p) => p.id === id) : undefined
-    return project?.roots ?? EMPTY_ROOTS
+  const shown = useRepositoryOptions({
+    roots,
+    taskCopies,
+    remoteWorkspaces,
+    onSelectRemoteWorkspace,
   })
-  const roots = explicitRoots ?? activeProjectRoots
-
-  const local = (root: WorkspaceRoot): SwitcherOption => ({
-    id: root.id,
-    root: root.path,
-    active: root.path === rootDir,
-    label: rootLabel(root),
-    title: root.path,
-    primary: root.isPrimary,
-    select: () => setRootDir(root.path),
-  })
-  const groups: { label: string | null; options: SwitcherOption[] }[] = remoteWorkspaces
-    ? [
-        {
-          label: null,
-          options: remoteWorkspaces.map((workspace) => ({
-            id: workspace.workspaceId,
-            root: remoteWorkspaceRoot(workspace),
-            active: offeredWorkspace(rootDir, [workspace]) !== undefined,
-            label: workspace.displayName,
-            select: () => onSelectRemoteWorkspace?.(workspace),
-          })),
-        },
-      ]
-    : taskCopies?.length
-      ? [
-          { label: t("roots.taskCopies"), options: taskCopies.map(local) },
-          { label: t("roots.originals"), options: roots.map(local) },
-        ]
-      : [{ label: null, options: roots.map(local) }]
-  const shown = groups.filter((group) => group.options.length > 0)
   const options = shown.flatMap((group) => group.options)
   if (options.every((option) => option.root === rootDir)) return null
 
@@ -148,11 +80,12 @@ export function RootSwitcher({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
         {shown.map((group, index) => (
-          <Fragment key={group.label ?? "all"}>
+          <Fragment key={group.kind}>
             {index > 0 ? <DropdownMenuSeparator /> : null}
-            {group.label ? (
+            {/* One kind needs no name: that is what the button is about. */}
+            {shown.length > 1 && group.kind !== "remote" ? (
               <DropdownMenuLabel className="text-[11px] text-muted-foreground">
-                {group.label}
+                {t(`roots.${group.kind}`)}
               </DropdownMenuLabel>
             ) : null}
             {group.options.map((option) => (
