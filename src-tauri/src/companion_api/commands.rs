@@ -567,7 +567,7 @@ fn apply_device_grant(
     let security = security_store::security_store()
         .ok_or_else(|| "companion security store is unavailable".to_string())?;
     let mut capabilities: std::collections::BTreeSet<String> = security
-        .capability_snapshot(&paired_tenant_id(), device_id)
+        .recorded_capabilities(&paired_tenant_id(), device_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "paired device is unknown or revoked".to_string())?
         .into_iter()
@@ -1053,7 +1053,7 @@ pub async fn companion_set_worker(device_id: String, allowed: bool) -> Result<()
     let security = security_store::security_store()
         .ok_or_else(|| "companion security store is unavailable".to_string())?;
     let mut capabilities = security
-        .capability_snapshot(&tenant_id, &device_id)
+        .recorded_capabilities(&tenant_id, &device_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "worker device is unavailable".to_string())?;
     capabilities.retain(|capability| capability != "agent.worker");

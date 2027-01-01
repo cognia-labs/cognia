@@ -1073,7 +1073,7 @@ pub fn set_drive_allowed(tenant_id: &str, device_id: &str, allowed: bool) -> Res
         let store = super::security_store::security_store()
             .ok_or_else(|| "companion security store is unavailable".to_string())?;
         let mut capabilities = store
-            .capability_snapshot(tenant_id, device_id)
+            .recorded_capabilities(tenant_id, device_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "paired browser is unknown or revoked".to_string())?;
         capabilities.retain(|capability| capability != DRIVE_CAPABILITY);

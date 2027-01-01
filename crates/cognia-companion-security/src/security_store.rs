@@ -580,7 +580,33 @@ static CAPABILITY_DECISION_SQL: Lazy<String> =
 
 /// Every capability [`CAPABILITY_DECISION_SQL`] would grant one device.
 static GRANTED_CAPABILITIES_SQL: Lazy<String> =
-    Lazy::new(|| format!("SELECT g.capability {}", *LIVE_GRANTS_SQL));
+    Lazy::new(|| format!("SELECT g.capability {} ORDER BY g.capability", *LIVE_GRANTS_SQL));
+
+/// The same list for a request that also needs the device's key. The grants
+/// hang on a `LEFT JOIN`, so a device that holds nothing still answers with one
+/// row: it is a known device whose every command is refused, not a missing one.
+static AUTHORIZATION_SNAPSHOT_SQL: Lazy<String> = Lazy::new(|| {
+    format!(
+        "WITH active_key AS (
+             SELECT public_key_pem, thumbprint
+             FROM device_keys
+             WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1
+         ), granted(capability) AS (
+             SELECT g.capability {}
+         )
+         SELECT k.public_key_pem, k.thumbprint, granted.capability, b.extension_origin
+         FROM devices d
+         JOIN active_key k
+         LEFT JOIN granted
+         LEFT JOIN browser_devices b
+           ON b.tenant_id = d.tenant_id AND b.device_id = d.id
+         WHERE d.tenant_id = ?1 AND d.id = ?2 AND d.status = 'active'
+         ORDER BY granted.capability",
+        *LIVE_GRANTS_SQL
+    )
+});
 
 /// The rows both queries above read: what the device holds now.
 static LIVE_GRANTS_SQL: Lazy<String> = Lazy::new(|| {
@@ -2455,10 +2481,44 @@ impl SecurityStore {
         Ok(())
     }
 
+    /// What an active device may do now, which is what [`Self::has_capability`]
+    /// answers for each of them, or `None` when the device is unknown, paused
+    /// or revoked. An active device that belongs to someone other than the
+    /// person this host acts for gets an empty list.
+    ///
+    /// Never the base for writing a set back: see [`Self::recorded_capabilities`].
     pub fn capability_snapshot(
         &self,
         tenant_id: &str,
         device_id: &str,
+    ) -> Result<Option<Vec<String>>, SecurityStoreError> {
+        self.active_device_capabilities(tenant_id, device_id, GRANTED_CAPABILITIES_SQL.as_str())
+    }
+
+    /// The grants on record for an active device, whoever it belongs to: what
+    /// an editor changes and hands to [`Self::replace_device_capabilities`].
+    /// Starting from [`Self::capability_snapshot`] instead would erase the
+    /// grants of a device whose person is merely signed out. Not for a
+    /// permission check.
+    pub fn recorded_capabilities(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<Option<Vec<String>>, SecurityStoreError> {
+        self.active_device_capabilities(
+            tenant_id,
+            device_id,
+            "SELECT capability FROM capability_grants
+             WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
+             ORDER BY capability",
+        )
+    }
+
+    fn active_device_capabilities(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+        query: &str,
     ) -> Result<Option<Vec<String>>, SecurityStoreError> {
         let connection = self.conn.lock();
         let active: bool = connection.query_row(
@@ -2472,11 +2532,7 @@ impl SecurityStore {
         if !active {
             return Ok(None);
         }
-        let mut statement = connection.prepare(
-            "SELECT capability FROM capability_grants
-             WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
-             ORDER BY capability",
-        )?;
+        let mut statement = connection.prepare(query)?;
         let capabilities = statement
             .query_map(params![tenant_id, device_id], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
@@ -3036,35 +3092,17 @@ impl SecurityStore {
             .map_err(Into::into)
     }
 
-    /// Load the active device key and all live capability grants in one
-    /// read transaction. HTTP authentication passes this immutable snapshot
-    /// into remote execution so the same request does not repeat key and
-    /// capability queries.
+    /// Load the active device key and every capability
+    /// [`Self::capability_snapshot`] lists in one read transaction. HTTP
+    /// authentication passes this immutable snapshot into remote execution so
+    /// the same request does not repeat key and capability queries.
     pub fn authorization_snapshot(
         &self,
         tenant_id: &str,
         device_id: &str,
     ) -> Result<Option<AuthorizationSnapshot>, SecurityStoreError> {
         let connection = self.conn.lock();
-        let mut statement = connection.prepare(
-            "WITH active_key AS (
-                 SELECT public_key_pem, thumbprint
-                 FROM device_keys
-                 WHERE tenant_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT 1
-             )
-             SELECT k.public_key_pem, k.thumbprint, g.capability, b.extension_origin
-             FROM devices d
-             JOIN active_key k
-             LEFT JOIN capability_grants g
-               ON g.tenant_id = d.tenant_id AND g.device_id = d.id
-              AND g.revoked_at IS NULL
-             LEFT JOIN browser_devices b
-               ON b.tenant_id = d.tenant_id AND b.device_id = d.id
-             WHERE d.tenant_id = ?1 AND d.id = ?2 AND d.status = 'active'
-             ORDER BY g.capability",
-        )?;
+        let mut statement = connection.prepare(AUTHORIZATION_SNAPSHOT_SQL.as_str())?;
         let rows = statement.query_map(params![tenant_id, device_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -7238,6 +7276,54 @@ CREATE TABLE devices (
                 "the whole-device read disagrees for host={host_person:?} device={device_person:?}"
             );
         }
+    }
+
+    /// Whoever signs in next on this host leaves the previous person's devices
+    /// paired and active. Every read a permission check starts from has to know
+    /// that, or the HTTP path, which decides on the snapshot, serves a device
+    /// the store itself refuses.
+    #[test]
+    fn a_device_of_the_person_before_holds_nothing_until_they_are_back() {
+        let store = SecurityStore::in_memory().unwrap();
+        let tenant = host_bound_to(&store, BOB);
+        register(&store, &tenant, "device-b", 100);
+        let holds_admin = |list: &[String]| list.iter().any(|held| held == "host.admin");
+        let snapshots = || {
+            let listed = store
+                .capability_snapshot(&tenant, "device-b")
+                .unwrap()
+                .expect("an active device is known, whoever it belongs to");
+            let request = store
+                .authorization_snapshot(&tenant, "device-b")
+                .unwrap()
+                .expect("an active device can still prove its key");
+            assert_eq!(request.key_thumbprint, "thumb-device-b");
+            assert_eq!(request.capabilities, listed);
+            assert_eq!(store.granted_capabilities(&tenant, "device-b").unwrap(), listed);
+            listed
+        };
+        let recorded = || {
+            store
+                .recorded_capabilities(&tenant, "device-b")
+                .unwrap()
+                .expect("an active device")
+        };
+        let before = snapshots();
+        assert!(holds_admin(&before));
+        assert_eq!(recorded(), before);
+
+        store
+            .bind_host_person("acct_a", ADA, None, None, None, 120)
+            .unwrap();
+        assert_eq!(snapshots(), Vec::<String>::new());
+        // An editor still starts from what is on record: writing back an empty
+        // list would take away what Bob's device holds once he is back.
+        assert_eq!(recorded(), before);
+
+        store
+            .bind_host_person("acct_a", BOB, None, None, None, 130)
+            .unwrap();
+        assert_eq!(snapshots(), before);
     }
 
     /// The list and the single decision are one rule: a live grant is in both,

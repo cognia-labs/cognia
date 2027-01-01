@@ -68,7 +68,7 @@ fn set_worker_grant(
     now: i64,
 ) -> Result<(), (StatusCode, Json<RpcError>)> {
     let mut capabilities = security
-        .capability_snapshot(tenant_id, target_device_id)
+        .recorded_capabilities(tenant_id, target_device_id)
         .map_err(|error| RpcError::internal(error.to_string()))?
         .ok_or_else(|| RpcError::malformed("worker device is unavailable".to_string()))?;
     capabilities.retain(|capability| capability != "agent.worker");
@@ -431,5 +431,34 @@ mod tests {
         assert!(store
             .has_capability("tenant-a", "owner-a", "agent.worker")
             .unwrap());
+    }
+
+    /// The switch writes the whole set back, so it must start from what is on
+    /// record and not from what the device may do while somebody else is
+    /// signed in here, which is nothing.
+    #[test]
+    fn the_worker_switch_keeps_the_grants_of_a_person_who_is_signed_out() {
+        let store = cognia_companion::security_store::SecurityStore::in_memory().unwrap();
+        store.bind_host_account("account", None, 90).unwrap();
+        let tenant = store.host_binding("account").unwrap().unwrap().tenant_id;
+        let person = |id: &str, now| store.bind_host_person("account", id, None, None, None, now).unwrap();
+        person("usr_aaaaaaaaaaaaaaaaaaaaaaaa", 95);
+        let invitation = store.create_owner_invitation(&tenant, "test", 100, 60).unwrap();
+        let challenge = store.issue_challenge(&tenant, 100, 60).unwrap();
+        store
+            .register_owner_device(
+                &tenant, &invitation, &challenge.id, &challenge.nonce, "phone", "Phone",
+                "-----BEGIN PUBLIC KEY-----\nphone\n-----END PUBLIC KEY-----", "thumb-phone", 100,
+            )
+            .unwrap();
+        let mut expected = store.recorded_capabilities(&tenant, "phone").unwrap().unwrap();
+        assert!(!expected.is_empty());
+
+        person("usr_bbbbbbbbbbbbbbbbbbbbbbbb", 110);
+        set_worker_grant(&store, &tenant, "local", "phone", true, 120).unwrap();
+        expected.push("agent.worker".into());
+        expected.sort();
+        assert_eq!(store.recorded_capabilities(&tenant, "phone").unwrap().unwrap(), expected);
+        assert!(!store.has_capability(&tenant, "phone", "agent.worker").unwrap());
     }
 }

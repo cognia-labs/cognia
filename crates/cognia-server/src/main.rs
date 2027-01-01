@@ -2080,7 +2080,7 @@ async fn run_devices_admin(command: DevicesCommand) -> Result<(), Box<dyn std::e
         } => {
             let tenant_id = resolve_tenant(tenant_id);
             let mut capabilities = security
-                .capability_snapshot(&tenant_id, &device_id)?
+                .recorded_capabilities(&tenant_id, &device_id)?
                 .ok_or("device is unknown or revoked")?
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
@@ -2135,7 +2135,7 @@ async fn run_devices_admin(command: DevicesCommand) -> Result<(), Box<dyn std::e
         } => {
             let tenant_id = resolve_tenant(tenant_id);
             let mut capabilities = security
-                .capability_snapshot(&tenant_id, &device_id)?
+                .recorded_capabilities(&tenant_id, &device_id)?
                 .ok_or("device is unknown or revoked")?
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
