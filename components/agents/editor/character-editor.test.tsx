@@ -727,6 +727,28 @@ describe("CharacterEditor — Agent profile", () => {
     }
   })
 
+  it("shows that a plugin skill Anthropic hosts cannot be attached", () => {
+    const { registerSkill, unregisterSkillsByPlugin } = jest.requireActual<
+      typeof import("@/lib/plugin/registries/skill-registry")
+    >("@/lib/plugin/registries/skill-registry")
+    registerSkill(
+      "acme:hosted",
+      {
+        id: "acme:hosted",
+        name: "Acme hosted",
+        description: "d",
+        source: { kind: "anthropic-managed", containerSkillId: "skill_01" },
+      },
+      { pluginId: "acme" }
+    )
+    try {
+      renderEditor(baseInitial({}))
+      expect(screen.getByRole("button", { name: /Acme hosted.*managedSkill/ })).toBeDisabled()
+    } finally {
+      unregisterSkillsByPlugin("acme")
+    }
+  })
+
   it("saves the model picked for a role together with its provider", async () => {
     useSettingsStore.setState({
       settings: {

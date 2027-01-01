@@ -26,11 +26,18 @@ import {
   getSkillLoadForkState,
   loadSkillForSession,
   loadSkillResourceForSession,
+  markSkillDelivered,
   releaseSkillLoadContext,
   type CreateSkillLoadContextInput,
   type SkillLoadScope,
 } from "@/lib/skills/runtime-loader"
-import { MAX_FORK_SKILL_DEPTH, type ForkSkillRunner } from "@/lib/skills/agent-tools"
+import {
+  loadedSkillToolResult,
+  MAX_FORK_SKILL_DEPTH,
+  type ForkSkillRunner,
+} from "@/lib/skills/agent-tools"
+import { resolvePluginSkills } from "@/lib/skills/character-skills"
+import { countDeliveredSkills } from "@/lib/skills/usage"
 
 export const LOAD_SKILL_TOOL_NAME = "load_skill"
 export const LOAD_SKILL_RESOURCE_TOOL_NAME = "load_skill_resource"
@@ -139,6 +146,12 @@ export interface LoadSkillDeps {
 // snapshots replace the seeded table and can omit a newly offered skill.
 // Saved instructions and disabled states always take precedence.
 async function getCliSkill(id: string): Promise<Skill | undefined> {
+  const [plugin] = resolvePluginSkills([id], () => true).usable
+  if (plugin) {
+    const { readContent, ...row } = plugin
+    const content = await readContent()
+    return content === undefined ? undefined : { ...row, content }
+  }
   const stored = await getSkill(id)
   if (stored) return stored
   const entry = getCatalogSkill(id)
@@ -157,7 +170,7 @@ export function registerCliSkillLoadContext(
   sessionId: string,
   input: LoadSkillDeps & {
     allowedSkillIds: Iterable<string>
-    explicitSkillIds?: Iterable<string>
+    deliveredSkillIds?: Iterable<string>
     allowDisabledSkillIds?: Iterable<string>
     allowScriptMaterialization?: boolean
     forkDepth?: number
@@ -171,7 +184,7 @@ export function registerCliSkillLoadContext(
     turnId: input.turnId,
     attemptId: input.attemptId,
     allowedSkillIds: input.allowedSkillIds,
-    explicitSkillIds: input.explicitSkillIds,
+    deliveredSkillIds: input.deliveredSkillIds,
     allowDisabledSkillIds: input.allowDisabledSkillIds,
     allowScriptMaterialization: input.allowScriptMaterialization ?? true,
     forkDepth: input.forkDepth,
@@ -181,6 +194,14 @@ export function registerCliSkillLoadContext(
     recordUsage: input.recordUsage,
     materializeSkill: input.materializeSkill,
   })
+  // The session's prompt is resolved once and sent with every turn.
+  if (input.turnId && input.deliveredSkillIds) {
+    void countDeliveredSkills(
+      { sessionId, turnId: input.turnId },
+      input.deliveredSkillIds,
+      input.recordUsage
+    ).catch(() => undefined)
+  }
 }
 
 export function releaseCliSkillLoadContext(sessionId: string): void {
@@ -219,8 +240,10 @@ export async function handleCliLoadSkill(
   try {
     const scope = requestScope(req)
     const loaded = await loadSkillForSession(scope, id)
-    if (!loaded.ok || loaded.skill.context !== "fork") {
-      return { ...base, result: loaded }
+    if (!loaded.ok) return { ...base, result: loaded }
+    if (loaded.skill.context !== "fork") {
+      const input = typeof req.args.input === "string" ? req.args.input : undefined
+      return { ...base, result: loadedSkillToolResult(loaded, input) }
     }
     const { forkDepth, forkChain } = getSkillLoadForkState(scope)
     if (forkChain.includes(loaded.skill.id)) {
@@ -265,6 +288,7 @@ export async function handleCliLoadSkill(
     if (!forked.ok) {
       return { ...base, result: { ok: false, code: "fork_failed", error: forked.error } }
     }
+    await markSkillDelivered(req.sessionId, loaded.skill.id)
     return {
       ...base,
       result: {

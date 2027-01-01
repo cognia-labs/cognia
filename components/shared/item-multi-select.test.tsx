@@ -26,6 +26,21 @@ describe("ItemMultiSelect", () => {
     expect(onChange).toHaveBeenCalledWith([])
   })
 
+  it("shows why an item cannot be chosen, and only lets it be taken out", () => {
+    const onChange = jest.fn()
+    const hosted = [{ id: "h", name: "Hosted", unavailable: "not here" }]
+    const { rerender } = render(
+      <ItemMultiSelect label="Skills" items={hosted} selectedIds={[]} onChange={onChange} />
+    )
+    const button = () => screen.getByRole("button", { name: /Hosted.*not here/ })
+    expect(button()).toBeDisabled()
+    rerender(
+      <ItemMultiSelect label="Skills" items={hosted} selectedIds={["h"]} onChange={onChange} />
+    )
+    fireEvent.click(button())
+    expect(onChange).toHaveBeenCalledWith([])
+  })
+
   it("reorders selected items via up/down controls", () => {
     const onChange = jest.fn()
     render(

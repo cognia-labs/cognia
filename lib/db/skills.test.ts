@@ -10,6 +10,7 @@ import {
   getSkill,
   inferCategory,
   inferSource,
+  listEnabledSkills,
   listEnabledSkillsByIds,
   listSkills,
   listSkillsByIds,
@@ -21,6 +22,9 @@ import {
   SkillDeletedDuringUpdateError,
   upsertSkillByCanonicalId,
 } from "./skills"
+import { Tiktoken } from "js-tiktoken/lite"
+import o200kBase from "js-tiktoken/ranks/o200k_base"
+import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import { createResource, listResourcesForSkill } from "./skill-resources"
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
 import { CogniaDB, getDb } from "./schema"
@@ -341,6 +345,18 @@ describe("listEnabledSkillsByIds", () => {
       expect(await listEnabledSkillsByIds([a.id], { projectId: "w2" })).toEqual([])
     })
 
+    it("offers a picker what a run there can use, by name", async () => {
+      const on = await createSkill({ name: "Zed", content: "x" })
+      const here = await createSkill({ name: "Here only", content: "x", status: "disabled" })
+      const notHere = await createSkill({ name: "Not here", content: "x" })
+      await workspace("w1", { skill: { [here.id]: true, [notHere.id]: false } })
+      const names = async (projectId: string) =>
+        (await listEnabledSkills({ projectId })).map((skill) => skill.name)
+      expect(await names("w1")).toEqual(["Here only", "Zed"])
+      await workspace("w2")
+      expect(await names("w2")).toEqual(["Not here", on.name])
+    })
+
     it("reports the machine-wide answer when the caller opts out of scoping", async () => {
       const a = await createSkill({ name: "A", content: "x" })
       await workspace("w1", { skill: { [a.id]: false } })
@@ -416,7 +432,7 @@ describe("renderSkillsCatalog (name-only / progressive disclosure)", () => {
     const out = renderSkillsCatalog([
       { id: "research", name: "Research", description: "Deep research", content: "SECRET BODY" },
       { id: "lint", name: "Lint", content: "another body" },
-    ] as Parameters<typeof renderSkillsCatalog>[0])
+    ] as unknown as Parameters<typeof renderSkillsCatalog>[0])
     expect(out).toContain("## Available skills")
     expect(out).toContain("`load_skill`")
     expect(out).toContain("- `research` — Research: Deep research")
@@ -437,10 +453,36 @@ describe("renderSkillsCatalog (name-only / progressive disclosure)", () => {
         kind: "workflow",
         workflowId: "wf_1",
       },
-    ] as Parameters<typeof renderSkillsCatalog>[0])
+    ] as unknown as Parameters<typeof renderSkillsCatalog>[0])
     expect(out).toContain("`wf_run_workflow_typed`")
     expect(out).toContain('{ "name": "Summarizer" }')
     expect(out).not.toContain("ignored")
+  })
+})
+
+describe("the size of a catalog cut to a ceiling", () => {
+  it.each([
+    ["English", (i: number) => `Draft the release notes for component ${i}`],
+    ["Chinese", (i: number) => `为第 ${i} 个组件起草发布说明`],
+  ])("is what a tokenizer counts for the whole %s block", (_language, describeSkill) => {
+    const skills = Array.from({ length: 500 }, (_, i) => ({
+      id: `skill_mjk3a${i.toString(36)}_${(i * 7919).toString(36)}`,
+      slug: `release-notes-${i}`,
+      name: `Release notes ${i}`,
+      description: describeSkill(i),
+    }))
+    const onDegrade = jest.fn()
+    const block = renderSkillsCatalog(skills, {
+      maxTokens: 4_000,
+      protectedIds: [skills[499]!.id],
+      estimateTokens: estimateFallbackTokens,
+      onDegrade,
+    })
+    const real = new Tiktoken(o200kBase).encode(block).length
+    expect(onDegrade).toHaveBeenCalledWith(expect.objectContaining({ level: "omitted-skills" }))
+    expect(real).toBeLessThanOrEqual(4_000)
+    expect(real).toBeGreaterThan(3_600)
+    expect(block).toContain(skills[499]!.id)
   })
 })
 

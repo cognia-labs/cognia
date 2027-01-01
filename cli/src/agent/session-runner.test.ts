@@ -1962,7 +1962,7 @@ describe("createAgentSession", () => {
       resolveOptions: async (ctx) => {
         ctx.onResolvedSkillLoadScope?.({
           allowedSkillIds: ["builtin:workflow-authoring"],
-          explicitSkillIds: [],
+          deliveredSkillIds: [],
           allowDisabledSkillIds: [],
         })
         return { model: "m", provider: "openai" } as SendOptions

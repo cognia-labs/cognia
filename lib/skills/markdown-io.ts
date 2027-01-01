@@ -16,10 +16,16 @@
 //   <markdown body>
 
 import matter from "gray-matter"
-import type { Skill, SkillCategory, SkillValidationError } from "@cognia/agent-config-types"
+import type {
+  Skill,
+  SkillCategory,
+  SkillResource,
+  SkillValidationError,
+} from "@cognia/agent-config-types"
 import type { SkillDraft } from "@/lib/db/skills"
 import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 import { replacePluginRootTokens } from "@/lib/plugin/utils/plugin-root-tokens"
+import { canReadBundlesHere } from "@/lib/skills/bundle/host-fs"
 import { deriveSkillSlug, isValidSkillSlug } from "@/lib/skills/slug"
 
 const VALID_CATEGORIES: SkillCategory[] = [
@@ -368,13 +374,9 @@ function parseJsonStringArray(value: string | undefined): string[] | undefined {
 // expected to carry sibling `scripts/`/`references/`/`assets/` directories,
 // or an `archive` (`.zip`) of that same bundle layout.
 // `resolveSkillMarkdown` is the single entry point the runtime uses to
-// fetch the body for the system prompt — it returns `undefined` for the
-// managed flavour so the caller routes it via the sidecar's
-// `containerSkillIds` channel instead. Resource materialisation for
-// `local-bundle` / `archive` flows happens on disk via the disk-mirror
-// pipeline (`lib/skills/sync.ts` → `src-tauri/src/skills/install.rs`); the
-// system-prompt body is intentionally narrow because Claude's context is
-// the SKILL.md body alone.
+// fetch the body: it returns `undefined` for the managed flavour, which no
+// local run can use. The body handed to the model is SKILL.md alone; the
+// package's other files stay with the on-demand loader.
 
 /**
  * Read the SKILL.md body for a plugin-contributed skill.
@@ -449,4 +451,49 @@ export async function resolveSkillMarkdown(def: PluginSkillDef): Promise<string 
       return undefined
     }
   }
+}
+
+/**
+ * Whether this host could read the skill's body, decided without reading it:
+ * a directory of available skills must not open every plugin's files.
+ */
+export function pluginSkillBodyReachable(def: PluginSkillDef): boolean {
+  switch (def.source.kind) {
+    case "inline":
+      return def.source.markdown.trim().length > 0
+    case "anthropic-managed":
+      return false
+    default:
+      return canReadBundlesHere()
+  }
+}
+
+/** Whether the skill's package can hold files besides its SKILL.md. */
+export function pluginSkillMayHaveResources(def: PluginSkillDef): boolean {
+  return def.source.kind !== "inline" && pluginSkillBodyReachable(def)
+}
+
+/**
+ * The files a plugin ships beside its SKILL.md, as the loader reads a stored
+ * skill's. Throws when the package cannot be read: an empty list would tell the
+ * model the files its instructions name do not exist.
+ */
+export async function resolvePluginSkillResources(def: PluginSkillDef): Promise<SkillResource[]> {
+  const source = def.source
+  if (source.kind === "inline" || source.kind === "anthropic-managed") return []
+  const { loadBundle } = await import("@/lib/skills/bundle/loader")
+  const { resources } = await loadBundle(
+    source.kind === "archive"
+      ? { kind: "zip-path", path: source.path }
+      : { kind: "folder", path: source.path.replace(/[/\\]+$/, "") }
+  )
+  return resources
+    .map((resource) => ({
+      ...resource,
+      id: `${def.id}:${resource.path}`,
+      skillId: def.id,
+      createdAt: 0,
+      updatedAt: 0,
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path))
 }

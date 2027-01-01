@@ -97,6 +97,22 @@ beforeEach(() => {
 })
 
 describe("runAgentTurn", () => {
+  it("runs in the workflow's own workspace, whichever one is open", async () => {
+    const run = (extra: Partial<StepExecutionContext>) =>
+      runAgentTurn(makeCtx({ prompt: "p" }, extra))
+    await run({ projectId: "ws-b" })
+    mockIsTauri.mockReturnValue(true)
+    await run({ projectId: "ws-b" })
+    for (const rail of [mockRunCompletionRail, mockRunAgentRail]) {
+      expect(rail).toHaveBeenCalledWith(
+        "p",
+        expect.objectContaining({
+          ledger: expect.objectContaining({ featureId: "workflow:n1", workspaceId: "ws-b" }),
+        })
+      )
+    }
+  })
+
   it("carries durable public-entry identity and frozen revisions into agent execution", async () => {
     await runAgentTurn(
       makeCtx(

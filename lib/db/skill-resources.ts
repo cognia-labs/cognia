@@ -23,6 +23,16 @@ export async function listResourcesForSkill(skillId: string): Promise<SkillResou
   return getDb().skillResources.where("skillId").equals(skillId).sortBy("path")
 }
 
+/** Which of these skills have stored files, from the index alone: no file is read. */
+export async function listSkillIdsWithResources(skillIds: readonly string[]): Promise<Set<string>> {
+  if (skillIds.length === 0) return new Set()
+  const keys = await getDb()
+    .skillResources.where("skillId")
+    .anyOf([...skillIds])
+    .uniqueKeys()
+  return new Set(keys as string[])
+}
+
 export async function listResourcesByKind(
   skillId: string,
   kind: SkillResourceKind

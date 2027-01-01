@@ -143,19 +143,22 @@ import {
   activeEffectiveSkillIds,
   listEnabledSkillsByIds,
   listSkillsByIds,
-  recordSkillUsage,
   renderSkillsCatalog,
   renderSkillsSection,
+  type RenderSkillsBudget,
 } from "@/lib/db/skills"
+import { BUILT_IN_SKILL_CATALOG, resolveBuiltinSkillIdentity } from "@/lib/skills/built-in-catalog"
+import { loadBuiltInSkillStates } from "@/lib/skills/built-in-states"
+import { ChosenSkills } from "@/lib/skills/chosen-skills"
 import {
-  BUILT_IN_SKILL_CATALOG,
-  builtinSkillId,
-  resolveBuiltinSkillIdentity,
-} from "@/lib/skills/built-in-catalog"
-import { builtInDescriptorSkill, resolveSkillDelivery } from "@/lib/skills/delivery"
+  builtInCatalogRow,
+  resolveSkillDelivery,
+  type ResolvedBuiltInSkill,
+} from "@/lib/skills/delivery"
 import { resolveResidentSkillHostPolicies } from "@/lib/skills/host-policy"
+import type { LoadableSkill } from "@/lib/skills/runtime-loader"
+import { countDeliveredSkills } from "@/lib/skills/usage"
 import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
-import { recordPluginSkillUsage } from "@/lib/db/plugin-skill-usage"
 import { overlayResourcesById, type HarnessRuntimeOverlay } from "@/lib/harness/overlay"
 import {
   clampSubagentTools,
@@ -614,7 +617,8 @@ export interface BuildOptionsContext {
   /** Reports the exact resolved skill scope to hosts that bind resources per turn. */
   onResolvedSkillLoadScope?: (scope: {
     allowedSkillIds: string[]
-    explicitSkillIds: string[]
+    /** Skills whose body the resolved prompt carries. */
+    deliveredSkillIds: string[]
     allowDisabledSkillIds: string[]
   }) => void
   /** Override the resolving character — used by team chat per-member sends. */
@@ -813,10 +817,16 @@ export interface BuildOptionsContext {
   /**
    * Per-message ephemeral skill ids unioned with the active character's
    * `skillIds`. The composer's SkillPicker drives this; the chat send hook
-   * is expected to clear the store slice after dispatch. Disabled skills
-   * and ids already on the character are de-duped at resolve time.
+   * is expected to clear the store slice after dispatch. Ids already on the
+   * character are de-duped at resolve time. Each is a promise: one this run
+   * cannot deliver makes `resolveSendOptions` throw `ChosenSkillError`.
    */
   ephemeralSkillIds?: string[]
+  /**
+   * `ephemeralSkillIds` are the host's standing switches (the CLI's `/skills`),
+   * not picks somebody made for this run, so one that is gone is skipped.
+   */
+  standingSkillSelection?: boolean
   /**
    * Harness Evolution probe overlay (ADR-0237): in-memory skills, with their
    * resources, that this one run sees in addition to the agent's own. They are
@@ -831,12 +841,13 @@ export interface BuildOptionsContext {
   /**
    * How resolved skills enter the system prompt:
    *   - `"full"` (default / absent) — each skill's whole markdown body is
-   *     appended via `renderSkillsSection` (legacy behaviour).
-   *   - `"name"` — only a name + description CATALOG is appended via
-   *     `renderSkillsCatalog` (progressive disclosure); the caller is expected to
-   *     expose a tool the agent calls to load a skill's full instructions on
-   *     demand. The CLI sets this so a session with many enabled skills doesn't
-   *     pay their full token weight every turn. Desktop callers leave it absent.
+   *     appended via `renderSkillsSection`.
+   *   - `"hybrid"` — the agent's own skills are a name + description CATALOG
+   *     (`renderSkillsCatalog`) that `load_skill`, added here, loads from.
+   *   - `"name"` — the same catalog, but the caller brings the loader. The CLI
+   *     sets this so a session with many enabled skills doesn't pay their full
+   *     token weight every turn.
+   * A skill somebody chose for this run is a whole body in every mode.
    */
   skillRenderMode?: "full" | "name" | "hybrid"
   /**
@@ -1834,14 +1845,44 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // Honour the per-skill `status` flag — disabled skills don't get appended,
   // even if the character references them or the user attached them ad-hoc.
   // Non-fatal: a missing/legacy row that has no status is treated as enabled.
-  let skills: Skill[] = []
-  // A grant's skills join the character's own set (same invocation policy,
-  // same budget); its removals join the session's disables.
+  let skills: LoadableSkill[] = []
+  const ephemeralIds = ctx.ephemeralSkillIds ?? []
+  // A skill the caller's grants name is named for this run, like a composer
+  // pick; what a module contributes joins the agent's own set instead.
+  const grantedSkillIds =
+    foldCapabilityGrants([...(ctx.ownOptionGrants ?? []), ...(ctx.capabilityGrants ?? [])])?.skills
+      ?.add ?? []
+  // ADR-0106 controlled trial. The recorded skill is saved `disabled` on
+  // purpose — enabling it is the user's separate act after the trial — so it
+  // cannot come through the resolution below, which honours that flag. Loading
+  // it by id here is what makes the trial actually exercise the skill instead
+  // of opening an empty chat; it replaces the set rather than joining it, which
+  // is the "nothing else can explain the result" property the trial is for.
+  const trialSkills = session?.trialSkillId
+    ? await listSkillsByIds([session.trialSkillId])
+    : undefined
+  const explicitSkillIds = new Set(
+    trialSkills ? trialSkills.map((skill) => skill.id) : [...ephemeralIds, ...grantedSkillIds]
+  )
+  const skillKey = (id: string) => resolveBuiltinSkillIdentity(id)?.bundleId ?? id
+  const sessionDisabledSkills = new Set((session?.disabledSkillIds ?? []).map(skillKey))
+  const removedSkills = new Set((grant?.skills?.remove ?? []).map(skillKey))
+  // A pick switched off for the conversation is inert, and its chip says so.
+  const chosenSkills = new ChosenSkills(
+    [...explicitSkillIds].filter(
+      (id) =>
+        trialSkills ||
+        grantedSkillIds.includes(id) ||
+        (!sessionDisabledSkills.has(skillKey(id)) && !ctx.standingSkillSelection)
+    )
+  )
+  // A grant's removals join the session's disables.
   const characterSkillIds = applyCapabilityIdDelta(character?.skillIds ?? [], grant?.skills).filter(
     permittedSkill
   )
-  const ephemeralIds = ctx.ephemeralSkillIds ?? []
-  const explicitBuiltInSkillIds = ephemeralIds.filter((id) => resolveBuiltinSkillIdentity(id))
+  const explicitBuiltInSkillIds = [...ephemeralIds, ...grantedSkillIds].filter(
+    (id) => resolveBuiltinSkillIdentity(id) && !removedSkills.has(skillKey(id))
+  )
   if (characterSkillIds.length || ephemeralIds.length) {
     // Shared resolution (character ∪ ephemeral − session-disabled, deduped)
     // so the send path and the chat UI never drift on the effective set.
@@ -1866,15 +1907,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
   const harnessResourcesById = overlayResourcesById(ctx.harnessOverlay)
-  // ADR-0106 controlled trial. The recorded skill is saved `disabled` on
-  // purpose — enabling it is the user's separate act after the trial — so it
-  // cannot come through the resolution above, which honours that flag. Loading
-  // it by id here is what makes the trial actually exercise the skill instead
-  // of opening an empty chat; it replaces the set rather than joining it, which
-  // is the "nothing else can explain the result" property the trial is for.
-  if (session?.trialSkillId) {
-    skills = await listSkillsByIds([session.trialSkillId])
-  }
+  if (trialSkills) skills = trialSkills
   // Product built-ins are delivered exclusively by resolveSkillDelivery below.
   // Keeping them in this legacy list would bypass descriptor triggers and
   // duplicate request-scoped/injected bodies.
@@ -1894,34 +1927,35 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   )
   // Recorded skills are history-derived, including drafts saved before 2B.
   // Gate the whole entry so its catalog name cannot reveal a private title.
-  const visibleSkills: Skill[] = []
-  for (const skill of skills) {
-    if (skill.source === "generated") {
-      const { getDb } = await import("@/lib/db/schema")
-      const recording = await getDb().skillRecordings.where("skillId").equals(skill.id).first()
-      const source = recording?.source
-      const serialized = JSON.stringify(skill)
-      const projected = await historyText(
-        `recorded-skill:${skill.id}`,
-        serialized,
-        source?.sessionId,
-        source?.kind === "run" ? [source.runId] : undefined,
-        true
-      )
-      if (projected !== serialized) continue
-    }
-    visibleSkills.push(skill)
+  const generatedIds = skills.flatMap((skill) => (skill.source === "generated" ? [skill.id] : []))
+  if (generatedIds.length > 0) {
+    const { listSkillRecordingSources } = await import("@/lib/db/skill-recordings")
+    const recordedFrom = await listSkillRecordingSources(generatedIds)
+    const visible = await Promise.all(
+      skills.map(async (skill) => {
+        if (skill.source !== "generated") return true
+        const source = recordedFrom.get(skill.id)
+        const serialized = JSON.stringify(skill)
+        const projected = await historyText(
+          `recorded-skill:${skill.id}`,
+          serialized,
+          source?.sessionId,
+          source?.kind === "run" ? [source.runId] : undefined,
+          true
+        )
+        if (projected === serialized) return true
+        chosenSkills.refuse(skill.id, "private")
+        return false
+      })
+    )
+    skills = skills.filter((_skill, index) => visible[index])
   }
-  skills = visibleSkills
-  const explicitSkillIds = new Set(
-    session?.trialSkillId ? [session.trialSkillId] : (ctx.ephemeralSkillIds ?? [])
-  )
   const explicitSkills = skills.filter((skill) => explicitSkillIds.has(skill.id))
   const implicitSkills = skills.filter(
     (skill) => !explicitSkillIds.has(skill.id) && skill.invocationPolicy !== "explicit"
   )
   // An explicit-only character skill is intentionally absent from both the
-  // catalog and the tool whitelist. An ephemeral attachment remains explicit.
+  // catalog and the tool whitelist. One named for this run remains explicit.
   skills = [...implicitSkills, ...explicitSkills]
 
   // --- Agent Mode (built-in / custom / plugin) ----------------------------
@@ -2807,181 +2841,147 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // plugin skills obey `session.disabledSkillIds`, `skillRenderMode`
   // (`hybrid`/`name`/`full`), `skillBudget`, and `registerSkillLoadContext`
   // identically to chat skills.
-  const disabledSkillSet = new Set(session?.disabledSkillIds ?? [])
-  const pluginAllowedTools = new Set<string>()
-  const pluginUsageIds: string[] = []
-  const pluginIdMap = new Map<string, string>()
-  const resolvedPluginBodySkills: Skill[] = []
-  if (
-    character?.pluginSkillIds?.length ||
-    explicitSkillIds.size > 0 ||
-    (grant?.skills?.add?.length ?? 0) > 0
-  ) {
-    try {
-      const { resolveSkillsForCharacter, extractContainerSkillIds } =
-        await import("@/lib/skills/character-skills")
-      const { getSkill } = await import("@/lib/plugin/registries/skill-registry")
-      const pluginSkillIds = applyCapabilityIdDelta(
-        [
-          ...(character?.pluginSkillIds ?? []),
-          ...[...explicitSkillIds].filter((id) => getSkill(id)),
-        ],
-        {
-          add: (grant?.skills?.add ?? []).filter((id) => getSkill(id)),
-          remove: grant?.skills?.remove,
-        }
-      ).filter((id) => permittedSkill(id) && !disabledSkillSet.has(id))
-      const resolvedPlugin = await resolveSkillsForCharacter(pluginSkillIds, capabilityScope, [
-        ...explicitSkillIds,
-      ])
-      const containerSkillIds = extractContainerSkillIds(resolvedPlugin)
-      if (containerSkillIds.length > 0) {
-        console.warn(
-          `[cognia] ${containerSkillIds.length} Anthropic-managed (container) skill(s) are ` +
-            `selected but cannot be attached — the Claude Agent SDK exposes no option to ` +
-            `attach uploaded skill_ids, so these skills will not run: ` +
-            containerSkillIds.map((s) => s.skill_id).join(", ")
-        )
-      }
-      for (const r of resolvedPlugin) {
-        for (const t of r.pluginSkill?.allowedTools ?? []) {
-          pluginAllowedTools.add(t)
-        }
-        pluginUsageIds.push(r.id)
-        if (r.pluginId) pluginIdMap.set(r.id, r.pluginId)
-        if (r.body && r.body.trim().length > 0) {
-          resolvedPluginBodySkills.push({
-            id: r.id,
-            name: r.name,
-            description: r.description,
-            content: r.body.trim(),
-            allowedTools: r.pluginSkill?.allowedTools,
-            invocationPolicy: r.pluginSkill?.invocationPolicy,
-            status: "enabled",
-            source: "custom",
-            createdAt: 0,
-            updatedAt: 0,
-          })
-        }
-      }
-    } catch (err) {
-      console.warn("plugin skill resolution failed", err)
-    }
+  // Only the registry is read here: a body is opened when it is delivered.
+  /** Plugin skills whose package can hold files for `load_skill_resource`. */
+  const pluginSkillsWithFiles = new Set<string>()
+  const { resolvePluginSkills } = await import("@/lib/skills/character-skills")
+  const pluginSkills = resolvePluginSkills(
+    applyCapabilityIdDelta(
+      [...(character?.pluginSkillIds ?? []), ...explicitSkillIds],
+      grant?.skills
+    ).filter((id) => permittedSkill(id) && !sessionDisabledSkills.has(id)),
+    (id) => explicitSkillIds.has(id)
+  )
+  for (const { id, name } of pluginSkills.managed) {
+    chosenSkills.refuse(id, "managed", { name })
+    // One of the agent's own does not stop the run, but is not dropped silently.
+    if (!chosenSkills.has(id))
+      loggers.app.warn("a managed skill cannot be attached to a local run", { skillId: id })
   }
-  if (pluginUsageIds.length > 0) {
-    void recordPluginSkillUsage(pluginUsageIds, pluginIdMap).catch(() => undefined)
-  }
-  if (resolvedPluginBodySkills.length > 0) {
-    const existingIds = new Set(skills.map((s) => s.id))
-    for (const ps of resolvedPluginBodySkills) {
-      if (existingIds.has(ps.id)) continue
-      existingIds.add(ps.id)
-      skills.push(ps)
-      if (explicitSkillIds.has(ps.id)) explicitSkills.push(ps)
-      else implicitSkills.push(ps)
-    }
+  for (const { id, name } of pluginSkills.unreachable)
+    chosenSkills.refuse(id, "unreadable", { name })
+  const libraryIds = new Set(skills.map((skill) => skill.id))
+  for (const { mayHaveResources, ...skill } of pluginSkills.usable) {
+    if (libraryIds.has(skill.id)) continue
+    if (mayHaveResources) pluginSkillsWithFiles.add(skill.id)
+    skills.push(skill)
+    ;(explicitSkillIds.has(skill.id) ? explicitSkills : implicitSkills).push(skill)
   }
 
   // The skills block is the one part of the system prompt that grows with the
   // user's library rather than with the turn, so it gets a ceiling. Bounded
   // and NAMED: a block that shrank silently is indistinguishable from skills
   // the user forgot to enable, which is why this reports the level it reached.
-  const skillBudget = {
+  // A chosen skill is never what gives way.
+  const skillBudgetFor = async (rows: readonly { id: string }[]): Promise<RenderSkillsBudget> => ({
     maxTokens: DEFAULT_SKILL_CATALOG_TOKEN_BUDGET,
-    onDegrade: (report: { block: string; level: string; omitted: string[]; tokens: number }) => {
+    protectedIds: rows.flatMap((row) => (chosenSkills.has(row.id) ? [row.id] : [])),
+    ...(rows.length > 0
+      ? {
+          // Loaded here: the tokenizer's tables do not belong in the chat bundle.
+          estimateTokens: (await import("@/lib/ai/tokens/fallback-estimator"))
+            .estimateFallbackTokens,
+        }
+      : {}),
+    onDegrade: (report) => {
       loggers.app.warn("skills block exceeded its prompt budget", {
         ...report,
         maxTokens: DEFAULT_SKILL_CATALOG_TOKEN_BUDGET,
         omittedCount: report.omitted.length,
       })
     },
+  })
+
+  /** Skills whose body the prompt carries, and whether any names files to load. */
+  const skillBodiesInPrompt = new Set<string>()
+  let promptNamesSkillFiles = false
+  /** A body, or `undefined` with the refusal on record when it cannot be read. */
+  const readSkillBody = async (skill: LoadableSkill): Promise<Skill | undefined> => {
+    const { readContent, ...row } = skill
+    const content = row.content ?? (await readContent?.())
+    if (content !== undefined) return { ...row, content }
+    chosenSkills.refuse(skill.id, "unreadable", { name: skill.name })
+    return undefined
   }
+  /** One skill in full, with the files it declares inline and a list of the rest. */
+  const renderWholeSkill = async (skill: LoadableSkill): Promise<string> => {
+    if (skill.context === "fork") {
+      return `## ${skill.name}\n\nThis skill executes in an isolated forked subagent (\`context: fork\`). Invoke \`load_skill({ skill_id: ${JSON.stringify(skill.id)}, input: "..." })\` with the task context instead of running its body inline.`
+    }
+    const row = await readSkillBody(skill)
+    if (!row) return ""
+    skillBodiesInPrompt.add(row.id)
+    chosenSkills.deliver(row.id)
+    if (row.kind === "workflow") return renderSkillsSection([row])
+    const runtime = await import("@/lib/skills/runtime-loader")
+    // A built-in that came with its surface keeps its plain body: its files are
+    // opened only when somebody asked for that skill.
+    const resources =
+      row.isBuiltIn && !chosenSkills.has(row.id)
+        ? []
+        : (harnessResourcesById.get(row.id) ??
+          (await runtime.listRuntimeResources(row.id).catch((error: unknown) => {
+            loggers.app.warn("the files bundled with a skill could not be read", {
+              skillId: row.id,
+              error: error instanceof Error ? error.message : String(error),
+            })
+            return []
+          })))
+    promptNamesSkillFiles ||= runtime.hasLoadableResources(resources)
+    return runtime.renderSkillWithResources(row, resources)
+  }
+  const renderWholeSkills = async (rows: readonly LoadableSkill[]): Promise<string> =>
+    (await Promise.all(rows.map(renderWholeSkill))).filter(Boolean).join("\n\n")
 
-  const renderExplicitForkDirective = (skill: Skill): string =>
-    `## ${skill.name}\n\nThis skill executes in an isolated forked subagent (\`context: fork\`). Invoke \`load_skill({ skill_id: ${JSON.stringify(skill.id)}, input: "..." })\` with the task context instead of running its body inline.`
-
-  // Name-only mode (CLI progressive disclosure) renders a compact catalog
-  // instead of every skill's full body — the agent pulls a skill's instructions
-  // on demand via the caller's load tool. Absent / "full" keeps the legacy
-  // whole-body append, so desktop behaviour is unchanged.
-  let skillSection = ""
-  let progressiveCustomSkillHasResources = false
-  if (ctx.skillRenderMode === "name") {
-    if (!minimal) skillSection = renderSkillsCatalog(skills, skillBudget)
-  } else if (minimal || ctx.skillRenderMode === "hybrid") {
-    const [{ listResourcesForSkill }, runtime] = await Promise.all([
-      import("@/lib/db/skill-resources"),
-      import("@/lib/skills/runtime-loader"),
-    ])
-    const resourcesById = new Map(
-      await Promise.all(
-        skills.map(
-          async (skill) =>
-            [
-              skill.id,
-              harnessResourcesById.get(skill.id) ?? (await listResourcesForSkill(skill.id)),
-            ] as const
+  // Outside Minimal a skill named for this run is delivered whole and outside
+  // the ceiling, in every mode: under a shared ceiling a long one was omitted
+  // entirely, or crowded out by the agent's own skills, while the turn ran on
+  // as if it had it. The mode only decides how the agent's own skills appear:
+  // as a catalog to load from ("name" and "hybrid"), or as bodies. A body the
+  // ceiling leaves out is not offered at all: with no body and no loader, its
+  // tools are withdrawn too.
+  // Minimal builds one bounded catalog below, after resolving whether the run
+  // can load from it.
+  let namedSkillSection = ""
+  let ownSkillSection = ""
+  if (!minimal) {
+    // The CLI's standing switches arrive as explicit ids, and "name" is its
+    // promise to keep those out of the prompt until they are loaded.
+    const whole =
+      ctx.skillRenderMode === "name"
+        ? explicitSkills.filter((skill) => chosenSkills.has(skill.id))
+        : explicitSkills
+    const others = skills.filter((skill) => !whole.includes(skill))
+    namedSkillSection = await renderWholeSkills(whole)
+    if (ctx.skillRenderMode === "name" || ctx.skillRenderMode === "hybrid") {
+      if (others.length > 0)
+        ownSkillSection = renderSkillsCatalog(others, await skillBudgetFor(others))
+    } else if (others.length > 0) {
+      const inline = (
+        await Promise.all(
+          others.flatMap((skill) => (skill.context === "fork" ? [] : [readSkillBody(skill)]))
         )
+      ).filter((skill): skill is Skill => skill !== undefined)
+      const budget = await skillBudgetFor(inline)
+      let omittedIds: readonly string[] = []
+      const bodies = renderSkillsSection(inline, {
+        ...budget,
+        onDegrade: (report) => {
+          omittedIds = report.omitted
+          budget.onDegrade?.(report)
+        },
+      })
+      const forks = await renderWholeSkills(others.filter((skill) => skill.context === "fork"))
+      ownSkillSection = [bodies, forks].filter(Boolean).join("\n\n")
+      const offered = new Set(inline.map((skill) => skill.id))
+      for (const id of omittedIds) offered.delete(id)
+      for (const id of offered) skillBodiesInPrompt.add(id)
+      skills = skills.filter(
+        (skill) => whole.includes(skill) || skill.context === "fork" || offered.has(skill.id)
       )
-    )
-    progressiveCustomSkillHasResources = [...resourcesById.values()].some(
-      (resources) => resources.length > 0
-    )
-    // Minimal builds one bounded catalog below after resolving loader permissions.
-    // Its skill bodies and usage counters belong to the actual load, not the list.
-    if (!minimal) {
-      const explicitSection = explicitSkills
-        .map((skill) =>
-          skill.context === "fork"
-            ? renderExplicitForkDirective(skill)
-            : runtime.renderSkillWithResources(skill, resourcesById.get(skill.id) ?? [])
-        )
-        .join("\n\n")
-      const catalogSection = renderSkillsCatalog(implicitSkills, skillBudget)
-      skillSection = [explicitSection, catalogSection].filter(Boolean).join("\n\n")
-      if (explicitSkills.length > 0) {
-        void recordSkillUsage(explicitSkills.map((skill) => skill.id)).catch(() => undefined)
-      }
-    }
-  } else {
-    // Full bodies. A skill named for this turn (a composer attachment, the
-    // skill a scheduled task runs) is delivered whole outside the ceiling, as
-    // in hybrid: under one shared ceiling a long one was omitted entirely, or
-    // crowded out by the agent's own skills, while the turn ran on as if it
-    // had it. The ceiling decides which of the agent's own skills also fit;
-    // one that does not is not offered at all — with no body and no loader,
-    // its tools are withdrawn too.
-    let omittedIds: readonly string[] = []
-    const inlineImplicit = implicitSkills.filter((skill) => skill.context !== "fork")
-    const forkImplicit = implicitSkills.filter((skill) => skill.context === "fork")
-    const implicitSection = renderSkillsSection(inlineImplicit, {
-      ...skillBudget,
-      onDegrade: (report) => {
-        omittedIds = report.omitted
-        skillBudget.onDegrade(report)
-      },
-    })
-    const inlineExplicit = explicitSkills.filter((skill) => skill.context !== "fork")
-    const forkExplicit = explicitSkills.filter((skill) => skill.context === "fork")
-    const forkDirectives = [...forkExplicit, ...forkImplicit]
-      .map(renderExplicitForkDirective)
-      .join("\n\n")
-    skillSection = [renderSkillsSection(inlineExplicit), implicitSection, forkDirectives]
-      .filter(Boolean)
-      .join("\n\n")
-    if (omittedIds.length > 0) {
-      const omitted = new Set(omittedIds)
-      skills = skills.filter((skill) => !omitted.has(skill.id))
-    }
-    if (skills.length > 0) {
-      const chatOnlyIds = skills
-        .filter((s) => !pluginIdMap.has(s.id) && !pluginUsageIds.includes(s.id))
-        .map((s) => s.id)
-      if (chatOnlyIds.length > 0) {
-        void recordSkillUsage(chatOnlyIds).catch(() => undefined)
-      }
     }
   }
+  const skillSection = [namedSkillSection, ownSkillSection].filter(Boolean).join("\n\n")
   if (modeUpdate?.temperature !== undefined || modeUpdate?.maxTokens !== undefined) {
     opts.modelParams = {
       ...opts.modelParams,
@@ -3406,9 +3406,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // `character.allowedTools`, `activePreset.defaultToolSet`, and later
   // `toolFilter.mode === "allow"`, `grant.tools.restrictTo`, and
   // `permissionCeiling`) convert an unrestricted turn ("all tools") into a
-  // restrictive whitelist. Additive contributors (skills' `allowedTools`,
-  // `pluginAllowedTools`, IM scheduler tools, A2UI tools, ADR-0026 built-in
-  // skills, and `grant.tools.add`) union into `allowed` ONLY when the turn was
+  // restrictive whitelist. Additive contributors (skills' `allowedTools`, IM
+  // scheduler tools, A2UI tools, ADR-0026 built-in skills, and
+  // `grant.tools.add`) union into `allowed` ONLY when the turn was
   // already narrowed (`allowed.size > 0`), so attaching a skill or toggling
   // A2UI / built-in skills on an unrestricted turn never silently hides every
   // other built-in/plugin/MCP tool or flips `surfaceNarrowed` / `load_skill`.
@@ -3424,8 +3424,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     for (const t of names) allowed.add(t)
   }
   for (const sk of skills) addIfNarrowed(sk.allowedTools ?? [])
-  // Plugin-contributed skills' allowedTools (Task M4) — union only when narrowed.
-  addIfNarrowed(pluginAllowedTools)
+  // A forked skill is reached through the loader and nothing else, so one named
+  // for this run needs it as it needs its own tools. Policy still clamps both.
+  if (explicitSkills.some((sk) => sk.context === "fork" && chosenSkills.has(sk.id)))
+    addIfNarrowed(["load_skill"])
   // The user's "may agents manage the schedule" switch, read once and only
   // for turns that could be offered scheduler tools. Read from settings at
   // call time rather than `appSettings`, which the scheduler store's policy
@@ -5358,7 +5360,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       if (editorSession) {
         const setup = await editorSession.prepare(session.id)
         opts.systemPrompt = setup.systemPrompt
-        opts.appendSystemPrompt = setup.appendSystemPrompt
+        // A skill picked for this message is the request, not one of those layers.
+        opts.appendSystemPrompt =
+          [setup.appendSystemPrompt, namedSkillSection].filter(Boolean).join("\n\n") || undefined
+        for (const skill of implicitSkills) skillBodiesInPrompt.delete(skill.id)
         opts.allowedTools = [...setup.allowedTools]
         opts.disallowedTools = [...setup.disallowedTools]
         opts.additionalDirectories = [...setup.additionalDirectories]
@@ -5883,32 +5888,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const visualOutputSectionOffered =
     !aiSdkMode || (!minimal && (a2uiEnabled || appSettings?.artifacts?.agentAuthoring === true))
 
-  let persistedBuiltInRows: Skill[] = []
-  try {
-    persistedBuiltInRows =
-      (await listSkillsByIds(BUILT_IN_SKILL_CATALOG.map((entry) => builtinSkillId(entry)))) ?? []
-  } catch {
-    // A missing IndexedDB projection is equivalent to a new install: descriptor
-    // defaults apply, while the generated bodies/resources remain available.
-  }
-  const persistedByBundle = new Map(
-    persistedBuiltInRows.flatMap((row) => {
-      const identity =
-        resolveBuiltinSkillIdentity(row.id) ?? resolveBuiltinSkillIdentity(row.canonicalId ?? "")
-      return identity ? [[identity.bundleId, row] as const] : []
-    })
-  )
-  const skillStates = Object.fromEntries(
-    BUILT_IN_SKILL_CATALOG.flatMap((entry) => {
-      const row = persistedByBundle.get(entry.id)
-      const sessionDisabled = (session?.disabledSkillIds ?? []).some(
-        (id) => resolveBuiltinSkillIdentity(id)?.bundleId === entry.id
-      )
-      return row || sessionDisabled
-        ? [[entry.id, sessionDisabled ? "disabled" : (row?.status ?? "enabled")]]
-        : []
-    })
-  )
+  const builtInStates = await loadBuiltInSkillStates(capabilityScope)
+  const skillStates = { ...builtInStates.effective }
+  for (const id of sessionDisabledSkills) if (id in skillStates) skillStates[id] = "disabled"
   const surfaces = [
     ...(imSession ? ["im-connector"] : []),
     ...(computerUseAllowedForChat ? ["computer-use"] : []),
@@ -6028,58 +6010,101 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ...skillDelivery.explicit,
     ...skillDelivery.requestScoped,
   ]
-  ctx.onResolvedSkillLoadScope?.({
-    allowedSkillIds: [
-      ...skills.map((skill) => skill.id),
-      ...deliveredBuiltIns.map((skill) => skill.storageId),
-    ],
-    explicitSkillIds: [
-      ...explicitSkills.map((skill) => skill.id),
-      ...skillDelivery.explicit.map((skill) => skill.storageId),
-    ],
-    allowDisabledSkillIds: skillDelivery.requestScoped.map((skill) => skill.storageId),
-  })
-  // Each row awaits its own body chunk. Only delivered skills are in these
-  // lists, so a turn that delivers nothing loads no prose at all.
-  const deliveredBuiltInRows = await Promise.all(
-    deliveredBuiltIns.map((resolved) =>
-      builtInDescriptorSkill(
-        resolved,
-        persistedByBundle.get(resolved.bundleId)?.status ??
-          (resolved.entry.defaultEnabled ? "enabled" : "disabled")
-      )
+  for (const entry of skillDelivery.unavailable) {
+    const disabled = skillStates[entry.bundleId] !== "enabled"
+    chosenSkills.refuse(
+      entry.bundleId,
+      disabled ? "disabled" : "unavailable",
+      disabled ? {} : { detail: entry.reason }
     )
-  )
-  const catalogIds = new Set(skillDelivery.catalog.map((entry) => entry.storageId))
-  const fullBuiltInRows = minimal
+  }
+  const builtInRow = (resolved: ResolvedBuiltInSkill) =>
+    builtInCatalogRow(resolved, builtInStates.stored(resolved.entry))
+  const builtInRows = deliveredBuiltIns.map(builtInRow)
+  const hasForkedSkills = skills.some((skill) => skill.context === "fork")
+  // A catalog row, a fork directive and a list of files each tell the model to
+  // call a loader. That tool is added to `pluginTools` below and then clamped
+  // by the same finalizer as everything else, so a session with a narrow
+  // allowlist (the workflow copilot permits only `load_skill_resource`) would
+  // be told to call a tool it does not have. Describe only the route that
+  // survives the clamp. Literal rather than the imported constant so
+  // `lib/skills/agent-tools.ts` stays a dynamic import here, the same way every
+  // other tool name in this file is written.
+  const loaderAdmitted = projectedAllowsTool(["load_skill"])
+  const catalogBuiltIns = new Set(skillDelivery.catalog.map((entry) => entry.storageId))
+  const wholeBuiltIns = minimal
     ? []
-    : deliveredBuiltInRows.filter((row) => !catalogIds.has(row.id))
-  const contextualCatalogRows = deliveredBuiltInRows.filter((row) => catalogIds.has(row.id))
-  const builtInBodySection = fullBuiltInRows
-    .map((skill) => `## ${skill.name}\n\n${skill.content.trim()}`)
+    : builtInRows.filter((row) => !catalogBuiltIns.has(row.id) || chosenSkills.has(row.id))
+  const progressiveSkills = minimal
+    ? ctx.skillRenderMode !== "name"
+    : ctx.skillRenderMode === "hybrid"
+  const wholeSkillsNameFiles =
+    promptNamesSkillFiles ||
+    wholeBuiltIns.some(
+      (row) => chosenSkills.has(row.id) && skillDelivery.resourceSkillIds.includes(row.id)
+    )
+  /** Whether this resolver brings the loader itself; in "name" mode the caller does. */
+  const bringsLoader =
+    Boolean(session?.id) &&
+    ctx.skillRenderMode !== "name" &&
+    (progressiveSkills ||
+      hasForkedSkills ||
+      (wholeSkillsNameFiles && projectedAllowsTool(["load_skill_resource"])))
+  const loaderOffered = bringsLoader && loaderAdmitted
+  const catalogLoads = loaderOffered || (ctx.skillRenderMode === "name" && loaderAdmitted)
+  // Minimal with no loader of its own: the chosen skills still arrive, as bodies.
+  const minimalBodies =
+    minimal && !loaderOffered
+      ? [...skills, ...builtInRows].filter((row) => chosenSkills.has(row.id))
+      : []
+  // Without a loader, a catalog built-in the agent was given has no other way
+  // in. It is one of the agent's own, so it shares their ceiling.
+  const ownBuiltIns = (
+    await Promise.all(
+      builtInRows
+        .filter(
+          (row) =>
+            !minimal &&
+            !catalogLoads &&
+            session?.kind !== "workflow-editor" &&
+            !wholeBuiltIns.includes(row) &&
+            enabledBuiltInSkillIds.has(row.slug ?? "")
+        )
+        .map(readSkillBody)
+    )
+  ).filter((row): row is Skill => row !== undefined)
+  for (const row of ownBuiltIns) skillBodiesInPrompt.add(row.id)
+  const ownBuiltInBudget = await skillBudgetFor(ownBuiltIns)
+  const builtInBodySection = [
+    await renderWholeSkills([...wholeBuiltIns, ...minimalBodies]),
+    ownBuiltIns.length > 0
+      ? renderSkillsSection(ownBuiltIns, {
+          ...ownBuiltInBudget,
+          onDegrade: (report) => {
+            ownBuiltInBudget.onDegrade?.(report)
+            for (const id of report.omitted) skillBodiesInPrompt.delete(id)
+          },
+        })
+      : "",
+  ]
+    .filter(Boolean)
     .join("\n\n")
-  // A catalog is an instruction to call `load_skill`. That tool is added to
-  // `pluginTools` below and then clamped by the same finalizer as everything
-  // else, so a session with a narrow allowlist (the workflow copilot permits
-  // only `load_skill_resource`) would be handed a list of skill ids and no way
-  // to load any of them. Describe only the route that survives the clamp.
-  // Literal rather than the imported constant so `skill-builtin-tools` stays a
-  // dynamic import here, the same way every other tool name in this file is
-  // written. `lib/skills/agent-tools.ts` owns the name.
-  const progressiveLoaderReachable =
-    (minimal || ctx.skillRenderMode !== "full") && projectedAllowsTool(["load_skill"])
-  const builtInCatalogSection =
-    minimal && progressiveLoaderReachable
-      ? renderSkillsCatalog([...skills, ...deliveredBuiltInRows], skillBudget)
-      : contextualCatalogRows.length && progressiveLoaderReachable
-        ? [
-            "## Contextual skills",
-            ...contextualCatalogRows.map(
-              (skill) =>
-                `- ${skill.id}: ${skill.name}${skill.description ? ` — ${skill.description}` : ""}`
-            ),
-          ].join("\n")
-        : ""
+  const catalogRows = !catalogLoads
+    ? []
+    : minimal
+      ? [...skills, ...builtInRows].filter((row) => !minimalBodies.includes(row))
+      : builtInRows.filter((row) => !wholeBuiltIns.includes(row))
+  const builtInCatalogSection = !catalogRows.length
+    ? ""
+    : minimal
+      ? renderSkillsCatalog(catalogRows, await skillBudgetFor(catalogRows))
+      : [
+          "## Contextual skills",
+          ...catalogRows.map(
+            (skill) =>
+              `- ${skill.id}: ${skill.name}${skill.description ? ` — ${skill.description}` : ""}`
+          ),
+        ].join("\n")
   if (builtInBodySection) {
     opts.appendSystemPrompt = appendStableSection(
       opts.appendSystemPrompt,
@@ -6103,11 +6128,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       ? `${existingDyn}\n\n${builtInCatalogSection}`
       : builtInCatalogSection
   }
-  if (builtInBodySection || (!minimal && builtInCatalogSection)) {
-    void recordSkillUsage(deliveredBuiltInRows.map((skill) => skill.id)).catch(() => undefined)
-  }
 
-  const hasForkedSkills = skills.some((skill) => skill.context === "fork")
   const allowScriptMaterialization = Boolean(
     opts.cwd &&
     !scratchWorkspace &&
@@ -6115,45 +6136,49 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     !ctx.deferredExecutionRun &&
     sandboxBinding.shellTier === "os"
   )
-  const progressiveSkills = minimal
-    ? ctx.skillRenderMode !== "name"
-    : ctx.skillRenderMode === "hybrid"
-  if (session?.id && (progressiveSkills || hasForkedSkills)) {
-    const runtime = await import("@/lib/skills/runtime-loader")
-    const loadableBuiltInRows = progressiveLoaderReachable
-      ? await Promise.all(
-          skillDelivery.loadable.map((resolved) =>
-            builtInDescriptorSkill(
-              resolved,
-              persistedByBundle.get(resolved.bundleId)?.status ?? "enabled"
-            )
-          )
-        )
-      : []
-    const scopedSkills = [...skills, ...deliveredBuiltInRows, ...loadableBuiltInRows]
-    if (scopedSkills.length > 0) {
-      runtime.registerSkillLoadContext(session.id, {
-        skills: scopedSkills,
-        explicitSkillIds: [
-          ...explicitSkills.map((skill) => skill.id),
-          ...skillDelivery.explicit.map((skill) => skill.storageId),
-        ],
-        allowDisabledSkillIds: skillDelivery.requestScoped.map((skill) => skill.storageId),
-        ...(harnessResourcesById.size > 0 ? { resourcesBySkillId: harnessResourcesById } : {}),
-        allowScriptMaterialization,
-        turnId: ctx.turnId,
-        attemptId: ctx.executionIdentity?.attemptId,
-      })
-      const { buildProgressiveSkillManifestEntries } = await import("@/lib/skills/agent-tools")
-      const existingToolNames = new Set((opts.pluginTools ?? []).map((tool) => tool.name))
-      const loaderEntries = buildProgressiveSkillManifestEntries(
-        scopedSkills,
-        progressiveCustomSkillHasResources || skillDelivery.resourceSkillIds.length > 0
-      ).filter((tool) => !existingToolNames.has(tool.name))
-      opts.pluginTools = [...(opts.pluginTools ?? []), ...loaderEntries]
-    } else {
-      runtime.clearSkillLoadContext(session.id)
-    }
+  const loadableBuiltInRows = loaderOffered ? skillDelivery.loadable.map(builtInRow) : []
+  const scopedSkills = [...skills, ...builtInRows, ...loadableBuiltInRows]
+  const skillLoadScope = {
+    deliveredSkillIds: [...skillBodiesInPrompt],
+    // In scope because of what this workspace, trial or request says, whatever
+    // the stored row's own switch says.
+    allowDisabledSkillIds: scopedSkills.flatMap((skill) =>
+      (skill.status ?? "enabled") === "enabled" ? [] : [skill.id]
+    ),
+  }
+  ctx.onResolvedSkillLoadScope?.({
+    allowedSkillIds: [...skills, ...builtInRows].map((skill) => skill.id),
+    ...skillLoadScope,
+  })
+  if (session?.id && bringsLoader && scopedSkills.length > 0) {
+    const [runtime, { buildProgressiveSkillManifestEntries }, { listSkillIdsWithResources }] =
+      await Promise.all([
+        import("@/lib/skills/runtime-loader"),
+        import("@/lib/skills/agent-tools"),
+        import("@/lib/db/skill-resources"),
+      ])
+    runtime.registerSkillLoadContext(session.id, {
+      skills: scopedSkills,
+      ...skillLoadScope,
+      ...(harnessResourcesById.size > 0 ? { resourcesBySkillId: harnessResourcesById } : {}),
+      allowScriptMaterialization,
+      turnId: ctx.turnId,
+      attemptId: ctx.executionIdentity?.attemptId,
+    })
+    const existingToolNames = new Set((opts.pluginTools ?? []).map((tool) => tool.name))
+    // Whether any has files is one key-only read, however many skills there are.
+    const offersFiles =
+      wholeSkillsNameFiles ||
+      skillDelivery.resourceSkillIds.length > 0 ||
+      pluginSkillsWithFiles.size > 0 ||
+      [...harnessResourcesById.values()].some((resources) => resources.length > 0) ||
+      (await listSkillIdsWithResources(skills.map((skill) => skill.id))).size > 0
+    opts.pluginTools = [
+      ...(opts.pluginTools ?? []),
+      ...buildProgressiveSkillManifestEntries(offersFiles).filter(
+        (tool) => !existingToolNames.has(tool.name)
+      ),
+    ]
   } else if (session?.id && ctx.skillRenderMode !== "name") {
     ;(await import("@/lib/skills/runtime-loader")).clearSkillLoadContext(session.id)
   }
@@ -6278,6 +6303,34 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       tools: candidates.filter((name) => (!allowed || allowed.has(name)) && !denied.has(name)),
     }
   }
+
+  // Every tool clamp has run: this is what the model gets. A skill somebody
+  // named for this run is in the prompt, or listed there beside a loader that
+  // serves it, or the run stops here, before a trace is opened or a model called.
+  const promptReplaced = supportAgent || claudeCodeMode === "pure"
+  const loaderSurvived =
+    ctx.skillRenderMode === "name" ||
+    (loaderOffered &&
+      (opts.pluginTools ?? []).some((tool) => tool.name === "load_skill") &&
+      surfaceAdmitsPluginTool(opts, "load_skill"))
+  for (const row of [...skills, ...builtInRows]) {
+    if (!chosenSkills.has(row.id) || skillBodiesInPrompt.has(row.id)) continue
+    if (!minimal && row.context !== "fork") continue
+    if (!loaderSurvived) chosenSkills.refuse(row.id, "no_loader", { name: row.name })
+    else if (await readSkillBody(row)) chosenSkills.deliver(row.id)
+  }
+  for (const id of chosenSkills.ids) {
+    if (sessionDisabledSkills.has(skillKey(id))) chosenSkills.refuse(id, "disabled")
+    if (removedSkills.has(skillKey(id)) || !permittedSkill(id))
+      chosenSkills.refuse(id, "not_permitted")
+  }
+  if (promptReplaced) chosenSkills.refuseAll("prompt_replaced")
+  const unexplained = chosenSkills.unexplained
+  if (unexplained.length > 0) {
+    for (const row of await listSkillsByIds(unexplained))
+      chosenSkills.refuse(row.id, "disabled", { name: row.name })
+  }
+  chosenSkills.assertDelivered()
 
   // F7: When a narrow allowlist (e.g. read-only Explore/Plan/code-reviewer
   // subagents) permits ZERO external MCP tools, prune `opts.mcpServers` so the
@@ -6970,7 +7023,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     await enforceRunAuthorityOnSendOptions(historyRunId, opts, [
       ...skills.map((skill) => skill.id),
       ...enabledBuiltInSkillIds,
-      ...pluginUsageIds,
     ])
   } else if (ctx.deferredExecutionRun && inheritedAuthority) {
     const { applyRunAuthorityToSendOptions } = await import("@/lib/execution/run-authority")
@@ -7019,5 +7071,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     finalizeWindowTurn?.(opts)
   }
   remoteWorkspace?.assertLive()
+  // Options resolved for no turn (a status preview, a one-shot rewrite that
+  // drops this prompt) deliver nothing, and a suppressed turn calls no model.
+  const usageTurn = ctx.turnId ?? ctx.executionIdentity?.runId
+  if (usageTurn && !promptReplaced && !opts.suppressedReason && skillBodiesInPrompt.size > 0) {
+    void countDeliveredSkills(
+      { sessionId: session?.id ?? usageTurn, turnId: usageTurn },
+      skillBodiesInPrompt
+    ).catch(() => undefined)
+  }
   return opts
 }

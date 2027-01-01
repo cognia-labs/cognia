@@ -22,7 +22,7 @@ description: 所选角色影响运行时行为的位置，包括 build-options �
 | 基础系统优先级 | `build-options.ts:589–594` | 会话提示词 &rarr; 成员覆盖 &rarr; 角色提示词 &rarr; 应用默认值 |
 | 分身身份段 | `lib/twin/context.ts`（twin 模块的 `identity` 上下文段） | 当分身绑定 + 依赖 + 用户消息齐备时，分身提示词替换 base；上报 `contextSources["twin.identity"]`；失败时开放回退 |
 | persona 段落 | `build-options.ts:744–753` | 仅当分身未替换 base 时才追加 `## Persona`（tone + personality） |
-| 插件技能 | `build-options.ts:709–737` | `resolveSkillsForCharacter` 处理 `pluginSkillIds` &rarr; 容器技能 id + 段落 + 工具联合 |
+| 插件技能 | `build-options.ts:709–737` | `resolvePluginSkills` 处理 `pluginSkillIds` &rarr; 与技能库技能共用正文、目录和工具联合 |
 | 工具白名单联合 | `build-options.ts:827–836` | 成员覆盖或角色白名单，与技能、插件、模式和 A2UI 工具联合 |
 | MCP 子集 | `build-options.ts:987–1005` | 成员覆盖 &rarr; 角色子集 &rarr; 团队子集 &rarr; 全部已启用 |
 | 计算机使用开关 | `build-options.ts:1052–1053` | 仅当已选择接入且未被 IM 黑名单阻止时才启用 |
@@ -110,7 +110,7 @@ let baseSystem =
 
 ### persona 段落、插件技能、工具与 MCP 联合
 
-persona 段落（`744–753`）仅当分身尚未替换 base 时，才从 `character.persona`（tone + personality）发出一个 `## Persona` 块。插件技能（`709–737`）经由 `resolveSkillsForCharacter(character.pluginSkillIds)` 处理，产出 `containerSkillIds`、一段渲染好的技能段落，以及馈入联合的工具名。
+persona 段落（`744–753`）仅当分身尚未替换 base 时，才从 `character.persona`（tone + personality）发出一个 `## Persona` 块。插件技能（`709–737`）由 `resolvePluginSkills` 在插件注册表中查到后并入技能库技能，共用技能段落、加载工具和工具联合。
 
 工具白名单（`827–836`）是一个**联合**，而非单一来源：它从 `memberOverride.allowedToolsOverride ?? character.allowedTools` 起步，然后联合技能 `allowedTools`、插件工具名、活动模式的工具，以及——当 `a2uiEnabled` 时——`namespacedA2UIToolNames()`。MCP 子集（`987–1005`）是一条优先级链：成员覆盖，然后 `character.mcpServerIds`，然后团队的子集（团队会话），最后当没有任何东西收窄它时取全部已启用的服务器。
 

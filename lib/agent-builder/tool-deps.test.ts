@@ -90,10 +90,22 @@ describe("resolveAgentBuilderToolDeps", () => {
     listKbMock.mockResolvedValue([
       { id: "kb1", name: "Docs", description: "Handbook", documents: [1, 2] },
     ])
+    const source = { kind: "inline", markdown: "body" }
+    const hosted = { kind: "anthropic-managed", containerSkillId: "skill_01" }
     listEntriesMock.mockReturnValue([
-      { id: "p:zeta", entry: { name: "Zeta", description: "z", scope: "global" }, pluginId: "p" },
-      { id: "p:team", entry: { name: "Team only", scope: "team" }, pluginId: "p" },
-      { id: "p:alpha", entry: { name: "", description: "", scope: "character" }, pluginId: "p" },
+      {
+        id: "p:zeta",
+        entry: { name: "Zeta", description: "z", scope: "global", source },
+        pluginId: "p",
+      },
+      { id: "p:team", entry: { name: "Team only", scope: "team", source }, pluginId: "p" },
+      {
+        id: "p:alpha",
+        entry: { name: "", description: "", scope: "character", source },
+        pluginId: "p",
+      },
+      // No run here can use it, so the builder must not attach it.
+      { id: "p:hosted", entry: { name: "Hosted", source: hosted }, pluginId: "p" },
     ])
 
     const catalogs = await resolveAgentBuilderToolDeps().catalogs()

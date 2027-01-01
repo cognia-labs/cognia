@@ -20963,6 +20963,10 @@
         "hint": "The local agent backend isn't running — restart it to send messages again.",
         "label": "Backend not running"
       },
+      "skillUnavailable": {
+        "hint": "Nothing was sent. The skill may be turned off, deleted, or not supported here. Remove it or turn it on, then send again.",
+        "label": "A skill can't be used"
+      },
       "squadAlreadyRunning": {
         "hint": "This Squad already has a run open. Steer or stop that run before starting another.",
         "label": "Squad already running"
@@ -71462,7 +71466,7 @@
       "mostUsedTitle": "Most used",
       "neverUsedEmpty": "No data yet — usage will appear here once skills are invoked.",
       "neverUsedTitle": "Never used",
-      "noUsageHint": "A skill is counted each time an agent loads it. Trends and rankings appear after the first one.",
+      "noUsageHint": "A skill is counted once for each turn that uses its instructions. Trends and rankings appear after the first one.",
       "noUsageTitle": "No usage recorded yet",
       "recentUsageTitle": "Recently used",
       "tokensEstimated": "Estimated tokens",
@@ -71520,6 +71524,10 @@
         "empty": "No skills found.",
         "groupHeading": "Available skills",
         "inertChip": "{name} is disabled for this conversation and won't be sent.",
+        "managedChip": "{name} is hosted by Anthropic and can't be used here. Remove it to send.",
+        "managedSkill": "Hosted by Anthropic, can't be used here",
+        "missingChip": "This skill no longer exists here. Remove it to send.",
+        "missingSkill": "Missing skill",
         "pluginGroupHeading": "From plugins",
         "removeChip": "Remove {name}",
         "searchPlaceholder": "Search skills…",

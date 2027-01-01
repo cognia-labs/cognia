@@ -24,7 +24,7 @@
     "mostUsedTitle": "Most used",
     "neverUsedEmpty": "No data yet — usage will appear here once skills are invoked.",
     "neverUsedTitle": "Never used",
-    "noUsageHint": "A skill is counted each time an agent loads it. Trends and rankings appear after the first one.",
+    "noUsageHint": "A skill is counted once for each turn that uses its instructions. Trends and rankings appear after the first one.",
     "noUsageTitle": "No usage recorded yet",
     "recentUsageTitle": "Recently used",
     "tokensEstimated": "Estimated tokens",
@@ -85,7 +85,11 @@
       "removeChip": "Remove {name}",
       "searchPlaceholder": "Search skills…",
       "trigger": "Attach skill",
-      "pluginGroupHeading": "From plugins"
+      "pluginGroupHeading": "From plugins",
+      "managedSkill": "Hosted by Anthropic, can't be used here",
+      "managedChip": "{name} is hosted by Anthropic and can't be used here. Remove it to send.",
+      "missingSkill": "Missing skill",
+      "missingChip": "This skill no longer exists here. Remove it to send."
     }
   },
   "delete": {

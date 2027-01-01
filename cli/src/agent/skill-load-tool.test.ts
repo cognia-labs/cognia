@@ -19,6 +19,7 @@ import {
 } from "./skill-load-tool"
 import type { Skill, SkillResource } from "@cognia/agent-config-types"
 import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
+import { registerSkill, unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 
 function skill(over: Partial<Skill> = {}): Skill {
   return {
@@ -175,11 +176,9 @@ it("loads an offered pet skill from a CLI store that predates it", async () => {
     const response = await load()
     expect(response.result).toMatchObject({
       ok: true,
-      skill: { id, name: "hatch-pet", status: "enabled" },
-      resources: expect.arrayContaining([
-        expect.objectContaining({ path: "scripts/pet_atlas.py" }),
-        expect.objectContaining({ path: "references/animation.md" }),
-      ]),
+      skillId: id,
+      skillName: "hatch-pet",
+      content: expect.stringMatching(/references\/animation\.md[\s\S]*scripts\/pet_atlas\.py/),
     })
     const resource = await handleCliLoadSkillResource({
       ...req({ skill_id: id, path: "scripts/pet_atlas.py" }),
@@ -188,7 +187,10 @@ it("loads an offered pet skill from a CLI store that predates it", async () => {
     expect(resource.result).toMatchObject({ ok: true, binary: false, content: expect.any(String) })
     expect(await getDb().skills.get(id)).toBeUndefined()
     await getDb().skills.put(skill({ id, content: "My instructions", status: "enabled" }))
-    expect((await load()).result).toMatchObject({ ok: true, skill: { content: "My instructions" } })
+    expect((await load()).result).toMatchObject({
+      ok: true,
+      content: expect.stringContaining("My instructions"),
+    })
     await getDb().skills.update(id, { status: "disabled" })
     expect((await load()).result).toMatchObject({ ok: false, code: "out_of_scope" })
   } finally {
@@ -213,12 +215,77 @@ describe("handleCliLoadSkill", () => {
   it("returns the skill body as the tool result", async () => {
     const res = await handleCliLoadSkill(req({ skill_id: "deep-research" }))
     expect(res).toMatchObject({ sessionId: "sess-1", toolUseId: "tu-1" })
-    expect(res.result).toMatchObject({
+    expect(res.result).toEqual({
       ok: true,
+      skillId: "deep-research",
+      skillName: "Deep Research",
       content: expect.stringContaining("# Deep Research"),
-      resources: [expect.objectContaining({ path: "references/rubric.md" })],
     })
+    const sent = JSON.stringify(res.result)
+    expect(sent).toContain("references/rubric.md")
+    expect(sent.split("Verify each claim").length - 1).toBe(1)
     expect(res.error).toBeUndefined()
+  })
+
+  it("loads a skill an enabled plugin contributes", async () => {
+    registerSkill(
+      "cli-plugin:guide",
+      {
+        id: "cli-plugin:guide",
+        name: "Plugin guide",
+        description: "d",
+        source: { kind: "inline", markdown: "PLUGIN-GUIDE-BODY" },
+      },
+      { pluginId: "cli-plugin" }
+    )
+    try {
+      registerCliSkillLoadContext("sess-1", {
+        allowedSkillIds: ["cli-plugin:guide"],
+        listResources: async () => [],
+        recordUsage: async () => undefined,
+      })
+      const res = await handleCliLoadSkill(req({ skill_id: "cli-plugin:guide" }))
+      expect(res.result).toMatchObject({
+        ok: true,
+        content: expect.stringContaining("PLUGIN-GUIDE-BODY"),
+      })
+    } finally {
+      unregisterSkillsByPlugin("cli-plugin")
+    }
+  })
+
+  it("counts a skill once per turn, whether the prompt carried it or the model loaded it", async () => {
+    const recordUsage = jest.fn(async (_ids: string[]) => undefined)
+    const bind = (turnId: string, attemptId = "a1") =>
+      registerCliSkillLoadContext("sess-1", {
+        allowedSkillIds: ["deep-research", "in-prompt"],
+        deliveredSkillIds: ["in-prompt"],
+        turnId,
+        attemptId,
+        get: async (id) => skill({ id }),
+        listResources: async () => [],
+        recordUsage,
+      })
+    const load = (skillId: string, turnId: string, attemptId = "a1") =>
+      handleCliLoadSkill({ ...req({ skill_id: skillId }), turnId, attemptId })
+
+    bind("count-1")
+    await load("deep-research", "count-1")
+    await load("deep-research", "count-1")
+    await load("in-prompt", "count-1")
+    bind("count-1", "a2")
+    await load("deep-research", "count-1", "a2")
+    expect(recordUsage.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([
+      "deep-research",
+      "in-prompt",
+    ])
+
+    bind("count-2")
+    expect(recordUsage.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([
+      "deep-research",
+      "in-prompt",
+      "in-prompt",
+    ])
   })
 
   it("reports a missing id without throwing", async () => {

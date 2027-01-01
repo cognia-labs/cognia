@@ -1,26 +1,28 @@
 import type { Skill, SkillResource } from "@cognia/agent-config-types"
-import { getSkill as getStoredSkill, recordSkillUsage } from "@/lib/db/skills"
+import { getSkill as getStoredSkill } from "@/lib/db/skills"
 import { listResourcesForSkill } from "@/lib/db/skill-resources"
+import { getSkill as getPluginSkill } from "@/lib/plugin/registries/skill-registry"
 import { validateResourcePath } from "@/lib/skills/bundle/limits"
 import { getCatalogSkill, resolveBuiltinSkillIdentity } from "@/lib/skills/built-in-catalog"
 import { loadBuiltInResourceOverlay } from "@/lib/skills/built-in-resource-overlay"
+import { countDeliveredSkills } from "@/lib/skills/usage"
 
 export const MAX_SKILL_RESOURCE_TEXT_BYTES = 64 * 1024
 
 interface SkillLoadContext {
   turnId?: string
   attemptId?: string
+  /** Canonical ids: the key for bodies, resources, usage and fork chains alike. */
   allowedSkillIds: Set<string>
   aliasToSkillId: Map<string, string>
-  explicitSkillIds: Set<string>
+  deliveredSkillIds: Set<string>
   allowDisabledSkillIds: Set<string>
-  loadedSkillIds: Set<string>
   allowScriptMaterialization: boolean
   forkDepth: number
   forkChain: string[]
   getSkill(id: string): Promise<Skill | undefined>
   listResources(skillId: string): Promise<SkillResource[]>
-  recordUsage(ids: string[]): Promise<void>
+  recordUsage?: (ids: string[]) => Promise<void>
   materializeSkill?: (
     skill: Skill,
     resources: readonly SkillResource[]
@@ -28,8 +30,8 @@ interface SkillLoadContext {
 }
 
 export interface RuntimeLoaderDeps {
-  listResources(skillId: string): Promise<SkillResource[]>
-  recordUsage(ids: string[]): Promise<void>
+  listResources?: (skillId: string) => Promise<SkillResource[]>
+  recordUsage?: (ids: string[]) => Promise<void>
   materializeSkill?: (
     skill: Skill,
     resources: readonly SkillResource[]
@@ -43,8 +45,14 @@ export interface CreateSkillLoadContextInput {
   /** Optional retry identity. A retry keeps turnId and replaces attemptId. */
   attemptId?: string
   allowedSkillIds: Iterable<string>
-  explicitSkillIds?: Iterable<string>
-  /** Request-scoped exceptions such as an onboarding card authorization. */
+  /** Other names the model may use, each for one of `allowedSkillIds`. */
+  aliases?: ReadonlyMap<string, string>
+  /** Skills whose body this run's prompt already carries: loading one is no new use. */
+  deliveredSkillIds?: Iterable<string>
+  /**
+   * Skills in scope although their stored row is switched off: turned on for
+   * this workspace, on trial, or authorized for this request.
+   */
   allowDisabledSkillIds?: Iterable<string>
   /**
    * True ONLY when the session has local host shell access (desktop Tauri or
@@ -112,46 +120,49 @@ export async function builtInCatalogResources(skillId: string): Promise<SkillRes
 }
 
 /**
- * A skill's resources as a run reads them: its stored rows, or the built-in
- * catalog's when it has none. Exported so a playbook compiles from the same
- * `references/flow.yaml` its skill run would load.
+ * A skill's resources as a run reads them: its stored rows, the files in its
+ * plugin's package, or the built-in catalog's. Exported so a playbook compiles
+ * from the same `references/flow.yaml` its skill run would load.
  */
 export async function listRuntimeResources(skillId: string): Promise<SkillResource[]> {
   const stored = await listResourcesForSkill(skillId)
   if (stored.length > 0) return modelReadableResources(skillId, stored)
+  const plugin = getPluginSkill(skillId)
+  if (plugin) {
+    const { resolvePluginSkillResources } = await import("@/lib/skills/markdown-io")
+    return await resolvePluginSkillResources(plugin)
+  }
   return await builtInCatalogResources(skillId)
 }
 
 export function createSkillLoadContext(input: CreateSkillLoadContextInput): void {
-  const allowedSkillIds = new Set<string>()
+  const allowedSkillIds = new Set([...input.allowedSkillIds].map(normalizeBuiltInStorageId))
   const aliasToSkillId = new Map<string, string>()
-  for (const alias of input.allowedSkillIds) {
-    const storageId = normalizeBuiltInStorageId(alias)
-    allowedSkillIds.add(storageId)
-    aliasToSkillId.set(alias, storageId)
-    const identity = resolveBuiltinSkillIdentity(alias)
-    if (identity) {
-      aliasToSkillId.set(identity.bundleId, storageId)
-      aliasToSkillId.set(identity.canonicalId, storageId)
-      aliasToSkillId.set(identity.storageId, storageId)
-    }
+  for (const id of allowedSkillIds) {
+    const identity = resolveBuiltinSkillIdentity(id)
+    for (const alias of identity ? [identity.bundleId, identity.canonicalId] : [])
+      aliasToSkillId.set(alias, id)
+  }
+  for (const [alias, id] of input.aliases ?? []) {
+    // A name two skills share keeps its first holder; an id always wins over it.
+    if (!allowedSkillIds.has(alias) && !aliasToSkillId.has(alias))
+      aliasToSkillId.set(alias, normalizeBuiltInStorageId(id))
   }
   contexts.set(input.sessionId, {
     turnId: input.turnId,
     attemptId: input.attemptId,
     allowedSkillIds,
     aliasToSkillId,
-    explicitSkillIds: new Set([...(input.explicitSkillIds ?? [])].map(normalizeBuiltInStorageId)),
+    deliveredSkillIds: new Set([...(input.deliveredSkillIds ?? [])].map(normalizeBuiltInStorageId)),
     allowDisabledSkillIds: new Set(
       [...(input.allowDisabledSkillIds ?? [])].map(normalizeBuiltInStorageId)
     ),
-    loadedSkillIds: new Set(),
     allowScriptMaterialization: input.allowScriptMaterialization === true,
     forkDepth: input.forkDepth ?? 0,
     forkChain: [...(input.forkChain ?? [])],
     getSkill: input.getSkill ?? getStoredSkill,
     listResources: input.listResources ?? listRuntimeResources,
-    recordUsage: input.recordUsage ?? recordSkillUsage,
+    recordUsage: input.recordUsage,
     materializeSkill: input.materializeSkill,
   })
 }
@@ -172,52 +183,60 @@ export function releaseSkillLoadContext(sessionId: string): void {
   contexts.delete(sessionId)
 }
 
-/** Compatibility registration seam used by send-option assembly with already-resolved rows. */
+/**
+ * A skill a run may load. `readContent` stands in for a body that is opened
+ * only when the model asks for it.
+ */
+export interface LoadableSkill extends Omit<Skill, "content"> {
+  content?: string
+  readContent?: () => Promise<string | undefined>
+}
+
+/** Registers rows the send resolver already holds, so a load reads none of them again. */
 export function registerSkillLoadContext(
   sessionId: string,
   input: {
-    skills: readonly Skill[]
-    explicitSkillIds?: Iterable<string>
-    allowDisabledSkillIds?: Iterable<string>
+    skills: readonly LoadableSkill[]
     /**
      * Resources for skills that exist only in memory for this run (Harness
      * Evolution probes, ADR-0237). Looked up before the skill library.
      */
     resourcesBySkillId?: ReadonlyMap<string, SkillResource[]>
-    allowScriptMaterialization?: boolean
-    forkDepth?: number
-    forkChain?: readonly string[]
-    materializeSkill?: SkillLoadContext["materializeSkill"]
-    turnId?: string
-    attemptId?: string
-  }
+  } & Pick<
+    CreateSkillLoadContextInput,
+    | "deliveredSkillIds"
+    | "allowDisabledSkillIds"
+    | "allowScriptMaterialization"
+    | "forkDepth"
+    | "forkChain"
+    | "materializeSkill"
+    | "turnId"
+    | "attemptId"
+  >
 ): void {
-  const byId = new Map(input.skills.map((skill) => [skill.id, skill]))
-  const inMemoryResources = input.resourcesBySkillId
-  for (const skill of input.skills) {
-    for (const alias of [skill.slug, skill.canonicalId]) {
-      if (alias) byId.set(alias, skill)
-    }
+  const { skills, resourcesBySkillId, ...context } = input
+  const byId = new Map(skills.map((skill) => [skill.id, skill]))
+  const aliases = new Map<string, string>()
+  for (const skill of skills) {
+    for (const alias of [skill.slug, skill.canonicalId])
+      if (alias && !aliases.has(alias)) aliases.set(alias, skill.id)
   }
   createSkillLoadContext({
+    ...context,
     sessionId,
-    turnId: input.turnId,
-    attemptId: input.attemptId,
     allowedSkillIds: byId.keys(),
-    explicitSkillIds: input.explicitSkillIds,
-    allowDisabledSkillIds: input.allowDisabledSkillIds,
-    allowScriptMaterialization: input.allowScriptMaterialization,
-    forkDepth: input.forkDepth,
-    forkChain: input.forkChain,
-    materializeSkill: input.materializeSkill,
-    getSkill: async (id) =>
-      byId.get(id) ?? byId.get(resolveBuiltinSkillIdentity(id)?.bundleId ?? ""),
-    ...(inMemoryResources?.size
+    aliases,
+    getSkill: async (id) => {
+      const skill = byId.get(id)
+      if (!skill) return undefined
+      const { readContent, ...row } = skill
+      const content = row.content ?? (await readContent?.())
+      return content === undefined ? undefined : { ...row, content }
+    },
+    ...(resourcesBySkillId?.size
       ? {
-          // The context keys skills by id, slug and canonical id; resources are
-          // keyed by the row id, so resolve the alias first.
           listResources: async (id: string) =>
-            inMemoryResources.get(byId.get(id)?.id ?? id) ?? (await listRuntimeResources(id)),
+            resourcesBySkillId.get(id) ?? (await listRuntimeResources(id)),
         }
       : {}),
   })
@@ -263,6 +282,38 @@ function requireContext(
     )
   }
   return { context, skillId: resolvedSkillId, sessionId: scope.sessionId }
+}
+
+async function readResources(
+  context: SkillLoadContext,
+  skillId: string,
+  deps: RuntimeLoaderDeps | undefined
+): Promise<SkillResource[]> {
+  return modelReadableResources(
+    skillId,
+    await (deps?.listResources ?? context.listResources)(skillId)
+  )
+}
+
+/** Count a skill as used by this run, unless the run already had its body. */
+export async function markSkillDelivered(
+  sessionId: string,
+  skillId: string,
+  deps?: RuntimeLoaderDeps
+): Promise<void> {
+  const context = contexts.get(sessionId)
+  if (!context || context.deliveredSkillIds.has(skillId)) return
+  context.deliveredSkillIds.add(skillId)
+  await countDeliveredSkills(
+    { sessionId, turnId: context.turnId },
+    [skillId],
+    deps?.recordUsage ?? context.recordUsage
+  ).catch(() => undefined)
+}
+
+/** Whether a rendered skill names files only `load_skill_resource` can open. */
+export function hasLoadableResources(resources: readonly SkillResource[]): boolean {
+  return resources.some((resource) => !resource.inline || resource.encoding === "base64")
 }
 
 function byteSize(text: string): number {
@@ -329,10 +380,12 @@ export async function loadSkillForSession(
 > {
   let context: SkillLoadContext
   let resolvedSkillId: string
+  let sessionId: string
   try {
     const resolved = requireContext(scope, skillId)
     context = resolved.context
     resolvedSkillId = resolved.skillId
+    sessionId = resolved.sessionId
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return {
@@ -342,7 +395,13 @@ export async function loadSkillForSession(
     }
   }
   const skill = await context.getSkill(resolvedSkillId)
-  if (!skill) return { ok: false, code: "not_found", error: `Skill "${skillId}" no longer exists.` }
+  if (!skill) {
+    return {
+      ok: false,
+      code: "not_found",
+      error: `Skill "${skillId}" no longer exists or cannot be read here.`,
+    }
+  }
   if (
     skill.status !== undefined &&
     skill.status !== "enabled" &&
@@ -354,18 +413,17 @@ export async function loadSkillForSession(
       error: `Skill "${skillId}" is ${skill.status} and is not available in this session.`,
     }
   }
-  const resources = modelReadableResources(
-    resolvedSkillId,
-    await (deps?.listResources ?? context.listResources)(resolvedSkillId)
-  )
-  if (
-    !context.loadedSkillIds.has(resolvedSkillId) &&
-    !context.explicitSkillIds.has(resolvedSkillId)
-  ) {
-    context.loadedSkillIds.add(resolvedSkillId)
-    await (deps?.recordUsage ?? context.recordUsage)([resolvedSkillId]).catch(() => undefined)
+  // The instructions are worth having without their files; the model is told
+  // which is which, and asking for a file reports the same failure.
+  let resources: SkillResource[] = []
+  let resourceError: string | undefined
+  try {
+    resources = await readResources(context, resolvedSkillId, deps)
+  } catch (error) {
+    resourceError = error instanceof Error ? error.message : String(error)
   }
-  const manifest = resources.map(manifestEntry)
+  // A forked skill's body goes to a run that may still be refused.
+  if (skill.context !== "fork") await markSkillDelivered(sessionId, resolvedSkillId, deps)
   let baseDir: string | undefined
   const shouldMaterialize =
     context.allowScriptMaterialization &&
@@ -386,14 +444,21 @@ export async function loadSkillForSession(
   }
   const content = [
     renderSkillWithResources(skill, resources).replace(/^## /, "# "),
+    resourceError ? `The files bundled with this skill cannot be read: ${resourceError}` : "",
     baseDir ? `Base directory for scripts and bundled files: ${baseDir}` : "",
-    resources.some((resource) => !resource.inline || resource.encoding === "base64")
+    hasLoadableResources(resources)
       ? "Use load_skill_resource to read non-inline UTF-8 resources when needed."
       : "",
   ]
     .filter(Boolean)
     .join("\n\n")
-  return { ok: true, skill, resources: manifest, content, ...(baseDir ? { baseDir } : {}) }
+  return {
+    ok: true,
+    skill,
+    resources: resources.map(manifestEntry),
+    content,
+    ...(baseDir ? { baseDir } : {}),
+  }
 }
 
 function sliceUtf8(text: string, offset: number, limit: number): { text: string; end: number } {
@@ -444,10 +509,16 @@ export async function loadSkillResourceForSession(
   const normalizedPath = normalizedResourcePath(path)
   const pathError = validateResourcePath(normalizedPath)
   if (pathError) return { ok: false, code: "invalid_path", error: pathError }
-  const resources = modelReadableResources(
-    resolvedSkillId,
-    await (deps?.listResources ?? context.listResources)(resolvedSkillId)
-  )
+  let resources: SkillResource[]
+  try {
+    resources = await readResources(context, resolvedSkillId, deps)
+  } catch (error) {
+    return {
+      ok: false,
+      code: "unreadable",
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
   const resource = resources.find((entry) => normalizedResourcePath(entry.path) === normalizedPath)
   if (!resource) return { ok: false, code: "not_found", error: `Resource "${path}" not found.` }
   if ((resource.encoding ?? "utf-8") === "base64") {

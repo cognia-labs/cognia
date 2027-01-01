@@ -110,7 +110,7 @@ The exhaustive list. "Precedence" reads left-to-right, highest first.
 | 10 | **Twin** (opt-in) | **replaces** `baseSystem` with a 4-segment prompt; `twinReplacedBase=true` | `:551` |
 | 11 | **Memory** (opt-in) | `memorySection` — **appended, never replaces** (see [Memory](./memory)) | `:595` |
 | 12 | Skill + mode sections | `renderSkillsSection` + `activeMode.systemPrompt` | `:635` |
-| 13 | Plugin skills (M4) | `pluginSkillSection`, `pluginAllowedTools`, `containerSkillIds` | `:638` |
+| 13 | Plugin skills (M4) | `pluginSkills` | `:638` |
 | 14 | v2 persona | tone/personality — **suppressed when `twinReplacedBase`** | `:679` |
 | 15 | **System-prompt join** | `[base, persona, memory, mode, skill, pluginSkill].filter().join("\n\n---\n\n")` | `:695` |
 

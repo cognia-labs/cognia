@@ -465,6 +465,10 @@
       "hint": "The cascade or panel run stopped before its answer was verified. Agent Runs shows the run; send the message again, or switch the conversation to Direct.",
       "label": "Router + Fusion run failed"
     },
+    "skillUnavailable": {
+      "hint": "Nothing was sent. The skill may be turned off, deleted, or not supported here. Remove it or turn it on, then send again.",
+      "label": "A skill can't be used"
+    },
     "routingNoCandidates": {
       "hint": "No provider in the routing chain can serve this request — check your providers and model mappings.",
       "label": "No provider available"

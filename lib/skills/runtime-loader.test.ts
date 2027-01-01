@@ -2,12 +2,17 @@ import type { Skill, SkillResource } from "@cognia/agent-config-types"
 import {
   createSkillLoadContext,
   builtInCatalogResources,
+  hasLoadableResources,
   loadSkillForSession,
   loadSkillResourceForSession,
+  markSkillDelivered,
   registerSkillLoadContext,
   releaseSkillLoadContext,
 } from "./runtime-loader"
 import { getCatalogSkill, loadBuiltInSkillContent } from "./built-in-catalog"
+import { createResource } from "@/lib/db/skill-resources"
+import { createSkill, getSkill } from "@/lib/db/skills"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 const skill: Skill = {
   id: "skill_allowed",
@@ -105,6 +110,75 @@ describe("session-scoped skill runtime loader", () => {
     await expect(loadSkillForSession("session", skill.id)).resolves.toMatchObject({ ok: true })
     await expect(loadSkillForSession("session", skill.id)).resolves.toMatchObject({ ok: true })
     expect(failingUsage).toHaveBeenCalledTimes(1)
+  })
+
+  it("counts no use for a skill the prompt carries, one it cannot read, or one it refuses", async () => {
+    createSkillLoadContext({
+      sessionId: "session",
+      allowedSkillIds: ["in-prompt", "missing", "off"],
+      deliveredSkillIds: ["in-prompt"],
+      getSkill: async (id) =>
+        id === "missing"
+          ? undefined
+          : { ...skill, id, ...(id === "off" ? { status: "disabled" as const } : {}) },
+      listResources,
+      recordUsage,
+    })
+    await expect(loadSkillForSession("session", "in-prompt")).resolves.toMatchObject({ ok: true })
+    await expect(loadSkillForSession("session", "missing")).resolves.toMatchObject({
+      ok: false,
+      code: "not_found",
+    })
+    await expect(loadSkillForSession("session", "off")).resolves.toMatchObject({
+      ok: false,
+      code: "out_of_scope",
+    })
+    await loadSkillResourceForSession("session", "in-prompt", "references/large.txt")
+    expect(recordUsage).not.toHaveBeenCalled()
+  })
+
+  it("leaves a forked skill to be counted once its run has its body", async () => {
+    createSkillLoadContext({
+      sessionId: "session",
+      allowedSkillIds: [skill.id],
+      getSkill: async () => ({ ...skill, context: "fork" }),
+      listResources,
+      recordUsage,
+    })
+    await expect(loadSkillForSession("session", skill.id)).resolves.toMatchObject({ ok: true })
+    expect(recordUsage).not.toHaveBeenCalled()
+    await markSkillDelivered("session", skill.id)
+    await markSkillDelivered("session", skill.id)
+    await markSkillDelivered("another session", skill.id)
+    expect(recordUsage.mock.calls).toEqual([[[skill.id]]])
+  })
+
+  it("delivers the instructions and says so when the bundled files cannot be read", async () => {
+    createSkillLoadContext({
+      sessionId: "session",
+      allowedSkillIds: [skill.id],
+      getSkill,
+      listResources: async () => {
+        throw new Error("archive is damaged")
+      },
+      recordUsage,
+    })
+    await expect(loadSkillForSession("session", skill.id)).resolves.toMatchObject({
+      ok: true,
+      resources: [],
+      content: expect.stringMatching(
+        /Follow the allowed instructions\.[\s\S]*cannot be read: archive is damaged/
+      ),
+    })
+    await expect(
+      loadSkillResourceForSession("session", skill.id, "references/large.txt")
+    ).resolves.toEqual({ ok: false, code: "unreadable", error: "archive is damaged" })
+  })
+
+  it("knows which files only the resource loader can open", () => {
+    expect(hasLoadableResources([resources[0]!])).toBe(false)
+    expect(hasLoadableResources([resources[1]!])).toBe(true)
+    expect(hasLoadableResources([{ ...resources[2]!, inline: true }])).toBe(true)
   })
 
   it("pages UTF-8 resources and never returns base64 bytes to the model", async () => {
@@ -440,5 +514,76 @@ describe("registerSkillLoadContext with in-memory resources (ADR-0237)", () => {
       ),
     })
     releaseSkillLoadContext("mat-enabled")
+  })
+})
+
+describe("one skill, whatever name the model uses for it", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  beforeEach(dbFixture.restore)
+  afterEach(() => releaseSkillLoadContext("canonical"))
+  afterAll(dbFixture.dispose)
+
+  it("loads the same files and counts one use by row id, slug and canonical id", async () => {
+    const row = await createSkill({
+      name: "Release notes",
+      content: "Draft the notes.",
+      canonicalId: "team:release-notes",
+    })
+    await createResource({
+      skillId: row.id,
+      kind: "reference",
+      name: "style.md",
+      path: "references/style.md",
+      content: "STYLE",
+    })
+    registerSkillLoadContext("canonical", { skills: [row], turnId: "t1" })
+    const scope = { sessionId: "canonical", turnId: "t1" }
+    const names = [row.slug!, row.id, "team:release-notes"]
+    expect(new Set(names).size).toBe(3)
+    const loaded = []
+    for (const name of names) loaded.push(await loadSkillForSession(scope, name))
+    expect(loaded[0]).toMatchObject({ ok: true, resources: [{ path: "references/style.md" }] })
+    expect(loaded[1]).toEqual(loaded[0])
+    expect(loaded[2]).toEqual(loaded[0])
+    for (const name of names) {
+      await expect(
+        loadSkillResourceForSession(scope, name, "references/style.md")
+      ).resolves.toMatchObject({ ok: true, content: "STYLE" })
+    }
+    expect((await getSkill(row.id))?.usageCount).toBe(1)
+  })
+
+  it("never lets one skill's slug shadow another skill's id", async () => {
+    registerSkillLoadContext("canonical", {
+      skills: [
+        { ...skill, id: "first", slug: "second", content: "FIRST" },
+        { ...skill, id: "second", slug: "shared", content: "SECOND" },
+        { ...skill, id: "third", slug: "shared", content: "THIRD" },
+      ],
+    })
+    const body = async (name: string) => {
+      const loaded = await loadSkillForSession("canonical", name)
+      return loaded.ok && loaded.skill.content
+    }
+    await expect(body("second")).resolves.toBe("SECOND")
+    await expect(body("shared")).resolves.toBe("SECOND")
+    await expect(body("third")).resolves.toBe("THIRD")
+  })
+
+  it("opens a body only when the skill is loaded", async () => {
+    const readContent = jest.fn(async (): Promise<string | undefined> => "READ LATE")
+    const { content: _content, ...row } = skill
+    registerSkillLoadContext("canonical", { skills: [{ ...row, readContent }] })
+    expect(readContent).not.toHaveBeenCalled()
+    await expect(loadSkillForSession("canonical", skill.id)).resolves.toMatchObject({
+      ok: true,
+      content: expect.stringContaining("READ LATE"),
+    })
+    readContent.mockResolvedValue(undefined)
+    await expect(loadSkillForSession("canonical", skill.id)).resolves.toMatchObject({
+      ok: false,
+      code: "not_found",
+    })
   })
 })

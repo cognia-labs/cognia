@@ -2042,18 +2042,26 @@ it.each(["only", "restrictTo"] as const)(
   "own skill %s cap governs loading and recording",
   async (field) => {
     await getDb().executionRuns.update("matrix-parent", { authority: undefined })
-    const options = await resolveSendOptions({
-      session,
-      character,
-      appSettings: await (await import("@/lib/db/settings")).getSettings(),
-      executionIdentity: { runId: "matrix-parent" },
-      preloadedEnv: {},
-      preloadedMcpServers: [],
-      capabilityGrants: [
-        { schemaVersion: 1, source: { kind: "plugin" }, skills: { [field]: ["s1"] } },
-      ],
-      ephemeralSkillIds: ["s2"],
+    const appSettings = await (await import("@/lib/db/settings")).getSettings()
+    const resolve = (ephemeralSkillIds?: string[]) =>
+      resolveSendOptions({
+        session,
+        character,
+        appSettings,
+        executionIdentity: { runId: "matrix-parent" },
+        preloadedEnv: {},
+        preloadedMcpServers: [],
+        capabilityGrants: [
+          { schemaVersion: 1, source: { kind: "plugin" }, skills: { [field]: ["s1"] } },
+        ],
+        ephemeralSkillIds,
+      })
+    // A skill picked for the run is refused out loud; the agent's own is left out.
+    await expect(resolve(["s2"])).rejects.toMatchObject({
+      code: "chosen_skill_undeliverable",
+      skills: [{ id: "s2", reason: "not_permitted" }],
     })
+    const options = await resolve()
     expect([options.systemPrompt, options.appendSystemPrompt].join("\n")).toContain(
       "Instructions for s1"
     )

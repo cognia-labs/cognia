@@ -11,7 +11,7 @@
 const skillsRef: { current: import("@cognia/agent-config-types").Skill[] | undefined } = {
   current: [],
 }
-// Invoke the querier so the active-gating (listSkills vs Promise.resolve([])) is
+// Invoke the querier so the active-gating (listEnabledSkills vs Promise.resolve([])) is
 // actually exercised, then return the staged rows for rendering.
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (fn: () => unknown) => {
@@ -19,13 +19,14 @@ jest.mock("dexie-react-hooks", () => ({
     return skillsRef.current
   },
 }))
-const listSkillsMock = jest.fn(async () => skillsRef.current)
+const listEnabledSkillsMock = jest.fn(async () => skillsRef.current)
 jest.mock("@/lib/db/skills", () => ({
-  listSkills: () => listSkillsMock(),
+  listEnabledSkills: () => listEnabledSkillsMock(),
 }))
 
 import { fireEvent, render, screen } from "@testing-library/react"
 import { Command } from "@/components/ui/command"
+import { registerSkill, unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { SkillPickerContent, SkillPickerPanel } from "./skill-picker"
 
 function renderPicker(active: boolean, value: string[] = [], onChange = jest.fn()) {
@@ -38,7 +39,7 @@ function renderPicker(active: boolean, value: string[] = [], onChange = jest.fn(
 
 beforeEach(() => {
   skillsRef.current = []
-  listSkillsMock.mockClear()
+  listEnabledSkillsMock.mockClear()
 })
 
 function makeSkill(over: Partial<import("@cognia/agent-config-types").Skill>) {
@@ -54,7 +55,7 @@ function makeSkill(over: Partial<import("@cognia/agent-config-types").Skill>) {
 }
 
 describe("SkillPickerContent", () => {
-  it("splits custom + built-in groups and excludes disabled skills", () => {
+  it("splits custom + built-in groups, with what this workspace turned on", () => {
     skillsRef.current = [
       makeSkill({ id: "s1", name: "Alpha" }),
       makeSkill({ id: "s2", name: "Beta", status: "disabled" }),
@@ -65,8 +66,41 @@ describe("SkillPickerContent", () => {
     // Built-in skills are now attachable, under their own group heading.
     expect(screen.getByText("Built")).toBeInTheDocument()
     expect(screen.getByText("Built-in skills")).toBeInTheDocument()
-    // Disabled skill stays hidden.
-    expect(screen.queryByText("Beta")).not.toBeInTheDocument()
+    // Off in the library but on here: the reader answered, the row's own flag does not.
+    expect(screen.getByText("Beta")).toBeInTheDocument()
+  })
+
+  describe("a plugin skill Anthropic hosts", () => {
+    beforeEach(() => {
+      registerSkill(
+        "acme:hosted",
+        {
+          id: "acme:hosted",
+          name: "Hosted",
+          description: "d",
+          source: { kind: "anthropic-managed", containerSkillId: "skill_01" },
+        },
+        { pluginId: "acme" }
+      )
+    })
+    afterEach(() => unregisterSkillsByPlugin("acme"))
+
+    it("is listed with the reason and cannot be picked", () => {
+      const onChange = jest.fn()
+      renderPicker(true, [], onChange)
+      expect(screen.getByText("Hosted by Anthropic, can't be used here")).toBeInTheDocument()
+      const row = screen.getByRole("option", { name: /Hosted/ })
+      expect(row).toHaveAttribute("aria-disabled", "true")
+      fireEvent.click(row)
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it("can be taken back out when it was picked before", () => {
+      const onChange = jest.fn()
+      renderPicker(true, ["acme:hosted"], onChange)
+      fireEvent.click(screen.getByRole("option", { name: /Hosted/ }))
+      expect(onChange).toHaveBeenCalledWith([])
+    })
   })
 
   it("toggles a custom skill selection on click", () => {
@@ -102,9 +136,9 @@ describe("SkillPickerContent", () => {
 
   it("does not query the skills table while its host is closed", () => {
     renderPicker(false)
-    expect(listSkillsMock).not.toHaveBeenCalled()
+    expect(listEnabledSkillsMock).not.toHaveBeenCalled()
     renderPicker(true)
-    expect(listSkillsMock).toHaveBeenCalled()
+    expect(listEnabledSkillsMock).toHaveBeenCalled()
   })
 })
 

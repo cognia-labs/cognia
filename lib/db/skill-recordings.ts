@@ -109,6 +109,21 @@ export async function listRecordingsForSkill(skillId: string): Promise<SkillReco
   return rows.reverse()
 }
 
+/** Where each of these skills was recorded from, in one read. */
+export async function listSkillRecordingSources(
+  skillIds: readonly string[]
+): Promise<Map<string, SkillRecordingSource | undefined>> {
+  const rows = await getDb()
+    .skillRecordings.where("skillId")
+    .anyOf([...skillIds])
+    .toArray()
+  const sources = new Map<string, SkillRecordingSource | undefined>()
+  for (const row of rows) {
+    if (row.skillId && !sources.has(row.skillId)) sources.set(row.skillId, row.source)
+  }
+  return sources
+}
+
 /** Every recording on this device, whatever became of it. */
 export async function listRecordings(): Promise<SkillRecordingRow[]> {
   return getDb().skillRecordings.toArray()

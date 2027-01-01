@@ -100,6 +100,8 @@ import {
   __resetInterceptorRegistryForTesting,
 } from "@/lib/plugin/interceptors/registry"
 import { createInterceptorRegistration } from "@/lib/plugin/interceptors/normalize"
+import { __resetSkillsForTesting, registerSkill } from "@/lib/plugin/registries/skill-registry"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 it("preserves the public executor prompt export from its pure owner", () => {
   expect(EXECUTOR_FALLBACK_PROMPT).toBe(PURE_EXECUTOR_PROMPT)
@@ -112,6 +114,20 @@ const mockResolveProviderAttemptOptions = jest.fn()
 const mockHasNoLeakingPiiDeep = jest.fn((_value?: unknown) => true)
 
 jest.mock("ai", () => ({ streamText: jest.fn() }))
+const mockCountDelivered = jest.fn(async (_turn: unknown, _ids: Iterable<string>) => undefined)
+const mockReadChosen = jest.fn<void, [unknown, { scope?: { projectId?: string | null } }]>()
+jest.mock("@/lib/skills/chosen-skill-bodies", () => {
+  const actual = jest.requireActual("@/lib/skills/chosen-skill-bodies")
+  return {
+    readChosenSkillBodies: (grant: unknown, run: { scope?: { projectId?: string | null } }) => {
+      mockReadChosen(grant, run)
+      return actual.readChosenSkillBodies(grant, run)
+    },
+  }
+})
+jest.mock("@/lib/skills/usage", () => ({
+  countDeliveredSkills: (turn: unknown, ids: Iterable<string>) => mockCountDelivered(turn, ids),
+}))
 const mockBeginRailBudget = jest.fn(async (..._args: unknown[]): Promise<unknown> => undefined)
 jest.mock("@/lib/execution/run-budget-rail", () => ({
   beginRailBudget: (...args: unknown[]) => mockBeginRailBudget(...args),
@@ -662,6 +678,62 @@ describe("executeAgent", () => {
       )
     })
 
+    describe("the skills a step names", () => {
+      const grant = (...add: string[]) => [
+        {
+          schemaVersion: 1 as const,
+          source: { kind: "workflow" as const, id: "s" },
+          skills: { add },
+        },
+      ]
+      const contribute = (id: string, source: PluginSkillDef["source"]) =>
+        registerSkill(
+          id,
+          { id, name: id, description: "d", invocationPolicy: "explicit", source },
+          { pluginId: "plug" }
+        )
+      beforeEach(() => mockCountDelivered.mockClear())
+      afterEach(() => __resetSkillsForTesting())
+
+      it("reach a run without tools as their full text, each counted once", async () => {
+        primeTextChannel(["ok"])
+        contribute("plug:style", { kind: "inline", markdown: "STEP_SKILL_BODY" })
+        await runCompletionRail("hi", {
+          capabilityGrants: grant("plug:style"),
+          ledger: { featureId: "f", workspaceId: "ws-b" },
+        })
+        // Which skills are on is the run's own workspace's answer.
+        expect(mockReadChosen.mock.calls.at(-1)?.[1].scope).toEqual({ projectId: "ws-b" })
+        const { system } = mockStreamText.mock.calls[0][0] as { system?: string }
+        expect(system).toContain("STEP_SKILL_BODY")
+        expect(mockHasNoLeakingPiiDeep).toHaveBeenCalledWith(expect.objectContaining({ system }))
+        expect(mockCountDelivered.mock.calls.map(([, ids]) => ids)).toEqual([["plug:style"]])
+      })
+
+      it("stop the run before a model call when one cannot be delivered", async () => {
+        primeTextChannel(["ok"])
+        contribute("plug:hosted", { kind: "anthropic-managed", containerSkillId: "skill_01" })
+        await expect(
+          runCompletionRail("hi", { capabilityGrants: grant("plug:hosted") })
+        ).rejects.toMatchObject({
+          code: "chosen_skill_undeliverable",
+          skills: [{ id: "plug:hosted", reason: "managed" }],
+        })
+        expect(mockStreamText).not.toHaveBeenCalled()
+        expect(mockCountDelivered).not.toHaveBeenCalled()
+      })
+
+      it("are not counted when the privacy gate rejects the prompt", async () => {
+        primeTextChannel(["ok"])
+        contribute("plug:style", { kind: "inline", markdown: "STEP_SKILL_BODY" })
+        mockHasNoLeakingPiiDeep.mockReturnValueOnce(false)
+        await expect(
+          runCompletionRail("hi", { capabilityGrants: grant("plug:style") })
+        ).rejects.toThrow("PII gate")
+        expect(mockCountDelivered).not.toHaveBeenCalled()
+      })
+    })
+
     it("streams text and reports channel='text', toolsAvailable=false", async () => {
       primeTextChannel(["foo", "bar"])
       const result = await executeAgent("hi")
@@ -786,6 +858,40 @@ describe("executeAgent", () => {
         })
         expect(options).not.toHaveProperty("appendSystemPrompt")
         expect(mockDeleteSession).toHaveBeenCalledWith("host-turn")
+      })
+
+      it("gives the host turn the skills a step names as text, not as a grant", async () => {
+        registerSkill(
+          "plug:style",
+          {
+            id: "plug:style",
+            name: "Style",
+            description: "d",
+            source: { kind: "inline", markdown: "STEP_SKILL_BODY" },
+          },
+          { pluginId: "plug" }
+        )
+        try {
+          await executeAgent("plan", {
+            ...config,
+            capabilityGrants: [
+              {
+                schemaVersion: 1,
+                source: { kind: "workflow", id: "s" },
+                skills: { add: ["plug:style"] },
+              },
+            ],
+          })
+        } finally {
+          __resetSkillsForTesting()
+        }
+        expect(mockRunAndCapture.mock.calls[0][2]).toMatchObject({
+          systemPrompt: expect.stringMatching(/Be brief\.[\s\S]*STEP_SKILL_BODY/),
+        })
+        const { capabilityGrants } = mockResolveSendOptions.mock.calls[0][0]
+        expect(capabilityGrants).toEqual([
+          expect.not.objectContaining({ skills: expect.anything() }),
+        ])
       })
 
       it("leaves the outcome to the host turn, which records its own", async () => {
@@ -1628,6 +1734,33 @@ describe("executeAgent", () => {
           (call) => (call[3] as { execution: { calledFrom?: string } }).execution.calledFrom
         )
       ).toEqual(["chat", "other-chat", undefined])
+    })
+
+    it("works in the workspace it runs for, not in the one that is open", async () => {
+      await executeAgent("do work", {
+        toolsEnabled: true,
+        ledger: { featureId: "workflow:s1", workspaceId: "ws-b" },
+      })
+      expect(mockCreateSession.mock.calls.at(-1)![0]).toMatchObject({ projectId: "ws-b" })
+      // A dispatched child stays where its parent works.
+      const { recordResolvedPermissionCeiling, clearResolvedPermissionCeiling } =
+        await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+      recordResolvedPermissionCeiling("parent", { projectId: "ws-parent" })
+      try {
+        await executeAgent("do work", {
+          toolsEnabled: true,
+          approvalRoute: {
+            parentSessionId: "parent",
+            subagentId: "child",
+            subagentName: "Child",
+          } as never,
+        })
+      } finally {
+        clearResolvedPermissionCeiling("parent")
+      }
+      expect(mockCreateSession.mock.calls.at(-1)![0]).toMatchObject({ projectId: "ws-parent" })
+      await executeAgent("do work", { toolsEnabled: true })
+      expect(mockCreateSession.mock.calls.at(-1)![0]).not.toHaveProperty("projectId")
     })
 
     it("routes through the sidecar and reports channel='sidecar', toolsAvailable=true", async () => {

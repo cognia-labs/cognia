@@ -9,11 +9,13 @@ import type { Skill } from "@cognia/agent-config-types"
 // loading frame. The pure resolver (resolveEffectiveSkills) stays real so
 // precedence is exercised.
 const rowsRef: { current: Skill[] | undefined } = { current: [] }
+/** What the previous answer was for, while the next one is being read. */
+const staleKeyRef: { current: string | undefined } = { current: undefined }
 const listSkillsByIdsMock = jest.fn(async () => rowsRef.current ?? [])
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: (fn: () => unknown) => {
+  useLiveQuery: (fn: () => unknown, [idsKey]: unknown[]) => {
     void fn()
-    return rowsRef.current
+    return rowsRef.current && { idsKey: staleKeyRef.current ?? idsKey, rows: rowsRef.current }
   },
 }))
 jest.mock("@/lib/db/skills", () => ({
@@ -29,6 +31,7 @@ const mkSkill = (id: string, name = id): Skill =>
 
 beforeEach(() => {
   rowsRef.current = []
+  staleKeyRef.current = undefined
   listSkillsByIdsMock.mockClear()
 })
 
@@ -60,9 +63,22 @@ describe("useEffectiveSkills", () => {
     expect(result.current.totalCount).toBe(2)
   })
 
-  it("drops stale ids whose row no longer exists", () => {
-    rowsRef.current = [mkSkill("a")] // "gone" has no row
-    const { result } = renderHook(() => useEffectiveSkills({ ephemeralSkillIds: ["a", "gone"] }))
+  it("keeps an attachment that no longer exists, and drops the character's own", () => {
+    rowsRef.current = [mkSkill("a")] // "gone" and "gone too" have no row
+    const { result } = renderHook(() =>
+      useEffectiveSkills({ characterSkillIds: ["gone too"], ephemeralSkillIds: ["a", "gone"] })
+    )
+    expect(result.current.items.map((i) => [i.id, i.unavailable])).toEqual([
+      ["a", undefined],
+      ["gone", "not_found"],
+    ])
+    expect(result.current.activeCount).toBe(1)
+  })
+
+  it("does not call a new pick missing while its row is still being read", () => {
+    rowsRef.current = [mkSkill("a")]
+    staleKeyRef.current = "a"
+    const { result } = renderHook(() => useEffectiveSkills({ ephemeralSkillIds: ["a", "new"] }))
     expect(result.current.items.map((i) => i.id)).toEqual(["a"])
   })
 
@@ -104,11 +120,27 @@ describe("useEffectiveSkills with plugin skills", () => {
     )
     rowsRef.current = [mkSkill("a", "Alpha")]
     const { result } = renderHook(() =>
-      useEffectiveSkills({ ephemeralSkillIds: ["a", "acme:review", "gone"] })
+      useEffectiveSkills({ ephemeralSkillIds: ["a", "acme:review"] })
     )
     expect(result.current.items.map((i) => [i.skill.id, i.skill.name, i.origin])).toEqual([
       ["a", "Alpha", "chat"],
       ["acme:review", "Code review", "plugin"],
     ])
+  })
+
+  it("marks a picked skill that Anthropic hosts", () => {
+    registerSkill(
+      "acme:hosted",
+      {
+        id: "acme:hosted",
+        name: "Hosted",
+        description: "d",
+        source: { kind: "anthropic-managed", containerSkillId: "skill_01" },
+      },
+      { pluginId: "acme" }
+    )
+    const { result } = renderHook(() => useEffectiveSkills({ ephemeralSkillIds: ["acme:hosted"] }))
+    expect(result.current.items).toMatchObject([{ origin: "plugin", unavailable: "managed" }])
+    expect(result.current.activeCount).toBe(0)
   })
 })

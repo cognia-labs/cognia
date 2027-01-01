@@ -25,7 +25,7 @@ Once a session binds a Character (`session.characterId`), `resolveSendOptions` i
 | Base system precedence | `build-options.ts:589–594` | session prompt &rarr; member override &rarr; character prompt &rarr; app default |
 | Twin identity | `lib/twin/context.ts` (the twin module's `identity` context section) | when twin-bound + deps + user message, the twin prompt replaces base; reports `contextSources["twin.identity"]`; fail-open |
 | Persona section | `build-options.ts:744–753` | `## Persona` (tone + personality) appended only when twin did NOT replace base |
-| Plugin skills | `build-options.ts:709–737` | `resolveSkillsForCharacter` over `pluginSkillIds` &rarr; container skill ids + section + tool union |
+| Plugin skills | `build-options.ts:709–737` | `resolvePluginSkills` over `pluginSkillIds` &rarr; the same bodies, catalog and tool union as library skills |
 | Tool whitelist union | `build-options.ts:827–836` | member override or character whitelist, unioned with skill, plugin, mode, and A2UI tools |
 | MCP subset | `build-options.ts:987–1005` | member override &rarr; character subset &rarr; team subset &rarr; all enabled |
 | Computer-use gate | `build-options.ts:1052–1053` | enabled only when opted-in and not blocked by the IM blacklist |
@@ -113,7 +113,7 @@ The twin prompt already encodes personality, so when `identityReplacedBase` is s
 
 ### Persona section, plugin skills, tool & MCP unions
 
-The persona section (`744–753`) emits a `## Persona` block from `character.persona` (tone + personality) only when the twin did not already replace the base. Plugin skills (`709–737`) run through `resolveSkillsForCharacter(character.pluginSkillIds)`, yielding `containerSkillIds`, a rendered skill section, and tool names that feed the union.
+The persona section (`744–753`) emits a `## Persona` block from `character.persona` (tone + personality) only when the twin did not already replace the base. Plugin skills (`709–737`) are looked up in the plugin registry by `resolvePluginSkills` and join the library skills, so they share the skill section, the loader and the tool union.
 
 The tool whitelist (`827–836`) is a **union**, not a single source: it starts from `memberOverride.allowedToolsOverride ?? character.allowedTools`, then unions skill `allowedTools`, plugin tool names, the active mode's tools, and — when `a2uiEnabled` — `namespacedA2UIToolNames()`. The MCP subset (`987–1005`) is a precedence chain: member override, then `character.mcpServerIds`, then the team's subset (team sessions), then all enabled servers when nothing narrows it.
 

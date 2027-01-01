@@ -11,8 +11,8 @@ import {
   CommandList,
 } from "@/components/ui/command"
 import { useLiveQueryState } from "@/hooks/ui/use-live-query-state"
-import { usePluginSkills } from "@/hooks/skills/use-plugin-skills"
-import { listSkills } from "@/lib/db/skills"
+import { usePluginSkills, type PluginSkillOption } from "@/hooks/skills/use-plugin-skills"
+import { listEnabledSkills } from "@/lib/db/skills"
 import { cn } from "@/lib/utils"
 
 /**
@@ -63,12 +63,11 @@ export function SkillPickerContent({
   // `?? []` here used to collapse "not read yet" into "there are none", so the
   // flyout opened onto its "no skills" copy and then popped the list in.
   const { data: skills, isLoading } = useLiveQueryState(
-    () => (active ? listSkills() : Promise.resolve([])),
+    () => (active ? listEnabledSkills() : Promise.resolve([])),
     [active]
   )
-  const enabled = (skills ?? []).filter((s) => (s.status ?? "enabled") === "enabled")
-  const custom = enabled.filter((s) => !s.isBuiltIn)
-  const builtin = enabled.filter((s) => s.isBuiltIn)
+  const custom = (skills ?? []).filter((s) => !s.isBuiltIn)
+  const builtin = (skills ?? []).filter((s) => s.isBuiltIn)
   // Skills contributed by enabled plugins. Picking one puts its registry id in
   // the session's ephemeral skills, which the send path resolves through the
   // plugin skill registry.
@@ -80,18 +79,29 @@ export function SkillPickerContent({
 
   const sheet = variant === "sheet"
 
-  const renderItem = (s: { id: string; name: string; description?: string }) => {
+  const renderItem = (
+    s: { id: string; name: string; description?: string } & Pick<PluginSkillOption, "unavailable">
+  ) => {
     const picked = value.includes(s.id)
     return (
       <CommandItem
         key={s.id}
         value={`${s.name} ${s.description ?? ""} ${s.id}`}
         onSelect={() => toggle(s.id)}
+        // One that is already picked can still be taken back out.
+        disabled={Boolean(s.unavailable) && !picked}
         className={sheet ? SHEET_ITEM_CLASS : undefined}
         data-picked={picked || undefined}
       >
         <SparklesIcon className={sheet ? "size-4" : "mr-2 size-4"} />
-        <span className={sheet ? "min-w-0 flex-1 truncate" : "flex-1"}>{s.name}</span>
+        <span className={sheet ? "min-w-0 flex-1 truncate" : "flex-1"}>
+          {s.name}
+          {s.unavailable && (
+            <span className="block truncate text-xs text-muted-foreground">
+              {t("managedSkill")}
+            </span>
+          )}
+        </span>
         {picked && <CheckIcon className={sheet ? "size-4 text-primary" : "size-4"} />}
       </CommandItem>
     )

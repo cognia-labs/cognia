@@ -280,6 +280,7 @@ export function CharacterEditor({
 }: EditorProps) {
   const t = useTranslations("settings.characters")
   const tEditor = useTranslations("settings.characters.editor")
+  const tSkillPicker = useTranslations("skills.composer.skillPicker")
   const pluginSkillOptions = usePluginSkills("character")
   const tGeneral = useTranslations("settings.general")
   const tSandbox = useTranslations("settings.characters.editor.sandbox")
@@ -1091,7 +1092,10 @@ export function CharacterEditor({
         <ItemMultiSelect
           label={tEditor("pluginSkills")}
           helpText={tEditor("pluginSkillsHint")}
-          items={pluginSkillOptions}
+          items={pluginSkillOptions.map(({ unavailable, ...skill }) => ({
+            ...skill,
+            ...(unavailable ? { unavailable: tSkillPicker("managedSkill") } : {}),
+          }))}
           // Ids of plugins that are currently disabled stay selected (and are
           // kept on save) — they resolve again when the plugin is re-enabled.
           selectedIds={s.pluginSkillIds}

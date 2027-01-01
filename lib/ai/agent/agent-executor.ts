@@ -353,9 +353,9 @@ export interface ExecuteAgentConfig {
    * sent and settled from the provider's usage. Omitted, a call is booked as
    * `agent-executor`, origin `agent`, with no workspace.
    *
-   * The tool-enabled (sidecar) rail is not covered by this field: the sidecar
-   * ledgers a send only when `resolveSendOptions` stamps `SendOptions.ledger`,
-   * which today only a chat composer turn does.
+   * The tool-enabled (sidecar) rail books nothing by this field and only takes
+   * the workspace from it: the sidecar ledgers a send when `resolveSendOptions`
+   * stamps `SendOptions.ledger`, which today only a chat composer turn does.
    */
   ledger?: ExecuteAgentLedger
 }
@@ -366,8 +366,23 @@ export interface ExecuteAgentLedger {
   featureId: string
   /** `workflow` for a workflow node's run; `agent` (the default) otherwise. */
   origin?: "agent" | "workflow"
-  /** Workspace whose data the run carries, for the data-class policy (D30). */
+  /**
+   * Workspace whose data the run carries, for the data-class policy (D30). The
+   * run also works there: its skills, servers and folder are that workspace's.
+   * Left out, they are those of the workspace open right now.
+   */
   workspaceId?: string | null
+}
+
+/** The workspace a run belongs to: the one its parent works in, else its caller's. */
+async function runWorkspaceId(config: ExecuteAgentConfig): Promise<string | undefined> {
+  const parentSessionId = config.approvalRoute?.parentSessionId
+  const inherited = parentSessionId
+    ? (
+        await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+      ).getResolvedPermissionCeiling(parentSessionId)?.projectId
+    : undefined
+  return inherited ?? config.ledger?.workspaceId ?? undefined
 }
 
 export type ExecuteAgentChannel = "sidecar" | "text"
@@ -678,12 +693,16 @@ async function runToolEnabledStandalone(
   const { remoteWorkspaceExecutionContext, assertSessionRemoteWorkspace } =
     await import("@/lib/workspace/remote-workspace-inheritance")
   const remoteWorkspace = config.remoteWorkspace
+  // Named here because a session created without a workspace is filed under the
+  // one that is open, and nothing later can tell that from a choice.
+  const workspaceId = await runWorkspaceId(config)
   const session =
     existingRow ??
     (await sessionsDb.createSession({
       title: "Plugin Agent",
       programmaticCreator: "plugin-agent-executor",
       characterId: character.id,
+      ...(workspaceId ? { projectId: workspaceId } : {}),
       ...(await helperDesktopLimit(config.approvalRoute?.parentSessionId)),
       // A child of a conversation in a remote folder works in that folder: its
       // session carries the binding and no local directory.
@@ -1109,8 +1128,9 @@ export async function runCompletionRail(
     .catch(() => undefined)
   // The agent a caller named still speaks on this rail: its prompt, model and
   // provider stand in wherever the caller left them unset, and the grants'
-  // model and instruction fragments apply as they would on the tool rail.
-  // Tools, skills and MCP servers need the sidecar and are not offered here.
+  // model and instruction fragments apply as they would on the tool rail, and
+  // so do the skills they name, as text. Tools and MCP servers need the sidecar
+  // and are not offered here.
   let persona: Character | undefined
   if (config.characterId) {
     const { resolveCharacterById } = await import("@/lib/db/characters")
@@ -1154,9 +1174,19 @@ export async function runCompletionRail(
     railGrant?.model || railGrant?.provider ? railGrant.provider : persona?.providerId
   const { autoRequested, alias: aliasRequested } = selection
   const providerVisiblePayload: Record<string, unknown> = {}
+  const railSkills = railGrant?.skills?.add?.length
+    ? await (
+        await import("@/lib/skills/chosen-skill-bodies")
+      ).readChosenSkillBodies(railGrant.skills, {
+        sessionId: credentialContext.sessionId,
+        executionRunId: credentialContext.executionRunId,
+        scope: { projectId: await runWorkspaceId(config) },
+      })
+    : undefined
   const system = composeSystem(
     config.systemPrompt,
     railInstructions,
+    railSkills?.text,
     structuredInstruction(config.outputFormat)
   )
   if (config.priorMessages && config.priorMessages.length > 0) {
@@ -1183,6 +1213,13 @@ export async function runCompletionRail(
   // Gates the exact payload handed to the provider, instructions included.
   if (!hasNoLeakingPiiDeep(providerVisiblePayload)) {
     throw new Error("executeAgent: outbound prompt rejected by the PII gate")
+  }
+  if (railSkills) {
+    const { countDeliveredSkills } = await import("@/lib/skills/usage")
+    const runId = credentialContext.executionRunId
+    void countDeliveredSkills({ sessionId: runId ?? "", turnId: runId }, railSkills.skillIds).catch(
+      () => undefined
+    )
   }
 
   // A concrete provider/model is a hard manual selection.
@@ -1290,9 +1327,10 @@ export async function runCompletionRail(
         sessionId: undefined,
         model: candidate.modelId,
         provider: candidate.providerId,
-        // The pair is settled, so a grant that asked for an alias asks no more.
+        // The pair is settled, so a grant that asked for an alias asks no more,
+        // and the skills it names are already in `system`.
         capabilityGrants: asked.capabilityGrants?.map(
-          ({ model: _model, provider: _provider, ...grant }) => grant
+          ({ model: _model, provider: _provider, skills: _skills, ...grant }) => grant
         ),
         onEvent: (event) => {
           if (event.type === "text-delta" && event.delta) {

@@ -30,8 +30,8 @@ jest.mock("@/lib/plugin", () => ({
 jest.mock("@/lib/db/skills", () => ({
   ...jest.requireActual("@/lib/db/skills"),
   listSkillsByIds: jest.fn(async () => []),
-  recordSkillUsage: jest.fn(async () => undefined),
 }))
+jest.mock("@/lib/skills/usage", () => ({ countDeliveredSkills: jest.fn(async () => undefined) }))
 const mockAfterRegister = jest.fn()
 jest.mock("@/lib/twin/ingest/source-registration", () => {
   const actual = jest.requireActual("@/lib/twin/ingest/source-registration")
@@ -53,7 +53,8 @@ jest.mock("../files/root", () => ({
 }))
 import "."
 import { getDb } from "@/lib/db/schema"
-import { listSkillsByIds, recordSkillUsage } from "@/lib/db/skills"
+import { listSkillsByIds } from "@/lib/db/skills"
+import { countDeliveredSkills } from "@/lib/skills/usage"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetSkillsForTesting, registerSkill } from "@/lib/plugin/registries/skill-registry"
 import { getExecutor } from "../registry"
@@ -295,7 +296,7 @@ describe("action.skill.invoke", () => {
       .mocked(listSkillsByIds)
       .mockResolvedValue([{ id: "a", name: "A", content: "first" }] as never)
     registerInline("empty", "Empty", " ")
-    jest.mocked(recordSkillUsage).mockClear()
+    jest.mocked(countDeliveredSkills).mockClear()
 
     await expect(invoke("a, empty, gone")).rejects.toMatchObject({
       message: "action.skill.invoke: empty (unreadable), gone (missing)",
@@ -310,7 +311,7 @@ describe("action.skill.invoke", () => {
       },
     })
     // A skill nobody received was not used.
-    expect(recordSkillUsage).toHaveBeenCalledWith(["a"])
+    expect(countDeliveredSkills).toHaveBeenCalledWith(expect.anything(), ["a"])
   })
 
   it("returns an empty body when no ids are given", async () => {

@@ -1,5 +1,6 @@
 const loadSkillForSessionMock = jest.fn()
 const loadSkillResourceForSessionMock = jest.fn()
+const markSkillDeliveredMock = jest.fn(async (..._args: unknown[]) => undefined)
 const getSkillLoadForkStateMock = jest.fn((..._args: unknown[]) => ({
   forkDepth: 0,
   forkChain: [] as string[],
@@ -8,6 +9,7 @@ jest.mock("@/lib/skills/runtime-loader", () => ({
   loadSkillForSession: (...args: unknown[]) => loadSkillForSessionMock(...args),
   loadSkillResourceForSession: (...args: unknown[]) => loadSkillResourceForSessionMock(...args),
   getSkillLoadForkState: (...args: unknown[]) => getSkillLoadForkStateMock(...args),
+  markSkillDelivered: (...args: unknown[]) => markSkillDeliveredMock(...args),
 }))
 
 import {
@@ -26,20 +28,20 @@ describe("skill-builtin-tools", () => {
   beforeEach(() => {
     loadSkillForSessionMock.mockReset()
     loadSkillResourceForSessionMock.mockReset()
+    markSkillDeliveredMock.mockClear()
     getSkillLoadForkStateMock.mockReset()
     getSkillLoadForkStateMock.mockReturnValue({ forkDepth: 0, forkChain: [] })
   })
 
   it("builds static, cache-stable progressive loader manifests without volatile enum or catalog duplication", () => {
-    const entries = buildProgressiveSkillManifestEntries(
-      [{ id: "s1", slug: "demo", name: "Demo", description: "Does demos" }],
-      true
-    )
+    const entries = buildProgressiveSkillManifestEntries(true)
     expect(entries.map((entry) => entry.name)).toEqual([
       LOAD_SKILL_TOOL_NAME,
       LOAD_SKILL_RESOURCE_TOOL_NAME,
     ])
-    expect(entries[0].description).not.toContain("Does demos")
+    expect(buildProgressiveSkillManifestEntries(false).map((entry) => entry.name)).toEqual([
+      LOAD_SKILL_TOOL_NAME,
+    ])
     expect(entries[0].jsonSchema).toEqual(
       expect.objectContaining({
         properties: expect.objectContaining({
@@ -55,7 +57,13 @@ describe("skill-builtin-tools", () => {
   })
 
   it("routes load_skill through the session scope", async () => {
-    loadSkillForSessionMock.mockResolvedValueOnce({ ok: true, content: "body" })
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: { id: "s1", name: "Demo", content: "body" },
+      resources: [{ path: "references/a.md" }],
+      content: "# Demo\n\nbody\n\n- references/a.md",
+      baseDir: "/tmp/demo",
+    })
     await expect(
       runSkillBuiltinTool(
         LOAD_SKILL_TOOL_NAME,
@@ -63,7 +71,13 @@ describe("skill-builtin-tools", () => {
         { listSkillResources: async () => [] },
         { sessionId: "sess" }
       )
-    ).resolves.toEqual({ ok: true, content: "body" })
+    ).resolves.toEqual({
+      ok: true,
+      skillId: "s1",
+      skillName: "Demo",
+      content: "# Demo\n\nbody\n\n- references/a.md",
+      baseDir: "/tmp/demo",
+    })
     expect(loadSkillForSessionMock).toHaveBeenCalledWith(
       "sess",
       "s1",
@@ -109,7 +123,7 @@ describe("skill-builtin-tools", () => {
     expect(loadSkillForSessionMock).toHaveBeenCalledWith(
       "sess",
       "builtin:plugin-authoring",
-      undefined
+      expect.any(Object)
     )
     expect(out).toMatchObject({
       ok: true,
@@ -180,6 +194,25 @@ describe("skill-builtin-tools", () => {
       runId: "run_fork_1",
       content: "Summary: 0 issues found.",
     })
+    expect(markSkillDeliveredMock).toHaveBeenCalledWith("sess", "skill_forked", expect.any(Object))
+  })
+
+  it("does not count a forked skill whose run failed", async () => {
+    loadSkillForSessionMock.mockResolvedValueOnce({
+      ok: true,
+      skill: { id: "skill_forked", name: "Audit", content: "body", context: "fork" },
+      resources: [],
+      content: "body",
+    })
+    await expect(
+      runSkillBuiltinTool(
+        LOAD_SKILL_TOOL_NAME,
+        { skill_id: "skill_forked" },
+        { forkSkill: async () => ({ ok: false, error: "no model" }) },
+        { sessionId: "sess" }
+      )
+    ).resolves.toEqual({ ok: false, code: "fork_failed", error: "no model" })
+    expect(markSkillDeliveredMock).not.toHaveBeenCalled()
   })
 
   it("blocks context: fork cycles, max nesting depth, and missing fork runners (Q9)", async () => {

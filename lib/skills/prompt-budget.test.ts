@@ -78,6 +78,24 @@ describe("budgetCatalogEntries", () => {
     expect(out.kept.some((line) => line.includes("`s39`"))).toBe(true)
   })
 
+  it("keeps a protected id even when it alone exceeds the ceiling", () => {
+    const entries = Array.from({ length: 40 }, (_, i) => entry(`s${i}`))
+    const out = budgetCatalogEntries(entries, { maxTokens: 1, protectedIds: ["s39"] })
+    expect(out.kept).toEqual(["- `s39` — Skill s39"])
+    expect(out.omitted).toHaveLength(39)
+  })
+
+  it("holds the ceiling against the tokenizer it was given, separators included", () => {
+    const estimateTokens = jest.fn((text: string) => text.length)
+    const entries = Array.from({ length: 40 }, (_, i) => entry(`s${i}`))
+    const out = budgetCatalogEntries(entries, { maxTokens: 200, estimateTokens }, 50)
+    expect(out.level).toBe("omitted-skills")
+    expect(out.tokens).toBe(50 + out.kept.join("\n").length)
+    expect(out.tokens).toBeLessThanOrEqual(200)
+    // One more row would not have fitted.
+    expect(out.tokens + "\n- `s39` — Skill s39".length).toBeGreaterThan(200)
+  })
+
   it("emits survivors in the caller's order, not protection order", () => {
     const entries = [entry("a"), entry("b"), entry("c")]
     const out = budgetCatalogEntries(entries, { maxTokens: 1_000, protectedIds: ["c"] })
@@ -130,6 +148,13 @@ describe("budgetSkillBodies", () => {
     const out = budgetSkillBodies(entries, { maxTokens: 60, protectedIds: ["b"] })
     expect(out.omitted).toContain("a")
     expect(out.kept).toEqual([entries[1]!.text])
+  })
+
+  it("keeps a protected body even when it alone exceeds the ceiling", () => {
+    const entries = [body("a", 40), body("b", 10_000)]
+    const out = budgetSkillBodies(entries, { maxTokens: 60, protectedIds: ["b"] })
+    expect(out.kept).toEqual([entries[1]!.text])
+    expect(out.omitted).toEqual(["a"])
   })
 
   it("can omit everything rather than overflow", () => {

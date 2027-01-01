@@ -278,7 +278,7 @@ describe("runCliSubagent", () => {
     deps.resolveOptions = async (ctx) => {
       ctx.onResolvedSkillLoadScope?.({
         allowedSkillIds: ["child-skill"],
-        explicitSkillIds: [],
+        deliveredSkillIds: [],
         allowDisabledSkillIds: [],
       })
       return {}

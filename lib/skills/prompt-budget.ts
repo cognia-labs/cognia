@@ -17,8 +17,8 @@
  *     confident, wrong guidance, which is worse than the skill being absent —
  *     so bodies are only ever kept whole or omitted whole.
  *
- * Pure: no I/O, no Dexie. Token costs come from `estimateCJKTokenCount`, the
- * same estimator `lib/claude/build-options.ts` already budgets prompts with.
+ * Pure: no I/O, no Dexie. Token costs come from `estimateCJKTokenCount` unless
+ * the caller passes a tokenizer (`estimateTokens`).
  */
 
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
@@ -56,8 +56,17 @@ export interface SkillPromptBudget {
    * non-positive value — to keep the historical unbounded behaviour.
    */
   maxTokens?: number
-  /** Ids that must survive every level, in preference to anything else. */
+  /**
+   * Ids somebody chose for this run. They survive every level, even when they
+   * alone exceed the ceiling: the run was asked to use them.
+   */
   protectedIds?: readonly string[]
+  /**
+   * Counts tokens of rendered text. The default heuristic reads ids and list
+   * punctuation as prose and comes out about a quarter low on a catalog, so a
+   * caller that can afford to load a tokenizer passes it here.
+   */
+  estimateTokens?: (text: string) => number
 }
 
 export interface BudgetOutcome<T> {
@@ -80,8 +89,26 @@ export interface CatalogEntry {
   description?: string
 }
 
-function estimate(text: string): number {
-  return text ? estimateCJKTokenCount(text) : 0
+/** Estimate `text` with the budget's own counter. */
+export function estimateSkillPromptTokens(text: string, budget?: SkillPromptBudget): number {
+  return text ? (budget?.estimateTokens ?? estimateCJKTokenCount)(text) : 0
+}
+
+/**
+ * Cost of `parts` joined by `separator`. Summed part by part: a tokenizer
+ * falls back to the heuristic on one long text, which is what a full catalog
+ * is.
+ */
+function joinedCost(
+  parts: readonly string[],
+  separator: string,
+  budget: SkillPromptBudget | undefined
+): number {
+  return parts.reduce(
+    (total, part, index) =>
+      total + estimateSkillPromptTokens(index > 0 ? separator + part : part, budget),
+    0
+  )
 }
 
 function budgetIsOff(budget: SkillPromptBudget | undefined): boolean {
@@ -90,19 +117,35 @@ function budgetIsOff(budget: SkillPromptBudget | undefined): boolean {
 }
 
 /**
- * Order entries so protected ids come first — they are the last thing dropped
- * because dropping happens from the tail. Relative order is otherwise kept.
+ * Keep entries while they fit, protected ones first and unconditionally.
+ * Survivors come back in the caller's order, not in protection order.
  */
-function byProtectionThenOrder<T extends { id: string }>(
+function keepWhatFits<T extends { id: string }>(
   entries: readonly T[],
-  protectedIds: readonly string[] | undefined
-): T[] {
-  if (!protectedIds || protectedIds.length === 0) return [...entries]
-  const isProtected = new Set(protectedIds)
-  const first: T[] = []
-  const rest: T[] = []
-  for (const entry of entries) (isProtected.has(entry.id) ? first : rest).push(entry)
-  return [...first, ...rest]
+  textOf: (entry: T) => string,
+  separator: string,
+  budget: SkillPromptBudget,
+  overheadTokens: number
+): { kept: T[]; omitted: string[]; tokens: number } {
+  const maxTokens = budget.maxTokens as number
+  const isProtected = new Set(budget.protectedIds ?? [])
+  const keptIds = new Set<string>()
+  const omitted: string[] = []
+  let tokens = overheadTokens
+  const protectedFirst = [...entries].sort(
+    (a, b) => Number(isProtected.has(b.id)) - Number(isProtected.has(a.id))
+  )
+  for (const entry of protectedFirst) {
+    const text = textOf(entry)
+    const next = tokens + estimateSkillPromptTokens(keptIds.size ? separator + text : text, budget)
+    if (next > maxTokens && !isProtected.has(entry.id)) {
+      omitted.push(entry.id)
+      continue
+    }
+    keptIds.add(entry.id)
+    tokens = next
+  }
+  return { kept: entries.filter((entry) => keptIds.has(entry.id)), omitted, tokens }
 }
 
 /** Render one catalog row at a given level. */
@@ -134,42 +177,23 @@ export function budgetCatalogEntries(
 ): BudgetOutcome<string> {
   const render = (level: SkillPromptLevel, rows: readonly CatalogEntry[]) =>
     rows.map((entry) => renderEntry(entry, level))
-  const cost = (lines: readonly string[]) => overheadTokens + estimate(lines.join("\n"))
+  const cost = (lines: readonly string[]) => overheadTokens + joinedCost(lines, "\n", budget)
 
-  if (budgetIsOff(budget) || entries.length === 0) {
+  if (!budget || budgetIsOff(budget) || entries.length === 0) {
     const kept = render("under-budget", entries)
     return { kept, level: "under-budget", omitted: [], tokens: cost(kept) }
   }
-  const maxTokens = budget?.maxTokens as number
 
   for (const level of ["under-budget", "shortened-descriptions", "dropped-descriptions"] as const) {
     const kept = render(level, entries)
     const tokens = cost(kept)
-    if (tokens <= maxTokens) return { kept, level, omitted: [], tokens }
+    if (tokens <= (budget.maxTokens as number)) return { kept, level, omitted: [], tokens }
   }
 
-  // Still over at the leanest row shape: start omitting from the tail, keeping
-  // protected ids longest.
-  const ordered = byProtectionThenOrder(entries, budget?.protectedIds)
-  const survivors: CatalogEntry[] = []
-  const omitted: string[] = []
-  let tokens = overheadTokens
-  for (const entry of ordered) {
-    const line = renderEntry(entry, "dropped-descriptions")
-    const next = tokens + estimate(survivors.length > 0 ? `\n${line}` : line)
-    if (next > maxTokens) {
-      omitted.push(entry.id)
-      continue
-    }
-    survivors.push(entry)
-    tokens = next
-  }
-  // Re-emit in the caller's original order, not protection order.
-  const keptIds = new Set(survivors.map((entry) => entry.id))
-  const kept = entries
-    .filter((entry) => keptIds.has(entry.id))
-    .map((entry) => renderEntry(entry, "dropped-descriptions"))
-  return { kept, level: "omitted-skills", omitted, tokens: cost(kept) }
+  // Still over at the leanest row shape: start omitting from the tail.
+  const bare = (entry: CatalogEntry) => renderEntry(entry, "dropped-descriptions")
+  const { kept, omitted, tokens } = keepWhatFits(entries, bare, "\n", budget, overheadTokens)
+  return { kept: kept.map(bare), level: "omitted-skills", omitted, tokens }
 }
 
 /** One full-body skill block, kept whole or omitted whole. */
@@ -190,44 +214,25 @@ export function budgetSkillBodies(
   budget?: SkillPromptBudget,
   overheadTokens = 0
 ): BudgetOutcome<string> {
-  if (budgetIsOff(budget) || entries.length === 0) {
-    const kept = entries.map((entry) => entry.text)
-    return {
-      kept,
-      level: "under-budget",
-      omitted: [],
-      tokens: overheadTokens + estimate(kept.join("\n\n")),
-    }
-  }
-  const maxTokens = budget?.maxTokens as number
-
   const whole = entries.map((entry) => entry.text)
-  const wholeTokens = overheadTokens + estimate(whole.join("\n\n"))
-  if (wholeTokens <= maxTokens) {
+  const wholeTokens = overheadTokens + joinedCost(whole, "\n\n", budget)
+  if (
+    !budget ||
+    budgetIsOff(budget) ||
+    entries.length === 0 ||
+    wholeTokens <= (budget.maxTokens as number)
+  ) {
     return { kept: whole, level: "under-budget", omitted: [], tokens: wholeTokens }
   }
 
-  const ordered = byProtectionThenOrder(entries, budget?.protectedIds)
-  const survivors: BodyEntry[] = []
-  const omitted: string[] = []
-  let tokens = overheadTokens
-  for (const entry of ordered) {
-    const next = tokens + estimate(survivors.length > 0 ? `\n\n${entry.text}` : entry.text)
-    if (next > maxTokens) {
-      omitted.push(entry.id)
-      continue
-    }
-    survivors.push(entry)
-    tokens = next
-  }
-  const keptIds = new Set(survivors.map((entry) => entry.id))
-  const kept = entries.filter((entry) => keptIds.has(entry.id)).map((entry) => entry.text)
-  return {
-    kept,
-    level: "omitted-skills",
-    omitted,
-    tokens: overheadTokens + estimate(kept.join("\n\n")),
-  }
+  const { kept, omitted, tokens } = keepWhatFits(
+    entries,
+    (entry) => entry.text,
+    "\n\n",
+    budget,
+    overheadTokens
+  )
+  return { kept: kept.map((entry) => entry.text), level: "omitted-skills", omitted, tokens }
 }
 
 /** True when the outcome lost something a reader would want to know about. */

@@ -46,7 +46,7 @@ What a single Character resolves into, by field group:
 | --- | --- | --- |
 | Persona prompt | `systemPrompt`, `persona` | `build-options.ts:589-594`, persona section `:744-753` |
 | Model routing | `model`, `providerId`, `accountIdOverride` | precedence over `AppSettings` defaults |
-| Skills | `skillIds`, `pluginSkillIds` | `:709-737` resolveSkillsForCharacter |
+| Skills | `skillIds`, `pluginSkillIds` | `:709-737` resolvePluginSkills |
 | Tools and MCP | `allowedTools`, `disallowedTools`, `mcpServerIds`, `toolFilter` | union at `:827-836`, MCP subset `:987-1005` |
 | Permissions and modes | `permissionMode`, `bareMode`, `briefMode`, `maxThinkingTokens` | folded across the pipeline |
 | Twin binding | `twinId`, `twinSettings` | `applyTwinContext` at `:606-643` |

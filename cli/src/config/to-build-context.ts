@@ -600,7 +600,9 @@ export function toBuildContext(params: ToBuildContextParams): BuildOptionsContex
     ...(params.promptWorkspaceId ? { promptWorkspaceId: params.promptWorkspaceId } : {}),
     agentMode: params.agentMode ?? null,
     preloadedMcpServers: params.mcpServers ?? [],
-    ...(params.ephemeralSkillIds?.length ? { ephemeralSkillIds: params.ephemeralSkillIds } : {}),
+    ...(params.ephemeralSkillIds?.length
+      ? { ephemeralSkillIds: params.ephemeralSkillIds, standingSkillSelection: true }
+      : {}),
     // Name-only by default: enabled skills enter the prompt as a compact catalog,
     // their full bodies loaded on demand via `load_skill`. `full` restores the
     // legacy whole-body append. Mirrors `config.skillLoadMode`.

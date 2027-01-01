@@ -13,8 +13,8 @@ This page describes each source.
   The sidecar builds an **in-process MCP server** (`cognia-tools`) from `sidecar/builtin-tools/` —
   file/git/process/env/shell/terminal/LSP tools, gated by category. A second in-process server
   (`cognia-plugin-tools`) proxies renderer-side plugin tools and resolves the workflow subagents'
-  `wf_*` names. Skills become tool surface two ways: anthropic-managed skills pass through as
-  `containerSkillIds`, body skills fold into `appendSystemPrompt` (`skills-bridge.ts`). Computer-use
+  `wf_*` names. A skill reaches the model as its body in `appendSystemPrompt`, or as a catalog row
+  that the `load_skill` tool opens (`lib/claude/build-options.ts`). Computer-use
   emits Anthropic *native* tools plus an `anthropic-beta` header, with an IM blacklist that
   default-denies on connector channels. The preset gallery (`mcp-presets.ts`, 15 presets) is just the
   "Add server" UI catalog.
@@ -30,7 +30,7 @@ flowchart TB
     UM["user MCP servers<br/>build-options.ts:958"]
   end
   subgraph PROMPT["system prompt / native"]
-    SK["skills → containerSkillIds + append<br/>skills-bridge.ts"]
+    SK["skills → bodies + load_skill<br/>build-options.ts"]
     CU["computer-use → anthropicTools + beta header<br/>computer-use-tools.ts:97"]
   end
   subgraph CONFIG["config-only"]
@@ -83,23 +83,26 @@ In a turn sent from a paired device, a tool of a plugin installed on the Host ca
 
 ## Skills → SDK surface
 
-`skills-bridge.ts` produces a uniform `ResolvedSkill` (`:38`) across chat skills and plugin skills, then exposes them to the SDK two ways:
+`resolveSendOptions` takes library skills, plugin skills (`lib/skills/character-skills.ts`) and built-ins through one path:
 
 ```mermaid
 flowchart LR
-  IDS["character.skillIds"] --> RES["resolveSkillsForCharacter<br/>skills-bridge.ts:71"]
-  RES -->|anthropic-managed| CID["extractContainerSkillIds (max 8)<br/>:133 → opts.containerSkillIds :655"]
-  RES -->|body skill| SEC["renderResolvedSkillsSection<br/>:158 → appendSystemPrompt :659"]
-  RES -->|tools| TL["allowedTools union :662"]
+  CH["chosen for this run<br/>composer, task, workflow step"] --> B["whole body<br/>appendSystemPrompt"]
+  OWN["the agent's own skills"] -->|full| B2["bodies, under a token ceiling"]
+  OWN -->|hybrid / name| CAT["catalog rows, under a token ceiling"]
+  CAT --> L["load_skill · load_skill_resource<br/>lib/skills/runtime-loader.ts"]
+  B --> L
 
   classDef n fill:#0f172a,stroke:#38bdf8,color:#e0f2fe
-  class RES,CID,SEC,TL n
+  class CH,OWN,B,B2,CAT,L n
 ```
 
-- **Managed skills** (`anthropic-managed`) resolve to a `containerSkillId` only; build-options forwards up to 8 (`MAX_CONTAINER_SKILLS`, `:126`) to the sidecar as `container.skill_id`.
-- **Body skills** have their markdown read by `resolveSkillMarkdown` (`skills-io.ts:273`) — inline / local-folder / local-bundle / archive — and folded into one `## Skill: <name>` section via `renderResolvedSkillsSection` (`:158`).
+- **A chosen skill is a promise.** It is delivered whole, outside the ceiling, or (in Minimal mode, and for `context: fork`) listed beside a loader that serves it. If neither is possible, `ChosenSkillError` (`lib/skills/chosen-skills.ts`) stops the run before a model call and names each skill with a reason.
+- **Managed skills** (`anthropic-managed`) are hosted by Anthropic, and the Agent SDK has no way to attach them. Pickers show them as unavailable and a run that names one is refused.
+- **Files** beside a `SKILL.md` are read through `load_skill_resource`, for stored skills and for plugin folders and archives alike.
+- **Usage** counts a skill once per turn when its body was delivered (`lib/skills/usage.ts`). Listing one is not a use.
 
-Plugin skills win on id collision; everything is fail-soft (browser / fs failure → `undefined`, never throws). See the [Skills subsystem](../../subsystems/skills/authoring-and-workbench) for authoring.
+See the [Skills subsystem](../../subsystems/skills/authoring-and-workbench) for authoring.
 
 ## Computer-use native tools
 
@@ -123,7 +126,6 @@ Plugin skills win on id collision; everything is fail-soft (browser / fs failure
 | cognia-tools | `query()` mcpServers (in-process) | `opts.builtinTools` `:972` |
 | plugin tools | `cognia-plugin-tools` (in-process proxy) | `opts.pluginTools` `:1009` |
 | user MCP | `opts.mcpServers` | `:958` |
-| skills (managed) | `opts.containerSkillIds` | `:655` |
 | skills (body) | `appendSystemPrompt` | `:659` |
 | computer-use | `opts.anthropicTools` + beta header | `:1075` |
 

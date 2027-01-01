@@ -355,6 +355,15 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     actions: [{ kind: "open-settings", section: "plugins" }],
     icon: "plug",
   },
+  skillUnavailable: {
+    severity: "error",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "open-settings", section: "skills" }],
+    icon: "alert",
+    // The names of the skills.
+    messageIsReason: true,
+  },
   routingNoCandidates: {
     severity: "error",
     retryable: false,

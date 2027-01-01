@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
 
 const skillsRef: { current: import("@cognia/agent-config-types").Skill[] } = { current: [] }
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => skillsRef.current,
+  useLiveQuery: (_read: unknown, [idsKey]: unknown[]) => ({ idsKey, rows: skillsRef.current }),
 }))
 jest.mock("@/lib/db/skills", () => ({
   ...jest.requireActual("@/lib/db/skills"),
@@ -17,6 +17,7 @@ jest.mock("@/lib/db/skills", () => ({
 }))
 
 import { fireEvent, render, screen } from "@testing-library/react"
+import { registerSkill, unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { SkillChipRow } from "./skill-chip-row"
 
 beforeEach(() => {
@@ -76,5 +77,38 @@ describe("SkillChipRow", () => {
     const inertChip = screen.getByTitle(/inertChip/)
     expect(inertChip).toHaveClass("line-through")
     expect(screen.getByText("Alpha")).toBeInTheDocument()
+  })
+
+  it("keeps a chip to remove for a skill that is gone, and says the send is held up", () => {
+    const onRemove = jest.fn()
+    render(<SkillChipRow ids={["skill_gone"]} onRemove={onRemove} />)
+    expect(screen.getByTitle("missingChip")).toHaveTextContent("missingSkill")
+    expect(screen.queryByText("skill_gone")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /removeChip/ }))
+    expect(onRemove).toHaveBeenCalledWith("skill_gone")
+  })
+
+  it("says why a skill Anthropic hosts holds up the send, unless it is switched off", () => {
+    registerSkill(
+      "acme:hosted",
+      {
+        id: "acme:hosted",
+        name: "Hosted",
+        description: "d",
+        source: { kind: "anthropic-managed", containerSkillId: "skill_01" },
+      },
+      { pluginId: "acme" }
+    )
+    try {
+      const { rerender } = render(<SkillChipRow ids={["acme:hosted"]} onRemove={jest.fn()} />)
+      expect(screen.getByTitle('managedChip:{"name":"Hosted"}')).toBeInTheDocument()
+      rerender(
+        <SkillChipRow ids={["acme:hosted"]} disabledIds={["acme:hosted"]} onRemove={jest.fn()} />
+      )
+      expect(screen.queryByTitle(/managedChip/)).not.toBeInTheDocument()
+      expect(screen.getByTitle(/inertChip/)).toBeInTheDocument()
+    } finally {
+      unregisterSkillsByPlugin("acme")
+    }
   })
 })

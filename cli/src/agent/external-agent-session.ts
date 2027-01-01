@@ -131,6 +131,8 @@ export function bindExternalTurnSkillScope(
     sessionId: string
     activeSkillIds: readonly string[]
     contextualSkillIds?: readonly string[]
+    /** What the session's prompt was resolved with; `activeSkillIds` stands in before that. */
+    loadScope?: ResolvedCliSessionContext["skillLoadScope"]
     turnId: string
     attemptId: string
   },
@@ -139,10 +141,16 @@ export function bindExternalTurnSkillScope(
     release: typeof releaseCliSkillLoadContext
   } = { register: registerCliSkillLoadContext, release: releaseCliSkillLoadContext }
 ): () => void {
-  const ids = [...new Set([...input.activeSkillIds, ...(input.contextualSkillIds ?? [])])]
+  const ids = [
+    ...new Set([
+      ...(input.loadScope?.allowedSkillIds ?? input.activeSkillIds),
+      ...(input.contextualSkillIds ?? []),
+    ]),
+  ]
   let released = false
   if (ids.length > 0) {
     deps.register(input.sessionId, {
+      ...input.loadScope,
       allowedSkillIds: ids,
       turnId: input.turnId,
       attemptId: input.attemptId,
@@ -1796,6 +1804,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           sessionId,
           activeSkillIds: session.activeSkillIds,
           contextualSkillIds: turn.contextualSkillIds,
+          loadScope: session.skillLoadScope,
           turnId: turnIdentity.turnId,
           attemptId: turnIdentity.attemptId,
         })

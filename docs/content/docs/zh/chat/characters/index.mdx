@@ -37,7 +37,7 @@ description: 可复用的人格 + 每次发送配置单元——系统提示词�
 | --- | --- | --- |
 | 人格提示词 | `systemPrompt`, `persona` | `build-options.ts:589-594`，persona 段落 `:744-753` |
 | 模型路由 | `model`, `providerId`, `accountIdOverride` | 优先于 `AppSettings` 默认值 |
-| 技能 | `skillIds`, `pluginSkillIds` | `:709-737` resolveSkillsForCharacter |
+| 技能 | `skillIds`, `pluginSkillIds` | `:709-737` resolvePluginSkills |
 | 工具与 MCP | `allowedTools`, `disallowedTools`, `mcpServerIds`, `toolFilter` | `:827-836` 处的联合，MCP 子集 `:987-1005` |
 | 权限与模式 | `permissionMode`, `bareMode`, `briefMode`, `maxThinkingTokens` | 在整条流水线中折叠 |
 | 分身绑定 | `twinId`, `twinSettings` | `:606-643` 处的 `applyTwinContext` |

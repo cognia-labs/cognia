@@ -3,8 +3,8 @@
 // overlay registry — so their `usageCount` / `lastUsedAt` counters live in
 // a sidecar table introduced at schema v37.
 //
-// Write path: `lib/claude/build-options.ts` calls `recordPluginSkillUsage`
-// once per chat send that resolves any plugin skill. Read path: plugin
+// Write path: `countDeliveredSkills` in `lib/skills/usage.ts`, once per turn and
+// skill whose body reached the model. Read path: plugin
 // telemetry surfaces (settings → plugins → details, marketplace cards) can
 // query this table to display per-skill activity.
 

@@ -8,6 +8,7 @@ import {
 } from "@/lib/ai/agent/execution/agent-execution-handle"
 
 import { RoutingNoCandidatesError } from "@cognia/provider-routing"
+import { ChosenSkillError } from "@/lib/skills/chosen-skills"
 import { modelNotChosenError, ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
 import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 
@@ -80,6 +81,21 @@ describe("diagnoseExecutionError", () => {
     expect(diagnoseExecutionError(new RoutingNoCandidatesError("auto", rejected))).toEqual({
       code: "autoKeepsPlan",
       meta: { extra: { alias: "auto", rejected: "circuit-open: 1, keeps-plan: 2" } },
+    })
+  })
+
+  it("names the picked skills that stopped a run, and keeps why in the report", () => {
+    const error = new ChosenSkillError([
+      { id: "plug:hosted", name: "Hosted", reason: "managed" },
+      { id: "skill_gone", reason: "not_found" },
+    ])
+    const shown = toDiagnostic(error, { source: "chat" })
+    expect(shown).toMatchObject({
+      code: "skillUnavailable",
+      retryable: false,
+      message: "Hosted, skill_gone",
+      meta: { extra: { skills: "plug:hosted: managed, skill_gone: not_found" } },
+      detail: expect.stringContaining("hosted by Anthropic"),
     })
   })
 

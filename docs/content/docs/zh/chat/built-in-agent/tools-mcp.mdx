@@ -10,8 +10,8 @@ description: 打包在 sidecar 里的进程内 cognia-tools MCP 服务器、内�
 <TLDR>
   sidecar 从 `sidecar/builtin-tools/` 构建一个**进程内 MCP 服务器**（`cognia-tools`）——文件/git/进程/env/
   shell/terminal/LSP 工具，按类别门控。第二个进程内服务器（`cognia-plugin-tools`）代理 renderer 侧插件
-  工具，并解析工作流子代理的 `wf_*` 名。技能以两种方式成为工具表面：anthropic-managed 技能作为
-  `containerSkillIds` 透传，body 技能折入 `appendSystemPrompt`（`skills-bridge.ts`）。computer-use 发出
+  工具，并解析工作流子代理的 `wf_*` 名。技能以正文形式进入 `appendSystemPrompt`，
+  或作为目录条目由 `load_skill` 工具按需打开（`lib/claude/build-options.ts`）。computer-use 发出
   Anthropic *原生*工具加一个 `anthropic-beta` 头，并在连接器通道上默认拒绝的 IM 黑名单。预设市场
   （`mcp-presets.ts`，15 个预设）只是“添加服务器”UI 目录。
 </TLDR>
@@ -26,7 +26,7 @@ flowchart TB
     UM["用户 MCP 服务器<br/>build-options.ts:958"]
   end
   subgraph PROMPT["系统提示词 / 原生"]
-    SK["技能 → containerSkillIds + 追加<br/>skills-bridge.ts"]
+    SK["技能 → 正文 + load_skill<br/>build-options.ts"]
     CU["computer-use → anthropicTools + beta 头<br/>computer-use-tools.ts:97"]
   end
   subgraph CONFIG["仅配置"]
@@ -79,23 +79,26 @@ LSP 工具是**绑定解析器且每会话**的——仅当 `enabled.lsp && lspR
 
 ## 技能 → SDK 表面
 
-`skills-bridge.ts` 在聊天技能与插件技能间产出统一的 `ResolvedSkill`（`:38`），再以两种方式暴露给 SDK：
+`resolveSendOptions` 让技能库里的技能、插件技能（`lib/skills/character-skills.ts`）和内置技能走同一条路径：
 
 ```mermaid
 flowchart LR
-  IDS["character.skillIds"] --> RES["resolveSkillsForCharacter<br/>skills-bridge.ts:71"]
-  RES -->|anthropic-managed| CID["extractContainerSkillIds（最多 8）<br/>:133 → opts.containerSkillIds :655"]
-  RES -->|body 技能| SEC["renderResolvedSkillsSection<br/>:158 → appendSystemPrompt :659"]
-  RES -->|工具| TL["allowedTools 并集 :662"]
+  CH["为本次运行选定<br/>输入框、任务、工作流步骤"] --> B["完整正文<br/>appendSystemPrompt"]
+  OWN["Agent 自带的技能"] -->|full| B2["正文，受 token 上限约束"]
+  OWN -->|hybrid / name| CAT["目录条目，受 token 上限约束"]
+  CAT --> L["load_skill · load_skill_resource<br/>lib/skills/runtime-loader.ts"]
+  B --> L
 
   classDef n fill:#0f172a,stroke:#38bdf8,color:#e0f2fe
-  class RES,CID,SEC,TL n
+  class CH,OWN,B,B2,CAT,L n
 ```
 
-- **Managed 技能**（`anthropic-managed`）只解析成 `containerSkillId`；build-options 把至多 8 个（`MAX_CONTAINER_SKILLS`，`:126`）作为 `container.skill_id` 转发给 sidecar。
-- **Body 技能**的 markdown 由 `resolveSkillMarkdown`（`skills-io.ts:273`）读取——inline / local-folder / local-bundle / archive——并经 `renderResolvedSkillsSection`（`:158`）折成一段 `## Skill: <name>`。
+- **选定的技能必须送达。** 它以完整正文送达，不受上限约束；在 Minimal 模式下，以及对 `context: fork` 技能，则列在目录里并配有能打开它的加载工具。两者都做不到时，`ChosenSkillError`（`lib/skills/chosen-skills.ts`）会在调用模型之前停止运行，并逐个说明技能和原因。
+- **Managed 技能**（`anthropic-managed`）由 Anthropic 托管，Agent SDK 没有附加它们的方式。选择器把它们显示为不可用，点名使用它们的运行会被拒绝。
+- **文件**：`SKILL.md` 旁边的文件通过 `load_skill_resource` 读取，存储的技能、插件文件夹和压缩包都一样。
+- **用量**：技能正文送达时，每轮每个技能计数一次（`lib/skills/usage.ts`）。只出现在目录里不算使用。
 
-插件技能在 id 冲突时胜出；一切 fail-soft（浏览器 / fs 失败 → `undefined`，绝不抛）。撰写见[技能子系统](../../subsystems/skills/authoring-and-workbench)。
+撰写见[技能子系统](../../subsystems/skills/authoring-and-workbench)。
 
 ## Computer-use 原生工具
 
@@ -119,7 +122,6 @@ flowchart LR
 | cognia-tools | `query()` mcpServers（进程内） | `opts.builtinTools` `:972` |
 | 插件工具 | `cognia-plugin-tools`（进程内代理） | `opts.pluginTools` `:1009` |
 | 用户 MCP | `opts.mcpServers` | `:958` |
-| 技能（managed） | `opts.containerSkillIds` | `:655` |
 | 技能（body） | `appendSystemPrompt` | `:659` |
 | computer-use | `opts.anthropicTools` + beta 头 | `:1075` |
 

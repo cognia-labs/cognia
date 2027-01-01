@@ -1,6 +1,10 @@
+import JSZip from "jszip"
 import {
   nameFromFilename,
   parseSkillMarkdown,
+  pluginSkillBodyReachable,
+  pluginSkillMayHaveResources,
+  resolvePluginSkillResources,
   resolveSkillMarkdown,
   serializeSkill,
   skillFilename,
@@ -324,6 +328,84 @@ describe("resolveSkillMarkdown (M4)", () => {
     expect(body).toBeUndefined()
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
+  })
+})
+
+describe("a plugin skill's own files", () => {
+  const SKILL_MD = "---\nname: guide\ndescription: d\n---\nRead references/guide.md"
+  const def = (source: PluginSkillDef["source"]): PluginSkillDef => ({
+    id: "plug:guide",
+    name: "Guide",
+    description: "d",
+    source,
+  })
+  let root: string
+
+  beforeEach(async () => {
+    jest.mocked(isTauri).mockReturnValue(false)
+    jest.mocked(isHeadlessHost).mockReturnValue(true)
+    root = await mkdtemp(join(tmpdir(), "cognia-plugin-files-"))
+  })
+  afterEach(async () => {
+    jest.mocked(isHeadlessHost).mockReturnValue(false)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  const expected = [
+    expect.objectContaining({
+      skillId: "plug:guide",
+      path: "references/guide.md",
+      content: "GUIDE",
+      kind: "reference",
+    }),
+    expect.objectContaining({ path: "scripts/run.sh", content: "echo", kind: "script" }),
+  ]
+
+  it.each(["local-folder", "local-bundle"] as const)("reads them from a %s", async (kind) => {
+    await mkdir(join(root, "references"))
+    await mkdir(join(root, "scripts"))
+    await writeFile(join(root, "SKILL.md"), SKILL_MD)
+    await writeFile(join(root, "references", "guide.md"), "GUIDE")
+    await writeFile(join(root, "scripts", "run.sh"), "echo")
+    const skill = def({ kind, path: `${root}/` })
+    expect(pluginSkillMayHaveResources(skill)).toBe(true)
+    await expect(resolvePluginSkillResources(skill)).resolves.toEqual(expected)
+  })
+
+  it("reads them from an archive", async () => {
+    const zip = new JSZip()
+    zip.file("guide/SKILL.md", SKILL_MD)
+    zip.file("guide/scripts/run.sh", "echo")
+    zip.file("guide/references/guide.md", "GUIDE")
+    const path = join(root, "guide.zip")
+    await writeFile(path, await zip.generateAsync({ type: "uint8array" }))
+    await expect(resolvePluginSkillResources(def({ kind: "archive", path }))).resolves.toEqual(
+      expected
+    )
+  })
+
+  it("fails instead of claiming there are none when the package is gone", async () => {
+    await expect(
+      resolvePluginSkillResources(def({ kind: "local-folder", path: join(root, "missing") }))
+    ).rejects.toThrow()
+  })
+
+  it("has none for an inline or an Anthropic-hosted skill", async () => {
+    const inline = def({ kind: "inline", markdown: "body" })
+    const hosted = def({ kind: "anthropic-managed", containerSkillId: "skill_01" })
+    for (const skill of [inline, hosted]) {
+      expect(pluginSkillMayHaveResources(skill)).toBe(false)
+      await expect(resolvePluginSkillResources(skill)).resolves.toEqual([])
+    }
+    expect(pluginSkillBodyReachable(inline)).toBe(true)
+    expect(pluginSkillBodyReachable(def({ kind: "inline", markdown: "  " }))).toBe(false)
+    expect(pluginSkillBodyReachable(hosted)).toBe(false)
+  })
+
+  it("knows a browser cannot reach a plugin's disk", () => {
+    jest.mocked(isHeadlessHost).mockReturnValue(false)
+    expect(pluginSkillBodyReachable(def({ kind: "local-folder", path: root }))).toBe(false)
+    expect(pluginSkillMayHaveResources(def({ kind: "archive", path: root }))).toBe(false)
   })
 })
 

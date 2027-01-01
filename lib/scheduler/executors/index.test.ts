@@ -439,6 +439,7 @@ import { acquireSessionTurnLease } from "@/lib/execution/session-turn-lock"
 import { enterLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import { schedulesBehind } from "../run-cause"
+import { ChosenSkillError } from "@/lib/skills/chosen-skills"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -3401,6 +3402,37 @@ describe("executeSkillTask", () => {
       makeSignal()
     )
     expect(r.success).toBe(true)
+  })
+  it("stops for good, before a model call, when the skill cannot reach the run", async () => {
+    getPluginSkillMock.mockReturnValueOnce({ id: "plugin:hosted" })
+    const refusal = new ChosenSkillError([
+      { id: "plugin:hosted", name: "Hosted", reason: "managed" },
+    ])
+    resolveSendOptionsMock.mockRejectedValueOnce(refusal)
+    const r = await executeSkillTask(
+      makeTask({ payload: { prompt: "hi", skillId: "plugin:hosted" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r).toMatchObject({ success: false, retryable: false, error: refusal.message })
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+  it("does not run without a skill its conversation has switched off", async () => {
+    listEnabledSkillsByIdsMock.mockResolvedValueOnce([{ id: "skill-1" }])
+    getSessionMock.mockResolvedValueOnce({ id: "reuse", title: "x", disabledSkillIds: ["skill-1"] })
+    const r = await executeSkillTask(
+      makeTask({
+        payload: { prompt: "hi", skillId: "skill-1", sessionId: "reuse" },
+      }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r).toMatchObject({
+      success: false,
+      retryable: false,
+      error: expect.stringContaining('Skill "skill-1" is turned off'),
+    })
+    expect(sendPromptMock).not.toHaveBeenCalled()
   })
   it("fails when the task's skill is not enabled anywhere", async () => {
     const r = await executeSkillTask(

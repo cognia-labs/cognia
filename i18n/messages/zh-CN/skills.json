@@ -24,7 +24,7 @@
     "mostUsedTitle": "最常使用",
     "neverUsedEmpty": "暂无数据 — 技能被调用后将显示在此。",
     "neverUsedTitle": "从未使用",
-    "noUsageHint": "Agent 每加载一次技能就会计数一次。有了第一次使用之后，这里会显示趋势和排行。",
+    "noUsageHint": "每一轮用到某个技能的说明时计数一次。有了第一次使用之后，这里会显示趋势和排行。",
     "noUsageTitle": "还没有使用记录",
     "recentUsageTitle": "最近使用",
     "tokensEstimated": "预估 Token",
@@ -85,6 +85,10 @@
       "removeChip": "移除 {name}",
       "searchPlaceholder": "搜索技能…",
       "trigger": "附加技能",
+      "managedSkill": "由 Anthropic 托管，无法在这里使用",
+      "managedChip": "{name} 由 Anthropic 托管，无法在这里使用。请移除后再发送。",
+      "missingSkill": "找不到的技能",
+      "missingChip": "这个技能在这里已不存在。请移除后再发送。",
       "pluginGroupHeading": "来自插件"
     }
   },

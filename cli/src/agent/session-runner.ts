@@ -1226,7 +1226,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       if (scopedSkillIds.length > 0) {
         registerCliSkillLoadContext(sessionId, {
           allowedSkillIds: scopedSkillIds,
-          explicitSkillIds: session.skillLoadScope?.explicitSkillIds,
+          deliveredSkillIds: session.skillLoadScope?.deliveredSkillIds,
           allowDisabledSkillIds: session.skillLoadScope?.allowDisabledSkillIds,
           turnId: turnIdentity.turnId,
           attemptId: turnIdentity.attemptId,

@@ -537,7 +537,7 @@ export async function runCliSubagent(
     }
     registerCliSkillLoadContext(childSessionId, {
       allowedSkillIds: session.skillLoadScope?.allowedSkillIds ?? session.activeSkillIds,
-      explicitSkillIds: session.skillLoadScope?.explicitSkillIds,
+      deliveredSkillIds: session.skillLoadScope?.deliveredSkillIds,
       allowDisabledSkillIds: session.skillLoadScope?.allowDisabledSkillIds,
       ...(deps.forkDepth !== undefined ? { forkDepth: deps.forkDepth } : {}),
       ...(deps.forkChain !== undefined ? { forkChain: deps.forkChain } : {}),

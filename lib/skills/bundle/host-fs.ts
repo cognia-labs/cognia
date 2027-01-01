@@ -9,6 +9,11 @@
 import { isCliHost, isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import type { BundleFs } from "./walk-folder"
 
+/** Whether this host has a disk to read a skill bundle from. No I/O. */
+export function canReadBundlesHere(): boolean {
+  return isTauri() || isHeadlessHost() || isCliHost()
+}
+
 export async function hostBundleFs(): Promise<BundleFs | null> {
   if (isTauri()) return tauriBundleFs()
   if (isHeadlessHost() || isCliHost()) return nodeBundleFs()

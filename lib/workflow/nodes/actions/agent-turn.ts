@@ -14,6 +14,7 @@ import type {
   StepExecutionResult,
   WorkflowPiiGateMode,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import { workflowNodeLedger } from "@/lib/workflow/nodes/ai/ai-prompt-routed"
 import {
   runStructuredTurn,
   type SchemaViolationMode,
@@ -232,7 +233,11 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       try {
         return await executeAgentTurn(
           turnPrompt,
-          { ...cfg, parentRunId: `execution:workflow:${ctx.runId}` },
+          {
+            ...cfg,
+            ledger: workflowNodeLedger(ctx),
+            parentRunId: `execution:workflow:${ctx.runId}`,
+          },
           resolveAgentExecutionEnvironment(),
           {
             surface: "workflow-agent-turn",

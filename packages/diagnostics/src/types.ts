@@ -241,6 +241,8 @@ export type DiagnosticCode =
   | "providerMisconfigured"
   | "modelRequired"
   | "pluginToolMissing"
+  /** A skill picked for this run cannot reach it, so nothing was sent. */
+  | "skillUnavailable"
   | "invalidRequest"
   | "notFound"
   | "payloadTooLarge"

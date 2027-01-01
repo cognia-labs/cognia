@@ -174,6 +174,7 @@ import {
   placeDispatchedAgent,
   type HostAgentPlacement,
 } from "@/lib/sandbox/host-agent-placement"
+import { ChosenSkillError } from "@/lib/skills/chosen-skills"
 import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { withPlannedTime } from "../planned-time"
@@ -964,9 +965,15 @@ async function runChatPrompt(
   const owningRead = inFlight(loadOwningWorkspace(owningProjectId, { taskId: task.id }))
   if (options.skillId) {
     const missingSkill = await assertTaskSkillAvailable(options.skillId, owningProjectId)
-    if (missingSkill) {
+    // The composer shows a pick the conversation switched off; a task cannot.
+    const unusable =
+      missingSkill ??
+      (session.disabledSkillIds?.includes(options.skillId)
+        ? `Skill "${options.skillId}" is turned off in this task's conversation`
+        : null)
+    if (unusable) {
       recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
-      return refusedTurn(missingSkill)
+      return refusedTurn(unusable)
     }
   }
   const owning = await owningRead
@@ -1004,6 +1011,7 @@ async function runChatPrompt(
     })
   } catch (err) {
     recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
+    if (err instanceof ChosenSkillError) return refusedTurn(err.message)
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),

@@ -120,7 +120,7 @@ export interface RoutedPromptLedger {
  */
 export function workflowNodeLedger(
   ctx: Pick<StepExecutionContext, "stepId" | "projectId">
-): RoutedPromptLedger {
+): RoutedPromptLedger & { origin: "workflow" } {
   return {
     surface: "agentsWorkflows",
     origin: "workflow",

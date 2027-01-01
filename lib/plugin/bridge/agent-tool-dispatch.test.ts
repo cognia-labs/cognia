@@ -1546,7 +1546,7 @@ describe("handlePluginToolExec — Skill / SlashCommand built-ins", () => {
       expect(response.result).toEqual(
         expect.objectContaining({
           ok: true,
-          skill: expect.objectContaining({ name: "Web research" }),
+          skillName: "Web research",
         })
       )
     } finally {
@@ -1590,7 +1590,7 @@ describe("handlePluginToolExec — Skill / SlashCommand built-ins", () => {
           attemptId: "a2",
         })
       )
-      expect(allowed.result).toMatchObject({ ok: true, skill: { id: scopedSkill.id } })
+      expect(allowed.result).toMatchObject({ ok: true, skillId: scopedSkill.id })
 
       const stale = await handlePluginToolExec(
         makeRequest({

@@ -41,6 +41,7 @@ jest.mock("@/lib/db/skills", () => ({
 
 jest.mock("@/lib/db/skill-resources", () => ({
   listResourcesForSkill: jest.fn(),
+  listSkillIdsWithResources: jest.fn(async () => new Set()),
 }))
 
 jest.mock("@/lib/db/mcp-servers", () => ({
@@ -200,21 +201,6 @@ jest.mock("@/lib/subscription/codex/chat-bridge", () => ({
 
 jest.mock("@/lib/twin/runtime", () => ({
   applyTwinContext: (...args: Parameters<typeof mApplyTwinContext>) => mApplyTwinContext(...args),
-}))
-
-// skills-bridge is dynamically imported by resolveSendOptions when a character
-// has pluginSkillIds. Mock it so we can drive the anthropic-managed (container)
-// skill path deterministically.
-const mResolveSkillsForCharacter = jest.fn()
-const mExtractContainerSkillIds = jest.fn()
-const mRenderResolvedSkillsSection = jest.fn()
-jest.mock("@/lib/skills/character-skills", () => ({
-  resolveSkillsForCharacter: (...a: Parameters<typeof mResolveSkillsForCharacter>) =>
-    mResolveSkillsForCharacter(...a),
-  extractContainerSkillIds: (...a: Parameters<typeof mExtractContainerSkillIds>) =>
-    mExtractContainerSkillIds(...a),
-  renderResolvedSkillsSection: (...a: Parameters<typeof mRenderResolvedSkillsSection>) =>
-    mRenderResolvedSkillsSection(...a),
 }))
 
 // Desktop probe. Defaults to `false` — the same value the real `isTauri()`

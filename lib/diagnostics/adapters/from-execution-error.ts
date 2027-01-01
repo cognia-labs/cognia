@@ -20,6 +20,7 @@ import {
   FrozenModelBindingError,
 } from "@/lib/ai/agent/execution/agent-execution-handle"
 import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import type { ChosenSkillError } from "@/lib/skills/chosen-skills"
 
 export interface ExecutionDiagnosis {
   code: DiagnosticCode
@@ -86,7 +87,25 @@ export function diagnoseExecutionError(err: unknown): ExecutionDiagnosis | null 
       meta: { extra: { alias: err.alias, rejected: rejected.join(", ") } },
     }
   }
+  // By code: the class would bring the built-in skill catalog along. Only the
+  // names are shown, since the sentence that says why each was refused is
+  // English; it stays in the report.
+  if (isChosenSkillError(err)) {
+    return {
+      code: "skillUnavailable",
+      message: err.skills.map(({ name, id }) => name ?? id).join(", "),
+      meta: {
+        extra: { skills: err.skills.map(({ id, reason }) => `${id}: ${reason}`).join(", ") },
+      },
+    }
+  }
   return null
+}
+
+function isChosenSkillError(err: unknown): err is ChosenSkillError {
+  return (
+    err instanceof Error && (err as Partial<ChosenSkillError>).code === "chosen_skill_undeliverable"
+  )
 }
 
 /**

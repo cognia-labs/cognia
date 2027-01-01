@@ -5,7 +5,7 @@
 import type { Skill } from "@cognia/agent-config-types"
 
 const rowsRef: { current: Skill[] | undefined } = { current: [] }
-const listSkillsMock = jest.fn(async () => rowsRef.current ?? [])
+const listEnabledSkillsMock = jest.fn(async () => rowsRef.current ?? [])
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (fn: () => unknown) => {
     void fn()
@@ -14,10 +14,11 @@ jest.mock("dexie-react-hooks", () => ({
 }))
 jest.mock("@/lib/db/skills", () => ({
   ...jest.requireActual("@/lib/db/skills"),
-  listSkills: () => listSkillsMock(),
+  listEnabledSkills: () => listEnabledSkillsMock(),
 }))
 
 import { renderHook } from "@testing-library/react"
+import { registerSkill, unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { useMentionableSkills } from "./use-mentionable-skills"
 
 const mkSkill = (id: string, name: string, over: Partial<Skill> = {}): Skill =>
@@ -25,7 +26,7 @@ const mkSkill = (id: string, name: string, over: Partial<Skill> = {}): Skill =>
 
 beforeEach(() => {
   rowsRef.current = []
-  listSkillsMock.mockClear()
+  listEnabledSkillsMock.mockClear()
 })
 
 describe("useMentionableSkills", () => {
@@ -38,13 +39,18 @@ describe("useMentionableSkills", () => {
     ])
   })
 
-  it("omits disabled skills (enabling them would be a no-op)", () => {
-    rowsRef.current = [
-      mkSkill("a", "Alpha", { status: "enabled" }),
-      mkSkill("b", "Beta", { status: "disabled" }),
-    ]
-    const { result } = renderHook(() => useMentionableSkills())
-    expect(result.current.map((s) => s.id)).toEqual(["a"])
+  it("offers a plugin's skills, except one no run here can use", () => {
+    for (const [id, source] of [
+      ["acme:review", { kind: "inline", markdown: "# body" }],
+      ["acme:hosted", { kind: "anthropic-managed", containerSkillId: "skill_01" }],
+    ] as const)
+      registerSkill(id, { id, name: id, description: "d", source }, { pluginId: "acme" })
+    try {
+      const { result } = renderHook(() => useMentionableSkills())
+      expect(result.current.map((s) => s.id)).toEqual(["acme:review"])
+    } finally {
+      unregisterSkillsByPlugin("acme")
+    }
   })
 
   it("returns an empty list while the query is loading (undefined)", () => {
@@ -53,17 +59,11 @@ describe("useMentionableSkills", () => {
     expect(result.current).toEqual([])
   })
 
-  it("treats a row with no status as enabled (back-compat)", () => {
-    rowsRef.current = [mkSkill("a", "Alpha")]
-    const { result } = renderHook(() => useMentionableSkills())
-    expect(result.current.map((s) => s.id)).toEqual(["a"])
-  })
-
   it("does not query Dexie when disabled", () => {
     rowsRef.current = []
     renderHook(() => useMentionableSkills(false))
-    // The querier's disabled branch returns Promise.resolve([]) — listSkills is
+    // The querier's disabled branch returns Promise.resolve([]) — listEnabledSkills is
     // never invoked.
-    expect(listSkillsMock).not.toHaveBeenCalled()
+    expect(listEnabledSkillsMock).not.toHaveBeenCalled()
   })
 })

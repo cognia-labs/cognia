@@ -7,7 +7,7 @@ import {
   startToolExecutionRun,
   recordAbsorbedRequester,
 } from "@/lib/execution/acting-authority"
-import type { ChatSession, AppSettings } from "@cognia/agent-config-types"
+import type { Character, ChatSession, AppSettings } from "@cognia/agent-config-types"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import { createRecording } from "@/lib/db/skill-recordings"
 
@@ -15,6 +15,16 @@ const fixture = createDbTestFixture({ seeded: false })
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
+
+const withSkill = (id: string): Character => ({
+  id: "with-skill",
+  name: "With a skill",
+  avatarColor: "oklch(0.7 0.15 240)",
+  systemPrompt: "Persona",
+  skillIds: [id],
+  createdAt: 1,
+  updatedAt: 1,
+})
 
 it("records the live reader digest when only the memory contribution supplies personal context", async () => {
   const session: ChatSession = { id: "memory-only", title: "Chat", createdAt: 1, updatedAt: 1 }
@@ -119,13 +129,27 @@ it("filters the branch seed and memory recall for the live root, retaining the o
   expect(JSON.stringify(own)).toContain("pnpm secret private fact")
   expect(JSON.stringify(own)).toContain("secret recorded instructions")
   expect(own.personalContextReadersDigest).toEqual(expect.any(String))
+  const attached = {
+    ...common,
+    ephemeralSkillIds: undefined,
+    character: withSkill("recorded-private"),
+  }
+  expect(JSON.stringify(await resolveSendOptions(attached))).toContain(
+    "secret recorded instructions"
+  )
   await recordAbsorbedRequester(run.id, {
     kind: "platform",
     platform: "slack",
     adapterId: "a",
     remoteUserId: "other",
   })
-  const joined = await resolveSendOptions(common)
+  const refused = await resolveSendOptions(common).catch((error: unknown) => error)
+  expect(refused).toMatchObject({
+    code: "chosen_skill_undeliverable",
+    skills: [{ id: "recorded-private", reason: "private" }],
+  })
+  expect(String(refused)).not.toContain("secret recorded")
+  const joined = await resolveSendOptions(attached)
   expect(JSON.stringify(joined)).not.toMatch(
     /secret derived summary|pnpm secret private fact|secret recorded/
   )
@@ -154,7 +178,7 @@ it("keeps old owner seeds and generated skills without recording provenance, the
   const context = {
     session,
     executionIdentity: { runId: run.id },
-    ephemeralSkillIds: ["old-generated"],
+    character: withSkill("old-generated"),
     preloadedEnv: {},
     preloadedMcpServers: [],
     appSettings: { cacheOptimizationEnabled: false } as AppSettings,

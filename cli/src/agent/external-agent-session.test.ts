@@ -322,6 +322,32 @@ describe("createExternalAgentSession", () => {
     expect(release).toHaveBeenCalledTimes(1)
   })
 
+  it("registers what the session's prompt was resolved with, not only the switches", () => {
+    const register = jest.fn()
+    bindExternalTurnSkillScope(
+      {
+        sessionId: "s1",
+        activeSkillIds: ["switched-on"],
+        contextualSkillIds: ["contextual"],
+        loadScope: {
+          allowedSkillIds: ["switched-on", "workspace-on"],
+          deliveredSkillIds: ["switched-on"],
+          allowDisabledSkillIds: ["workspace-on"],
+        },
+        turnId: "t1",
+        attemptId: "a1",
+      },
+      { register: register as never, release: jest.fn() }
+    )
+    expect(register).toHaveBeenCalledWith("s1", {
+      allowedSkillIds: ["switched-on", "workspace-on", "contextual"],
+      deliveredSkillIds: ["switched-on"],
+      allowDisabledSkillIds: ["workspace-on"],
+      turnId: "t1",
+      attemptId: "a1",
+    })
+  })
+
   it("clears stale scope immediately when a turn has no Skills", () => {
     const register = jest.fn()
     const release = jest.fn()

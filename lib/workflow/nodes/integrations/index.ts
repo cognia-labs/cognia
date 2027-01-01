@@ -1,14 +1,9 @@
 import { isOcrPluginTool } from "@/lib/claude/ocr-tool-gate"
 import { registerNodeExecutor } from "../registry"
-import {
-  createSkill,
-  getSkill,
-  listSkillsByIds,
-  recordSkillUsage,
-  updateSkill,
-} from "@/lib/db/skills"
+import { createSkill, getSkill, listSkillsByIds, updateSkill } from "@/lib/db/skills"
 import { getSkill as getPluginSkill } from "@/lib/plugin/registries/skill-registry"
 import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
+import { countDeliveredSkills } from "@/lib/skills/usage"
 import { invokeMcpTool, mcpErrorText } from "@/lib/mcp/invoke"
 import { isMcpCallNotSent } from "@/lib/mcp/runtime-gateway"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
@@ -63,7 +58,10 @@ registerNodeExecutor({
     const ready = resolved.filter((skill) => skill.status === "ready")
     // Best-effort: record usage so the panel can sort by lastUsedAt.
     if (ready.length > 0)
-      void recordSkillUsage(ready.map((skill) => skill.id)).catch(() => undefined)
+      void countDeliveredSkills(
+        { sessionId: ctx.runId, turnId: ctx.stepId },
+        ready.map((skill) => skill.id)
+      ).catch(() => undefined)
     const output = {
       skills: resolved.map(({ id, name, status }) => ({ id, name, status })),
       markdown: ready.map((skill) => `### ${skill.name}\n\n${skill.markdown}`).join("\n\n"),

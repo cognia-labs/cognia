@@ -340,7 +340,7 @@ describe("toBuildContext — session + appSettings shaping", () => {
       ephemeralSkillIds: ["skill-a"],
     })
     expect(ctx.preloadedMcpServers).toBe(mcpServers)
-    expect((ctx as { ephemeralSkillIds?: string[] }).ephemeralSkillIds).toEqual(["skill-a"])
+    expect(ctx).toMatchObject({ ephemeralSkillIds: ["skill-a"], standingSkillSelection: true })
   })
 
   it("defaults skillRenderMode to 'name' (progressive disclosure)", () => {

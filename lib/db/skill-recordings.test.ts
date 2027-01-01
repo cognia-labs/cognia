@@ -12,6 +12,7 @@ import {
   countRecordingsForSkill,
   listRecordings,
   listRecordingsForSkill,
+  listSkillRecordingSources,
 } from "./skill-recordings"
 
 const deleteBundle = jest.fn().mockResolvedValue(undefined)
@@ -46,6 +47,23 @@ describe("createRecording", () => {
 
     expect(row.source).toEqual({ kind: "session", sessionId: "session-1" })
     expect(row).not.toHaveProperty("transcript")
+  })
+})
+
+describe("listSkillRecordingSources", () => {
+  it("answers for many skills at once, and leaves out one that was never recorded", async () => {
+    await createRecording({
+      id: ID_A,
+      skillId: "s1",
+      source: { kind: "session", sessionId: "chat-1" },
+    })
+    await createRecording({ id: ID_B, skillId: "s2" })
+    await expect(listSkillRecordingSources(["s1", "s2", "s3"])).resolves.toEqual(
+      new Map([
+        ["s1", { kind: "session", sessionId: "chat-1" }],
+        ["s2", undefined],
+      ])
+    )
   })
 })
 

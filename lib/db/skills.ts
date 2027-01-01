@@ -1,6 +1,5 @@
 import type { Skill, SkillCategory, SkillSource, SkillStatus } from "@cognia/agent-config-types"
 import { WORKFLOW_RUNNER_TOOL_NAME } from "@/lib/workflow/publish/runner-tool"
-import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { applyCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import { recordTombstones } from "./tombstones"
 import { type CogniaDB, getDb } from "./schema"
@@ -19,6 +18,7 @@ import {
   budgetCatalogEntries,
   budgetSkillBodies,
   didDegrade,
+  estimateSkillPromptTokens,
   type BudgetOutcome,
   type SkillPromptBudget,
 } from "@/lib/skills/prompt-budget"
@@ -284,8 +284,8 @@ export async function setSkillStatus(id: string, status: SkillStatus): Promise<v
 }
 
 /**
- * Bump usage telemetry. Called from `lib/claude/build-options.ts` whenever a
- * skill is appended to the system prompt at send time.
+ * Write path for `usageCount` / `lastUsedAt`. What counts as a use, and how
+ * often, is decided by `countDeliveredSkills` in `lib/skills/usage.ts`.
  */
 export async function recordSkillUsage(ids: string[]): Promise<void> {
   if (ids.length === 0) return
@@ -364,7 +364,19 @@ export async function listEnabledSkillsByIds(
   scope?: WorkspaceCapabilityScope,
   db?: CogniaDB
 ): Promise<Skill[]> {
-  const rows = await listSkillsByIds(ids, db)
+  return keepEnabled(await listSkillsByIds(ids, db), scope, db)
+}
+
+/** Every skill a run in this workspace can use, by name. What a picker offers. */
+export async function listEnabledSkills(scope?: WorkspaceCapabilityScope): Promise<Skill[]> {
+  return keepEnabled(await listSkills(), scope)
+}
+
+async function keepEnabled(
+  rows: Skill[],
+  scope?: WorkspaceCapabilityScope,
+  db?: CogniaDB
+): Promise<Skill[]> {
   const overlay = await loadWorkspaceCapabilityOverlay(scope, db)
   return applyCapabilityOverlay(rows, "skill", overlay, {
     idOf: (row) => row.id,
@@ -712,6 +724,9 @@ export function renderSkillsSection(skills: Skill[], budget?: RenderSkillsBudget
   return outcome.kept.join("\n\n")
 }
 
+/** What a catalog row shows. Listing a skill needs none of its body. */
+export type SkillCatalogRow = Pick<Skill, "id" | "name" | "slug" | "description" | "kind">
+
 /**
  * Render skills as a NAME-ONLY catalog (progressive disclosure) rather than
  * appending every body. Each skill becomes one `- \`id\` — name: description`
@@ -721,7 +736,10 @@ export function renderSkillsSection(skills: Skill[], budget?: RenderSkillsBudget
  * OpenCode/Anthropic "discover, then load on demand" model. Returns "" when there
  * are no skills.
  */
-export function renderSkillsCatalog(skills: Skill[], budget?: RenderSkillsBudget): string {
+export function renderSkillsCatalog(
+  skills: readonly SkillCatalogRow[],
+  budget?: RenderSkillsBudget
+): string {
   if (skills.length === 0) return ""
   const entries = skills.map((s) => {
     const desc = s.description?.trim()
@@ -746,7 +764,11 @@ export function renderSkillsCatalog(skills: Skill[], budget?: RenderSkillsBudget
       "id to load its instructions before you act on it. Do not guess a skill's contents.",
     "",
   ]
-  const outcome = budgetCatalogEntries(entries, budget, estimateCJKTokenCount(preamble.join("\n")))
+  const outcome = budgetCatalogEntries(
+    entries,
+    budget,
+    estimateSkillPromptTokens(preamble.join("\n"), budget)
+  )
   reportDegradation("skills-catalog", outcome, budget)
   if (outcome.kept.length === 0) return ""
   return [...preamble, ...outcome.kept].join("\n")

@@ -109,7 +109,7 @@ flowchart TB
 | 10 | **Twin**（可选） | 用 4 段提示词**替换** `baseSystem`；`twinReplacedBase=true` | `:551` |
 | 11 | **记忆**（可选） | `memorySection` —— **追加，从不替换**（见[记忆](./memory)） | `:595` |
 | 12 | 技能 + 模式段 | `renderSkillsSection` + `activeMode.systemPrompt` | `:635` |
-| 13 | 插件技能（M4） | `pluginSkillSection`、`pluginAllowedTools`、`containerSkillIds` | `:638` |
+| 13 | 插件技能（M4） | `pluginSkills` | `:638` |
 | 14 | v2 persona | tone/personality —— **当 `twinReplacedBase` 时抑制** | `:679` |
 | 15 | **系统提示词拼接** | `[base, persona, memory, mode, skill, pluginSkill].filter().join("\n\n---\n\n")` | `:695` |
 

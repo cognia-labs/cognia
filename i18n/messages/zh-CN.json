@@ -20963,6 +20963,10 @@
         "hint": "本地 Agent 后端未在运行——请重启后端后再发送消息。",
         "label": "后端未运行"
       },
+      "skillUnavailable": {
+        "hint": "消息未发送。这个技能可能已停用、已删除，或者在这里不受支持。请移除或启用它，然后重新发送。",
+        "label": "有技能无法使用"
+      },
       "squadAlreadyRunning": {
         "hint": "该小队已有一次运行在进行中。请先引导或停止那次运行，再启动新的。",
         "label": "小队正在运行"
@@ -71462,7 +71466,7 @@
       "mostUsedTitle": "最常使用",
       "neverUsedEmpty": "暂无数据 — 技能被调用后将显示在此。",
       "neverUsedTitle": "从未使用",
-      "noUsageHint": "Agent 每加载一次技能就会计数一次。有了第一次使用之后，这里会显示趋势和排行。",
+      "noUsageHint": "每一轮用到某个技能的说明时计数一次。有了第一次使用之后，这里会显示趋势和排行。",
       "noUsageTitle": "还没有使用记录",
       "recentUsageTitle": "最近使用",
       "tokensEstimated": "预估 Token",
@@ -71520,6 +71524,10 @@
         "empty": "未找到技能。",
         "groupHeading": "可用技能",
         "inertChip": "{name} 已在本对话停用，不会发送。",
+        "managedChip": "{name} 由 Anthropic 托管，无法在这里使用。请移除后再发送。",
+        "managedSkill": "由 Anthropic 托管，无法在这里使用",
+        "missingChip": "这个技能在这里已不存在。请移除后再发送。",
+        "missingSkill": "找不到的技能",
         "pluginGroupHeading": "来自插件",
         "removeChip": "移除 {name}",
         "searchPlaceholder": "搜索技能…",

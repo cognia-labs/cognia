@@ -10,6 +10,7 @@ import {
   type BuiltInSkillCatalogEntry,
   type BuiltInSkillDelivery,
 } from "./built-in-catalog"
+import type { LoadableSkill } from "./runtime-loader"
 
 export type RuntimeSkillCapability =
   | "agentDispatch"
@@ -117,24 +118,21 @@ export interface ResolvedSkillDelivery {
 }
 
 /**
- * Project generated descriptor content into the legacy Skill row shape.
- *
- * Async because the body is no longer in the catalog: it is a per-skill chunk
- * this awaits. Only skills that are actually delivered reach here, which is the
- * point of the split.
+ * A built-in as the run's skill list carries it. The body stays in its own
+ * chunk: listing a skill, or only putting it in reach of the loader, must not
+ * open it.
  */
-export async function builtInDescriptorSkill(
+export function builtInCatalogRow(
   resolved: ResolvedBuiltInSkill,
-  status: SkillStatus = resolved.entry.defaultEnabled ? "enabled" : "disabled"
-): Promise<Skill> {
-  const content = await loadBuiltInSkillContent(resolved.bundleId)
+  status: SkillStatus = defaultStatus(resolved.entry)
+): Omit<LoadableSkill, "readContent"> & { readContent: () => Promise<string> } {
   return {
     id: resolved.storageId,
     slug: resolved.bundleId,
     canonicalId: resolved.canonicalId,
     name: resolved.entry.name,
     description: resolved.entry.description,
-    content,
+    readContent: () => loadBuiltInSkillContent(resolved.bundleId),
     allowedTools: resolved.entry.allowedTools,
     tags: resolved.entry.tags,
     category: resolved.entry.category as SkillCategory | undefined,
@@ -145,6 +143,15 @@ export async function builtInDescriptorSkill(
     createdAt: 0,
     updatedAt: 0,
   }
+}
+
+/** The same row with its body read. */
+export async function builtInDescriptorSkill(
+  resolved: ResolvedBuiltInSkill,
+  status?: SkillStatus
+): Promise<Skill> {
+  const { readContent, ...row } = builtInCatalogRow(resolved, status)
+  return { ...row, content: await readContent() }
 }
 
 function normalizedIdSet(values: Iterable<string> | undefined): Set<string> {

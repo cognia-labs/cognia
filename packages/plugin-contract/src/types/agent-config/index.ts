@@ -824,15 +824,14 @@ export type SendOptions = {
 
   /**
    * Anthropic `container.skill_id` entries for plugin-contributed skills with
-   * `source.kind === "anthropic-managed"` (via
-   * `lib/skills/character-skills.ts:extractContainerSkillIds`).
+   * `source.kind === "anthropic-managed"`.
    *
    * @deprecated NOT delivered: the Claude Agent SDK exposes no `query()` option
    * to attach uploaded/managed skill_ids (verified against sdk 0.3.x — no
    * runtime reads `containerSkillIds`, `SdkBeta` has no skills value, no
    * `container.skills` request is built). The sidecar dispatcher no longer
-   * forwards this field, and `resolveSendOptions` warns when managed skills are
-   * selected instead of silently dropping them. Retained on the type only so a
+   * forwards this field, and `resolveSendOptions` never sets it: it refuses a
+   * turn that picked a managed skill. Retained on the type only so a
    * future SDK that adds the capability can be re-wired without a schema change;
    * do not set it expecting it to take effect. See ADR-0020.
    */

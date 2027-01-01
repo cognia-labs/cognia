@@ -42,6 +42,21 @@ describe("selectPluginSkills", () => {
   })
 })
 
+describe("a skill Anthropic hosts", () => {
+  it("is marked as one no run here can use", () => {
+    const hosted: PluginSkillDef = {
+      ...skill("acme:hosted", "Hosted"),
+      source: { kind: "anthropic-managed", containerSkillId: "skill_01" },
+    }
+    expect(selectPluginSkills([{ id: hosted.id, entry: hosted }], "session")).toMatchObject([
+      { id: "acme:hosted", unavailable: "managed" },
+    ])
+    registerSkill(hosted.id, hosted, { pluginId: "acme" })
+    const { result } = renderHook(() => usePluginSkillsById())
+    expect(result.current.get("acme:hosted")?.unavailable).toBe("managed")
+  })
+})
+
 describe("usePluginSkills", () => {
   it("follows plugins registering and unregistering skills", () => {
     const { result } = renderHook(() => usePluginSkills("session"))

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { hostBundleFs } from "./host-fs"
+import { canReadBundlesHere, hostBundleFs } from "./host-fs"
 import { readBundleFolder } from "./walk-folder"
 
 const markers = globalThis as Record<string, unknown>
@@ -36,12 +36,14 @@ describe("hostBundleFs", () => {
 
   it("has none in a browser, where the plugin's directory is on another machine", async () => {
     await expect(hostBundleFs()).resolves.toBeNull()
+    expect(canReadBundlesHere()).toBe(false)
   })
 
   it.each(["__COGNIA_HEADLESS__", "__COGNIA_CLI__"])(
     "reads a bundle from this machine's disk with %s set",
     async (marker) => {
       markers[marker] = true
+      expect(canReadBundlesHere()).toBe(true)
       const fs = await hostBundleFs()
       expect(fs).not.toBeNull()
       await expect(fs!.exists(join(root, "missing"))).resolves.toBe(false)
@@ -53,6 +55,7 @@ describe("hostBundleFs", () => {
 
   it("goes through the Tauri file plugin on the desktop", async () => {
     markers.window = { __TAURI_INTERNALS__: {} }
+    expect(canReadBundlesHere()).toBe(true)
     const fs = await hostBundleFs()
     await expect(fs!.readTextFile("/a/SKILL.md")).resolves.toBe("text of /a/SKILL.md")
     await expect(fs!.readFile("/a/x.png")).resolves.toEqual(new Uint8Array([1, 2]))

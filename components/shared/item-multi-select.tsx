@@ -7,7 +7,8 @@ import { Label } from "@/components/ui/label"
 export interface ItemMultiSelectProps {
   label: string
   helpText?: string
-  items: Array<{ id: string; name: string; description?: string }>
+  /** An item with an `unavailable` note shows it, and can only be deselected. */
+  items: Array<{ id: string; name: string; description?: string; unavailable?: string }>
   selectedIds: string[]
   onChange: (ids: string[]) => void
   allowEmpty?: boolean
@@ -78,6 +79,7 @@ export function ItemMultiSelect({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={Boolean(it.unavailable) && !active}
                 onClick={() => toggle(it.id)}
                 className={
                   "h-auto gap-1 rounded-pill px-2 py-0.5 text-xs font-normal " +
@@ -91,6 +93,9 @@ export function ItemMultiSelect({
                   <span className="font-mono text-[10px] text-muted-foreground">#{order}</span>
                 )}
                 {it.name}
+                {it.unavailable && (
+                  <span className="text-[10px] text-muted-foreground">({it.unavailable})</span>
+                )}
               </Button>
             )
           })

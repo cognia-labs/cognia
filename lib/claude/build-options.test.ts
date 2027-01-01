@@ -118,6 +118,7 @@ jest.mock("@/lib/db/skills", () => ({
 
 jest.mock("@/lib/db/skill-resources", () => ({
   listResourcesForSkill: jest.fn(),
+  listSkillIdsWithResources: jest.fn(async () => new Set()),
 }))
 
 jest.mock("@/lib/db/mcp-servers", () => ({
@@ -335,21 +336,6 @@ const EMPTY_SEARCH = {
   budget: { limit: 4000, used: 0, truncated: false },
 }
 
-// skills-bridge is dynamically imported by resolveSendOptions when a character
-// has pluginSkillIds. Mock it so we can drive the anthropic-managed (container)
-// skill path deterministically.
-const mResolveSkillsForCharacter = jest.fn()
-const mExtractContainerSkillIds = jest.fn()
-const mRenderResolvedSkillsSection = jest.fn()
-jest.mock("@/lib/skills/character-skills", () => ({
-  resolveSkillsForCharacter: (...a: Parameters<typeof mResolveSkillsForCharacter>) =>
-    mResolveSkillsForCharacter(...a),
-  extractContainerSkillIds: (...a: Parameters<typeof mExtractContainerSkillIds>) =>
-    mExtractContainerSkillIds(...a),
-  renderResolvedSkillsSection: (...a: Parameters<typeof mRenderResolvedSkillsSection>) =>
-    mRenderResolvedSkillsSection(...a),
-}))
-
 jest.mock("@/lib/ai/agent/execution/host-environment", () => {
   const actual = jest.requireActual("@/lib/ai/agent/execution/host-environment")
   return {
@@ -446,10 +432,11 @@ import {
   renderSkillsCatalog,
   renderSkillsSection,
 } from "@/lib/db/skills"
-import { listResourcesForSkill } from "@/lib/db/skill-resources"
+import { listResourcesForSkill, listSkillIdsWithResources } from "@/lib/db/skill-resources"
 import { getTeam } from "@/lib/db/teams"
 import { BUILT_IN_SKILL_CATALOG, builtinSkillId } from "@/lib/skills/built-in-catalog"
 import { withPairedHostTools } from "@/lib/plugin/agent-catalog/paired-catalog"
+import { registerSkill, unregisterSkillById } from "@/lib/plugin/registries/skill-registry"
 import { buildPluginToolsManifest } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import { loggers } from "@cognia/logging"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
@@ -629,9 +616,6 @@ beforeEach(() => {
   mResolveAccountId.mockReturnValue(null)
   mResolveAccountEnv.mockResolvedValue({})
   mResolveProxyEnv.mockResolvedValue({})
-  mResolveSkillsForCharacter.mockResolvedValue([])
-  mExtractContainerSkillIds.mockReturnValue([])
-  mRenderResolvedSkillsSection.mockReturnValue("")
   mockHasWorkspaceFsBackend.mockReturnValue(true)
 })
 
@@ -3469,6 +3453,7 @@ describe("resolveSendOptions — character + skills", () => {
     const opts = await resolveSendOptions({
       character: ch,
       session: makeSession({ id: "s1", disabledSkillIds: ["sk2"] }),
+      turnId: "turn-own-skill",
     })
 
     // Only sk1 was passed to the loader (sk2 was disabled on the session).
@@ -3582,6 +3567,7 @@ describe("resolveSendOptions — character + skills", () => {
       session: makeSession({ id: "session-hybrid" }),
       ephemeralSkillIds: ["explicit"],
       skillRenderMode: "hybrid",
+      turnId: "turn-hybrid",
     })
 
     expect(opts.systemPrompt).toContain("FULL BODY")
@@ -3612,7 +3598,7 @@ describe("resolveSendOptions — character + skills", () => {
       skillRenderMode: "hybrid",
     })
 
-    expect(mRenderCatalog).toHaveBeenCalledWith([], expect.objectContaining({ maxTokens: 4000 }))
+    expect(mRenderCatalog).not.toHaveBeenCalled()
     expect(opts.systemPrompt ?? "").not.toContain("manual body")
     expect(opts.allowedTools ?? []).not.toContain("Bash")
     // The loader is on for the chart and diagram skills the resident prompt
@@ -3636,7 +3622,10 @@ describe("resolveSendOptions — character + skills", () => {
     mRecordUsage.mockRejectedValueOnce(new Error("dexie down"))
     mRender.mockReturnValueOnce("body")
 
-    await expect(resolveSendOptions({ character: ch })).resolves.toBeDefined()
+    await expect(
+      resolveSendOptions({ character: ch, turnId: "turn-dexie-down" })
+    ).resolves.toBeDefined()
+    expect(mRecordUsage).toHaveBeenCalled()
   })
 
   it("loads the recorder's trial skill by id, past the enabled-status filter", async () => {
@@ -3667,22 +3656,15 @@ describe("resolveSendOptions — character + skills", () => {
       { id: "rec-1", name: "Recorded", content: "body", allowedTools: [] } as unknown as Skill,
     ])
 
-    await resolveSendOptions({
+    const opts = await resolveSendOptions({
       character: ch,
       session: makeSession({ id: "s1", trialSkillId: "rec-1" }),
     })
 
-    // Trial skills are explicit for the turn and delivered whole outside the
-    // 4,000-token implicit ceiling, while the character's skills are withheld.
-    expect(mRender).toHaveBeenCalledWith([expect.objectContaining({ id: "rec-1" })])
-    expect(mRender).toHaveBeenCalledWith([], expect.objectContaining({ maxTokens: 4000 }))
-    expect(mRender).not.toHaveBeenCalledWith(
-      expect.arrayContaining([expect.objectContaining({ id: "sk1" })])
-    )
-    expect(mRender).not.toHaveBeenCalledWith(
-      expect.arrayContaining([expect.objectContaining({ id: "sk1" })]),
-      expect.anything()
-    )
+    expect(opts.systemPrompt).toContain("## Recorded\n\nbody")
+    expect(opts.systemPrompt).not.toContain("other body")
+    // Nothing is left for the block the agent's own skills share.
+    expect(mRender).not.toHaveBeenCalled()
   })
 
   it("injects nothing when the trial skill row has gone", async () => {
@@ -3737,15 +3719,26 @@ describe("resolveSendOptions — character + skills", () => {
     expect(mListSkills).toHaveBeenCalledWith(["sk2"], { projectId: null })
   })
 
-  it("calls recordSkillUsage on the merged ephemeral + character set", async () => {
+  it("counts the skills a turn delivers once, however often its options are resolved", async () => {
     const ch = makeChar({ id: "c1", skillIds: ["sk1"] })
-    mListSkills.mockResolvedValueOnce([
+    mListSkills.mockResolvedValue([
       { id: "sk1", name: "A", content: "x" } as unknown as Skill,
       { id: "sk2", name: "B", content: "y" } as unknown as Skill,
     ])
-    mRender.mockReturnValueOnce("rendered")
-    await resolveSendOptions({ character: ch, ephemeralSkillIds: ["sk2"] })
-    expect(mRecordUsage).toHaveBeenCalledWith(["sk1", "sk2"])
+    mRender.mockReturnValue("rendered")
+    const turn = {
+      character: ch,
+      session: makeSession({ id: "counted" }),
+      ephemeralSkillIds: ["sk2"],
+    }
+    // A status preview resolves the same options and sends nothing.
+    await resolveSendOptions(turn)
+    expect(mRecordUsage).not.toHaveBeenCalled()
+    await resolveSendOptions({ ...turn, turnId: "turn-1" })
+    await resolveSendOptions({ ...turn, turnId: "turn-1" })
+    expect(mRecordUsage.mock.calls).toEqual([[["sk2", "sk1"]]])
+    await resolveSendOptions({ ...turn, turnId: "turn-2" })
+    expect(mRecordUsage).toHaveBeenCalledTimes(2)
   })
 
   it("union-merges allowed tools across character + skills + active mode", async () => {
@@ -5409,13 +5402,24 @@ describe("resolveSendOptions — unified built-in Skill delivery", () => {
     const available = await resolveSendOptions({
       session: makeSession({ id: "chart-session" }),
       skillIntents: ["chart"],
+      skillRenderMode: "hybrid",
     })
     expect(available.appendSystemPrompt).toContain("## Contextual skills")
     expect(available.appendSystemPrompt).toContain("Chart Design")
+    expect(toolNames(available)).toContain("load_skill")
+
+    // A run that names no render mode brings no loader, so it lists nothing to load.
+    const unlisted = await resolveSendOptions({
+      session: makeSession({ id: "chart-no-loader" }),
+      skillIntents: ["chart"],
+    })
+    expect(toolNames(unlisted)).not.toContain("load_skill")
+    expect(unlisted.appendSystemPrompt ?? "").not.toContain("## Contextual skills")
 
     const unavailable = await resolveSendOptions({
       session: makeSession({ id: "chart-disabled" }),
       skillIntents: ["chart"],
+      skillRenderMode: "hybrid",
       appSettings: { artifacts: { agentAuthoring: false, autoCreate: false } } as AppSettings,
     })
     expect(unavailable.appendSystemPrompt ?? "").not.toContain("Chart Design")
@@ -5901,12 +5905,13 @@ describe("resolveSendOptions — AI SDK direct threads", () => {
     mListSkills.mockResolvedValueOnce([
       { id: "attached", slug: "attached", name: "Attached", content: "A long manual" } as Skill,
     ])
-    mListSkillResources.mockResolvedValueOnce([{ id: "r1", content: "Attached guide" }])
+    jest.mocked(listSkillIdsWithResources).mockResolvedValueOnce(new Set(["attached"]))
     mRenderCatalog.mockReturnValueOnce("CATALOG: attached")
     const opts = await resolveSendOptions({
       ...minimal,
       ephemeralSkillIds: ["attached"],
       skillRenderMode: "hybrid",
+      turnId: "turn-minimal",
     })
     expect(opts.appendSystemPrompt).toContain("CATALOG: attached")
     expect([opts.systemPrompt, opts.appendSystemPrompt].join(" ")).not.toMatch(
@@ -9989,14 +9994,15 @@ describe("plugin conversion skill tools", () => {
   })
 
   it("surfaces inspect/apply when the prompt skill is active in a desktop workspace", async () => {
-    mListSkills.mockResolvedValueOnce([
-      {
-        id: "skill_builtin_plugin_conversion",
-        canonicalId: "builtin:plugin-conversion",
-        name: "Plugin conversion",
-        content: "Inspect before applying.",
-      } as unknown as Skill,
-    ])
+    const conversion = {
+      id: "skill_builtin_plugin_conversion",
+      canonicalId: "builtin:plugin-conversion",
+      name: "Plugin conversion",
+      content: "Inspect before applying.",
+      status: "enabled",
+    } as unknown as Skill
+    mListSkills.mockResolvedValueOnce([conversion])
+    mListSkillsByIds.mockResolvedValueOnce([conversion])
     const opts = await resolveSendOptions({
       character: makeChar({ id: "c1", disablePluginTools: true }),
       activeProject: makeProject([{ path: "/work/project", isPrimary: true }]),
@@ -10043,7 +10049,7 @@ describe("plugin conversion skill tools", () => {
       } as unknown as Skill,
     ])
     const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1" }),
+      character: makeChar({ id: "c1", skillIds: ["skill_builtin_plugin_conversion"] }),
       session: makeSession({
         id: "s1",
         platformBinding: {
@@ -10054,7 +10060,6 @@ describe("plugin conversion skill tools", () => {
         },
       }),
       activeProject: makeProject([{ path: "/work/project", isPrimary: true }]),
-      ephemeralSkillIds: ["skill_builtin_plugin_conversion"],
     })
 
     expect(toolNames(opts)).not.toContain("plugin_conversion_inspect")
@@ -10108,83 +10113,51 @@ describe("anthropic-managed (container) skills", () => {
       registry.clearTeamDispatchContext("s1")
     }
   })
-  it("warns and does NOT set containerSkillIds — the SDK cannot attach uploaded skill_ids", async () => {
-    const char = makeChar({ id: "c1", pluginSkillIds: ["plg-managed"] })
-    mResolveSkillsForCharacter.mockResolvedValue([
-      {
-        id: "plg-managed",
-        name: "Managed",
-        description: "",
-        source: "plugin",
-        containerSkillId: "sk-1",
-        containerSkillVersion: "1.0.0",
-      },
-    ])
-    mExtractContainerSkillIds.mockReturnValue([{ skill_id: "sk-1", version: "1.0.0" }])
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-
-    const opts = await resolveSendOptions({ character: char })
-
-    // The dead-drop is gone: the field is never populated…
-    expect(opts.containerSkillIds).toBeUndefined()
-    // …and the user is told the managed skill won't run (named explicitly).
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("cannot be attached"))
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("sk-1"))
-
-    warn.mockRestore()
-  })
-
-  it("forwards explicit selection to plugin skill resolution", async () => {
-    mResolveSkillsForCharacter.mockResolvedValue([])
-    mExtractContainerSkillIds.mockReturnValue([])
-    await resolveSendOptions({
-      character: makeChar({ id: "c1", pluginSkillIds: ["restricted"] }),
-      ephemeralSkillIds: ["restricted"],
+  it("says so when one of the agent's own skills is managed, and never sets containerSkillIds", async () => {
+    registerSkill("plg-managed", {
+      id: "plg-managed",
+      name: "Managed",
+      description: "",
+      source: { kind: "anthropic-managed", containerSkillId: "sk-1", version: "1.0.0" },
     })
-    expect(mResolveSkillsForCharacter).toHaveBeenCalledWith(["restricted"], expect.anything(), [
-      "restricted",
-    ])
+    const warn = jest.spyOn(loggers.app, "warn").mockImplementation(() => {})
+    try {
+      const opts = await resolveSendOptions({
+        character: makeChar({ id: "c1", pluginSkillIds: ["plg-managed"] }),
+      })
+      expect(opts.containerSkillIds).toBeUndefined()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("cannot be attached"), {
+        skillId: "plg-managed",
+      })
+    } finally {
+      warn.mockRestore()
+      unregisterSkillById("plg-managed")
+    }
   })
 
-  it("resolves an explicitly selected plugin skill without character attachment", async () => {
-    const { registerSkill, unregisterSkillById } =
-      await import("@/lib/plugin/registries/skill-registry")
+  it("delivers an explicit-only plugin skill once it is picked, attached to the agent or not", async () => {
     registerSkill("restricted", {
       id: "restricted",
       name: "Restricted",
       description: "",
       invocationPolicy: "explicit",
-      source: { kind: "inline", markdown: "body" },
+      source: { kind: "inline", markdown: "RESTRICTED_BODY" },
     })
     try {
-      mResolveSkillsForCharacter.mockResolvedValue([])
-      mExtractContainerSkillIds.mockReturnValue([])
-      await resolveSendOptions({
-        character: makeChar({ id: "c1" }),
-        ephemeralSkillIds: ["restricted"],
+      const own = await resolveSendOptions({
+        character: makeChar({ id: "c1", pluginSkillIds: ["restricted"] }),
       })
-      expect(mResolveSkillsForCharacter).toHaveBeenCalledWith(["restricted"], expect.anything(), [
-        "restricted",
-      ])
+      expect(own.systemPrompt ?? "").not.toContain("RESTRICTED_BODY")
+      for (const pluginSkillIds of [["restricted"], undefined]) {
+        const opts = await resolveSendOptions({
+          character: makeChar({ id: "c1", ...(pluginSkillIds ? { pluginSkillIds } : {}) }),
+          ephemeralSkillIds: ["restricted"],
+        })
+        expect(opts.systemPrompt).toContain("RESTRICTED_BODY")
+      }
     } finally {
       unregisterSkillById("restricted")
     }
-  })
-
-  it("does not warn when no managed skills are resolved", async () => {
-    const char = makeChar({ id: "c1", pluginSkillIds: ["plg-inline"] })
-    mResolveSkillsForCharacter.mockResolvedValue([
-      { id: "plg-inline", name: "Inline", description: "", source: "plugin", body: "do things" },
-    ])
-    mExtractContainerSkillIds.mockReturnValue([])
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-
-    const opts = await resolveSendOptions({ character: char })
-
-    expect(opts.containerSkillIds).toBeUndefined()
-    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("cannot be attached"))
-
-    warn.mockRestore()
   })
 })
 
@@ -11234,6 +11207,7 @@ describe("resolveSendOptions — capability grants", () => {
   })
 
   it("joins added skills to the character's set and honours removals", async () => {
+    mListSkills.mockResolvedValueOnce([{ id: "report", name: "Report", content: "body" } as Skill])
     await resolveSendOptions({
       character: makeChar({ skillIds: ["keep", "drop"] }),
       capabilityGrants: [grant({ skills: { add: ["report"], remove: ["drop"] } })],
@@ -12034,6 +12008,7 @@ it("keeps dynamicSystemPrompt as the suffix of appendSystemPrompt when contextua
         coordinator: { enabled: true },
       },
       skillIntents: ["chart"],
+      skillRenderMode: "hybrid",
     })
     expect(opts.appendSystemPrompt).toContain("## Contextual skills")
     expect(opts.dynamicSystemPrompt).toBeTruthy()
@@ -12126,37 +12101,34 @@ describe("Wave 3 — Subagent MCP isolation, read-only pruning, glob patterns, a
 
 describe("Wave 4 — Plugin skill unification (F12), context: fork (Q9), and script materialization (Q10)", () => {
   it("routes plugin skills through disabledSkillIds and hybrid progressive disclosure (F12)", async () => {
-    mResolveSkillsForCharacter.mockResolvedValue([
-      {
-        id: "plg-guide",
-        name: "Plugin Guide",
-        description: "Guides plugin work",
-        source: "plugin",
-        body: "SECRET_PLUGIN_BODY_NOT_INLINED",
-      },
-    ])
-    mExtractContainerSkillIds.mockReturnValue([])
-
-    const optsDisabled = await resolveSendOptions({
-      character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
-      session: makeSession({ id: "s-plg-disabled", disabledSkillIds: ["plg-guide"] }),
-      skillRenderMode: "full",
+    registerSkill("plg-guide", {
+      id: "plg-guide",
+      name: "Plugin Guide",
+      description: "Guides plugin work",
+      source: { kind: "inline", markdown: "SECRET_PLUGIN_BODY_NOT_INLINED" },
     })
-    expect(mResolveSkillsForCharacter).toHaveBeenCalledWith([], expect.anything(), [])
-    expect(optsDisabled.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
+    try {
+      const optsDisabled = await resolveSendOptions({
+        character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
+        session: makeSession({ id: "s-plg-disabled", disabledSkillIds: ["plg-guide"] }),
+        skillRenderMode: "full",
+      })
+      expect(optsDisabled.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
 
-    mResolveSkillsForCharacter.mockClear()
-    mRenderCatalog.mockImplementation((list: Skill[]) =>
-      list.map((s) => `- ${s.id}: ${s.name}`).join("\n")
-    )
-    const optsHybrid = await resolveSendOptions({
-      character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
-      session: makeSession({ id: "s-plg-hybrid" }),
-      skillRenderMode: "hybrid",
-    })
-    expect(optsHybrid.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
-    expect(optsHybrid.systemPrompt ?? "").toContain("Plugin Guide")
-    expect(optsHybrid.pluginTools?.map((t) => t.name)).toContain("load_skill")
+      mRenderCatalog.mockImplementation((list: Skill[]) =>
+        list.map((s) => `- ${s.id}: ${s.name}`).join("\n")
+      )
+      const optsHybrid = await resolveSendOptions({
+        character: makeChar({ id: "c1", pluginSkillIds: ["plg-guide"] }),
+        session: makeSession({ id: "s-plg-hybrid" }),
+        skillRenderMode: "hybrid",
+      })
+      expect(optsHybrid.systemPrompt ?? "").not.toContain("SECRET_PLUGIN_BODY_NOT_INLINED")
+      expect(optsHybrid.systemPrompt ?? "").toContain("Plugin Guide")
+      expect(optsHybrid.pluginTools?.map((t) => t.name)).toContain("load_skill")
+    } finally {
+      unregisterSkillById("plg-guide")
+    }
   })
 
   it("renders explicit context: fork skills as compact fork directives and exposes load_skill even in full mode (Q9)", async () => {

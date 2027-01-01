@@ -7,6 +7,7 @@ import {
   getResource,
   listResourcesByKind,
   listResourcesForSkill,
+  listSkillIdsWithResources,
   replaceResourcesForSkill,
   updateResource,
 } from "./skill-resources"
@@ -21,6 +22,37 @@ beforeEach(async () => {
   await getDb().skillResources.clear()
 })
 afterAll(dbFixture.dispose)
+
+describe("listSkillIdsWithResources", () => {
+  it("answers for many skills from the index, without reading a file", async () => {
+    for (const path of ["references/a.md", "references/b.md"])
+      await createResource({
+        skillId: "has-files",
+        kind: "reference",
+        name: path,
+        path,
+        content: "x",
+      })
+    await createResource({
+      skillId: "not-asked",
+      kind: "reference",
+      name: "c",
+      path: "references/c.md",
+      content: "x",
+    })
+    const read = jest.fn((row: unknown) => row)
+    getDb().skillResources.hook("reading", read)
+    try {
+      await expect(listSkillIdsWithResources(["has-files", "none"])).resolves.toEqual(
+        new Set(["has-files"])
+      )
+      await expect(listSkillIdsWithResources([])).resolves.toEqual(new Set())
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      getDb().skillResources.hook("reading").unsubscribe(read)
+    }
+  })
+})
 
 describe("createResource", () => {
   it("stamps id/timestamps and computes size for utf-8 content", async () => {

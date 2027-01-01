@@ -88,7 +88,9 @@ export function resolveAgentBuilderToolDeps(): AgentBuilderToolDeps {
       ])
       return {
         skills: skills.map((s) => ({ id: s.id, name: s.name, description: s.description })),
-        pluginSkills: selectPluginSkills(listSkillEntries(), "character"),
+        pluginSkills: selectPluginSkills(listSkillEntries(), "character").filter(
+          (skill) => !skill.unavailable
+        ),
         mcpServers: mcpServers.map((m) => ({
           id: m.id,
           name: m.name,

@@ -17,6 +17,8 @@ import {
   getSkillLoadForkState,
   loadSkillForSession,
   loadSkillResourceForSession,
+  markSkillDelivered,
+  type RuntimeLoaderDeps,
   type SkillLoadScope,
 } from "@/lib/skills/runtime-loader"
 import type { Skill } from "@cognia/agent-config-types"
@@ -81,7 +83,6 @@ export function buildSkillManifestEntries(): SkillBuiltinManifestEntry[] {
  * validates every requested id against the active session scope.
  */
 export function buildProgressiveSkillManifestEntries(
-  _available: Array<{ id: string; slug?: string; name: string; description?: string }>,
   includeResourceLoader: boolean
 ): SkillBuiltinManifestEntry[] {
   const entries: SkillBuiltinManifestEntry[] = [
@@ -162,26 +163,38 @@ export type ForkSkillRunner = (
 ) => Promise<{ ok: true; text: string; runId?: string } | { ok: false; error: string }>
 
 export interface SkillToolRunDeps {
-  listSkillResources?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["listResources"]
-  recordSkillUsage?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["recordUsage"]
-  materializeSkill?: import("@/lib/skills/runtime-loader").RuntimeLoaderDeps["materializeSkill"]
+  listSkillResources?: RuntimeLoaderDeps["listResources"]
+  recordSkillUsage?: RuntimeLoaderDeps["recordUsage"]
+  materializeSkill?: RuntimeLoaderDeps["materializeSkill"]
   /** Runs a `context: fork` skill inside an isolated subagent and returns only its final output. */
   forkSkill?: ForkSkillRunner
 }
 
+type LoadedSkill = Extract<Awaited<ReturnType<typeof loadSkillForSession>>, { ok: true }>
+
+/**
+ * What the model gets for a loaded skill: the rendered text once. The stored
+ * row repeats the body, and the text already lists the files.
+ */
+export function loadedSkillToolResult(loaded: LoadedSkill, input?: string) {
+  return {
+    ok: true as const,
+    skillId: loaded.skill.id,
+    skillName: loaded.skill.name,
+    content: input?.trim()
+      ? `${loaded.content}\n\nCaller-provided input:\n${input}`
+      : loaded.content,
+    ...(loaded.baseDir ? { baseDir: loaded.baseDir } : {}),
+  }
+}
+
 async function resolveLoadedOrForkedSkill(
   loaderScope: string | SkillLoadScope,
-  loaded: Extract<Awaited<ReturnType<typeof loadSkillForSession>>, { ok: true }>,
+  loaded: LoadedSkill,
   inputText: string | undefined,
   deps: SkillToolRunDeps
 ): Promise<unknown> {
-  if (loaded.skill?.context !== "fork") {
-    const inputNote =
-      typeof inputText === "string" && inputText.trim().length > 0
-        ? `\n\nCaller-provided input:\n${inputText}`
-        : ""
-    return inputNote ? { ...loaded, content: loaded.content + inputNote } : loaded
-  }
+  if (loaded.skill.context !== "fork") return loadedSkillToolResult(loaded, inputText)
   const { forkDepth, forkChain } = getSkillLoadForkState(loaderScope)
   if (forkChain.includes(loaded.skill.id)) {
     return {
@@ -222,6 +235,7 @@ async function resolveLoadedOrForkedSkill(
   if (!forked.ok) {
     return { ok: false, code: "fork_failed", error: forked.error }
   }
+  await markSkillDelivered(sessionId, loaded.skill.id, { recordUsage: deps.recordSkillUsage })
   return {
     ok: true,
     forked: true,
@@ -248,16 +262,11 @@ export async function runSkillBuiltinTool(
     context?.turnId !== undefined || context?.attemptId !== undefined
       ? (context ?? { sessionId: "" })
       : (context?.sessionId ?? "")
-  const runtimeDeps =
-    deps.listSkillResources || deps.materializeSkill
-      ? {
-          listResources:
-            deps.listSkillResources ??
-            (await import("@/lib/skills/runtime-loader")).listRuntimeResources,
-          recordUsage: deps.recordSkillUsage ?? (async () => undefined),
-          ...(deps.materializeSkill ? { materializeSkill: deps.materializeSkill } : {}),
-        }
-      : undefined
+  const runtimeDeps: RuntimeLoaderDeps = {
+    listResources: deps.listSkillResources,
+    recordUsage: deps.recordSkillUsage,
+    materializeSkill: deps.materializeSkill,
+  }
   if (name === LOAD_SKILL_TOOL_NAME) {
     const skillId = String(args.skill_id ?? "").trim()
     if (!skillId) return { ok: false, code: "invalid_args", error: "skill_id is required." }

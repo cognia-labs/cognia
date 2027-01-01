@@ -1,6 +1,7 @@
 import { BUILT_IN_SKILL_CATALOG } from "./built-in-catalog"
 import {
   BUILT_IN_CAPABILITY_RUNTIME_KEYS,
+  builtInCatalogRow,
   builtInDescriptorSkill,
   resolveSkillDelivery,
 } from "./delivery"
@@ -189,6 +190,14 @@ describe("resolveSkillDelivery", () => {
         expect(BUILT_IN_CAPABILITY_RUNTIME_KEYS[requirement.capability]).toBeDefined()
       }
     }
+  })
+
+  it("lists a built-in without opening its body, and reads it on demand", async () => {
+    const [resolved] = resolveSkillDelivery({ explicitSkillIds: ["hatch-pet"] }).catalog
+    const row = builtInCatalogRow(resolved!)
+    expect(row).toMatchObject({ id: "skill_builtin_hatch_pet", slug: "hatch-pet" })
+    expect(row).not.toHaveProperty("content")
+    await expect(row.readContent()).resolves.toBe((await builtInDescriptorSkill(resolved!)).content)
   })
 
   it("projects a generated descriptor into the legacy scoped-loader shape", async () => {

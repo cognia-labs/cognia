@@ -172,7 +172,7 @@ describe("createCliContextAssembler — session context", () => {
   it("carries the resolver's injected resource scope without treating it as a user-selected skill", async () => {
     const scope = {
       allowedSkillIds: ["skill_builtin_workflow_authoring"],
-      explicitSkillIds: [],
+      deliveredSkillIds: [],
       allowDisabledSkillIds: [],
     }
     const assembler = makeAssembler({
@@ -201,7 +201,7 @@ describe("createCliContextAssembler — session context", () => {
               "skill_builtin_workflow_authoring",
               ...(withCatalog ? ["skill_builtin_ocr_extraction"] : []),
             ],
-            explicitSkillIds: [],
+            deliveredSkillIds: [],
             allowDisabledSkillIds: [],
           })
           return { model: "m", provider: "openai" } as SendOptions
