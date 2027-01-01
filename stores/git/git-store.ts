@@ -19,12 +19,16 @@ import type {
   GitCommit,
   GitConflict,
   GitDiff,
+  GitFileChange,
+  GitHeadExpectation,
+  GitRepoSnapshot,
   GitRepoState,
   GitStashEntry,
   GitStatus,
   GitStatusGroup,
 } from "@cognia/plugin-contract/types/git/index"
-import { isWorkingDiffKey } from "@cognia/plugin-contract/types/git/index"
+import { conflictId, type ConflictChoice } from "@/lib/git/conflict-merge"
+import { fileDiffKey, isWorkingDiffKey } from "@cognia/plugin-contract/types/git/index"
 
 /** In-flight operation keys (drive spinners + disable buttons). */
 export type GitOp =
@@ -48,6 +52,18 @@ export type GitOp =
   | "reset"
   | "sequence"
   | "ignore"
+
+/** One operation that has started and not finished, on the repository it runs in. */
+export interface RunningGitOp {
+  id: string
+  op: GitOp
+  rootDir: string
+}
+
+/** The commit an amend replaces, as it was when amending was chosen. */
+export interface AmendTarget extends GitHeadExpectation {
+  rootDir: string
+}
 
 export type TimelineScope = "repo" | "file"
 
@@ -74,11 +90,11 @@ const TRANSIENT_REPO_RESET = {
   branches: [] as GitBranch[],
   stashes: [] as GitStashEntry[],
   conflicts: [] as GitConflict[],
-  activeConflictPath: null,
   worktrees: [] as GitWorktree[],
   stackParents: [] as Array<[string, string]>,
   timelineRepo: [] as GitCommit[],
   timelineFile: [] as GitCommit[],
+  amendTarget: null,
   lastError: null,
 }
 
@@ -106,8 +122,9 @@ const DEFAULT_EXPANDED: Record<GitStatusGroup, boolean> = {
   changes: true,
 }
 
-function emptyOps(): Record<GitOp, boolean> {
-  return {
+/** The busy flags of one repository: what is running in another is not its business. */
+function opsFor(rootDir: string | null, running: readonly RunningGitOp[]): Record<GitOp, boolean> {
+  const ops: Record<GitOp, boolean> = {
     status: false,
     init: false,
     commit: false,
@@ -129,6 +146,29 @@ function emptyOps(): Record<GitOp, boolean> {
     sequence: false,
     ignore: false,
   }
+  for (const entry of running) if (entry.rootDir === rootDir) ops[entry.op] = true
+  return ops
+}
+
+let opSequence = 0
+
+function sameConflicts(a: readonly GitConflict[], b: readonly GitConflict[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((one, index) => {
+      const other = b[index]
+      return one.path === other.path && conflictId(one) === conflictId(other)
+    })
+  )
+}
+
+/** The record with one draft set or, for `null`, taken out. */
+function withDraft<T>(drafts: Record<string, T>, key: string, draft: T | null): Record<string, T> {
+  if (draft !== null) return { ...drafts, [key]: draft }
+  if (!(key in drafts)) return drafts
+  const next = { ...drafts }
+  delete next[key]
+  return next
 }
 
 /**
@@ -154,15 +194,71 @@ function sameWorktrees(a: readonly GitWorktree[], b: readonly GitWorktree[]): bo
   })
 }
 
+function sameChange(a: GitFileChange, b: GitFileChange): boolean {
+  return (
+    a.path === b.path &&
+    a.origPath === b.origPath &&
+    a.status === b.status &&
+    a.staged === b.staged &&
+    a.group === b.group &&
+    a.stamp === b.stamp
+  )
+}
+
+function sameChanges(a: readonly GitFileChange[], b: readonly GitFileChange[]): boolean {
+  return a.length === b.length && a.every((change, index) => sameChange(change, b[index]))
+}
+
 /**
- * The diff cache minus every working-tree and staged entry, or `null` when
- * there is none to drop (so the caller can keep the cache's identity).
+ * Whether two reads of the working tree say the same. A row without a stamp
+ * cannot promise that its file is untouched, so it always counts as news.
  */
-function withoutWorkingDiffs(
+function sameStatus(a: GitStatus, b: GitStatus): boolean {
+  return (
+    a.branch === b.branch &&
+    a.headOid === b.headOid &&
+    a.upstream === b.upstream &&
+    a.upstreamOid === b.upstreamOid &&
+    a.publishRemote === b.publishRemote &&
+    a.ahead === b.ahead &&
+    a.behind === b.behind &&
+    a.isRebasing === b.isRebasing &&
+    a.isMerging === b.isMerging &&
+    b.merge.length === 0 &&
+    sameChanges(a.staged, b.staged) &&
+    sameChanges(a.changes, b.changes) &&
+    a.merge.length === 0 &&
+    [...b.staged, ...b.changes].every((change) => change.stamp !== undefined)
+  )
+}
+
+/** The cached diffs a row still vouches for: same row, same stamp, before and after. */
+function vouchedDiffKeys(before: GitStatus | null, after: GitStatus | null): Set<string> {
+  const keys = new Set<string>()
+  if (!before || !after) return keys
+  for (const group of ["staged", "changes"] as const) {
+    const previous = new Map(before[group].map((change) => [change.path, change]))
+    for (const change of after[group]) {
+      const old = previous.get(change.path)
+      if (old && change.stamp !== undefined && sameChange(old, change)) {
+        keys.add(fileDiffKey(change.path, group === "staged"))
+      }
+    }
+  }
+  return keys
+}
+
+/**
+ * The diff cache minus the working-tree and staged entries whose file may have
+ * changed, or `null` when there is none to drop (so the caller can keep the
+ * cache's identity).
+ */
+function withoutOutdatedDiffs(
   cache: Record<string, GitDiff>,
-  order: string[]
+  order: string[],
+  vouched: ReadonlySet<string>
 ): { diffCache: Record<string, GitDiff>; diffCacheOrder: string[] } | null {
-  const kept = order.filter((key) => !isWorkingDiffKey(key))
+  const kept = order.filter((key) => !isWorkingDiffKey(key) || vouched.has(key))
   if (kept.length === order.length) return null
   const diffCache: Record<string, GitDiff> = {}
   for (const key of kept) {
@@ -178,7 +274,19 @@ export interface DiffEditDraft {
   base: string
 }
 
-/** Store key for {@link GitState.diffEdits}. */
+/** A resolution somebody is working on. */
+export interface ConflictDraft {
+  /** `conflictId` it was made for. The path can conflict again with other content. */
+  conflict: string
+  /** What was picked, by conflict index. */
+  choices: Record<number, ConflictChoice>
+  /** The whole file, once it is being written by hand. */
+  text: string | null
+  /** Text written for an earlier conflict at this path. Never applied, only kept to copy. */
+  earlier: string | null
+}
+
+/** Store key for {@link GitState.diffEdits} and {@link GitState.conflictDrafts}. */
 export function diffEditKey(rootDir: string, path: string): string {
   return `${rootDir}\u0000${path}`
 }
@@ -216,15 +324,26 @@ export interface GitState {
    */
   diffEdits: Record<string, DiffEditDraft>
 
+  // --- conflicts being resolved ---
+  /**
+   * Keyed by `diffEditKey(rootDir, path)`. In memory only, like `diffEdits`:
+   * looking at another file must not lose half a resolution.
+   */
+  conflictDrafts: Record<string, ConflictDraft>
+
   // --- commit box ---
   commitDraft: Record<string, string> // rootDir -> message (persisted)
-  commitAmend: boolean // transient — never carried across reloads
+  /**
+   * The commit an amend replaces, or `null` when committing normally. Cleared
+   * as soon as the repository is on another branch or commit: amending is a
+   * choice about one commit, and the message kept in the box is not.
+   */
+  amendTarget: AmendTarget | null
 
   // --- branch / stash / conflicts ---
   branches: GitBranch[]
   stashes: GitStashEntry[]
   conflicts: GitConflict[]
-  activeConflictPath: string | null
 
   // --- worktrees / stacks ---
   /**
@@ -248,6 +367,9 @@ export interface GitState {
   timelineScope: TimelineScope // persisted
 
   // --- ops / errors ---
+  /** Every operation in flight, in any repository. */
+  running: RunningGitOp[]
+  /** What is running in `rootDir`. */
   ops: Record<GitOp, boolean>
   lastError: { op: GitOp; message: string } | null
 
@@ -265,6 +387,8 @@ export interface GitState {
   pinnedRoot: string | null
   setPinnedRoot: (rootDir: string | null) => void
   setRepoState: (state: GitRepoState | null) => void
+  /** Write one read of the repository, or clear it all with `null`. */
+  applySnapshot: (snapshot: GitRepoSnapshot | null) => void
   setStatus: (status: GitStatus | null) => void
   setLoadingStatus: (loading: boolean) => void
   setLoadError: (message: string | null) => void
@@ -275,6 +399,7 @@ export interface GitState {
   invalidateDiff: (key: string) => void
   /** Record unsaved diff edits for `key`, or clear them with `null`. */
   setDiffEdit: (key: string, draft: DiffEditDraft | null) => void
+  setConflictDraft: (key: string, draft: ConflictDraft | null) => void
   toggleGroup: (group: GitStatusGroup) => void
   setCommitDraft: (rootDir: string, message: string) => void
   setAmend: (amend: boolean) => void
@@ -283,10 +408,13 @@ export interface GitState {
   setConflicts: (conflicts: GitConflict[]) => void
   setWorktrees: (worktrees: GitWorktree[]) => void
   setStackParents: (pairs: Array<[string, string]>) => void
-  setActiveConflict: (path: string | null) => void
   setTimeline: (scope: TimelineScope, commits: GitCommit[]) => void
   setTimelineScope: (scope: TimelineScope) => void
-  setOp: (op: GitOp, value: boolean) => void
+  /**
+   * Mark an operation as running in `rootDir` until the returned function is
+   * called. Two of a kind may overlap; each only ends itself.
+   */
+  beginOp: (op: GitOp, rootDir: string, id?: string) => () => void
   setError: (op: GitOp, message: string) => void
   clearError: () => void
   reset: () => void
@@ -307,19 +435,20 @@ export const useGitStore = create<GitState>()(
       diffCache: {},
       diffCacheOrder: [],
       diffEdits: {},
+      conflictDrafts: {},
       expandedGroups: { ...DEFAULT_EXPANDED },
       commitDraft: {},
-      commitAmend: false,
+      amendTarget: null,
       branches: [],
       stashes: [],
       conflicts: [],
-      activeConflictPath: null,
       worktrees: [],
       stackParents: [],
       timelineRepo: [],
       timelineFile: [],
       timelineScope: "repo",
-      ops: emptyOps(),
+      running: [],
+      ops: opsFor(null, []),
       lastError: null,
 
       setPinnedRoot: (pinnedRoot) => set({ pinnedRoot }),
@@ -327,23 +456,51 @@ export const useGitStore = create<GitState>()(
       setRootDir: (rootDir) => {
         if (rootDir === get().rootDir) return
         // Switching repos clears all transient backend-derived state.
-        set({
+        set((s) => ({
           ...TRANSIENT_REPO_RESET,
           rootDir,
-          commitAmend: false,
-        })
+          ops: opsFor(rootDir, s.running),
+        }))
       },
 
       setRepoState: (repoState) => set({ repoState }),
+      applySnapshot: (snapshot) => {
+        const store = get()
+        store.setRepoState(snapshot?.repoState ?? null)
+        store.setStatus(snapshot?.status ?? null)
+        store.setBranches(snapshot?.branches ?? [])
+        store.setStashes(snapshot?.stashes ?? [])
+        store.setConflicts(snapshot?.conflicts ?? [])
+        store.setWorktrees(snapshot?.worktrees ?? [])
+        store.setStackParents(snapshot?.stackParents ?? [])
+      },
       // A status write means the working tree or index may have moved: the fs
       // watcher republishes on every relevant write (an agent's edit, an
       // editor save), a mutation refreshes on success, a paired client polls.
       // Working-tree and staged diffs are derived from exactly that state, so
-      // they leave with it; an open `DiffPane` then re-reads its file instead
-      // of showing the diff from before the edit. Commit diffs are immutable
-      // per sha and stay.
+      // those whose row moved leave with it; an open `DiffPane` then re-reads
+      // its file instead of showing the diff from before the edit. Commit
+      // diffs are immutable per sha and stay. A read that found nothing new
+      // changes nothing, so a poll does not fetch the open diff again.
       setStatus: (status) =>
-        set((s) => ({ status, ...withoutWorkingDiffs(s.diffCache, s.diffCacheOrder) })),
+        set((s) => {
+          if (status && s.status && sameStatus(s.status, status)) return s
+          const amend = s.amendTarget
+          const moved =
+            amend !== null &&
+            (status === null ||
+              status.branch !== amend.branch ||
+              (status.headOid ?? null) !== amend.head)
+          return {
+            status,
+            ...(moved ? { amendTarget: null } : {}),
+            ...withoutOutdatedDiffs(
+              s.diffCache,
+              s.diffCacheOrder,
+              vouchedDiffKeys(s.status, status)
+            ),
+          }
+        }),
       setLoadingStatus: (loadingStatus) => set({ loadingStatus }),
       setLoadError: (loadError) => set({ loadError }),
 
@@ -381,13 +538,13 @@ export const useGitStore = create<GitState>()(
 
       setDiffEdit: (key, draft) =>
         set((s) => {
-          if (draft === null) {
-            if (!(key in s.diffEdits)) return s
-            const next = { ...s.diffEdits }
-            delete next[key]
-            return { diffEdits: next }
-          }
-          return { diffEdits: { ...s.diffEdits, [key]: draft } }
+          const diffEdits = withDraft(s.diffEdits, key, draft)
+          return diffEdits === s.diffEdits ? s : { diffEdits }
+        }),
+      setConflictDraft: (key, draft) =>
+        set((s) => {
+          const conflictDrafts = withDraft(s.conflictDrafts, key, draft)
+          return conflictDrafts === s.conflictDrafts ? s : { conflictDrafts }
         }),
 
       setCommitDraft: (rootDir, message) =>
@@ -411,10 +568,19 @@ export const useGitStore = create<GitState>()(
           return { commitDraft }
         }),
 
-      setAmend: (commitAmend) => set({ commitAmend }),
+      setAmend: (amend) =>
+        set((s) => {
+          // Before the first commit there is nothing to amend.
+          const head = s.status?.headOid
+          if (!amend || !s.rootDir || !s.status || !head) return { amendTarget: null }
+          return { amendTarget: { rootDir: s.rootDir, branch: s.status.branch, head } }
+        }),
       setBranches: (branches) => set({ branches }),
       setStashes: (stashes) => set({ stashes }),
-      setConflicts: (conflicts) => set({ conflicts }),
+      // Identity-stable while they are the same conflicts: the resolver lines up
+      // both whole files whenever it is handed another one.
+      setConflicts: (conflicts) =>
+        set((s) => (sameConflicts(s.conflicts, conflicts) ? s : { conflicts })),
       // Identity-stable when nothing moved. Worktrees change orders of
       // magnitude less often than status, and the fs watcher republishes on
       // every relevant write, so without this guard each tick would hand
@@ -422,14 +588,19 @@ export const useGitStore = create<GitState>()(
       setWorktrees: (worktrees) =>
         set((s) => (sameWorktrees(s.worktrees, worktrees) ? s : { worktrees })),
       setStackParents: (stackParents) => set({ stackParents }),
-      setActiveConflict: (activeConflictPath) => set({ activeConflictPath }),
 
       setTimeline: (scope, commits) =>
         set(scope === "repo" ? { timelineRepo: commits } : { timelineFile: commits }),
 
       setTimelineScope: (timelineScope) => set({ timelineScope }),
 
-      setOp: (op, value) => set((s) => ({ ops: { ...s.ops, [op]: value } })),
+      beginOp: (op, rootDir, id = `git-op-${++opSequence}`) => {
+        const change = (running: RunningGitOp[]) =>
+          set((s) => ({ running, ops: opsFor(s.rootDir, running) }))
+        const entry: RunningGitOp = { id, op, rootDir }
+        change([...get().running, entry])
+        return () => change(get().running.filter((other) => other !== entry))
+      },
 
       setError: (op, message) => set({ lastError: { op, message } }),
       clearError: () => set({ lastError: null }),
@@ -437,7 +608,8 @@ export const useGitStore = create<GitState>()(
       reset: () =>
         set({
           ...TRANSIENT_REPO_RESET,
-          ops: emptyOps(),
+          running: [],
+          ops: opsFor(null, []),
         }),
     }),
     {

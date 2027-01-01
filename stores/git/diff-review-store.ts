@@ -63,7 +63,8 @@ interface DiffReviewState {
   /** Drop AI findings from every hunk of a file, keeping human decisions/comments. */
   clearAiFindings: (rootDir: string, reviewKey: string) => void
   getFileDecisions: (rootDir: string, reviewKey: string) => StoredHunkDecision[]
-  clearFile: (rootDir: string, reviewKey: string) => void
+  /** Forget the named hunks of a file; everything said about the others stays. */
+  dropDecisions: (rootDir: string, reviewKey: string, hashes: readonly string[]) => void
 }
 
 /** Upsert one entry (by hash) into a file's decision list, applying a patch. */
@@ -148,10 +149,14 @@ export const useDiffReviewStore = create<DiffReviewState>()(
         getFileDecisions: (rootDir, reviewKey) =>
           get().decisions[diffReviewFileKey(rootDir, reviewKey)] ?? [],
 
-        clearFile: (rootDir, reviewKey) =>
+        dropDecisions: (rootDir, reviewKey, hashes) =>
           set((s) => {
             const key = diffReviewFileKey(rootDir, reviewKey)
-            if (!(key in s.decisions)) return s
+            const list = s.decisions[key]
+            if (!list) return s
+            const left = list.filter((decision) => !hashes.includes(decision.hash))
+            if (left.length === list.length) return s
+            if (left.length > 0) return { decisions: { ...s.decisions, [key]: left } }
             const decisions = { ...s.decisions }
             delete decisions[key]
             return { decisions, order: s.order.filter((k) => k !== key) }

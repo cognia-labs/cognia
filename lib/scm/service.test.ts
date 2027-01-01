@@ -53,16 +53,16 @@ describe("createGitSourceControlService", () => {
     await service.resetVerificationCheckout!("/owned-checkout", "pinned")
     expect(mockCalls).toEqual([
       ["gitReset", ["/owned-checkout", "hard", "pinned"]],
-      ["gitDiscardAll", ["/owned-checkout", true]],
+      ["gitDiscardAll", ["/owned-checkout", true, { disposable: true }]],
     ])
   })
 
   it("delegates repository operations to the routed git wrappers, local or remote target alike", async () => {
     const remote = "git-workspace:eyJ4IjoxfQ"
     await service.status(remote)
-    await service.diffWorking("/repo", "a.ts", true)
+    await service.diffWorking("/repo", "a.ts", true, "old.ts")
     await service.diffRevisions("/repo", "main", "HEAD")
-    await service.diffRevisionFile("/repo", "main", "HEAD", "a.ts")
+    await service.diffRevisionFile("/repo", "main", "HEAD", "a.ts", "old.ts")
     await expect(service.readFileAt("/repo", "main", "a.ts")).resolves.toBe("content")
     await service.readFileAt("/repo", "main", ".cognia/workspace.json", { requireText: true })
     await service.blame("/repo", "a.ts", "abc")
@@ -75,9 +75,9 @@ describe("createGitSourceControlService", () => {
     await service.createBranch("/repo", "agent/x", "HEAD")
     expect(mockCalls).toEqual([
       ["gitStatus", [remote]],
-      ["gitDiffFile", ["/repo", "a.ts", true]],
+      ["gitDiffFile", ["/repo", "a.ts", true, { origPath: "old.ts" }]],
       ["gitDiffRefsFiles", ["/repo", "main", "HEAD"]],
-      ["gitDiffRefsFile", ["/repo", "main", "HEAD", "a.ts"]],
+      ["gitDiffRefsFile", ["/repo", "main", "HEAD", "a.ts", undefined, "old.ts"]],
       ["gitReadBlobAtRef", ["/repo", "main", "a.ts"]],
       [
         "gitReadBlobAtRef",
@@ -96,10 +96,10 @@ describe("createGitSourceControlService", () => {
 
   it("answers repository history and per-file history through one query", async () => {
     await service.history("/repo", { maxCount: 20, skip: 40 })
-    await service.history("/repo", { maxCount: 10, path: "src/a.ts" })
+    await service.history("/repo", { maxCount: 10, skip: 30, path: "src/a.ts" })
     expect(mockCalls).toEqual([
       ["gitLog", ["/repo", 20, 40]],
-      ["gitFileHistory", ["/repo", "src/a.ts", 10]],
+      ["gitFileHistory", ["/repo", "src/a.ts", 10, { skip: 30 }]],
     ])
   })
 

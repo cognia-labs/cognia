@@ -111,16 +111,30 @@ export function replayDecisions(
 }
 
 /**
- * Count stored decisions that could NOT be uniquely remapped onto the current
- * hunks (for a "some decisions couldn't be re-applied" notice).
+ * Stored decisions that could NOT be uniquely remapped onto the current hunks.
+ * They are kept, not dropped: what somebody wrote about a change they have since
+ * edited is theirs to dismiss.
  */
-export function countUnmappedDecisions(
+export function unplacedDecisions(
   stored: StoredHunkDecision[],
   currentHunks: GitHunk[]
-): number {
-  const remapped = replayDecisions(stored, currentHunks)
-  const actionable = stored.filter((s) => s.decision !== "undecided" || s.comment || s.ai)
-  return Math.max(0, actionable.length - remapped.size)
+): StoredHunkDecision[] {
+  const matches = new Map<string, number>()
+  for (const hunk of currentHunks) {
+    const hash = hunkContentHash(hunk)
+    matches.set(hash, (matches.get(hash) ?? 0) + 1)
+  }
+  return stored.filter(
+    (s) => (s.decision !== "undecided" || s.comment || s.ai) && matches.get(s.hash) !== 1
+  )
+}
+
+/**
+ * A hunk that arrived whole. The last hunk of a diff cut for size has no patch:
+ * nothing can be staged, discarded or decided from the part that was sent.
+ */
+export function isWholeHunk(hunk: GitHunk): boolean {
+  return hunk.patch !== ""
 }
 
 /**
@@ -132,6 +146,6 @@ export function selectAcceptedPatches(
   decisions: Map<number, { decision: HunkDecision }>
 ): GitHunk[] {
   return hunks
-    .filter((_h, i) => decisions.get(i)?.decision === "accepted")
+    .filter((h, i) => isWholeHunk(h) && decisions.get(i)?.decision === "accepted")
     .sort((a, b) => b.newStart - a.newStart)
 }

@@ -8,6 +8,10 @@
  * The merge itself names the approved head (`sha`), so GitHub refuses a push
  * that lands between the read and the merge.
  *
+ * GitHub takes no condition on the base, so the pull request is read once more
+ * after a merge. One that was retargeted in between landed somewhere nobody
+ * approved, and that is reported instead of recorded as the approved delivery.
+ *
  * `PUT …/merge` is not idempotent either: a merge whose response was lost
  * looks like a failure, and repeating it fails because the pull request is
  * already merged. The pull request is read again after a failed merge, and a
@@ -47,6 +51,8 @@ export type PullRequestMergeRefusal =
   | "not_mergeable"
   | "checks_required"
   | "merge_queue_required"
+  /** It did merge, into another base than the approved one. */
+  | "merged_elsewhere"
 
 /** The pull request is no longer what was approved; a renewed approval is needed. */
 export class PullRequestMergeRefusedError extends Error {
@@ -133,6 +139,7 @@ function errorStatusAndMessage(error: unknown): { status?: number; message: stri
 
 function refuseMoved(pull: PullState, input: MergePullRequestInput): void {
   if (pull.base?.ref !== input.baseBranch) {
+    if (pull.merged === true) throw mergedElsewhere(pull, input)
     throw new PullRequestMergeRefusedError(
       "base_moved",
       "Delivery target or revision changed; renewed approval required"
@@ -144,6 +151,19 @@ function refuseMoved(pull: PullState, input: MergePullRequestInput): void {
       "Delivery target or revision changed; renewed approval required"
     )
   }
+}
+
+function mergedElsewhere(
+  pull: PullState,
+  input: MergePullRequestInput,
+  mergeSha = pull.merge_commit_sha
+): PullRequestMergeRefusedError {
+  return new PullRequestMergeRefusedError(
+    "merged_elsewhere",
+    `Pull request #${input.number} was merged into ${pull.base?.ref ?? "another branch"}` +
+      `${mergeSha ? ` as ${mergeSha}` : ""}, not into ${input.baseBranch}: ` +
+      "it was retargeted while it was being merged"
+  )
 }
 
 /**
@@ -185,13 +205,22 @@ export async function mergePullRequestAtHead(
       const reason = classifyMergeRefusal(response.status, msg) ?? "not_mergeable"
       throw new PullRequestMergeRefusedError(reason, msg)
     }
-    if (data.sha) return { mergeSha: data.sha, alreadyMerged: false }
-    // GitHub names the merge commit in the answer; read it back if it did not.
-    const after = await readPull(octokit, input)
-    const recorded = mergedAtApprovedHead(after, input)
-    if (!recorded) throw new Error("GitHub merged the pull request without naming the merge commit")
-    return { mergeSha: recorded.mergeSha, alreadyMerged: false }
+    // It landed. Where is what the read-back is for; when that fails, the
+    // answer above still is the merge commit.
+    const after = await readPull(octokit, input).catch((error: unknown) => {
+      if (data.sha) return undefined
+      throw error
+    })
+    if (after && after.base?.ref !== input.baseBranch) {
+      throw mergedElsewhere(after, input, data.sha ?? after.merge_commit_sha)
+    }
+    const mergeSha = data.sha ?? after?.merge_commit_sha
+    if (!mergeSha) throw new Error("GitHub merged the pull request without naming the merge commit")
+    return { mergeSha, alreadyMerged: false }
   } catch (error) {
+    if (error instanceof PullRequestMergeRefusedError && error.reason === "merged_elsewhere") {
+      throw error
+    }
     const after = await readPull(octokit, input).catch(() => undefined)
     const recovered = after ? mergedAtApprovedHead(after, input) : undefined
     if (recovered) return recovered

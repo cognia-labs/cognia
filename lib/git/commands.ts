@@ -7,8 +7,8 @@
  * (invoke) AND on the Capacitor / web-companion transports, where the same
  * camelCase payloads ride `/api/_rpc/git_*` (companion writes additionally
  * need the device's remote-control capability — the server answers 403
- * otherwise). Only on a plain unpaired browser do the wrappers degrade to
- * inert empty results. Exception: `gitWatchStart` / `gitWatchStop` stay
+ * otherwise). On a plain unpaired browser the reads answer empty and the writes
+ * throw. Exception: `gitWatchStart` / `gitWatchStop` stay
  * Tauri-only — the fs watcher lives in Tauri managed state; remote clients
  * get the forwarded `git://status-changed` WS event instead (see events.ts).
  */
@@ -41,12 +41,24 @@ import {
   type GitBranch,
   type GitCommit,
   type GitConflict,
+  type GitConflictStages,
   type GitDefaultBranch,
   type GitDiff,
+  type GitDiscardOutcome,
+  type GitDiscardPreview,
   type GitFileChange,
+  type GitHeadExpectation,
   type GitIdentity,
+  type GitOperationStatus,
+  type GitPendingRestack,
+  type GitPushResult,
+  type GitPushTarget,
+  type GitRecoveryEntry,
+  type GitRecoveryRestoreOutcome,
+  type GitReflogEntry,
   type GitRef,
   type GitRemote,
+  type GitRepoSnapshot,
   type GitRepoState,
   type GitResetMode,
   type GitRestackOutcome,
@@ -73,7 +85,12 @@ interface PendingGitApproval {
 
 const pendingGitApprovals: PendingGitApproval[] = []
 
-function usesRemoteGitHost() {
+/**
+ * Whether Git runs on another machine, whose repositories are reached through
+ * the workspaces it offers and never by a path of this one. True in a paired
+ * browser or phone, and in a desktop app that is connected to another host.
+ */
+export function usesRemoteGitHost(): boolean {
   const target = getRuntimeSnapshot().target
   return target ? target.kind === "companion" : !isTauri() && !isHeadlessHost()
 }
@@ -226,6 +243,17 @@ export function hasGitBridge(): boolean {
 }
 
 /**
+ * A read without a bridge is an empty panel, which is honest. A write without
+ * one has to say so: the caller goes on to report success, or to the next step
+ * of a chain that now builds on nothing.
+ */
+function requireGitBridge(operation: string): void {
+  if (!hasGitBridge()) {
+    throw new Error(`${operation} needs a Git bridge — this client has none.`)
+  }
+}
+
+/**
  * Whether the Source Control *UI* — the panel and the StatusBar branch chip —
  * should be offered. Deliberately narrower than {@link hasGitBridge}: the panel
  * is desktop-only for now. The seam can already reach git over Capacitor and a
@@ -258,13 +286,34 @@ export async function gitIsRepo(repoPath: string): Promise<boolean> {
 
 export async function gitRepoState(repoPath: string): Promise<GitRepoState> {
   if (!hasGitBridge()) return EMPTY_REPO_STATE
-  const state = await transport.call<GitRepoState>("git_repo_state", { repoPath })
+  return addressableRepoState(
+    repoPath,
+    await transport.call<GitRepoState>("git_repo_state", { repoPath })
+  )
+}
+
+/** A paired host answers a path inside the workspace; make it a target again. */
+function addressableRepoState(repoPath: string, state: GitRepoState): GitRepoState {
   const target = parseGitTarget(repoPath)
   if (target.kind !== "remote" || !state.rootDir) return state
-  return {
-    ...state,
-    rootDir: gitTargetFromRemote(target.workspaceId, state.rootDir),
+  return { ...state, rootDir: gitTargetFromRemote(target.workspaceId, state.rootDir) }
+}
+
+/** What the Source Control view shows, in one read. */
+export async function gitSnapshot(repoPath: string): Promise<GitRepoSnapshot> {
+  if (!hasGitBridge()) {
+    return {
+      repoState: EMPTY_REPO_STATE,
+      status: null,
+      branches: [],
+      stashes: [],
+      conflicts: [],
+      worktrees: [],
+      stackParents: [],
+    }
   }
+  const snapshot = await transport.call<GitRepoSnapshot>("git_snapshot", { repoPath })
+  return { ...snapshot, repoState: addressableRepoState(repoPath, snapshot.repoState) }
 }
 
 export async function gitStatus(repoPath: string): Promise<GitStatus> {
@@ -291,11 +340,22 @@ export async function gitDiffFile(
   return { ...diff, language: languageFromPath(diff.path) }
 }
 
-export async function gitDiffCommit(repoPath: string, sha: string, path: string): Promise<GitDiff> {
+/** `origPath` is the name the file had before, when the commit renamed it. */
+export async function gitDiffCommit(
+  repoPath: string,
+  sha: string,
+  path: string,
+  origPath?: string | null
+): Promise<GitDiff> {
   if (!hasGitBridge()) {
     return { path, oldContent: "", newContent: "", hunks: [], isBinary: false, language: null }
   }
-  const diff = await transport.call<GitDiff>("git_diff_commit", { repoPath, sha, path })
+  const diff = await transport.call<GitDiff>("git_diff_commit", {
+    repoPath,
+    sha,
+    path,
+    ...(origPath && origPath !== path ? { origPath } : {}),
+  })
   return { ...diff, language: languageFromPath(diff.path) }
 }
 
@@ -340,10 +400,16 @@ export async function gitDiffRefsFile(
   return { ...diff, language: languageFromPath(diff.path) }
 }
 
-/** Aggregate staged diff (`git diff --cached`) — input for AI commit messages. */
-export async function gitDiffStagedAll(repoPath: string): Promise<string> {
+/**
+ * Aggregate staged diff (`git diff --cached`) — input for AI commit messages.
+ * `maxBytes` stops the Host reading there; an answer that long was cut.
+ */
+export async function gitDiffStagedAll(repoPath: string, maxBytes?: number): Promise<string> {
   if (!hasGitBridge()) return ""
-  return transport.call<string>("git_diff_staged_all", { repoPath })
+  return transport.call<string>("git_diff_staged_all", {
+    repoPath,
+    ...(maxBytes ? { maxBytes } : {}),
+  })
 }
 
 export async function gitLog(
@@ -364,10 +430,17 @@ export async function gitLog(
 export async function gitFileHistory(
   repoPath: string,
   path: string,
-  maxCount: number
+  maxCount: number,
+  page: { skip?: number; startRef?: string } = {}
 ): Promise<GitCommit[]> {
   if (!hasGitBridge()) return []
-  return transport.call<GitCommit[]>("git_file_history", { repoPath, path, maxCount })
+  return transport.call<GitCommit[]>("git_file_history", {
+    repoPath,
+    path,
+    maxCount,
+    ...(page.skip ? { skip: page.skip } : {}),
+    ...(page.startRef ? { startRef: page.startRef } : {}),
+  })
 }
 
 export async function gitRefs(repoPath: string): Promise<GitRef[]> {
@@ -434,7 +507,7 @@ export async function gitStage(
   paths: string[],
   hunkPatch?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Staging")
   await transport.call("git_stage", { repoPath, paths, hunkPatch: hunkPatch ?? null })
 }
 
@@ -443,41 +516,123 @@ export async function gitUnstage(
   paths: string[],
   hunkPatch?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Unstaging")
   await transport.call("git_unstage", { repoPath, paths, hunkPatch: hunkPatch ?? null })
 }
 
+/**
+ * Discard whole files, or one hunk. With `confirmed`, only what was shown is
+ * discarded: a file written since then refuses the whole request.
+ */
 export async function gitDiscard(
   repoPath: string,
   paths: string[],
-  hunkPatch?: string
-): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_discard", { repoPath, paths, hunkPatch: hunkPatch ?? null })
+  options: { hunkPatch?: string; confirmed?: GitDiscardPreview } = {}
+): Promise<GitDiscardOutcome> {
+  requireGitBridge("Discarding changes")
+  return transport.call<GitDiscardOutcome>("git_discard", {
+    repoPath,
+    paths,
+    hunkPatch: options.hunkPatch ?? null,
+    ...(options.confirmed ? { confirmed: options.confirmed } : {}),
+  })
 }
 
+/** What discarding `paths`, or every working-tree change, would touch now. */
+export async function gitDiscardPreview(
+  repoPath: string,
+  paths?: string[]
+): Promise<GitDiscardPreview> {
+  requireGitBridge("Discarding changes")
+  return transport.call<GitDiscardPreview>("git_discard_preview", {
+    repoPath,
+    ...(paths ? { paths } : {}),
+  })
+}
+
+/**
+ * Discard every working-tree change, without anybody having seen the list. For
+ * a caller acting on a checkout of its own; `disposable` is one that is thrown
+ * away afterwards, and keeps nothing to restore.
+ */
 export async function gitDiscardAll(
   repoPath: string,
   includeUntracked: boolean,
-  via?: GitCallTarget
-): Promise<void> {
-  if (!hasGitBridge()) return
-  await gitCall("git_discard_all", { repoPath, includeUntracked }, via)
+  options: { disposable?: boolean; via?: GitCallTarget } = {}
+): Promise<GitDiscardOutcome> {
+  requireGitBridge("Discarding changes")
+  return gitCall<GitDiscardOutcome>(
+    "git_discard_all",
+    { repoPath, includeUntracked, ...(options.disposable ? { disposable: true } : {}) },
+    options.via
+  )
+}
+
+// What a discard, a hard reset or a forced branch delete took away. The Host
+// keeps it for a while (`crates/cognia-git/src/recovery.rs`).
+
+export async function gitRecoveryList(repoPath: string): Promise<GitRecoveryEntry[]> {
+  if (!hasGitBridge()) return []
+  return transport.call<GitRecoveryEntry[]>("git_recovery_list", { repoPath })
+}
+
+/** Where HEAD has been, newest first. */
+export async function gitReflog(repoPath: string, max: number): Promise<GitReflogEntry[]> {
+  if (!hasGitBridge()) return []
+  return transport.call<GitReflogEntry[]>("git_reflog", { repoPath, max })
+}
+
+/**
+ * Put discarded files back, or a dropped stash on the list again (the outcome
+ * then names no files). A path where something else is now is skipped.
+ */
+export async function gitRecoveryRestore(
+  repoPath: string,
+  id: string,
+  paths?: string[]
+): Promise<GitRecoveryRestoreOutcome> {
+  requireGitBridge("Restoring discarded files")
+  return transport.call<GitRecoveryRestoreOutcome>("git_recovery_restore", {
+    repoPath,
+    id,
+    ...(paths ? { paths } : {}),
+  })
+}
+
+export async function gitRecoveryDrop(repoPath: string, id: string): Promise<void> {
+  requireGitBridge("Deleting a recovery entry")
+  await transport.call("git_recovery_drop", { repoPath, id })
 }
 
 export async function gitCommit(
   repoPath: string,
   message: string,
   amend: boolean,
-  signoff: boolean
+  signoff: boolean,
+  expected?: GitHeadExpectation
 ): Promise<string> {
-  if (!hasGitBridge()) return ""
-  return transport.call<string>("git_commit", { repoPath, message, amend, signoff })
+  requireGitBridge("Committing")
+  return transport.call<string>("git_commit", {
+    repoPath,
+    message,
+    amend,
+    signoff,
+    ...(expected ? { expected } : {}),
+  })
 }
 
-export async function gitCheckoutBranch(repoPath: string, name: string): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_checkout_branch", { repoPath, name })
+/** With `detach`, `name` is any commit and no branch is checked out after it. */
+export async function gitCheckoutBranch(
+  repoPath: string,
+  name: string,
+  options: { detach?: boolean } = {}
+): Promise<void> {
+  requireGitBridge("Switching branches")
+  await transport.call("git_checkout_branch", {
+    repoPath,
+    name,
+    ...(options.detach ? { detach: true } : {}),
+  })
 }
 
 export async function gitCreateBranch(
@@ -486,17 +641,23 @@ export async function gitCreateBranch(
   checkout: boolean,
   from?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Creating a branch")
   await transport.call("git_create_branch", { repoPath, name, checkout, from: from ?? null })
 }
 
 export async function gitDeleteBranch(
   repoPath: string,
   name: string,
-  force: boolean
+  force: boolean,
+  expectedOid?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_delete_branch", { repoPath, name, force })
+  requireGitBridge("Deleting a branch")
+  await transport.call("git_delete_branch", {
+    repoPath,
+    name,
+    force,
+    ...(expectedOid ? { expectedOid } : {}),
+  })
 }
 
 export async function gitRenameBranch(
@@ -504,7 +665,7 @@ export async function gitRenameBranch(
   newName: string,
   old?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Renaming a branch")
   await transport.call("git_rename_branch", { repoPath, old: old ?? null, newName })
 }
 
@@ -522,7 +683,7 @@ export async function gitWorktreeAdd(
   baseRef?: string,
   hookContext?: WorktreeHookContext
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Adding a worktree")
   await transport.call("git_worktree_add", {
     repoPath,
     path,
@@ -541,7 +702,7 @@ export async function gitWorktreeRemove(
   hookContext?: WorktreeHookContext,
   expectedBranchOid?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Removing a worktree")
   await transport.call("git_worktree_remove", {
     repoPath,
     path,
@@ -589,7 +750,7 @@ export async function gitWorktreeCommit(
   worktreePath: string,
   message: string
 ): Promise<string | null> {
-  if (!hasGitBridge()) return null
+  requireGitBridge("Committing")
   return transport.call<string | null>("git_worktree_commit", { worktreePath, message })
 }
 
@@ -601,7 +762,7 @@ export async function gitWorktreeCommit(
  * web (no git backend).
  */
 export async function gitWorktreePrune(repoPath: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Pruning worktrees")
   await transport.call("git_worktree_prune", { repoPath })
 }
 
@@ -610,9 +771,9 @@ export async function gitFetch(
   remote?: string,
   prune = false,
   refspec?: string,
-  options: { token?: string } = {}
+  options: { token?: string; operationId?: string } = {}
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Fetching")
   if (options.token && !refspec) throw new Error("A credentialed fetch names the ref it wants")
   await transport.call("git_fetch", {
     repoPath,
@@ -621,22 +782,43 @@ export async function gitFetch(
     ...(refspec ? { refspec } : {}),
     // Exact commit, `refs/pull/N/head` or a branch; host-validated.
     ...(options.token ? { token: options.token } : {}),
+    ...(options.operationId ? { operationId: options.operationId } : {}),
   })
 }
 
 export async function gitPull(
   repoPath: string,
-  options: { remote?: string; branch?: string; rebase?: boolean } = {}
+  options: { remote?: string; branch?: string; rebase?: boolean; operationId?: string } = {}
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Pulling")
   await transport.call("git_pull", {
     repoPath,
     remote: options.remote ?? null,
     branch: options.branch ?? null,
     rebase: options.rebase ?? false,
+    ...(options.operationId ? { operationId: options.operationId } : {}),
   })
 }
 
+/** Where a push would go, by git's own rules, without pushing. */
+export async function gitPushTarget(
+  repoPath: string,
+  options: { remote?: string; branch?: string; setUpstream?: boolean } = {}
+): Promise<GitPushTarget> {
+  requireGitBridge("Pushing")
+  return transport.call<GitPushTarget>("git_push_target", {
+    repoPath,
+    ...(options.remote ? { remote: options.remote } : {}),
+    ...(options.branch ? { branch: options.branch } : {}),
+    ...(options.setUpstream ? { setUpstream: true } : {}),
+  })
+}
+
+/**
+ * Push one branch to one ref. `target` is what {@link gitPushTarget} answered
+ * and the person confirmed: the push goes there and nowhere else, and refuses
+ * with `targetChanged` when the branch or the remote has changed since.
+ */
 export async function gitPush(
   repoPath: string,
   options: {
@@ -645,10 +827,12 @@ export async function gitPush(
     setUpstream?: boolean
     forceWithLease?: boolean
     expectedRemoteOid?: string
+    target?: GitPushTarget
+    operationId?: string
   } = {}
-): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_push", {
+): Promise<GitPushResult> {
+  requireGitBridge("Pushing")
+  return transport.call<GitPushResult>("git_push", {
     repoPath,
     remote: options.remote ?? null,
     branch: options.branch ?? null,
@@ -657,21 +841,48 @@ export async function gitPush(
     ...(options.expectedRemoteOid !== undefined
       ? { expectedRemoteOid: options.expectedRemoteOid }
       : {}),
+    ...(options.target ? { target: options.target } : {}),
+    ...(options.operationId ? { operationId: options.operationId } : {}),
   })
 }
 
-export async function gitSync(repoPath: string): Promise<AheadBehind> {
-  if (!hasGitBridge()) return { ahead: 0, behind: 0 }
-  return transport.call<AheadBehind>("git_sync", { repoPath })
+/** Pull, then push the branch it started on. */
+export async function gitSync(
+  repoPath: string,
+  options: { operationId?: string } = {}
+): Promise<AheadBehind> {
+  requireGitBridge("Syncing")
+  return transport.call<AheadBehind>("git_sync", {
+    repoPath,
+    ...(options.operationId ? { operationId: options.operationId } : {}),
+  })
+}
+
+/** Progress of the fetch, pull, push or sync started with this id; `null` once it ended. */
+export async function gitOperationStatus(
+  repoPath: string,
+  operationId: string
+): Promise<GitOperationStatus | null> {
+  if (!hasGitBridge()) return null
+  return transport.call<GitOperationStatus | null>("git_operation_status", {
+    repoPath,
+    operationId,
+  })
+}
+
+/** Ask it to stop. Its own call then ends, with `cancelled` or what it did. */
+export async function gitOperationCancel(repoPath: string, operationId: string): Promise<boolean> {
+  requireGitBridge("Stopping")
+  return transport.call<boolean>("git_operation_cancel", { repoPath, operationId })
 }
 
 export async function gitRemoteAdd(repoPath: string, name: string, url: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Adding a remote")
   await transport.call("git_remote_add", { repoPath, name, url })
 }
 
 export async function gitRemoteRemove(repoPath: string, name: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Removing a remote")
   await transport.call("git_remote_remove", { repoPath, name })
 }
 
@@ -681,7 +892,7 @@ export async function gitCreateTag(
   message?: string,
   target?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Creating a tag")
   await transport.call("git_create_tag", {
     repoPath,
     name,
@@ -691,12 +902,12 @@ export async function gitCreateTag(
 }
 
 export async function gitDeleteTag(repoPath: string, name: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Deleting a tag")
   await transport.call("git_delete_tag", { repoPath, name })
 }
 
-export async function gitPushTag(repoPath: string, name: string, remote = "origin"): Promise<void> {
-  if (!hasGitBridge()) return
+export async function gitPushTag(repoPath: string, name: string, remote: string): Promise<void> {
+  requireGitBridge("Pushing a tag")
   await transport.call("git_push_tag", { repoPath, remote, name })
 }
 
@@ -704,27 +915,43 @@ export async function gitReset(
   repoPath: string,
   mode: GitResetMode,
   target: string,
-  via?: GitCallTarget
+  options: { expected?: GitHeadExpectation; via?: GitCallTarget } = {}
 ): Promise<void> {
-  if (!hasGitBridge()) return
-  await gitCall("git_reset", { repoPath, mode, target }, via)
+  requireGitBridge("Resetting")
+  await gitCall(
+    "git_reset",
+    { repoPath, mode, target, ...(options.expected ? { expected: options.expected } : {}) },
+    options.via
+  )
+}
+
+/** Which copy goes back: the index, the working tree, or both. */
+export interface GitRestoreTarget {
+  staged?: boolean
+  worktree?: boolean
+  source?: string
 }
 
 export async function gitRestore(
   repoPath: string,
   paths: string[],
-  staged = false,
-  source?: string
+  { staged = false, worktree = !staged, source }: GitRestoreTarget = {}
 ): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_restore", { repoPath, paths, staged, source: source ?? null })
+  requireGitBridge("Restoring files")
+  await transport.call("git_restore", {
+    repoPath,
+    paths,
+    staged,
+    worktree,
+    source: source ?? null,
+  })
 }
 
 export async function gitStashPush(
   repoPath: string,
   options: { message?: string; includeUntracked?: boolean; keepIndex?: boolean } = {}
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Stashing")
   await transport.call("git_stash_push", {
     repoPath,
     message: options.message ?? null,
@@ -738,7 +965,7 @@ export async function gitStashPop(
   index: number,
   expectedOid?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Applying a stash")
   await transport.call("git_stash_pop", {
     repoPath,
     index,
@@ -751,7 +978,7 @@ export async function gitStashApply(
   index: number,
   expectedOid?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Applying a stash")
   await transport.call("git_stash_apply", {
     repoPath,
     index,
@@ -764,7 +991,7 @@ export async function gitStashDrop(
   index: number,
   expectedOid?: string
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Dropping a stash")
   await transport.call("git_stash_drop", {
     repoPath,
     index,
@@ -775,20 +1002,21 @@ export async function gitStashDrop(
 export async function gitResolveConflict(
   repoPath: string,
   path: string,
-  resolution: { mergedContent?: string; side?: ConflictSide }
+  resolution: { mergedContent?: string; side?: ConflictSide; expectedStages?: GitConflictStages }
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Resolving a conflict")
   await transport.call("git_resolve_conflict", {
     repoPath,
     path,
     mergedContent: resolution.mergedContent ?? null,
     side: resolution.side ?? null,
+    ...(resolution.expectedStages ? { expectedStages: resolution.expectedStages } : {}),
   })
 }
 
 /** `git init` — turn a plain directory into a repository. */
 export async function gitInit(path: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Creating a repository")
   await transport.call("git_init", { path })
 }
 
@@ -834,7 +1062,7 @@ export async function gitCloneGuarded(
   destination: string,
   guards?: GitCloneGuards
 ): Promise<string> {
-  if (!hasGitBridge()) return ""
+  requireGitBridge("Cloning")
   const cloned = await transport.call<string | HostWorkspaceRef>("git_clone_guarded", {
     remoteUrl,
     destination,
@@ -897,7 +1125,7 @@ function isContractInputViolation(error: unknown): boolean {
 }
 
 export async function gitClone(remoteUrl: string, destination: string): Promise<string> {
-  if (!hasGitBridge()) return ""
+  requireGitBridge("Cloning")
   const cloned = await transport.call<string | { workspaceId: string; relativePath: string }>(
     "git_clone",
     { remoteUrl, destination }
@@ -920,48 +1148,60 @@ export async function gitSetIdentity(
   email: string,
   global: boolean
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Setting the commit identity")
   await transport.call("git_set_identity", { repoPath, name, email, global })
 }
 
-/** Append a pattern to the repo-root `.gitignore` (no-op when already present). */
-export async function gitIgnoreAdd(repoPath: string, pattern: string): Promise<void> {
-  if (!hasGitBridge()) return
-  await transport.call("git_ignore_add", { repoPath, pattern })
+/**
+ * Append a line to the repo-root `.gitignore` (no-op when already present).
+ * With `isPath`, `value` is one path and only that path is ignored, whatever
+ * characters its name has.
+ */
+export async function gitIgnoreAdd(
+  repoPath: string,
+  value: string,
+  options: { isPath?: boolean } = {}
+): Promise<void> {
+  requireGitBridge("Ignoring a path")
+  await transport.call("git_ignore_add", {
+    repoPath,
+    pattern: value,
+    ...(options.isPath ? { isPath: true } : {}),
+  })
 }
 
 export async function gitMerge(repoPath: string, branch: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Merging")
   await transport.call("git_merge", { repoPath, branch })
 }
 
 export async function gitMergeAbort(repoPath: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Aborting a merge")
   await transport.call("git_merge_abort", { repoPath })
 }
 
 export async function gitRebase(repoPath: string, onto: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Rebasing")
   await transport.call("git_rebase", { repoPath, onto })
 }
 
 export async function gitCherryPick(repoPath: string, sha: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Cherry-picking")
   await transport.call("git_cherry_pick", { repoPath, sha })
 }
 
 export async function gitRevert(repoPath: string, sha: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Reverting")
   await transport.call("git_revert", { repoPath, sha })
 }
 
 export async function gitSequencerContinue(repoPath: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Continuing")
   await transport.call("git_sequencer_continue", { repoPath })
 }
 
 export async function gitSequencerAbort(repoPath: string): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Aborting")
   await transport.call("git_sequencer_abort", { repoPath })
 }
 
@@ -975,32 +1215,19 @@ export async function gitInteractiveRebase(
   repoPath: string,
   base: string,
   entries: RebaseTodoEntry[],
-  options?: { expectedHead?: string; expectedBase?: string }
+  options?: { expected?: GitHeadExpectation; expectedBase?: string }
 ): Promise<void> {
-  if (!hasGitBridge()) return
+  requireGitBridge("Rebasing")
   await transport.call("git_interactive_rebase", {
     repoPath,
     base,
     entries,
-    ...(options?.expectedHead ? { expectedHead: options.expectedHead } : {}),
+    ...(options?.expected ? { expected: options.expected } : {}),
     ...(options?.expectedBase ? { expectedBase: options.expectedBase } : {}),
   })
 }
 
 // ── Stacked branches ───────────────────────────────────────────────────────
-//
-// These diverge from the rest of this file on purpose. Everywhere else a
-// missing bridge means "return the empty answer" — a browser with no git shows
-// an empty panel, which is honest. A stack operation cannot do that: a restack
-// that quietly returns while the caller reports success to a person is how a
-// stack ends up published from branches nobody moved. Reads stay inert; writes
-// throw.
-
-function requireGitBridge(operation: string): void {
-  if (!hasGitBridge()) {
-    throw new Error(`${operation} needs a Git bridge — this client has none.`)
-  }
-}
 
 export async function gitStackCapabilities(repoPath: string): Promise<GitStackCapabilities | null> {
   if (!hasGitBridge()) return null
@@ -1059,13 +1286,35 @@ export async function gitStackRevert(
   return transport.call<string>("git_stack_revert", { repoPath, branch, historyRef })
 }
 
+/**
+ * `expectedHeads` are the tips that were checked; a branch that moved since is
+ * not pushed.
+ */
 export async function gitStackPush(
   repoPath: string,
   remote: string,
-  branches: string[]
+  branches: string[],
+  expectedHeads?: Record<string, string>
 ): Promise<GitStackPushOutcome> {
   requireGitBridge("Pushing a stack")
-  return transport.call<GitStackPushOutcome>("git_stack_push", { repoPath, remote, branches })
+  return transport.call<GitStackPushOutcome>("git_stack_push", {
+    repoPath,
+    remote,
+    branches,
+    ...(expectedHeads ? { expectedHeads } : {}),
+  })
+}
+
+/** The restack that stopped on a conflict, if one is waiting. */
+export async function gitStackPending(repoPath: string): Promise<GitPendingRestack | null> {
+  if (!hasGitBridge()) return null
+  return transport.call<GitPendingRestack | null>("git_stack_pending", { repoPath })
+}
+
+/** Give a waiting restack up. No branch has moved yet. */
+export async function gitStackCancel(repoPath: string): Promise<void> {
+  requireGitBridge("Giving up a restack")
+  await transport.call("git_stack_cancel", { repoPath })
 }
 
 // The fs watcher lives in Tauri managed state and is NOT a companion RPC —

@@ -172,4 +172,59 @@ describe("createRemoteSourceControlService against real Git", () => {
     ).rejects.toThrow("not a text file")
     await expect(service.readFileAt(root, "nope", "a.txt")).rejects.toThrow("unknown revision")
   })
+
+  it("answers for the named file only, never for one its name matches as a pattern", async () => {
+    const service = createRemoteSourceControlService(channel(root), {} as RemoteGitScmHost)
+    for (const name of ["page1.tsx", "page[1].tsx"]) writeFileSync(join(root, name), "old\n")
+    sh(root, ["add", "-A"])
+    sh(root, ["commit", "-q", "-m", "pages"])
+    writeFileSync(join(root, "page1.tsx"), "neighbour\n")
+    writeFileSync(join(root, "page[1].tsx"), "wanted\n")
+
+    const working = await service.diffWorking(root, "page[1].tsx", false)
+    expect(working.hunks.map((hunk) => hunk.lines.map((line) => line.content.trimEnd()))).toEqual([
+      ["old", "wanted"],
+    ])
+
+    sh(root, ["add", "-A"])
+    const staged = await service.diffWorking(root, "page[1].tsx", true)
+    expect(staged.hunks[0].lines.map((line) => line.content.trimEnd())).toEqual(["old", "wanted"])
+    sh(root, ["commit", "-q", "-m", "edit"])
+    const revision = await service.diffRevisionFile(root, "HEAD~1", "HEAD", "page[1].tsx")
+    expect(revision.hunks[0].lines.map((line) => line.content.trimEnd())).toEqual(["old", "wanted"])
+  })
+
+  it("shows an untracked file as its whole content", async () => {
+    const service = createRemoteSourceControlService(channel(root), {} as RemoteGitScmHost)
+    writeFileSync(join(root, "new [1].txt"), "first\nsecond\n")
+    const added = await service.diffWorking(root, "new [1].txt", false)
+    expect(added.path).toBe("new [1].txt")
+    expect(added.hunks[0].lines.map((line) => [line.kind, line.content.trimEnd()])).toEqual([
+      ["add", "first"],
+      ["add", "second"],
+    ])
+    expect((await service.diffWorking(root, "a.txt", false)).hunks).toEqual([])
+  })
+
+  it("reads a rename against the path it came from, whatever prefixes the host sets", async () => {
+    const service = createRemoteSourceControlService(channel(root), {} as RemoteGitScmHost)
+    sh(root, ["config", "diff.noprefix", "true"])
+    writeFileSync(join(root, "a.txt"), Array.from({ length: 20 }, (_, n) => `l${n}\n`).join(""))
+    sh(root, ["commit", "-q", "-am", "long"])
+    sh(root, ["mv", "a.txt", "moved.txt"])
+    writeFileSync(
+      join(root, "moved.txt"),
+      Array.from({ length: 20 }, (_, n) => `l${n === 3 ? "three" : n}\n`).join("")
+    )
+    sh(root, ["add", "-A"])
+    const changed = (hunks: { lines: { kind: string; content: string }[] }[]) =>
+      hunks.flatMap((hunk) =>
+        hunk.lines.filter((l) => l.kind !== "context").map((l) => l.content.trimEnd())
+      )
+    const staged = await service.diffWorking(root, "moved.txt", true, "a.txt")
+    expect(changed(staged.hunks)).toEqual(["l3", "lthree"])
+    sh(root, ["commit", "-q", "-m", "move"])
+    const revision = await service.diffRevisionFile(root, "HEAD~1", "HEAD", "moved.txt", "a.txt")
+    expect(changed(revision.hunks)).toEqual(["l3", "lthree"])
+  })
 })

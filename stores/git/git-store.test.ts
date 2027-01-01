@@ -219,12 +219,129 @@ describe("git-store", () => {
   })
 
   it("op flags toggle and errors set/clear", () => {
-    act(() => useGitStore.getState().setOp("push", true))
+    act(() => useGitStore.setState({ rootDir: "/r" }))
+    let finish!: () => void
+    act(() => {
+      finish = useGitStore.getState().beginOp("push", "/r")
+    })
     expect(useGitStore.getState().ops.push).toBe(true)
     act(() => useGitStore.getState().setError("push", "boom"))
     expect(useGitStore.getState().lastError).toEqual({ op: "push", message: "boom" })
     act(() => useGitStore.getState().clearError())
     expect(useGitStore.getState().lastError).toBeNull()
+    act(finish)
+    expect(useGitStore.getState().ops.push).toBe(false)
+  })
+
+  it("keeps an operation busy until every one of its kind has ended", () => {
+    act(() => useGitStore.setState({ rootDir: "/r" }))
+    const ends: (() => void)[] = []
+    act(() => {
+      ends.push(useGitStore.getState().beginOp("commit", "/r"))
+      ends.push(useGitStore.getState().beginOp("commit", "/r"))
+    })
+    act(ends[1])
+    expect(useGitStore.getState().ops.commit).toBe(true)
+    act(ends[0])
+    expect(useGitStore.getState().ops.commit).toBe(false)
+  })
+
+  it("shows what runs in a repository only there, and still there on return", () => {
+    act(() => useGitStore.getState().setRootDir("/a"))
+    act(() => void useGitStore.getState().beginOp("push", "/a"))
+    act(() => useGitStore.getState().setRootDir("/b"))
+    expect(useGitStore.getState().ops.push).toBe(false)
+    act(() => useGitStore.getState().setRootDir("/a"))
+    expect(useGitStore.getState().ops.push).toBe(true)
+  })
+
+  describe("amending", () => {
+    const onMain = { ...sampleStatus, headOid: "aaa" }
+    beforeEach(() => {
+      act(() => {
+        useGitStore.setState({ rootDir: "/r" })
+        useGitStore.getState().setStatus(onMain)
+        useGitStore.getState().setAmend(true)
+      })
+    })
+
+    it("is about the commit that was on screen", () => {
+      expect(useGitStore.getState().amendTarget).toEqual({
+        rootDir: "/r",
+        branch: "main",
+        head: "aaa",
+      })
+      act(() => useGitStore.getState().setStatus({ ...onMain, ahead: 9 }))
+      expect(useGitStore.getState().amendTarget).not.toBeNull()
+    })
+
+    it.each([
+      ["another branch", { branch: "topic" }],
+      ["another commit", { headOid: "bbb" }],
+    ])("ends on %s", (_, moved) => {
+      act(() => useGitStore.getState().setStatus({ ...onMain, ...moved }))
+      expect(useGitStore.getState().amendTarget).toBeNull()
+    })
+
+    it("has nothing to replace before the first commit", () => {
+      act(() => {
+        useGitStore.getState().setStatus({ ...onMain, headOid: null })
+        useGitStore.getState().setAmend(true)
+      })
+      expect(useGitStore.getState().amendTarget).toBeNull()
+    })
+  })
+
+  describe("a status that says what the last one said", () => {
+    const change = (path: string, stamp: string | undefined, staged = false) => ({
+      path,
+      origPath: null,
+      status: "modified" as const,
+      staged,
+      group: staged ? ("staged" as const) : ("changes" as const),
+      ...(stamp ? { stamp } : {}),
+    })
+    const at = (...changes: ReturnType<typeof change>[]) => ({
+      ...sampleStatus,
+      staged: changes.filter((entry) => entry.staged),
+      changes: changes.filter((entry) => !entry.staged),
+    })
+    const first = () => at(change("a.ts", "1"), change("b.ts", "1"), change("a.ts", "1", true))
+    const seed = () => {
+      act(() => {
+        useGitStore.getState().setStatus(first())
+        for (const key of ["w:a.ts", "w:b.ts", "s:a.ts"]) {
+          useGitStore.getState().cacheDiff(key, mkDiff(key))
+        }
+      })
+    }
+
+    it("is not news, so nothing re-reads on a poll", () => {
+      seed()
+      const before = useGitStore.getState()
+      act(() => useGitStore.getState().setStatus(first()))
+      expect(useGitStore.getState().status).toBe(before.status)
+      expect(useGitStore.getState().diffCache).toBe(before.diffCache)
+    })
+
+    it("drops only the diffs whose file moved on", () => {
+      seed()
+      act(() =>
+        useGitStore
+          .getState()
+          .setStatus(at(change("a.ts", "2"), change("b.ts", "1"), change("a.ts", "1", true)))
+      )
+      expect(Object.keys(useGitStore.getState().diffCache).sort()).toEqual(["s:a.ts", "w:b.ts"])
+    })
+
+    it("trusts no row without a stamp", () => {
+      act(() => {
+        useGitStore.getState().setStatus(at(change("a.ts", undefined)))
+        useGitStore.getState().cacheDiff("w:a.ts", mkDiff("a.ts"))
+      })
+      act(() => useGitStore.getState().setStatus(at(change("a.ts", undefined))))
+      expect(useGitStore.getState().diffCache).toEqual({})
+    })
   })
 
   it("tracks repository load errors independently from mutation errors", () => {
@@ -277,9 +394,8 @@ describe("git-store", () => {
           checkoutLocked: false,
         },
       ])
-      s.setStashes([{ index: 0, message: "m", branch: "main" }])
+      s.setStashes([{ index: 0, oid: "5".repeat(40), message: "m", branch: "main" }])
       s.setConflicts(conflicts)
-      s.setActiveConflict("c")
       s.setTimelineScope("file")
     })
     const s = useGitStore.getState()
@@ -288,7 +404,6 @@ describe("git-store", () => {
     expect(s.branches).toHaveLength(1)
     expect(s.stashes).toHaveLength(1)
     expect(s.conflicts).toHaveLength(1)
-    expect(s.activeConflictPath).toBe("c")
     expect(s.timelineScope).toBe("file")
   })
 
@@ -297,7 +412,7 @@ describe("git-store", () => {
       useGitStore.setState({ rootDir: "/r" })
       useGitStore.getState().setStatus(sampleStatus)
       useGitStore.getState().setConflicts([{ path: "c", ours: "", theirs: "", base: null }])
-      useGitStore.getState().setOp("push", true)
+      useGitStore.getState().beginOp("push", "/r")
     })
     expect(renderHook(() => useGitRootDir()).result.current).toBe("/r")
     expect(renderHook(() => useGitStatus()).result.current).toEqual(sampleStatus)

@@ -492,6 +492,7 @@
         "hooks/git/use-monaco-active-theme.ts",
         "hooks/git/use-session-turn-reviews.ts",
         "lib/git/ai-review.ts",
+        "lib/git/change-paths.ts",
         "lib/git/commands.ts",
         "lib/git/conversation-scope.ts",
         "lib/git/diff-presentation.ts",

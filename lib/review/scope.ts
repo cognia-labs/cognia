@@ -116,6 +116,39 @@ export interface ReviewScopeRequest {
   defaults?: ReviewRepositoryRefs
 }
 
+/**
+ * The request a selection reads, for one root or, for a turn, the roots its
+ * runs wrote in. Each of those roots gets its own run: the same path in two
+ * repositories is two different patches.
+ */
+export function requestForSelection(
+  rootPath: string,
+  selection: ReviewScopeSelection
+): ReviewScopeRequest {
+  if (selection.scope === "sessionNet") {
+    // The ledger knows every root the conversation touched; naming none asks
+    // for all of them.
+    return { scope: "sessionNet", repositoryRoots: [], defaults: refsForSelection(selection) }
+  }
+  if (selection.scope === "lastTurn" && selection.runs?.length) {
+    return {
+      scope: selection.scope,
+      repositoryRoots: [...new Set(selection.runs.map((run) => run.workspaceRoot))],
+      refsByRoot: Object.fromEntries(
+        selection.runs.map((run) => [
+          run.workspaceRoot,
+          { lastTurnRunId: run.runId, ...(run.origin ? { origin: run.origin } : {}) },
+        ])
+      ),
+    }
+  }
+  return {
+    scope: selection.scope,
+    repositoryRoots: [rootPath],
+    defaults: refsForSelection(selection),
+  }
+}
+
 export interface ReviewScopeFileRef {
   repositoryRoot: string
   path: string
@@ -158,10 +191,9 @@ export interface ReviewScopeListing {
   /**
    * Roots that were selected but had nothing to scope them by.
    *
-   * Reported rather than thrown. Only ONE root can have a last-turn run — the
-   * one the active task actually wrote in — so throwing meant a multi-root
-   * last-turn review failed entirely, including for the root that did have a
-   * run. The same applies to a commit SHA filled in for two of three roots.
+   * Reported rather than thrown: a turn writes in some of the selected roots
+   * and a commit SHA may be filled in for two of three, so throwing would fail
+   * the roots that can be reviewed along with the one that cannot.
    *
    * A genuine RPC failure still throws: "this root has nothing to review" and
    * "git could not answer" are different answers and must not be collapsed.
@@ -432,13 +464,20 @@ async function loadGitScopeDiff(
     if (!refs.commitSha) {
       throw new Error(`Commit review requires a commit SHA for ${ref.repositoryRoot}`)
     }
-    return gitDiffCommit(ref.repositoryRoot, refs.commitSha, ref.path)
+    return gitDiffCommit(ref.repositoryRoot, refs.commitSha, ref.path, ref.oldPath)
   }
   if (ref.source === "branch") {
     if (!refs.baseRef || !refs.targetRef) {
       throw new Error(`Branch review requires base and target refs for ${ref.repositoryRoot}`)
     }
-    return gitDiffRefsFile(ref.repositoryRoot, refs.baseRef, refs.targetRef, ref.path)
+    return gitDiffRefsFile(
+      ref.repositoryRoot,
+      refs.baseRef,
+      refs.targetRef,
+      ref.path,
+      undefined,
+      ref.oldPath
+    )
   }
   return gitDiffFile(ref.repositoryRoot, ref.path, ref.staged ?? false)
 }

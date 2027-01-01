@@ -60,6 +60,25 @@ describe("createResolveTeamRepo", () => {
     })
   })
 
+  it("answers about the remote it is asked about, not origin", async () => {
+    const defaultBranch = jest.fn(async () => trunk({ branch: "main" }))
+    const resolve = createResolveTeamRepo({
+      remotes: async () => [
+        remote({}),
+        remote({
+          name: "fork",
+          fetchUrl: "https://github.com/me/app.git",
+          pushUrl: "https://github.com/me/app.git",
+        }),
+      ],
+      defaultBranch,
+    })
+    expect(await resolve("/repo", "fork")).toMatchObject({ remote: "fork", fullName: "me/app" })
+    expect(defaultBranch).toHaveBeenCalledWith("/repo", "fork")
+    // A remote that is gone is not answered for by another one.
+    expect(await resolve("/repo", "gone")).toBeNull()
+  })
+
   it("reports the trunk, not whatever branch is checked out", async () => {
     // The regression this replaced: the resolver read `git status().branch`,
     // so an agent working on a feature branch reported that feature branch as

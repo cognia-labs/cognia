@@ -47,8 +47,17 @@ export interface ReviewAgentTarget {
 }
 
 export interface ReviewAgentDeps {
-  /** Diff of one file between two commits (`gitDiffRefsFile` in production). */
-  loadDiff: (repoPath: string, base: string, head: string, path: string) => Promise<GitDiff>
+  /**
+   * Diff of one file between two commits (`gitDiffRefsFile` in production);
+   * `origPath` is the path a renamed file came from.
+   */
+  loadDiff: (
+    repoPath: string,
+    base: string,
+    head: string,
+    path: string,
+    origPath?: string | null
+  ) => Promise<GitDiff>
   /** `null` when no model is configured. */
   client: Pick<LlmClient, "complete"> | null
   customInstructions?: string
@@ -157,7 +166,13 @@ export async function reviewChangesetWithAgent(
     }
     let diff: GitDiff
     try {
-      diff = await deps.loadDiff(target.repoPath, target.baseSha, target.headSha, file.path)
+      diff = await deps.loadDiff(
+        target.repoPath,
+        target.baseSha,
+        target.headSha,
+        file.path,
+        file.oldPath
+      )
     } catch {
       return unavailable("failed")
     }

@@ -36,6 +36,11 @@ export interface ComputeDiffOptions {
   budget?: number
   /** Treat lines that differ only in leading / trailing whitespace as equal. */
   ignoreTrimWhitespace?: boolean
+  /**
+   * Called when a range was reported as replaced because the budget ran out.
+   * A view can show that; a merge cannot build on it.
+   */
+  onBudgetExhausted?: () => void
 }
 
 interface Snake {
@@ -207,8 +212,19 @@ export function computeDiff(
   newText: string,
   options: ComputeDiffOptions = {}
 ): DiffLine[] {
-  const oldLines = oldText === "" ? [] : oldText.split("\n")
-  const newLines = newText === "" ? [] : newText.split("\n")
+  return diffLines(
+    oldText === "" ? [] : oldText.split("\n"),
+    newText === "" ? [] : newText.split("\n"),
+    options
+  )
+}
+
+/** {@link computeDiff} over lines that are already split. */
+export function diffLines(
+  oldLines: string[],
+  newLines: string[],
+  options: ComputeDiffOptions = {}
+): DiffLine[] {
   const ignoreWs = options.ignoreTrimWhitespace === true
   const oldKeys = ignoreWs ? oldLines.map((l) => l.trim()) : oldLines
   const newKeys = ignoreWs ? newLines.map((l) => l.trim()) : newLines
@@ -268,6 +284,7 @@ export function computeDiff(
       // Out of budget, or a split that would not shrink the problem (a guard,
       // not an expected path): report this range alone as a replacement.
       if (!snake || left >= whole || right >= whole) {
+        options.onBudgetExhausted?.()
         for (let a = aLo; a < aHi; a++) emit.remove(a)
         for (let b = bLo; b < bHi; b++) emit.add(b)
         continue

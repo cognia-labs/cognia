@@ -59,11 +59,27 @@ export interface SourceControlService {
   branches(repo: string): Promise<GitBranch[]>
   /** Create `name` at `from` without checking it out. */
   createBranch(repo: string, name: string, from: string): Promise<void>
-  /** Working-tree diff of one file; `staged` compares HEAD to the index. */
-  diffWorking(repo: string, path: string, staged: boolean): Promise<GitDiff>
+  /**
+   * Working-tree diff of one file; `staged` compares HEAD to the index.
+   * `origPath` is the path a renamed file came from: without it a rename reads
+   * as a whole new file.
+   */
+  diffWorking(
+    repo: string,
+    path: string,
+    staged: boolean,
+    origPath?: string | null
+  ): Promise<GitDiff>
   /** Files changed between two revisions (from their merge base). */
   diffRevisions(repo: string, base: string, target: string): Promise<GitFileChange[]>
-  diffRevisionFile(repo: string, base: string, target: string, path: string): Promise<GitDiff>
+  /** One file of {@link diffRevisions}; `origPath` as in {@link diffWorking}. */
+  diffRevisionFile(
+    repo: string,
+    base: string,
+    target: string,
+    path: string,
+    origPath?: string | null
+  ): Promise<GitDiff>
   /** `options.requireText`: a present file that is not text throws instead of `null`. */
   readFileAt(
     repo: string,
@@ -108,13 +124,14 @@ export function createGitSourceControlService(
     status: (repo) => gitStatus(repo),
     branches: (repo) => gitBranches(repo),
     createBranch: (repo, name, from) => gitCreateBranch(repo, name, false, from),
-    diffWorking: (repo, path, staged) => gitDiffFile(repo, path, staged),
+    diffWorking: (repo, path, staged, origPath) => gitDiffFile(repo, path, staged, { origPath }),
     diffRevisions: (repo, base, target) => gitDiffRefsFiles(repo, base, target),
-    diffRevisionFile: (repo, base, target, path) => gitDiffRefsFile(repo, base, target, path),
+    diffRevisionFile: (repo, base, target, path, origPath) =>
+      gitDiffRefsFile(repo, base, target, path, undefined, origPath),
     readFileAt: (repo, rev, path, options) => gitReadBlobAtRef(repo, rev, path, undefined, options),
     history: (repo, query) =>
       query.path
-        ? gitFileHistory(repo, query.path, query.maxCount)
+        ? gitFileHistory(repo, query.path, query.maxCount, { skip: query.skip })
         : gitLog(repo, query.maxCount, query.skip ?? 0),
     blame: (repo, path, rev) => gitBlame(repo, path, rev),
     commit: (repo, message, options = {}) =>
@@ -124,7 +141,7 @@ export function createGitSourceControlService(
     revert: (repo, sha) => gitRevert(repo, sha),
     resetVerificationCheckout: async (repo, sha) => {
       await gitReset(repo, "hard", sha)
-      await gitDiscardAll(repo, true)
+      await gitDiscardAll(repo, true, { disposable: true })
     },
     snapshot: (input) => host.captureChangeset(input),
     rollback: (integrationId) => host.rollbackIntegration(integrationId),

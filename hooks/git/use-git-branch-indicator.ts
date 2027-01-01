@@ -10,7 +10,11 @@
 import { useMemo } from "react"
 import { isSourceControlUiAvailable } from "@/lib/git/commands"
 import { useProjectStore } from "@/stores/project/project-store"
-import { resolvePanelRoot, type PanelRootTarget } from "@/lib/workspace/panel-follow"
+import {
+  boundPanelRoot,
+  resolvePanelRoot,
+  type PanelRootTarget,
+} from "@/lib/workspace/panel-follow"
 import { sessionTaskCopies } from "@/lib/workspace/session-root"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { useSessionExecutionContext } from "@/hooks/workspace/use-session-execution-context"
@@ -24,7 +28,13 @@ export interface BranchIndicator {
   ahead: number
   behind: number
   busy: boolean
-  /** Where the panel is pointing and why — rendered by `PanelRootChip`. */
+  /** Where the conversation, or a pin, says the panel should point. */
+  followed: PanelRootTarget
+  /**
+   * The repository the panel reads and writes, and why it is that one.
+   * Rendered by `PanelRootChip`. Differs from `followed` after the user
+   * switched the panel to another root by hand.
+   */
   target: PanelRootTarget
   /**
    * The conversation's task copies, one per repository, which the root
@@ -62,7 +72,7 @@ export function useGitBranchIndicator(): BranchIndicator {
   // does this look like on main"); `resolvePanelRoot` is the one place that
   // decides, so the terminal cannot accidentally acquire the same behaviour.
   const executionContext = useSessionExecutionContext(activeSessionId)
-  const target = useMemo(
+  const followed = useMemo(
     () =>
       resolvePanelRoot({
         panel: "sourceControl",
@@ -76,6 +86,11 @@ export function useGitBranchIndicator(): BranchIndicator {
     () => sessionTaskCopies(executionContext, activeProject),
     [executionContext, activeProject]
   )
+  const target = useMemo(
+    () =>
+      boundPanelRoot(followed, rootDir, (root) => taskCopies.some((copy) => copy.path === root)),
+    [followed, rootDir, taskCopies]
+  )
 
   return {
     available,
@@ -84,15 +99,15 @@ export function useGitBranchIndicator(): BranchIndicator {
     ahead: branchInfo.ahead,
     behind: branchInfo.behind,
     busy,
+    followed,
     target,
     taskCopies,
     // Pin the repository actually on screen, unpin outright.
     //
-    // `rootDir` rather than `target.root`: an ad-hoc rebind through
-    // `RootSwitcher` is a case a pin exists for, and `rootDir` is the only
-    // value that reflects one. Pinning is deliberately recorded even when it
-    // equals the root being followed — that is the "freeze here" case, and it
-    // does something the moment the conversation moves.
-    togglePin: () => setPinnedRoot(pinnedRoot ? null : (rootDir ?? target.root)),
+    // Pinning is deliberately recorded even when it equals the root being
+    // followed — that is the "freeze here" case, and it does something the
+    // moment the conversation moves. Somebody who switched away from a pin and
+    // pins again means the repository they switched to.
+    togglePin: () => setPinnedRoot(target.source === "pinned" ? null : target.root),
   }
 }

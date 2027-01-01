@@ -29,6 +29,7 @@ import {
   loadReviewScopeFile,
   refsForRoot,
   refsForSelection,
+  requestForSelection,
   sameScopeChoice,
   selectionFromScope,
   type ReviewScopeRequest,
@@ -172,7 +173,33 @@ it("collects one commit", async () => {
     defaults: { commitSha: "abc" },
   })
   expect(gitCommitFilesMock).toHaveBeenCalledWith("/repo", "abc")
-  expect(gitDiffCommitMock).toHaveBeenCalledWith("/repo", "abc", "commit.ts")
+  expect(gitDiffCommitMock).toHaveBeenCalledWith("/repo", "abc", "commit.ts", undefined)
+})
+
+it("names the old path of a renamed file, or it would read as a new one", async () => {
+  const renamed = { ...file("new.ts"), origPath: "old.ts", status: "renamed" as const }
+  gitCommitFilesMock.mockResolvedValue([renamed])
+  await collectReviewScope({
+    scope: "commit",
+    repositoryRoots: ["/repo"],
+    defaults: { commitSha: "abc" },
+  })
+  expect(gitDiffCommitMock).toHaveBeenCalledWith("/repo", "abc", "new.ts", "old.ts")
+
+  gitDiffRefsFilesMock.mockResolvedValue([renamed])
+  await collectReviewScope({
+    scope: "branch",
+    repositoryRoots: ["/repo"],
+    defaults: { baseRef: "main", targetRef: "feature" },
+  })
+  expect(gitDiffRefsFileMock).toHaveBeenCalledWith(
+    "/repo",
+    "main",
+    "feature",
+    "new.ts",
+    undefined,
+    "old.ts"
+  )
 })
 
 it("collects a branch comparison", async () => {
@@ -183,7 +210,14 @@ it("collects a branch comparison", async () => {
     defaults: { baseRef: "main", targetRef: "feature" },
   })
   expect(gitDiffRefsFilesMock).toHaveBeenCalledWith("/repo", "main", "feature")
-  expect(gitDiffRefsFileMock).toHaveBeenCalledWith("/repo", "main", "feature", "branch.ts")
+  expect(gitDiffRefsFileMock).toHaveBeenCalledWith(
+    "/repo",
+    "main",
+    "feature",
+    "branch.ts",
+    undefined,
+    undefined
+  )
 })
 
 it("derives content-addressed anchors from parsed Git hunks", async () => {
@@ -353,7 +387,14 @@ describe("listing before loading", () => {
     })
     const loaded = await loadReviewScopeFile(request, ref)
     expect(loaded.hunks).toHaveLength(1)
-    expect(gitDiffRefsFileMock).toHaveBeenCalledWith("/repo", "main", "feature", "a.ts")
+    expect(gitDiffRefsFileMock).toHaveBeenCalledWith(
+      "/repo",
+      "main",
+      "feature",
+      "a.ts",
+      undefined,
+      undefined
+    )
   })
 
   /** Task Workspace patch sets arrive complete; asking again is a second read. */
@@ -477,12 +518,19 @@ describe("loadReviewScopeDiff", () => {
         { repositoryRoot: "/r", path: "c", source: "commit", reviewKey: "k" }
       )
     ).resolves.toEqual({ path: "c", hunks: [] })
-    expect(gitDiffCommitMock).toHaveBeenCalledWith("/r", "abc", "c")
+    expect(gitDiffCommitMock).toHaveBeenCalledWith("/r", "abc", "c", undefined)
     await loadReviewScopeDiff(
       { ...base, scope: "branch", defaults: { baseRef: "main", targetRef: "HEAD" } },
       { repositoryRoot: "/r", path: "b", source: "branch", reviewKey: "k" }
     )
-    expect(gitDiffRefsFileMock).toHaveBeenCalledWith("/r", "main", "HEAD", "b")
+    expect(gitDiffRefsFileMock).toHaveBeenCalledWith(
+      "/r",
+      "main",
+      "HEAD",
+      "b",
+      undefined,
+      undefined
+    )
     await loadReviewScopeDiff(
       { ...base, scope: "unstaged" },
       { repositoryRoot: "/r", path: "u", source: "unstaged", staged: false, reviewKey: "k" }
@@ -594,5 +642,37 @@ describe("sessionNet scope", () => {
     expect(byPath.get("secret.p12")?.availability).toBe("sensitive")
     expect(byPath.get("logo.png")?.availability).toBe("binary")
     expect(byPath.get("src/app.ts")?.availability).toBeUndefined()
+  })
+})
+
+describe("requestForSelection", () => {
+  it("asks for each of a turn's roots with that root's own run", () => {
+    expect(
+      requestForSelection("/repo", {
+        scope: "lastTurn",
+        runId: "A",
+        runs: [
+          { workspaceRoot: "/repo", runId: "A" },
+          { workspaceRoot: "/other", runId: "B" },
+        ] as never,
+      })
+    ).toEqual({
+      scope: "lastTurn",
+      repositoryRoots: ["/repo", "/other"],
+      refsByRoot: { "/repo": { lastTurnRunId: "A" }, "/other": { lastTurnRunId: "B" } },
+    })
+  })
+
+  it("reads anything else in the given root, and a conversation in all of them", () => {
+    expect(requestForSelection("/repo", { scope: "commit", commitSha: "c" })).toEqual({
+      scope: "commit",
+      repositoryRoots: ["/repo"],
+      defaults: { commitSha: "c" },
+    })
+    expect(requestForSelection("/repo", { scope: "sessionNet", sessionId: "s" })).toEqual({
+      scope: "sessionNet",
+      repositoryRoots: [],
+      defaults: { sessionId: "s" },
+    })
   })
 })

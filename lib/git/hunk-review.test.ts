@@ -1,10 +1,10 @@
 import {
-  countUnmappedDecisions,
   fnv1aHash,
   hunkContentHash,
   normalizeReviewKey,
   replayDecisions,
   selectAcceptedPatches,
+  unplacedDecisions,
   type StoredHunkDecision,
 } from "@/lib/git/hunk-review"
 import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
@@ -116,22 +116,30 @@ describe("replayDecisions", () => {
   })
 })
 
-describe("countUnmappedDecisions", () => {
-  it("counts actionable decisions that could not be remapped", () => {
+describe("unplacedDecisions", () => {
+  it("returns actionable decisions that could not be remapped", () => {
     const matched = hunk({ lines: [ctx("m")] })
     const stored: StoredHunkDecision[] = [
       { hunkIndex: 0, hash: hunkContentHash(matched), decision: "accepted" },
       { hunkIndex: 1, hash: "missing", decision: "rejected" },
       { hunkIndex: 2, hash: "x", decision: "undecided" }, // not actionable → ignored
     ]
-    expect(countUnmappedDecisions(stored, [matched])).toBe(1)
+    expect(unplacedDecisions(stored, [matched]).map((d) => d.hash)).toEqual(["missing"])
   })
 
-  it("counts an unmapped AI-only finding as actionable", () => {
+  it("returns a decision whose content now appears twice, because neither is surely it", () => {
+    const twice = hunk({ lines: [ctx("m")] })
+    const stored: StoredHunkDecision[] = [
+      { hunkIndex: 0, hash: hunkContentHash(twice), decision: "rejected" },
+    ]
+    expect(unplacedDecisions(stored, [twice, { ...twice, newStart: 40 }])).toEqual(stored)
+  })
+
+  it("returns an unmapped AI-only finding", () => {
     const stored: StoredHunkDecision[] = [
       { hunkIndex: 0, hash: "gone", decision: "undecided", ai: { severity: "info", note: "n" } },
     ]
-    expect(countUnmappedDecisions(stored, [hunk({ lines: [add("x")] })])).toBe(1)
+    expect(unplacedDecisions(stored, [hunk({ lines: [add("x")] })])).toEqual(stored)
   })
 })
 
@@ -147,5 +155,12 @@ describe("selectAcceptedPatches", () => {
     ])
     const out = selectAcceptedPatches([a, b, c], decisions)
     expect(out.map((h) => h.newStart)).toEqual([30, 10])
+  })
+
+  it("leaves out a hunk the diff was cut inside", () => {
+    const cut = hunk({ newStart: 10, lines: [add("a")], patch: "" })
+    expect(selectAcceptedPatches([cut], new Map([[0, { decision: "accepted" as const }]]))).toEqual(
+      []
+    )
   })
 })

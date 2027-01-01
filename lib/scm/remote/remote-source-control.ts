@@ -18,7 +18,7 @@ import type {
   GitFileStatus,
   GitStatus,
 } from "@cognia/plugin-contract/types/git/index"
-import { parseUnifiedPatch } from "@/lib/git/unified-patch"
+import { parseUnifiedPatch, patchFilePath } from "@/lib/git/unified-patch"
 
 import type { SourceControlService } from "../service"
 import type { RemoteGitChannel, RemoteGitScmHost } from "./remote-git-host"
@@ -150,8 +150,29 @@ export function parseChangedFiles(stdout: string): GitFileChange[] {
   return files
 }
 
+/**
+ * The options every patch read starts with. A path is a file name, never a
+ * pattern: as an ordinary pathspec `page[1].tsx` also answers for `page1.tsx`.
+ * The prefixes are spelled out because the host's own `diff.noprefix` or
+ * `diff.mnemonicPrefix` would otherwise change what the parser reads.
+ */
+const PATCH_ARGS = [
+  "--literal-pathspecs",
+  "diff",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+] as const
+
+/** The requested file's diff out of `patch`; another file's hunks are never an answer. */
 function diffOf(path: string, patch: string): GitDiff {
-  const [file] = parseUnifiedPatch(patch)
+  const files = parseUnifiedPatch(patch)
+  const file = files.find((candidate) => patchFilePath(candidate) === path)
+  if (!file && files.length > 0) {
+    throw new Error(`git answered for ${patchFilePath(files[0])} instead of ${path}`)
+  }
   return {
     path,
     oldContent: "",
@@ -244,12 +265,24 @@ export function createRemoteSourceControlService(
       }
       await git(["branch", "--no-track", name, from], { cwd: repo })
     },
-    async diffWorking(repo, path, staged) {
-      const result = await git(
-        ["diff", "--no-color", "--no-ext-diff", ...(staged ? ["--cached"] : []), "--", path],
+    async diffWorking(repo, path, staged, origPath) {
+      const paths = origPath ? [origPath, path] : [path]
+      const tracked = await git(
+        [...PATCH_ARGS, "-M", ...(staged ? ["--cached"] : []), "--", ...paths],
         { cwd: repo }
       )
-      return diffOf(path, result.stdout)
+      if (staged || tracked.stdout) return diffOf(path, tracked.stdout)
+      // `git diff` knows only tracked files; a new file is its whole content.
+      const untracked = await git(
+        ["--literal-pathspecs", "ls-files", "--others", "-z", "--", path],
+        { cwd: repo }
+      )
+      if (!untracked.stdout.split("\u0000").includes(path)) return diffOf(path, "")
+      const added = await git([...PATCH_ARGS, "--no-index", "--", "/dev/null", path], {
+        cwd: repo,
+        okExitCodes: [0, 1],
+      })
+      return diffOf(path, added.stdout)
     },
     async diffRevisions(repo, base, target) {
       const result = await git(["diff", "--name-status", "-z", "-M", `${base}...${target}`, "--"], {
@@ -257,11 +290,11 @@ export function createRemoteSourceControlService(
       })
       return parseChangedFiles(result.stdout)
     },
-    async diffRevisionFile(repo, base, target, path) {
-      const result = await git(
-        ["diff", "--no-color", "--no-ext-diff", "-M", `${base}...${target}`, "--", path],
-        { cwd: repo }
-      )
+    async diffRevisionFile(repo, base, target, path, origPath) {
+      const paths = origPath ? [origPath, path] : [path]
+      const result = await git([...PATCH_ARGS, "-M", `${base}...${target}`, "--", ...paths], {
+        cwd: repo,
+      })
       return diffOf(path, result.stdout)
     },
     async readFileAt(repo, rev, path, options = {}) {

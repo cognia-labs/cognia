@@ -39,6 +39,8 @@ import {
 import { gateTextForModel, type GatedText } from "@cognia/redact"
 import { gitDiffStagedAll } from "@/lib/git/commands"
 import {
+  DEFAULT_DIFF_CHAR_BUDGET,
+  STAGED_DIFF_READ_BYTES,
   buildCommitAgentPrompt,
   buildCommitAgentSystemPrompt,
   extractCommitMessage,
@@ -141,11 +143,13 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
     setPreview("")
     setGenerating(true)
     try {
-      const diffText = await gitDiffStagedAll(rootDir)
+      const diffText = await gitDiffStagedAll(rootDir, STAGED_DIFF_READ_BYTES)
       if (!diffText.trim()) {
         toast.info(t("commit.ai.noStaged"))
         return null
       }
+
+      if (diffText.length > DEFAULT_DIFF_CHAR_BUDGET) toast.info(t("commit.ai.truncated"))
 
       // PII gate: redact-and-send across diff, draft, staged file paths, and
       // custom instructions so nothing unredacted reaches the outbound prompt.

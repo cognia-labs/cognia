@@ -77,6 +77,8 @@ import {
   gitPull,
   gitPush,
   gitPushTag,
+  gitRecoveryList,
+  gitReflog,
   gitRebase,
   gitRebaseCommits,
   gitRefs,
@@ -131,7 +133,7 @@ beforeEach(() => {
 describe("when no git bridge is available (plain unpaired browser)", () => {
   beforeEach(() => isTauriMock.mockReturnValue(false))
 
-  it("returns inert values without calling transport", async () => {
+  it("reads are empty, without calling the transport", async () => {
     expect(await gitIsRepo("/r")).toBe(false)
     expect(await gitRepoState("/r")).toBe(EMPTY_REPO_STATE)
     expect(await gitStatus("/r")).toBe(EMPTY_STATUS)
@@ -140,21 +142,7 @@ describe("when no git bridge is available (plain unpaired browser)", () => {
     expect(await gitConflicts("/r")).toEqual([])
     expect(await gitLog("/r", 10, 0)).toEqual([])
     expect(await gitFileHistory("/r", "a", 10)).toEqual([])
-    expect(await gitCommit("/r", "m", false, false)).toBe("")
-    expect(await gitSync("/r")).toEqual({ ahead: 0, behind: 0 })
-    const diff = await gitDiffFile("/r", "a.ts", false)
-    expect(diff.hunks).toEqual([])
-    await gitStage("/r", ["a"])
-    await gitUnstage("/r", ["a"])
-    await gitDiscard("/r", ["a"])
-    await gitWatchStart("/r")
-    await gitWatchStop("/r")
-    expect(await gitWorktreeList("/r")).toEqual([])
-    expect(await gitWorktreeCommit("/wt", "m")).toBeNull()
-    await gitWorktreeAdd("/r", "/wt", "agent/x")
-    await gitWorktreeRemove("/r", "/wt", true, "agent/x")
-    await gitWorktreePrune("/r")
-
+    expect((await gitDiffFile("/r", "a.ts", false)).hunks).toEqual([])
     expect((await gitDiffCommit("/r", "abc", "a.ts")).hunks).toEqual([])
     expect(await gitCommitFiles("/r", "abc")).toEqual([])
     expect(await gitDiffRefsFiles("/r", "main", "feature")).toEqual([])
@@ -164,37 +152,59 @@ describe("when no git bridge is available (plain unpaired browser)", () => {
     expect(await gitBlame("/r", "a.ts")).toEqual([])
     expect(await gitRemotes("/r")).toEqual([])
     expect(await gitTags("/r")).toEqual([])
-    await gitDiscardAll("/r", true)
-    await gitCheckoutBranch("/r", "feature")
-    await gitCreateBranch("/r", "feature", true)
-    await gitDeleteBranch("/r", "feature", true)
-    await gitRenameBranch("/r", "renamed")
-    await gitFetch("/r")
-    await gitPull("/r")
-    await gitPush("/r")
-    await gitRemoteAdd("/r", "origin", "https://example.test/repo.git")
-    await gitRemoteRemove("/r", "origin")
-    await gitCreateTag("/r", "v1")
-    await gitDeleteTag("/r", "v1")
-    await gitPushTag("/r", "v1")
-    await gitReset("/r", "mixed", "HEAD")
-    await gitRestore("/r", ["a.ts"])
-    await gitStashPush("/r")
-    await gitStashPop("/r", 0)
-    await gitStashApply("/r", 0)
-    await gitStashDrop("/r", 0)
-    await gitIgnoreAdd("/r", "tmp.log")
-    await gitResolveConflict("/r", "a.ts", { side: "ours" })
-    await gitInit("/r")
-    await gitMerge("/r", "feature")
-    await gitMergeAbort("/r")
-    await gitRebase("/r", "main")
-    await gitCherryPick("/r", "abc")
-    await gitRevert("/r", "abc")
-    await gitSequencerContinue("/r")
-    await gitSequencerAbort("/r")
+    expect(await gitWorktreeList("/r")).toEqual([])
     expect(await gitRebaseCommits("/r", "main")).toEqual([])
-    await gitInteractiveRebase("/r", "main", [])
+    expect(await gitRecoveryList("/r")).toEqual([])
+    expect(await gitReflog("/r", 10)).toEqual([])
+    await gitWatchStart("/r")
+    await gitWatchStop("/r")
+    expect(callMock).not.toHaveBeenCalled()
+  })
+
+  // A write that quietly does nothing reads as a write that worked, and the
+  // next step of a chain is then taken on it.
+  it.each<[string, () => Promise<unknown>]>([
+    ["stage", () => gitStage("/r", ["a"])],
+    ["unstage", () => gitUnstage("/r", ["a"])],
+    ["discard", () => gitDiscard("/r", ["a"])],
+    ["discard all", () => gitDiscardAll("/r", true)],
+    ["commit", () => gitCommit("/r", "m", false, false)],
+    ["sync", () => gitSync("/r")],
+    ["worktree commit", () => gitWorktreeCommit("/wt", "m")],
+    ["worktree add", () => gitWorktreeAdd("/r", "/wt", "agent/x")],
+    ["worktree remove", () => gitWorktreeRemove("/r", "/wt", true, "agent/x")],
+    ["worktree prune", () => gitWorktreePrune("/r")],
+    ["checkout", () => gitCheckoutBranch("/r", "feature")],
+    ["create branch", () => gitCreateBranch("/r", "feature", true)],
+    ["delete branch", () => gitDeleteBranch("/r", "feature", true)],
+    ["rename branch", () => gitRenameBranch("/r", "renamed")],
+    ["fetch", () => gitFetch("/r")],
+    ["pull", () => gitPull("/r")],
+    ["push", () => gitPush("/r")],
+    ["add remote", () => gitRemoteAdd("/r", "origin", "https://example.test/repo.git")],
+    ["remove remote", () => gitRemoteRemove("/r", "origin")],
+    ["create tag", () => gitCreateTag("/r", "v1")],
+    ["delete tag", () => gitDeleteTag("/r", "v1")],
+    ["push tag", () => gitPushTag("/r", "v1", "origin")],
+    ["reset", () => gitReset("/r", "mixed", "HEAD")],
+    ["restore", () => gitRestore("/r", ["a.ts"])],
+    ["stash push", () => gitStashPush("/r")],
+    ["stash pop", () => gitStashPop("/r", 0)],
+    ["stash apply", () => gitStashApply("/r", 0)],
+    ["stash drop", () => gitStashDrop("/r", 0)],
+    ["ignore", () => gitIgnoreAdd("/r", "tmp.log")],
+    ["resolve", () => gitResolveConflict("/r", "a.ts", { side: "ours" })],
+    ["init", () => gitInit("/r")],
+    ["merge", () => gitMerge("/r", "feature")],
+    ["abort a merge", () => gitMergeAbort("/r")],
+    ["rebase", () => gitRebase("/r", "main")],
+    ["cherry-pick", () => gitCherryPick("/r", "abc")],
+    ["revert", () => gitRevert("/r", "abc")],
+    ["continue", () => gitSequencerContinue("/r")],
+    ["abort", () => gitSequencerAbort("/r")],
+    ["interactive rebase", () => gitInteractiveRebase("/r", "main", [])],
+  ])("refuses to %s", async (_name, write) => {
+    await expect(write()).rejects.toThrow("needs a Git bridge")
     expect(callMock).not.toHaveBeenCalled()
   })
 })
@@ -348,9 +358,9 @@ describe("when in Tauri", () => {
     await gitCreateTag("/r", "v1", "release", "HEAD")
     await gitCreateTag("/r", "v2")
     await gitDeleteTag("/r", "v1")
-    await gitPushTag("/r", "v1")
+    await gitPushTag("/r", "v1", "upstream")
     await gitReset("/r", "mixed", "HEAD~1")
-    await gitRestore("/r", ["a.ts"], true, "HEAD")
+    await gitRestore("/r", ["a.ts"], { staged: true, source: "HEAD" })
     await gitRestore("/r", ["b.ts"])
     await gitRebase("/r", "main")
     await gitCherryPick("/r", "abc")
@@ -370,7 +380,21 @@ describe("when in Tauri", () => {
       repoPath: "/r",
       paths: ["a.ts"],
       staged: true,
+      worktree: false,
       source: "HEAD",
+    })
+    // Unstaged restores replace the working copy and leave the index alone.
+    expect(callMock).toHaveBeenCalledWith("git_restore", {
+      repoPath: "/r",
+      paths: ["b.ts"],
+      staged: false,
+      worktree: true,
+      source: null,
+    })
+    expect(callMock).toHaveBeenCalledWith("git_push_tag", {
+      repoPath: "/r",
+      remote: "upstream",
+      name: "v1",
     })
     expect(callMock).toHaveBeenCalledWith("git_interactive_rebase", {
       repoPath: "/r",
@@ -768,8 +792,8 @@ describe("a pinned Git call target", () => {
     await gitReadBlobAtRef("/r", "h1", "a.ts", via)
     via.call.mockResolvedValueOnce({ path: "a.ts", hunks: [] } as never)
     const diff = await gitDiffRefsFile("/r", "base", "head", "a.ts", via)
-    await gitReset("/r", "hard", "h1", via)
-    await gitDiscardAll("/r", true, via)
+    await gitReset("/r", "hard", "h1", { via })
+    await gitDiscardAll("/r", true, { disposable: true, via })
     expect(via.call.mock.calls.map(([command]) => command)).toEqual([
       "git_read_blob_at_ref",
       "git_diff_refs_file",

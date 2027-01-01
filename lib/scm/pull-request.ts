@@ -33,6 +33,7 @@ import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/h
 import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
 import type { HeldIntegrationJobPush } from "@/lib/integrations/outbound-hold"
 import {
+  findOpenPullRequest,
   octokitPullRequestTransport,
   openPullRequestOnce,
   type OpenedPullRequest,
@@ -47,7 +48,14 @@ import {
   readPullRequestOpinions,
   type PullRequestOpinion,
 } from "@/lib/github/pull-request-opinions"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  CHANGESET_DECISION_SUBJECT,
+  CHANGESET_PUBLISH_SUBJECT,
+} from "@/lib/execution/decision-subjects"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
+import type { GitPushTarget } from "@cognia/plugin-contract/types/git/index"
 
 import { createScmHost, scmErrorCode, type ScmHost } from "./host"
 import {
@@ -58,12 +66,6 @@ import {
   type ChangesetState,
   type EligibilityGap,
 } from "./types"
-
-/** The decision subject kind an acceptance of a changeset names (P08 final acceptance/merge). */
-export const CHANGESET_DECISION_SUBJECT = "changeset"
-
-/** The decision subject kind pre-publish human approval names (P07 only — never authorizes merge). */
-export const CHANGESET_PUBLISH_SUBJECT = "changeset-publish"
 
 /** The completion receipt kind a merge discharges an obligation with (ADR-0264 §3). */
 export const PULL_REQUEST_MERGE_RECEIPT_KIND = "pull-request-merge"
@@ -92,8 +94,15 @@ export interface ChangesetPullRequestDeps {
   host: ScmHost
   /** The GitHub repository the changeset's source checkout pushes to; null when it has none. */
   resolveRepository(changeset: AgentChangeset): Promise<ChangesetRepository | null>
-  /** A request-ready client for the repository with the Host's credentials; null without any. */
-  octokitFor(fullName: string, host: GithubHost): Promise<OctokitLike | null>
+  /**
+   * A request-ready client for the repository, with the credentials whoever
+   * acts in `context` may use; null without any.
+   */
+  octokitFor(
+    fullName: string,
+    host: GithubHost,
+    context: PersonalCredentialContext
+  ): Promise<OctokitLike | null>
   /** Push exactly `headSha` to `branch` on `remote`, refusing to overwrite someone else's push. */
   pushHead(input: {
     repoPath: string
@@ -125,6 +134,8 @@ export interface PublishChangesetInput {
   changesetId: string
   /** Who asks for the pull request: the plugin's code, a person's button. */
   authorization: IntegrationAuthorization
+  /** The person or run whose GitHub access is used. */
+  credentialContext: PersonalCredentialContext
   /** Default: the changeset's title. */
   title?: string
   body?: string
@@ -143,6 +154,10 @@ export type PublishChangesetRefusal =
   | "denied"
   /** GitHub's pull request is at another head; nothing was recorded. Publish again. */
   | "head_mismatch"
+  /** Somebody else's commit is on the published branch, and is not overwritten. */
+  | "head_moved"
+  /** Somebody gave the published pull request another base. */
+  | "base_moved"
 
 export type PublishChangesetResult =
   | { outcome: "published"; changeset: AgentChangeset; pullRequest: ChangesetPullRequest }
@@ -163,9 +178,29 @@ function currentPullRequest(changeset: AgentChangeset): ChangesetPullRequest | n
 }
 
 /**
+ * What a person answered about a held publish, until the publish that takes it
+ * up. The id names everything the question was about, so an answer never
+ * covers another head, repository or target. Kept in memory: after a restart
+ * the person is asked again.
+ */
+const publishAnswers = new Map<string, "approved" | "denied">()
+
+function publishHoldId(changeset: AgentChangeset, repository: ChangesetRepository): string {
+  return [
+    "changeset-publish",
+    changeset.changesetId,
+    changeset.headSha,
+    repository.host.id,
+    repository.fullName.toLowerCase(),
+    changeset.targetRef,
+  ].join(":")
+}
+
+/**
  * Publish the changeset's head as a pull request (ADR-0264 §6). Returns the
- * recorded pull request, `held` when the outbound policy waits for a person,
- * or why it was refused.
+ * recorded pull request while GitHub still has it as recorded, `held` when the
+ * outbound policy waits for a person, or why it was refused. A pull request
+ * that was closed is replaced by a new one.
  */
 export async function publishChangesetPullRequest(
   input: PublishChangesetInput,
@@ -179,7 +214,14 @@ export async function publishChangesetPullRequest(
   }
   const recorded = currentPullRequest(changeset)
   if (recorded && !recorded.merge) {
-    return { outcome: "published", changeset, pullRequest: recorded }
+    const host = parseGithubHost(recorded.host) ?? GITHUB_DOT_COM
+    const octokit = await deps.octokitFor(recorded.repository, host, input.credentialContext)
+    if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+    const standing = await pullRequestStanding(octokit, recorded)
+    if (standing.outcome === "valid") {
+      return { outcome: "published", changeset, pullRequest: recorded }
+    }
+    if (standing.reason !== "closed") return { outcome: "refused", reason: standing.reason }
   }
   if (changeset.state !== "approved") {
     return { outcome: "refused", reason: "not_approved", state: changeset.state }
@@ -194,16 +236,27 @@ export async function publishChangesetPullRequest(
     return { outcome: "refused", reason: "push_repository_mismatch" }
   }
 
-  const plan = await deps.planWrite({
+  const write = {
     targets: [await repositoryTargetOf(repository.fullName, repository.host)],
     operation: "github.openPr",
     host: repository.host.id,
-    authorization: input.authorization,
-  })
+  }
+  const holdId = publishHoldId(changeset, repository)
+  let plan = await deps.planWrite({ ...write, authorization: input.authorization })
+  if (plan.action === "park" && publishAnswers.get(holdId) === "approved") {
+    plan = await deps.planWrite({
+      ...write,
+      authorization: { kind: "person", surface: "outbound-hold" },
+    })
+  }
   if (plan.receipt) await deps.recordReceipt(plan.receipt)
   if (plan.action === "deny") return { outcome: "refused", reason: "denied" }
   if (plan.action === "park") {
-    const holdId = `changeset-publish:${changeset.changesetId}:${changeset.headSha}`
+    // Said once. Publishing again after that is a new request, and asks again.
+    if (publishAnswers.get(holdId) === "denied") {
+      publishAnswers.delete(holdId)
+      return { outcome: "refused", reason: "denied" }
+    }
     const origin =
       input.authorization.kind === "plugin"
         ? "plugin"
@@ -217,32 +270,49 @@ export async function publishChangesetPullRequest(
         label: `Publish pull request for ${repository.fullName}`,
         origin,
         review: plan.review,
+        // The answer waits for the next publish too: this one may fail after
+        // the person approved, or not run because what they approved is gone.
         onAnswer: async (answer) => {
-          if (answer.kind === "approved") {
-            await publishChangesetPullRequest(
-              { ...input, authorization: { kind: "person", surface: "outbound-hold" } },
-              overrides
-            )
-          }
+          publishAnswers.set(holdId, answer.kind)
+          if (answer.kind === "approved") await publishChangesetPullRequest(input, overrides)
         },
       })
-      .catch(() => undefined)
+      // Nobody was asked. The publish stays held, and asking again retries it.
+      .catch((error) => console.warn("[scm] asking about a held publish failed", error))
     return { outcome: "held", review: plan.review }
   }
 
-  const octokit = await deps.octokitFor(repository.fullName, repository.host)
+  const octokit = await deps.octokitFor(
+    repository.fullName,
+    repository.host,
+    input.credentialContext
+  )
   if (!octokit) return { outcome: "refused", reason: "no_credentials" }
 
   const branch = changesetBranch(changeset.changesetId)
   const baseBranch = branchOfRef(changeset.targetRef)
-  const priorHead = changeset.pullRequest?.headSha
-  await deps.pushHead({
-    repoPath: changeset.sourceRoot,
-    remote: repository.remote,
-    headSha: changeset.headSha,
-    branch,
-    ...(priorHead ? { expectedRemoteOid: priorHead } : {}),
-  })
+  const publishedHead = await branchHeadOnGithub(octokit, repository.fullName, branch)
+  if (publishedHead !== changeset.headSha) {
+    // Only what this changeset published there before may be replaced. Git
+    // refuses to overwrite anything else, which is then somebody else's.
+    const replaces =
+      publishedHead !== null && publishedHead === changeset.pullRequest?.headSha
+        ? { expectedRemoteOid: publishedHead }
+        : {}
+    try {
+      await deps.pushHead({
+        repoPath: changeset.sourceRoot,
+        remote: repository.remote,
+        headSha: changeset.headSha,
+        branch,
+        ...replaces,
+      })
+    } catch (error) {
+      const now = await branchHeadOnGithub(octokit, repository.fullName, branch).catch(() => null)
+      if (now === null || now === changeset.pullRequest?.headSha) throw error
+      if (now !== changeset.headSha) return { outcome: "refused", reason: "head_moved" }
+    }
+  }
   const opened = await openPullRequestOnce(
     octokitPullRequestTransport(octokit, repository.fullName),
     {
@@ -272,6 +342,7 @@ export async function publishChangesetPullRequest(
     })
     const pullRequest = currentPullRequest(updated)
     if (!pullRequest) throw new Error("The Host recorded no pull request for the published head")
+    publishAnswers.delete(holdId)
     return { outcome: "published", changeset: updated, pullRequest }
   } catch (error) {
     // The changeset moved while the pull request was opened: the next publish
@@ -292,9 +363,11 @@ export interface BranchRepository extends ChangesetRepository {
 }
 
 export interface BranchPullRequestDeps {
-  /** The GitHub repository `repoPath` pushes to; null when it has none. */
-  resolveRepository(repoPath: string): Promise<BranchRepository | null>
+  /** The GitHub repository `remote` of `repoPath` is; null when it is none. */
+  resolveRepository(repoPath: string, remote: string): Promise<BranchRepository | null>
+  /** A client with the local person's own credentials; null without any. */
   octokitFor(fullName: string, host: GithubHost): Promise<OctokitLike | null>
+  sleep(ms: number): Promise<void>
   /** Record a person's own GitHub write; never throws. */
   recordHumanWrite(write: HumanGithubWrite): Promise<void>
   /** Point the conversation at its pull request, which its PR watch then follows. */
@@ -302,9 +375,10 @@ export interface BranchPullRequestDeps {
 }
 
 export interface OpenBranchPullRequestInput {
-  /** The checkout whose branch was just pushed. */
+  /** The checkout that was just pushed from. */
   repoPath: string
-  branch: string
+  /** What the push says it wrote, and where. */
+  pushed: GitPushTarget
   title: string
   body: string
   draft?: boolean
@@ -320,18 +394,31 @@ export type OpenBranchPullRequestRefusal =
   /** The branch is the repository's trunk: there is nothing to propose it into. */
   | "default_branch"
   | "no_credentials"
+  /** The pull request is open, but not at the commit that was pushed. */
+  | "head_mismatch"
 
 export type OpenBranchPullRequestResult =
   | {
       outcome: "opened"
       pullRequest: OpenedPullRequest & { repository: string; branch: string; baseBranch: string }
     }
-  | { outcome: "refused"; reason: OpenBranchPullRequestRefusal }
+  | {
+      outcome: "refused"
+      reason: OpenBranchPullRequestRefusal
+      /** For `head_mismatch`: what GitHub reported last. */
+      opened?: OpenedPullRequest
+    }
+
+/** How often, and how far apart, GitHub is asked again about a fresh push. */
+const HEAD_ATTEMPTS = 5
+const HEAD_DELAY_MS = 1_000
 
 /**
  * Open (or find) the pull request for a branch a person just pushed, into the
- * repository's trunk (ADR-0268: the source-control commit box's "commit and
- * open pull request"). A person's labelled button, so it proceeds with a human
+ * trunk of the repository it was pushed to (ADR-0268: the source-control commit
+ * box's "commit and open pull request"). The remote, the branch and the commit
+ * are the push's own answer: what is checked out may be another branch by now,
+ * and `origin` may be another repository. A person's labelled button, so it proceeds with a human
  * receipt (ADR-0239), and it is safe to repeat: the one
  * lookup-before-create door returns the open pull request a retry finds. With
  * a conversation, the pull request is recorded on it, so its CI and review
@@ -342,12 +429,11 @@ export async function openBranchPullRequest(
   overrides: Partial<BranchPullRequestDeps> = {}
 ): Promise<OpenBranchPullRequestResult> {
   const deps = withBranchDefaults(overrides)
-  const repository = await deps.resolveRepository(input.repoPath)
+  const branch = branchOfRef(input.pushed.targetRef)
+  const repository = await deps.resolveRepository(input.repoPath, input.pushed.remote)
   if (!repository) return { outcome: "refused", reason: "no_repository" }
   if (repository.pushMismatch) return { outcome: "refused", reason: "push_repository_mismatch" }
-  if (input.branch === repository.defaultBranch) {
-    return { outcome: "refused", reason: "default_branch" }
-  }
+  if (branch === repository.defaultBranch) return { outcome: "refused", reason: "default_branch" }
   const octokit = await deps.octokitFor(repository.fullName, repository.host)
   if (!octokit) return { outcome: "refused", reason: "no_credentials" }
 
@@ -357,21 +443,32 @@ export async function openBranchPullRequest(
     surface: input.surface,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
   })
-  const opened = await openPullRequestOnce(
-    octokitPullRequestTransport(octokit, repository.fullName),
-    {
-      repoFullName: repository.fullName,
-      branch: input.branch,
-      baseBranch: repository.defaultBranch,
-      title: input.title.trim() || input.branch,
-      body: input.body,
-      ...(input.draft !== undefined ? { draft: input.draft } : {}),
-    }
-  )
+  const transport = octokitPullRequestTransport(octokit, repository.fullName)
+  const request = {
+    repoFullName: repository.fullName,
+    branch,
+    baseBranch: repository.defaultBranch,
+    title: input.title.trim() || branch,
+    body: input.body,
+    ...(input.draft !== undefined ? { draft: input.draft } : {}),
+  }
+  let opened = await openPullRequestOnce(transport, request)
+  // GitHub moves a pull request's head shortly after a push.
+  for (
+    let attempt = 1;
+    opened.headSha !== input.pushed.sourceOid && attempt < HEAD_ATTEMPTS;
+    attempt += 1
+  ) {
+    await deps.sleep(HEAD_DELAY_MS)
+    opened = (await findOpenPullRequest(transport, request)) ?? opened
+  }
+  if (opened.headSha !== input.pushed.sourceOid) {
+    return { outcome: "refused", reason: "head_mismatch", opened }
+  }
   if (input.sessionId) {
     await deps.recordOnSession(input.sessionId, {
       repo: repository.fullName,
-      branch: input.branch,
+      branch,
       ...(repository.host.id !== GITHUB_DOT_COM.id ? { hostId: repository.host.id } : {}),
       number: opened.number,
       url: opened.url,
@@ -382,7 +479,7 @@ export async function openBranchPullRequest(
     pullRequest: {
       ...opened,
       repository: repository.fullName,
-      branch: input.branch,
+      branch,
       baseBranch: repository.defaultBranch,
     },
   }
@@ -405,6 +502,8 @@ export interface MergeChangesetInput {
   /** A specific acceptance decision; default: the newest that matches. */
   decisionInterruptId?: string
   mergeMethod?: PullRequestMergeMethod
+  /** The run whose GitHub access is used when somebody else than the local person accepted. */
+  credentialContext: PersonalCredentialContext
 }
 
 export type MergeChangesetRefusal =
@@ -458,6 +557,7 @@ export type VerifyChangesetPullRequestResult =
  */
 export async function verifyChangesetPullRequest(
   changesetId: string,
+  credentialContext: PersonalCredentialContext,
   overrides: Partial<ChangesetPullRequestDeps> = {}
 ): Promise<VerifyChangesetPullRequestResult> {
   const deps = withDefaults(overrides)
@@ -472,9 +572,21 @@ export async function verifyChangesetPullRequest(
     return { outcome: "invalid", reason: "base_moved" }
   }
   const host = parseGithubHost(pull.host) ?? GITHUB_DOT_COM
-  const octokit = await deps.octokitFor(pull.repository, host)
+  const octokit = await deps.octokitFor(pull.repository, host, credentialContext)
   if (!octokit) return { outcome: "refused", reason: "no_credentials" }
+  return pullRequestStanding(octokit, pull)
+}
 
+type PullRequestStanding = Extract<
+  VerifyChangesetPullRequestResult,
+  { outcome: "valid" | "invalid" }
+>
+
+/** Whether GitHub still has `pull` as it was recorded: its base, its head, and not closed. */
+async function pullRequestStanding(
+  octokit: OctokitLike,
+  pull: ChangesetPullRequest
+): Promise<PullRequestStanding> {
   const repo = parseRepoFullName(pull.repository)
   const response = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
     owner: repo.owner,
@@ -491,12 +603,8 @@ export async function verifyChangesetPullRequest(
     head?: { sha?: string }
     base?: { ref?: string }
   }
-  if (data.base?.ref !== pull.baseBranch) {
-    return { outcome: "invalid", reason: "base_moved" }
-  }
-  if (data.head?.sha !== changeset.headSha) {
-    return { outcome: "invalid", reason: "head_moved" }
-  }
+  if (data.base?.ref !== pull.baseBranch) return { outcome: "invalid", reason: "base_moved" }
+  if (data.head?.sha !== pull.headSha) return { outcome: "invalid", reason: "head_moved" }
   if (data.merged === true) {
     return {
       outcome: "valid",
@@ -504,10 +612,31 @@ export async function verifyChangesetPullRequest(
       ...(data.merge_commit_sha ? { mergeSha: data.merge_commit_sha } : {}),
     }
   }
-  if (data.state === "closed") {
-    return { outcome: "invalid", reason: "closed" }
-  }
+  if (data.state === "closed") return { outcome: "invalid", reason: "closed" }
   return { outcome: "valid", state: "open" }
+}
+
+/** The commit `branch` is at on GitHub, or null when it is not there. */
+async function branchHeadOnGithub(
+  octokit: OctokitLike,
+  repository: string,
+  branch: string
+): Promise<string | null> {
+  const repo = parseRepoFullName(repository)
+  const response = await octokit
+    .request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+      owner: repo.owner,
+      repo: repo.name,
+      ref: `heads/${branch}`,
+    })
+    .catch((error: unknown) => {
+      if ((error as { status?: number })?.status === 404) return { status: 404, data: undefined }
+      throw error
+    })
+  if (response.status === 404) return null
+  const sha = (response.data as { object?: { sha?: string } } | undefined)?.object?.sha
+  if (!sha) throw new Error(`GitHub did not say where ${branch} is (${response.status})`)
+  return sha
 }
 
 function mergedResult(
@@ -548,9 +677,12 @@ async function acceptanceOf(
   )
 }
 
+/** What a decision that names nobody else says: the person at this Host gave it. */
+const LOCAL_DECIDER = "local-user"
+
 function deciderOf(row: ExecutionRunInterrupt): string {
   const by = row.deliveryDecision?.outcome?.by
-  return by?.principalId ?? by?.remoteUserId ?? by?.platformIdentityId ?? "local-user"
+  return by?.principalId ?? by?.remoteUserId ?? by?.platformIdentityId ?? LOCAL_DECIDER
 }
 
 /**
@@ -587,7 +719,15 @@ export async function mergeChangesetPullRequest(
     return { outcome: "refused", reason: "not_eligible", state: changeset.state }
 
   const host = parseGithubHost(pull.host) ?? GITHUB_DOT_COM
-  const octokit = await deps.octokitFor(pull.repository, host)
+  // Merging is what the person who accepted does, so it is their access when
+  // that is the person at this Host.
+  const octokit = await deps.octokitFor(
+    pull.repository,
+    host,
+    deciderOf(acceptance) === LOCAL_DECIDER
+      ? { localAuthorization: LOCAL_PERSON_RUN }
+      : input.credentialContext
+  )
   if (!octokit) return { outcome: "refused", reason: "no_credentials" }
 
   // Same head, but someone spoke up after the person accepted it.
@@ -731,12 +871,12 @@ function withBranchDefaults(overrides: Partial<BranchPullRequestDeps>): BranchPu
   return {
     resolveRepository:
       overrides.resolveRepository ??
-      (async (repoPath) => {
+      (async (repoPath, remote) => {
         const { createResolveTeamRepo } = await import("@/lib/github/repository-access")
-        const resolved = await createResolveTeamRepo()(repoPath)
+        const resolved = await createResolveTeamRepo()(repoPath, remote)
         return resolved
           ? {
-              remote: resolved.remote ?? "origin",
+              remote: resolved.remote,
               fullName: resolved.fullName,
               host: resolved.host,
               defaultBranch: resolved.defaultBranch,
@@ -748,8 +888,9 @@ function withBranchDefaults(overrides: Partial<BranchPullRequestDeps>): BranchPu
       overrides.octokitFor ??
       (async (fullName, host) => {
         const { createResolveOctokit } = await import("@/lib/github/repository-access")
-        return createResolveOctokit()(fullName, host)
+        return createResolveOctokit()(fullName, host, { localAuthorization: LOCAL_PERSON_RUN })
       }),
+    sleep: overrides.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     recordHumanWrite:
       overrides.recordHumanWrite ??
       (async (write) => {
@@ -776,7 +917,7 @@ function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPu
         const resolved = await createResolveTeamRepo()(changeset.sourceRoot)
         return resolved
           ? {
-              remote: resolved.remote ?? "origin",
+              remote: resolved.remote,
               fullName: resolved.fullName,
               host: resolved.host,
               ...(resolved.pushMismatch ? { pushMismatch: true } : {}),
@@ -785,9 +926,9 @@ function withDefaults(overrides: Partial<ChangesetPullRequestDeps>): ChangesetPu
       }),
     octokitFor:
       overrides.octokitFor ??
-      (async (fullName, host) => {
+      (async (fullName, host, context) => {
         const { createResolveOctokit } = await import("@/lib/github/repository-access")
-        return createResolveOctokit()(fullName, host)
+        return createResolveOctokit()(fullName, host, context)
       }),
     pushHead:
       overrides.pushHead ??

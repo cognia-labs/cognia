@@ -20,7 +20,7 @@ let mockDraft: string
 const mockSetCommitDraft = jest.fn()
 const mockExecuteExternal = jest.fn()
 const mockExecuteHost = jest.fn()
-const mockGitDiffStagedAll = jest.fn<Promise<string>, [string]>()
+const mockGitDiffStagedAll = jest.fn<Promise<string>, unknown[]>()
 const mockComplete = jest.fn().mockResolvedValue("feat: add thing")
 const mockBuildClient = jest.fn((_arg?: unknown) => mockClient)
 const mockRedactText = jest.fn((t: string) => ({ redacted: `REDACTED(${t})`, map: {} }))
@@ -30,7 +30,7 @@ jest.mock("@/lib/db/projects", () => ({
   findWorkspaceIdForPath: (path: string) => mockFindWorkspaceIdForPath(path),
 }))
 jest.mock("@/lib/git/commands", () => ({
-  gitDiffStagedAll: (rp: string) => mockGitDiffStagedAll(rp),
+  gitDiffStagedAll: (...args: unknown[]) => mockGitDiffStagedAll(...args),
 }))
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
@@ -165,6 +165,16 @@ describe("useAiCommitMessage", () => {
     expect(mockBuildClient).toHaveBeenCalledWith(
       expect.objectContaining({ featureId: "git.commitMessage" })
     )
+  })
+
+  it("asks the Host for no more of the diff than a prompt uses, and says it was cut", async () => {
+    mockGitDiffStagedAll.mockResolvedValue("+".repeat(40_000))
+    const { result } = renderHook(() => useAiCommitMessage("/repo"))
+    await act(async () => {
+      await result.current.generate()
+    })
+    expect(mockGitDiffStagedAll).toHaveBeenCalledWith("/repo", 48_000)
+    expect(mockToast.info).toHaveBeenCalledWith("commit.ai.truncated")
   })
 
   it("forwards the provider/model override to the client builder", async () => {

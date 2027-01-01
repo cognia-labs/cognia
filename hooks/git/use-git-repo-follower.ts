@@ -12,10 +12,11 @@
 "use client"
 
 import { useEffect } from "react"
-import { gitWatchStart, gitWatchStop } from "@/lib/git/commands"
+import { gitWatchStart, gitWatchStop, usesRemoteGitHost } from "@/lib/git/commands"
 import { subscribeGitStatusChanged } from "@/lib/git/events"
 import { loadGitRepo, refreshGitStatus } from "@/lib/git/load"
 import { useGitBranchIndicator } from "@/hooks/git/use-git-branch-indicator"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useGitStore } from "@/stores/git/git-store"
 
 // The last root we auto-bound the repo to. Module-scoped (NOT a per-mount ref)
@@ -30,7 +31,11 @@ export function __resetGitRepoFollower(): void {
 }
 
 export function useGitRepoFollower(): void {
-  const { available, rootDir, target } = useGitBranchIndicator()
+  const { available: shown, rootDir, followed } = useGitBranchIndicator()
+  useRuntimeSnapshot()
+  // A desktop app connected to another host works on that host's workspaces,
+  // which no folder of this machine names. The panel binds those itself.
+  const available = shown && !usesRemoteGitHost()
   const setRootDir = useGitStore((s) => s.setRootDir)
 
   // Re-bind when the resolved target moves. The tracker holds the last target
@@ -39,14 +44,13 @@ export function useGitRepoFollower(): void {
   // null leaves the current binding untouched.
   useEffect(() => {
     if (!available) return
-    if (target.root && target.root !== lastBoundProjectRoot) {
-      lastBoundProjectRoot = target.root
-      setRootDir(target.root)
+    if (followed.root && followed.root !== lastBoundProjectRoot) {
+      lastBoundProjectRoot = followed.root
+      setRootDir(followed.root)
     }
-  }, [available, target.root, setRootDir])
+  }, [available, followed.root, setRootDir])
 
-  // Own the native fs watcher + subscription for the bound repo. `available`
-  // implies Tauri, so watcher start/stop are unconditional here.
+  // Own the native fs watcher + subscription for the bound repo.
   useEffect(() => {
     if (!available || !rootDir) return undefined
     let cancelled = false

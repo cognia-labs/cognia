@@ -86,7 +86,13 @@ describe("reviewChangesetWithAgent", () => {
       { path: "src/a.ts", severity: "warning", note: "naming" },
       { path: "src/b.ts", severity: "warning", note: "naming" },
     ])
-    expect(d.loadDiff).toHaveBeenCalledWith("/repo", "b".repeat(40), "h".repeat(40), "src/a.ts")
+    expect(d.loadDiff).toHaveBeenCalledWith(
+      "/repo",
+      "b".repeat(40),
+      "h".repeat(40),
+      "src/a.ts",
+      undefined
+    )
   })
 
   it("approves an empty findings array", async () => {

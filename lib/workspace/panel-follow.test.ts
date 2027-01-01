@@ -1,6 +1,7 @@
 import {
   FOLLOWING_PANELS,
   PINNABLE_PANELS,
+  boundPanelRoot,
   isPinnablePanel,
   reconcileSelectedRoot,
   resolvePanelRoot,
@@ -249,5 +250,27 @@ describe("a pin still says whether it is a worktree", () => {
     })
     expect(out.source).toBe("execution")
     expect(out.managed).toBe(true)
+  })
+})
+
+describe("boundPanelRoot", () => {
+  const followed = { root: "/repos/app", source: "execution" as const, managed: false }
+  const isManaged = (root: string) => root.includes("/wt/")
+
+  it("keeps the resolved answer while the panel works there", () => {
+    expect(boundPanelRoot(followed, "/repos/app", isManaged)).toBe(followed)
+    expect(boundPanelRoot(followed, null, isManaged)).toBe(followed)
+  })
+
+  it("names the root the panel writes to, not the one it would follow", () => {
+    expect(boundPanelRoot(followed, "/repos/lib", isManaged)).toEqual({
+      root: "/repos/lib",
+      source: "selected",
+      managed: false,
+    })
+  })
+
+  it("still marks a worktree the panel was switched to", () => {
+    expect(boundPanelRoot(followed, "/repos/app/wt/2", isManaged).managed).toBe(true)
   })
 })

@@ -48,12 +48,18 @@ describe("useDiffReviewStore", () => {
     )
   })
 
-  it("clears a file's decisions", () => {
+  it("drops the named hunks and keeps what was said about the others", () => {
     act(() => {
-      useDiffReviewStore.getState().setDecision("/r", "a.ts", 0, "h", "accepted")
-      useDiffReviewStore.getState().clearFile("/r", "a.ts")
+      useDiffReviewStore.getState().setDecision("/r", "a.ts", 0, "h0", "accepted")
+      useDiffReviewStore.getState().setComment("/r", "a.ts", 1, "h1", "why?")
+      useDiffReviewStore.getState().dropDecisions("/r", "a.ts", ["h0"])
     })
-    expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toEqual([])
+    expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toEqual([
+      { hunkIndex: 1, hash: "h1", decision: "undecided", comment: "why?" },
+    ])
+    act(() => useDiffReviewStore.getState().dropDecisions("/r", "a.ts", ["h1"]))
+    expect(useDiffReviewStore.getState().decisions).toEqual({})
+    expect(useDiffReviewStore.getState().order).toEqual([])
   })
 
   it("attaches an AI finding without clobbering an existing decision/comment", () => {

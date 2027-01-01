@@ -45,7 +45,7 @@ describe("useGitBranchIndicator", () => {
         isRebasing: false,
         isMerging: false,
       })
-      useGitStore.getState().setOp("sync", true)
+      useGitStore.getState().beginOp("sync", "/repo")
     })
     const { result } = renderHook(() => useGitBranchIndicator())
     expect(result.current.branch).toBe("feature")
@@ -72,8 +72,10 @@ describe("useGitBranchIndicator", () => {
     })
     const { result } = renderHook(() => useGitBranchIndicator())
     await act(async () => {})
-    expect(result.current.target.root).toBe("/proj")
+    expect(result.current.followed.root).toBe("/proj")
     expect(result.current.rootDir).toBe("/repo")
+    // What is on screen is what is bound, whatever would be followed.
+    expect(result.current.target).toEqual({ root: "/repo", source: "selected", managed: false })
     expect(loadGitRepo).not.toHaveBeenCalled()
     expect(gitWatchStart).not.toHaveBeenCalled()
   })
@@ -134,6 +136,25 @@ describe("useGitBranchIndicator — following the conversation", () => {
     act(() => result.current.togglePin())
     expect(result.current.target.source).toBe("pinned")
     expect(result.current.target.root).toBe("/repos/app/.cognia/wt/1")
+  })
+
+  it("names the repository switched to, and pins that one", () => {
+    seedWorkspace()
+    executionContextRef.value = {
+      ...managed,
+      execution: {
+        roots: [{ logicalRootId: "r", role: "primary", aliasPath: "/repos/app/.cognia/wt/1" }],
+      },
+    }
+    act(() => useGitStore.setState({ rootDir: "/repos/other", pinnedRoot: "/repos/app" }))
+    const { result } = renderHook(() => useGitBranchIndicator())
+    expect(result.current.target).toMatchObject({ root: "/repos/other", source: "selected" })
+    act(() => result.current.togglePin())
+    expect(useGitStore.getState().pinnedRoot).toBe("/repos/other")
+    expect(result.current.target).toMatchObject({ root: "/repos/other", source: "pinned" })
+
+    act(() => useGitStore.setState({ rootDir: "/repos/app/.cognia/wt/1" }))
+    expect(result.current.target).toMatchObject({ source: "selected", managed: true })
   })
 
   it("resumes following when the pin is cleared", () => {

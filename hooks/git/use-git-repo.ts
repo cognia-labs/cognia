@@ -5,6 +5,9 @@
  * which avoids an unmount race where closing the panel would stop a watcher the
  * status bar still needs. Refresh also runs after every mutation (see
  * `useGitActions`), so panel freshness never depends on the watcher event.
+ *
+ * Another machine's repository sends no such event, so that one is polled, and
+ * so, far less often, is the list of workspaces that machine offers.
  */
 
 "use client"
@@ -13,13 +16,34 @@ import { useCallback, useEffect, useState } from "react"
 import {
   gitWorkspaceList,
   isSourceControlUiAvailable,
+  usesRemoteGitHost,
   type RemoteGitWorkspace,
 } from "@/lib/git/commands"
 import { gitTargetFromRemote, parseGitTarget } from "@/lib/git/target"
-import { isTauri } from "@/lib/tauri"
-import { loadGitRepo } from "@/lib/git/load"
+import { loadGitRepo, pollGitRepo } from "@/lib/git/load"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useGitStore } from "@/stores/git/git-store"
 import { openFolderAsWorkspace } from "@/lib/workspace/open-folder"
+
+export const REPOSITORY_POLL_MS = 5_000
+/** Which workspaces a host offers changes when somebody opens a project there. */
+export const WORKSPACE_LIST_POLL_MS = 30_000
+
+/** The store's name for the repository a remote workspace is. */
+export function remoteWorkspaceRoot(workspace: RemoteGitWorkspace): string {
+  return gitTargetFromRemote(workspace.workspaceId, workspace.repositoryState.rootDir ?? "")
+}
+
+/** The workspace a bound root belongs to, if it is still offered. */
+export function offeredWorkspace(
+  rootDir: string | null,
+  workspaces: readonly RemoteGitWorkspace[]
+): RemoteGitWorkspace | undefined {
+  if (!rootDir) return undefined
+  const target = parseGitTarget(rootDir)
+  if (target.kind !== "remote") return undefined
+  return workspaces.find((workspace) => workspace.workspaceId === target.workspaceId)
+}
 
 export interface UseGitRepoResult {
   available: boolean
@@ -37,7 +61,8 @@ export function useGitRepo(): UseGitRepoResult {
   const rootDir = useGitStore((s) => s.rootDir)
   const setRootDir = useGitStore((s) => s.setRootDir)
   const [remoteWorkspaces, setRemoteWorkspaces] = useState<RemoteGitWorkspace[]>([])
-  const remote = !isTauri()
+  useRuntimeSnapshot()
+  const remote = usesRemoteGitHost()
 
   const refresh = useCallback(() => loadGitRepo(rootDir), [rootDir])
 
@@ -56,35 +81,38 @@ export function useGitRepo(): UseGitRepoResult {
   }, [available, rootDir])
 
   const refreshRemoteWorkspaces = useCallback(async () => {
-    if (!available || !remote) return
     const workspaces = await gitWorkspaceList()
     setRemoteWorkspaces(workspaces)
     const currentRoot = useGitStore.getState().rootDir
-    const selected = currentRoot ? parseGitTarget(currentRoot) : null
-    const selectedStillAuthorized =
-      selected?.kind === "remote" &&
-      workspaces.some((workspace) => workspace.workspaceId === selected.workspaceId)
-    if (!selectedStillAuthorized && workspaces[0]) {
-      setRootDir(
-        gitTargetFromRemote(workspaces[0].workspaceId, workspaces[0].repositoryState.rootDir ?? "")
-      )
-    } else if (!selectedStillAuthorized && workspaces.length === 0 && selected?.kind === "remote") {
-      setRootDir(null)
-    }
-  }, [available, remote, setRootDir])
+    if (offeredWorkspace(currentRoot, workspaces)) return
+    // A folder that is not a repository is only worth showing when there is
+    // nothing better: it has nothing in it to work with.
+    const next =
+      workspaces.find((workspace) => workspace.repositoryState.isRepo) ?? workspaces[0] ?? null
+    if (next) setRootDir(remoteWorkspaceRoot(next))
+    else if (currentRoot) setRootDir(null)
+  }, [setRootDir])
 
   useEffect(() => {
     if (!available || !remote) return
-    const initialId = window.setTimeout(() => {
-      void refreshRemoteWorkspaces().catch(() => undefined)
-    }, 0)
-    const id = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshRemoteWorkspaces().catch(() => undefined)
-        const currentRoot = useGitStore.getState().rootDir
-        if (currentRoot) void loadGitRepo(currentRoot).catch(() => undefined)
+    let listedAt = Number.NEGATIVE_INFINITY
+    const tick = (now: number) => {
+      const currentRoot = useGitStore.getState().rootDir
+      const bound = currentRoot !== null && parseGitTarget(currentRoot).kind === "remote"
+      if (!bound || now - listedAt >= WORKSPACE_LIST_POLL_MS) {
+        listedAt = now
+        void refreshRemoteWorkspaces().catch(() => {
+          listedAt = Number.NEGATIVE_INFINITY
+        })
       }
-    }, 5_000)
+      return currentRoot
+    }
+    const initialId = window.setTimeout(() => tick(Date.now()), 0)
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return
+      const currentRoot = tick(Date.now())
+      if (currentRoot) void pollGitRepo(currentRoot).catch(() => undefined)
+    }, REPOSITORY_POLL_MS)
     return () => {
       window.clearTimeout(initialId)
       window.clearInterval(id)
@@ -92,11 +120,7 @@ export function useGitRepo(): UseGitRepoResult {
   }, [available, refreshRemoteWorkspaces, remote])
 
   const selectRemoteWorkspace = useCallback(
-    (workspace: RemoteGitWorkspace) => {
-      setRootDir(
-        gitTargetFromRemote(workspace.workspaceId, workspace.repositoryState.rootDir ?? "")
-      )
-    },
+    (workspace: RemoteGitWorkspace) => setRootDir(remoteWorkspaceRoot(workspace)),
     [setRootDir]
   )
 

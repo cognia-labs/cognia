@@ -56,8 +56,12 @@ export function isPinnablePanel(panel: string): panel is PinnablePanel {
 export interface PanelRootTarget {
   /** Absolute directory the panel should operate on. Null when nothing resolves. */
   root: string | null
-  /** Where the answer came from — drives the label, not just diagnostics. */
-  source: "pinned" | ExecutionRootSource
+  /**
+   * Where the answer came from — drives the label, not just diagnostics.
+   * `selected` is a root the user switched the panel to, neither followed nor
+   * pinned.
+   */
+  source: "pinned" | "selected" | ExecutionRootSource
   /**
    * True when `root` is a managed worktree alias rather than the user's own
    * checkout. The panel must say so: an editor silently showing a worktree
@@ -108,6 +112,21 @@ export function resolvePanelRoot(input: ResolvePanelRootInput): PanelRootTarget 
   }
 
   return followed
+}
+
+/**
+ * What a panel with a root of its own is showing, against what it would follow.
+ *
+ * The root a panel reads and writes is `bound`, whoever chose it, so that is
+ * the one to name. Following is only said when it is true.
+ */
+export function boundPanelRoot(
+  resolved: PanelRootTarget,
+  bound: string | null,
+  isManaged: (root: string) => boolean
+): PanelRootTarget {
+  if (!bound || bound === resolved.root) return resolved
+  return { root: bound, source: "selected", managed: isManaged(bound) }
 }
 
 /*

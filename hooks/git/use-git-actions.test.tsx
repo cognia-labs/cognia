@@ -2,7 +2,11 @@ jest.mock("@/lib/git/commands", () => ({
   gitStage: jest.fn(),
   gitUnstage: jest.fn(),
   gitDiscard: jest.fn(),
-  gitDiscardAll: jest.fn(),
+  gitDiscardPreview: jest.fn(),
+  gitRecoveryRestore: jest.fn(),
+  gitRecoveryDrop: jest.fn(),
+  gitOperationCancel: jest.fn(),
+  gitPushTarget: jest.fn(),
   gitCommit: jest.fn(),
   gitCheckoutBranch: jest.fn(),
   gitCreateBranch: jest.fn(),
@@ -37,7 +41,9 @@ jest.mock("@/lib/git/commands", () => ({
   runGitUserAction: jest.fn((_command: string, operation: () => Promise<unknown>) => operation()),
   resolveGitOperationAvailability: jest.fn(() => ({ state: "available" })),
 }))
-jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { error: jest.fn(), info: jest.fn(), success: jest.fn(), warning: jest.fn() },
+}))
 
 import { act, renderHook } from "@testing-library/react"
 import { toast } from "sonner"
@@ -47,7 +53,25 @@ import { useGitStore } from "@/stores/git/git-store"
 
 const commands = commandsNs as jest.Mocked<typeof commandsNs>
 const toastErrorMock = toast.error as jest.Mock
+const toastInfoMock = toast.info as jest.Mock
+const toastSuccessMock = toast.success as jest.Mock
 const refresh = jest.fn().mockResolvedValue(undefined)
+/** The id a running network command can be asked about and stopped by. */
+const operationId = expect.any(String) as unknown as string
+const discarded = (paths: string[], recoveryId: string | null = null) => ({
+  discarded: paths,
+  failed: [],
+  recoveryId,
+})
+const target = {
+  remote: "fork",
+  url: "https://example.com/fork.git",
+  remoteId: "r1",
+  branch: "main",
+  sourceOid: "aaa",
+  targetRef: "refs/heads/main",
+  remoteOid: "bbb",
+}
 
 beforeEach(() => {
   Object.values(commands).forEach((m) => {
@@ -58,7 +82,9 @@ beforeEach(() => {
     state: "available",
     reason: "local-host",
   })
-  toastErrorMock.mockReset()
+  for (const shown of [toastErrorMock, toastInfoMock, toastSuccessMock]) shown.mockReset()
+  commands.gitDiscard.mockResolvedValue(discarded([]))
+  commands.gitSync.mockResolvedValue({ ahead: 0, behind: 0 })
   refresh.mockReset().mockResolvedValue(undefined)
   act(() => {
     useGitStore.setState({ rootDir: "/repo" })
@@ -110,18 +136,81 @@ describe("useGitActions", () => {
     })
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.restore(["a.ts"], false, "HEAD~1")
+      await result.current.restore(["a.ts"], { worktree: true, source: "HEAD~1" })
     })
-    expect(commands.gitRestore).toHaveBeenCalledWith("/repo", ["a.ts"], false, "HEAD~1")
+    expect(commands.gitRestore).toHaveBeenCalledWith("/repo", ["a.ts"], {
+      worktree: true,
+      source: "HEAD~1",
+    })
     expect(useGitStore.getState().ops.restore).toBe(false)
   })
 
-  it("commit forwards flags", async () => {
+  it("commit forwards flags and what it was confirmed against, and answers the commit", async () => {
+    commands.gitCommit.mockResolvedValue("new-oid")
+    const expected = { branch: "main", head: "aaa" }
+    const { result } = renderHook(() => useGitActions(refresh))
+    let outcome: unknown
+    await act(async () => {
+      outcome = await result.current.commit("msg", { amend: true, signoff: true, expected })
+    })
+    expect(commands.gitCommit).toHaveBeenCalledWith("/repo", "msg", true, true, expected)
+    expect(outcome).toEqual({ error: null, value: "new-oid" })
+  })
+
+  it("keeps a chain in the repository it started in", async () => {
+    let release!: () => void
+    commands.gitStage.mockImplementation(() => new Promise<void>((resolve) => (release = resolve)))
+    commands.gitCommit.mockResolvedValue("new-oid")
+    const { result } = renderHook(() => useGitActions(refresh))
+    const started = result.current
+    await act(async () => {
+      const chain = (async () => {
+        await started.stage(["new"])
+        await started.commit("A only")
+        await started.push()
+      })()
+      await Promise.resolve()
+      useGitStore.getState().setRootDir("/other")
+      release()
+      await chain
+    })
+    expect(commands.gitStage).toHaveBeenCalledWith("/repo", ["new"], undefined)
+    expect(commands.gitCommit.mock.calls.map(([root]) => root)).toEqual(["/repo"])
+    expect(commands.gitPush.mock.calls.map(([root]) => root)).toEqual(["/repo"])
+  })
+
+  it("says which repository failed once another one is on screen", async () => {
+    commands.gitPush.mockRejectedValue({ kind: "authRequired", detail: "no creds" })
+    const { result } = renderHook(() => useGitActions(refresh))
+    const started = result.current
+    await act(async () => {
+      useGitStore.getState().setRootDir("/work/other")
+      await started.push()
+    })
+    expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining("no creds"), {
+      description: expect.stringContaining("repo"),
+    })
+    // The other repository has nothing to do with it.
+    expect(useGitStore.getState().lastError).toBeNull()
+  })
+
+  it("leaves a second run of the same kind busy when the first one ends", async () => {
+    const releases: Array<() => void> = []
+    commands.gitStage.mockImplementation(
+      () => new Promise<void>((resolve) => releases.push(() => resolve()))
+    )
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.commit("msg", { amend: true, signoff: true })
+      const first = result.current.stage(["a"])
+      const second = result.current.stage(["b"])
+      await Promise.resolve()
+      releases[0]()
+      await first
+      expect(useGitStore.getState().ops.stage).toBe(true)
+      releases[1]()
+      await second
     })
-    expect(commands.gitCommit).toHaveBeenCalledWith("/repo", "msg", true, true)
+    expect(useGitStore.getState().ops.stage).toBe(false)
   })
 
   it("returns identityRequired to the commit UI without showing a generic failure toast", async () => {
@@ -136,36 +225,46 @@ describe("useGitActions", () => {
       failure = await result.current.commit("feat: identity")
     })
 
-    expect(failure).toEqual({
+    expect(failure?.error).toEqual({
       kind: "identityRequired",
       detail: "Author identity unknown",
     })
     expect(toastErrorMock).not.toHaveBeenCalled()
-    expect(refresh).not.toHaveBeenCalled()
   })
 
-  it("push with setUpstream sends the current branch and lets the backend resolve the remote", async () => {
+  it("push sends the branch, the flags and the confirmed target as given", async () => {
+    commands.gitPush.mockResolvedValue({ target, upToDate: false })
     const { result } = renderHook(() => useGitActions(refresh))
+    let outcome: unknown
     await act(async () => {
-      await result.current.push({ setUpstream: true })
+      outcome = await result.current.push({ branch: "main", setUpstream: true })
+      await result.current.push({ forceWithLease: true, target })
     })
-    expect(commands.gitPush).toHaveBeenCalledWith("/repo", {
-      setUpstream: true,
-      forceWithLease: undefined,
-      branch: "main",
-    })
+    expect(outcome).toEqual({ error: null, value: { target, upToDate: false } })
+    expect(commands.gitPush.mock.calls).toEqual([
+      ["/repo", expect.objectContaining({ branch: "main", setUpstream: true, operationId })],
+      ["/repo", expect.objectContaining({ forceWithLease: true, target, operationId })],
+    ])
+    expect(commands.gitPushTarget).not.toHaveBeenCalled()
   })
 
-  it("push with forceWithLease threads the flag without setting upstream", async () => {
+  it("pushes a commit only while the branch is still at it", async () => {
+    commands.gitPushTarget.mockResolvedValue(target)
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.push({ forceWithLease: true })
+      await result.current.push({ branch: "main", source: "aaa" })
     })
-    expect(commands.gitPush).toHaveBeenCalledWith("/repo", {
-      setUpstream: undefined,
-      forceWithLease: true,
-      branch: undefined,
+    expect(commands.gitPush).toHaveBeenCalledWith("/repo", expect.objectContaining({ target }))
+
+    commands.gitPush.mockClear()
+    commands.gitPushTarget.mockResolvedValue({ ...target, sourceOid: "someone-elses" })
+    let outcome: Awaited<ReturnType<typeof result.current.push>> | undefined
+    await act(async () => {
+      outcome = await result.current.push({ branch: "main", source: "aaa" })
     })
+    expect(commands.gitPush).not.toHaveBeenCalled()
+    expect(outcome?.error?.kind).toBe("targetChanged")
+    expect(toastErrorMock).toHaveBeenCalled()
   })
 
   it("pull threads the rebase option", async () => {
@@ -173,7 +272,7 @@ describe("useGitActions", () => {
     await act(async () => {
       await result.current.pull({ rebase: true })
     })
-    expect(commands.gitPull).toHaveBeenCalledWith("/repo", { rebase: true })
+    expect(commands.gitPull).toHaveBeenCalledWith("/repo", { rebase: true, operationId })
   })
 
   it("fetch threads the prune option", async () => {
@@ -181,7 +280,33 @@ describe("useGitActions", () => {
     await act(async () => {
       await result.current.fetch({ prune: true })
     })
-    expect(commands.gitFetch).toHaveBeenCalledWith("/repo", undefined, true)
+    expect(commands.gitFetch).toHaveBeenCalledWith("/repo", undefined, true, undefined, {
+      operationId,
+    })
+  })
+
+  it("stops a running operation by the id it was started with", async () => {
+    let fail!: (error: unknown) => void
+    commands.gitFetch.mockImplementation(
+      () => new Promise<void>((_resolve, reject) => (fail = reject))
+    )
+    commands.gitOperationCancel.mockResolvedValue(true)
+    const { result } = renderHook(() => useGitActions(refresh))
+    await act(async () => {
+      const fetching = result.current.fetch()
+      await Promise.resolve()
+      const [running] = useGitStore.getState().running
+      expect(running).toMatchObject({ op: "fetch", rootDir: "/repo" })
+      await result.current.stopOperation(running.id)
+      expect(commands.gitOperationCancel).toHaveBeenCalledWith("/repo", running.id)
+      expect(commands.gitFetch.mock.calls[0][4]).toEqual({ operationId: running.id })
+      // Stopping was asked for, so it is told as news and not as a failure.
+      fail({ kind: "cancelled" })
+      expect(await fetching).toEqual({ kind: "cancelled" })
+    })
+    expect(toastInfoMock).toHaveBeenCalled()
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(useGitStore.getState().ops.fetch).toBe(false)
   })
 
   it("records error + toasts on failure, still resets the op flag", async () => {
@@ -191,7 +316,9 @@ describe("useGitActions", () => {
     await act(async () => {
       failure = await result.current.push()
     })
-    expect(failure).toEqual({ kind: "authRequired", detail: "no creds" })
+    expect(failure?.error).toEqual({ kind: "authRequired", detail: "no creds" })
+    // What failed may have got part of the way, so the panel reads again.
+    expect(refresh).toHaveBeenCalledTimes(1)
     expect(useGitStore.getState().lastError).toEqual({ op: "push", message: "no creds" })
     expect(toastErrorMock).toHaveBeenCalled()
     expect(useGitStore.getState().ops.push).toBe(false)
@@ -256,18 +383,18 @@ describe("useGitActions", () => {
       failure = await result.current.init()
     })
     expect(failure).toEqual({ kind: "commandFailed", detail: "permission denied" })
-    expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining("permission denied"))
+    expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining("permission denied"), {})
   })
 
-  it("ignoreAdd runs under the ignore op and forwards the pattern", async () => {
+  it("ignorePath runs under the ignore op and names a path, not a pattern", async () => {
     commands.gitIgnoreAdd.mockImplementation(async () => {
       expect(useGitStore.getState().ops.ignore).toBe(true)
     })
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.ignoreAdd("dist/")
+      await result.current.ignorePath("a[1].txt")
     })
-    expect(commands.gitIgnoreAdd).toHaveBeenCalledWith("/repo", "dist/")
+    expect(commands.gitIgnoreAdd).toHaveBeenCalledWith("/repo", "a[1].txt", { isPath: true })
     expect(useGitStore.getState().ops.ignore).toBe(false)
   })
 
@@ -280,59 +407,105 @@ describe("useGitActions", () => {
   })
 
   it("forwards the remaining thin wrappers to their commands", async () => {
+    const expected = { branch: "main", head: "aaa" }
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.discard(["a.ts"])
-      await result.current.discardAll(true)
       await result.current.checkout("dev")
+      await result.current.checkout("abc", { detach: true })
       await result.current.createBranch("b", true, "abc")
-      await result.current.deleteBranch("b", false)
+      await result.current.deleteBranch("b", true, { expectedOid: "tip" })
       await result.current.renameBranch("b2", "b")
-      await result.current.pull()
       await result.current.sync()
       await result.current.stashPush({ message: "wip" })
-      await result.current.stashPop(0)
-      await result.current.stashApply(1)
-      await result.current.stashDrop(2)
+      await result.current.stashPop(0, "oid-0")
+      await result.current.stashApply(1, "oid-1")
+      await result.current.stashDrop(2, "oid-2")
       await result.current.mergeAbort()
       await result.current.remoteAdd("origin", "https://e.com/r.git")
       await result.current.remoteRemove("origin")
       await result.current.createTag("v1", "msg", "abc")
       await result.current.deleteTag("v1")
-      await result.current.pushTag("v1")
-      await result.current.reset("soft", "HEAD~1")
+      await result.current.pushTag("v1", "upstream")
+      await result.current.reset("soft", "HEAD~1", { expected })
       await result.current.rebase("main")
       await result.current.cherryPick("abc")
       await result.current.revert("abc")
       await result.current.sequencerContinue()
       await result.current.sequencerAbort()
-      await result.current.interactiveRebase("base", [])
+      await result.current.interactiveRebase("base", [], { expected, expectedBase: "base-oid" })
+      await result.current.dropRecovery("1")
     })
-    expect(commands.gitDiscard).toHaveBeenCalledWith("/repo", ["a.ts"], undefined)
-    expect(commands.gitDiscardAll).toHaveBeenCalledWith("/repo", true)
-    expect(commands.gitCheckoutBranch).toHaveBeenCalledWith("/repo", "dev")
+    expect(commands.gitCheckoutBranch.mock.calls).toEqual([
+      ["/repo", "dev", { detach: undefined }],
+      ["/repo", "abc", { detach: true }],
+    ])
     expect(commands.gitCreateBranch).toHaveBeenCalledWith("/repo", "b", true, "abc")
-    expect(commands.gitDeleteBranch).toHaveBeenCalledWith("/repo", "b", false)
+    expect(commands.gitDeleteBranch).toHaveBeenCalledWith("/repo", "b", true, "tip")
     expect(commands.gitRenameBranch).toHaveBeenCalledWith("/repo", "b2", "b")
-    expect(commands.gitPull).toHaveBeenCalledWith("/repo", { rebase: false })
-    expect(commands.gitSync).toHaveBeenCalledWith("/repo")
+    expect(commands.gitSync).toHaveBeenCalledWith("/repo", { operationId })
     expect(commands.gitStashPush).toHaveBeenCalledWith("/repo", { message: "wip" })
-    expect(commands.gitStashPop).toHaveBeenCalledWith("/repo", 0)
-    expect(commands.gitStashApply).toHaveBeenCalledWith("/repo", 1)
-    expect(commands.gitStashDrop).toHaveBeenCalledWith("/repo", 2)
+    expect(commands.gitStashPop).toHaveBeenCalledWith("/repo", 0, "oid-0")
+    expect(commands.gitStashApply).toHaveBeenCalledWith("/repo", 1, "oid-1")
+    expect(commands.gitStashDrop).toHaveBeenCalledWith("/repo", 2, "oid-2")
     expect(commands.gitMergeAbort).toHaveBeenCalledWith("/repo")
     expect(commands.gitRemoteAdd).toHaveBeenCalledWith("/repo", "origin", "https://e.com/r.git")
     expect(commands.gitRemoteRemove).toHaveBeenCalledWith("/repo", "origin")
     expect(commands.gitCreateTag).toHaveBeenCalledWith("/repo", "v1", "msg", "abc")
     expect(commands.gitDeleteTag).toHaveBeenCalledWith("/repo", "v1")
-    expect(commands.gitPushTag).toHaveBeenCalledWith("/repo", "v1", undefined)
-    expect(commands.gitReset).toHaveBeenCalledWith("/repo", "soft", "HEAD~1")
+    expect(commands.gitPushTag).toHaveBeenCalledWith("/repo", "v1", "upstream")
+    expect(commands.gitReset).toHaveBeenCalledWith("/repo", "soft", "HEAD~1", { expected })
     expect(commands.gitRebase).toHaveBeenCalledWith("/repo", "main")
     expect(commands.gitCherryPick).toHaveBeenCalledWith("/repo", "abc")
     expect(commands.gitRevert).toHaveBeenCalledWith("/repo", "abc")
     expect(commands.gitSequencerContinue).toHaveBeenCalledWith("/repo")
     expect(commands.gitSequencerAbort).toHaveBeenCalledWith("/repo")
-    expect(commands.gitInteractiveRebase).toHaveBeenCalledWith("/repo", "base", [])
+    expect(commands.gitInteractiveRebase).toHaveBeenCalledWith("/repo", "base", [], {
+      expected,
+      expectedBase: "base-oid",
+    })
+    expect(commands.gitRecoveryDrop).toHaveBeenCalledWith("/repo", "1")
+  })
+
+  it("discards what was shown and offers to put it back", async () => {
+    const preview = {
+      expected: { branch: "main", head: "aaa" },
+      targets: [{ path: "a.ts", tracked: true, stamp: "1" }],
+    }
+    commands.gitDiscardPreview.mockResolvedValue(preview)
+    commands.gitDiscard.mockResolvedValue(discarded(["a.ts"], "42"))
+    commands.gitRecoveryRestore.mockResolvedValue({ restored: ["a.ts"], skipped: [] })
+    const { result } = renderHook(() => useGitActions(refresh))
+    await act(async () => {
+      const shown = await result.current.previewDiscard(["a.ts"])
+      expect(shown.value).toEqual(preview)
+      await result.current.discard(["a.ts"], { confirmed: preview })
+    })
+    expect(commands.gitDiscard).toHaveBeenCalledWith("/repo", ["a.ts"], {
+      hunkPatch: undefined,
+      confirmed: preview,
+    })
+    const [, { action }] = toastSuccessMock.mock.calls[0]
+    await act(async () => action.onClick())
+    expect(commands.gitRecoveryRestore).toHaveBeenCalledWith("/repo", "42", undefined)
+  })
+
+  it("names the files a discard could not take", async () => {
+    commands.gitDiscard.mockResolvedValue({
+      discarded: ["a.ts"],
+      failed: [{ path: "b.ts", error: "busy" }],
+      recoveryId: "42",
+    })
+    const { result } = renderHook(() => useGitActions(refresh))
+    let failure: unknown
+    await act(async () => {
+      failure = await result.current.discard(["a.ts", "b.ts"])
+    })
+    expect(failure).toEqual({ kind: "commandFailed", detail: "b.ts: busy" })
+    expect(toastErrorMock).toHaveBeenCalledWith(expect.any(String), {
+      description: "b.ts: busy",
+      action: expect.anything(),
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it("refreshes and surfaces staged error when sync pulls but fails to push", async () => {
@@ -356,37 +529,26 @@ describe("useGitActions", () => {
 
   it("refuses a confirmed mutation when the active repository changed", async () => {
     const { result } = renderHook(() => useGitActions(refresh))
-    let failure: Awaited<ReturnType<typeof result.current.discardAll>> | undefined
+    let failure: Awaited<ReturnType<typeof result.current.discard>> | undefined
+    act(() => useGitStore.setState({ rootDir: "/other-repo" }))
     await act(async () => {
-      useGitStore.setState({ rootDir: "/other-repo" })
-      failure = await result.current.discardAll(true, "/repo")
+      failure = await result.current.discard(["a.ts"], { expectedRootDir: "/repo" })
     })
-    expect(commands.gitDiscardAll).not.toHaveBeenCalled()
+    expect(commands.gitDiscard).not.toHaveBeenCalled()
     expect(failure?.kind).toBe("commandFailed")
     expect(toastErrorMock).toHaveBeenCalled()
   })
 
-  it("forwards expectedRemoteOid, stash expectedOid, and interactiveRebase expectedHead", async () => {
+  it("says that what was confirmed has changed", async () => {
+    commands.gitReset.mockRejectedValue({ kind: "targetChanged", detail: "HEAD moved" })
     const { result } = renderHook(() => useGitActions(refresh))
     await act(async () => {
-      await result.current.push({ forceWithLease: true, expectedRemoteOid: "abc123" })
-      await result.current.stashPop(0, "stash-oid-1")
-      await result.current.interactiveRebase("base", [], {
-        expectedHead: "head-oid",
-        expectedBase: "base-oid",
-      })
+      await result.current.reset("hard", "abc", { expected: { branch: "main", head: "aaa" } })
     })
-    expect(commands.gitPush).toHaveBeenCalledWith("/repo", {
-      setUpstream: undefined,
-      forceWithLease: true,
-      branch: undefined,
-      expectedRemoteOid: "abc123",
-    })
-    expect(commands.gitStashPop).toHaveBeenCalledWith("/repo", 0, "stash-oid-1")
-    expect(commands.gitInteractiveRebase).toHaveBeenCalledWith("/repo", "base", [], {
-      expectedHead: "head-oid",
-      expectedBase: "base-oid",
-    })
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "This changed after you looked at it, so nothing was done. Check it and try again.",
+      {}
+    )
   })
 
   it("refreshes status when a sequencer operation fails with mergeConflict", async () => {

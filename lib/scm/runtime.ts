@@ -154,11 +154,11 @@ function operationScope(input: ScmRuntimeInput, scm: ScmRuntimeService, host: Sc
     : {
         ...scm,
         readFileAt: (repo, rev, path, options) => gitReadBlobAtRef(repo, rev, path, via, options),
-        diffRevisionFile: (repo, base, target, path) =>
-          gitDiffRefsFile(repo, base, target, path, via),
+        diffRevisionFile: (repo, base, target, path, origPath) =>
+          gitDiffRefsFile(repo, base, target, path, via, origPath),
         resetVerificationCheckout: async (repo, sha) => {
-          await gitReset(repo, "hard", sha, via)
-          await gitDiscardAll(repo, true, via)
+          await gitReset(repo, "hard", sha, { via })
+          await gitDiscardAll(repo, true, { disposable: true, via })
         },
       }
   return {
@@ -290,7 +290,8 @@ export function createScmRuntime(input: ScmRuntimeInput): ScmRuntime {
           host: boundHost,
           readBlob: (repo, ref, path, options) => boundScm.readFileAt(repo, ref, path, options),
           agent: {
-            loadDiff: (repo, base, head, path) => boundScm.diffRevisionFile(repo, base, head, path),
+            loadDiff: (repo, base, head, path, origPath) =>
+              boundScm.diffRevisionFile(repo, base, head, path, origPath),
             client: reviewClientFor(input.appSettings),
             ...(customInstructions ? { customInstructions } : {}),
           },

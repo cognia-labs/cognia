@@ -11,6 +11,7 @@ import type {
   GitFileChange,
   GitFileStatus,
   GitHunk,
+  GitPushTarget,
   GitRef,
   GitStashEntry,
   GitStatus,
@@ -25,26 +26,27 @@ import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
  */
 export function makeGitActions(): UseGitActionsResult {
   const keys = [
+    "init",
     "stage",
     "unstage",
     "discard",
-    "discardAll",
-    "commit",
+    "restoreDiscarded",
+    "dropRecovery",
     "checkout",
     "createBranch",
     "deleteBranch",
     "renameBranch",
     "fetch",
     "pull",
-    "push",
     "sync",
+    "stopOperation",
     "stashPush",
     "stashPop",
     "stashApply",
     "stashDrop",
     "resolveConflict",
     "merge",
-    "ignoreAdd",
+    "ignorePath",
     "mergeAbort",
     "remoteAdd",
     "remoteRemove",
@@ -61,8 +63,30 @@ export function makeGitActions(): UseGitActionsResult {
     "interactiveRebase",
   ] as const
   const actions = {} as Record<(typeof keys)[number], unknown>
-  for (const key of keys) actions[key] = fn().mockResolvedValue(undefined)
-  return actions as unknown as UseGitActionsResult
+  for (const key of keys) actions[key] = fn().mockResolvedValue(null)
+  const target: GitPushTarget = {
+    remote: "origin",
+    url: "https://example.com/acme/app.git",
+    remoteId: "origin",
+    branch: "feature/source-control",
+    sourceOid: "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c",
+    targetRef: "refs/heads/feature/source-control",
+    remoteOid: "0a1b2c3d4e5f60710a1b2c3d4e5f60710a1b2c3d",
+  }
+  return {
+    ...(actions as unknown as UseGitActionsResult),
+    can: () => true,
+    previewDiscard: fn(async (paths: string[] = ["src/components/chat/composer.tsx"]) => ({
+      error: null,
+      value: {
+        expected: { branch: target.branch, head: target.sourceOid },
+        targets: paths.map((path) => ({ path, tracked: true, stamp: "f:1:1" })),
+      },
+    })),
+    commit: fn(async () => ({ error: null, value: target.sourceOid })),
+    pushTarget: fn(async () => ({ error: null, value: target })),
+    push: fn(async () => ({ error: null, value: { target, upToDate: false } })),
+  }
 }
 
 export function makeChange(
@@ -144,6 +168,7 @@ export function makeBranch(name: string, over: Partial<GitBranch> = {}): GitBran
 export function makeStash(index: number, over: Partial<GitStashEntry> = {}): GitStashEntry {
   return {
     index,
+    oid: `${index}`.padStart(40, "5"),
     message: `WIP on main: refactor source-control panel ${index}`,
     branch: "main",
     ...over,

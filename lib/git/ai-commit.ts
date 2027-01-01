@@ -35,6 +35,13 @@ export interface BuildPromptInput {
 /** Default character budget for the diff sent to the model (token-safe proxy). */
 export const DEFAULT_DIFF_CHAR_BUDGET = 12_000
 
+/**
+ * How much of the staged diff the Host is asked for. A character takes up to
+ * three bytes, so a diff that is cut here is always longer than the budget
+ * above, and {@link clampDiff} says so in the prompt.
+ */
+export const STAGED_DIFF_READ_BYTES = DEFAULT_DIFF_CHAR_BUDGET * 4
+
 /** Every commit-message definition below resolves in this file. */
 const COMMIT_PROMPT_CONSUMERS = ["lib/git/ai-commit.ts"] as const
 

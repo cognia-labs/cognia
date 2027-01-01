@@ -3,7 +3,8 @@ import type {
   AcceptanceRunSpec,
 } from "@/lib/router-fusion/verify/code-acceptance-host"
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs"
-import { resolve, join } from "node:path"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { execFileSync, spawnSync } from "node:child_process"
 import type { SourceControlService } from "./service"
 const buildUtilityLlmClient = jest.fn(() => ({ complete: jest.fn(async () => "[]") }))
@@ -202,9 +203,11 @@ describe("createScmRuntime", () => {
       return { changeset: {}, checks: [], policy: null, risk: null, agent: null }
     })
     await createScmRuntime({ projectId: "p", appSettings: null, host }).review("cs-1", signal)
-    const via = (gitReset.mock.calls[0] as unknown[])[3] as {
-      call: (command: string, args: Record<string, unknown>) => Promise<unknown>
+    const { via } = (gitReset.mock.calls[0] as unknown[])[3] as {
+      via: { call: (command: string, args: Record<string, unknown>) => Promise<unknown> }
     }
+    // The checkout is thrown away afterwards, so nothing of it is kept for recovery.
+    expect((gitDiscardAll.mock.calls[0] as unknown[])[2]).toEqual({ disposable: true, via })
     selectedOrigin = { kind: "remote", hostId: "B" }
     await via.call("git_reset", { repoPath: "/frozen", mode: "hard", target: "h1" })
     expect(callTaskWorkspaceOrigin).toHaveBeenCalledWith(
@@ -232,7 +235,7 @@ describe("createScmRuntime", () => {
     expect(archiveManagedWorkspace).toHaveBeenCalledWith("verify", { kind: "local" })
   })
   it("tests the broken pinned Git tree even when the live checkout and an earlier profile repair it", async () => {
-    const fixture = mkdtempSync(resolve(".cache/change-lifecycle-fix-2026-11-13/check-head-"))
+    const fixture = mkdtempSync(join(tmpdir(), "scm-check-head-"))
     const live = join(fixture, "live")
     const frozen = join(fixture, "verification")
     mkdirSync(live)

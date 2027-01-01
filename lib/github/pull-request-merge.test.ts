@@ -22,6 +22,8 @@ function open(over: Record<string, unknown> = {}) {
   }
 }
 
+const landed = open({ state: "closed", merged: true, merge_commit_sha: "m1" })
+
 function octokit(...answers: Array<unknown | Error>) {
   const queue = [...answers]
   const request = jest.fn<
@@ -38,13 +40,13 @@ function octokit(...answers: Array<unknown | Error>) {
 
 describe("mergePullRequestAtHead", () => {
   it("re-reads the pull request and merges it at the approved head", async () => {
-    const client = octokit(open(), { status: 200, data: { merged: true, sha: "m1" } })
+    const client = octokit(open(), { status: 200, data: { merged: true, sha: "m1" } }, landed)
     await expect(mergePullRequestAtHead(client, input)).resolves.toEqual({
       mergeSha: "m1",
       alreadyMerged: false,
     })
-    expect(client.request.mock.calls.map(([route]) => route)).toEqual([GET, PUT])
-    expect(client.request).toHaveBeenLastCalledWith(PUT, {
+    expect(client.request.mock.calls.map(([route]) => route)).toEqual([GET, PUT, GET])
+    expect(client.request).toHaveBeenCalledWith(PUT, {
       owner: "acme",
       repo: "repo",
       pull_number: 7,
@@ -54,9 +56,9 @@ describe("mergePullRequestAtHead", () => {
   })
 
   it("uses the merge method it is given", async () => {
-    const client = octokit(open(), { status: 200, data: { merged: true, sha: "m1" } })
+    const client = octokit(open(), { status: 200, data: { merged: true, sha: "m1" } }, landed)
     await mergePullRequestAtHead(client, { ...input, mergeMethod: "rebase" })
-    expect(client.request).toHaveBeenLastCalledWith(
+    expect(client.request).toHaveBeenCalledWith(
       PUT,
       expect.objectContaining({ merge_method: "rebase" })
     )
@@ -139,7 +141,32 @@ describe("mergePullRequestAtHead", () => {
       open({ state: "closed", merged: true, merge_commit_sha: "m2", base: { ref: "release" } })
     )
     await expect(mergePullRequestAtHead(client, input)).rejects.toMatchObject({
-      reason: "base_moved",
+      reason: "merged_elsewhere",
+      message: expect.stringMatching(/merged into release as m2, not into main/),
+    })
+  })
+
+  it("reports a pull request that was retargeted while GitHub merged it", async () => {
+    const client = octokit(
+      open(),
+      { status: 200, data: { merged: true, sha: "m1" } },
+      open({ state: "closed", merged: true, merge_commit_sha: "m1", base: { ref: "release" } })
+    )
+    await expect(mergePullRequestAtHead(client, input)).rejects.toMatchObject({
+      reason: "merged_elsewhere",
+      message: expect.stringMatching(/release as m1, not into main/),
+    })
+  })
+
+  it("keeps a merge GitHub confirmed when only the read-back fails", async () => {
+    const client = octokit(
+      open(),
+      { status: 200, data: { merged: true, sha: "m1" } },
+      new Error("socket hang up")
+    )
+    await expect(mergePullRequestAtHead(client, input)).resolves.toEqual({
+      mergeSha: "m1",
+      alreadyMerged: false,
     })
   })
 

@@ -2,6 +2,7 @@ jest.mock("@/lib/git/commands", () => ({
   gitWatchStart: jest.fn(),
   gitWatchStop: jest.fn(),
   isSourceControlUiAvailable: jest.fn(),
+  usesRemoteGitHost: jest.fn(),
 }))
 jest.mock("@/lib/git/events", () => ({ subscribeGitStatusChanged: jest.fn() }))
 jest.mock("@/lib/git/load", () => ({
@@ -10,7 +11,12 @@ jest.mock("@/lib/git/load", () => ({
 }))
 
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { gitWatchStart, gitWatchStop, isSourceControlUiAvailable } from "@/lib/git/commands"
+import {
+  gitWatchStart,
+  gitWatchStop,
+  isSourceControlUiAvailable,
+  usesRemoteGitHost,
+} from "@/lib/git/commands"
 import { subscribeGitStatusChanged } from "@/lib/git/events"
 import { loadGitRepo, refreshGitStatus } from "@/lib/git/load"
 import { useGitRepoFollower, __resetGitRepoFollower } from "./use-git-repo-follower"
@@ -24,6 +30,7 @@ jest.mock("@/hooks/workspace/use-session-execution-context", () => ({
 }))
 
 const uiAvailableMock = isSourceControlUiAvailable as jest.Mock
+const remoteHostMock = usesRemoteGitHost as jest.Mock
 const watchStartMock = gitWatchStart as jest.Mock
 const watchStopMock = gitWatchStop as jest.Mock
 const subscribeMock = subscribeGitStatusChanged as jest.Mock
@@ -34,6 +41,7 @@ let eventHandler: ((e: { rootDir: string }) => void) | null = null
 
 beforeEach(() => {
   uiAvailableMock.mockReset().mockReturnValue(true)
+  remoteHostMock.mockReset().mockReturnValue(false)
   loadGitRepoMock.mockReset().mockResolvedValue(undefined)
   refreshGitStatusMock.mockReset().mockResolvedValue(undefined)
   watchStartMock.mockReset().mockResolvedValue(undefined)
@@ -69,6 +77,20 @@ describe("useGitRepoFollower", () => {
     })
     renderHook(() => useGitRepoFollower())
     await waitFor(() => expect(useGitStore.getState().rootDir).toBe("/proj"))
+  })
+
+  it("binds no folder of this machine while Git runs on another host", async () => {
+    remoteHostMock.mockReturnValue(true)
+    act(() => {
+      useProjectStore.setState({
+        activeProjectId: "p1",
+        projects: [{ id: "p1", roots: [{ id: "r1", path: "/proj", isPrimary: true }] } as never],
+      })
+    })
+    renderHook(() => useGitRepoFollower())
+    await act(async () => {})
+    expect(useGitStore.getState().rootDir).toBeNull()
+    expect(watchStartMock).not.toHaveBeenCalled()
   })
 
   it("re-binds when the active workspace switches", async () => {

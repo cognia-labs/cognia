@@ -52,7 +52,7 @@ export interface ResolveTeamRepoDeps {
 
 export interface ResolvedTeamRepo {
   /** Remote selected for this repository binding. */
-  remote?: string
+  remote: string
   fullName: string
   /** The deployment the repository lives on — every read must go there. */
   host: GithubHost
@@ -72,6 +72,9 @@ export interface ResolvedTeamRepo {
 
 /**
  * Resolve the team's GitHub repo + trunk from its workingDir.
+ *
+ * `remoteName` asks about that remote instead of `origin`: whoever has just
+ * pushed somewhere has to go on with the repository the push went to.
  *
  * The trunk comes from `git_default_branch`, not from `git status`. Reading it
  * off the checkout was a defect with a narrow tell: it looks right in every
@@ -94,11 +97,14 @@ export function createResolveTeamRepo(
     defaultBranch: gitDefaultBranch,
     hosts: defaultConfiguredHosts,
   }
-): (workingDir: string) => Promise<ResolvedTeamRepo | null> {
-  return async (workingDir) => {
+): (workingDir: string, remoteName?: string) => Promise<ResolvedTeamRepo | null> {
+  return async (workingDir, remoteName) => {
     const remotes = await deps.remotes(workingDir).catch(() => [] as GitRemote[])
-    if (remotes.length === 0) return null
-    const origin = remotes.find((r) => r.name === "origin") ?? remotes[0]
+    const origin =
+      remoteName === undefined
+        ? (remotes.find((r) => r.name === "origin") ?? remotes[0])
+        : remotes.find((r) => r.name === remoteName)
+    if (!origin) return null
     // A failure to enumerate accounts still recognises github.com.
     const hosts = deps.hosts ? await deps.hosts().catch(() => [] as GithubHost[]) : []
     const parsed = parseForgeRemote(origin.fetchUrl || origin.pushUrl || "", hosts)
