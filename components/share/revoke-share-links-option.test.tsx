@@ -57,6 +57,15 @@ beforeEach(() => {
 })
 
 describe("RevokeShareLinksOption", () => {
+  it("discloses the additional conversations affected by revoking a combined link", async () => {
+    listMock.mockResolvedValue([
+      { code: "batch", sessionIds: ["s1", "s2", "s3"] },
+      { code: "more", sessionIds: ["s1", "s3"] },
+    ])
+    render(<Harness sessionIds={["s1"]} />)
+    expect(await screen.findByText(/2 other conversations/)).toBeInTheDocument()
+    expect(screen.getByRole("checkbox")).not.toBeChecked()
+  })
   it("offers to revoke the working links of the conversations being deleted", async () => {
     const user = userEvent.setup()
     listMock.mockResolvedValue([{ code: "A" }, { code: "B" }])

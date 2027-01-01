@@ -176,6 +176,11 @@ function deps(patch: Partial<FilespaceToolDeps> = {}): FilespaceToolDeps {
     listShareLinks: jest.fn(
       async () =>
         [
+          { code: "DRAFT", publication: "draft" },
+          { code: "PUBLISHING", publication: "publishing" },
+          { code: "PENDING", revokePending: true },
+          { code: "EXHAUSTED", remoteState: "exhausted" },
+          { code: "UNAVAILABLE", remoteState: "unavailable" },
           { code: "MINE", title: "Files from Design review", createdAt: 1, files: [{}, {}] },
         ] as unknown as SharedLinkSummary[]
     ),

@@ -432,11 +432,14 @@ describe("live share codes (ADR-0223)", () => {
       link("live"),
       link("forever"),
       link("revoked", { revoked: true }),
+      link("draft", { publication: "draft" }),
+      link("pending", { revokePending: true }),
+      link("exhausted", { remoteState: "exhausted" }),
       link("expired", { expiresAt: 50 }),
       link("unrecorded"),
     ])
     const live = await loadLiveShareCodes(
-      ["live", "forever", "revoked", "expired", "missing", "live"],
+      ["live", "forever", "revoked", "expired", "missing", "live", "draft", "pending", "exhausted"],
       100
     )
     expect([...live].sort()).toEqual(["forever", "live"])

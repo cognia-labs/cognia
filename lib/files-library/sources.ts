@@ -10,6 +10,7 @@ import type { Artifact, CanvasDocument } from "@cognia/plugin-contract/types/art
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
 import { generatedVideoRecord, listVideoJobsByStatus } from "@/lib/db/media-generation-jobs"
 import { getDb } from "@/lib/db/schema"
+import { canOpenSharedLink } from "@/lib/db/shared-links"
 import { DOCUMENT_SOURCE_BATCH_SIZE, installedArtifactSources } from "@/lib/db/document-sources"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import { listLibraryItems } from "@/lib/db/files-library-items"
@@ -274,11 +275,7 @@ export async function loadLiveShareCodes(
     .sharedLinks.where("code")
     .anyOf([...new Set(recorded)])
     .toArray()
-  return new Set(
-    rows
-      .filter((row) => !row.revoked && (row.expiresAt === undefined || row.expiresAt > now))
-      .map((row) => row.code)
-  )
+  return new Set(rows.filter((row) => canOpenSharedLink(row, now)).map((row) => row.code))
 }
 
 export interface LoadedFilesSources {

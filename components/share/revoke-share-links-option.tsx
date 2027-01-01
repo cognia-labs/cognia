@@ -41,12 +41,15 @@ export function RevokeShareLinksOption({
   const t = useTranslations("share.deleteLinks")
   const id = useId()
   const key = sessionIds.join("\u0000")
-  const count =
-    useClientLiveQuery<number>(
-      async () => (await listLiveShareLinksForSessions(key ? key.split("\u0000") : [])).length,
+  const links =
+    useClientLiveQuery(
+      () => listLiveShareLinksForSessions(key ? key.split("\u0000") : []),
       [key],
-      0
-    ) ?? 0
+      []
+    ) ?? []
+  const count = links.length
+  const other = new Set(links.flatMap((link) => link.sessionIds ?? []))
+  for (const sessionId of sessionIds) other.delete(sessionId)
   if (count === 0) return null
   return (
     <div className="flex items-start gap-2" data-testid="revoke-share-links-option">
@@ -58,6 +61,7 @@ export function RevokeShareLinksOption({
       />
       <Label htmlFor={id} className="text-sm leading-snug font-normal">
         {t("option", { count })}
+        {other.size > 0 && <span>{t("otherConversations", { count: other.size })}</span>}
       </Label>
     </div>
   )

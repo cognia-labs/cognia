@@ -15,6 +15,10 @@ import { CheckIcon, LockIcon, UsersIcon } from "lucide-react"
 import { useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type { ApprovalRequest, ChatSession, SessionEvent } from "@cognia/agent-config-types"
+import {
+  RevokeShareLinksOption,
+  useRevokeShareLinksAfterDelete,
+} from "@/components/share/revoke-share-links-option"
 import { Badge } from "@/components/ui/badge"
 import {
   AlertDialog,
@@ -126,6 +130,12 @@ export function SharedSessionPanel({
   const [createdInvite, setCreatedInvite] = useState<CreatedInvite | null>(null)
   const [confirming, setConfirming] = useState<"leave" | "delete" | null>(null)
   const [exiting, setExiting] = useState(false)
+  const revokeShareLinks = useRevokeShareLinksAfterDelete()
+  const [revokeLinks, setRevokeLinks] = useState(false)
+  const confirmExit = (reason: "leave" | "delete" | null) => {
+    setRevokeLinks(false)
+    setConfirming(reason)
+  }
   const syncKey = session.collaboration
     ? sharedChatCacheKey(
         session.collaboration.orgId,
@@ -245,7 +255,10 @@ export function SharedSessionPanel({
   ) => {
     setExiting(true)
     try {
-      if ((await step()) === "gone") {
+      const outcome = await step()
+      // The snapshots made from this conversation outlive it on their own server.
+      if (revokeLinks) revokeShareLinks([session.id])
+      if (outcome === "gone") {
         toast.success(messages.done)
         closeCopy()
         return
@@ -777,7 +790,7 @@ export function SharedSessionPanel({
                     variant="outline"
                     className="w-full"
                     disabled={isLastOwner || exiting}
-                    onClick={() => setConfirming("leave")}
+                    onClick={() => confirmExit("leave")}
                   >
                     {t("leaveConversation")}
                   </Button>
@@ -788,7 +801,7 @@ export function SharedSessionPanel({
                   variant="destructive"
                   className="w-full"
                   disabled={exiting}
-                  onClick={() => setConfirming("delete")}
+                  onClick={() => confirmExit("delete")}
                 >
                   {t("deleteConversation")}
                 </Button>
@@ -800,7 +813,7 @@ export function SharedSessionPanel({
       <AlertDialog
         open={confirming !== null}
         onOpenChange={(next) => {
-          if (!next) setConfirming(null)
+          if (!next) confirmExit(null)
         }}
       >
         {confirming ? (
@@ -813,6 +826,11 @@ export function SharedSessionPanel({
                 {t(confirming === "leave" ? "leaveWarning" : "deleteWarning")}
               </AlertDialogDescription>
             </AlertDialogHeader>
+            <RevokeShareLinksOption
+              sessionIds={[session.id]}
+              checked={revokeLinks}
+              onCheckedChange={setRevokeLinks}
+            />
             <AlertDialogFooter>
               <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
               <AlertDialogAction

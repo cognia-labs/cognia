@@ -12,7 +12,7 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import type { SharedLinkSummary } from "@/lib/db/shared-links"
+import { canOpenSharedLink, type SharedLinkSummary } from "@/lib/db/shared-links"
 import type { CreatedShare } from "@/lib/share/client"
 import {
   checkShareSelectionLimits,
@@ -329,7 +329,7 @@ async function runList(
   const now = deps.now()
   // Codes and titles only: a link's URL carries its decryption key.
   result.shares = links
-    .filter((link) => link.expiresAt === undefined || link.expiresAt > now)
+    .filter((link) => canOpenSharedLink(link, now))
     .map((link) => ({
       code: link.code,
       ...(link.title ? { title: link.title } : {}),

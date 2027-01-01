@@ -10,7 +10,11 @@
 import { loggers } from "@cognia/logging"
 import { getLibraryItem } from "@/lib/db/files-library-items"
 import type { LibraryItemRow } from "@/lib/db/files-library-types"
-import { listSharedLinkSummaries, type SharedLinkSummary } from "@/lib/db/shared-links"
+import {
+  canOpenSharedLink,
+  listSharedLinkSummaries,
+  type SharedLinkSummary,
+} from "@/lib/db/shared-links"
 import { listLiveGrants } from "@/lib/filespace/grants-client"
 import { loadConversationFileSpace } from "@/lib/filespace/load"
 import { isFileSpacePathWithin, normalizeFileSpacePath } from "@/lib/filespace/paths"
@@ -127,7 +131,7 @@ export async function resolveFilesEntryAccess(
   const recordedCodes = new Set(item?.sharedLinkCodes ?? [])
   const sharedLinks: FilesShareLinkAccess[] = links
     .filter((link) => {
-      if (link.revoked || (link.expiresAt !== undefined && link.expiresAt <= now)) return false
+      if (!canOpenSharedLink(link, now)) return false
       if (recordedCodes.has(link.code)) return true
       if (entry.contentHash && link.files?.some((file) => file.sha256 === entry.contentHash)) {
         return true

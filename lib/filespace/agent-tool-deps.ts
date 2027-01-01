@@ -15,6 +15,8 @@ import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import {
   ShareFilesTooLargeError,
   ShareFilesUploadError,
+  ShareLocalRecordError,
+  ShareOwnerSyncError,
   ShareNotConfiguredError,
   SharePayloadTooLargeError,
   ShareRequestError,
@@ -42,9 +44,11 @@ export function describeFilespaceToolError(error: unknown): { code: string; mess
   if (error instanceof ShareFilesTooLargeError || error instanceof SharePayloadTooLargeError) {
     return { code: "selection-too-large", message: error.message }
   }
-  if (error instanceof ShareFilesUploadError) {
+  if (error instanceof ShareOwnerSyncError)
+    return { code: "share-" + error.remote + "-sync-pending", message: error.message }
+  if (error instanceof ShareFilesUploadError || error instanceof ShareLocalRecordError) {
     return {
-      code: error.revoked ? "upload-failed" : "upload-failed-link-live",
+      code: error.revoked ? "upload-failed" : "share-withdrawal-unconfirmed",
       message: error.message,
     }
   }

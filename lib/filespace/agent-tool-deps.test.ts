@@ -57,8 +57,8 @@ describe("describeFilespaceToolError", () => {
     expect(describeFilespaceToolError(new ShareNotConfiguredError()).code).toBe(
       "share-not-configured"
     )
-    expect(describeFilespaceToolError(new ShareFilesUploadError(false, null)).code).toBe(
-      "upload-failed-link-live"
+    expect(describeFilespaceToolError(new ShareFilesUploadError(false, null, "draft")).code).toBe(
+      "share-withdrawal-unconfirmed"
     )
     expect(describeFilespaceToolError(new ShareRequestError(503, "busy")).code).toBe(
       "share-server-503"
