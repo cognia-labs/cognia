@@ -144,3 +144,23 @@ test("capToolCallResult preserves bash recoverable refs and structured verificat
   assert.deepEqual(parsed.pending, ["e2e"])
   assert.equal(parsed.results[0].logRef.path, "/tmp/s/unit.log")
 })
+
+test("the blocks of one result share the cap, and a second cap changes nothing", () => {
+  const result = {
+    isError: true,
+    content: [
+      { type: "text", text: "summary" },
+      { type: "text", text: "测".repeat(3_000) },
+      { type: "image", data: "i".repeat(9_000), mimeType: "image/png" },
+      { type: "text", text: "x".repeat(9_000) },
+    ],
+  }
+  const capped = asResult(capToolCallResult(result, 2_007))
+  const [summary, chinese, image, english] = capped.content
+  assert.equal(capped.isError, true)
+  assert.equal(summary!.text, "summary")
+  assert.ok(chinese!.text.startsWith("测".repeat(333) + "\n"))
+  assert.equal(image, result.content[2])
+  assert.ok(english!.text.startsWith("x".repeat(1_000) + "\n"))
+  assert.equal(capToolCallResult(capped, 2_007), capped)
+})

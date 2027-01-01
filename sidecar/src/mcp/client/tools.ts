@@ -65,6 +65,7 @@ import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/co
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { PassThrough, type Readable } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
 
 import { Experimental_StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio"
 
@@ -132,6 +133,11 @@ function normalizeAnnotations(raw: unknown): McpToolAnnotations | undefined {
   if (typeof record.idempotentHint === "boolean") out.idempotentHint = record.idempotentHint
   if (typeof record.openWorldHint === "boolean") out.openWorldHint = record.openWorldHint
   return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** Whether a call only reads, when the server said either way. */
+function declaredReadOnly(annotations: McpToolAnnotations | undefined): boolean | undefined {
+  return annotations?.readOnlyHint ?? (annotations?.destructiveHint ? false : undefined)
 }
 
 function toJsonSchemaObject(raw: unknown): Record<string, unknown> {
@@ -677,6 +683,7 @@ export async function buildAiSdkMcpTools({
         {
           serverName: server,
           readCandidateName: annotations?.destructiveHint ? undefined : toolName,
+          readOnly: declaredReadOnly(annotations),
         }
       )
     }
@@ -1020,6 +1027,7 @@ export async function buildAiSdkMcpTools({
       lazyCollected[namespaced] = markAiSdkToolSource(stub, {
         serverName: server,
         readCandidateName: annotations?.destructiveHint ? undefined : cached.name,
+        readOnly: declaredReadOnly(annotations),
         alwaysLoad: false,
       })
     }
@@ -1154,11 +1162,42 @@ function contentText(result: Record<string, unknown>): string {
     .join("\n")
 }
 
+function textSays(text: string, value: unknown): boolean {
+  if (text === value) return true
+  try {
+    return isDeepStrictEqual(JSON.parse(text), value)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether the text blocks already say what `structuredContent` says. A server
+ * repeats it for clients that only read text, seldom byte for byte: the
+ * Python SDK indents it, and wraps a plain value or a list as `{ result }`
+ * while the text holds the value itself, one block per list item.
+ */
+function textCarries(texts: readonly string[], structured: unknown): boolean {
+  if (texts.some((text) => textSays(text, structured))) return true
+  if (!structured || typeof structured !== "object") return false
+  const entries = Object.entries(structured)
+  if (entries.length !== 1 || entries[0]![0] !== "result") return false
+  const value: unknown = entries[0]![1]
+  return (
+    texts.some((text) => textSays(text, value)) ||
+    (Array.isArray(value) &&
+      value.length > 0 &&
+      value.length === texts.length &&
+      value.every((item, at) => textSays(texts[at]!, item)))
+  )
+}
+
 /**
  * Hold an MCP `CallToolResult` to the tool's contract before anyone reads it:
  * - `isError: true` is thrown so the stream reports a tool error.
  * - `structuredContent` must match the declared `outputSchema`.
- * - `structuredContent` is serialized into `content` if not already present.
+ * - `structuredContent` is serialized into `content` unless the text already
+ *   says the same; the server's own result is then returned untouched.
  */
 function checkedMcpResult(
   out: unknown,
@@ -1186,14 +1225,12 @@ function checkedMcpResult(
   if (structured === undefined || structured === null) return out
   const serialized = JSON.stringify(structured)
   const content = Array.isArray(result.content) ? result.content : []
-  const carried = content.some(
-    (part) =>
-      part &&
-      typeof part === "object" &&
-      (part as { type?: unknown }).type === "text" &&
-      (part as { text?: unknown }).text === serialized
+  const texts = content.flatMap((part) =>
+    part?.type === "text" && typeof part.text === "string" ? [part.text as string] : []
   )
-  return carried ? out : { ...result, content: [...content, { type: "text", text: serialized }] }
+  return textCarries(texts, JSON.parse(serialized))
+    ? out
+    : { ...result, content: [...content, { type: "text", text: serialized }] }
 }
 
 /** Only expose required field names already present in the reviewed schema.

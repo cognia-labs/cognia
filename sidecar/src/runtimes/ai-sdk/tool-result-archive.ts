@@ -11,6 +11,7 @@ import { personalToolDenied } from "../../policy/personal-egress.ts"
 import { BUILTIN_SERVER_NAME, namespacedName } from "../../policy/tool-catalog/catalog.ts"
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
 import { formatResultRef, RESULT_READER } from "../../shared/text/recoverable-ref.ts"
+import { resultByteLimit } from "../../shared/text/result-budget.ts"
 import type { ToolOutputReviewFn } from "../../shared/tool-lifecycle-hooks.ts"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { AiSdkModelOutput } from "../../tools/adapters/ai-sdk-output.ts"
@@ -89,8 +90,8 @@ export function createResultArchive({
   now?: () => number
 }) {
   if (options.compaction?.enabled === false) return
-  const tokens = options.compaction?.maxToolResultTokens
-  if (!tokens || !Number.isFinite(tokens) || tokens <= 0 || options.toolSurface === "none") return
+  const budget = resultByteLimit(options.compaction?.maxToolResultTokens)
+  if (budget === null || options.toolSurface === "none") return
   const name = namespacedName(RESULT_READER)
   if (
     !gate.canRequest(name, {}) ||
@@ -105,7 +106,7 @@ export function createResultArchive({
 
   // Preserve enough room even under a tiny token hint for a usable handle and
   // cursor. The existing cap is a token estimate; this is a serialized byte cap.
-  const limit = Math.max(256, Math.floor(tokens * 4))
+  const limit = Math.max(256, budget)
   const entries = new Map<string, Entry>()
   const refreshed = new Map<string, Set<string>>()
   let used = 0

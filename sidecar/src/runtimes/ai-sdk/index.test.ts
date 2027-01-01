@@ -5605,7 +5605,7 @@ test("an OpenAI session over the 128-tool cap defers the rest behind ToolSearch 
   assert.ok(!active.includes("mcp__big__t000"), "external tools load on demand")
 
   const prompt = JSON.stringify([call.instructions, call.messages])
-  assert.ok(prompt.indexOf("BASE SYSTEM PROMPT") < prompt.indexOf("mcp__big__t189"))
+  assert.ok(prompt.indexOf("BASE SYSTEM PROMPT") < prompt.indexOf("mcp__big__"))
   assert.match(prompt, /at most 128 tool definitions/)
 
   const warning = events.find((event) => event.type === "runtime_warning")

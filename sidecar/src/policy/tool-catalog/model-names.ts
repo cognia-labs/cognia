@@ -44,26 +44,30 @@ export function sanitizeModelToolName(name: unknown): string {
 }
 
 /**
- * Rename every tool in the map that a provider would reject. Returns the new
+ * Rename every tool in the map that a provider would reject, or whose name is
+ * `reserved` for a tool the caller adds itself. Returns the new
  * map (same insertion order, so a sorted input stays sorted for prompt-cache
  * prefix stability) plus the alias table `modelName → originalName`, which
  * only holds the names that actually changed. A sanitized name that collides
  * with an existing key or another rename gets a numeric suffix, so the model
  * always has one distinct name per tool.
  */
-export function sanitizeToolMap<T>(tools: Record<string, T> | null | undefined): {
+export function sanitizeToolMap<T>(
+  tools: Record<string, T> | null | undefined,
+  reserved: readonly string[] = []
+): {
   tools: Record<string, T>
   aliases: Map<string, string>
 } {
   const aliases = new Map<string, string>()
   const source: Record<string, T> = tools ?? {}
   const originals = Object.keys(source)
-  const safeSet = new Set<string>(originals.filter(isModelSafeToolName))
+  const safeSet = new Set<string>([...reserved, ...originals.filter(isModelSafeToolName)])
   const out: Record<string, T> = {}
   for (const name of originals) {
     // `originals` are the map's own keys, so every lookup below is present.
     const tool = source[name] as T
-    if (isModelSafeToolName(name)) {
+    if (isModelSafeToolName(name) && !reserved.includes(name)) {
       out[name] = tool
       continue
     }

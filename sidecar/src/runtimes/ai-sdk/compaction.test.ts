@@ -683,6 +683,35 @@ test("the summary transcript keeps tool calls and bounded results, framed as mat
   assert.match(content, /<\/transcript>$/)
 })
 
+test("the summary transcript keeps an already capped batch whole and bounds Chinese by size", async () => {
+  const f = fixture({ compaction: { maxToolResultTokens: 100 } })
+  const capped = `[tool: verification_batch | status: ok]\n${JSON.stringify({
+    kind: "verification_batch",
+    conclusion: "failed",
+    pending: ["lint"],
+    results: [
+      { label: "unit", status: "failed", preview: "x".repeat(900), logRef: { path: "/u.log" } },
+    ],
+  })}`
+  const result = (toolCallId: string, toolName: string, value: string) => ({
+    type: "tool-result",
+    toolCallId,
+    toolName,
+    output: { type: "text", value },
+  })
+  f.conversation[1] = {
+    role: "tool",
+    content: [result("c1", "verification_batch", capped), result("c2", "read", "读".repeat(4_000))],
+  }
+  await forceCompact(f)
+  const content = String(f.starts[0]?.messages.find((m) => m.role === "user")?.content)
+  const json = /\[tool: verification_batch \| status: ok\]\n(\{.*\})/.exec(content)?.[1]
+  const parsed = JSON.parse(json ?? "null") as { pending: string[]; results: { logRef: object }[] }
+  assert.deepEqual(parsed.pending, ["lint"])
+  assert.deepEqual(parsed.results[0]!.logRef, { path: "/u.log" })
+  assert.match(content, /\[tool result read\] 读{66}\n… \(3868 chars elided\) …\n读{66}\n/)
+})
+
 test("default summary input preserves findings in the middle of normal code excerpts", async () => {
   const f = fixture()
   f.conversation[1] = {

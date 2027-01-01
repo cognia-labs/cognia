@@ -80,6 +80,19 @@ test("a rename that collides with an existing or renamed key gets a numeric suff
   assert.equal(aliases.has("ocr_extract"), false)
 })
 
+test("a reserved name is never handed out, whether a tool has it or is renamed into it", () => {
+  const source = {
+    call_deferred_tool: { description: "same name" },
+    "call.deferred_tool": { description: "sanitized into it" },
+    read: { description: "read" },
+  }
+  const { tools, aliases } = sanitizeToolMap(source, ["call_deferred_tool"])
+  assert.deepEqual(Object.keys(tools), ["call_deferred_tool_2", "call_deferred_tool_3", "read"])
+  assert.equal(restoreToolName(aliases, "call_deferred_tool_2"), "call_deferred_tool")
+  assert.equal(restoreToolName(aliases, "call_deferred_tool_3"), "call.deferred_tool")
+  assert.deepEqual(sanitizeToolMap(source, ["call_deferred_tool"]), { tools, aliases })
+})
+
 test("an empty or missing map is a no-op", () => {
   assert.deepEqual(sanitizeToolMap({}), { tools: {}, aliases: new Map() })
   assert.deepEqual(sanitizeToolMap(undefined).tools, {})

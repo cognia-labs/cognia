@@ -1,6 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { errorToMessage, isContextOverflowError, terminalErrorMessage } from "./messages.ts"
+import {
+  errorToMessage,
+  isContextOverflowError,
+  terminalErrorMessage,
+  toolOutputHasImage,
+} from "./messages.ts"
 
 test("structured provider failures reveal only their code in the error message", () => {
   assert.equal(
@@ -38,4 +43,24 @@ test("a refusal for size is told apart from a throttled or unauthorised request"
   assert.equal(refusal(401, "context window access denied"), false)
   assert.equal(refusal(503, "context limit service unavailable"), false)
   assert.equal(refusal(400, "invalid tool schema"), false)
+})
+
+test("an image is seen through the envelope a deferred tool's result travels in", () => {
+  const wrap = (output: unknown) => ({
+    __cogniaDeferredProxyResult: true,
+    targetToolName: "mcp__cam__shot",
+    output,
+  })
+  const text = { type: "text", text: "Captured." }
+  const raw = { content: [text, { type: "image", data: "QUJD", mimeType: "image/png" }] }
+  const mapped = {
+    type: "content",
+    value: [{ type: "file", mediaType: "image/png", data: { type: "data", data: "QUJD" } }],
+  }
+  for (const output of [raw, mapped]) {
+    assert.equal(toolOutputHasImage(output), true)
+    assert.equal(toolOutputHasImage(wrap(output)), true)
+  }
+  for (const output of ["Captured.", null, { content: [text] }])
+    assert.equal(toolOutputHasImage(wrap(output)), false)
 })

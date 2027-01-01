@@ -183,3 +183,39 @@ test("capping a structured verification_batch result trims previews while keepin
   assert.equal(parsed.results[2].status, "not_executed")
   assert.ok(cappedText.length < batchPayload.length)
 })
+
+test("every later compaction leaves a capped batch readable, with one header", () => {
+  const payload = JSON.stringify({
+    kind: "verification_batch",
+    conclusion: "failed",
+    pending: ["lint"],
+    results: [
+      { label: "unit", status: "failed", preview: "失败 ".repeat(900), logRef: { path: "/u.log" } },
+    ],
+  })
+  const message = toolMessage({ type: "text", value: payload }, "verification_batch")
+  const once = capToolResults([message], { maxToolResultTokens: 200 })
+  assert.equal(capToolResults(once, { maxToolResultTokens: 200 })[0], once[0])
+  for (const maxToolResultTokens of [100, 20]) {
+    const again = capToolResults(once, { maxToolResultTokens })
+    const [header, ...body] = String(outputOf(again[0]).value).split("\n")
+    assert.equal(header, "[tool: verification_batch | status: ok]")
+    const parsed = JSON.parse(body.join("\n"))
+    assert.deepEqual(parsed.pending, ["lint"])
+    assert.equal(parsed.results[0].logRef.path, "/u.log")
+    assert.equal(capToolResults(again, { maxToolResultTokens })[0], again[0])
+  }
+})
+
+test("the text blocks of one content output share one budget", () => {
+  const blocks = Array.from({ length: 4 }, () => ({ type: "text", text: "测".repeat(4_000) }))
+  const out = capToolResults([toolMessage({ type: "content", value: blocks })], {
+    maxToolResultTokens: 500,
+    preserveToolCallMetadata: false,
+  })
+  const kept = (outputOf(out[0]).value as { text: string }[]).map(({ text }) =>
+    text.replace(/\n\.\.\. \(tool result truncated.*$/, "")
+  )
+  const bytes = kept.reduce((sum, text) => sum + Buffer.byteLength(text), 0)
+  assert.ok(bytes <= 2_000 && bytes > 1_980, `${bytes}`)
+})

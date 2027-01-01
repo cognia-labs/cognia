@@ -801,6 +801,43 @@ test("structuredContent reaches the model once, even with no schema declared", a
   })
 })
 
+test("structuredContent that only repeats the text in another form is not sent twice", async () => {
+  const pretty = (value: unknown) => ({ type: "text", text: JSON.stringify(value, null, 2) })
+  const say = (text: string) => ({ type: "text", text })
+  const row = { id: 7, tags: ["a", "b"] }
+  const cases: [string, unknown[], unknown, boolean][] = [
+    ["indented JSON", [pretty(row)], row, true],
+    ["reordered keys", [say('{"tags":["a","b"],"id":7}')], row, true],
+    ["a note beside the same JSON", [say("Found one row."), pretty(row)], row, true],
+    ["a wrapped string", [say("Report ready")], { result: "Report ready" }, true],
+    ["a wrapped list, one block per item", [pretty(row), say("x")], { result: [row, "x"] }, true],
+    ["a wrapped list in one block", [pretty([1, 2])], { result: [1, 2] }, true],
+    ["a note only", [say("Report ready")], row, false],
+    ["JSON that says something else", [pretty({ ...row, id: 8 })], row, false],
+    ["fewer fields", [pretty({ id: 7 })], row, false],
+    ["a list with an item missing", [pretty(row)], { result: [row, "x"] }, false],
+    ["a shorter string", [say("Report")], { result: "Report ready" }, false],
+    ["no text at all", [], row, false],
+  ]
+  for (const [label, content, structuredContent, carried] of cases) {
+    const raw = { content, structuredContent }
+    const before = structuredClone(raw)
+    const tool = wrapMcpToolWithGate({ execute: async () => raw }, "mcp__reports__rows")
+    const result = await tool.execute!({}, {} as McpExecutionOptions)
+    assert.deepEqual(
+      result,
+      carried
+        ? before
+        : { content: [...content, say(JSON.stringify(structuredContent))], structuredContent },
+      label
+    )
+    assert.deepEqual(raw, before, `${label}: the server's result is not edited`)
+    const project = tool.toModelOutput as (arg: { output: unknown }) => { value: unknown[] }
+    const output = project({ output: result })
+    assert.equal(output.value.length, content.length + (carried ? 0 : 1), label)
+  }
+})
+
 test("discovery keeps every page's outputSchema and refuses a repeated cursor", async () => {
   const pages: Record<string, McpToolList> = {
     first: {
@@ -917,6 +954,10 @@ test("enforces live disallowedMcpToolPatterns globs and attaches multimodal toMo
   })
   assert.ok(metrics.some((m) => m.event === "connect" && m.server === "github"))
   assert.ok(metrics.some((m) => m.event === "tool_call" && m.server === "github"))
+  // Discovery ranks by what the server declares; a tool it calls harmless but
+  // does not call read-only stays undeclared.
+  assert.equal(getAiSdkToolSource(tools.mcp__github__force_push)?.readOnly, false)
+  assert.equal(getAiSdkToolSource(tools.mcp__github__list_issues)?.readOnly, undefined)
   await close()
 })
 

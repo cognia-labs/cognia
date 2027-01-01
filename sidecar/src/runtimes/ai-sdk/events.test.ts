@@ -87,6 +87,39 @@ test("unwraps call_deferred_tool into the real restored tool name and arguments"
   assert.deepEqual(toolUse.input, { file: "invoice.png" })
 })
 
+test("a plugin tool that shares a discovery helper's name is never unwrapped as the helper", () => {
+  const aliases = new Map([["call_deferred_tool_2", "call_deferred_tool"]])
+  const input = { tool_name: "read", arguments: { path: "a" } }
+  const wrapped = { __cogniaDeferredProxyResult: true, targetToolName: "read", output: "ok" }
+  const started = () => {
+    const adapter = createEventAdapter({ ...baseCtx(), toolNameAliases: aliases })
+    adapter.handle({ type: "tool-input-start", id: "c1", toolName: "call_deferred_tool_2" })
+    return adapter
+  }
+  for (const event of [
+    { type: "tool-call", toolCallId: "c1", toolName: "call_deferred_tool_2", input },
+    { type: "tool-input-available", toolCallId: "c1", toolName: "call_deferred_tool_2", input },
+    // The name can also come only from the streamed start of the call.
+    { type: "tool-call", toolCallId: "c1", input },
+  ]) {
+    const block = started()
+      .handle(event)
+      .find((frame) => frame.type === "assistant")!
+      .message!.content.find((part) => part.type === "tool_use")!
+    assert.equal(block.name, "call_deferred_tool")
+    assert.deepEqual(block.input, input)
+  }
+  const result = started()
+    .handle({
+      type: "tool-result",
+      toolCallId: "c1",
+      toolName: "call_deferred_tool_2",
+      output: wrapped,
+    })
+    .find((frame) => frame.type === "user")?.message?.content
+  assert.equal(result?.[0]?.content, JSON.stringify(wrapped))
+})
+
 test("text/reasoning deltas stream as message_start + content_block_delta frames", () => {
   const adapter = createEventAdapter(baseCtx())
   const first = adapter.handle({ type: "text-delta", text: "Hel" })

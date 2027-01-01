@@ -36,6 +36,8 @@ import {
 } from "../../context/compaction.ts"
 import { abortable } from "../../shared/deadline.ts"
 import { capStructuredToolText, keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
+import { resultByteLimit } from "../../shared/text/result-budget.ts"
+import { headBytes, tailBytes } from "../../shared/text/truncate.ts"
 import { planStrategy, type StrategyPlan } from "../../context/strategies.ts"
 import { queryPreCompactDecision } from "../../hooks/pre-compact.ts"
 import type { AiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
@@ -172,15 +174,14 @@ export function manualCompactOutcomeEvent(
  * spill path) is put back in front when the clip cut it: it is how the agent
  * reads the rest after the summary replaced it.
  */
-function clipPayload(text: string, max: number): string {
-  if (text.length <= max) return text
-  const structured = capStructuredToolText(text, max)
+function clipPayload(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  const structured = capStructuredToolText(text, maxBytes)
   if (structured) return structured.text
-  const half = Math.floor(max / 2)
-  return keepRecoverableRefs(
-    text,
-    `${text.slice(0, half)}\n… (${text.length - 2 * half} chars elided) …\n${text.slice(-half)}`
-  )
+  const head = headBytes(text, Math.floor(maxBytes / 2))
+  const tail = tailBytes(text, Math.floor(maxBytes / 2))
+  const elided = text.length - head.length - tail.length
+  return keepRecoverableRefs(text, `${head}\n… (${elided} chars elided) …\n${tail}`)
 }
 
 function stringifyPayload(value: unknown): string {
@@ -240,7 +241,7 @@ function toolResultBody(part: Record<string, unknown>): string {
  * the turn that produced it and is left out. Media is named, not inlined: the
  * compaction keeps the newest images themselves after the summary.
  */
-function renderPartForSummary(part: unknown, maxPayloadChars: number): string {
+function renderPartForSummary(part: unknown, maxPayloadBytes: number): string {
   if (typeof part === "string") return part
   if (!part || typeof part !== "object") return ""
   const p = part as Record<string, unknown>
@@ -251,9 +252,9 @@ function renderPartForSummary(part: unknown, maxPayloadChars: number): string {
     case "reasoning":
       return ""
     case "tool-call":
-      return `[tool call ${toolName}] ${clipPayload(stringifyPayload(p.input), maxPayloadChars)}`
+      return `[tool call ${toolName}] ${clipPayload(stringifyPayload(p.input), maxPayloadBytes)}`
     case "tool-result":
-      return `[tool result ${toolName}] ${clipPayload(toolResultBody(p), maxPayloadChars)}`
+      return `[tool result ${toolName}] ${clipPayload(toolResultBody(p), maxPayloadBytes)}`
     case "image":
     case "file":
       return mediaPlaceholder(p)
@@ -302,8 +303,8 @@ export function createCompactor({
 }: CompactorOptions) {
   // Render the to-be-summarized slice as plain transcript for the summary call.
   function renderForSummary(messages: ConversationMessage[]) {
-    const cap = sendOptions.compaction?.maxToolResultTokens
-    const maxPayloadChars = typeof cap === "number" && cap > 0 ? cap * 4 : Number.POSITIVE_INFINITY
+    const maxPayloadBytes =
+      resultByteLimit(sendOptions.compaction?.maxToolResultTokens) ?? Number.POSITIVE_INFINITY
     return messages
       .map((m) => {
         const text =
@@ -311,7 +312,7 @@ export function createCompactor({
             ? m.content
             : Array.isArray(m.content)
               ? m.content
-                  .map((p) => renderPartForSummary(p, maxPayloadChars))
+                  .map((p) => renderPartForSummary(p, maxPayloadBytes))
                   .filter(Boolean)
                   .join("\n")
               : ""

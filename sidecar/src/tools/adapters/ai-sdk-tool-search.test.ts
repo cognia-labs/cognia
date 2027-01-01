@@ -36,12 +36,19 @@ interface SearchOutput {
   activated: string[]
   missing?: string[]
   remaining?: string[]
+  nextOffset?: number
+  schemaPages?: number
+  schemaFragment?: string
+  nextSchemaOffset?: number
+  note?: string
+  parameters?: string[]
+  omittedParameters?: number
 }
 
 /** Call the controller's ToolSearch the way the model does, and parse its reply. */
 async function search(
   controller: AiSdkToolSearchController | null,
-  input: { query: string; limit?: number }
+  input: { query: string; limit?: number; offset?: number; schemaOffset?: number }
 ): Promise<SearchOutput> {
   const execute = controller!.tools[AI_SDK_TOOL_SEARCH_NAME]!.execute as (
     input: unknown
@@ -306,38 +313,13 @@ test("shouldAutoDeferTools triggers above 30 tools or large schema byte threshol
   assert.equal(await shouldAutoDeferTools(manyTools(31)), true)
 })
 
-test("a ToolSearch call discovers and activates matching tools for the next step (active-tools mode)", async () => {
-  const tools = {
-    read: fakeTool("Read files without modifying them"),
-    write: fakeTool("Create or replace a file"),
-    git_status: fakeTool("Inspect repository status"),
-  }
-  markAiSdkToolSource(tools.read, { serverName: "cognia-tools", alwaysLoad: true })
-
-  const controller = createAiSdkToolSearchController({
-    tools,
-    sendOptions: { toolSearchEnabled: true },
-    strategy: "active-tools",
-  })
-  const output = await search(controller, { query: "write file", limit: 1 })
-
-  assert.deepEqual(output.activated, ["write"])
-  assert.equal(output.matches[0]!.name, "write")
-  assert.deepEqual(controller!.prepareStep!().activeTools, [
-    AI_SDK_TOOL_SEARCH_NAME,
-    "read",
-    "write",
-  ])
-})
-
-test("select: activates exact permitted names and never invents absent tools", async () => {
+test("select: returns exact permitted names and never invents absent tools", async () => {
   const controller = createAiSdkToolSearchController({
     tools: {
       edit: fakeTool("Edit text"),
       bash: fakeTool("Run a shell command"),
     },
     sendOptions: { toolSearchEnabled: true },
-    strategy: "active-tools",
   })
   const output = await search(controller, {
     query: "select:bash,denied_tool,edit",
@@ -345,11 +327,6 @@ test("select: activates exact permitted names and never invents absent tools", a
 
   assert.deepEqual(output.activated, ["bash", "edit"])
   assert.deepEqual(output.missing, ["denied_tool"])
-  assert.deepEqual(controller!.prepareStep!().activeTools, [
-    AI_SDK_TOOL_SEARCH_NAME,
-    "bash",
-    "edit",
-  ])
 })
 
 test("configured always-load servers and namespaced tools map onto AI SDK keys", () => {
@@ -370,7 +347,6 @@ test("configured always-load servers and namespaced tools map onto AI SDK keys",
       alwaysLoadServers: ["cognia-plugin-tools", "remote"],
       alwaysLoadTools: ["mcp__cognia-tools__write"],
     },
-    strategy: "active-tools",
   })
 
   assert.deepEqual(controller!.prepareStep!().activeTools, [
@@ -412,7 +388,7 @@ test("free-text ranking prioritizes an exact name over a name substring", async 
   assert.ok(controller!.prepareStep!().activeTools.includes("status"))
 })
 
-test("exact selection also respects the per-call activation limit", async () => {
+test("exact selection also respects the per-call limit", async () => {
   const controller = createAiSdkToolSearchController({
     tools: {
       a: fakeTool("A"),
@@ -420,7 +396,6 @@ test("exact selection also respects the per-call activation limit", async () => 
       c: fakeTool("C"),
     },
     sendOptions: { toolSearchEnabled: true },
-    strategy: "active-tools",
   })
   const output = await search(controller, {
     query: "select:c,b,a",
@@ -429,7 +404,6 @@ test("exact selection also respects the per-call activation limit", async () => 
 
   assert.deepEqual(output.activated, ["c", "b"])
   assert.deepEqual(output.remaining, ["a"])
-  assert.ok(!controller!.prepareStep!().activeTools.includes("a"))
 })
 
 test("static caps reserve the final helper count even when all tools start pinned", async () => {
@@ -580,7 +554,13 @@ test("compact discovery and schema pages retain equivalent reads within the byte
     )
     assert.ok(Buffer.byteLength(String(raw)) <= 512)
     const page = JSON.parse(String(raw))
-    assert.deepEqual(page.matches[0], { name: "b", alternatives: ["a"] })
+    if (schemaOffset === 0) assert.deepEqual(page.matches[0], { name: "b", alternatives: ["a"] })
+    else
+      assert.deepEqual(
+        Object.keys(page).filter((key) => key !== "nextSchemaOffset"),
+        ["name", "schemaFragment"],
+        "a later page of a free-text match carries its name and nothing else"
+      )
     return page
   }
   assert.deepEqual((await discover(2, 0)).activated, ["b", "c"])
@@ -636,7 +616,10 @@ test("overlong alternative lists yield space to the selected read and schema cur
   for (const limit of [1, 2]) {
     const page = await search(controller, { query: "lookup", limit })
     assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 256)
-    assert.deepEqual(page.activated, limit === 1 ? ["best"] : ["best", "other"])
+    assert.deepEqual(
+      page.matches.map((match) => match.name),
+      limit === 1 ? ["best"] : ["best", "other"]
+    )
     const first = page.matches[0]!
     assert.ok(first.alternatives)
     assert.equal(first.name, "best")
@@ -679,7 +662,7 @@ test("a single discovery slot can inspect and invoke a result reader under tiny 
       const raw = await invoke({ query: "select:read_tool_result", schemaOffset: joined.length })
       assert.ok(Buffer.byteLength(String(raw)) <= 256)
       const page = JSON.parse(String(raw))
-      assert.equal(page.invokeVia, "ToolSearch")
+      if (!joined) assert.equal(page.invokeVia, "ToolSearch")
       joined += page.schemaFragment
       if (page.nextSchemaOffset === undefined) break
       assert.equal(page.nextSchemaOffset, joined.length)
@@ -704,18 +687,19 @@ test("select: and alwaysLoadTools accept the cognia name of a tool renamed for t
       ["ocr_extract", "ocr.extract"],
       ["diagram_draw", "diagram.draw"],
     ]),
-    strategy: "active-tools",
   })
   // The always-load rule was written with the cognia name and still applies.
-  assert.deepEqual(controller!.prepareStep!().activeTools, [
+  const active = controller!.prepareStep!().activeTools
+  assert.deepEqual(active, [
     AI_SDK_TOOL_SEARCH_NAME,
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
     "diagram_draw",
   ])
   const output = await search(controller, { query: "select:ocr.extract" })
   // The model is told the name it can actually call.
   assert.deepEqual(output.activated, ["ocr_extract"])
   assert.deepEqual(output.missing, undefined)
-  assert.ok(controller!.prepareStep!().activeTools.includes("ocr_extract"))
+  assert.deepEqual(controller!.prepareStep!().activeTools, active)
 })
 
 /** `count` deferrable tools named `t000`…, plus any extra named tools. */
@@ -747,10 +731,10 @@ test("forced resident tools stay loaded under the cap, after always-load tools",
     force: true,
     maxActiveTools: 128,
     residentTools: ["write", "edit", "not_owned"],
-    strategy: "active-tools",
   })
   assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
     "edit",
     "read",
     "write",
@@ -759,7 +743,7 @@ test("forced resident tools stay loaded under the cap, after always-load tools",
   assert.ok(!controller!.deferredToolNames().includes("not_owned"), "unowned names are ignored")
 })
 
-test("a cap smaller than the resident set keeps the highest-priority prefix and room to discover", async () => {
+test("a cap smaller than the resident set keeps the highest-priority prefix beside the helpers", async () => {
   const always: Record<string, Tool> = {}
   for (const name of ["a1", "a2", "a3"]) {
     always[name] = markAiSdkToolSource(fakeTool(name), { alwaysLoad: true })
@@ -772,103 +756,45 @@ test("a cap smaller than the resident set keeps the highest-priority prefix and 
       core3: fakeTool("c3"),
     }),
     force: true,
-    // 10 slots: ToolSearch + 4 for discovery headroom leaves 5 resident.
-    maxActiveTools: 10,
+    // 7 slots: the two helpers leave 5 resident.
+    maxActiveTools: 7,
     // Caller order is priority order: core3 is last, so it is the one dropped.
     residentTools: ["core2", "core1", "core3"],
-    strategy: "active-tools",
   })
   assert.deepEqual(controller!.prepareStep!().activeTools, [
     AI_SDK_TOOL_SEARCH_NAME,
     "a1",
     "a2",
     "a3",
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
     "core1",
     "core2",
   ])
   assert.ok(controller!.deferredToolNames().includes("core3"), "the end of the list is dropped")
-  const output = await search(controller, { query: "select:t000,t001,t002,t003", limit: 8 })
-  assert.deepEqual(output.activated, ["t000", "t001", "t002", "t003"])
-  assert.equal(controller!.prepareStep!().activeTools.length, 10)
 })
 
-test("discovery past the cap unloads the least recently activated tools", async () => {
-  const controller = createAiSdkToolSearchController({
-    tools: manyTools(30),
-    force: true,
-    maxActiveTools: 5,
-    strategy: "active-tools",
-  })
-  // 5 slots: ToolSearch + headroom of 2 leaves 2 resident (none here) → 4 discoverable.
-  await search(controller, { query: "select:t000,t001" })
-  await search(controller, { query: "select:t002,t003" })
-  // Touch t000 again so t001 becomes the least recently used.
-  await search(controller, { query: "select:t000" })
-  const output = (await search(controller, { query: "select:t004" })) as SearchOutput & {
-    unloaded?: string[]
-  }
-  assert.deepEqual(output.activated, ["t004"])
-  assert.deepEqual(output.unloaded, ["t001"])
-  assert.deepEqual(controller!.prepareStep!().activeTools, [
-    AI_SDK_TOOL_SEARCH_NAME,
-    "t000",
-    "t002",
-    "t003",
-    "t004",
-  ])
-})
-
-test("setMaxActiveTools only tightens, demoting resident tools and unloading discoveries", async () => {
+test("setMaxActiveTools only tightens, demoting resident tools from the end of the list", () => {
   const controller = createAiSdkToolSearchController({
     tools: manyTools(40),
     force: true,
     maxActiveTools: 30,
     residentTools: ["t000", "t001", "t002", "t003", "t004", "t005"],
-    strategy: "active-tools",
-  })
-  await search(controller, { query: "select:t010,t011,t012" })
-  assert.equal(controller!.prepareStep!().activeTools.length, 10)
-
-  controller!.setMaxActiveTools(6)
-  // 6 slots: ToolSearch + headroom 2 → 3 resident; discoveries fill the rest.
-  const active = controller!.prepareStep!().activeTools
-  assert.equal(active.length, 6)
-  assert.deepEqual(active.slice(0, 4), [AI_SDK_TOOL_SEARCH_NAME, "t000", "t001", "t002"])
-  assert.ok(controller!.deferredToolNames().includes("t005"), "demoted tools become deferred")
-
-  controller!.setMaxActiveTools(50)
-  assert.equal(controller!.maxActiveTools(), 6, "a looser limit never widens the cap")
-})
-
-test("restored discoveries obey unloads, current permissions and the current cap", () => {
-  const controller = createAiSdkToolSearchController({
-    tools: Object.fromEntries(["a", "b", "c", "d", "e"].map((name) => [name, fakeTool(name)])),
-    sendOptions: { toolSearchEnabled: true },
-    maxActiveTools: 3,
-    strategy: "active-tools",
   })!
-  const result = (value: string) => ({
-    role: "tool" as const,
-    content: [
-      {
-        type: "tool-result" as const,
-        toolCallId: "search",
-        toolName: "ToolSearch",
-        output: { type: "text" as const, value },
-      },
-    ],
-  })
-  controller.restoreConversation([
-    result(JSON.stringify({ activated: ["a", "b", "denied"] })),
-    result("invalid JSON"),
-    result("null"),
-    result(JSON.stringify({ activated: ["c"], unloaded: ["b"] })),
+  assert.equal(controller.prepareStep!().activeTools.length, 8)
+
+  controller.setMaxActiveTools(6)
+  assert.deepEqual(controller.prepareStep!().activeTools, [
+    AI_SDK_TOOL_SEARCH_NAME,
+    AI_SDK_CALL_DEFERRED_TOOL_NAME,
+    "t000",
+    "t001",
+    "t002",
+    "t003",
   ])
-  assert.deepEqual(controller.activeToolNames(), ["ToolSearch", "a", "c"])
-  controller.restoreConversation([result(JSON.stringify({ activated: ["a", "b", "c", "d"] }))])
-  assert.deepEqual(controller.activeToolNames(), ["ToolSearch", "c", "d"])
-  controller.restoreConversation([])
-  assert.deepEqual(controller.activeToolNames(), ["ToolSearch"])
+  assert.ok(controller.deferredToolNames().includes("t005"), "demoted tools become deferred")
+
+  controller.setMaxActiveTools(50)
+  assert.equal(controller.maxActiveTools(), 6, "a looser limit never widens the cap")
 })
 
 test("deferredToolsPrompt names every deferred tool and the cap", () => {
@@ -911,42 +837,118 @@ test("free-text discovery recalls tools for Chinese queries via CJK phrase and b
   assert.equal(mixedQuery.matches[0]!.name, "query_order_history")
 })
 
-test("under a tight cap, multi-match discovery keeps the highest-ranked match active", async () => {
-  const controller = createAiSdkToolSearchController({
-    tools: {
-      order: fakeTool("Order management"),
-      order_archive: fakeTool("Archive old order records"),
-      order_export: fakeTool("Export order CSV"),
-    },
-    force: true,
-    maxActiveTools: 2,
-    strategy: "active-tools",
-  })
+test("a catalog of any size adds a bounded list, and its unnamed tools can still be paged", async () => {
+  const server = (serverName: string, count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, at) => [
+        `mcp__${serverName}__action_${String(at).padStart(4, "0")}`,
+        markAiSdkToolSource(fakeTool(`Action ${at}`), { serverName }),
+      ])
+    )
+  const build = (count: number) =>
+    createAiSdkToolSearchController({
+      tools: { file_info: fakeTool("File info"), ...server("big", count), ...server("small", 2) },
+      force: true,
+    })!
+  const prompt = build(5_000).deferredToolsPrompt()!
+  assert.ok(prompt.length < 4_000, `${prompt.length}`)
+  assert.equal(build(5_000).deferredToolsPrompt(), prompt, "an unchanged catalog keeps its text")
+  assert.match(prompt, /mcp__big__\* \(5000 tools\)/)
+  assert.match(prompt, /mcp__small__action_0001/)
+  assert.match(prompt, /file_info/)
 
-  const output = (await search(controller, { query: "order", limit: 5 })) as SearchOutput & {
-    unloaded?: string[]
+  const controller = build(20)
+  const seen: string[] = []
+  for (let offset: number | undefined = 0; offset !== undefined;) {
+    const page = await search(controller, { query: "mcp__big__*", limit: 8, offset })
+    seen.push(...page.matches.map((match) => match.name))
+    offset = page.nextOffset
   }
-  assert.equal(output.matches[0]!.name, "order")
-  assert.deepEqual(output.activated, ["order"])
-  assert.equal(output.unloaded, undefined)
-  assert.deepEqual(controller!.prepareStep!().activeTools, [AI_SDK_TOOL_SEARCH_NAME, "order"])
+  assert.equal(new Set(seen).size, seen.length)
+  assert.deepEqual(
+    seen.slice(0, 20).sort(),
+    Object.keys(server("big", 20)),
+    "the server's own tools come before anything else that matches"
+  )
 })
 
-test("under cap=1, ToolSearch yields the single active slot to the top discovered tool", async () => {
+test("a tiny result limit still names a tool and points at the ones it left out", async () => {
+  const names = Array.from({ length: 5 }, (_, at) => `mcp__records__${"long_".repeat(8)}${at}`)
   const controller = createAiSdkToolSearchController({
-    tools: {
-      write: fakeTool("Create or replace a file"),
-      read: fakeTool("Read a file"),
-    },
-    force: true,
-    maxActiveTools: 1,
-    strategy: "active-tools",
+    tools: Object.fromEntries(names.map((name) => [name, fakeTool("Record lookup")])),
+    sendOptions: { toolSearchEnabled: true, compaction: { maxToolResultTokens: 64 } },
   })
+  for (const query of ["record lookup", `select:${names.join(",")}`]) {
+    const seen: string[] = []
+    for (let offset: number | undefined = 0, calls = 0; offset !== undefined; calls += 1) {
+      assert.ok(calls < names.length, "each page moves on")
+      const page: SearchOutput = await search(controller, { query, offset })
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 256)
+      assert.ok(page.matches.length > 0)
+      seen.push(...page.matches.map((match) => match.name))
+      offset = page.nextOffset
+    }
+    assert.deepEqual(seen.sort(), names)
+  }
+})
 
-  assert.deepEqual(controller!.prepareStep!().activeTools, [AI_SDK_TOOL_SEARCH_NAME])
-  const output = await search(controller, { query: "write file", limit: 2 })
-  assert.deepEqual(output.activated, ["write"])
-  assert.deepEqual(controller!.prepareStep!().activeTools, ["write"])
+test("names that do not exist cannot crowd out the one that does", async () => {
+  const controller = createAiSdkToolSearchController({
+    tools: { real_one: fakeTool("Real"), real_two: fakeTool("Real") },
+    sendOptions: { toolSearchEnabled: true, compaction: { maxToolResultTokens: 64 } },
+  })
+  const bogus = Array.from({ length: 12 }, (_, at) => `no_such_tool_${at}_${"x".repeat(20)}`)
+  const page = (await search(controller, {
+    query: `select:${bogus.join(",")},real_one,real_two`,
+  })) as SearchOutput & { moreMissing?: number }
+  assert.deepEqual(
+    page.matches.map((match) => match.name),
+    ["real_one", "real_two"]
+  )
+  assert.equal((page.missing?.length ?? 0) + page.moreMissing!, bogus.length)
+})
+
+test("a schema is read in about the calls the first page announces, or outlined when it cannot be", async () => {
+  const properties = Object.fromEntries(
+    Array.from({ length: 40 }, (_, at) => [
+      `field_${at}`,
+      { type: "string" as const, description: `Value "${at}" 说明 `.repeat(4) },
+    ])
+  )
+  const schema = { type: "object" as const, properties, required: ["field_9"] }
+  const build = (maxToolResultTokens: number) =>
+    createAiSdkToolSearchController({
+      tools: { records: tool({ description: "Records", inputSchema: jsonSchema(schema) }) },
+      sendOptions: { toolSearchEnabled: true, compaction: { maxToolResultTokens } },
+    })
+
+  const controller = build(128)
+  let page = await search(controller, { query: "select:records" })
+  const announced = page.schemaPages!
+  let joined = page.schemaFragment!
+  let calls = 1
+  while (page.nextSchemaOffset !== undefined) {
+    page = await search(controller, {
+      query: "select:records",
+      schemaOffset: page.nextSchemaOffset,
+    })
+    calls += 1
+    joined += page.schemaFragment
+    assert.deepEqual(
+      Object.keys(page).filter((key) => key !== "nextSchemaOffset"),
+      ["schemaFragment"],
+      "later pages carry no envelope"
+    )
+  }
+  assert.deepEqual(JSON.parse(joined), schema)
+  assert.ok(calls <= announced && announced <= calls + 1, `${calls} calls, ${announced} announced`)
+
+  const tooLong = await search(build(64), { query: "select:records" })
+  assert.equal(tooLong.matches[0]!.name, "records")
+  assert.match(tooLong.note!, /too long for this result limit \(~\d+ calls\)/)
+  assert.equal(tooLong.nextSchemaOffset, undefined, "no cursor into a read that cannot finish")
+  assert.match(tooLong.parameters![0]!, /^field_9/, "a required parameter comes first")
+  assert.equal(tooLong.parameters!.length + tooLong.omittedParameters!, 40)
 })
 
 // T04: deferral only pays off when the deferred definitions outweigh what it

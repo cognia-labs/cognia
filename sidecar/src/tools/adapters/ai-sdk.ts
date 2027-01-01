@@ -939,6 +939,12 @@ export function buildAiSdkTools({
         {
           serverName: PLUGIN_TOOLS_SERVER_NAME,
           alwaysLoad: CORE_ALWAYS_LOAD_HOST_TOOLS.has(manifest.name),
+          readOnly:
+            manifest.access === "write" || manifest.requiresApproval === true
+              ? false
+              : manifest.access === "read"
+                ? true
+                : undefined,
         }
       )
       toolPolicyNames.set(

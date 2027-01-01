@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { headTruncate, tailTruncate, DEFAULT_TAIL_MAX } from "./truncate.ts"
+import { DEFAULT_TAIL_MAX, headBytes, headTruncate, tailBytes, tailTruncate } from "./truncate.ts"
 
 test("headTruncate leaves short strings untouched", () => {
   assert.deepEqual(headTruncate("x".repeat(10), 100), { text: "x".repeat(10), truncated: false })
@@ -44,4 +44,14 @@ test("tailTruncate keeps the tail with a dropped-count note", () => {
 test("tailTruncate default max is DEFAULT_TAIL_MAX", () => {
   assert.equal(DEFAULT_TAIL_MAX, 30_000)
   assert.equal(tailTruncate("x".repeat(100)).truncated, false)
+})
+
+test("headBytes and tailBytes keep whole characters within a byte budget", () => {
+  assert.equal(headBytes("测试abc", 9), "测试abc")
+  assert.equal(headBytes("测试abc", 5), "测")
+  assert.equal(headBytes("🙂🙂", 7), "🙂")
+  assert.equal(tailBytes("abc测试", 9), "abc测试")
+  assert.equal(tailBytes("abc测试", 5), "试")
+  assert.equal(tailBytes("🙂🙂", 7), "🙂")
+  assert.equal(headBytes("abc", 0) + tailBytes("abc", 0), "")
 })

@@ -62,7 +62,10 @@ import { awaitApproval, type PendingApproval } from "../../policy/permission/app
 import type { PendingPluginToolCalls } from "../../tools/plugin/proxy.ts"
 import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
 import type { McpToolsOptions } from "../../mcp/client/types.ts"
-import type { createAiSdkToolSearchController } from "../../tools/adapters/ai-sdk-tool-search.ts"
+import {
+  DISCOVERY_HELPER_NAMES,
+  type createAiSdkToolSearchController,
+} from "../../tools/adapters/ai-sdk-tool-search.ts"
 import { record } from "./messages.ts"
 import { createStepSpanRecorder } from "./step-spans.ts"
 import { createWorkerToolAdmission, FenceDeniedError } from "../../policy/fence/admission.ts"
@@ -749,7 +752,9 @@ export function dispatchAiSdk({
   /**
    * Build (or tighten) the ToolSearch controller so no request carries more
    * than `toolLimit` tools and large catalogs defer cleanly without busting
-   * provider KV prompt caches.
+   * provider KV prompt caches. Deferral stays only where it makes the request
+   * smaller, unless the limit, an earlier proxied call in the history or
+   * minimal mode (ADR-0268 §12: whenever a tool is left to discover) needs it.
    */
   async function capToolSurface(availableTools: ToolSet, phaseControl?: string) {
     const total = Object.keys(availableTools).length
@@ -758,9 +763,9 @@ export function dispatchAiSdk({
       agentScopedSendOptions,
       agentScopedSendOptions.engineMode ? "auto" : "off"
     )
+    const minimal = agentScopedSendOptions.engineMode === "minimal"
     const forceDeferral =
-      agentScopedSendOptions.engineMode === "minimal" ||
-      (agentScopedSendOptions.engineMode === "enhanced" && searchMode !== "off")
+      minimal || (agentScopedSendOptions.engineMode === "enhanced" && searchMode !== "off")
     toolsCache = availableTools
     toolSearchController = null
     if (forceDeferral || searchMode === "on" || searchMode === "auto" || overLimit) {
@@ -779,7 +784,7 @@ export function dispatchAiSdk({
         (overLimit || usedBefore || (await shouldAutoDeferTools(availableTools)))
       if (forceDeferral || searchMode === "on" || autoTriggered || overLimit) {
         const nativeSelection =
-          phaseControl || agentScopedSendOptions.engineMode === "minimal" || overLimit || usedBefore
+          phaseControl || minimal || overLimit || usedBefore
             ? { strategy: "static-proxy" as const }
             : await resolveNativeToolSearch()
         const controller = createAiSdkToolSearchController({
@@ -803,13 +808,12 @@ export function dispatchAiSdk({
           controller.strategy === "static-proxy" &&
           !overLimit &&
           !usedBefore &&
-          (forceDeferral
+          (minimal
             ? controller.deferredToolNames().length === 0
             : !(await deferralPaysOff(controller)))
             ? null
             : controller
         if (toolSearchController) {
-          toolSearchController.restoreConversation(conversation)
           toolsCache = toolSearchController.tools
           for (const helperName of [AI_SDK_TOOL_SEARCH_NAME, AI_SDK_CALL_DEFERRED_TOOL_NAME]) {
             const helper = toolsCache[helperName]
@@ -1978,7 +1982,8 @@ export function dispatchAiSdk({
                   Object.keys(modelTools)
                     .sort()
                     .map((name) => [name, modelTools[name]!])
-                )
+                ),
+                DISCOVERY_HELPER_NAMES
               )
               baseTools = renamed.tools
               toolNameAliases.clear()
@@ -3390,7 +3395,6 @@ export function dispatchAiSdk({
       invalidateCompaction()
       overlay?.reset()
       conversation.splice(0, conversation.length, ...messages)
-      toolSearchController?.restoreConversation(conversation)
       lastInputTokens = 0
       frozenSummaryVersion = 0
       return true

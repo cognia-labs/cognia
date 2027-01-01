@@ -57,6 +57,8 @@ export interface PluginToolManifestEntry {
    * (see `buildPerCallApprovalSet` in ../../policy/permission/ladder.ts).
    */
   requiresApproval?: unknown
+  /** The declared filesystem class, `"read"` or `"write"` (see ../../policy/confinement/classify.ts). */
+  access?: unknown
   /**
    * Set by the Host on a paired device's turn: a plugin on the Host owns the
    * tool, so the Host answers the call and not the device. Echoed on the frame.

@@ -1,6 +1,8 @@
 import { classifyProviderError } from "@cognia/provider-routing/error-classifier"
 import { extractHttpErrorMeta } from "../../providers/http-error-meta.ts"
 import { isImageMediaType, type ConversationMessage } from "../../context/compaction.ts"
+import { isDeferredProxyEnvelope } from "../../tools/adapters/ai-sdk-tool-search.ts"
+
 export function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {}
 }
@@ -145,13 +147,15 @@ function projectableImage(part: unknown): { mediaType: string; data: unknown } |
 }
 
 /**
- * Does a tool's execute output carry an image? Tolerant of both shapes a step's
+ * Does a tool's execute output carry an image? Tolerant of every shape a step's
  * `toolResults[i].output` can take: the raw MCP `CallToolResult`
  * (`{ content:[{ type:'image', data, mimeType }] }`, what our built-in `read`
- * returns) and the mapped `toModelOutput` content form
- * (`{ type:'content', value:[{ type:'file', mediaType:'image/…', data:{ type:'data', data } }] }`).
+ * returns), the mapped `toModelOutput` content form
+ * (`{ type:'content', value:[{ type:'file', mediaType:'image/…', data:{ type:'data', data } }] }`),
+ * and either of them inside the envelope a deferred tool's result travels in.
  */
-export function toolOutputHasImage(output: unknown) {
+export function toolOutputHasImage(output: unknown): boolean {
+  if (isDeferredProxyEnvelope(output)) return toolOutputHasImage(output.output)
   if (!output || typeof output !== "object") return false
   const o = record(output)
   if (Array.isArray(o.content)) {

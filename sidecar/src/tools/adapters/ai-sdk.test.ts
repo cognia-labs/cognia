@@ -8,7 +8,7 @@ import { createEventAdapter } from "../../runtimes/ai-sdk/events.ts"
 import assert from "node:assert/strict"
 
 import { buildAiSdkTools, aiSdkToolPolicyName, __testing__ } from "./ai-sdk.ts"
-import { createAiSdkToolSearchController } from "./ai-sdk-tool-search.ts"
+import { createAiSdkToolSearchController, getAiSdkToolSource } from "./ai-sdk-tool-search.ts"
 import { createSessionTaskStore } from "../state/tasks.ts"
 import type { ReadTracker } from "../state/read-tracker.ts"
 import { createVerificationBudget } from "../../shared/verification-budget.ts"
@@ -1958,6 +1958,28 @@ test("the installed AI SDK rejects schema-invalid plugin calls and projects MCP 
     assert.equal(frames.find((frame) => frame.type === "user")?.message?.content[0]?.is_error, true)
   }
   assert.deepEqual(received, [{ query: "ok", limit: 1 }])
+})
+
+test("a plugin tool carries its declared effect into discovery ranking", () => {
+  const manifest = { pluginId: "synthetic", jsonSchema: { type: "object" } }
+  const tools = buildAiSdkTools({
+    sessionId: "declared-effect",
+    pendingPluginToolCalls: new Map(),
+    emit() {},
+    sendOptions: {
+      pluginTools: [
+        { ...manifest, name: "reads", access: "read" },
+        { ...manifest, name: "writes", access: "write" },
+        { ...manifest, name: "asks_first", access: "read", requiresApproval: true },
+        { ...manifest, name: "says_nothing" },
+      ],
+    },
+  })
+  const declared = (name: string) => getAiSdkToolSource(tools[name])?.readOnly
+  assert.equal(declared("reads"), true)
+  assert.equal(declared("writes"), false)
+  assert.equal(declared("asks_first"), false)
+  assert.equal(declared("says_nothing"), undefined)
 })
 
 test("plugin approval rewrites are parsed before relay", async () => {

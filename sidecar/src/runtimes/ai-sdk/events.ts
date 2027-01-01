@@ -48,6 +48,9 @@ import {
   isDeferredProxyEnvelope,
 } from "../../tools/adapters/ai-sdk-tool-search.ts"
 
+const isDiscoveryHelper = (modelName: string) =>
+  modelName === AI_SDK_CALL_DEFERRED_TOOL_NAME || modelName === AI_SDK_TOOL_SEARCH_NAME
+
 function isRawAnalysis(event: AiStreamEvent) {
   return event?.providerMetadata?.cognia?.reasoningSource === "raw-analysis"
 }
@@ -142,24 +145,24 @@ export function createEventAdapter(ctx: EventAdapterContext) {
 
   // The model calls tools by their provider-safe names (`ocr_extract`); the
   // renderer, permission rules and plugin round-trip key on the cognia name
-  // (`ocr.extract`), so every name is mapped back through the session's alias
-  // table before it leaves the adapter.
-  function getToolName(event: AiStreamEvent, fallback = "unknown") {
-    const raw =
-      typeof event?.toolName === "string"
-        ? event.toolName
-        : typeof event?.toolCall?.toolName === "string"
-          ? event.toolCall.toolName
-          : fallback
-    return restoreToolName(ctx.toolNameAliases, raw)
+  // (`ocr.extract`), so every name this returns is mapped back through the
+  // session's alias table before it leaves the adapter.
+  function getModelToolName(event: AiStreamEvent, fallback = "unknown") {
+    return typeof event?.toolName === "string"
+      ? event.toolName
+      : typeof event?.toolCall?.toolName === "string"
+        ? event.toolCall.toolName
+        : fallback
   }
 
   /**
-   * Unwrap `call_deferred_tool({ tool_name, arguments })` so UI transcripts
-   * display the real target tool name and arguments instead of the proxy wrapper.
+   * The renderer's name and arguments for a call. `call_deferred_tool({
+   * tool_name, arguments })` is unwrapped so UI transcripts display the real
+   * target instead of the proxy wrapper. The helper is told by its model-facing
+   * name: a plugin tool that restores to the same name is not the helper.
    */
   function unwrapDeferredCall(
-    name: string,
+    modelName: string,
     input: unknown
   ): { name: string; input: Record<string, unknown> } {
     const obj =
@@ -167,7 +170,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
         ? (input as Record<string, unknown>)
         : {}
     if (
-      (name === AI_SDK_CALL_DEFERRED_TOOL_NAME || name === AI_SDK_TOOL_SEARCH_NAME) &&
+      isDiscoveryHelper(modelName) &&
       typeof obj.tool_name === "string" &&
       obj.tool_name.trim().length > 0
     ) {
@@ -180,14 +183,12 @@ export function createEventAdapter(ctx: EventAdapterContext) {
         input: innerArgs,
       }
     }
-    return { name, input: obj }
+    return { name: restoreToolName(ctx.toolNameAliases, modelName), input: obj }
   }
 
   function toolResultPayload(event: AiStreamEvent) {
-    const name = getToolName(event, "")
     const payload = event.output ?? event.result
-    return (name === AI_SDK_CALL_DEFERRED_TOOL_NAME || name === AI_SDK_TOOL_SEARCH_NAME) &&
-      isDeferredProxyEnvelope(payload)
+    return isDiscoveryHelper(getModelToolName(event, "")) && isDeferredProxyEnvelope(payload)
       ? payload.output
       : payload
   }
@@ -421,12 +422,12 @@ export function createEventAdapter(ctx: EventAdapterContext) {
     "tool-input-start": (event, out) => {
       activeBlockKind = "tool_use"
       const id = getToolCallId(event) ?? randomUUID()
-      const name = getToolName(event)
-      streamedToolInputs.set(id, { text: "", name, input: {} })
+      const modelName = getModelToolName(event)
+      streamedToolInputs.set(id, { text: "", name: modelName, input: {} })
       upsertToolUse({
         type: "tool_use",
         id,
-        name,
+        name: restoreToolName(ctx.toolNameAliases, modelName),
         input: {},
         state: "input-streaming",
         ...getToolMetadata(event),
@@ -478,7 +479,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
     "tool-input-available": (event, out) => {
       activeBlockKind = "tool_use"
       const id = getToolCallId(event) ?? randomUUID()
-      const unwrapped = unwrapDeferredCall(getToolName(event), getToolInput(event))
+      const unwrapped = unwrapDeferredCall(getModelToolName(event), getToolInput(event))
       upsertToolUse({
         type: "tool_use",
         id,
@@ -503,7 +504,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       const id = getToolCallId(event) ?? randomUUID()
       const prior = streamedToolInputs.get(id)
       const unwrapped = unwrapDeferredCall(
-        getToolName(event, prior?.name ?? "unknown"),
+        getModelToolName(event, prior?.name ?? "unknown"),
         getToolInput(event, prior?.input ?? {})
       )
       upsertToolUse({
@@ -533,7 +534,10 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       upsertToolUse({
         type: "tool_use",
         id,
-        name: getToolName(event, prior?.name ?? "unknown"),
+        name: restoreToolName(
+          ctx.toolNameAliases,
+          getModelToolName(event, prior?.name ?? "unknown")
+        ),
         input: getToolInput(event, prior?.input ?? {}),
         state: "approval-requested",
         ...getToolMetadata(event),

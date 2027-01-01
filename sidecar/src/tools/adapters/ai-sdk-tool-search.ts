@@ -15,8 +15,6 @@
 //      tool through its validator, permission gate, hooks, and multimodal
 //      `toModelOutput`. Provider KV prompt caches stay warm across every
 //      discovery without ever overflowing tool caps or triggering LRU thrash.
-//   4. Legacy `active-tools` mode (`strategy: "active-tools"`): retained only
-//      for explicit opt-in callers.
 
 import { asSchema, tool } from "ai"
 import type { Tool, ToolSet } from "ai"
@@ -24,12 +22,30 @@ import { z } from "zod"
 import { modelToolName, restoreToolName } from "../../policy/tool-catalog/model-names.ts"
 import { resolveToolSearchMode, type ToolSearchOptions } from "../../policy/tool-search.ts"
 import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../../policy/tool-catalog/names.ts"
-import { BUILTIN_SERVER_NAME } from "../../policy/tool-catalog/catalog.ts"
+import {
+  BUILTIN_SERVER_NAME,
+  MUTATING_TOOL_NAMES,
+  TOOL_NAMES_BY_CATEGORY,
+} from "../../policy/tool-catalog/catalog.ts"
+import { resultByteLimit } from "../../shared/text/result-budget.ts"
 import type { SendOptions, ReviewedReadRoute } from "../../shared/wire/inbound.ts"
 import type { ConversationMessage } from "../../shared/wire/conversation.ts"
+import { listDeferredTools } from "./deferred-tool-directory.ts"
+import { createToolRanker, type RankedTool } from "./tool-search-ranking.ts"
 
 export const AI_SDK_TOOL_SEARCH_NAME = "ToolSearch"
 export const AI_SDK_CALL_DEFERRED_TOOL_NAME = "call_deferred_tool"
+const NATIVE_TOOL_SEARCH_NAME = "tool_search"
+
+/**
+ * Names a discovery helper takes in the model's tool map. A plugin or MCP tool
+ * that happens to share one is renamed when model names are assigned.
+ */
+export const DISCOVERY_HELPER_NAMES: readonly string[] = [
+  AI_SDK_TOOL_SEARCH_NAME,
+  AI_SDK_CALL_DEFERRED_TOOL_NAME,
+  NATIVE_TOOL_SEARCH_NAME,
+]
 
 // Order matters on capped providers. The adapters have already removed tools
 // that this run cannot use. Sandbox and Code surfaces replace their local peers.
@@ -60,8 +76,13 @@ export const AUTO_DEFER_TOOL_COUNT_THRESHOLD = 30
 /** ~10,000 estimated tokens at ~4 chars/token. */
 export const AUTO_DEFER_SCHEMA_CHAR_THRESHOLD = 40_000
 
-export type AiSdkToolSearchStrategy =
-  "static-proxy" | "native-anthropic" | "native-openai" | "active-tools"
+/**
+ * Most calls reading one schema may take. A tool loop has a step budget, and a
+ * schema that would eat more of it than this is outlined instead.
+ */
+const MAX_SCHEMA_PAGES = 20
+
+export type AiSdkToolSearchStrategy = "static-proxy" | "native-anthropic" | "native-openai"
 
 /** Where one AI SDK tool came from, for deciding whether it stays resident. */
 export interface AiSdkToolSource {
@@ -70,6 +91,8 @@ export interface AiSdkToolSource {
   searchHint?: string | undefined
   /** Original name before model aliasing. Destructive tools omit this field. */
   readCandidateName?: string | undefined
+  /** Whether a call only reads, when the owner says so. Ranking only, never authority. */
+  readOnly?: boolean | undefined
 }
 
 /** The send options the controller reads. */
@@ -84,20 +107,18 @@ export interface AiSdkToolSearchController {
   strategy: AiSdkToolSearchStrategy
   /** Every tool plus discovery helpers, in sorted-key order. */
   tools: ToolSet
-  /** Active top-level tools sent on each model step (static in static-proxy & native modes). */
+  /** Active top-level tools sent on each model step; the same set until the cap tightens. */
   activeToolNames(): string[]
   /** Optional `prepareStep` hook (undefined for native provider deferral). */
   prepareStep?: (() => { activeTools: string[] }) | undefined
   /** Tools that start deferred (not resident), sorted; discoverable by ToolSearch. */
   deferredToolNames(): string[]
-  /** Model-facing instructions naming the deferred tools, or null when none are. */
+  /** Model-facing instructions listing the deferred tools, or null when none are. */
   deferredToolsPrompt(): string | null
   /** The cap on active tools (ToolSearch included), or null when uncapped. */
   maxActiveTools(): number | null
-  /** Tighten the cap, demoting resident tools (and unloading discoveries in active-tools mode). */
+  /** Tighten the cap, demoting resident tools. */
   setMaxActiveTools(limit: number): void
-  /** Restore successful discoveries without executing tools or reviving denied tools. */
-  restoreConversation(messages: ConversationMessage[]): void
 }
 
 const TOOL_SOURCE = new WeakMap<object, AiSdkToolSource>()
@@ -173,7 +194,7 @@ const taskPhrases: Readonly<Record<string, string>> = {
   TaskGet: "任务详情",
   TaskList: "任务列表",
   TaskUpdate: "更新任务",
-  list_shells: "后台命令列表",
+  list_shells: "后台命令列表 后台任务列表",
   Monitor: "后台监视 等待任务",
   monitor_cancel: "取消监视",
   monitor_list: "监视列表",
@@ -228,64 +249,34 @@ const taskPhrases: Readonly<Record<string, string>> = {
   update_plan: "修改计划 更新计划",
 }
 
-const CJK_RUN_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
+const CATEGORY_OF_BUILTIN: ReadonlyMap<string, string> = new Map(
+  Object.entries(TOOL_NAMES_BY_CATEGORY).flatMap(([category, names]) =>
+    names.map((name) => [name, category] as const)
+  )
+)
 
-function tokenizeQueryTerms(normalized: string): string[] {
-  const tokens = new Set<string>()
-  for (const word of normalized.split(/[^\p{L}\p{N}_:-]+/u)) {
-    if (!word) continue
-    const cjkRuns = [...word.matchAll(CJK_RUN_PATTERN)].map((match) => match[0])
-    if (cjkRuns.length === 0) {
-      tokens.add(word)
-      continue
-    }
-    // Keep non-CJK sub-segments (e.g. "v2订单" -> "v2" + CJK n-grams) and emit
-    // character bigrams for unspaced CJK text (or single char for 1-char runs).
-    for (const nonCjk of word.split(CJK_RUN_PATTERN)) {
-      if (nonCjk) tokens.add(nonCjk)
-    }
-    for (const run of cjkRuns) {
-      const chars = [...run]
-      if (chars.length === 1) {
-        tokens.add(chars[0]!)
-      } else {
-        for (let i = 0; i < chars.length - 1; i += 1) {
-          tokens.add(`${chars[i]!}${chars[i + 1]!}`)
-        }
-      }
-    }
-  }
-  return [...tokens]
-}
+const isBuiltin = (name: string, source: AiSdkToolSource | undefined) =>
+  source?.serverName ? source.serverName === BUILTIN_SERVER_NAME : !name.startsWith("mcp__")
 
-function scoreCandidate(name: string, value: Tool, normalized: string, terms: string[]): number {
-  const lowerName = name.toLowerCase()
+/** One tool as ToolSearch ranks it. */
+function rankedTool(name: string, value: Tool): RankedTool {
   const source = getAiSdkToolSource(value)
-  const phrases =
-    (!source?.serverName || source.serverName === BUILTIN_SERVER_NAME) &&
-    Object.hasOwn(taskPhrases, name)
-      ? taskPhrases[name]!
-      : ""
-  const lowerDesc =
-    `${value.description ?? ""} ${source?.searchHint ?? ""} ${phrases}`.toLowerCase()
-  const haystack = `${lowerName} ${lowerDesc}`
-  if (lowerName === normalized) return 1_000
-  if (lowerName.replaceAll("_", " ") === normalized || phrases.includes(normalized)) return 900
-  if (lowerName.includes(normalized)) return 500
-
-  const phraseBonus = lowerDesc.includes(normalized) ? 150 : 0
-  const hits = terms.filter((term) => haystack.includes(term))
-  if (hits.length === 0) return phraseBonus
-  const nameHits = hits.filter((term) => lowerName.includes(term)).length
-  return phraseBonus + hits.length * 20 + nameHits * 10 + (hits.length === terms.length ? 100 : 0)
+  const builtin = isBuiltin(name, source)
+  const phrases = builtin && Object.hasOwn(taskPhrases, name) ? taskPhrases[name]! : ""
+  return {
+    name,
+    description: String(value.description ?? ""),
+    hints: [source?.searchHint, phrases].filter(Boolean).join(" "),
+    readOnly: source?.readOnly ?? (builtin && MUTATING_TOOL_NAMES.has(name) ? false : undefined),
+  }
 }
 
-/**
- * Discovery slots kept free under a cap, so a session whose resident tools
- * alone would fill it can still load a tool on demand.
- */
-function discoveryHeadroom(cap: number): number {
-  return Math.min(8, Math.floor((cap - 1) / 2))
+/** The group a deferred tool is listed under when the list cannot name every tool. */
+function directorySource(name: string, value: Tool): string {
+  const source = getAiSdkToolSource(value)
+  if (source?.serverName === PLUGIN_TOOLS_SERVER_NAME) return "plugins"
+  const server = inferredServerName(name)
+  return server ? `mcp__${server}__*` : (CATEGORY_OF_BUILTIN.get(name) ?? "other")
 }
 
 interface SearchMatch {
@@ -294,15 +285,14 @@ interface SearchMatch {
   alternatives?: string[]
 }
 
+/** Every tool the query touches, best first, with equivalent reviewed reads folded into one row. */
 function searchCandidates(
   tools: ToolSet,
+  ranked: readonly string[],
   query: string,
-  limit: number,
   cached: SendOptions["mcpCachedTools"]
 ): SearchMatch[] {
   const normalized = query.trim().toLowerCase()
-  if (!normalized) return []
-  const terms = tokenizeQueryTerms(normalized)
   // The Host refreshes quality and eligibility each turn. Resolve by the
   // source name so aliases and a retained transport never freeze old hints.
   const routes = new Map<string, Map<string, ReviewedReadRoute>>()
@@ -321,16 +311,11 @@ function searchCandidates(
       ? routes.get(source.serverName)?.get(source.readCandidateName)
       : undefined
   }
-  const candidates = Object.entries(tools)
-    .filter(([name]) => name !== AI_SDK_TOOL_SEARCH_NAME && name !== AI_SDK_CALL_DEFERRED_TOOL_NAME)
-    .map(([name, value]) => ({
-      name,
-      description: String(value?.description ?? ""),
-      score: scoreCandidate(name, value, normalized, terms),
-      route: routeFor(value),
-    }))
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+  const candidates = ranked.map((name) => ({
+    name,
+    description: String(tools[name]!.description ?? ""),
+    route: routeFor(tools[name]!),
+  }))
   // Preserve each group's best lexical position. Within a group exact names
   // win, then the Host's reliability bucket and provider preference.
   const grouped = new Map<string, typeof candidates>()
@@ -340,11 +325,11 @@ function searchCandidates(
     const seen = group && grouped.get(group)
     if (seen) {
       seen.push(candidate)
-    } else if (rows.length < limit) {
-      const row = [candidate]
-      rows.push(row)
-      if (group) grouped.set(group, row)
+      continue
     }
+    const row = [candidate]
+    rows.push(row)
+    if (group) grouped.set(group, row)
   }
   return rows.map((row) => {
     row.sort(
@@ -361,6 +346,23 @@ function searchCandidates(
       ...(row.length > 1 ? { alternatives: row.slice(1, 4).map((tool) => tool.name) } : {}),
     }
   })
+}
+
+/** The top-level parameters of a schema, required ones first, for when the schema itself is too long. */
+function parameterOutline(schema: Record<string, unknown>): string[] {
+  const properties =
+    schema.properties && typeof schema.properties === "object"
+      ? Object.entries(schema.properties as Record<string, unknown>)
+      : []
+  const required = new Set(Array.isArray(schema.required) ? (schema.required as unknown[]) : [])
+  return properties
+    .map(([name, value]) => {
+      const type = (value as { type?: unknown } | null)?.type
+      const label = typeof type === "string" || Array.isArray(type) ? String(type) : "any"
+      return { text: `${name}: ${label}${required.has(name) ? ", required" : ""}`, name }
+    })
+    .sort((a, b) => Number(required.has(b.name)) - Number(required.has(a.name)))
+    .map((entry) => entry.text)
 }
 
 async function resolveJsonSchema(value: unknown): Promise<Record<string, unknown>> {
@@ -610,8 +612,6 @@ export function createAiSdkToolSearchController({
   const residentOrder = [...resident]
 
   let cap: number | null = null
-  // Tracked discoveries (used for `active-tools` mode and introspection).
-  const discovered: string[] = []
 
   // A two-slot deployment can keep the phase tool alongside the combined
   // discovery/invocation helper. With one slot that helper also handles it.
@@ -620,37 +620,20 @@ export function createAiSdkToolSearchController({
 
   const helperSlotCount = () => {
     if (combinedHelper()) return 1
-    if (effectiveStrategy === "static-proxy") {
-      return (cap !== null && resident.size + 1 > cap) || resident.size < availableNames.length
-        ? 2
-        : 1
-    }
-    return 1
+    return (cap !== null && resident.size + 1 > cap) || resident.size < availableNames.length
+      ? 2
+      : 1
   }
 
-  const applyCap = (): string[] => {
-    if (cap === null) return []
-    const helpers = helperSlotCount()
-    if (effectiveStrategy === "static-proxy") {
-      const residentCap = cap <= helpers ? 0 : Math.max(0, cap - helpers)
-      if (resident.size > residentCap) resident = new Set(residentOrder.slice(0, residentCap))
-      return []
-    }
-    const residentCap = cap <= 1 ? 0 : Math.max(0, cap - 1 - discoveryHeadroom(cap))
-    if (effectiveStrategy === "native-anthropic" || effectiveStrategy === "native-openai") return []
-    if (resident.size > residentCap) resident = new Set(residentOrder.slice(0, residentCap))
-    const unloaded: string[] = []
-    const maxDiscovered = cap === 1 ? 1 : Math.max(0, cap - 1 - resident.size)
-    while (discovered.length > maxDiscovered) {
-      unloaded.push(discovered.shift()!)
-    }
-    return unloaded
-  }
   const setCap = (limit: number | null) => {
     if (limit === null) return
     const next = Math.max(1, Math.floor(limit))
     cap = cap === null ? next : Math.min(cap, next)
-    applyCap()
+    // Native providers receive every definition; `tighten` leaves that mode
+    // instead of demoting tools when the cap no longer holds them.
+    if (effectiveStrategy !== "static-proxy") return
+    const residentCap = Math.max(0, cap - helperSlotCount())
+    if (resident.size > residentCap) resident = new Set(residentOrder.slice(0, residentCap))
   }
   setCap(maxActiveTools)
 
@@ -706,10 +689,9 @@ export function createAiSdkToolSearchController({
         } as Tool
       }
     }
-    const searchName = "tool_search"
     const sortedNative = Object.fromEntries(
-      [[searchName, nativeToolSearch!], ...Object.entries(nativeTools)].sort(([a], [b]) =>
-        a < b ? -1 : a > b ? 1 : 0
+      [[NATIVE_TOOL_SEARCH_NAME, nativeToolSearch!], ...Object.entries(nativeTools)].sort(
+        ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)
       )
     )
     return {
@@ -721,24 +703,157 @@ export function createAiSdkToolSearchController({
       deferredToolsPrompt: () => null,
       maxActiveTools: () => cap,
       setMaxActiveTools: tighten,
-      restoreConversation: () => {},
     }
   }
 
-  // ── Tier 3 (default): Static-Proxy Mode & Legacy Active-Tools Mode ────────
+  // ── Tier 3 (default): Static-Proxy Mode ───────────────────────────────────
   const singleSlot = combinedHelper()
   const invokeVia = singleSlot ? AI_SDK_TOOL_SEARCH_NAME : AI_SDK_CALL_DEFERRED_TOOL_NAME
-  const configuredTokens =
-    sendOptions.compaction?.enabled === false ? 0 : sendOptions.compaction?.maxToolResultTokens
+  const budget =
+    sendOptions.compaction?.enabled === false
+      ? null
+      : resultByteLimit(sendOptions.compaction?.maxToolResultTokens)
   // Keep enough room for a schema cursor and invocation route even when
   // discovery is the only available slot. Match the archive's byte floor.
-  const maxBytes =
-    typeof configuredTokens === "number" &&
-    Number.isFinite(configuredTokens) &&
-    configuredTokens > 0
-      ? Math.max(256, Math.floor(configuredTokens * 4))
-      : 16_000
+  const maxBytes = budget === null ? 16_000 : Math.max(256, budget)
   const fits = (value: string) => Buffer.byteLength(value) <= maxBytes
+  const rank = createToolRanker(availableNames.map((name) => rankedTool(name, available[name]!)))
+
+  /**
+   * One page of a serialized schema as the longest JSON result that fits, or
+   * null when fewer than `least` characters would. Later pages carry only the
+   * fragment and its cursor: the envelope repeated on each of them once took
+   * 273 calls to read a 2,571-character schema.
+   */
+  function schemaPage(head: object, schema: string, offset: number, least = 1): string | null {
+    const page = (end: number) =>
+      JSON.stringify({
+        ...head,
+        schemaFragment: schema.slice(offset, end),
+        ...(end < schema.length ? { nextSchemaOffset: end } : {}),
+      })
+    let low = offset
+    let high = Math.min(schema.length, offset + maxBytes)
+    if (fits(page(high))) return page(high)
+    // Size the final JSON, since quotes and control characters expand.
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      if (fits(page(mid))) low = mid
+      else high = mid - 1
+    }
+    if (/[\uDC00-\uDFFF]/.test(schema[low]!)) low--
+    return low >= offset + least ? page(low) : null
+  }
+
+  /** At most how many calls read the whole schema, the first page included. */
+  function pagesNeeded(schema: string): number {
+    const envelope = JSON.stringify({ schemaFragment: "", nextSchemaOffset: schema.length })
+    // A page ends on a whole character, which can leave an escape's width unused.
+    const room = maxBytes - Buffer.byteLength(envelope) - 6
+    return 1 + Math.ceil((Buffer.byteLength(JSON.stringify(schema)) - 2) / room)
+  }
+
+  /** The reply for a page of matches, cut down until it fits the result limit. */
+  async function renderMatches(
+    found: { matches: SearchMatch[]; missing: string[]; remaining: string[]; nextOffset?: number },
+    query: string,
+    offset: number
+  ): Promise<string> {
+    const names = found.matches.map((match) => match.name)
+    const tail = {
+      activated: names,
+      invokeVia,
+      ...(found.missing.length ? { missing: found.missing } : {}),
+      ...(found.remaining.length ? { remaining: found.remaining } : {}),
+      ...(found.nextOffset === undefined ? {} : { nextOffset: found.nextOffset }),
+    }
+    const matches = found.matches.map(({ description, ...match }) => ({
+      ...match,
+      description: description.slice(0, 180),
+    }))
+    const inputSchema =
+      matches.length === 1 ? await resolveJsonSchema(available[names[0]!]) : undefined
+    const full = JSON.stringify({
+      query,
+      matches: inputSchema ? [{ ...matches[0]!, inputSchema }] : matches,
+      ...tail,
+    })
+    if (fits(full)) return full
+
+    const brief: {
+      matches: { name: string; alternatives?: string[] | undefined }[]
+      activated?: string[] | undefined
+      invokeVia: string
+      missing?: string[] | undefined
+      moreMissing?: number
+      remaining?: string[] | undefined
+      nextOffset?: number
+    } = { matches: matches.map(({ name, alternatives }) => ({ name, alternatives })), ...tail }
+    // What goes first is what the model can do without: descriptions above,
+    // then alternatives from the lowest-ranked match up, the second copy of the
+    // names, names it asked for itself, and only then matches, which stay
+    // reachable through nextOffset. One usable name always remains.
+    const shrink = (): boolean => {
+      const entry = brief.matches.findLast((match) => match.alternatives?.length)
+      if (entry?.alternatives) {
+        entry.alternatives =
+          entry.alternatives.length === 1 ? undefined : entry.alternatives.slice(0, -1)
+        return true
+      }
+      if (brief.activated) {
+        brief.activated = undefined
+        return true
+      }
+      if (brief.remaining) {
+        brief.remaining = undefined
+        brief.nextOffset = offset + brief.matches.length
+        return true
+      }
+      if (brief.missing?.length) {
+        brief.missing = brief.missing.length === 1 ? undefined : brief.missing.slice(0, -1)
+        brief.moreMissing = (brief.moreMissing ?? 0) + 1
+        return true
+      }
+      if (brief.matches.length > 1) {
+        brief.matches.pop()
+        brief.nextOffset = offset + brief.matches.length
+        return true
+      }
+      return false
+    }
+
+    if (inputSchema) {
+      brief.activated = undefined
+      const schema = JSON.stringify(inputSchema)
+      const pages = pagesNeeded(schema)
+      if (pages <= MAX_SCHEMA_PAGES) {
+        do {
+          const page = schemaPage({ ...brief, schemaPages: pages }, schema, 0, 16)
+          if (page) return page
+        } while (shrink())
+      }
+      const parameters = parameterOutline(inputSchema)
+      let omittedParameters = 0
+      const outline = () =>
+        JSON.stringify({
+          ...brief,
+          note: `Schema too long for this result limit (~${pages} calls).`,
+          parameters,
+          ...(omittedParameters ? { omittedParameters } : {}),
+        })
+      while (!fits(outline())) {
+        if (shrink()) continue
+        if (parameters.length === 0) break
+        parameters.pop()
+        omittedParameters += 1
+      }
+      return outline()
+    }
+    let reply = JSON.stringify(brief)
+    while (!fits(reply) && shrink()) reply = JSON.stringify(brief)
+    return reply
+  }
+
   const searchInput = z.object({
     query: z
       .string()
@@ -751,6 +866,7 @@ export function createAiSdkToolSearchController({
       .max(8)
       .optional()
       .describe("Maximum matches to return (default 5, max 8)."),
+    offset: z.number().int().min(0).optional().describe("Resume matches at nextOffset."),
     schemaOffset: z
       .number()
       .int()
@@ -759,16 +875,12 @@ export function createAiSdkToolSearchController({
       .describe("Resume a single schema at nextSchemaOffset."),
   })
   const searchTool = tool({
-    description:
-      effectiveStrategy === "static-proxy"
-        ? `Search tools by capability or "select:<name>[,<name>]". Multiple matches return summaries. Request one name for its inputSchema, joining schemaFragment pages using nextSchemaOffset. Repeat select with remaining names. Invoke via ${invokeVia} with tool_name and arguments.`
-        : "Search tools that are available to this Agent session but deferred from the current prompt. Calling ToolSearch activates the returned tools for later steps in this session. Use select:<tool_name>[,<tool_name>] for exact activation, or a short capability query for ranked discovery.",
+    description: `Search tools by capability or "select:<name>[,<name>]". Multiple matches return summaries. Request one name for its inputSchema, joining schemaFragment pages using nextSchemaOffset. Repeat select with remaining names. Invoke via ${invokeVia} with tool_name and arguments.`,
     inputSchema: searchInput,
-    execute: async ({ query, limit = 5, schemaOffset = 0 }) => {
+    execute: async ({ query, limit = 5, offset = 0, schemaOffset = 0 }) => {
       const exact = /^select\s*:/i.test(query)
-      let rawMatches: SearchMatch[]
+      let matches: SearchMatch[]
       let missing: string[] = []
-      let remaining: string[] = []
       if (exact) {
         const requested = [
           ...new Set(
@@ -780,109 +892,44 @@ export function createAiSdkToolSearchController({
               .map((name) => (Object.hasOwn(available, name) ? name : modelToolName(aliases, name)))
           ),
         ]
-        const found = requested.filter((name) => Object.hasOwn(available, name))
-        remaining = found.slice(limit)
-        rawMatches = found
-          .slice(0, limit)
-          .map((name) => ({ name, description: String(available[name]?.description ?? "") }))
         missing = requested.filter((name) => !Object.hasOwn(available, name))
+        matches = requested
+          .filter((name) => Object.hasOwn(available, name))
+          .map((name) => ({ name, description: String(available[name]?.description ?? "") }))
       } else {
-        rawMatches = searchCandidates(available, query, limit, sendOptions.mcpCachedTools)
+        // The directory shows a source as `mcp__<server>__*`; take that as its prefix.
+        const capability = query.trim().replace(/\*+$/, "")
+        matches = searchCandidates(
+          available,
+          rank(capability),
+          capability,
+          sendOptions.mcpCachedTools
+        )
       }
-
-      if (effectiveStrategy === "static-proxy") {
-        const matches = rawMatches.map(({ description, ...entry }) => ({
-          ...entry,
-          description: description.slice(0, 180),
-        }))
-        const names = matches.map((m) => m.name)
-        const result = {
-          query,
-          matches,
-          activated: names,
-          invokeVia,
-          ...(missing.length ? { missing } : {}),
-          ...(remaining.length ? { remaining } : {}),
-        }
-        const compact = {
-          ...result,
-          query: undefined,
-          matches: matches.map(({ name, alternatives }) => ({ name, alternatives })),
-        }
-        // Discard descriptions first. If even the compact form cannot fit,
-        // trim optional alternatives from the lowest-ranked matches first.
-        const trimAlternative = () => {
-          const entry = compact.matches.findLast((match) => match.alternatives?.length)
-          if (!entry?.alternatives) return false
-          entry.alternatives =
-            entry.alternatives.length === 1 ? undefined : entry.alternatives.slice(0, -1)
-          return true
-        }
-        if (matches.length === 1) {
-          const entry = matches[0]!
-          const inputSchema = await resolveJsonSchema(available[entry.name])
-          if (!schemaOffset) {
-            const full = JSON.stringify({ ...result, matches: [{ ...entry, inputSchema }] })
-            if (fits(full)) return full
-          }
-          const schema = JSON.stringify(inputSchema)
-          if (schemaOffset >= schema.length || /[\uDC00-\uDFFF]/.test(schema[schemaOffset]!)) {
-            return JSON.stringify({
-              error: "Invalid schemaOffset. Restart the schema at offset 0.",
-            })
-          }
-          // Size the final JSON, since quotes and control characters expand.
-          const page = (end: number) =>
-            JSON.stringify({
-              ...compact,
-              schemaFragment: schema.slice(schemaOffset, end),
-              ...(end < schema.length ? { nextSchemaOffset: end } : {}),
-            })
-          do {
-            let low = schemaOffset,
-              high = Math.min(schema.length, schemaOffset + maxBytes)
-            const rest = page(high)
-            if (fits(rest)) return rest
-            while (low < high) {
-              const mid = Math.ceil((low + high) / 2)
-              if (fits(page(mid))) low = mid
-              else high = mid - 1
-            }
-            if (/[\uDC00-\uDFFF]/.test(schema[low]!)) low--
-            if (low > schemaOffset) return page(low)
-          } while (trimAlternative())
-        } else {
-          const summary = JSON.stringify(result)
-          if (fits(summary)) return summary
-          do {
-            const brief = JSON.stringify(compact)
-            if (fits(brief)) return brief
-          } while (trimAlternative())
-        }
-        return JSON.stringify({
-          error: "Request one tool name with select:<name> within this result budget.",
-        })
+      const end = offset + limit
+      const shown = matches.slice(offset, end)
+      if (schemaOffset && shown.length === 1) {
+        const { name } = shown[0]!
+        const schema = JSON.stringify(await resolveJsonSchema(available[name]))
+        const page =
+          schemaOffset < schema.length && !/[\uDC00-\uDFFF]/.test(schema[schemaOffset]!)
+            ? // A free-text match can change between calls, so its pages say whose they are.
+              schemaPage(exact ? {} : { name }, schema, schemaOffset)
+            : null
+        return (
+          page ?? JSON.stringify({ error: "Invalid schemaOffset. Restart the schema at offset 0." })
+        )
       }
-      const matches = rawMatches
-      const requested = matches.map((entry) => entry.name)
-      const previouslyActive = new Set(discovered)
-      for (const name of [...requested].reverse()) {
-        if (resident.has(name)) continue
-        const at = discovered.indexOf(name)
-        if (at >= 0) discovered.splice(at, 1)
-        discovered.push(name)
-      }
-      const evicted = applyCap()
-      const unloaded = evicted.filter((name) => previouslyActive.has(name))
-      const activated = requested.filter((name) => resident.has(name) || discovered.includes(name))
-      return JSON.stringify({
+      return renderMatches(
+        {
+          matches: shown,
+          missing,
+          remaining: exact ? matches.slice(end).map((match) => match.name) : [],
+          ...(!exact && end < matches.length ? { nextOffset: end } : {}),
+        },
         query,
-        matches,
-        activated,
-        ...(remaining.length ? { remaining } : {}),
-        ...(missing.length ? { missing } : {}),
-        ...(unloaded.length ? { unloaded: unloaded.sort() } : {}),
-      })
+        offset
+      )
     },
   })
 
@@ -893,148 +940,98 @@ export function createAiSdkToolSearchController({
       .default({})
       .describe("Arguments object matching the target tool's inputSchema."),
   })
-  const callDeferredTool =
-    effectiveStrategy === "static-proxy"
-      ? tool({
-          description: `Invoke a deferred tool discovered via ${AI_SDK_TOOL_SEARCH_NAME}. Pass the exact tool_name and its JSON arguments object matching the inputSchema returned by ${AI_SDK_TOOL_SEARCH_NAME}.`,
-          inputSchema: invokeInput,
-          execute: async ({ tool_name, arguments: args }, options) => {
-            const resolvedName = Object.hasOwn(available, tool_name)
-              ? tool_name
-              : modelToolName(aliases, tool_name)
-            const target = Object.hasOwn(available, resolvedName)
-              ? available[resolvedName]
-              : undefined
-            if (!target || typeof target.execute !== "function") {
-              throw new Error(
-                `Deferred tool "${tool_name}" is not available in this session. Call ${AI_SDK_TOOL_SEARCH_NAME} to inspect permitted tools.`
-              )
-            }
-            const output = await target.execute(args ?? {}, options)
-            if (typeof target.toModelOutput === "function") {
-              const envelope: DeferredProxyEnvelope = {
-                __cogniaDeferredProxyResult: true,
-                targetToolName: resolvedName,
-                output,
-              }
-              return envelope
-            }
-            return output
-          },
-          toModelOutput: ({ toolCallId, input, output }) => {
-            if (isDeferredProxyEnvelope(output)) {
-              const target = available[output.targetToolName]
-              if (target && typeof target.toModelOutput === "function") {
-                return target.toModelOutput({
-                  toolCallId,
-                  input: (input as { arguments?: unknown } | undefined)?.arguments ?? {},
-                  output: output.output,
-                } as never)
-              }
-              return {
-                type: "text" as const,
-                value:
-                  typeof output.output === "string"
-                    ? output.output
-                    : JSON.stringify(output.output ?? null),
-              }
-            }
-            return {
-              type: "text" as const,
-              value: typeof output === "string" ? output : JSON.stringify(output ?? null),
-            }
-          },
-        })
-      : undefined
+  const callDeferredTool = tool({
+    description: `Invoke a deferred tool discovered via ${AI_SDK_TOOL_SEARCH_NAME}. Pass the exact tool_name and its JSON arguments object matching the inputSchema returned by ${AI_SDK_TOOL_SEARCH_NAME}.`,
+    inputSchema: invokeInput,
+    execute: async ({ tool_name, arguments: args }, options) => {
+      const resolvedName = Object.hasOwn(available, tool_name)
+        ? tool_name
+        : modelToolName(aliases, tool_name)
+      const target = Object.hasOwn(available, resolvedName) ? available[resolvedName] : undefined
+      if (!target || typeof target.execute !== "function") {
+        throw new Error(
+          `Deferred tool "${tool_name}" is not available in this session. Call ${AI_SDK_TOOL_SEARCH_NAME} to inspect permitted tools.`
+        )
+      }
+      const output = await target.execute(args ?? {}, options)
+      if (typeof target.toModelOutput === "function") {
+        const envelope: DeferredProxyEnvelope = {
+          __cogniaDeferredProxyResult: true,
+          targetToolName: resolvedName,
+          output,
+        }
+        return envelope
+      }
+      return output
+    },
+    toModelOutput: ({ toolCallId, input, output }) => {
+      if (isDeferredProxyEnvelope(output)) {
+        const target = available[output.targetToolName]
+        if (target && typeof target.toModelOutput === "function") {
+          return target.toModelOutput({
+            toolCallId,
+            input: (input as { arguments?: unknown } | undefined)?.arguments ?? {},
+            output: output.output,
+          } as never)
+        }
+        return {
+          type: "text" as const,
+          value:
+            typeof output.output === "string"
+              ? output.output
+              : JSON.stringify(output.output ?? null),
+        }
+      }
+      return {
+        type: "text" as const,
+        value: typeof output === "string" ? output : JSON.stringify(output ?? null),
+      }
+    },
+  })
 
-  const discoveryTool =
-    singleSlot && callDeferredTool
-      ? tool({
-          description: searchTool.description!,
-          inputSchema: z.object({
-            ...searchInput.shape,
-            query: z.string().min(1).optional(),
-            ...invokeInput.shape,
-            tool_name: z.string().min(1).optional(),
-          }),
-          execute: async (input, context) => {
-            if (input.tool_name)
-              return callDeferredTool.execute!({ ...input, tool_name: input.tool_name }, context)
-            if (!input.query)
-              throw new Error("Provide query to search or tool_name to invoke a tool.")
-            return searchTool.execute!({ ...input, query: input.query }, context)
-          },
-          toModelOutput: ({ toolCallId, input, output }) =>
-            callDeferredTool.toModelOutput!({ toolCallId, input, output } as never),
-        })
-      : searchTool
+  const discoveryTool = singleSlot
+    ? tool({
+        description: searchTool.description!,
+        inputSchema: z.object({
+          ...searchInput.shape,
+          query: z.string().min(1).optional(),
+          ...invokeInput.shape,
+          tool_name: z.string().min(1).optional(),
+        }),
+        execute: async (input, context) => {
+          if (input.tool_name)
+            return callDeferredTool.execute!({ ...input, tool_name: input.tool_name }, context)
+          if (!input.query)
+            throw new Error("Provide query to search or tool_name to invoke a tool.")
+          return searchTool.execute!({ ...input, query: input.query }, context)
+        },
+        toModelOutput: ({ toolCallId, input, output }) =>
+          callDeferredTool.toModelOutput!({ toolCallId, input, output } as never),
+      })
+    : searchTool
   const allTools: ToolSet = Object.fromEntries(
     [
       [AI_SDK_TOOL_SEARCH_NAME, discoveryTool],
-      ...(callDeferredTool ? [[AI_SDK_CALL_DEFERRED_TOOL_NAME, callDeferredTool]] : []),
+      [AI_SDK_CALL_DEFERRED_TOOL_NAME, callDeferredTool],
       ...Object.entries(available),
     ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   )
 
   const allNames = Object.keys(allTools)
   const activeToolNames = () => {
-    if (effectiveStrategy === "static-proxy") {
-      const hasDeferred = resident.size < availableNames.length
-      const includeProxy = hasDeferred && !singleSlot
-      const keepToolSearch = cap !== 1 || resident.size === 0
-      return allNames.filter(
-        (name) =>
-          (name === AI_SDK_TOOL_SEARCH_NAME && keepToolSearch) ||
-          (name === AI_SDK_CALL_DEFERRED_TOOL_NAME && includeProxy) ||
-          resident.has(name)
-      )
-    }
-    const keepToolSearch = cap !== 1 || (resident.size === 0 && discovered.length === 0)
+    const includeProxy = resident.size < availableNames.length && !singleSlot
+    const keepToolSearch = cap !== 1 || resident.size === 0
     return allNames.filter(
       (name) =>
         (name === AI_SDK_TOOL_SEARCH_NAME && keepToolSearch) ||
-        resident.has(name) ||
-        discovered.includes(name)
+        (name === AI_SDK_CALL_DEFERRED_TOOL_NAME && includeProxy) ||
+        resident.has(name)
     )
   }
 
   return {
     strategy: effectiveStrategy,
     tools: allTools,
-    restoreConversation(messages) {
-      discovered.length = 0
-      for (const message of messages) {
-        if (message.role !== "tool" || !Array.isArray(message.content)) continue
-        for (const part of message.content) {
-          if (part.type !== "tool-result" || part.toolName !== AI_SDK_TOOL_SEARCH_NAME) continue
-          if (part.output.type !== "text") continue
-          let result: { activated?: unknown; unloaded?: unknown }
-          try {
-            result = JSON.parse(part.output.value)
-          } catch {
-            continue
-          }
-          if (!result || !Array.isArray(result.activated)) continue
-          for (const requested of result.activated) {
-            if (typeof requested !== "string") continue
-            const name = Object.hasOwn(available, requested)
-              ? requested
-              : modelToolName(aliases, requested)
-            if (!Object.hasOwn(available, name) || resident.has(name)) continue
-            const at = discovered.indexOf(name)
-            if (at >= 0) discovered.splice(at, 1)
-            discovered.push(name)
-          }
-          if (Array.isArray(result.unloaded)) {
-            for (const name of result.unloaded) {
-              const at = discovered.indexOf(name)
-              if (at >= 0) discovered.splice(at, 1)
-            }
-          }
-          applyCap()
-        }
-      }
-    },
     activeToolNames,
     prepareStep: () => ({ activeTools: activeToolNames() }),
     deferredToolNames,
@@ -1048,14 +1045,19 @@ export function createAiSdkToolSearchController({
         cap === null
           ? "Some tools are not loaded into this conversation up front."
           : `This provider accepts at most ${cap} tool definitions per request, so some tools are not loaded up front.`
-      const how =
-        effectiveStrategy === "static-proxy"
-          ? `Before calling one of them, inspect its schema with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>" or a short capability query, then invoke it via ${invokeVia}({ tool_name, arguments }).`
-          : `Before calling one of them, load it with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>[,<name>]", or search by capability with a short query.`
+      const how = `Before calling one of them, inspect its schema with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>" or a short capability query, then invoke it via ${invokeVia}({ tool_name, arguments }).`
+      const list = listDeferredTools(
+        names.map((name) => ({ name, source: directorySource(name, available[name]!) }))
+      )
       return [
         why,
         how,
-        `Tools available through ${AI_SDK_TOOL_SEARCH_NAME}: ${names.join(", ")}.`,
+        `Tools available through ${AI_SDK_TOOL_SEARCH_NAME}${list.complete ? "" : ", by source"}: ${list.text}.`,
+        ...(list.complete
+          ? []
+          : [
+              "A count stands for tools not named here: find them with a capability query, or page through one server by querying its mcp__ prefix.",
+            ]),
       ].join(" ")
     },
     maxActiveTools: () => cap,
