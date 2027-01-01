@@ -64,6 +64,11 @@ export function isOperation(value: unknown): value is Operation {
   )
 }
 
+/** The Host accepted this command earlier and has no outcome for it yet. */
+export function isRunningOperation(value: unknown): value is Operation {
+  return isOperation(value) && !value.done
+}
+
 interface WalkLimits {
   maxItems?: number
   maxPages?: number

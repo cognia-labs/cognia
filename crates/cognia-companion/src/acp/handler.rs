@@ -32,11 +32,13 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
+use cognia_problem::Problem;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path};
 use tokio::time::{interval, Duration, Instant};
+use uuid::Uuid;
 
 use super::super::{
     event_bus::SubscribeResult,
@@ -214,6 +216,10 @@ pub async fn acp_handler(
 /// Everything one ACP connection needs to service requests.
 struct AcpConnection {
     state: SharedState,
+    /// Names this connection in the idempotency key of its requests. JSON-RPC
+    /// ids are unique within one connection only, and most clients count them
+    /// from the same number on every new one.
+    connection_id: Uuid,
     device_id: String,
     account_id: Option<String>,
     scope: Option<String>,
@@ -243,6 +249,7 @@ impl AcpConnection {
     ) -> Self {
         Self {
             state,
+            connection_id: Uuid::new_v4(),
             device_id,
             account_id,
             scope,
@@ -273,15 +280,23 @@ impl AcpConnection {
     /// Run one companion RPC through the shared dispatch surface, flattening
     /// the error into a plain message string.
     async fn dispatch(&self, name: &str, args: Value) -> Result<Value, String> {
-        self.dispatch_with_request_id(name, args, None).await
+        match self.execute(name, args, None).await {
+            Ok(ExecutionOutcome::Completed { result, .. }) => Ok(result),
+            Ok(ExecutionOutcome::Accepted { operation_id, .. }) => {
+                Ok(json!({ "operationId": operation_id, "status": "running" }))
+            }
+            Err(problem) => Err(problem.detail),
+        }
     }
 
-    async fn dispatch_with_request_id(
+    /// `rpc_id` makes the command run once per request of this connection;
+    /// without one it is a new request.
+    async fn execute(
         &self,
         name: &str,
         args: Value,
-        wire_request_id: Option<&Value>,
-    ) -> Result<Value, String> {
+        rpc_id: Option<&Value>,
+    ) -> Result<ExecutionOutcome, Problem> {
         let principal = DeviceContext {
             device_id: self.device_id.clone(),
             tenant_id: self.account_id.clone().unwrap_or_default(),
@@ -289,8 +304,13 @@ impl AcpConnection {
             granted_scopes: Vec::new(),
             authorization_capabilities: self.authorization_capabilities.clone(),
         };
-        let idempotency_key =
-            remote_execution::protocol_idempotency_key(name, &principal, "acp", wire_request_id);
+        let request_name = rpc_id.map(|id| json!([self.connection_id, id]));
+        let idempotency_key = remote_execution::protocol_idempotency_key(
+            name,
+            &principal,
+            "acp",
+            request_name.as_ref(),
+        );
         let request = ExecutionRequest::new(
             name,
             args,
@@ -298,13 +318,7 @@ impl AcpConnection {
             ExecutionTransport::WebSocket,
             idempotency_key,
         );
-        match remote_execution::execute(&self.state, request).await {
-            Ok(ExecutionOutcome::Completed { result, .. }) => Ok(result),
-            Ok(ExecutionOutcome::Accepted { operation_id, .. }) => {
-                Ok(json!({ "operationId": operation_id, "status": "running" }))
-            }
-            Err(error) => Err(error.detail),
-        }
+        remote_execution::execute(&self.state, request).await
     }
 
     fn append_history(&mut self, session_id: &str, update: Value) {
@@ -1409,15 +1423,25 @@ impl AcpConnection {
             "prompt": send_content,
             "options": Value::Object(options),
         });
-        if let Err(message) = self
-            .dispatch_with_request_id("agent_send", args, Some(id))
-            .await
-        {
-            return vec![types::rpc_error(
-                id,
-                rpc_error_code::INTERNAL_ERROR,
-                &message,
-            )];
+        let refusal = match self.execute("agent_send", args, Some(id)).await {
+            Ok(ExecutionOutcome::Completed {
+                replayed: false, ..
+            }) => None,
+            // This connection sent a prompt under the id before. Its turn is
+            // over, so parking this one would wait for an answer that never
+            // comes.
+            Ok(_) => Some((
+                rpc_error_code::INVALID_REQUEST,
+                "request id was already used on this connection".to_string(),
+            )),
+            Err(problem) if problem.code == "idempotency_conflict" => Some((
+                rpc_error_code::INVALID_REQUEST,
+                "request id was already used on this connection for another prompt".to_string(),
+            )),
+            Err(problem) => Some((rpc_error_code::INTERNAL_ERROR, problem.detail)),
+        };
+        if let Some((code, message)) = refusal {
+            return vec![types::rpc_error(id, code, &message)];
         }
 
         let prompt_message_id = id
@@ -2826,6 +2850,72 @@ mod tests {
         .to_string();
         let out = conn.handle_message(&msg).await;
         assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+    }
+
+    /// JSON-RPC ids are unique within one connection, and clients count them
+    /// from the same number on every new one.
+    #[tokio::test]
+    async fn a_request_id_names_one_prompt_of_one_connection() {
+        let prompts = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let host = {
+            let prompts = prompts.clone();
+            crate::remote_execution::test_support::ScriptedHost::new(move |command, args, _| {
+                if command == "agent_send" {
+                    prompts.lock().push(args["prompt"].clone());
+                }
+                Box::pin(async { Ok(Value::Null) })
+            })
+        };
+        let connect = || {
+            AcpConnection::new(
+                host.state.clone(),
+                "dev-1".into(),
+                Some("acct-acp".into()),
+                Some("device".into()),
+                Some(vec!["agent.run".into()]),
+            )
+        };
+        let mut conn = connect();
+        initialize(&mut conn).await;
+        let session_id = new_session(&mut conn).await;
+        let prompt = |text: &str| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] },
+            })
+            .to_string()
+        };
+        let end = json!({
+            "type": "event",
+            "sessionId": session_id,
+            "event": { "type": "result", "subtype": "success" },
+        });
+        assert!(conn.handle_message(&prompt("go on")).await.is_empty());
+        assert_eq!(prompts.lock().len(), 1);
+        conn.handle_event_payload(&end).await;
+
+        // Sent again on this connection, the request runs no second turn, and
+        // is answered instead of waiting for one.
+        for text in ["go on", "something else"] {
+            let out = conn.handle_message(&prompt(text)).await;
+            assert_eq!(out[0]["id"], 2);
+            assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_REQUEST);
+            let entry = conn.sessions.get_mut(&session_id).unwrap();
+            assert!(entry.pending_prompt.is_none());
+        }
+        assert_eq!(prompts.lock().len(), 1);
+
+        // A new connection to the same session asks for the same thing again.
+        let mut next = connect();
+        initialize(&mut next).await;
+        let entry = conn.sessions.remove(&session_id).unwrap();
+        next.sessions.insert(&session_id, entry);
+        assert!(next.handle_message(&prompt("go on")).await.is_empty());
+        assert_eq!(prompts.lock().len(), 2);
+        let out = next.handle_event_payload(&end).await;
+        assert_eq!(out.last().unwrap()["result"]["stopReason"], "end_turn");
     }
 
     #[tokio::test]

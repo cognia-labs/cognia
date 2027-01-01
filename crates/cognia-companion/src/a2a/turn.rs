@@ -24,6 +24,24 @@ use super::wire::{self, TaskState};
 pub enum TurnOutcome {
     Completed,
     Failed(String),
+    /// The runtime reported that the turn was stopped.
+    Canceled,
+}
+
+/// Whether the runtime says with this frame that the turn was stopped. An
+/// accepted `agent_interrupt` does not say it: that only means the request
+/// was delivered, and the turn may still finish first.
+fn reports_interruption(payload: &Value) -> bool {
+    match payload.get("type").and_then(Value::as_str) {
+        Some("session_ended") => payload.get("interrupted") == Some(&Value::Bool(true)),
+        Some("event") => matches!(
+            payload
+                .pointer("/event/terminal_reason")
+                .and_then(Value::as_str),
+            Some("aborted_streaming" | "aborted_tools")
+        ),
+        _ => false,
+    }
 }
 
 /// The side-effects of applying one translated action.
@@ -43,6 +61,8 @@ pub struct A2aTurn {
     acp: TurnState,
     /// Accumulated agent-visible text across the turn.
     text: String,
+    /// See [`reports_interruption`].
+    interrupted: bool,
 }
 
 impl A2aTurn {
@@ -58,7 +78,10 @@ impl A2aTurn {
     /// Translate one EventBus frame payload for `session_id` into ACP actions,
     /// using the shared translator + this turn's dedup state.
     pub fn translate(&mut self, session_id: &str, payload: &Value) -> Vec<AcpOutbound> {
-        translate_frame(session_id, payload, &mut self.acp)
+        let actions = translate_frame(session_id, payload, &mut self.acp);
+        // A frame of another session translates to nothing.
+        self.interrupted |= !actions.is_empty() && reports_interruption(payload);
+        actions
     }
 
     /// Fold one translated action into the turn, returning its side-effects.
@@ -75,6 +98,9 @@ impl A2aTurn {
             AcpOutbound::Update(_) => {}
             AcpOutbound::PermissionRequest { request_id, .. } => {
                 step.deny_permission = Some(request_id);
+            }
+            AcpOutbound::TurnEnded(_) | AcpOutbound::TurnFailed(_) if self.interrupted => {
+                step.outcome = Some(TurnOutcome::Canceled);
             }
             AcpOutbound::TurnEnded(_) => {
                 step.outcome = Some(TurnOutcome::Completed);
@@ -114,6 +140,9 @@ impl A2aTurn {
                     Vec::new(),
                     Some(status_message),
                 )
+            }
+            TurnOutcome::Canceled => {
+                wire::build_task(task_id, context_id, TaskState::Canceled, Vec::new(), None)
             }
         }
     }
@@ -207,6 +236,48 @@ mod tests {
         let task = turn.final_task("t1", "s1", &outcome.unwrap());
         assert_eq!(task["status"]["state"], "failed");
         assert_eq!(task["status"]["message"]["parts"][0]["text"], "boom");
+    }
+
+    #[test]
+    fn only_a_turn_the_runtime_calls_stopped_is_canceled() {
+        let result = |subtype: &str, reason: &str| {
+            event_frame(
+                "s1",
+                json!({ "type": "result", "subtype": subtype, "is_error": subtype != "success", "terminal_reason": reason }),
+            )
+        };
+        let ended = |fields: Value| {
+            let mut frame = json!({ "type": "session_ended", "sessionId": "s1" });
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            frame
+        };
+        let other = {
+            let mut frame = ended(json!({ "interrupted": true }));
+            frame["sessionId"] = json!("s2");
+            frame
+        };
+        for (frames, expected) in [
+            (vec![result("success", "aborted_streaming")], "canceled"),
+            (vec![result("error_during_execution", "aborted_tools")], "canceled"),
+            (vec![ended(json!({ "interrupted": true }))], "canceled"),
+            (vec![result("success", "completed")], "completed"),
+            (vec![ended(json!({ "error": "gone" }))], "failed"),
+            (vec![other, result("success", "completed")], "completed"),
+        ] {
+            let mut turn = A2aTurn::new();
+            let outcome = frames
+                .iter()
+                .flat_map(|frame| turn.translate("s1", frame))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .find_map(|action| turn.apply(action).outcome)
+                .unwrap();
+            let task = turn.final_task("t1", "s1", &outcome);
+            assert_eq!(task["status"]["state"], expected, "{frames:?}");
+        }
     }
 
     #[test]

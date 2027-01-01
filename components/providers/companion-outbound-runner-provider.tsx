@@ -30,6 +30,7 @@ import {
   subscribeRemoteMemoryRefusals,
 } from "@/lib/memory/control-plane/remote-outcomes"
 import { transport } from "@/lib/tauri"
+import { isRunningOperation } from "@/lib/tauri/companion-paging"
 import {
   getActiveRemoteTransport,
   subscribeActiveRemoteTransport,
@@ -78,6 +79,8 @@ const liveDispatcher: OutboundDispatcher = {
       if (command === "plugin_set_enabled") void settleMirroredPluginToggle({ ok: false, error })
       throw error
     }
+    // Nothing below has happened yet: the runner asks again until it has.
+    if (isRunningOperation(result)) return result
     // A queued plugin toggle is applied once the Host answers; read its rows
     // back so the mirror shows what the Host now runs (ADR-0258).
     if (command === "plugin_set_enabled") void settleMirroredPluginToggle({ ok: true })

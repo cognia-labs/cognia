@@ -4162,20 +4162,7 @@ pub(super) async fn dispatch(
             name, args, tenant_id, device_id,
         )
         .await
-        .map_err(|error| {
-            let status = match error.code.as_str() {
-                "browser_disabled"
-                | "browser_runtime_unavailable"
-                | "browser_runtime_unhealthy" => StatusCode::SERVICE_UNAVAILABLE,
-                "browser_session_forbidden" | "browser_control_held_by_human" => {
-                    StatusCode::FORBIDDEN
-                }
-                "browser_session_quota_exceeded" => StatusCode::TOO_MANY_REQUESTS,
-                "browser_session_not_found" => StatusCode::NOT_FOUND,
-                _ => StatusCode::BAD_REQUEST,
-            };
-            (status, Json(RpcError::new(error.code, error.message)))
-        });
+        .map_err(cognia_companion::browser_gateway::BrowserGatewayError::into_rpc);
     }
 
     if chat::COMMANDS.contains(&name) {

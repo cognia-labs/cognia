@@ -64,6 +64,7 @@ import {
   sendsWithoutCorsPreflight,
   usesNativePinnedRoute,
 } from "./pinned-fetch"
+import { isRunningOperation } from "./companion-paging"
 import { parseProblem } from "./companion-problem"
 import {
   CompanionApiError,
@@ -943,6 +944,9 @@ const WS_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const
 const HTTP_MAX_ATTEMPTS = 3
 /** Extra rounds a call may spend waiting out a Host quota refusal. */
 const QUOTA_MAX_EXTRA_ROUNDS = 3
+/** The waits between two questions about a command that still runs. */
+const RUNNING_OPERATION_POLL_MS = 500
+const RUNNING_OPERATION_POLL_CAP_MS = 5_000
 /** Longest Host-requested wait worth sitting through inside one call. */
 const QUOTA_MAX_WAIT_MS = 5_000
 /** Floor for a wait: the Host rounds its seconds down, so `0` means "soon". */
@@ -1761,9 +1765,28 @@ export class CompanionTransport implements Transport {
         }
       }
     }
+    // A retry that reaches the Host while the first attempt still runs is
+    // answered with that operation, not with the command's result. Every caller
+    // reads the answer as the result, so ask again under the same key: the
+    // ledger then answers the outcome, over whichever route is up.
+    const executeToTheEnd = async (): Promise<T> => {
+      let answer = await executeWithinQuota()
+      if (
+        options?.runningOperation === "return" ||
+        getCommandDescriptor(name)?.idempotency !== "required"
+      )
+        return answer
+      let wait = RUNNING_OPERATION_POLL_MS
+      while (isRunningOperation(answer)) {
+        await sleep(wait, signal)
+        wait = Math.min(wait * 2, RUNNING_OPERATION_POLL_CAP_MS)
+        answer = await executeWithinQuota()
+      }
+      return answer
+    }
     const runLogicalCall = async (): Promise<T> => {
       try {
-        return await Promise.race([executeWithinQuota(), expired])
+        return await Promise.race([executeToTheEnd(), expired])
       } finally {
         clearTimeout(timer)
         caller?.removeEventListener("abort", cancel)
@@ -2921,10 +2944,9 @@ export class CompanionTransport implements Transport {
           }
           this.setPlaneHealth({ rpc: "ready" })
           settleAttempt("success")
-          // 202 is the Operation document of a long-running command (ADR-0175
-          // B3). It is the answer, not an envelope around one: the caller reads
-          // `done`, polls the operation route, and finds `result` or `error`
-          // there. `isOperation` in companion-paging.ts recognises it.
+          // 202 is the Operation document of a command that still runs
+          // (ADR-0175 B3), not an envelope around a result: `call` waits for
+          // its end.
           if (response.status === 202) return envelope as T
           return (
             envelope !== null && typeof envelope === "object" && Object.hasOwn(envelope, "result")

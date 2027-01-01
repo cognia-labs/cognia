@@ -4409,6 +4409,87 @@ describe("call() — LAN-first gate", () => {
     }
   )
 
+  describe("a command the Host still runs", () => {
+    const running = {
+      id: "0d1f3a6e-8f0c-4c4c-9a1e-2f2f4b6c8d10",
+      done: false,
+      status: "running",
+      metadata: { createdAt: 1, updatedAt: 1, requestId: "7080c795-aa2b-4dbe-96b7-966e50393b0b" },
+    }
+    const args = { sessionId: "s1" }
+
+    it("is asked about under the same key until it has a result, over HTTPS", async () => {
+      jest.useFakeTimers()
+      await setConfig()
+      transport = new CompanionTransport()
+      fetchSpy
+        .mockResolvedValueOnce(mockResponse(running, 202))
+        .mockResolvedValueOnce(mockResponse(running, 202))
+        .mockResolvedValueOnce(mockResponse({ requestId: "r", result: { stopped: true } }, 200))
+      const pending = transport.call("agent_interrupt", args)
+      await jest.advanceTimersByTimeAsync(499)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(1_001)
+      await expect(pending).resolves.toEqual({ stopped: true })
+      const keys = fetchSpy.mock.calls.map(
+        ([, init]) => ((init as RequestInit).headers as Record<string, string>)["Idempotency-Key"]
+      )
+      expect(keys).toHaveLength(3)
+      expect(new Set(keys).size).toBe(1)
+      expect(keys[0]).toBeDefined()
+    })
+
+    it("reads the same document when the data channel is lost in between", async () => {
+      jest.useFakeTimers()
+      await setConfig({ ...MOCK_CONFIG, baseUrl: TUNNEL_URL })
+      transport = new CompanionTransport()
+      const fakeRtc = makeFakeRtc()
+      fakeRtc.call
+        .mockResolvedValueOnce(running)
+        .mockRejectedValueOnce(new RtcCarrierError("closed"))
+      ;(transport as unknown as { rtc: unknown }).rtc = fakeRtc
+      fetchSpy.mockResolvedValueOnce(mockResponse({ requestId: "r", result: null }, 200))
+      const pending = transport.call("agent_interrupt", args)
+      await jest.advanceTimersByTimeAsync(500)
+      await expect(pending).resolves.toBeNull()
+      expect(fakeRtc.call).toHaveBeenCalledTimes(2)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it("rejects with the failure it ended in, and with a timeout when it does not end", async () => {
+      jest.useFakeTimers()
+      await setConfig({ ...MOCK_CONFIG, baseUrl: TUNNEL_URL })
+      transport = new CompanionTransport()
+      const fakeRtc = makeFakeRtc()
+      const failure = Object.assign(new Error("unknown outcome"), { code: "operation_interrupted" })
+      fakeRtc.call.mockResolvedValueOnce(running).mockRejectedValueOnce(failure)
+      ;(transport as unknown as { rtc: unknown }).rtc = fakeRtc
+      const failed = transport.call("agent_interrupt", args)
+      const refused = expect(failed).rejects.toBe(failure)
+      await jest.advanceTimersByTimeAsync(500)
+      await refused
+
+      fakeRtc.call.mockResolvedValue(running)
+      const endless = transport.call("agent_interrupt", args)
+      const timedOut = expect(endless).rejects.toMatchObject({ code: "timeout" })
+      await jest.advanceTimersByTimeAsync(10 * 60_000)
+      await timedOut
+      const asked = fakeRtc.call.mock.calls.length
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(fakeRtc.call).toHaveBeenCalledTimes(asked)
+    })
+
+    it("is handed to a caller that waits for it on its own", async () => {
+      await setConfig()
+      transport = new CompanionTransport()
+      fetchSpy.mockResolvedValueOnce(mockResponse(running, 202))
+      await expect(
+        transport.call("agent_interrupt", args, { runningOperation: "return" })
+      ).resolves.toEqual(running)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // A quota refusal is answered before the Host dispatches anything, so the
   // transport waits the interval out and asks again on the same carrier —
   // for a mutating, non-idempotent command too — instead of failing a chat

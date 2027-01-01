@@ -575,13 +575,20 @@ pub(crate) fn owner_permits(host_person: Option<&str>, device_person: Option<&st
 /// so formatting a ~400-byte query per request, before the connection lock is
 /// even taken, was pure overhead. `Lazy` keeps the single-copy-to-audit
 /// property without paying for it on every decision.
-static CAPABILITY_DECISION_SQL: Lazy<String> = Lazy::new(|| {
+static CAPABILITY_DECISION_SQL: Lazy<String> =
+    Lazy::new(|| format!("SELECT COUNT(*) {} AND g.capability = ?3", *LIVE_GRANTS_SQL));
+
+/// Every capability [`CAPABILITY_DECISION_SQL`] would grant one device.
+static GRANTED_CAPABILITIES_SQL: Lazy<String> =
+    Lazy::new(|| format!("SELECT g.capability {}", *LIVE_GRANTS_SQL));
+
+/// The rows both queries above read: what the device holds now.
+static LIVE_GRANTS_SQL: Lazy<String> = Lazy::new(|| {
     format!(
-        "SELECT COUNT(*)
-         FROM capability_grants g
+        "FROM capability_grants g
          JOIN devices d ON d.tenant_id = g.tenant_id AND d.id = g.device_id
          LEFT JOIN host_bindings h ON h.tenant_id = g.tenant_id
-         WHERE g.tenant_id = ?1 AND g.device_id = ?2 AND g.capability = ?3
+         WHERE g.tenant_id = ?1 AND g.device_id = ?2
            AND g.revoked_at IS NULL AND d.status = 'active'
            AND {OWNER_PREDICATE_SQL}"
     )
@@ -1646,6 +1653,21 @@ impl SecurityStore {
         Ok(count > 0)
     }
 
+    /// Every capability [`Self::has_capability`] answers `true` for, in one
+    /// read: for a caller that decides many commands at once.
+    pub fn granted_capabilities(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<Vec<String>, SecurityStoreError> {
+        let conn = self.conn.lock();
+        let mut query = conn.prepare(GRANTED_CAPABILITIES_SQL.as_str())?;
+        let capabilities = query
+            .query_map(params![tenant_id, device_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(capabilities)
+    }
+
     /// Whether `device_id` enrolled via an ADR-0245 restricted zero-grant
     /// invitation. Restricted devices have no implicit workspace access and
     /// must hold an explicit `workspace_grants` row for each workspace they
@@ -2683,26 +2705,10 @@ impl SecurityStore {
         Ok(())
     }
 
+    /// Claim `idempotency_key` for one request. `Started` means the caller now
+    /// owns a running operation and must end it with a receipt or a release:
+    /// until it does, every repeat of the key is answered `InProgress`.
     pub fn begin_idempotent_operation(
-        &self,
-        tenant_id: &str,
-        device_id: &str,
-        host_id: &str,
-        idempotency_key: &str,
-        request_hash: &str,
-        now: i64,
-    ) -> Result<IdempotencyDecision, SecurityStoreError> {
-        self.begin_operation(
-            tenant_id,
-            device_id,
-            host_id,
-            idempotency_key,
-            request_hash,
-            now,
-        )
-    }
-
-    fn begin_operation(
         &self,
         tenant_id: &str,
         device_id: &str,
@@ -2740,12 +2746,12 @@ impl SecurityStore {
                      WHERE tenant_id = ?1 AND device_id = ?2 AND idempotency_key = ?3",
                     params![tenant_id, device_id, idempotency_key, now],
                 )?;
-                let requeued = tx.execute(
-                    "UPDATE runs SET status = 'queued', updated_at = ?3
+                let restarted = tx.execute(
+                    "UPDATE runs SET status = 'running', updated_at = ?3
                      WHERE tenant_id = ?1 AND id = ?2 AND status = 'released'",
                     params![tenant_id, operation_id, now],
                 )?;
-                if requeued != 1 {
+                if restarted != 1 {
                     // Dropping the transaction rolls the record back too, so
                     // the key is not left running with no run to finish it.
                     return Err(SecurityStoreError::InvalidRunTransition);
@@ -2754,7 +2760,7 @@ impl SecurityStore {
                     &tx,
                     tenant_id,
                     device_id,
-                    "run.requeued",
+                    "run.restarted",
                     &operation_id,
                     now,
                 )?;
@@ -2789,7 +2795,7 @@ impl SecurityStore {
         tx.execute(
             "INSERT INTO runs
              (id, tenant_id, device_id, host_id, status, request_hash, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?6)",
+             VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?6)",
             params![
                 operation_id,
                 tenant_id,
@@ -2799,27 +2805,9 @@ impl SecurityStore {
                 now
             ],
         )?;
-        insert_audit(&tx, tenant_id, device_id, "run.queued", &operation_id, now)?;
+        insert_audit(&tx, tenant_id, device_id, "run.started", &operation_id, now)?;
         tx.commit()?;
         Ok(IdempotencyDecision::Started { operation_id })
-    }
-
-    pub fn mark_operation_running(
-        &self,
-        tenant_id: &str,
-        operation_id: &str,
-        now: i64,
-    ) -> Result<(), SecurityStoreError> {
-        let updated = self.conn.lock().execute(
-            "UPDATE runs SET status = 'running', updated_at = ?1
-             WHERE tenant_id = ?2 AND id = ?3 AND status IN ('queued', 'recovering')",
-            params![now, tenant_id, operation_id],
-        )?;
-        if updated == 1 {
-            Ok(())
-        } else {
-            Err(SecurityStoreError::InvalidRunTransition)
-        }
     }
 
     pub fn operation(
@@ -2919,7 +2907,7 @@ impl SecurityStore {
     ///
     /// The record keeps its request hash, so the key still refuses different
     /// parameters; the next attempt with the same request starts the same
-    /// operation again (`begin_operation`).
+    /// operation again (`begin_idempotent_operation`).
     pub fn release_unexecuted_operation(
         &self,
         tenant_id: &str,
@@ -4060,16 +4048,10 @@ fn reconcile_interrupted_operations(
             .collect::<Result<Vec<_>, _>>()?;
         rows
     };
-    let receipt = serde_json::json!({
-        "httpStatus": 500,
-        "error": cognia_problem::Problem::new(
-            500,
-            "operation_interrupted",
-            "the server restarted before the operation recorded a terminal result",
-        )
-        .retryable(true),
-    })
-    .to_string();
+    let problem = super::operations::interrupted_problem(
+        "the server restarted before the operation recorded a terminal result; whether it took effect is unknown",
+    );
+    let receipt = serde_json::json!({ "httpStatus": problem.status, "error": problem }).to_string();
     for (tenant_id, device_id, operation_id) in &interrupted {
         tx.execute(
             "UPDATE idempotency_records
@@ -5405,7 +5387,6 @@ mod tests {
         let b = PersonReceiptScope { local_account_id: "pb_bbbbbbbbbbbbbbbbbbbbbbbb".into(), data_generation: uuid::Uuid::new_v4().to_string() };
         let create = |key: &str| {
             let IdempotencyDecision::Started { operation_id } = store.begin_idempotent_operation("tenant", "device", "host", key, "hash", 100).unwrap() else { panic!("must execute anew"); };
-            store.mark_operation_running("tenant", &operation_id, 101).unwrap();
             store.complete_idempotent_operation("tenant", "device", key, "{\"httpStatus\":200,\"result\":\"old\"}", true, 102).unwrap();
             operation_id
         };
@@ -7248,7 +7229,57 @@ CREATE TABLE devices (
                 owner_permits(host_person, device_person),
                 "SQL and Rust disagree for host={host_person:?} device={device_person:?}"
             );
+            assert_eq!(
+                store
+                    .granted_capabilities(&tenant, "device-a")
+                    .unwrap()
+                    .contains(&"host.admin".to_string()),
+                owner_permits(host_person, device_person),
+                "the whole-device read disagrees for host={host_person:?} device={device_person:?}"
+            );
         }
+    }
+
+    /// The list and the single decision are one rule: a live grant is in both,
+    /// a revoked one and a suspended device's are in neither.
+    #[test]
+    fn granted_capabilities_are_the_ones_has_capability_grants() {
+        let store = SecurityStore::in_memory().unwrap();
+        register(&store, "tenant-a", "device-a", 100);
+        let agree = |step: &str| {
+            let listed = store.granted_capabilities("tenant-a", "device-a").unwrap();
+            for capability in ["host.observe", "host.admin", "workspace.write", "agent.worker"] {
+                assert_eq!(
+                    listed.iter().any(|held| held == capability),
+                    store
+                        .has_capability("tenant-a", "device-a", capability)
+                        .unwrap(),
+                    "{step}: {capability}"
+                );
+            }
+            listed
+        };
+        assert!(!agree("registered").is_empty());
+        store
+            .replace_device_capabilities(
+                "tenant-a",
+                "owner",
+                "device-a",
+                &["host.admin".into(), "host.observe".into()],
+                110,
+            )
+            .unwrap();
+        let mut narrowed = agree("narrowed");
+        narrowed.sort();
+        assert_eq!(narrowed, ["host.admin", "host.observe"]);
+        store
+            .suspend_device("tenant-a", "owner", "device-a", true, 120)
+            .unwrap();
+        assert!(agree("suspended").is_empty());
+        assert!(store
+            .granted_capabilities("tenant-b", "device-a")
+            .unwrap()
+            .is_empty());
     }
 
     /// The SQL half of the reroute, pinned structurally: the decision query
@@ -7522,10 +7553,7 @@ CREATE TABLE devices (
         let store = SecurityStore::in_memory().unwrap();
         register_browser(&store, "tenant-a", "browser-a", 100);
         register_browser(&store, "tenant-a", "browser-b", 100);
-        let operation = start_operation(&store, "browser-a", "key-a", 101);
-        store
-            .mark_operation_running("tenant-a", &operation, 101)
-            .unwrap();
+        start_operation(&store, "browser-a", "key-a", 101);
         store
             .complete_idempotent_operation("tenant-a", "browser-a", "key-a", "{}", true, 102)
             .unwrap();
@@ -7634,7 +7662,7 @@ CREATE TABLE devices (
         store
             .resume_device("tenant-a", "owner-keep", "browser-a", 103)
             .unwrap();
-        let operation = start_operation(&store, "browser-a", "key-a", 103);
+        start_operation(&store, "browser-a", "key-a", 103);
         store
             .revoke_device("tenant-a", "owner-keep", "browser-a", false, 104)
             .unwrap();
@@ -7646,9 +7674,6 @@ CREATE TABLE devices (
             .device_state("tenant-a", "browser-a")
             .unwrap()
             .is_some());
-        store
-            .mark_operation_running("tenant-a", &operation, 106)
-            .unwrap();
         store
             .complete_idempotent_operation("tenant-a", "browser-a", "key-a", "{}", false, 107)
             .unwrap();
@@ -8833,9 +8858,6 @@ CREATE TABLE devices (
         );
         // The preserved operation can still finish after a sweep.
         store
-            .mark_operation_running("tenant-a", &operation_id, 100 + 86_401)
-            .unwrap();
-        store
             .complete_idempotent_operation(
                 "tenant-a",
                 "device-a",
@@ -8911,9 +8933,6 @@ CREATE TABLE devices (
             panic!("expected a new operation")
         };
         store
-            .mark_operation_running("tenant-a", &operation_id, created_at)
-            .unwrap();
-        store
             .complete_idempotent_operation(
                 "tenant-a",
                 "device-a",
@@ -8949,23 +8968,16 @@ CREATE TABLE devices (
                 )
                 .unwrap()
         };
-        // A queued run has not been dispatched: nothing to give back, and the
-        // refused release rolls back, leaving both rows as they were.
-        assert!(
-            matches!(
-                store.release_unexecuted_operation("tenant-a", "device-a", "key-r", 101),
-                Err(SecurityStoreError::InvalidRunTransition)
-            ),
-            "only a running operation can be released"
-        );
-        assert_eq!(run_status(), "queued");
-        store
-            .mark_operation_running("tenant-a", &operation_id, 101)
-            .unwrap();
+        assert_eq!(run_status(), "running");
         store
             .release_unexecuted_operation("tenant-a", "device-a", "key-r", 102)
             .unwrap();
         assert_eq!(run_status(), "released");
+        // Only a running operation can be released.
+        assert!(matches!(
+            store.release_unexecuted_operation("tenant-a", "device-a", "key-r", 102),
+            Err(SecurityStoreError::IdempotencyConflict)
+        ));
         assert!(matches!(
             store.begin_idempotent_operation(
                 "tenant-a", "device-a", "host-a", "key-r", "drift", 103
@@ -8982,10 +8994,7 @@ CREATE TABLE devices (
                 operation_id: operation_id.clone()
             }
         );
-        assert_eq!(run_status(), "queued");
-        store
-            .mark_operation_running("tenant-a", &operation_id, 105)
-            .unwrap();
+        assert_eq!(run_status(), "running");
         store
             .complete_idempotent_operation(
                 "tenant-a",
@@ -9013,9 +9022,6 @@ CREATE TABLE devices (
         else {
             panic!("expected a new operation")
         };
-        store
-            .mark_operation_running("tenant-a", &operation_id, at)
-            .unwrap();
         store
             .release_unexecuted_operation("tenant-a", "device-a", key, at)
             .unwrap();
@@ -9103,7 +9109,7 @@ CREATE TABLE devices (
                 )
                 .unwrap()
         };
-        assert_eq!(run(), ("host-a".into(), "queued".into()));
+        assert_eq!(run(), ("host-a".into(), "running".into()));
         assert_eq!(
             store
                 .begin_idempotent_operation(
@@ -9125,9 +9131,6 @@ CREATE TABLE devices (
             ),
             Err(SecurityStoreError::IdempotencyConflict)
         ));
-        store
-            .mark_operation_running("tenant-a", &operation_id, 102)
-            .unwrap();
         assert_eq!(run(), ("host-a".into(), "running".into()));
         store
             .complete_idempotent_operation(
@@ -9234,9 +9237,6 @@ CREATE TABLE devices (
         let IdempotencyDecision::Started { operation_id } = started else {
             panic!("expected a new operation");
         };
-        store
-            .mark_operation_running("tenant-a", &operation_id, 101)
-            .unwrap();
         drop(store);
 
         let reopened = SecurityStore::open(&path).unwrap();
@@ -9263,7 +9263,9 @@ CREATE TABLE devices (
         assert_eq!(completed_id, operation_id);
         let receipt: serde_json::Value = serde_json::from_str(&receipt_json).unwrap();
         assert_eq!(receipt["error"]["code"], "operation_interrupted");
-        assert_eq!(receipt["error"]["retryable"], true);
+        // The key only ever replays this answer, and a new key could run the
+        // action twice, so nothing repeats it unasked.
+        assert_eq!(receipt["error"]["retryable"], false);
     }
     /// Every capability the command manifest can demand of a *device* must be
     /// one a device can actually hold.
@@ -9319,7 +9321,6 @@ CREATE TABLE devices (
         let scope = OrgReceiptScope::new("org_p6a_one", "usr_p6a_one");
         let key = scope.key("p6a-key");
         let IdempotencyDecision::Started { operation_id } = ledger.begin_idempotent_operation("tenant", "device", "host", &key, "hash", 100).unwrap() else { panic!("started"); };
-        ledger.mark_operation_running("tenant", &operation_id, 101).unwrap();
         ledger.complete_idempotent_operation("tenant", "device", &key, "{\"result\":\"metadata\"}", true, 102).unwrap();
         assert_eq!(ledger.operation_org_scope("tenant", "device", &operation_id).unwrap(), Some(scope.clone()));
         assert!(ledger.org_operation("tenant", "device", &operation_id, &scope).unwrap().is_some());

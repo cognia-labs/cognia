@@ -850,6 +850,19 @@ it("reads a plugin toggle's rows back once the Host answered it, applied or refu
   transportCall.mockResolvedValueOnce(null)
   await options.dispatcher.call("host_state_submit", { actions: [] })
   expect(mockSettleToggle).not.toHaveBeenCalled()
+
+  // The Host still runs it: there is no answer to act on yet.
+  const running = {
+    id: "op",
+    done: false,
+    status: "running",
+    metadata: { createdAt: 1, updatedAt: 1 },
+  }
+  transportCall.mockResolvedValueOnce(running)
+  await expect(
+    options.dispatcher.call("plugin_set_enabled", { id: "demo", enabled: true })
+  ).resolves.toBe(running)
+  expect(mockSettleToggle).not.toHaveBeenCalled()
 })
 
 it("says so when the host refused a memory command, wherever the user now is", async () => {

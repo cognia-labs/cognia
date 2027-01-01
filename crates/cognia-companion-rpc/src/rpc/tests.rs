@@ -151,14 +151,15 @@ fn thread_handoff_commands_have_exact_remote_authority_and_reject_extra_fields()
 
 #[test]
 fn bridge_transport_failures_keep_the_public_retryable_error_contract() {
-    for detail in [
-        "brain bridge disconnected",
-        "brain bridge overloaded: in-flight limit reached",
+    for (detail, code) in [
+        ("brain bridge disconnected", "service_unavailable"),
+        ("brain bridge overloaded: in-flight limit reached", "host_overloaded"),
     ] {
         let (status, Json(error)) = RpcError::internal(detail.to_string());
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(error.code, "service_unavailable");
+        assert_eq!(error.code, code);
         assert_eq!(error.message, detail);
+        assert!(error.retryable);
     }
 
     let (status, Json(error)) = RpcError::internal("brain rejected the request".to_string());

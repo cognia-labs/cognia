@@ -1312,10 +1312,9 @@ pub async fn rpc_handler(
             error.problem.into_response(),
         ),
         Err(error) => {
-            let rejection = super::metrics::RpcRejection::classify_problem(
+            let rejection = super::metrics::RpcRejection::classify(
                 error.problem.status_code(),
-                Some(error.problem.code.as_str()),
-                &error.problem.detail,
+                &error.problem.code,
             );
             (
                 super::metrics::RpcOutcome::Error { rejection },
@@ -1397,10 +1396,9 @@ pub async fn internal_rpc_handler(
             error.problem.into_response(),
         ),
         Err(error) => {
-            let rejection = super::metrics::RpcRejection::classify_problem(
+            let rejection = super::metrics::RpcRejection::classify(
                 error.problem.status_code(),
-                Some(error.problem.code.as_str()),
-                &error.problem.detail,
+                &error.problem.code,
             );
             (
                 super::metrics::RpcOutcome::Error { rejection },
@@ -3870,7 +3868,6 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         let key = a.key("same-key");
         let super::super::security_store::IdempotencyDecision::Started { operation_id } =
             ledger.begin_idempotent_operation("tenant", "device", "host", &key, "hash", 100).unwrap() else { panic!("started"); };
-        ledger.mark_operation_running("tenant", &operation_id, 101).unwrap();
         ledger.complete_idempotent_operation("tenant", "device", &key, "{\"result\":\"private-a\"}", true, 102).unwrap();
         let context = DeviceContext { device_id: "device".into(), tenant_id: "tenant".into(), scope: "device".into(), granted_scopes: vec![], authorization_capabilities: None };
         assert!(authorized_operation_with_scope(Ok(ledger.clone()), &context, &operation_id, async { Ok(Some(a.clone())) }).await.unwrap().is_some());
@@ -3890,7 +3887,6 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         let a = OrgReceiptScope::new("org_p6a_aaa", "usr_p6a_aaa");
         let key = a.key("p6a-key");
         let IdempotencyDecision::Started { operation_id } = ledger.begin_idempotent_operation("tenant", "device", "host", &key, "hash", 100).unwrap() else { panic!("started"); };
-        ledger.mark_operation_running("tenant", &operation_id, 101).unwrap();
         ledger.complete_idempotent_operation("tenant", "device", &key, "{\"result\":\"private-org-policy\"}", true, 102).unwrap();
         let context = DeviceContext { device_id: "device".into(), tenant_id: "tenant".into(), scope: "device".into(), granted_scopes: vec![], authorization_capabilities: None };
         assert!(authorized_org_operation(&ledger, &context, &operation_id, async { Ok(a) }).await.unwrap().is_some());
@@ -3923,9 +3919,6 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
             }
             other => panic!("unexpected decision: {other:?}"),
         };
-        store
-            .mark_operation_running("tenant-a", &operation_id, 11)
-            .unwrap();
         let receipt = json!({
             "httpStatus": 500,
             "error": {
@@ -4020,9 +4013,6 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         else {
             panic!("new operation");
         };
-        ledger
-            .mark_operation_running("relay-document-tenant", &operation_id, 101)
-            .unwrap();
         ledger
             .complete_idempotent_operation(
                 "relay-document-tenant",
@@ -4403,6 +4393,8 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
     async fn the_in_process_auth_config_matches_the_route() {
         use tower::ServiceExt as _;
 
+        // Both answers name the tenant of the process-wide store.
+        let _store = crate::security_store::test_guard();
         let state = test_state();
         let local = local_auth_config(&state).expect("local auth config");
         let response = get(auth_config_handler)

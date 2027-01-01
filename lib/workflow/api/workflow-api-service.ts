@@ -281,10 +281,16 @@ export interface ListWorkflowApiEventsInput extends GetWorkflowApiRunInput {
   limit?: number
 }
 
-export async function listWorkflowApiEvents(input: ListWorkflowApiEventsInput): Promise<{
+export interface WorkflowApiEventPage {
   events: WorkflowApiEventView[]
   terminal: boolean
-}> {
+  /** The page stopped at its limit: read on at once instead of waiting. */
+  hasMore: boolean
+}
+
+export async function listWorkflowApiEvents(
+  input: ListWorkflowApiEventsInput
+): Promise<WorkflowApiEventPage> {
   assertScope(input.scopes, "workflow:read")
   const run = await getOwnedRun(input.localAccountId, input.runId)
   const limit = Math.max(1, Math.min(input.limit ?? 200, 1_000))
@@ -311,6 +317,7 @@ export async function listWorkflowApiEvents(input: ListWorkflowApiEventsInput): 
     // A terminal run can still have more than one page of durable events.
     // Keep the stream open until a short final page proves the cursor caught up.
     terminal: TERMINAL_STATUSES.has(run.status) && events.length < limit,
+    hasMore: events.length >= limit,
   }
 }
 

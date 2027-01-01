@@ -251,7 +251,9 @@ type RpcWork = BoxFuture<'static, Result<(), String>>;
 
 /// Reads may progress alongside a slow mutation. Mutations start in arrival
 /// order, one at a time. The JoinSet owns cancellation: dropping a dispatcher
-/// aborts its active jobs rather than leaving detached peer work behind.
+/// aborts its active jobs rather than leaving detached peer work behind. A
+/// mutation the ledger already started only loses its listener: it finishes in
+/// its own task and leaves its receipt (`remote_execution::execute_observed`).
 #[derive(Default)]
 struct RpcWorkQueue {
     queued: VecDeque<(bool, RpcWork)>,
@@ -889,10 +891,9 @@ async fn handle_inbound(
                 ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
             ),
             Err(error) => {
-                let rejection = crate::metrics::RpcRejection::classify_problem(
+                let rejection = crate::metrics::RpcRejection::classify(
                     error.status_code(),
-                    Some(error.code.as_str()),
-                    &error.detail,
+                    &error.code,
                 );
                 (
                     crate::metrics::RpcOutcome::Error { rejection },
@@ -910,10 +911,9 @@ async fn handle_inbound(
                 ResponseFrame { id: request_id, ok: true, result: Some(value), error: None },
             ),
             Err(error) => {
-                let rejection = crate::metrics::RpcRejection::classify_problem(
+                let rejection = crate::metrics::RpcRejection::classify(
                     error.status_code(),
-                    Some(error.code.as_str()),
-                    &error.detail,
+                    &error.code,
                 );
                 (
                     crate::metrics::RpcOutcome::Error { rejection },
@@ -937,12 +937,14 @@ async fn handle_inbound(
                 error: None,
             },
         ),
-        Ok(ExecutionOutcome::Accepted { operation_id, .. }) => (
+        // The document HTTP answers with its 202, so a caller that moves
+        // between the two transports reads one receipt.
+        Ok(ExecutionOutcome::Accepted { operation_id, request_id: execution_id }) => (
             crate::metrics::RpcOutcome::Accepted,
             ResponseFrame {
                 id: request_id,
                 ok: true,
-                result: Some(json!({ "operationId": operation_id, "status": "running" })),
+                result: Some(json!(crate::operations::Operation::running(operation_id, execution_id))),
                 error: None,
             },
         ),
@@ -956,10 +958,9 @@ async fn handle_inbound(
             },
         ),
         Err(error) => {
-            let rejection = crate::metrics::RpcRejection::classify_problem(
+            let rejection = crate::metrics::RpcRejection::classify(
                 error.problem.status_code(),
-                Some(error.problem.code.as_str()),
-                &error.problem.detail,
+                &error.problem.code,
             );
             (
                 crate::metrics::RpcOutcome::Error { rejection },
@@ -1648,9 +1649,6 @@ mod tests {
             else {
                 panic!("new operation");
             };
-            ledger
-                .mark_operation_running("relay-tenant", &operation_id, 101)
-                .unwrap();
             operation_id
         };
         let operation = begin("owned-key");
@@ -1766,6 +1764,90 @@ mod tests {
         assert!(spawn.find("authorize_datachannel(").unwrap() < spawn.find("run(carrier,").unwrap());
         assert!(spawn.contains("carrier.set_relay_open(false)"));
         assert!(spawn.contains("carrier.detach_peer()"));
+    }
+
+    /// A caller that loses the data channel asks again over HTTP, and the other
+    /// way round, so both read one document for a command that still runs.
+    #[tokio::test]
+    async fn a_running_command_is_answered_with_the_operation_document_of_http() {
+        let (started, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let host = {
+            let (started, release) = (started.clone(), release.clone());
+            crate::remote_execution::test_support::ScriptedHost::new(move |_, _, _| {
+                let (started, release) = (started.clone(), release.clone());
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(Value::Null)
+                })
+            })
+        };
+        register_operation_device(&host.store, "relay-owner");
+        let (outbound, mut received) = mpsc::channel(8);
+        let carrier = DataCarrier::with_relay(outbound);
+        let frame = serde_json::to_vec(&json!({
+            "id": "relay-request",
+            "method": "agent_interrupt",
+            "params": { "session_id": "s-1" },
+            "idempotencyKey": uuid::Uuid::new_v4().to_string(),
+            "protocolVersion": RTC_PROTOCOL_VERSION,
+        }))
+        .unwrap();
+        let first = tokio::spawn({
+            let (carrier, frame, state) = (carrier.clone(), frame.clone(), host.state.clone());
+            async move { handle_inbound(&carrier, frame, &state, "relay-owner", None).await }
+        });
+        started.notified().await;
+        handle_inbound(&carrier, frame, &host.state, "relay-owner", None)
+            .await
+            .unwrap();
+        let running = relay_json(&mut received).await;
+        let keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let http = json!(crate::operations::Operation::running("operation", "request"));
+        assert_eq!(running["ok"], true, "{running}");
+        assert_eq!(running["result"]["done"], false);
+        assert_eq!(keys(&running["result"]), keys(&http));
+        release.notify_one();
+        first.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_closed_data_channel_leaves_the_receipt_of_the_mutation_it_started() {
+        use crate::remote_execution::{test_support, ExecutionOutcome, ExecutionTransport};
+        let (started, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let host = {
+            let (started, release) = (started.clone(), release.clone());
+            test_support::ScriptedHost::new(move |_, _, _| {
+                let (started, release) = (started.clone(), release.clone());
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(Value::Null)
+                })
+            })
+        };
+        let request = test_support::interrupt_request(ExecutionTransport::WebRtc);
+        let mut queue = RpcWorkQueue::default();
+        queue.push(false, {
+            let (state, request) = (host.state.clone(), request.clone());
+            Box::pin(async move {
+                crate::remote_execution::execute(&state, request)
+                    .await
+                    .map(drop)
+                    .map_err(|problem| problem.detail)
+            })
+        });
+        started.notified().await;
+        drop(queue);
+        release.notify_one();
+        let outcome = test_support::settled(&host.state, &request).await.unwrap();
+        assert!(matches!(outcome, ExecutionOutcome::Completed { replayed: true, .. }));
     }
 
     #[tokio::test]

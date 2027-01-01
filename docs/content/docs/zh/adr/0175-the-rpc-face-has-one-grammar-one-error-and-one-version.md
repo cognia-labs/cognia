@@ -92,7 +92,7 @@ wire 名是 `<resource>[.<sub>...].<verb>`。每段是小写 snake_case。动词
 
 ### 5. 发现
 
-`GET /api/catalog` 返回 `{contractVersion, catalogHash, commands}`，按调用主体可调用的范围过滤，使用的是派发器同一个准入谓词，所以 catalog 永远不可能宣告派发会拒绝的东西。`GET /internal/catalog` 返回全部。`ETag` 是 catalog 哈希。`GET /api/whoami` 新增 `contractVersion`、`catalogHash`、`catalogUrl`。
+`GET /api/catalog` 返回 `{contractVersion, catalogHash, plane, commands, schemas}`，按调用主体可调用的范围过滤，使用的是派发器同一个准入谓词，所以 catalog 永远不可能宣告派发会拒绝的东西。`GET /internal/catalog` 返回全部。`ETag` 由 catalog 哈希和答案自身的指纹组成，指纹覆盖列出的每条命令的描述符以及调用者所在平面的 schema。单独的 catalog 哈希既不包含描述符，也不包含仅设备平面接受的参数，只用它会让客户端一直保留过期文档。`GET /api/whoami` 新增 `contractVersion`、`catalogHash`、`catalogUrl`。
 
 ### 6. ADR-0013 改了什么
 
@@ -148,6 +148,24 @@ operation id 返回 `Accepted`，避免执行中的写操作被再次执行。
 
 此清理只移除在线幂等账本中的回执，保留 run 和审计历史。SQLite 可复用释放的页，
 不保证文件立即缩小，也不代表安全擦除 WAL 或备份中的副本。
+
+### 已开始的命令不随连接结束（2027-01-01）
+
+`idempotency` 为 `required` 的命令在自己的任务里执行，发起它的连接只等待结果。
+因此 HTTP 连接关闭或 data channel 断开时，命令不会停在半路，记录也不会一直停在
+执行中直到下次重启。使用同一 key 重试时，命令仍在执行则返回 `Operation`，执行结束
+后返回它的回执。
+
+每条开始的记录都会在同一进程内结束。任务 panic，或随 runtime 一起被丢弃时，记录为
+`operation_interrupted`；进程崩溃留下的记录由下次启动按同样方式结束。这个失败表示
+结果未知，因此是 `retryable: false`：Host 不会自行再次执行该命令，调用者应先读取受
+影响的状态，再用新的 key 发送。账本暂时无法写入回执（磁盘已满、文件被锁）时，
+调用者仍会得到真实结果，Host 会继续尝试写入同一份回执。
+
+命令仍在执行时，WebRTC 返回的 `Operation` 文档与 HTTP 202 相同。`transport.call`
+不会把这份文档当作结果交给调用者，而是用同一 key 继续询问，直到命令结束或调用超时。
+出站队列要求直接拿到这份文档（`runningOperation: "return"`），并保留该行，不消耗
+尝试次数。
 
 ## 后果
 

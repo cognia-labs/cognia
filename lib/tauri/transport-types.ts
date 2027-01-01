@@ -27,6 +27,14 @@ export interface TransportCallOptions {
    * process hop and ignores it.
    */
   traceparent?: string
+  /**
+   * What to do when a Host answers that a command under this key still runs
+   * (an unfinished `Operation`, ADR-0175). A remote transport asks again until
+   * the command ends or the call's own deadline passes. `"return"` hands the
+   * document over at once, for a caller that waits longer than one call: the
+   * outbound queue.
+   */
+  runningOperation?: "return"
 }
 
 const ZERO_TRACE_ID = "0".repeat(32)

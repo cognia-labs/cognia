@@ -5,6 +5,8 @@
 //! receipt/audit recording across HTTP, WebSocket, WebRTC, and internal
 //! callers.
 
+use std::{sync::Arc, time::Duration};
+
 use axum::http::StatusCode;
 use cognia_problem::Problem;
 use serde_json::{json, Value};
@@ -18,6 +20,7 @@ use super::{
         CommandReceiptPolicy, CommandTarget, CommandTransport,
     },
     middleware::DeviceContext,
+    operations::interrupted_problem,
     security_store::{security_store, IdempotencyDecision, SecurityStore, SecurityStoreError},
     SharedState,
 };
@@ -254,7 +257,55 @@ impl std::ops::Deref for ExecutionProblem {
 }
 
 /// The single remote command authority with explicit replay metadata on errors.
+///
+/// A command the ledger deduplicates runs in a task of its own, so the
+/// connection that asked for it only waits for the answer. Dropped with that
+/// connection (a closed HTTP socket, a lost data channel), it would stop
+/// wherever it happened to be and leave its receipt open: the retry that
+/// follows a lost connection would then learn neither the result nor that
+/// there is none.
 pub async fn execute_observed(
+    state: &SharedState,
+    request: ExecutionRequest,
+) -> Result<ExecutionOutcome, ExecutionProblem> {
+    let Some(descriptor) = super::command_manifest::descriptor(&request.command)
+        .filter(|descriptor| descriptor.idempotency == CommandIdempotency::Required)
+    else {
+        return observe_execution(state, request).await;
+    };
+    // The HTTP middleware counts a write only while its connection lives. The
+    // other transports take their own slot in `execute_admitted`.
+    let admitted_write = (descriptor.operation != CommandOperation::Read
+        && matches!(
+            request.transport,
+            ExecutionTransport::Http | ExecutionTransport::Internal
+        ))
+    .then(super::server::hold_mutation_guard);
+    let request_id = request.request_id.clone();
+    let state = state.clone();
+    // Boxed, because every layer a future this large moves through copies it on
+    // the caller's stack.
+    let execution = Box::pin(async move {
+        let _admitted_write = admitted_write;
+        observe_execution(&state, request).await
+    });
+    let task = match super::person_partition::caller_generation() {
+        Some(generation) => tokio::spawn(super::person_partition::scope_caller_generation(
+            generation, execution,
+        )),
+        None => tokio::spawn(execution),
+    };
+    task.await.unwrap_or_else(|error| {
+        log::error!("remote execution stopped without an answer: {error}");
+        Err(interrupted_problem(
+            "the command stopped before it reported a result; whether it took effect is unknown",
+        )
+        .with_request_id(request_id)
+        .into())
+    })
+}
+
+async fn observe_execution(
     state: &SharedState,
     request: ExecutionRequest,
 ) -> Result<ExecutionOutcome, ExecutionProblem> {
@@ -683,8 +734,137 @@ fn receipt_idempotency_key(request: &ExecutionRequest) -> Result<String, Problem
     Ok(key.to_owned())
 }
 
+/// Run one ledger transaction off the async workers. Each commit waits for the
+/// disk, and the headless Host serves every connection from one worker thread.
+async fn on_ledger<T: Send + 'static>(
+    store: &Arc<SecurityStore>,
+    work: impl FnOnce(&SecurityStore) -> Result<T, SecurityStoreError> + Send + 'static,
+) -> Result<T, SecurityStoreError> {
+    let store = store.clone();
+    match tokio::task::spawn_blocking(move || work(&store)).await {
+        Ok(result) => result,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Only a runtime that is shutting down cancels blocking work, and it
+        // drops this task as well.
+        Err(_) => std::future::pending().await,
+    }
+}
+
+/// How one started operation ends in the ledger.
+#[derive(Clone)]
+enum Settlement {
+    Receipt { json: String, succeeded: bool },
+    /// Nothing was written: the same key may run again.
+    Released,
+}
+
+/// The ledger row of one started operation.
+#[derive(Clone)]
+struct LedgerRow {
+    store: Arc<SecurityStore>,
+    tenant_id: String,
+    device_id: String,
+    idempotency_key: String,
+}
+
+const SETTLEMENT_RETRY_BASE: Duration = Duration::from_millis(250);
+const SETTLEMENT_RETRY_CAP: Duration = Duration::from_secs(60);
+
+impl LedgerRow {
+    fn record(&self, settlement: &Settlement) -> Result<(), SecurityStoreError> {
+        match settlement {
+            Settlement::Receipt { json, succeeded } => self.store.complete_idempotent_operation(
+                &self.tenant_id,
+                &self.device_id,
+                &self.idempotency_key,
+                json,
+                *succeeded,
+                unix_time_secs(),
+            ),
+            Settlement::Released => self.store.release_unexecuted_operation(
+                &self.tenant_id,
+                &self.device_id,
+                &self.idempotency_key,
+                unix_time_secs(),
+            ),
+        }
+    }
+
+    /// Ask a ledger that could not write (a full disk, a locked file) again
+    /// until it can. Bounded by itself: a ledger that cannot record a receipt
+    /// cannot start another operation either.
+    async fn record_until_written(self, settlement: Settlement) {
+        let mut delay = SETTLEMENT_RETRY_BASE;
+        loop {
+            tokio::time::sleep(delay).await;
+            let (row, attempt) = (self.clone(), settlement.clone());
+            match on_ledger(&self.store, move |_| row.record(&attempt)).await {
+                Err(SecurityStoreError::Sqlite(_)) => {
+                    delay = (delay * 2).min(SETTLEMENT_RETRY_CAP);
+                }
+                Err(error) => {
+                    log::warn!("an operation's outcome could not be recorded: {error}");
+                    return;
+                }
+                Ok(()) => return,
+            }
+        }
+    }
+}
+
+/// A started operation and the promise that its ledger row ends in this
+/// process. A row left running answers 202 to every retry until the next
+/// start, so a task that stops without settling records an unknown outcome.
+struct StartedOperation {
+    row: LedgerRow,
+    settled: bool,
+}
+
+impl StartedOperation {
+    /// Record the outcome. The caller may answer with it even when the ledger
+    /// cannot take it yet: the receipt written later is the same one.
+    async fn settle(mut self, settlement: Settlement) -> Result<(), SecurityStoreError> {
+        self.settled = true;
+        let (row, attempt) = (self.row.clone(), settlement.clone());
+        match on_ledger(&self.row.store, move |_| row.record(&attempt)).await {
+            Err(SecurityStoreError::Sqlite(error)) => {
+                log::warn!("an operation's outcome is not recorded yet: {error}");
+                tokio::spawn(self.row.clone().record_until_written(settlement));
+                Ok(())
+            }
+            recorded => recorded,
+        }
+    }
+}
+
+impl Drop for StartedOperation {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        super::metrics::record_operation(super::metrics::OperationOutcome::Interrupted);
+        let problem = interrupted_problem(
+            "the operation stopped before it reported a result; whether it took effect is unknown",
+        );
+        let settlement = Settlement::Receipt {
+            json: json!({ "httpStatus": problem.status, "error": problem }).to_string(),
+            succeeded: false,
+        };
+        // Written here rather than in a task: a runtime that is shutting down
+        // drops this operation and runs no new task.
+        if matches!(
+            self.row.record(&settlement),
+            Err(SecurityStoreError::Sqlite(_))
+        ) {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(self.row.clone().record_until_written(settlement));
+            }
+        }
+    }
+}
+
 async fn execute_receipted_request(
-    store: &crate::security_store::SecurityStore,
+    store: &Arc<SecurityStore>,
     request: &ExecutionRequest,
     request_hash: &str,
     now: i64,
@@ -695,16 +875,27 @@ async fn execute_receipted_request(
             super::metrics::record_operation(outcome);
         }
     };
-    let idempotency_key = receipt_idempotency_key(request)?;
-    let operation_id = match store
-        .begin_idempotent_operation(
-            &request.principal.tenant_id,
-            &request.principal.device_id,
-            &local_host_id(),
-            &idempotency_key,
-            request_hash,
-            now,
-        )
+    let row = LedgerRow {
+        store: store.clone(),
+        tenant_id: request.principal.tenant_id.clone(),
+        device_id: request.principal.device_id.clone(),
+        idempotency_key: receipt_idempotency_key(request)?,
+    };
+    let begin = {
+        let (row, request_hash) = (row.clone(), request_hash.to_owned());
+        on_ledger(store, move |ledger| {
+            ledger.begin_idempotent_operation(
+                &row.tenant_id,
+                &row.device_id,
+                &local_host_id(),
+                &row.idempotency_key,
+                &request_hash,
+                now,
+            )
+        })
+    };
+    let operation_id = match begin
+        .await
         .map_err(|error| map_store_error(&request.request_id, error))?
     {
         IdempotencyDecision::InProgress { operation_id } => {
@@ -724,45 +915,42 @@ async fn execute_receipted_request(
         }
         IdempotencyDecision::Started { operation_id } => operation_id,
     };
-    store
-        .mark_operation_running(&request.principal.tenant_id, &operation_id, now)
-        .map_err(|error| map_store_error(&request.request_id, error))?;
+    let operation = StartedOperation {
+        row,
+        settled: false,
+    };
 
-    match dispatch.await {
+    let result = dispatch.await.and_then(|result| {
+        validate_contract_value(
+            &request.request_id,
+            &request.command,
+            &result,
+            cognia_headless_contract::ContractDirection::Output,
+            contract_plane_for(&request.principal.scope),
+        )?;
+        Ok(result)
+    });
+    let settlement = match &result {
+        Ok(result) => Settlement::Receipt {
+            json: json!({ "httpStatus": 200, "result": result }).to_string(),
+            succeeded: true,
+        },
+        // Refused before anything was written (ADR-0250 §4). Completing the
+        // operation with this refusal would replay it to the retry it invites,
+        // so the operation is given back for that retry instead.
+        Err(error) if error.code == crate::data_plane::HOST_UNAVAILABLE => Settlement::Released,
+        Err(error) => Settlement::Receipt {
+            json: json!({ "httpStatus": error.status, "error": error }).to_string(),
+            succeeded: false,
+        },
+    };
+    let released = matches!(settlement, Settlement::Released);
+    operation
+        .settle(settlement)
+        .await
+        .map_err(|error| map_store_error(&request.request_id, error))?;
+    match result {
         Ok(result) => {
-            if let Err(mut error) = validate_contract_value(
-                &request.request_id,
-                &request.command,
-                &result,
-                cognia_headless_contract::ContractDirection::Output,
-                contract_plane_for(&request.principal.scope),
-            ) {
-                let receipt = json!({ "httpStatus": error.status, "error": error });
-                store
-                    .complete_idempotent_operation(
-                        &request.principal.tenant_id,
-                        &request.principal.device_id,
-                        &idempotency_key,
-                        &receipt.to_string(),
-                        false,
-                        unix_time_secs(),
-                    )
-                    .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
-                record_op(super::metrics::OperationOutcome::Failed);
-                error.operation_id = Some(operation_id);
-                return Err(ExecutionProblem::fresh(error));
-            }
-            let receipt = json!({ "httpStatus": 200, "result": result });
-            store
-                .complete_idempotent_operation(
-                    &request.principal.tenant_id,
-                    &request.principal.device_id,
-                    &idempotency_key,
-                    &receipt.to_string(),
-                    true,
-                    unix_time_secs(),
-                )
-                .map_err(|error| map_store_error(&request.request_id, error))?;
             record_op(super::metrics::OperationOutcome::Completed);
             Ok(ExecutionOutcome::Completed {
                 request_id: request.request_id.clone(),
@@ -771,36 +959,13 @@ async fn execute_receipted_request(
                 replayed: false,
             })
         }
-        Err(mut error) if error.code == crate::data_plane::HOST_UNAVAILABLE => {
-            // Refused before anything was written (ADR-0250 §4). Completing
-            // the operation with this refusal would replay it to the retry it
-            // invites, so the operation is given back for that retry instead.
-            store
-                .release_unexecuted_operation(
-                    &request.principal.tenant_id,
-                    &request.principal.device_id,
-                    &idempotency_key,
-                    unix_time_secs(),
-                )
-                .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
-            error.operation_id = Some(operation_id);
-            Err(ExecutionProblem::fresh(error))
-        }
-        Err(mut error) => {
-            let receipt = json!({ "httpStatus": error.status, "error": error });
-            store
-                .complete_idempotent_operation(
-                    &request.principal.tenant_id,
-                    &request.principal.device_id,
-                    &idempotency_key,
-                    &receipt.to_string(),
-                    false,
-                    unix_time_secs(),
-                )
-                .map_err(|store_error| map_store_error(&request.request_id, store_error))?;
-            record_op(super::metrics::OperationOutcome::Failed);
-            error.operation_id = Some(operation_id);
-            Err(ExecutionProblem::fresh(error))
+        Err(error) => {
+            if !released {
+                record_op(super::metrics::OperationOutcome::Failed);
+            }
+            Err(ExecutionProblem::fresh(
+                error.with_operation_id(operation_id),
+            ))
         }
     }
 }
@@ -808,7 +973,7 @@ async fn execute_receipted_request(
 /// Every transport uses this hash-only path for private, Host-owned retries.
 /// A future is intentional: wire-key conflicts refuse before domain work starts.
 async fn execute_host_semantic_request(
-    store: &SecurityStore,
+    store: &Arc<SecurityStore>,
     request: &ExecutionRequest,
     request_hash: &str,
     now: i64,
@@ -819,18 +984,19 @@ async fn execute_host_semantic_request(
     } else {
         None
     };
-    store
-        .bind_host_semantic_request(
-            &request.principal.tenant_id,
-            &request.principal.device_id,
-            person_retry_key
-                .as_deref()
-                .or(request.idempotency_key.as_deref())
-                .expect("validated UUID key"),
-            request_hash,
-            now,
-        )
-        .map_err(|error| map_store_error(&request.request_id, error))?;
+    let (tenant_id, device_id) = (
+        request.principal.tenant_id.clone(),
+        request.principal.device_id.clone(),
+    );
+    let retry_key = person_retry_key
+        .or_else(|| request.idempotency_key.clone())
+        .expect("validated UUID key");
+    let request_hash = request_hash.to_owned();
+    on_ledger(store, move |ledger| {
+        ledger.bind_host_semantic_request(&tenant_id, &device_id, &retry_key, &request_hash, now)
+    })
+    .await
+    .map_err(|error| map_store_error(&request.request_id, error))?;
     // Always redispatch: current approval/source checks and evidence deletion
     // fences belong to the Host. Neither successes nor failures enter receipts.
     let result = dispatch.await?;
@@ -1001,94 +1167,123 @@ pub(super) fn capability_granted(
     }
 }
 
-/// Whether `principal` may dispatch `descriptor` over `transport` at all:
-/// the transport predicate, then the descriptor's capability. This is what
-/// `GET /api/catalog` filters by (ADR-0175). It cannot see a request body,
-/// so the per-payload capability `payload_required_capability` adds for a
-/// handful of commands is still checked at dispatch time only.
-#[allow(clippy::result_large_err)]
-pub(super) fn command_admitted(
-    principal: &DeviceContext,
+/// Which commands one principal may dispatch over one transport: the transport
+/// predicate, the descriptor's capability, then a restricted device's workspace
+/// grants (ADR-0245). This is what `GET /api/catalog` filters by (ADR-0175). It
+/// cannot see a request body, so the per-payload capability
+/// `payload_required_capability` adds for a handful of commands, and the
+/// workspace a restricted device names (`restricted_workspace_access`), are
+/// still checked at dispatch time only.
+///
+/// It holds what the security store said about the principal, so one walk over
+/// the contract reads the store once. Load a new one for every request: a
+/// changed grant must take effect with the next.
+pub(super) struct CommandAdmission {
+    service_principal: bool,
     transport: ExecutionTransport,
-    descriptor: &CommandDescriptor,
-    request_id: &str,
-) -> Result<bool, Problem> {
-    command_admitted_in_mode(
-        principal,
-        transport,
-        descriptor,
-        request_id,
-        super::deployment::deployment_mode(),
-    )
-}
-
-fn command_admitted_in_mode(
-    principal: &DeviceContext,
-    transport: ExecutionTransport,
-    descriptor: &CommandDescriptor,
-    request_id: &str,
     mode: super::deployment::DeploymentMode,
-) -> Result<bool, Problem> {
-    // The service catalog stays the whole remote set on every Host (the
-    // Brain validates against it); single-user calls to the org commands are
-    // refused at dispatch with org_scope_unavailable, and no single-user
-    // device grant carries org.policy.manage.
-    let service_principal = crate::jwt::is_service_scope(Some(principal.scope.as_ref()));
-    if !transport_admits(service_principal, transport, descriptor) {
-        return Ok(false);
-    }
-    if service_principal {
-        return Ok(true);
-    }
-    let capability = org_policy_device_capability(descriptor, mode)
-        .or_else(|| member_desktop_capability(descriptor, mode))
-        .unwrap_or(descriptor.capability.as_str());
-    if capability_granted(principal, capability, request_id)? {
-        return Ok(true);
-    }
-    restricted_catalog_admission(principal, descriptor, request_id)
+    capabilities: Vec<String>,
+    /// What a restricted device's grants allow on at least one workspace.
+    /// `None` for every other device.
+    workspace_grants: Option<Vec<cognia_companion_security::device_grants::WorkspaceCapability>>,
 }
 
-/// Whether a restricted device may dispatch `descriptor` through its
-/// workspace grants (ADR-0245), for the catalog: the open commands, and
-/// each scoped command whose grant the device holds on at least one
-/// workspace. Dispatch still checks the named workspace
-/// (`restricted_workspace_access`); the catalog cannot see a request body.
-#[allow(clippy::result_large_err)]
-fn restricted_catalog_admission(
-    principal: &DeviceContext,
-    descriptor: &CommandDescriptor,
-    request_id: &str,
-) -> Result<bool, Problem> {
-    use cognia_companion_security::device_grants::{
-        WorkspaceCapability, RESTRICTED_DEVICE_OPEN_COMMANDS,
-    };
-    let workspace_capability = WorkspaceCapability::for_command(&descriptor.arm);
-    if workspace_capability.is_none()
-        && !RESTRICTED_DEVICE_OPEN_COMMANDS.contains(&descriptor.arm.as_str())
-    {
-        return Ok(false);
+impl CommandAdmission {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn load(
+        principal: &DeviceContext,
+        transport: ExecutionTransport,
+        request_id: &str,
+    ) -> Result<Self, Problem> {
+        Self::load_in_mode(
+            principal,
+            transport,
+            request_id,
+            super::deployment::deployment_mode(),
+        )
     }
-    // Without a security store no device is recorded as restricted; the
-    // catalog then lists only what the device's capabilities admit.
-    let Some(store) = security_store() else {
-        return Ok(false);
-    };
-    if !store
-        .is_restricted_device(&principal.tenant_id, &principal.device_id)
-        .map_err(|error| map_store_error(request_id, error))?
-    {
-        return Ok(false);
+
+    #[allow(clippy::result_large_err)]
+    fn load_in_mode(
+        principal: &DeviceContext,
+        transport: ExecutionTransport,
+        request_id: &str,
+        mode: super::deployment::DeploymentMode,
+    ) -> Result<Self, Problem> {
+        use cognia_companion_security::device_grants::WorkspaceCapability;
+        let mut admission = Self {
+            service_principal: crate::jwt::is_service_scope(Some(principal.scope.as_ref())),
+            transport,
+            mode,
+            capabilities: Vec::new(),
+            workspace_grants: None,
+        };
+        // Only a device has grants to read, and no device comes in on the
+        // internal plane.
+        if admission.service_principal || transport == ExecutionTransport::Internal {
+            return Ok(admission);
+        }
+        let store = security_store();
+        admission.capabilities = match (&principal.authorization_capabilities, &store) {
+            (Some(capabilities), _) => capabilities.clone(),
+            (None, Some(store)) => store
+                .granted_capabilities(&principal.tenant_id, &principal.device_id)
+                .map_err(|error| map_store_error(request_id, error))?,
+            (None, None) => return Err(store_unavailable(request_id)),
+        };
+        // Without a security store no device is recorded as restricted; the
+        // catalog then lists only what the device's capabilities admit.
+        if let Some(store) = store {
+            if store
+                .is_restricted_device(&principal.tenant_id, &principal.device_id)
+                .map_err(|error| map_store_error(request_id, error))?
+            {
+                let grants = store
+                    .list_workspace_grants(&principal.tenant_id, Some(&principal.device_id))
+                    .map_err(|error| map_store_error(request_id, error))?;
+                admission.workspace_grants = Some(
+                    grants
+                        .iter()
+                        .filter_map(|grant| WorkspaceCapability::parse(&grant.capability))
+                        .collect(),
+                );
+            }
+        }
+        Ok(admission)
     }
-    let Some(capability) = workspace_capability else {
-        return Ok(true);
-    };
-    let grants = store
-        .list_workspace_grants(&principal.tenant_id, Some(&principal.device_id))
-        .map_err(|error| map_store_error(request_id, error))?;
-    Ok(grants
-        .iter()
-        .any(|grant| WorkspaceCapability::parse(&grant.capability) == Some(capability)))
+
+    pub(super) fn admits(&self, descriptor: &CommandDescriptor) -> bool {
+        // The service catalog stays the whole remote set on every Host (the
+        // Brain validates against it); single-user calls to the org commands are
+        // refused at dispatch with org_scope_unavailable, and no single-user
+        // device grant carries org.policy.manage.
+        if !transport_admits(self.service_principal, self.transport, descriptor) {
+            return false;
+        }
+        if self.service_principal {
+            return true;
+        }
+        let capability = org_policy_device_capability(descriptor, self.mode)
+            .or_else(|| member_desktop_capability(descriptor, self.mode))
+            .unwrap_or(descriptor.capability.as_str());
+        self.capabilities.iter().any(|granted| granted == capability)
+            || self.restricted_device_admits(descriptor)
+    }
+
+    /// The open commands, and each scoped command whose grant the restricted
+    /// device holds on at least one workspace.
+    fn restricted_device_admits(&self, descriptor: &CommandDescriptor) -> bool {
+        use cognia_companion_security::device_grants::{
+            WorkspaceCapability, RESTRICTED_DEVICE_OPEN_COMMANDS,
+        };
+        let Some(grants) = &self.workspace_grants else {
+            return false;
+        };
+        match WorkspaceCapability::for_command(&descriptor.arm) {
+            Some(capability) => grants.contains(&capability),
+            None => RESTRICTED_DEVICE_OPEN_COMMANDS.contains(&descriptor.arm.as_str()),
+        }
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -1545,9 +1740,357 @@ fn local_host_id() -> String {
         .unwrap_or_else(|| "local-host".to_string())
 }
 
+/// A host whose commands a test scripts, behind a ledger of its own.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::security_store::{install_security_store, test_guard};
+    use crate::CompanionState;
+
+    pub(crate) type Answer =
+        futures_util::future::BoxFuture<'static, crate::runtime::DispatchResult>;
+
+    struct ScriptedRuntime<F>(F);
+
+    #[async_trait::async_trait]
+    impl<F> crate::runtime::CompanionRuntime for ScriptedRuntime<F>
+    where
+        F: Fn(&str, Value, &SharedState) -> Answer + Send + Sync + 'static,
+    {
+        fn ide_relay_routes(&self) -> axum::Router<SharedState> {
+            axum::Router::new()
+        }
+
+        fn can_dispatch(&self, _: &SharedState) -> bool {
+            true
+        }
+
+        async fn dispatch(
+            &self,
+            command: &str,
+            args: Value,
+            state: &SharedState,
+            _: &DeviceContext,
+            _: ExecutionPlane,
+        ) -> crate::runtime::DispatchResult {
+            (self.0)(command, args, state).await
+        }
+    }
+
+    pub(crate) struct ScriptedHost {
+        pub(crate) state: SharedState,
+        pub(crate) store: Arc<SecurityStore>,
+        pub(crate) database: std::path::PathBuf,
+        former: Option<Arc<SecurityStore>>,
+        _directory: tempfile::TempDir,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ScriptedHost {
+        pub(crate) fn new(
+            script: impl Fn(&str, Value, &SharedState) -> Answer + Send + Sync + 'static,
+        ) -> Self {
+            let guard = test_guard();
+            let directory = tempfile::tempdir().unwrap();
+            let database = directory.path().join("security.sqlite");
+            let store = SecurityStore::open(&database).unwrap();
+            let former = security_store();
+            install_security_store(Some(store.clone()));
+            let state = Arc::new(CompanionState {
+                secret: parking_lot::RwLock::new(vec![0; 32]),
+                deny_list: Arc::new(crate::deny_list::DenyList::new()),
+                renderer: None,
+                runtime: Arc::new(ScriptedRuntime(script)),
+                idempotency: Arc::new(crate::idempotency::IdempotencyCache::new()),
+                event_bus: crate::event_bus::EventBus::new(),
+                sync_bridge: crate::sync_bridge::SyncBridge::new(),
+                desktop_messages_bridge: crate::desktop_messages_bridge::DesktopMessagesBridge::new(
+                ),
+                desktop_writes_bridge: crate::desktop_writes_bridge::DesktopWritesBridge::new(),
+                sync_registry: crate::sync_registry::SyncTableRegistry::with_defaults(),
+                rate_limiter: crate::rate_limit::RateLimiter::with_defaults(),
+                push_tokens: crate::push::PushTokenRegistry::new(),
+            });
+            Self {
+                state,
+                store,
+                database,
+                former,
+                _directory: directory,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for ScriptedHost {
+        fn drop(&mut self) {
+            install_security_store(self.former.take());
+        }
+    }
+
+    /// One `agent_interrupt` of a caller that `transport` admits: on the
+    /// internal plane the service, who has no request quota a polling test
+    /// would spend.
+    pub(crate) fn interrupt_request(transport: ExecutionTransport) -> ExecutionRequest {
+        let service = transport == ExecutionTransport::Internal;
+        ExecutionRequest::new(
+            "agent_interrupt",
+            json!({ "session_id": "s-1" }),
+            DeviceContext {
+                device_id: "device-a".into(),
+                tenant_id: "tenant-a".into(),
+                scope: if service { "service" } else { "device" }.into(),
+                granted_scopes: Vec::new(),
+                authorization_capabilities: (!service).then(|| vec!["agent.run".into()]),
+            },
+            transport,
+            Some(Uuid::new_v4().to_string()),
+        )
+    }
+
+    /// Ask again under the same key until the ledger stops answering that the
+    /// operation still runs.
+    pub(crate) async fn settled(
+        state: &SharedState,
+        request: &ExecutionRequest,
+    ) -> Result<ExecutionOutcome, ExecutionProblem> {
+        for _ in 0..300 {
+            match execute_observed(state, request.clone()).await {
+                Ok(ExecutionOutcome::Accepted { .. }) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                settled => return settled,
+            }
+        }
+        panic!("the operation never ended in the ledger");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::{interrupt_request, settled, Answer, ScriptedHost};
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    /// A command that says when it runs and then waits to be let go.
+    #[derive(Clone, Default)]
+    struct Gate {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Gate {
+        fn answer(&self) -> Answer {
+            let gate = self.clone();
+            Box::pin(async move {
+                gate.calls.fetch_add(1, Ordering::SeqCst);
+                gate.started.notify_one();
+                gate.release.notified().await;
+                Ok(Value::Null)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_outlives_the_connection_that_asked_for_it() {
+        for transport in [ExecutionTransport::Internal, ExecutionTransport::WebRtc] {
+            let gate = Gate::default();
+            let script = gate.clone();
+            let host = ScriptedHost::new(move |_, _, _| script.answer());
+            let request = interrupt_request(transport);
+            let caller = tokio::spawn({
+                let (state, request) = (host.state.clone(), request.clone());
+                async move { execute_observed(&state, request).await }
+            });
+            gate.started.notified().await;
+            caller.abort();
+            assert!(caller.await.unwrap_err().is_cancelled());
+
+            let retry = execute_observed(&host.state, request.clone()).await.unwrap();
+            assert!(matches!(retry, ExecutionOutcome::Accepted { .. }));
+            // A backup that pauses writes now waits for the command as it would
+            // with the connection still there.
+            let pause = tokio::spawn(super::super::server::pause_writes());
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(!pause.is_finished());
+
+            gate.release.notify_one();
+            drop(pause.await.unwrap().unwrap());
+            let outcome = settled(&host.state, &request).await.unwrap();
+            assert!(
+                matches!(outcome, ExecutionOutcome::Completed { replayed: true, .. }),
+                "{outcome:?}"
+            );
+            assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_lost_at_any_moment_leaves_no_operation_running() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let host = ScriptedHost::new(move |_, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                Ok(Value::Null)
+            })
+        });
+        for moment in 0..24 {
+            let request = interrupt_request(ExecutionTransport::Internal);
+            let caller = tokio::spawn({
+                let (state, request) = (host.state.clone(), request.clone());
+                async move { execute_observed(&state, request).await }
+            });
+            tokio::time::sleep(Duration::from_micros(150 * moment)).await;
+            caller.abort();
+            let _ = caller.await;
+            let before = calls.load(Ordering::SeqCst);
+            settled(&host.state, &request).await.unwrap();
+            assert!(calls.load(Ordering::SeqCst) <= before + 1);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 24, "one dispatch per key");
+    }
+
+    /// The HTTP twin of a lost data channel: hyper drops the handler when the
+    /// client closes its socket.
+    #[tokio::test]
+    async fn a_closed_http_socket_leaves_a_receipt_for_the_retry() {
+        use tokio::io::AsyncWriteExt as _;
+        let gate = Gate::default();
+        let script = gate.clone();
+        let host = ScriptedHost::new(move |_, _, _| script.answer());
+        let request = interrupt_request(ExecutionTransport::Internal);
+        let dropped = Arc::new(Notify::new());
+        struct OnDrop(Arc<Notify>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        let route = axum::routing::post({
+            let (state, request, dropped) = (host.state.clone(), request.clone(), dropped.clone());
+            move || async move {
+                let _dropped = OnDrop(dropped);
+                execute_observed(&state, request).await.is_ok().to_string()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().route("/", route)).await
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(b"POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        gate.started.notified().await;
+        drop(socket);
+        tokio::time::timeout(Duration::from_secs(5), dropped.notified())
+            .await
+            .expect("the server drops the request of a closed socket");
+
+        gate.release.notify_one();
+        let outcome = settled(&host.state, &request).await.unwrap();
+        assert!(matches!(outcome, ExecutionOutcome::Completed { replayed: true, .. }));
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_command_that_stops_without_an_answer_is_recorded_as_unknown() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let host = ScriptedHost::new(move |_, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { panic!("scripted panic") })
+        });
+        let request = interrupt_request(ExecutionTransport::Internal);
+        let error = execute_observed(&host.state, request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "operation_interrupted");
+        assert!(!error.retryable, "the outcome is unknown");
+        let replay = settled(&host.state, &request).await.unwrap_err();
+        assert!(replay.replayed);
+        assert_eq!(replay.code, "operation_interrupted");
+        assert!(!replay.retryable);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_execution_records_its_unknown_outcome_itself() {
+        let host = ScriptedHost::new(|_, _, _| Box::pin(async { Ok(Value::Null) }));
+        let request = interrupt_request(ExecutionTransport::Internal);
+        let started = Arc::new(Notify::new());
+        let dispatch = {
+            let started = started.clone();
+            async move {
+                started.notify_one();
+                std::future::pending().await
+            }
+        };
+        tokio::select! {
+            _ = execute_receipted_request(&host.store, &request, "hash", unix_time_secs(), dispatch) => {
+                panic!("the dispatch never answers")
+            }
+            () = started.notified() => {}
+        }
+        let replay = execute_receipted_request(
+            &host.store,
+            &request,
+            "hash",
+            unix_time_secs(),
+            async { panic!("an unknown outcome is never run again") },
+        )
+        .await
+        .unwrap_err();
+        assert!(replay.replayed);
+        assert_eq!(replay.code, "operation_interrupted");
+    }
+
+    #[tokio::test]
+    async fn a_result_the_ledger_cannot_take_yet_is_answered_and_recorded_later() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let host = ScriptedHost::new(move |_, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Value::Null) })
+        });
+        let database = rusqlite::Connection::open(&host.database).unwrap();
+        database
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE ON idempotency_records
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+        let request = interrupt_request(ExecutionTransport::Internal);
+        let outcome = execute_observed(&host.state, request.clone()).await.unwrap();
+        assert!(matches!(outcome, ExecutionOutcome::Completed { replayed: false, .. }));
+        assert!(matches!(
+            execute_observed(&host.state, request.clone()).await.unwrap(),
+            ExecutionOutcome::Accepted { .. }
+        ));
+        database.execute_batch("DROP TRIGGER full;").unwrap();
+        let outcome = settled(&host.state, &request).await.unwrap();
+        assert!(matches!(outcome, ExecutionOutcome::Completed { replayed: true, .. }));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn command_admitted_in_mode(
+        principal: &DeviceContext,
+        transport: ExecutionTransport,
+        descriptor: &CommandDescriptor,
+        request_id: &str,
+        mode: super::super::deployment::DeploymentMode,
+    ) -> Result<bool, Problem> {
+        CommandAdmission::load_in_mode(principal, transport, request_id, mode)
+            .map(|admission| admission.admits(descriptor))
+    }
 
     #[test]
     fn p6a_org_static_grants_cannot_weaken_operator_credential_commands() {

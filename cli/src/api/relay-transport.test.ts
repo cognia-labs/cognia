@@ -67,12 +67,19 @@ describe("relayCommandChannel", () => {
   })
 
   it("reports an accepted command with its operation id", async () => {
-    const rtc = fakeRtc(jest.fn(async () => ({ operationId: "op_1", status: "running" })))
+    const running = {
+      id: "op_1",
+      done: false,
+      status: "running",
+      metadata: { createdAt: 1, updatedAt: 1 },
+    }
+    const rtc = fakeRtc(jest.fn(async () => running))
     const channel = relayCommandChannel({ route, deviceId: "d", transportFactory: rtc.factory })
     await expect(channel.execute("agent_run", {})).resolves.toMatchObject({
       ok: true,
       accepted: true,
       operationId: "op_1",
+      result: running,
     })
   })
 

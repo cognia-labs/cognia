@@ -1,4 +1,11 @@
-import { collectPages, isOperation, isPage, walkPages, type Page } from "./companion-paging"
+import {
+  collectPages,
+  isOperation,
+  isPage,
+  isRunningOperation,
+  walkPages,
+  type Page,
+} from "./companion-paging"
 
 describe("companion paging (ADR-0175 B3)", () => {
   it("preserves an empty opaque token and refuses truncation at an item bound", async () => {
@@ -62,6 +69,9 @@ describe("companion paging (ADR-0175 B3)", () => {
       })
     ).toBe(true)
     expect(isOperation({ operationId: "op", status: "running" })).toBe(false)
+    const ended = { id: "op", done: true, status: "failed", metadata: {} }
+    expect(isRunningOperation(ended)).toBe(false)
+    expect(isRunningOperation({ ...ended, done: false })).toBe(true)
   })
 
   it("walks pages to the end, hands each token back unchanged, and stops at the bound", async () => {

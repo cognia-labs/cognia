@@ -143,6 +143,13 @@ fn split_receipt(receipt: Value, operation_id: &str) -> (Option<Value>, Option<P
     (Some(receipt), None)
 }
 
+/// The outcome of an operation that ended without one: its process or its task
+/// stopped after dispatch. Not retryable, because the key now only replays this
+/// answer and a fresh key could run the action a second time.
+pub fn interrupted_problem(detail: &str) -> Problem {
+    Problem::new(500, "operation_interrupted", detail).retryable(false)
+}
+
 fn unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

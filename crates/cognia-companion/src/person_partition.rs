@@ -300,6 +300,12 @@ pub async fn scope_caller_generation<T>(generation: String, future: impl Future<
     CALLER_GENERATION.scope(generation, future).await
 }
 
+/// The child [`scope_caller_generation`] named, for work the request hands to
+/// another task.
+pub fn caller_generation() -> Option<String> {
+    CALLER_GENERATION.try_with(Clone::clone).ok()
+}
+
 /// The brain child a request came from. A sandboxed run it starts must not
 /// outlive it: only that child reads the run's output and stops it when idle,
 /// and a later child of the same person knows nothing of the run.
@@ -328,10 +334,7 @@ impl CallerBrain {
 /// and counts as the current one's.
 pub fn caller_brain(local_account_id: &str) -> Option<CallerBrain> {
     let authority = fleet()?.bridge_authority(local_account_id)?;
-    let generation = CALLER_GENERATION
-        .try_with(Clone::clone)
-        .ok()
-        .or_else(|| authority.current())?;
+    let generation = caller_generation().or_else(|| authority.current())?;
     let brain = CallerBrain { authority, generation };
     brain.is_alive().then_some(brain)
 }

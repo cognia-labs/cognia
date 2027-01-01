@@ -270,6 +270,15 @@ pub fn try_acquire_mutation_guard() -> Result<ActiveMutationGuard, cognia_proble
     Ok(guard)
 }
 
+/// Count a write that an already admitted HTTP request hands to a task of its
+/// own. The request passed the barrier, so a pause that begins meanwhile waits
+/// for this work instead of refusing it half way.
+pub fn hold_mutation_guard() -> ActiveMutationGuard {
+    let barrier = write_barrier();
+    barrier.active.fetch_add(1, Ordering::SeqCst);
+    ActiveMutationGuard(barrier)
+}
+
 pub async fn pause_writes() -> Result<WritePauseGuard, String> {
     let barrier = write_barrier();
     barrier
@@ -718,6 +727,10 @@ fn build_router_for_mode(
         .route(
             "/operator/maintenance/backups",
             post(super::maintenance::backup_handler),
+        )
+        .route(
+            "/operator/maintenance/rotate-key",
+            post(super::maintenance::rotate_key_handler),
         )
         .layer(from_fn(super::host_routes::operator_admission))
         .layer(from_fn(middleware::require_loopback_operator));
@@ -1415,9 +1428,6 @@ mod tests {
                 panic!("expected a new operation")
             };
             store
-                .mark_operation_running("tenant-a", &operation_id, 100)
-                .unwrap();
-            store
                 .complete_idempotent_operation("tenant-a", "device-a", key, "{}", true, 101)
                 .unwrap();
             operation_id
@@ -1543,6 +1553,7 @@ mod tests {
         for (method, path) in [
             ("GET", "/metrics"),
             ("POST", "/operator/maintenance/backups"),
+            ("POST", "/operator/maintenance/rotate-key"),
             ("POST", "/operator/lark/admin"),
             ("GET", "/operator/lark/admin/test-request"),
         ] {

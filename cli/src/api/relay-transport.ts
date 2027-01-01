@@ -24,6 +24,7 @@ import {
 } from "./events"
 import { importSigningPrivateKey, type RoomDescriptor } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
+import { isRunningOperation } from "@/lib/tauri/companion-paging"
 import { TransportRtc, type TransportRtcOptions } from "@/lib/tauri/transport-rtc"
 
 import type { FailureCause } from "../cli/errors"
@@ -262,13 +263,8 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
             ? { idempotencyKey: requestOptions.idempotencyKey }
             : {}),
         })
-        const operationId =
-          result && typeof result === "object"
-            ? (result as { operationId?: unknown }).operationId
-            : undefined
-        return typeof operationId === "string" &&
-          (result as { status?: unknown }).status === "running"
-          ? { ok: true, accepted: true, result, operationId }
+        return isRunningOperation(result)
+          ? { ok: true, accepted: true, result, operationId: result.id }
           : { ok: true, result }
       })
     },

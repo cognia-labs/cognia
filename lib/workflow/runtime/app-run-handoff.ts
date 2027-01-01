@@ -15,7 +15,7 @@
  */
 
 import type {
-  WorkflowApiEventView,
+  WorkflowApiEventPage,
   WorkflowApiRunView,
 } from "@/lib/workflow/api/workflow-api-service"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
@@ -199,7 +199,7 @@ export interface HandoffRunGetRequest extends Record<string, unknown> {
 export interface HandoffRunReply {
   run: WorkflowApiRunView | null
   usage?: HandoffRunUsage
-  events?: { events: WorkflowApiEventView[]; terminal: boolean }
+  events?: WorkflowApiEventPage
   disclosure?: HandoffRunDisclosure
 }
 

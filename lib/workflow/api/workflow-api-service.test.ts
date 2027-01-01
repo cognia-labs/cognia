@@ -426,6 +426,9 @@ describe("workflow HTTP API service", () => {
       limit: 1,
     })
     expect(boundedPage.terminal).toBe(false)
+    // A stream reads the rest at once, and waits only after the last page.
+    expect(boundedPage.hasMore).toBe(true)
+    expect(firstPage.hasMore).toBe(false)
   })
 
   it("cancels only an account-owned non-terminal run", async () => {

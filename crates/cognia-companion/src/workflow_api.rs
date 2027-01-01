@@ -10,7 +10,12 @@
 // plane for an allocation on the error path only.
 #![allow(clippy::result_large_err)]
 
-use std::{collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    convert::Infallible,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{rejection::JsonRejection, Extension, Path, State},
@@ -21,9 +26,14 @@ use axum::{
     },
     Json,
 };
-use futures_util::stream;
+use futures_util::{
+    future::{BoxFuture, FutureExt as _, WeakShared},
+    stream, Stream,
+};
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use cognia_problem::Problem;
@@ -59,9 +69,12 @@ struct BridgeError {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EventsPage {
     events: Vec<Value>,
     terminal: bool,
+    #[serde(default)]
+    has_more: bool,
 }
 
 /// A refusal from the workflow portal: the one problem document (ADR-0175).
@@ -398,72 +411,236 @@ pub(crate) fn parse_last_event_id(headers: &HeaderMap) -> Result<u64, Problem> {
     Ok(cursor)
 }
 
-async fn load_events(
-    state: &SharedState,
-    context: &DeviceContext,
-    run_id: &str,
-    after_sequence: u64,
-) -> Result<EventsPage, Problem> {
-    let data = dispatch_bridge(
-        state,
-        "workflow_api_events_list",
-        json!({
-            "accountId": context.tenant_id,
-            "runId": run_id,
-            "scopes": effective_scopes(context),
-            "afterSequence": after_sequence,
-        }),
-    )
-    .await?;
-    parse_events_page(data, run_id, after_sequence)
+/// One page of a run's events, written for one protocol.
+pub(crate) struct RunEventPage {
+    /// Each event with the cursor its reader stands at afterwards.
+    pub(crate) events: Vec<(u64, Event)>,
+    pub(crate) terminal: bool,
+    /// The page stopped at its limit, so the next one is already there.
+    pub(crate) has_more: bool,
 }
 
-fn parse_events_page(
-    data: Value,
-    run_id: &str,
-    after_sequence: u64,
-) -> Result<EventsPage, Problem> {
-    let page: EventsPage = serde_json::from_value(data).map_err(|_| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            "workflow_service_protocol_error",
-            "The workflow brain returned invalid event data",
+pub(crate) type RunEventRead = BoxFuture<'static, Result<RunEventPage, Problem>>;
+
+/// What a stream asks the brain for: one run as one caller may read it.
+pub(crate) struct RunEventSource {
+    pub(crate) state: SharedState,
+    pub(crate) command: &'static str,
+    /// The caller's whole authority and the run. Two streams share a read only
+    /// when this and the cursor are equal, and the brain checks the authority
+    /// again on every read.
+    pub(crate) query: Value,
+    /// Ask `command` with a query that names the cursor, and check the answer.
+    pub(crate) read: fn(SharedState, &'static str, Value, u64) -> RunEventRead,
+}
+
+impl RunEventSource {
+    fn query_after(&self, cursor: u64) -> Value {
+        let mut query = self.query.clone();
+        query["afterSequence"] = json!(cursor);
+        query
+    }
+
+    pub(crate) fn page_after(&self, cursor: u64) -> RunEventRead {
+        (self.read)(
+            self.state.clone(),
+            self.command,
+            self.query_after(cursor),
+            cursor,
         )
-    })?;
-    let mut cursor = after_sequence;
-    for event in &page.events {
-        let valid = event.get("runId").and_then(Value::as_str) == Some(run_id)
-            && event.get("type").and_then(Value::as_str).is_some()
-            && event.get("timestamp").and_then(Value::as_str).is_some()
-            && event
-                .get("sequence")
-                .and_then(Value::as_u64)
-                .is_some_and(|sequence| sequence > cursor);
-        if !valid {
-            return Err(api_error(
+    }
+
+    /// The page after `cursor`, read once for all the streams that wait for
+    /// it: without that, every open stream of a run asks the brain twice a
+    /// second. The read goes with the last stream that waits.
+    async fn next_page(&self, cursor: u64, at_once: bool) -> Result<Arc<RunEventPage>, Problem> {
+        let query = self.query_after(cursor).to_string();
+        let key = PollKey {
+            state: Arc::as_ptr(&self.state) as usize,
+            command: self.command,
+            // A digest, because a query can carry an application key.
+            query: Sha256::digest(query).into(),
+            at_once,
+        };
+        let poll = {
+            let mut polls = RUN_EVENT_POLLS.lock();
+            match polls.get(&key).and_then(WeakShared::upgrade) {
+                Some(poll) => poll,
+                None => {
+                    let entry = PollEntry(key.clone());
+                    let page = self.page_after(cursor);
+                    let poll = async move {
+                        let _entry = entry;
+                        if !at_once {
+                            tokio::time::sleep(SSE_POLL_INTERVAL).await;
+                        }
+                        page.await.map(Arc::new)
+                    }
+                    .boxed()
+                    .shared();
+                    if let Some(weak) = poll.downgrade() {
+                        polls.insert(key, weak);
+                    }
+                    poll
+                }
+            }
+        };
+        poll.await
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PollKey {
+    state: usize,
+    command: &'static str,
+    query: [u8; 32],
+    at_once: bool,
+}
+
+type RunEventPoll = BoxFuture<'static, Result<Arc<RunEventPage>, Problem>>;
+
+/// The reads in flight. An entry leaves with its read, so a stream that comes
+/// later starts a new one instead of taking an answer from before it asked.
+static RUN_EVENT_POLLS: Lazy<parking_lot::Mutex<HashMap<PollKey, WeakShared<RunEventPoll>>>> =
+    Lazy::new(Default::default);
+
+struct PollEntry(PollKey);
+
+impl Drop for PollEntry {
+    fn drop(&mut self) {
+        RUN_EVENT_POLLS.lock().remove(&self.0);
+    }
+}
+
+/// Stream a run from its `first` page on. A read that fails later can no
+/// longer change the HTTP status, so `failure` writes it as the protocol's own
+/// error event, under the last cursor the reader may resume from. `held` is
+/// kept until the stream ends.
+pub(crate) fn follow_run_events(
+    source: RunEventSource,
+    cursor: u64,
+    first: RunEventPage,
+    failure: impl Fn(&Problem, u64) -> Event + Send + 'static,
+    held: impl Send + 'static,
+) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static {
+    let queue = VecDeque::from(first.events);
+    let more = first.has_more && !queue.is_empty();
+    stream::unfold(
+        (source, cursor, queue, first.terminal, more, failure, held),
+        |(source, mut cursor, mut queue, mut terminal, mut more, failure, held)| async move {
+            loop {
+                if let Some((sequence, event)) = queue.pop_front() {
+                    cursor = sequence;
+                    let next = (source, cursor, queue, terminal, more, failure, held);
+                    return Some((Ok(event), next));
+                }
+                if terminal {
+                    return None;
+                }
+                match source.next_page(cursor, more).await {
+                    Ok(page) => {
+                        queue.extend(page.events.iter().cloned());
+                        terminal = page.terminal;
+                        // An empty page has nothing after it to read at once.
+                        more = page.has_more && !queue.is_empty();
+                    }
+                    Err(problem) => {
+                        queue.push_back((cursor, failure(&problem, cursor)));
+                        terminal = true;
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// How the run streams of this host report a failed read: an event in the
+/// run's own envelope, whose cursor is the last one delivered.
+pub(crate) fn run_stream_failure(
+    run_id: String,
+    request_id: String,
+) -> impl Fn(&Problem, u64) -> Event + Send + 'static {
+    move |problem, cursor| {
+        sse_event(&json!({
+            "runId": run_id,
+            "sequence": cursor,
+            "type": "error",
+            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "payload": {
+                "code": problem.code,
+                "message": problem.detail,
+                "status": problem.status,
+                "requestId": request_id,
+            }
+        }))
+    }
+}
+
+pub(crate) fn sse_response(
+    events: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
+    request_id: &str,
+) -> Response {
+    let mut response = Sse::new(events)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response();
+    if let Ok(header) = HeaderValue::from_str(request_id) {
+        response.headers_mut().insert("x-request-id", header);
+    }
+    response
+}
+
+fn read_events(
+    state: SharedState,
+    command: &'static str,
+    query: Value,
+    after_sequence: u64,
+) -> RunEventRead {
+    async move {
+        let run_id = query["runId"].as_str().unwrap_or_default().to_string();
+        let data = dispatch_bridge(&state, command, query).await?;
+        parse_events_page(data, &run_id, after_sequence).ok_or_else(|| {
+            api_error(
                 StatusCode::BAD_GATEWAY,
                 "workflow_service_protocol_error",
                 "The workflow brain returned invalid event data",
-            ));
-        }
-        cursor = event["sequence"]
-            .as_u64()
-            .expect("validated event sequence");
+            )
+        })
     }
-    Ok(page)
+    .boxed()
 }
 
-struct EventStreamState {
-    state: SharedState,
-    context: DeviceContext,
-    run_id: String,
-    cursor: u64,
-    queue: VecDeque<Value>,
-    terminal: bool,
-    request_id: String,
+/// `None` when the brain's answer is not a page of `run_id`'s events after
+/// `after_sequence`, in order.
+pub(crate) fn parse_events_page(
+    data: Value,
+    run_id: &str,
+    after_sequence: u64,
+) -> Option<RunEventPage> {
+    let page: EventsPage = serde_json::from_value(data).ok()?;
+    let mut cursor = after_sequence;
+    let mut events = Vec::with_capacity(page.events.len());
+    for event in &page.events {
+        let described = event.get("runId").and_then(Value::as_str) == Some(run_id)
+            && event.get("type").and_then(Value::as_str).is_some()
+            && event.get("timestamp").and_then(Value::as_str).is_some();
+        cursor = event
+            .get("sequence")
+            .and_then(Value::as_u64)
+            .filter(|sequence| described && *sequence > cursor)?;
+        events.push((cursor, sse_event(event)));
+    }
+    Some(RunEventPage {
+        events,
+        terminal: page.terminal,
+        has_more: page.has_more,
+    })
 }
 
-pub(crate) fn sse_event(value: Value) -> Event {
+fn sse_event(value: &Value) -> Event {
     let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
     let event_type = value
         .get("type")
@@ -506,7 +683,17 @@ pub async fn events_handler(
     };
     // Resolve ownership and the first durable page before committing the HTTP
     // response to SSE, so 404/403/protocol failures retain their JSON status.
-    let first = match load_events(&state, &context, &run_id, cursor).await {
+    let source = RunEventSource {
+        state,
+        command: "workflow_api_events_list",
+        query: json!({
+            "accountId": context.tenant_id,
+            "runId": run_id,
+            "scopes": effective_scopes(&context),
+        }),
+        read: read_events,
+    };
+    let first = match source.page_after(cursor).await {
         Ok(page) => page,
         Err(error) => {
             audit_request(
@@ -527,72 +714,16 @@ pub async fn events_handler(
     )
     .await;
     let request_id = Uuid::new_v4().to_string();
-    let stream_state = EventStreamState {
-        state,
-        context,
-        run_id,
-        cursor,
-        queue: first.events.into(),
-        terminal: first.terminal,
-        request_id: request_id.clone(),
-    };
-    let events = stream::unfold(stream_state, |mut stream_state| async move {
-        loop {
-            if let Some(value) = stream_state.queue.pop_front() {
-                if let Some(sequence) = value.get("sequence").and_then(Value::as_u64) {
-                    stream_state.cursor = stream_state.cursor.max(sequence);
-                }
-                return Some((Ok::<Event, Infallible>(sse_event(value)), stream_state));
-            }
-            if stream_state.terminal {
-                return None;
-            }
-            tokio::time::sleep(SSE_POLL_INTERVAL).await;
-            match load_events(
-                &stream_state.state,
-                &stream_state.context,
-                &stream_state.run_id,
-                stream_state.cursor,
-            )
-            .await
-            {
-                Ok(page) => {
-                    stream_state.queue = page.events.into();
-                    stream_state.terminal = page.terminal;
-                }
-                Err(error) => {
-                    let payload = json!({
-                        "runId": stream_state.run_id,
-                        "sequence": stream_state.cursor,
-                        "type": "error",
-                        "timestamp": chrono::Utc::now().to_rfc3339(),
-                        "payload": {
-                            "code": error.code,
-                            "message": error.detail,
-                            "requestId": stream_state.request_id,
-                        }
-                    });
-                    stream_state.queue.push_back(payload);
-                    stream_state.terminal = true;
-                }
-            }
-        }
-    });
-    let mut response = Sse::new(events)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keep-alive"),
-        )
-        .into_response();
-    if let Ok(header) = HeaderValue::from_str(&request_id) {
-        response.headers_mut().insert("x-request-id", header);
-    }
-    response
+    let failure = run_stream_failure(run_id, request_id.clone());
+    sse_response(
+        follow_run_events(source, cursor, first, failure, ()),
+        &request_id,
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::ScriptedBrain;
     use super::*;
 
     fn context(scope: &str, granted_scopes: &[&str]) -> DeviceContext {
@@ -673,7 +804,7 @@ mod tests {
 
     #[test]
     fn sse_event_uses_sequence_as_id_and_preserves_the_envelope() {
-        let rendered = sse_event(json!({
+        let rendered = sse_event(&json!({
             "runId": "run-1",
             "sequence": 17,
             "type": "step_completed",
@@ -688,39 +819,296 @@ mod tests {
 
     #[test]
     fn event_pages_require_ordered_events_for_the_requested_run() {
-        let page = json!({
-            "events": [{
-                "runId": "run-1",
-                "sequence": 2,
-                "type": "step_completed",
-                "timestamp": "2026-08-06T00:00:00Z"
-            }],
-            "terminal": false
-        });
-        assert_eq!(
-            parse_events_page(page.clone(), "run-1", 1)
-                .unwrap()
-                .events
-                .len(),
-            1
-        );
-        assert_eq!(
-            parse_events_page(page, "run-other", 1).unwrap_err().code,
-            "workflow_service_protocol_error"
-        );
-        assert!(parse_events_page(
+        let page = |sequences: &[u64]| {
             json!({
-                "events": [{
-                    "runId": "run-1",
-                    "sequence": 1,
-                    "type": "step_completed",
-                    "timestamp": "2026-08-06T00:00:00Z"
-                }],
+                "events": sequences
+                    .iter()
+                    .map(|sequence| test_support::run_event("run-1", *sequence))
+                    .collect::<Vec<_>>(),
                 "terminal": false
-            }),
-            "run-1",
-            1
+            })
+        };
+        let cursors = |page: Option<RunEventPage>| {
+            page.map(|page| {
+                let cursors: Vec<u64> = page.events.iter().map(|(cursor, _)| *cursor).collect();
+                cursors
+            })
+        };
+        assert_eq!(
+            cursors(parse_events_page(page(&[2, 5]), "run-1", 1)),
+            Some(vec![2, 5])
+        );
+        assert!(parse_events_page(page(&[2]), "run-other", 1).is_none());
+        assert!(parse_events_page(page(&[1]), "run-1", 1).is_none());
+        assert!(parse_events_page(page(&[3, 2]), "run-1", 1).is_none());
+        assert!(parse_events_page(json!({ "events": "none" }), "run-1", 1).is_none());
+    }
+
+    async fn open(host: &ScriptedBrain, subject: &str) -> Response {
+        let context = DeviceContext {
+            tenant_id: subject.into(),
+            ..context("device", &[])
+        };
+        events_handler(
+            Path("run-1".into()),
+            Extension(context),
+            HeaderMap::new(),
+            State(host.state.clone()),
         )
-        .is_err());
+        .await
+    }
+
+    /// The map is shared by the whole process, so other tests have reads in it.
+    fn reads_in_flight(host: &ScriptedBrain) -> usize {
+        let state = Arc::as_ptr(&host.state) as usize;
+        RUN_EVENT_POLLS.lock().keys().filter(|key| key.state == state).count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_streams_of_one_run_share_each_later_read_and_authorities_do_not() {
+        for streams in [1_usize, 10, 100] {
+            // Five events, one a second, then the end.
+            let host = ScriptedBrain::new(|_, payload, _| {
+                let after = payload["afterSequence"].as_u64().unwrap();
+                let elapsed = test_support::elapsed().as_secs();
+                let events: Vec<Value> = (after + 1..=elapsed.min(5))
+                    .map(|sequence| test_support::run_event("run-1", sequence))
+                    .collect();
+                json!({ "ok": true, "data": { "events": events, "terminal": elapsed >= 5 } })
+            });
+            test_support::restart_clock();
+            let mut readers = tokio::task::JoinSet::new();
+            for _ in 0..streams {
+                let response = open(&host, "acct-a").await;
+                assert_eq!(response.status(), StatusCode::OK);
+                readers.spawn(test_support::events_of(response));
+            }
+            while let Some(events) = readers.join_next().await {
+                let ids: Vec<String> = events.unwrap().into_iter().map(|event| event.id).collect();
+                assert_eq!(ids, ["1", "2", "3", "4", "5"]);
+            }
+            // One ownership check per stream, and one poll for all of them.
+            let later = host.reads().len() - streams;
+            assert!((9..=11).contains(&later), "{streams} streams made {later} reads");
+        }
+
+        let host = ScriptedBrain::new(|_, _, read| {
+            json!({ "ok": true, "data": { "events": [], "terminal": read >= 4 } })
+        });
+        let mut readers = tokio::task::JoinSet::new();
+        for subject in ["acct-a", "acct-b"] {
+            readers.spawn(test_support::events_of(open(&host, subject).await));
+        }
+        while readers.join_next().await.is_some() {}
+        for subject in ["acct-a", "acct-b"] {
+            let asked = host
+                .reads()
+                .iter()
+                .filter(|payload| payload["accountId"] == subject)
+                .count();
+            assert!(asked >= 2, "{subject} was answered from another caller's read");
+        }
+        assert_eq!(reads_in_flight(&host), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_backlog_is_read_through_without_waiting_between_pages() {
+        let host = ScriptedBrain::new(|_, payload, _| {
+            let after = payload["afterSequence"].as_u64().unwrap();
+            let events: Vec<Value> = (after + 1..=(after + 2).min(9))
+                .map(|sequence| test_support::run_event("run-1", sequence))
+                .collect();
+            let more = after + 2 < 9;
+            json!({ "ok": true, "data": { "events": events, "terminal": !more, "hasMore": more } })
+        });
+        test_support::restart_clock();
+        let events = test_support::events_of(open(&host, "acct-a").await).await;
+        assert_eq!(events.len(), 9);
+        assert!(test_support::elapsed() < SSE_POLL_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_everyone_left_stops_its_read() {
+        let host = ScriptedBrain::new(|_, _, _| {
+            json!({ "ok": true, "data": { "events": [], "terminal": false } })
+        });
+        let reader = tokio::spawn(test_support::events_of(open(&host, "acct-a").await));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        reader.abort();
+        let _ = reader.await;
+        let before = host.reads().len();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(host.reads().len(), before);
+        assert_eq!(reads_in_flight(&host), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_fails_after_the_first_page_ends_the_stream_with_an_error() {
+        let host = ScriptedBrain::new(|_, _, read| match read {
+            1 => json!({ "ok": true, "data": {
+                "events": [test_support::run_event("run-1", 3)], "terminal": false
+            } }),
+            _ => json!({ "ok": false, "error": {
+                "code": "scope_denied", "status": 403, "message": "not any more"
+            } }),
+        });
+        let events = test_support::events_of(open(&host, "acct-a").await).await;
+        assert_eq!(events.len(), 2);
+        let failure = &events[1];
+        assert_eq!((failure.event.as_str(), failure.id.as_str()), ("error", "3"));
+        assert_eq!(failure.data["payload"]["code"], "scope_denied");
+        assert_eq!(failure.data["payload"]["status"], 403);
+        assert_eq!(failure.data["payload"]["message"], "not any more");
+    }
+}
+
+/// A brain whose answers a test scripts, and a reader of what the streams
+/// wrote.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::bridge_transport::BridgeTransport;
+    use crate::desktop_writes_bridge::{DesktopWriteResponse, DesktopWritesBridge};
+    use crate::CompanionState;
+    use parking_lot::Mutex;
+
+    type Script = dyn Fn(&str, &Value, usize) -> Value + Send + Sync;
+
+    struct Brain {
+        bridge: Arc<DesktopWritesBridge>,
+        script: Box<Script>,
+        reads: Mutex<Vec<Value>>,
+    }
+
+    impl BridgeTransport for Brain {
+        fn emit(&self, _channel: &str, request: Value) -> Result<(), String> {
+            let payload = request["payload"].clone();
+            let read = {
+                let mut reads = self.reads.lock();
+                reads.push(payload.clone());
+                reads.len()
+            };
+            let command = request["command"].as_str().unwrap();
+            self.bridge.resolve(DesktopWriteResponse {
+                request_id: request["requestId"].as_str().unwrap().into(),
+                result: Some((self.script)(command, &payload, read)),
+                error: None,
+            });
+            Ok(())
+        }
+
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+    }
+
+    struct Renderer(Arc<Brain>);
+
+    impl crate::host::RendererPort for Renderer {
+        fn emit(&self, _event: &str, _payload: Value) {}
+
+        fn bridge_transport(&self) -> Arc<dyn BridgeTransport> {
+            self.0.clone()
+        }
+
+        fn resource_dir(&self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    pub(crate) struct ScriptedBrain {
+        pub(crate) state: SharedState,
+        brain: Arc<Brain>,
+    }
+
+    impl ScriptedBrain {
+        /// `script` answers a command and its payload; the last argument counts
+        /// the requests from one.
+        pub(crate) fn new(
+            script: impl Fn(&str, &Value, usize) -> Value + Send + Sync + 'static,
+        ) -> Self {
+            let bridge = DesktopWritesBridge::new();
+            let brain = Arc::new(Brain {
+                bridge: bridge.clone(),
+                script: Box::new(script),
+                reads: Mutex::default(),
+            });
+            let state = Arc::new(CompanionState {
+                secret: parking_lot::RwLock::new(vec![7; 32]),
+                deny_list: Arc::new(crate::deny_list::DenyList::new()),
+                renderer: Some(Arc::new(Renderer(brain.clone()))),
+                runtime: crate::runtime::unwired(),
+                idempotency: Arc::new(crate::idempotency::IdempotencyCache::new()),
+                event_bus: crate::event_bus::EventBus::new(),
+                sync_bridge: crate::sync_bridge::SyncBridge::new(),
+                desktop_messages_bridge: crate::desktop_messages_bridge::DesktopMessagesBridge::new(
+                ),
+                desktop_writes_bridge: bridge,
+                sync_registry: crate::sync_registry::SyncTableRegistry::with_defaults(),
+                rate_limiter: crate::rate_limit::RateLimiter::with_defaults(),
+                push_tokens: crate::push::PushTokenRegistry::new(),
+            });
+            Self { state, brain }
+        }
+
+        /// The payloads asked for so far, in order.
+        pub(crate) fn reads(&self) -> Vec<Value> {
+            self.brain.reads.lock().clone()
+        }
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct ReadEvent {
+        pub(crate) id: String,
+        pub(crate) event: String,
+        pub(crate) data: Value,
+    }
+
+    pub(crate) async fn events_of(response: Response) -> Vec<ReadEvent> {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        let field = |frame: &str, name: &str| {
+            frame
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(|value| value.trim().to_string())
+        };
+        text.split("\n\n")
+            .filter_map(|frame| {
+                Some(ReadEvent {
+                    data: serde_json::from_str(&field(frame, "data:")?).unwrap(),
+                    id: field(frame, "id:").unwrap_or_default(),
+                    event: field(frame, "event:").unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn run_event(run_id: &str, sequence: u64) -> Value {
+        json!({
+            "runId": run_id,
+            "sequence": sequence,
+            "type": "step_completed",
+            "timestamp": "2026-08-06T00:00:00Z"
+        })
+    }
+
+    thread_local! {
+        static CLOCK: std::cell::Cell<Option<tokio::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Start counting the paused clock of this test.
+    pub(crate) fn restart_clock() {
+        CLOCK.set(Some(tokio::time::Instant::now()));
+    }
+
+    pub(crate) fn elapsed() -> Duration {
+        CLOCK.get().map_or(Duration::ZERO, |start| start.elapsed())
     }
 }

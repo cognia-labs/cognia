@@ -1577,7 +1577,6 @@ mod tests {
         let receipt_key = old_scope.key("purge-receipt");
         let cognia_companion::security_store::IdempotencyDecision::Started { operation_id } =
             fleet.ledger.begin_idempotent_operation("tenant", "device", "host", &receipt_key, "hash", 100).unwrap() else { panic!("new operation"); };
-        fleet.ledger.mark_operation_running("tenant", &operation_id, 101).unwrap();
         fleet.ledger.complete_idempotent_operation("tenant", "device", &receipt_key, "{\"result\":\"old\"}", true, 102).unwrap();
         let key = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &a.local_account_id).unwrap().unwrap();
         let root = temp.path().join("persons").join(&a.local_account_id);

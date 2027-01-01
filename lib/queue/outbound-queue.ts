@@ -49,7 +49,7 @@ import { subscribe as subscribeNetwork } from "@/lib/capacitor/network"
 import type { RuntimeTargetScope } from "@/lib/runtime/runtime-target-context"
 import { transportCommandTimeoutMs } from "@/lib/tauri/transport-types"
 import { sha256Uuid } from "@/lib/share/hash"
-import { isOperation } from "@/lib/tauri/companion-paging"
+import { isOperation, isRunningOperation } from "@/lib/tauri/companion-paging"
 import { companionErrorInitFromProblem, parseProblem } from "@/lib/tauri/companion-problem"
 
 /**
@@ -83,10 +83,10 @@ export const PREFLIGHT_DEADLINE_MS = 45_000
 export const FROZEN_RECHECK_MS = 15_000
 
 /**
- * How soon a HostState submit the Host answered with a still-running operation
- * is asked about again (see `settledHostStateResult`).
+ * How soon a row the Host answered with a still-running operation is asked
+ * about again.
  */
-export const HOST_STATE_OPERATION_POLL_MS = 3_000
+export const OPERATION_POLL_MS = 3_000
 
 /** Floor for a scheduled wake-up, so a clock at the boundary cannot spin. */
 const MIN_WAKE_DELAY_MS = 250
@@ -134,7 +134,7 @@ export interface OutboundDispatcher {
   call(
     command: string,
     payload: Record<string, unknown>,
-    opts: { idempotencyKey: string; traceparent?: string },
+    opts: { idempotencyKey: string; traceparent?: string; runningOperation: "return" },
     /** Whose queue the row came from; the open profile may have changed since. */
     accountId: string
   ): Promise<unknown>
@@ -168,8 +168,8 @@ export interface RunnerOptions {
   frozenRecheckMs?: number
   /** Test seam — defaults to `CLAIM_RENEW_INTERVAL_MS`. */
   claimRenewIntervalMs?: number
-  /** Test seam — defaults to {@link HOST_STATE_OPERATION_POLL_MS}. */
-  hostStateOperationPollMs?: number
+  /** Test seam — defaults to {@link OPERATION_POLL_MS}. */
+  operationPollMs?: number
 }
 
 export interface OutboundKickOptions {
@@ -203,7 +203,7 @@ const DEFAULT_OPTS: Pick<
   | "preflightDeadlineMs"
   | "frozenRecheckMs"
   | "claimRenewIntervalMs"
-  | "hostStateOperationPollMs"
+  | "operationPollMs"
 > = {
   now: () => Date.now(),
   random: Math.random,
@@ -213,7 +213,7 @@ const DEFAULT_OPTS: Pick<
   preflightDeadlineMs: PREFLIGHT_DEADLINE_MS,
   frozenRecheckMs: FROZEN_RECHECK_MS,
   claimRenewIntervalMs: CLAIM_RENEW_INTERVAL_MS,
-  hostStateOperationPollMs: HOST_STATE_OPERATION_POLL_MS,
+  operationPollMs: OPERATION_POLL_MS,
 }
 
 /** Keep the Host id that lets a queued write follow its authoritative result. */
@@ -249,7 +249,7 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
     preflightDeadlineMs,
     frozenRecheckMs,
     claimRenewIntervalMs,
-    hostStateOperationPollMs,
+    operationPollMs,
   } = {
     ...DEFAULT_OPTS,
     ...opts,
@@ -432,31 +432,34 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
       ) {
         idempotencyKey = await sha256Uuid(`cognia:outbound-queue:${idempotencyKey}`)
       }
-      const result = await withDeadline(
+      const answer = await withDeadline(
         dispatcher.call(
           row.command,
           row.payload,
-          { idempotencyKey, traceparent: mintW3cTraceparent() },
+          {
+            idempotencyKey,
+            traceparent: mintW3cTraceparent(),
+            runningOperation: "return",
+          },
           scope.accountId
         ),
         row.command,
         "dispatch",
         deadlineFor(row.command)
       )
+      if (isRunningOperation(answer)) {
+        // A retry reached the Host while the first attempt under this key was
+        // still in its ledger, and the Host answered with that operation. The
+        // command is not lost, not refused and not done: hold the row at the
+        // head of its channel, without spending an attempt, and ask again
+        // shortly. The same key then answers the outcome.
+        await releaseClaim(row.id)
+        frozenUntil.set(row.id, now() + operationPollMs)
+        return
+      }
+      const result = finishedOperationResult(answer)
       if (row.protocol === "host-state") {
-        const settled = settledHostStateResult(result)
-        if (settled.kind === "running") {
-          // A retry reached the Host while the first attempt under this key
-          // was still in its ledger, and the Host answered with that
-          // operation. The submission is not lost and not refused: hold the
-          // row at the head of its channel, without spending an attempt, and
-          // ask again shortly — the same key then answers the outcome.
-          await releaseClaim(row.id)
-          frozenUntil.set(row.id, now() + hostStateOperationPollMs)
-          return
-        }
-        if (settled.kind === "error") throw settled.error
-        const receipt = hostStateReceipt(settled.value, row.actionId)
+        const receipt = hostStateReceipt(result, row.actionId)
         if (!receipt) throw new Error("host_state_malformed_response")
         await markHostStateResult(row.id, receipt)
         await settleRefusedHostStateRow(row, receipt.outcome, receipt.rejection?.code)
@@ -624,24 +627,19 @@ async function resyncHostState(): Promise<void> {
 }
 
 /**
- * Unwrap a long-running operation document (ADR-0175) a HostState submit
- * can be answered with: the Host replies 202 with the operation when the same
- * idempotency key is already executing. A finished operation carries the
- * submit response or the Host's problem; an unfinished one carries neither.
+ * What a command answered, whether the Host sent the result itself or the
+ * finished operation document around it (ADR-0175). Throws the Host's problem.
  */
-function settledHostStateResult(
-  value: unknown
-): { kind: "value"; value: unknown } | { kind: "running" } | { kind: "error"; error: Error } {
-  if (!isOperation(value)) return { kind: "value", value }
-  if (!value.done) return { kind: "running" }
-  if (value.error) {
-    const problem = parseProblem(value.error)
+function finishedOperationResult(answer: unknown): unknown {
+  if (!isOperation(answer)) return answer
+  if (answer.error) {
+    const problem = parseProblem(answer.error)
     const init = problem
       ? companionErrorInitFromProblem(problem)
-      : { code: "host_state_operation_failed", message: "host_state_operation_failed" }
-    return { kind: "error", error: Object.assign(new Error(init.message), init) }
+      : { code: "operation_failed", message: "operation_failed" }
+    throw Object.assign(new Error(init.message), init)
   }
-  return { kind: "value", value: value.result }
+  return answer.result
 }
 
 function terminalHostStateErrorCode(error: unknown): string | null {

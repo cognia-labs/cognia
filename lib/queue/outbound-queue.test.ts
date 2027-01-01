@@ -184,6 +184,7 @@ describe("createOutboundRunner", () => {
       {
         idempotencyKey: "mobile-step-result:rst-sensitive:0",
         traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/),
+        runningOperation: "return",
       },
       scope.accountId
     )
@@ -1005,7 +1006,7 @@ describe("createOutboundRunner", () => {
       enforceMobile: false,
       scope,
       now: () => clock,
-      hostStateOperationPollMs: 500,
+      operationPollMs: 500,
     })
     const row = await enqueue({
       command: "host_state_submit",
@@ -1028,6 +1029,53 @@ describe("createOutboundRunner", () => {
     expect((await getDb().mobileOutboundQueue.get(row.id))?.status).toBe("sent")
     await runner.stop()
   })
+
+  it.each(["connector_send", "workflow_step_result"] as const)(
+    "holds an ordinary %s row until its running operation has an outcome",
+    async (command) => {
+      let clock = 1_000
+      const running = {
+        id: "op-1",
+        done: false,
+        status: "running",
+        metadata: { createdAt: 1, updatedAt: 1 },
+      }
+      const refusal = Object.assign(new Error("gone"), { code: "gone", retryable: false })
+      const call = jest
+        .fn()
+        .mockResolvedValueOnce(running)
+        .mockResolvedValueOnce(running)
+        .mockRejectedValueOnce(refusal)
+      const runner = createOutboundRunner({
+        dispatcher: { call },
+        enforceMobile: false,
+        scope,
+        now: () => clock,
+        operationPollMs: 500,
+      })
+      const row = await enqueue({ command, payload: { requestId: "r", seq: 0 }, nowMs: clock })
+      for (let round = 1; round <= 2; round += 1) {
+        await runner.kick()
+        // Neither delivered nor failed: the first try still runs there.
+        expect(await getDb().mobileOutboundQueue.get(row.id)).toMatchObject({
+          status: "pending",
+          attempts: 0,
+        })
+        await runner.kick()
+        expect(call).toHaveBeenCalledTimes(round)
+        clock += 500
+      }
+      await runner.kick()
+      expect(call).toHaveBeenCalledTimes(3)
+      const keys = call.mock.calls.map(([, , options]) => options.idempotencyKey)
+      expect(new Set(keys).size).toBe(1)
+      expect(call.mock.calls[0][2].runningOperation).toBe("return")
+      const settled = await getDb().mobileOutboundQueue.get(row.id)
+      expect(settled?.status).not.toBe("sent")
+      expect(settled?.lastError).toContain("gone")
+      await runner.stop()
+    }
+  )
 
   it("settles a HostState row from a finished operation's problem", async () => {
     const runner = createOutboundRunner({

@@ -257,7 +257,7 @@ describe("reading a placed run through its Host", () => {
     })
     await expect(
       listPlacedWorkflowAppRunEvents(invocation, { afterSequence: 0 }, deps(target))
-    ).resolves.toEqual({ events: [], terminal: false })
+    ).resolves.toEqual({ events: [], terminal: false, hasMore: false })
     // Nothing was asked of a Host that does not have the run yet.
     expect(target.calls).toEqual([])
   })
@@ -281,7 +281,7 @@ describe("reading a placed run through its Host", () => {
     const events = await listPlacedWorkflowAppRunEvents(await onlyInvocation(), {
       afterSequence: 0,
     })
-    expect(events).toEqual({ events: [], terminal: true })
+    expect(events).toEqual({ events: [], terminal: true, hasMore: false })
   })
 
   it("proxies status to the Host, writes status and usage back, and serves a settled run from the ledger", async () => {
@@ -364,6 +364,7 @@ describe("reading a placed run through its Host", () => {
         events: {
           events: [{ runId: "run_placed_1", sequence: 3, type: "step.started", timestamp: "t" }],
           terminal: false,
+          hasMore: true,
         },
       }),
     }
@@ -376,6 +377,7 @@ describe("reading a placed run through its Host", () => {
     ).resolves.toEqual({
       events: [{ runId: "run_placed_1", sequence: 3, type: "step.started", timestamp: "t" }],
       terminal: false,
+      hasMore: true,
     })
     expect(target.calls[0].payload).toEqual({ runId: "run_placed_1", afterSequence: 2, limit: 50 })
   })

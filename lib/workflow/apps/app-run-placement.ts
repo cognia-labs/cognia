@@ -49,6 +49,7 @@ import {
   type WorkflowAppRunHandoffPayload,
 } from "@/lib/workflow/runtime/app-run-handoff"
 import type {
+  WorkflowApiEventPage,
   WorkflowApiEventView,
   WorkflowApiRunView,
 } from "@/lib/workflow/api/workflow-api-service"
@@ -570,6 +571,7 @@ function parseHandoffRunReply(value: unknown): HandoffRunReply {
     reply.events = {
       events: value.events.events as WorkflowApiEventView[],
       terminal: value.events.terminal === true,
+      hasMore: value.events.hasMore === true,
     }
   }
   if (isRecord(value.disclosure)) {
@@ -731,12 +733,12 @@ export async function listPlacedWorkflowAppRunEvents(
   invocation: WorkflowInvocation,
   page: { afterSequence: number; limit?: number },
   overrides: Partial<WorkflowAppRunPlacementDeps> = {}
-): Promise<{ events: WorkflowApiEventView[]; terminal: boolean }> {
+): Promise<WorkflowApiEventPage> {
   const deps = withDefaults(overrides)
   const current = await reconcileFromDispatch(invocation, deps.now())
   const placement = current.placement!
-  if (placement.state === "dispatching") return { events: [], terminal: false }
-  if (placement.state === "refused") return { events: [], terminal: true }
+  if (placement.state === "dispatching") return { events: [], terminal: false, hasMore: false }
+  if (placement.state === "refused") return { events: [], terminal: true, hasMore: false }
   let reply: HandoffRunReply
   try {
     reply = parseHandoffRunReply(
@@ -755,6 +757,7 @@ export async function listPlacedWorkflowAppRunEvents(
   return {
     events: reply.events.events.map((event) => ({ ...event, runId: current.runId! })),
     terminal: reply.events.terminal,
+    hasMore: reply.events.hasMore,
   }
 }
 

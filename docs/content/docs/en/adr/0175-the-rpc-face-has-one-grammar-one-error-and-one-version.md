@@ -95,7 +95,7 @@ A `longRunning` command returns `Operation {id, done, error?, result?, metadata}
 
 ### 5. Discovery
 
-`GET /api/catalog` answers with `{contractVersion, catalogHash, commands}` filtered to what the calling principal may invoke, through the same admission predicate the dispatcher applies, so the catalog can never advertise what dispatch refuses. `GET /internal/catalog` answers with everything. `ETag` is the catalog hash. `GET /api/whoami` gains `contractVersion`, `catalogHash`, and `catalogUrl`.
+`GET /api/catalog` answers with `{contractVersion, catalogHash, plane, commands, schemas}` filtered to what the calling principal may invoke, through the same admission predicate the dispatcher applies, so the catalog can never advertise what dispatch refuses. `GET /internal/catalog` answers with everything. `ETag` is the catalog hash and a fingerprint of the answer itself: every listed command's descriptor and the schemas of the caller's plane. The catalog hash alone covers neither the descriptors nor the arguments only the device plane takes, so it alone would let a client keep a stale document. `GET /api/whoami` gains `contractVersion`, `catalogHash`, and `catalogUrl`.
 
 ### 6. What changes in ADR-0013
 
@@ -160,6 +160,29 @@ Deletion uses a strict cutoff, preserving a receipt exactly 24 hours old.
 This removes receipt bodies from the live ledger, leaving run and audit
 history unchanged. SQLite can reuse the freed pages; this does not promise
 immediate database-file shrinkage or secure erasure of WAL/backup copies.
+
+### A started command outlives its connection (2027-01-01)
+
+A command whose `idempotency` is `required` runs in a task of its own. The
+connection that asked for it only waits for the answer, so a closed HTTP socket
+or a lost data channel no longer stops the command half way and leaves its
+record in progress until the next restart. The retry with the same key gets the
+`Operation` while the command runs, and its receipt afterwards.
+
+Every record that starts also ends in the same process. A task that panics, or
+that is dropped with its runtime, records `operation_interrupted`. So does the
+next start for the records a crash left behind. That failure means that the
+outcome is unknown, so it is `retryable: false`: the Host never runs such a
+command again by itself, and a caller reads the affected state before it sends
+the command under a new key. When the ledger cannot write a receipt (a full
+disk, a locked file), the caller still gets the true answer, and the Host keeps
+trying to write the same receipt.
+
+WebRTC answers a command that still runs with the same `Operation` document as
+the HTTP 202. `transport.call` never hands that document to a caller as if it
+were the result: it asks again under the same key until the command ends or the
+call's deadline passes. The outbound queue asks for the document
+(`runningOperation: "return"`) and holds the row without spending an attempt.
 
 ## Consequences
 

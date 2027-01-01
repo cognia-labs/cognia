@@ -10,39 +10,36 @@
 // plane for an allocation on the error path only.
 #![allow(clippy::result_large_err)]
 
-use std::{
-    collections::{HashMap, VecDeque},
-    convert::Infallible,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, convert::Infallible, sync::Arc};
 
 use axum::{
     extract::{
         multipart::MultipartRejection, rejection::JsonRejection, Multipart, Path, Query, State,
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{
-        sse::{Event, KeepAlive},
-        IntoResponse, Response, Sse,
-    },
+    response::{sse::Event, IntoResponse, Response, Sse},
     Json,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use futures_util::stream;
+use futures_util::{stream, FutureExt as _};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use super::SharedState;
+use super::{
+    workflow_api::{
+        follow_run_events, parse_events_page, parse_last_event_id, run_stream_failure,
+        sse_response, RunEventPage, RunEventRead, RunEventSource,
+    },
+    SharedState,
+};
 use cognia_problem::Problem;
 
 const APP_SESSION_SCOPE: &str = "workflow-app-session";
 const APP_SESSION_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 const EMBED_SESSION_TTL_SECONDS: i64 = 60 * 60;
-const SSE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -69,8 +66,17 @@ struct AppSessionClaims {
 #[derive(Debug, Deserialize)]
 struct BridgeEnvelope {
     ok: bool,
+    #[serde(default, deserialize_with = "present_value")]
     data: Option<Value>,
     error: Option<BridgeError>,
+}
+
+/// `null` is an answer here (a notification has nothing to return), a missing
+/// `data` is not. Serde reads both as `None` unless told otherwise.
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -146,12 +152,6 @@ pub struct HumanInputSubmitRequest {
     action_id: String,
     #[serde(default)]
     values: Value,
-}
-
-#[derive(Debug, Deserialize)]
-struct EventsPage {
-    events: Vec<Value>,
-    terminal: bool,
 }
 
 /// A refusal from the workflow app portal: the one problem document (ADR-0175).
@@ -1561,61 +1561,76 @@ pub async fn dify_file_upload_handler(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DifyEventsPage {
     frames: Vec<String>,
     terminal: bool,
+    #[serde(default)]
+    has_more: bool,
 }
 
-async fn load_dify_events(
-    state: &SharedState,
-    api_key: &str,
-    user: &str,
-    run_id: &str,
+fn read_dify_events(
+    state: SharedState,
+    command: &'static str,
+    query: Value,
     after_sequence: u64,
-) -> Result<DifyEventsPage, Problem> {
-    let data = dispatch_bridge(
-        state,
-        "dify_events_list",
-        json!({
-            "apiKey": api_key,
-            "user": user,
-            "runId": run_id,
-            "afterSequence": after_sequence,
-        }),
-    )
-    .await?;
-    serde_json::from_value(data).map_err(|_| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            "dify_protocol_error",
-            "The runtime returned invalid Dify event data",
-        )
+) -> RunEventRead {
+    async move {
+        let data = dispatch_bridge(&state, command, query).await?;
+        parse_dify_page(data, after_sequence).ok_or_else(|| {
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "dify_protocol_error",
+                "The runtime returned invalid Dify event data",
+            )
+        })
+    }
+    .boxed()
+}
+
+/// `None` when a frame cannot be read or does not follow the one before it. A
+/// frame left out instead would look to the client like a run without that
+/// event.
+fn parse_dify_page(data: Value, after_sequence: u64) -> Option<RunEventPage> {
+    let page: DifyEventsPage = serde_json::from_value(data).ok()?;
+    let mut cursor = after_sequence;
+    let mut events = Vec::with_capacity(page.frames.len());
+    for frame in &page.frames {
+        let (id, event) = parse_dify_frame(frame).filter(|(id, _)| *id > cursor)?;
+        cursor = id;
+        events.push((id, event));
+    }
+    Some(RunEventPage {
+        events,
+        terminal: page.terminal,
+        has_more: page.has_more,
     })
 }
 
 fn parse_dify_frame(frame: &str) -> Option<(u64, Event)> {
-    let mut id = None;
-    let mut data = None;
-    for line in frame.lines() {
-        if let Some(value) = line.strip_prefix("id: ") {
-            id = Some(value.to_string());
-        }
-        if let Some(value) = line.strip_prefix("data: ") {
-            data = Some(value.to_string());
-        }
-    }
-    let id = id?.parse::<u64>().ok()?;
-    Some((id, Event::default().id(id.to_string()).data(data?)))
+    let field = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name));
+    let id = field("id: ")?.parse::<u64>().ok()?;
+    let data = field("data: ")?;
+    serde_json::from_str::<serde::de::IgnoredAny>(data).ok()?;
+    Some((id, Event::default().id(id.to_string()).data(data)))
 }
 
-struct DifyEventStreamState {
-    state: SharedState,
-    api_key: String,
-    user: String,
-    run_id: String,
-    cursor: u64,
-    queue: VecDeque<(u64, Event)>,
-    terminal: bool,
+/// Dify's stream error: an unnamed event whose JSON says `"event": "error"`
+/// and carries the status a blocking call would have answered with.
+fn dify_stream_failure(run_id: String) -> impl Fn(&Problem, u64) -> Event + Send + 'static {
+    move |problem, cursor| {
+        Event::default().id(cursor.to_string()).data(
+            json!({
+                "event": "error",
+                "task_id": run_id,
+                "workflow_run_id": run_id,
+                "status": problem.status,
+                "code": problem.code,
+                "message": problem.detail,
+            })
+            .to_string(),
+        )
+    }
 }
 
 async fn dify_workflow_event_stream(
@@ -1624,64 +1639,20 @@ async fn dify_workflow_event_stream(
     user: String,
     run_id: String,
 ) -> Response {
-    let first = match load_dify_events(&state, &api_key, &user, &run_id, 0).await {
+    let source = RunEventSource {
+        state,
+        command: "dify_events_list",
+        query: json!({ "apiKey": api_key, "user": user, "runId": run_id }),
+        read: read_dify_events,
+    };
+    let first = match source.page_after(0).await {
         Ok(page) => page,
         Err(error) => return error.into_response(),
     };
-    let queue = first
-        .frames
-        .iter()
-        .filter_map(|frame| parse_dify_frame(frame))
-        .collect();
-    let events = stream::unfold(
-        DifyEventStreamState {
-            state,
-            api_key,
-            user,
-            run_id,
-            cursor: 0,
-            queue,
-            terminal: first.terminal,
-        },
-        |mut stream_state| async move {
-            loop {
-                if let Some((id, event)) = stream_state.queue.pop_front() {
-                    stream_state.cursor = stream_state.cursor.max(id);
-                    return Some((Ok::<Event, Infallible>(event), stream_state));
-                }
-                if stream_state.terminal {
-                    return None;
-                }
-                tokio::time::sleep(SSE_POLL_INTERVAL).await;
-                match load_dify_events(
-                    &stream_state.state,
-                    &stream_state.api_key,
-                    &stream_state.user,
-                    &stream_state.run_id,
-                    stream_state.cursor,
-                )
-                .await
-                {
-                    Ok(page) => {
-                        stream_state.queue = page
-                            .frames
-                            .iter()
-                            .filter_map(|frame| parse_dify_frame(frame))
-                            .collect();
-                        stream_state.terminal = page.terminal;
-                    }
-                    Err(_) => return None,
-                }
-            }
-        },
-    );
-    Sse::new(events)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keep-alive"),
-        )
-        .into_response()
+    sse_response(
+        follow_run_events(source, 0, first, dify_stream_failure(run_id), ()),
+        &Uuid::new_v4().to_string(),
+    )
 }
 
 pub async fn dify_workflow_run_handler(
@@ -2000,62 +1971,24 @@ pub async fn cancel_run_handler(
     }
 }
 
-use crate::workflow_api::{parse_last_event_id, sse_event};
-
-async fn load_events(
-    state: &SharedState,
-    claims: &AppSessionClaims,
-    run_id: &str,
+fn read_events(
+    state: SharedState,
+    command: &'static str,
+    query: Value,
     after_sequence: u64,
-) -> Result<EventsPage, Problem> {
-    let data = dispatch_bridge(
-        state,
-        "workflow_app_events_list",
-        json!({
-            "accountId": claims.account_id,
-            "appSlug": claims.app_slug,
-            "actor": actor(claims, true),
-            "runId": run_id,
-            "afterSequence": after_sequence,
-        }),
-    )
-    .await?;
-    let page: EventsPage = serde_json::from_value(data).map_err(|_| {
-        api_error(
-            StatusCode::BAD_GATEWAY,
-            "workflow_app_protocol_error",
-            "The application runtime returned invalid event data",
-        )
-    })?;
-    let mut cursor = after_sequence;
-    for event in &page.events {
-        let valid = event.get("runId").and_then(Value::as_str) == Some(run_id)
-            && event.get("type").and_then(Value::as_str).is_some()
-            && event.get("timestamp").and_then(Value::as_str).is_some()
-            && event
-                .get("sequence")
-                .and_then(Value::as_u64)
-                .is_some_and(|sequence| sequence > cursor);
-        if !valid {
-            return Err(api_error(
+) -> RunEventRead {
+    async move {
+        let run_id = query["runId"].as_str().unwrap_or_default().to_string();
+        let data = dispatch_bridge(&state, command, query).await?;
+        parse_events_page(data, &run_id, after_sequence).ok_or_else(|| {
+            api_error(
                 StatusCode::BAD_GATEWAY,
                 "workflow_app_protocol_error",
                 "The application runtime returned invalid event data",
-            ));
-        }
-        cursor = event["sequence"].as_u64().expect("validated sequence");
+            )
+        })
     }
-    Ok(page)
-}
-
-struct EventStreamState {
-    state: SharedState,
-    claims: AppSessionClaims,
-    run_id: String,
-    cursor: u64,
-    queue: VecDeque<Value>,
-    terminal: bool,
-    _metrics_guard: super::metrics::WorkflowAppSseGuard,
+    .boxed()
 }
 
 pub async fn events_handler(
@@ -2071,61 +2004,144 @@ pub async fn events_handler(
         Ok(cursor) => cursor,
         Err(error) => return error.into_response(),
     };
-    let first = match load_events(&state, &claims, &run_id, cursor).await {
+    let source = RunEventSource {
+        state,
+        command: "workflow_app_events_list",
+        query: json!({
+            "accountId": claims.account_id,
+            "appSlug": claims.app_slug,
+            "actor": actor(&claims, true),
+            "runId": run_id,
+        }),
+        read: read_events,
+    };
+    let first = match source.page_after(cursor).await {
         Ok(page) => page,
         Err(error) => return error.into_response(),
     };
-    let events = stream::unfold(
-        EventStreamState {
-            state,
-            claims,
-            run_id,
-            cursor,
-            queue: first.events.into(),
-            terminal: first.terminal,
-            _metrics_guard: super::metrics::WorkflowAppSseGuard::connect(),
-        },
-        |mut stream_state| async move {
-            loop {
-                if let Some(value) = stream_state.queue.pop_front() {
-                    if let Some(sequence) = value.get("sequence").and_then(Value::as_u64) {
-                        stream_state.cursor = stream_state.cursor.max(sequence);
-                    }
-                    return Some((Ok::<Event, Infallible>(sse_event(value)), stream_state));
-                }
-                if stream_state.terminal {
-                    return None;
-                }
-                tokio::time::sleep(SSE_POLL_INTERVAL).await;
-                match load_events(
-                    &stream_state.state,
-                    &stream_state.claims,
-                    &stream_state.run_id,
-                    stream_state.cursor,
-                )
-                .await
-                {
-                    Ok(page) => {
-                        stream_state.queue = page.events.into();
-                        stream_state.terminal = page.terminal;
-                    }
-                    Err(_) => return None,
-                }
-            }
-        },
-    );
-    Sse::new(events)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(15))
-                .text("keep-alive"),
-        )
-        .into_response()
+    let request_id = Uuid::new_v4().to_string();
+    let failure = run_stream_failure(run_id, request_id.clone());
+    let open = super::metrics::WorkflowAppSseGuard::connect();
+    sse_response(
+        follow_run_events(source, cursor, first, failure, open),
+        &request_id,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow_api::test_support::{events_of, run_event, ScriptedBrain};
+
+    #[tokio::test]
+    async fn an_mcp_notification_is_accepted_and_an_answer_without_data_is_not() {
+        let notify = |host: &ScriptedBrain| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", HeaderValue::from_static("Bearer app-key"));
+            mcp_handler(
+                Path("review".into()),
+                headers,
+                State(host.state.clone()),
+                Ok(Json(
+                    json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+                )),
+            )
+        };
+        let quiet = ScriptedBrain::new(|_, _, _| json!({ "ok": true, "data": null }));
+        assert_eq!(notify(&quiet).await.status(), StatusCode::ACCEPTED);
+        let broken = ScriptedBrain::new(|_, _, _| json!({ "ok": true }));
+        assert_eq!(notify(&broken).await.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    async fn follow_dify(host: &ScriptedBrain) -> Response {
+        dify_workflow_event_stream(
+            host.state.clone(),
+            "app-key".into(),
+            "user".into(),
+            "run-1".into(),
+        )
+        .await
+    }
+
+    fn dify_frame(sequence: u64) -> String {
+        format!("id: {sequence}\ndata: {{\"event\":\"node_finished\",\"task_id\":\"run-1\"}}\n\n")
+    }
+
+    /// A Dify client reads a stream that just ends as a finished run.
+    #[tokio::test(start_paused = true)]
+    async fn a_dify_stream_says_when_a_later_read_failed() {
+        let broken = json!({ "ok": true, "data": { "frames": ["data: {}\n\n"], "terminal": true } });
+        let garbled = json!({ "ok": true, "data": {
+            "frames": [dify_frame(4), "id: 5\ndata: {\"event\":\n\n"], "terminal": true
+        } });
+        let repeated = json!({ "ok": true, "data": { "frames": [dify_frame(3)], "terminal": true } });
+        let refused = json!({ "ok": false, "error": {
+            "code": "app_unavailable", "status": 503, "message": "gone"
+        } });
+        for (second, status, code) in [
+            (broken, 502, "dify_protocol_error"),
+            (garbled, 502, "dify_protocol_error"),
+            (repeated, 502, "dify_protocol_error"),
+            (refused, 503, "app_unavailable"),
+        ] {
+            let host = ScriptedBrain::new(move |_, _, read| match read {
+                1 => json!({ "ok": true, "data": { "frames": [dify_frame(3)], "terminal": false } }),
+                _ => second.clone(),
+            });
+            let events = events_of(follow_dify(&host).await).await;
+            assert_eq!(events.len(), 2, "{events:?}");
+            assert_eq!(events[0].data["event"], "node_finished");
+            let failure = &events[1];
+            assert_eq!(failure.id, "3");
+            assert_eq!(
+                failure.event, "",
+                "Dify names an event in its data, not in the SSE field"
+            );
+            assert_eq!(failure.data["event"], "error");
+            assert_eq!(failure.data["task_id"], "run-1");
+            assert_eq!(failure.data["workflow_run_id"], "run-1");
+            assert_eq!(failure.data["status"], status);
+            assert_eq!(failure.data["code"], code);
+            assert!(failure.data["message"].as_str().is_some_and(|text| !text.is_empty()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_dify_page_that_cannot_be_read_keeps_its_http_status() {
+        let host = ScriptedBrain::new(|_, _, _| {
+            json!({ "ok": true, "data": { "frames": ["garbage"], "terminal": true } })
+        });
+        assert_eq!(follow_dify(&host).await.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_stream_says_when_a_later_read_failed() {
+        let host = ScriptedBrain::new(|_, _, read| match read {
+            1 => json!({ "ok": true, "data": { "events": [run_event("run-1", 1)], "terminal": false } }),
+            _ => json!({ "ok": true, "data": { "events": [run_event("run-2", 2)], "terminal": true } }),
+        });
+        let claims = claims();
+        let token = issue_session(&host.state.secret.read(), claims.clone()).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        if let Some(origin) = &claims.embed_origin {
+            headers.insert("origin", HeaderValue::from_str(origin).unwrap());
+        }
+        let response = events_handler(
+            Path((claims.app_slug.clone(), "run-1".into())),
+            headers,
+            State(host.state.clone()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = events_of(response).await;
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!((events[1].event.as_str(), events[1].id.as_str()), ("error", "1"));
+        assert_eq!(events[1].data["payload"]["code"], "workflow_app_protocol_error");
+    }
 
     #[test]
     fn host_brain_execution_commands_refuse_multi_tenant_and_disabled_but_reads_remain() {
