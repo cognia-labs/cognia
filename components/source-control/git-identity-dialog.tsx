@@ -24,6 +24,8 @@ interface GitIdentityDialogProps {
   repoPath: string
   onOpenChange: (open: boolean) => void
   onSaved: () => void | Promise<void>
+  /** A commit is waiting for it, and is made once it is saved. */
+  commitWaiting?: boolean
 }
 
 export function GitIdentityDialog({
@@ -31,6 +33,7 @@ export function GitIdentityDialog({
   repoPath,
   onOpenChange,
   onSaved,
+  commitWaiting = true,
 }: GitIdentityDialogProps) {
   const t = useTranslations("sourceControl")
   const [name, setName] = useState("")
@@ -95,7 +98,9 @@ export function GitIdentityDialog({
       <DialogContent data-testid="git-identity-dialog">
         <DialogHeader>
           <DialogTitle>{t("identity.title")}</DialogTitle>
-          <DialogDescription>{t("identity.description")}</DialogDescription>
+          <DialogDescription>
+            {t(commitWaiting ? "identity.description" : "identity.changeDescription")}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-4 py-2">
@@ -162,7 +167,9 @@ export function GitIdentityDialog({
             data-testid="identity-save"
           >
             {(loading || saving) && <Spinner className="size-4" />}
-            {saving ? t("identity.saving") : t("identity.saveAndRetry")}
+            {t(
+              saving ? "identity.saving" : commitWaiting ? "identity.saveAndRetry" : "identity.save"
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

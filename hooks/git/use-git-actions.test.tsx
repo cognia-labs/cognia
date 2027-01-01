@@ -38,6 +38,9 @@ jest.mock("@/lib/git/commands", () => ({
   gitSequencerAbort: jest.fn(),
   gitInteractiveRebase: jest.fn(),
   gitInit: jest.fn(),
+  gitSubmoduleUpdate: jest.fn(),
+  gitLfsInstall: jest.fn(),
+  gitLfsPull: jest.fn(),
   runGitUserAction: jest.fn((_command: string, operation: () => Promise<unknown>) => operation()),
   resolveGitOperationAvailability: jest.fn(() => ({ state: "available" })),
 }))
@@ -213,11 +216,11 @@ describe("useGitActions", () => {
     expect(useGitStore.getState().ops.stage).toBe(false)
   })
 
-  it("returns identityRequired to the commit UI without showing a generic failure toast", async () => {
-    commands.gitCommit.mockRejectedValue({
-      kind: "identityRequired",
-      detail: "Author identity unknown",
-    })
+  it.each([
+    ["identityRequired", "Author identity unknown"],
+    ["signingFailed", "gpg: no secret key"],
+  ])("leaves %s to the commit UI, without a generic failure toast", async (kind, detail) => {
+    commands.gitCommit.mockRejectedValue({ kind, detail })
     const { result } = renderHook(() => useGitActions(refresh))
 
     let failure: Awaited<ReturnType<typeof result.current.commit>> | undefined
@@ -225,10 +228,7 @@ describe("useGitActions", () => {
       failure = await result.current.commit("feat: identity")
     })
 
-    expect(failure?.error).toEqual({
-      kind: "identityRequired",
-      detail: "Author identity unknown",
-    })
+    expect(failure?.error).toEqual({ kind, detail })
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
 
@@ -434,6 +434,10 @@ describe("useGitActions", () => {
       await result.current.sequencerAbort()
       await result.current.interactiveRebase("base", [], { expected, expectedBase: "base-oid" })
       await result.current.dropRecovery("1")
+      await result.current.updateSubmodules(["lib"], "latest", { syncUrl: true })
+      await result.current.lfsInstall()
+      await result.current.lfsPull()
+      await result.current.lfsPull(["a.psd"])
     })
     expect(commands.gitCheckoutBranch.mock.calls).toEqual([
       ["/repo", "dev", { detach: undefined }],
@@ -464,6 +468,15 @@ describe("useGitActions", () => {
       expectedBase: "base-oid",
     })
     expect(commands.gitRecoveryDrop).toHaveBeenCalledWith("/repo", "1")
+    expect(commands.gitSubmoduleUpdate).toHaveBeenCalledWith("/repo", ["lib"], "latest", {
+      syncUrl: true,
+      operationId,
+    })
+    expect(commands.gitLfsInstall).toHaveBeenCalledWith("/repo")
+    expect(commands.gitLfsPull.mock.calls).toEqual([
+      ["/repo", { operationId }],
+      ["/repo", { paths: ["a.psd"], operationId }],
+    ])
   })
 
   it("discards what was shown and offers to put it back", async () => {

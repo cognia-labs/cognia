@@ -8,8 +8,8 @@
  *  - `SequencerBanner`: a merge, rebase, cherry-pick or revert stopped
  *    half-way. Continue and Abort are the only ways out, so they live on the
  *    notice itself rather than in a menu.
- *  - `NetworkOperationBanner`: a fetch, pull, push or sync that is taking a
- *    while. Says how far Git has got and offers to stop it.
+ *  - `NetworkOperationBanner`: a fetch, pull, push, sync or download that is
+ *    taking a while. Says how far Git has got and offers to stop it.
  *  - `StaleStatusBanner`: a refresh failed while an earlier snapshot is still
  *    on screen. The list below is honest about being old, with a retry.
  *  - `WriteUnavailableBanner`: this device can read the repository but not
@@ -194,7 +194,7 @@ export function SequencerBanner({
   )
 }
 
-const NETWORK_OPS = ["sync", "pull", "push", "fetch"] as const
+const NETWORK_OPS = ["sync", "pull", "push", "fetch", "submodule", "lfs"] as const
 type NetworkOp = (typeof NETWORK_OPS)[number]
 
 /** What Git says it is counting, as the key of our own word for it. */

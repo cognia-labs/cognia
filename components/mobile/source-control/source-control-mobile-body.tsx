@@ -32,7 +32,8 @@
  *  - the conflict resolver for a conflicted file, not a plain diff of it;
  *  - pull (honouring the pull-rebase preference), push, or publish when the
  *    branch has no upstream yet, each carrying its count and its busy state;
- *  - Sync, the Timeline and Stashes behind a "more" menu. The timeline and
+ *  - Sync, the Timeline, Stashes, what can be brought back, submodules, large
+ *    files and the commit identity behind a "more" menu. The timeline and
  *    stash sheets are `w-full` below 640px, i.e. full-screen here, and the
  *    timeline hides its graph view, which has no width to draw in. A picked
  *    commit closes the timeline and opens in a drawer, never behind it.
@@ -53,13 +54,16 @@ import {
   ArchiveRestoreIcon,
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
+  FolderGitIcon,
   FolderOpenIcon,
   GitBranchIcon,
   HistoryIcon,
   MoreHorizontalIcon,
+  PackageIcon,
   RefreshCwIcon,
   SparklesIcon,
   UploadCloudIcon,
+  UserRoundCheckIcon,
 } from "lucide-react"
 
 import { AgentChangesView } from "@/components/source-control/agent-changes/agent-changes-view"
@@ -70,6 +74,8 @@ import { CommitBox } from "@/components/source-control/commit-box"
 import { CommitDetail } from "@/components/source-control/commit-detail"
 import { ConflictResolver } from "@/components/source-control/conflict-resolver"
 import { DiffPane } from "@/components/source-control/diff-pane"
+import { IdentityPanel } from "@/components/source-control/identity-panel"
+import { LfsPanel } from "@/components/source-control/lfs-panel"
 import { MultiCommitDialog } from "@/components/source-control/multi-commit-dialog"
 import { PullRequestView } from "@/components/source-control/pull-request/pull-request-view"
 import { RecoveryPanel } from "@/components/source-control/recovery-panel"
@@ -82,6 +88,7 @@ import {
   StaleStatusBanner,
   WriteUnavailableBanner,
 } from "@/components/source-control/status-banners"
+import { SubmodulePanel } from "@/components/source-control/submodule-panel"
 import { TimelineView } from "@/components/source-control/timeline-view"
 import { PullToRefresh } from "@/components/interactions/pull-to-refresh"
 import { ResponsiveDetailSheet } from "@/components/shared/responsive-detail-sheet"
@@ -183,6 +190,9 @@ export function SourceControlMobileBody({
   const [historyPath, setHistoryPath] = useState<string | null>(null)
   const [stashOpen, setStashOpen] = useState(false)
   const [recoveryOpen, setRecoveryOpen] = useState(false)
+  const [submodulesOpen, setSubmodulesOpen] = useState(false)
+  const [lfsOpen, setLfsOpen] = useState(false)
+  const [identityOpen, setIdentityOpen] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
 
   // Hooks before the early returns below.
@@ -480,6 +490,42 @@ export function SourceControlMobileBody({
               <ArchiveRestoreIcon className="size-4" />
               {t("recovery.title")}
             </DropdownMenuItem>
+            <DropdownMenuItem
+              className="min-h-11"
+              disabled={!can("git_submodules")}
+              onSelect={(e) => {
+                e.preventDefault()
+                setSubmodulesOpen(true)
+              }}
+              data-testid="sc-mobile-submodules"
+            >
+              <FolderGitIcon className="size-4" />
+              {t("submodules.title")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="min-h-11"
+              disabled={!can("git_lfs_status")}
+              onSelect={(e) => {
+                e.preventDefault()
+                setLfsOpen(true)
+              }}
+              data-testid="sc-mobile-lfs"
+            >
+              <PackageIcon className="size-4" />
+              {t("lfs.title")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="min-h-11"
+              disabled={!can("git_identity_report")}
+              onSelect={(e) => {
+                e.preventDefault()
+                setIdentityOpen(true)
+              }}
+              data-testid="sc-mobile-identity"
+            >
+              <UserRoundCheckIcon className="size-4" />
+              {t("identity.panel.title")}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
@@ -681,6 +727,14 @@ export function SourceControlMobileBody({
           setCommitOpen(true)
         }}
       />
+      <SubmodulePanel
+        open={submodulesOpen}
+        onOpenChange={setSubmodulesOpen}
+        rootDir={rootDir}
+        actions={actions}
+      />
+      <LfsPanel open={lfsOpen} onOpenChange={setLfsOpen} rootDir={rootDir} actions={actions} />
+      <IdentityPanel open={identityOpen} onOpenChange={setIdentityOpen} rootDir={rootDir} />
       <StashPanel
         open={stashOpen}
         onOpenChange={setStashOpen}

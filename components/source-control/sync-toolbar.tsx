@@ -29,19 +29,22 @@ import {
   ChevronDownIcon,
   CloudDownloadIcon,
   CloudIcon,
-  GitCompareIcon,
+  FolderGitIcon,
   GitBranchPlusIcon,
+  GitCompareIcon,
   GitMergeIcon,
   HistoryIcon,
   LayersIcon,
-  Undo2Icon,
   MoreHorizontalIcon,
+  PackageIcon,
   RefreshCwIcon,
   ScissorsIcon,
   TagIcon,
   Trash2Icon,
   TriangleAlertIcon,
+  Undo2Icon,
   UploadCloudIcon,
+  UserRoundCheckIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ButtonGroup } from "@/components/ui/button-group"
@@ -95,6 +98,9 @@ interface SyncToolbarProps {
   onOpenWorktrees?: () => void
   onOpenStacks?: () => void
   onOpenRecovery?: () => void
+  onOpenSubmodules?: () => void
+  onOpenLfs?: () => void
+  onOpenIdentity?: () => void
   onRefresh: () => void
   /** What is synced (the branch), joined to the front of the sync button. */
   lead?: ReactNode
@@ -128,6 +134,9 @@ export function SyncToolbar({
   onOpenWorktrees = () => {},
   onOpenStacks = () => {},
   onOpenRecovery = () => {},
+  onOpenSubmodules = () => {},
+  onOpenLfs = () => {},
+  onOpenIdentity = () => {},
   onRefresh,
   lead,
   dense = false,
@@ -470,6 +479,39 @@ export function SyncToolbar({
             >
               <ArchiveRestoreIcon className="size-3.5" />
               {t("recovery.title")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!can("git_submodules")}
+              onSelect={(e) => {
+                e.preventDefault()
+                onOpenSubmodules()
+              }}
+              data-testid="more-submodules"
+            >
+              <FolderGitIcon className="size-3.5" />
+              {t("submodules.title")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!can("git_lfs_status")}
+              onSelect={(e) => {
+                e.preventDefault()
+                onOpenLfs()
+              }}
+              data-testid="more-lfs"
+            >
+              <PackageIcon className="size-3.5" />
+              {t("lfs.title")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!can("git_identity_report")}
+              onSelect={(e) => {
+                e.preventDefault()
+                onOpenIdentity()
+              }}
+              data-testid="more-identity"
+            >
+              <UserRoundCheckIcon className="size-3.5" />
+              {t("identity.panel.title")}
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />

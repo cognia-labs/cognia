@@ -64,7 +64,9 @@ import { CompareRefsSheet } from "./compare-refs-sheet"
 import { ConflictResolver } from "./conflict-resolver"
 import { BlameView } from "./blame-view"
 import { DiffPane } from "./diff-pane"
+import { IdentityPanel } from "./identity-panel"
 import { InteractiveRebaseDialog } from "./interactive-rebase-dialog"
+import { LfsPanel } from "./lfs-panel"
 import { RemotePanel } from "./remote-panel"
 import { RestoreDialog, type RestoreTarget } from "./restore-dialog"
 import { PanelRootChip } from "@/components/workspace/panel-root-chip"
@@ -81,6 +83,7 @@ import {
   StaleStatusBanner,
   WriteUnavailableBanner,
 } from "./status-banners"
+import { SubmodulePanel } from "./submodule-panel"
 import { SyncToolbar } from "./sync-toolbar"
 import { TagPanel } from "./tag-panel"
 import { PullRequestView } from "./pull-request/pull-request-view"
@@ -177,6 +180,9 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
   const [remoteOpen, setRemoteOpen] = useState(false)
   const [tagOpen, setTagOpen] = useState(false)
   const [recoveryOpen, setRecoveryOpen] = useState(false)
+  const [submodulesOpen, setSubmodulesOpen] = useState(false)
+  const [lfsOpen, setLfsOpen] = useState(false)
+  const [identityOpen, setIdentityOpen] = useState(false)
   const [compareOpen, setCompareOpen] = useState(false)
   const [worktreesOpen, setWorktreesOpen] = useState(false)
   const [blameTarget, setBlameTarget] = useState<{ path: string; rev?: string } | null>(null)
@@ -459,6 +465,9 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
             onOpenRemotes={() => setRemoteOpen(true)}
             onOpenTags={() => setTagOpen(true)}
             onOpenRecovery={() => setRecoveryOpen(true)}
+            onOpenSubmodules={() => setSubmodulesOpen(true)}
+            onOpenLfs={() => setLfsOpen(true)}
+            onOpenIdentity={() => setIdentityOpen(true)}
             onOpenCompare={() => setCompareOpen(true)}
             onOpenWorktrees={() => setWorktreesOpen(true)}
             onOpenStacks={() => setStacksOpen(true)}
@@ -729,6 +738,14 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
           setRecoveryOpen(false)
         }}
       />
+      <SubmodulePanel
+        open={submodulesOpen}
+        onOpenChange={setSubmodulesOpen}
+        rootDir={rootDir}
+        actions={actions}
+      />
+      <LfsPanel open={lfsOpen} onOpenChange={setLfsOpen} rootDir={rootDir} actions={actions} />
+      <IdentityPanel open={identityOpen} onOpenChange={setIdentityOpen} rootDir={rootDir} />
       <TagPanel open={tagOpen} onOpenChange={setTagOpen} rootDir={rootDir} actions={actions} />
       <CompareRefsSheet open={compareOpen} onOpenChange={setCompareOpen} rootDir={rootDir} />
       <WorktreePanel

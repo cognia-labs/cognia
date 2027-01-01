@@ -31,6 +31,8 @@ import {
   gitFetch,
   gitIgnoreAdd,
   gitInit,
+  gitLfsInstall,
+  gitLfsPull,
   gitMerge,
   gitMergeAbort,
   gitOperationCancel,
@@ -58,6 +60,7 @@ import {
   gitUnstage,
   runGitUserAction,
   type GitRestoreTarget,
+  gitSubmoduleUpdate,
 } from "@/lib/git/commands"
 import { pushCommit } from "@/lib/git/push-commit"
 import { repoFolderName } from "@/lib/git/repo-label"
@@ -76,6 +79,7 @@ import {
   type GitRecoveryRestoreOutcome,
   type GitResetMode,
   type RebaseTodoEntry,
+  type GitSubmoduleUpdateTo,
 } from "@cognia/plugin-contract/types/git/index"
 import { useGitStore, type GitOp } from "@/stores/git/git-store"
 
@@ -209,6 +213,15 @@ export interface UseGitActionsResult {
     entries: RebaseTodoEntry[],
     options?: { expected?: GitHeadExpectation; expectedBase?: string; expectedRootDir?: string }
   ) => Promise<GitActionResult>
+  /** Check out another commit in submodules; `syncUrl` takes over the url `.gitmodules` names. */
+  updateSubmodules: (
+    paths: string[],
+    to: GitSubmoduleUpdateTo,
+    options?: { syncUrl?: boolean }
+  ) => Promise<GitActionResult>
+  lfsInstall: () => Promise<GitActionResult>
+  /** Download the content of these files, or of all without `paths`. */
+  lfsPull: (paths?: string[]) => Promise<GitActionResult>
 }
 
 /**
@@ -436,15 +449,21 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
       dropRecovery: (id) =>
         run("discard", "git_recovery_drop", (root) => gitRecoveryDrop(root, id)),
       commit: (message, options) =>
-        runWithValue("commit", "git_commit", (root) =>
-          gitCommit(
-            root,
-            message,
-            options?.amend ?? false,
-            options?.signoff ?? false,
-            options?.expected,
-            options?.paths
-          )
+        runWithValue(
+          "commit",
+          "git_commit",
+          (root) =>
+            gitCommit(
+              root,
+              message,
+              options?.amend ?? false,
+              options?.signoff ?? false,
+              options?.expected,
+              options?.paths
+            ),
+          undefined,
+          // Opens what can be done about it, with what git said on it.
+          "signingFailed"
         ),
       checkout: (name, options) =>
         run(
@@ -570,6 +589,15 @@ export function useGitActions(refresh: () => Promise<void>): UseGitActionsResult
               expectedBase: options?.expectedBase,
             }),
           options?.expectedRootDir
+        ),
+      updateSubmodules: (paths, to, options) =>
+        run("submodule", "git_submodule_update", (root, operationId) =>
+          gitSubmoduleUpdate(root, paths, to, { ...options, operationId })
+        ),
+      lfsInstall: () => run("lfs", "git_lfs_install", (root) => gitLfsInstall(root)),
+      lfsPull: (paths) =>
+        run("lfs", "git_lfs_pull", (root, operationId) =>
+          gitLfsPull(root, { ...(paths ? { paths } : {}), operationId })
         ),
     }
   }, [ask, run, runWithValue, can, rootDir, t])

@@ -95,6 +95,20 @@ jest.mock("./diff-viewer", () => ({
   DiffLoading: () => <div data-testid="diff-loading-stub" />,
 }))
 
+jest.mock("./submodule-change", () => ({
+  SubmoduleChange: ({ path, leading }: { path: string; leading?: React.ReactNode }) => (
+    <div data-testid="submodule-change-stub">
+      {path}
+      {leading}
+    </div>
+  ),
+}))
+jest.mock("./lfs-notice", () => ({
+  LfsNotice: ({ change }: { change: { before: number | null; after: number | null } }) => (
+    <div data-testid="lfs-notice-stub">{`${change.before}>${change.after}`}</div>
+  ),
+}))
+
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { gitDiffFile } from "@/lib/git/commands"
@@ -122,6 +136,8 @@ function makeActions() {
     unstage: jest.fn().mockResolvedValue(undefined),
     discard: jest.fn().mockResolvedValue(null),
     previewDiscard: jest.fn(),
+    updateSubmodules: jest.fn().mockResolvedValue(undefined),
+    lfsPull: jest.fn().mockResolvedValue(undefined),
   }
 }
 
@@ -872,5 +888,53 @@ describe("DiffPane editing and whole-file loading", () => {
     render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={makeActions()} />)
     await screen.findByTestId("diff-viewer-stub")
     expect(screen.queryByTestId("stub-load-omitted")).toBeNull()
+  })
+})
+
+describe("what is not an ordinary file", () => {
+  const submodule = { commitChanged: true, modified: false, untracked: false }
+
+  it("shows a submodule's commits, and reads no file", () => {
+    act(() =>
+      useGitStore.setState({
+        rootDir: "/r",
+        status: { changes: [{ path: "vendor/lib", submodule }], staged: [], merge: [] } as never,
+      })
+    )
+    render(
+      <DiffPane
+        rootDir="/r"
+        path="vendor/lib"
+        staged={false}
+        actions={makeActions()}
+        leading={<button data-testid="leading" />}
+      />
+    )
+    expect(screen.getByTestId("submodule-change-stub")).toHaveTextContent("vendor/lib")
+    expect(screen.getByTestId("leading")).toBeInTheDocument()
+    expect(gitDiffFileMock).not.toHaveBeenCalled()
+    act(() => useGitStore.getState().reset())
+  })
+
+  it("says above the three lines of a pointer that they stand for a large file", async () => {
+    const line = (kind: string, content: string) => ({ kind, content })
+    gitDiffFileMock.mockResolvedValue({
+      path: "a.psd",
+      oldContent: "",
+      newContent: "",
+      hunks: [
+        {
+          ...hunk,
+          lines: [
+            line("context", "version https://git-lfs.github.com/spec/v1"),
+            line("del", "size 1"),
+            line("add", "size 2"),
+          ],
+        },
+      ],
+      isBinary: false,
+    })
+    render(<DiffPane rootDir="/r" path="a.psd" staged={false} actions={makeActions()} />)
+    expect(await screen.findByTestId("lfs-notice-stub")).toHaveTextContent("1>2")
   })
 })

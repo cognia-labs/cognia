@@ -72506,17 +72506,72 @@
       "staged": "Staged"
     },
     "identity": {
+      "author": {
+        "change": "Change",
+        "committer": "Committer, set apart from the author",
+        "noEmail": "No email is set. Git refuses to commit without one.",
+        "noName": "No name is set. Git refuses to commit without one.",
+        "title": "Author"
+      },
+      "changeDescription": "The name and email Git writes into new commits. Earlier commits keep theirs.",
       "description": "Git needs a name and email before it can create this commit. Save them and the commit will be retried automatically.",
       "emailLabel": "Email",
       "emailPlaceholder": "developer@example.com",
       "globalDescription": "Use this identity as the default for repositories on this device.",
       "globalLabel": "Apply globally",
+      "hiddenValue": "Set outside this repository",
       "loadFailed": "Failed to load Git identity",
       "nameLabel": "Name",
       "namePlaceholder": "Cognia Developer",
+      "panel": {
+        "description": "Who your commits are from, how that is proven, and as whom they are pushed.",
+        "title": "Commit identity"
+      },
+      "push": {
+        "allowed": "A push would be accepted.",
+        "asUser": "The address names the user {user}.",
+        "behind": "Access works, but the remote has commits this branch does not.",
+        "check": "Check access",
+        "embedded": "Over HTTPS. The address itself carries a password or token, which everyone who can read the configuration can read too.",
+        "helpers": "Over HTTPS. The sign-in comes from: {helpers}.",
+        "local": "A folder on this machine.",
+        "noHelper": "Over HTTPS, and no credential helper is set, so Git has nowhere to get a sign-in from.",
+        "none": "This repository has no remote.",
+        "refused": "The remote refused: {error}",
+        "ssh": "Over SSH as {user}, with the key your SSH agent or configuration picks.",
+        "title": "Pushing",
+        "upToDate": "Access works. There is nothing to push."
+      },
+      "save": "Save",
       "saveAndRetry": "Save and Retry Commit",
       "saveFailed": "Failed to save Git identity",
       "saving": "Saving…",
+      "scope": {
+        "command": "by Cognia",
+        "environment": "by the environment",
+        "global": "for your account",
+        "local": "in this repository",
+        "system": "for this machine",
+        "worktree": "in this worktree"
+      },
+      "signing": {
+        "commitAgain": "Commit again",
+        "commitFailed": "The commit was not made, because it could not be signed.",
+        "defaultKey": "No key is named. The one that fits the committer's email is used.",
+        "keyFileMissing": "That key file does not exist. Point user.signingKey to one that does.",
+        "noAllowedSigners": "SSH signatures can be made here but not attributed to anybody: gpg.ssh.allowedSignersFile is not set.",
+        "noSshKey": "No key is named. Git asks gpg.ssh.defaultKeyCommand for one.",
+        "off": "Commits are not signed",
+        "on": "Commits are signed with {format}",
+        "test": "Try it",
+        "testDone": "Signing works:",
+        "testFailed": "Signing failed: {error}",
+        "title": "Signature"
+      },
+      "signoff": {
+        "description": "The line \"Signed-off-by\" is text in the message with the author's name. It proves nothing and is separate from the signature. Turn it on in the menu of the commit button.",
+        "title": "Sign-off"
+      },
       "title": "Set Git Identity"
     },
     "irebase": {
@@ -72538,6 +72593,31 @@
       "rewordPlaceholder": "New commit message",
       "rewordRequired": "Give every reworded commit a message.",
       "title": "Interactive rebase"
+    },
+    "lfs": {
+      "absent": "{count} of {total, plural, one {# file} other {# files}} not on this machine ({size}).",
+      "added": "A large file kept by Git LFS, {size}. Below is its pointer.",
+      "allHere": "{count, plural, one {The file is} other {All # files are}} on this machine.",
+      "changed": "A large file kept by Git LFS: {before} before, {after} now. Below is its pointer.",
+      "description": "Files kept by Git LFS. The repository holds a small pointer, the content is downloaded when needed.",
+      "download": "Download",
+      "downloadAll": "Download all",
+      "downloadFile": "Download {path}",
+      "isMissing": "Its content is not on this machine.",
+      "isNotCheckedOut": "Its content is downloaded but not in the working tree.",
+      "more": "and {count, plural, one {# more} other {# more}}",
+      "noClient": "Git LFS is not installed on this machine, so the content cannot be downloaded. Get it from",
+      "none": "Git LFS keeps no files in this repository.",
+      "notSetUp": "Git LFS is installed but not set up in this repository. Checkouts leave pointers behind.",
+      "removed": "A large file kept by Git LFS, {size}, was removed. Below is its pointer.",
+      "setUp": "Set it up",
+      "state": {
+        "deleted": "Deleted",
+        "missing": "Not downloaded",
+        "notAPointer": "Committed in full",
+        "notCheckedOut": "Downloaded, not checked out"
+      },
+      "title": "Large files"
     },
     "lines": {
       "added": "Added line {line}: {text}",
@@ -72923,6 +73003,26 @@
       "rebaseOnto": "Rebase current branch onto this",
       "revert": "Revert this commit"
     },
+    "signature": {
+      "bad": "Signature does not match",
+      "badBy": "Signature of {signer} does not match",
+      "expired": "Signed with a key that has expired",
+      "expiredBy": "Signed by {signer}, key expired",
+      "format": {
+        "openpgp": "GPG",
+        "ssh": "SSH",
+        "x509": "X.509"
+      },
+      "good": "Signed",
+      "goodBy": "Signed by {signer}",
+      "none": "Not signed",
+      "revoked": "Signed with a revoked key",
+      "revokedBy": "Signed by {signer}, key revoked",
+      "untrusted": "Signed, key not trusted here",
+      "untrustedBy": "Signed by {signer}, not trusted here",
+      "unverifiable": "Signed, cannot be checked here",
+      "unverifiableBy": "Signed with {signer}, cannot be checked here"
+    },
     "stacks": {
       "branch": "Branch",
       "checkedOutAt": "checked out at {path}",
@@ -73071,6 +73171,32 @@
     "statusBar": {
       "openSourceControl": "Open Source Control"
     },
+    "submodules": {
+      "asRecorded": "At {commit}, as recorded here.",
+      "backToRecorded": "Back to the recorded commit",
+      "checkOut": "Check out",
+      "description": "Each one is a repository of its own. This repository only records which commit of it belongs here.",
+      "edited": "{count, plural, one {# file was} other {# files were}} changed inside. They are committed there, not here.",
+      "gone": "This submodule is not in the repository any more.",
+      "latest": "Newest commit",
+      "latestOf": "Newest of {branch}",
+      "moved": "{recorded} is recorded, {checkedOut} is checked out.",
+      "none": "This repository has no submodules.",
+      "notCheckedOut": "Not checked out. {commit} is recorded here.",
+      "open": "Open",
+      "pointerAhead": "{count, plural, one {# commit} other {# commits}} newer than recorded:",
+      "pointerBehind": "{count, plural, one {# commit} other {# commits}} older than recorded. Without:",
+      "pointerDiverged": "{ahead} newer and {behind} older than recorded. New:",
+      "pointerUnknown": "One of the two commits is not here, so they cannot be compared. Fetch in the submodule first.",
+      "row": {
+        "commit": "Another commit",
+        "edited": "Edited inside"
+      },
+      "stage": "Stage this commit",
+      "title": "Submodules",
+      "urlChanged": "The repository now names another address for it: {url}",
+      "useUrl": "Use it"
+    },
     "sync": {
       "activity": {
         "compressing": "Compressing objects",
@@ -73101,8 +73227,10 @@
       "progress": "{activity} · {percent}%",
       "running": {
         "fetch": "Fetching…",
+        "lfs": "Downloading large files…",
         "pull": "Pulling…",
         "push": "Pushing…",
+        "submodule": "Updating submodules…",
         "sync": "Syncing…"
       },
       "stop": "Stop",

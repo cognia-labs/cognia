@@ -152,18 +152,33 @@ pub struct DiscardOutcome {
 
 /// List what discarding `paths` — or, with `None`, every working-tree change —
 /// would touch.
+///
+/// A submodule is a repository of its own, and putting its row back does not
+/// change a file in it. So it is no part of everything, and refused by name:
+/// another commit is checked out with [`super::submodule::update`], and edits
+/// inside are discarded there.
 pub fn discard_preview(repo_path: &str, paths: Option<&[String]>) -> Result<DiscardPreview> {
     let repo = open_repo(repo_path)?;
+    let index = repo.index()?;
+    let everything = paths.is_none();
     let paths: Vec<String> = match paths {
         Some(paths) => paths.to_vec(),
         None => super::status::working_tree_paths(&repo)?,
     };
-    let index = repo.index()?;
     let mut targets = Vec::with_capacity(paths.len());
     for path in paths {
         let full = safe_workdir_path(&repo, &path)?;
+        let entry = index.get_path(Path::new(&path), 0);
+        if (entry.as_ref()).is_some_and(|entry| entry.mode == u32::from(git2::FileMode::Commit)) {
+            if everything {
+                continue;
+            }
+            return Err(GitError::InvalidArgument(
+                format!("{path} is a submodule; discard its changes inside it").into(),
+            ));
+        }
         targets.push(DiscardTarget {
-            tracked: index.get_path(Path::new(&path), 0).is_some(),
+            tracked: entry.is_some(),
             stamp: file_stamp(&full)?,
             path,
         });

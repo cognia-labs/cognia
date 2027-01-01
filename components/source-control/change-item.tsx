@@ -10,7 +10,7 @@
  */
 
 import { useTranslations } from "next-intl"
-import { MinusIcon, PlusIcon, Undo2Icon } from "lucide-react"
+import { FolderGitIcon, MinusIcon, PlusIcon, Undo2Icon } from "lucide-react"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -104,7 +104,11 @@ export function ChangeItem({
               "bg-accent before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary"
           )}
         >
-          <FileTypeIcon path={change.path} className="size-4 shrink-0" />
+          {change.submodule ? (
+            <FolderGitIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          ) : (
+            <FileTypeIcon path={change.path} className="size-4 shrink-0" />
+          )}
           <span
             className="flex min-w-0 flex-1 items-baseline gap-1.5"
             title={change.origPath ? `${change.origPath} → ${change.path}` : change.path}
@@ -127,6 +131,22 @@ export function ChangeItem({
             {dir && (
               <span className="min-w-0 shrink-[100] truncate text-[11px] text-muted-foreground">
                 {dir}
+              </span>
+            )}
+            {change.submodule && (
+              <span
+                className="min-w-0 shrink-[10] truncate text-[11px] text-muted-foreground"
+                data-testid={`submodule-label-${change.path}`}
+              >
+                {/* Committed in two different places, so never one word for both. */}
+                {[
+                  change.submodule.commitChanged ? t("submodules.row.commit") : null,
+                  change.submodule.modified || change.submodule.untracked
+                    ? t("submodules.row.edited")
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </span>
             )}
           </span>

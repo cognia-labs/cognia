@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button"
 import { gitDiffFile } from "@/lib/git/commands"
 import { hunkStats } from "@/lib/git/diff-presentation"
 import { isWholeHunk } from "@/lib/git/hunk-review"
+import { lfsPointerChange } from "@/lib/git/lfs"
 import { notifyProjectFileSaved } from "@/lib/files/project-editor-bridge"
 import { joinProjectPath } from "@/hooks/codeserver/use-code-server-project-opener"
 import { hasWorkspaceFsBackend } from "@/lib/files/workspace-backend"
@@ -65,6 +66,8 @@ import { sendHunkToChatAction, type DiffChatPayload } from "./hunk-actions"
 import { canPickLines, LineStageDialog } from "./line-stage-dialog"
 import { FileIdentity } from "./file-identity"
 import { HunkReviewList } from "./hunk-review-list"
+import { LfsNotice } from "./lfs-notice"
+import { SubmoduleChange } from "./submodule-change"
 import { AiExplainPopover } from "./ai-explain-popover"
 import { useDiscardFlow, type DiscardActions } from "./use-discard-flow"
 import { ReadError } from "./read-error"
@@ -77,6 +80,7 @@ interface DiffPaneProps {
     stage: (paths: string[], patch?: string) => Promise<GitActionResult | void>
     unstage: (paths: string[], patch?: string) => Promise<GitActionResult | void>
   } & DiscardActions &
+    Pick<UseGitActionsResult, "updateSubmodules" | "lfsPull"> &
     Partial<Pick<UseGitActionsResult, "can">>
   density?: "compact" | "touch"
   /**
@@ -113,7 +117,20 @@ interface DiffPaneProps {
   editable?: boolean
 }
 
-export function DiffPane({
+export function DiffPane(props: DiffPaneProps) {
+  const { rootDir, path, staged, actions, leading } = props
+  const submodule = useGitStore((s) => {
+    const rows = staged ? s.status?.staged : s.status?.changes
+    return rows?.find((row) => row.path === path)?.submodule !== undefined
+  })
+  return submodule ? (
+    <SubmoduleChange rootDir={rootDir} path={path} actions={actions} leading={leading} />
+  ) : (
+    <FileDiffPane {...props} />
+  )
+}
+
+function FileDiffPane({
   rootDir,
   path,
   staged,
@@ -337,6 +354,7 @@ export function DiffPane({
     () => (diff && !diff.isBinary && !diff.hunksTruncated ? hunkStats(diff.hunks) : null),
     [diff]
   )
+  const lfsChange = useMemo(() => (diff ? lfsPointerChange(diff) : null), [diff])
   const touch = density === "touch"
   // Words only once the row has room for them after the file's name.
   const labelClass = "hidden @2xl/diff:inline"
@@ -384,6 +402,9 @@ export function DiffPane({
             testId="diff-stale-error"
           />
         </div>
+      ) : null}
+      {lfsChange ? (
+        <LfsNotice rootDir={rootDir} path={path} change={lfsChange} actions={actions} />
       ) : null}
       <div className="relative min-h-0 flex-1">
         {viewerDiff && (

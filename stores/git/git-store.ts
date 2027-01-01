@@ -58,6 +58,8 @@ export type GitOp =
   | "reset"
   | "sequence"
   | "ignore"
+  | "submodule"
+  | "lfs"
 
 /** One operation that has started and not finished, on the repository it runs in. */
 export interface RunningGitOp {
@@ -151,6 +153,8 @@ function opsFor(rootDir: string | null, running: readonly RunningGitOp[]): Recor
     reset: false,
     sequence: false,
     ignore: false,
+    submodule: false,
+    lfs: false,
   }
   for (const entry of running) if (entry.rootDir === rootDir) ops[entry.op] = true
   return ops

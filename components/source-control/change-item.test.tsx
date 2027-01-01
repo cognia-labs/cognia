@@ -36,6 +36,21 @@ describe("ChangeItem", () => {
     expect(screen.getByTitle("src/app/old-name.tsx → src/app/new-name.tsx")).toBeInTheDocument()
   })
 
+  it.each([
+    [{ commitChanged: true, modified: false, untracked: false }, "Another commit"],
+    [{ commitChanged: false, modified: false, untracked: true }, "Edited inside"],
+    [{ commitChanged: true, modified: true, untracked: false }, "Another commit · Edited inside"],
+  ])("says what of a submodule changed: %o", (submodule, label) => {
+    render(
+      <ChangeItem
+        change={{ ...change, path: "vendor/lib", submodule }}
+        selected={false}
+        onSelect={() => {}}
+      />
+    )
+    expect(screen.getByTestId("submodule-label-vendor/lib")).toHaveTextContent(label)
+  })
+
   it("selects on click", () => {
     const onSelect = jest.fn()
     render(<ChangeItem change={change} selected={false} onSelect={onSelect} />)

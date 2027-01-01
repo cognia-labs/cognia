@@ -112,6 +112,9 @@ function makeActions(): UseGitActionsResult {
     stashDrop: jest.fn(),
     resolveConflict: jest.fn(),
     merge: jest.fn(),
+    updateSubmodules: jest.fn(),
+    lfsInstall: jest.fn(),
+    lfsPull: jest.fn(),
     ignorePath: jest.fn().mockResolvedValue(undefined),
     mergeAbort: jest.fn(),
     remoteAdd: jest.fn().mockResolvedValue(undefined),
@@ -235,6 +238,51 @@ describe("ChangesView", () => {
     fireEvent.contextMenu(screen.getByTestId("change-item-tmp.log"))
     fireEvent.click(await screen.findByTestId("gitignore-tmp.log"))
     expect(actions.ignorePath).toHaveBeenCalledWith("tmp.log")
+  })
+
+  it("does nothing to a submodule that is only meant for files", async () => {
+    const actions = makeActions()
+    const submodule = { commitChanged: true, modified: true, untracked: false }
+    render(
+      <ChangesView
+        rootDir="/r"
+        status={{
+          ...status,
+          changes: [
+            ...status.changes,
+            {
+              path: "vendor/lib",
+              origPath: null,
+              status: "modified",
+              staged: false,
+              group: "changes",
+              submodule,
+            },
+          ],
+        }}
+        actions={actions}
+        committing={false}
+        selectedPath={null}
+        onSelectFile={() => {}}
+        onViewHistory={() => {}}
+        onViewBlame={() => {}}
+        onRestore={() => {}}
+      />
+    )
+    expect(screen.getByTestId("stage-vendor/lib")).toBeInTheDocument()
+    expect(screen.queryByTestId("discard-vendor/lib")).not.toBeInTheDocument()
+    fireEvent.contextMenu(screen.getByTestId("change-item-vendor/lib"))
+    expect(await screen.findByText("View File History")).toBeInTheDocument()
+    expect(screen.queryByTestId("blame-vendor/lib")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("restore-vendor/lib")).not.toBeInTheDocument()
+
+    // Staging all takes its commit; discarding all leaves its folder alone.
+    fireEvent.click(screen.getByTestId("group-action-changes-stage-all"))
+    expect(actions.stage).toHaveBeenCalledWith(["work.ts", "vendor/lib"])
+    await act(
+      async () => void fireEvent.click(screen.getByTestId("group-action-changes-discard-all"))
+    )
+    expect(actions.previewDiscard).toHaveBeenCalledWith(["work.ts"])
   })
 
   it("selects a file with the correct staged flag", () => {

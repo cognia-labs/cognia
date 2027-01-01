@@ -339,7 +339,62 @@
     "saveAndRetry": "Save and Retry Commit",
     "saveFailed": "Failed to save Git identity",
     "saving": "Saving…",
-    "title": "Set Git Identity"
+    "title": "Set Git Identity",
+    "changeDescription": "The name and email Git writes into new commits. Earlier commits keep theirs.",
+    "save": "Save",
+    "hiddenValue": "Set outside this repository",
+    "scope": {
+      "system": "for this machine",
+      "global": "for your account",
+      "local": "in this repository",
+      "worktree": "in this worktree",
+      "command": "by Cognia",
+      "environment": "by the environment"
+    },
+    "panel": {
+      "title": "Commit identity",
+      "description": "Who your commits are from, how that is proven, and as whom they are pushed."
+    },
+    "author": {
+      "title": "Author",
+      "change": "Change",
+      "noName": "No name is set. Git refuses to commit without one.",
+      "noEmail": "No email is set. Git refuses to commit without one.",
+      "committer": "Committer, set apart from the author"
+    },
+    "signing": {
+      "title": "Signature",
+      "on": "Commits are signed with {format}",
+      "off": "Commits are not signed",
+      "test": "Try it",
+      "testDone": "Signing works:",
+      "testFailed": "Signing failed: {error}",
+      "keyFileMissing": "That key file does not exist. Point user.signingKey to one that does.",
+      "noSshKey": "No key is named. Git asks gpg.ssh.defaultKeyCommand for one.",
+      "defaultKey": "No key is named. The one that fits the committer's email is used.",
+      "noAllowedSigners": "SSH signatures can be made here but not attributed to anybody: gpg.ssh.allowedSignersFile is not set.",
+      "commitFailed": "The commit was not made, because it could not be signed.",
+      "commitAgain": "Commit again"
+    },
+    "signoff": {
+      "title": "Sign-off",
+      "description": "The line \"Signed-off-by\" is text in the message with the author's name. It proves nothing and is separate from the signature. Turn it on in the menu of the commit button."
+    },
+    "push": {
+      "title": "Pushing",
+      "none": "This repository has no remote.",
+      "check": "Check access",
+      "ssh": "Over SSH as {user}, with the key your SSH agent or configuration picks.",
+      "helpers": "Over HTTPS. The sign-in comes from: {helpers}.",
+      "noHelper": "Over HTTPS, and no credential helper is set, so Git has nowhere to get a sign-in from.",
+      "embedded": "Over HTTPS. The address itself carries a password or token, which everyone who can read the configuration can read too.",
+      "asUser": "The address names the user {user}.",
+      "local": "A folder on this machine.",
+      "allowed": "A push would be accepted.",
+      "upToDate": "Access works. There is nothing to push.",
+      "behind": "Access works, but the remote has commits this branch does not.",
+      "refused": "The remote refused: {error}"
+    }
   },
   "irebase": {
     "action": {
@@ -777,7 +832,9 @@
       "fetch": "Fetching…",
       "pull": "Pulling…",
       "push": "Pushing…",
-      "sync": "Syncing…"
+      "sync": "Syncing…",
+      "submodule": "Updating submodules…",
+      "lfs": "Downloading large files…"
     },
     "progress": "{activity} · {percent}%",
     "activity": {
@@ -994,6 +1051,77 @@
       "ready": "The pull request is still a draft: {error}",
       "enqueue": "It was not added to the merge queue: {error}",
       "dequeue": "It is still in the merge queue: {error}"
+    }
+  },
+  "submodules": {
+    "title": "Submodules",
+    "description": "Each one is a repository of its own. This repository only records which commit of it belongs here.",
+    "none": "This repository has no submodules.",
+    "gone": "This submodule is not in the repository any more.",
+    "row": {
+      "commit": "Another commit",
+      "edited": "Edited inside"
+    },
+    "asRecorded": "At {commit}, as recorded here.",
+    "notCheckedOut": "Not checked out. {commit} is recorded here.",
+    "moved": "{recorded} is recorded, {checkedOut} is checked out.",
+    "pointerAhead": "{count, plural, one {# commit} other {# commits}} newer than recorded:",
+    "pointerBehind": "{count, plural, one {# commit} other {# commits}} older than recorded. Without:",
+    "pointerDiverged": "{ahead} newer and {behind} older than recorded. New:",
+    "pointerUnknown": "One of the two commits is not here, so they cannot be compared. Fetch in the submodule first.",
+    "edited": "{count, plural, one {# file was} other {# files were}} changed inside. They are committed there, not here.",
+    "urlChanged": "The repository now names another address for it: {url}",
+    "useUrl": "Use it",
+    "checkOut": "Check out",
+    "backToRecorded": "Back to the recorded commit",
+    "stage": "Stage this commit",
+    "latest": "Newest commit",
+    "latestOf": "Newest of {branch}",
+    "open": "Open"
+  },
+  "lfs": {
+    "title": "Large files",
+    "description": "Files kept by Git LFS. The repository holds a small pointer, the content is downloaded when needed.",
+    "none": "Git LFS keeps no files in this repository.",
+    "noClient": "Git LFS is not installed on this machine, so the content cannot be downloaded. Get it from",
+    "notSetUp": "Git LFS is installed but not set up in this repository. Checkouts leave pointers behind.",
+    "setUp": "Set it up",
+    "absent": "{count} of {total, plural, one {# file} other {# files}} not on this machine ({size}).",
+    "allHere": "{count, plural, one {The file is} other {All # files are}} on this machine.",
+    "download": "Download",
+    "downloadAll": "Download all",
+    "downloadFile": "Download {path}",
+    "more": "and {count, plural, one {# more} other {# more}}",
+    "state": {
+      "notCheckedOut": "Downloaded, not checked out",
+      "missing": "Not downloaded",
+      "deleted": "Deleted",
+      "notAPointer": "Committed in full"
+    },
+    "changed": "A large file kept by Git LFS: {before} before, {after} now. Below is its pointer.",
+    "added": "A large file kept by Git LFS, {size}. Below is its pointer.",
+    "removed": "A large file kept by Git LFS, {size}, was removed. Below is its pointer.",
+    "isMissing": "Its content is not on this machine.",
+    "isNotCheckedOut": "Its content is downloaded but not in the working tree."
+  },
+  "signature": {
+    "none": "Not signed",
+    "good": "Signed",
+    "goodBy": "Signed by {signer}",
+    "untrusted": "Signed, key not trusted here",
+    "untrustedBy": "Signed by {signer}, not trusted here",
+    "expired": "Signed with a key that has expired",
+    "expiredBy": "Signed by {signer}, key expired",
+    "revoked": "Signed with a revoked key",
+    "revokedBy": "Signed by {signer}, key revoked",
+    "bad": "Signature does not match",
+    "badBy": "Signature of {signer} does not match",
+    "unverifiable": "Signed, cannot be checked here",
+    "unverifiableBy": "Signed with {signer}, cannot be checked here",
+    "format": {
+      "openpgp": "GPG",
+      "ssh": "SSH",
+      "x509": "X.509"
     }
   }
 }

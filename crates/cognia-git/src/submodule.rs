@@ -558,4 +558,20 @@ mod tests {
         assert!(found.url_changed);
         assert!(!found.url.unwrap().contains("secret"));
     }
+
+    #[tokio::test]
+    async fn discarding_leaves_a_submodule_alone_and_says_so() {
+        let (tmp, parent) = fixture();
+        let lib = tmp.path().join("parent/lib");
+        fs::write(lib.join("a.txt"), "edited\n").unwrap();
+        fs::write(tmp.path().join("parent/new.txt"), "new\n").unwrap();
+
+        let refused = crate::stage::discard(&parent, &["lib".into()], None).await;
+        assert!(matches!(refused, Err(GitError::InvalidArgument(_))));
+
+        let outcome = crate::stage::discard_all(&parent, true).await.unwrap();
+        assert_eq!(outcome.discarded, ["new.txt"]);
+        assert!(outcome.failed.is_empty());
+        assert_eq!(fs::read_to_string(lib.join("a.txt")).unwrap(), "edited\n");
+    }
 }

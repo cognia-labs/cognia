@@ -121,6 +121,17 @@ jest.mock("@/components/source-control/recovery-panel", () => ({
   }) =>
     open ? <button data-testid="recovery-panel" onClick={() => onPickCommit?.("abc1234")} /> : null,
 }))
+jest.mock("@/components/source-control/submodule-panel", () => ({
+  SubmodulePanel: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="submodule-panel" /> : null,
+}))
+jest.mock("@/components/source-control/lfs-panel", () => ({
+  LfsPanel: ({ open }: { open: boolean }) => (open ? <div data-testid="lfs-panel" /> : null),
+}))
+jest.mock("@/components/source-control/identity-panel", () => ({
+  IdentityPanel: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="identity-panel" /> : null,
+}))
 jest.mock("@/components/source-control/diff-pane", () => ({
   DiffPane: ({ path, density }: { path: string; density: string }) => (
     <div data-testid="diff-pane">{`${path}:${density}`}</div>
@@ -487,6 +498,20 @@ describe("running and recoverable work", () => {
     fireEvent.click(screen.getByTestId("recovery-panel"))
     expect(selectCommit).toHaveBeenCalledWith("abc1234")
     expect(screen.queryByTestId("recovery-panel")).toBeNull()
+  })
+})
+
+describe("what hangs on the repository", () => {
+  it.each([
+    ["sc-mobile-submodules", "submodule-panel"],
+    ["sc-mobile-lfs", "lfs-panel"],
+    ["sc-mobile-identity", "identity-panel"],
+  ])("opens %s from the more menu", async (item, panel) => {
+    const user = userEvent.setup()
+    render(<SourceControlMobileBody />)
+    await user.click(screen.getByTestId("sc-mobile-more"))
+    await user.click(await screen.findByTestId(item))
+    expect(await screen.findByTestId(panel)).toBeInTheDocument()
   })
 })
 

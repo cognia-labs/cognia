@@ -58,6 +58,7 @@ import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useGitRead } from "@/hooks/git/use-git-read"
+import { CommitSignature } from "./commit-signature"
 import { DiffLoading, DiffViewer } from "./diff-viewer"
 import { ReadError } from "./read-error"
 import { AiExplainPopover } from "./ai-explain-popover"
@@ -290,6 +291,7 @@ export function CommitDetail({
           <CommitHash>{commit.shortHash}</CommitHash>
           <CommitSeparator />
           <span>{commit.authorName}</span>
+          <CommitSignature rootDir={rootDir} sha={commit.hash} />
         </CommitMetadata>
       </header>
 

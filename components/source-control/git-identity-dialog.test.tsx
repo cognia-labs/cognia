@@ -48,6 +48,22 @@ describe("GitIdentityDialog", () => {
     expect(onSaved).toHaveBeenCalled()
   })
 
+  it("does not promise a commit when none is waiting", async () => {
+    gitIdentity.mockResolvedValue({ name: "Ada", email: "ada@example.com" })
+    render(
+      <GitIdentityDialog
+        open
+        repoPath="/repo"
+        commitWaiting={false}
+        onOpenChange={jest.fn()}
+        onSaved={jest.fn()}
+      />
+    )
+    await waitFor(() => expect(screen.getByTestId("identity-name")).toHaveValue("Ada"))
+    expect(screen.getByTestId("identity-save")).toHaveTextContent(/^Save$/)
+    expect(screen.getByText(/Earlier commits keep theirs/)).toBeInTheDocument()
+  })
+
   it("keeps remote identity repository-local and hides the global scope", async () => {
     const user = userEvent.setup()
     const repoPath = gitTargetFromRemote("workspace-a", "repo")

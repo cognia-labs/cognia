@@ -39,6 +39,23 @@ jest.mock("./git-identity-dialog", () => ({
     ) : null,
 }))
 
+jest.mock("./identity-panel", () => ({
+  IdentityPanel: ({
+    open,
+    signingFailure,
+    onRetry,
+  }: {
+    open: boolean
+    signingFailure: string | null
+    onRetry: () => void
+  }) =>
+    open ? (
+      <button type="button" data-testid="identity-panel-stub" onClick={onRetry}>
+        {signingFailure}
+      </button>
+    ) : null,
+}))
+
 const mockToast = { success: jest.fn(), error: jest.fn() }
 jest.mock("sonner", () => ({
   toast: {
@@ -239,6 +256,24 @@ describe("CommitBox", () => {
       signoff: false,
       expected: ON_HEAD,
     })
+    expect(useGitStore.getState().commitDraft["/r"]).toBeUndefined()
+  })
+
+  it("shows why a commit could not be signed, and makes the same one again", async () => {
+    const actions = makeActions()
+    actions.commit.mockResolvedValueOnce({
+      error: { kind: "signingFailed", detail: "gpg: no secret key" },
+    })
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
+    fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: signed" } })
+    await act(async () => void fireEvent.click(screen.getByTestId("commit-button")))
+    expect(screen.getByTestId("identity-panel-stub")).toHaveTextContent("gpg: no secret key")
+    expect(useGitStore.getState().commitDraft["/r"]).toBe("feat: signed")
+
+    await act(async () => void fireEvent.click(screen.getByTestId("identity-panel-stub")))
+    expect(actions.commit).toHaveBeenCalledTimes(2)
+    expect(actions.commit.mock.calls[1]).toEqual(actions.commit.mock.calls[0])
+    expect(screen.queryByTestId("identity-panel-stub")).not.toBeInTheDocument()
     expect(useGitStore.getState().commitDraft["/r"]).toBeUndefined()
   })
 

@@ -335,6 +335,9 @@ jest.mock("./sync-toolbar", () => ({
     onOpenTags,
     onOpenCompare,
     onOpenWorktrees,
+    onOpenSubmodules,
+    onOpenLfs,
+    onOpenIdentity,
     onRefresh,
     lead,
   }: Record<string, () => void> & { lead?: React.ReactNode }) => (
@@ -358,11 +361,50 @@ jest.mock("./sync-toolbar", () => ({
       <button type="button" onClick={onOpenWorktrees} data-testid="open-worktrees-stub">
         worktrees
       </button>
+      <button type="button" onClick={onOpenSubmodules} data-testid="open-submodules-stub" />
+      <button type="button" onClick={onOpenLfs} data-testid="open-lfs-stub" />
+      <button type="button" onClick={onOpenIdentity} data-testid="open-identity-stub" />
       <button type="button" onClick={onRefresh} data-testid="refresh-stub">
         refresh
       </button>
     </div>
   ),
+}))
+jest.mock("./submodule-panel", () => ({
+  SubmodulePanel: ({
+    open,
+    onOpenChange,
+  }: {
+    open: boolean
+    onOpenChange: (open: boolean) => void
+  }) =>
+    open ? (
+      <button type="button" data-testid="submodule-panel-stub" onClick={() => onOpenChange(false)}>
+        close
+      </button>
+    ) : null,
+}))
+jest.mock("./lfs-panel", () => ({
+  LfsPanel: ({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) =>
+    open ? (
+      <button type="button" data-testid="lfs-panel-stub" onClick={() => onOpenChange(false)}>
+        close
+      </button>
+    ) : null,
+}))
+jest.mock("./identity-panel", () => ({
+  IdentityPanel: ({
+    open,
+    onOpenChange,
+  }: {
+    open: boolean
+    onOpenChange: (open: boolean) => void
+  }) =>
+    open ? (
+      <button type="button" data-testid="identity-panel-stub" onClick={() => onOpenChange(false)}>
+        close
+      </button>
+    ) : null,
 }))
 jest.mock("./worktree-panel", () => ({
   WorktreePanel: ({
@@ -802,6 +844,9 @@ describe("SourceControlPanel", () => {
       "open-tags-stub",
       "open-compare-stub",
       "open-worktrees-stub",
+      "open-submodules-stub",
+      "open-lfs-stub",
+      "open-identity-stub",
     ]) {
       fireEvent.click(screen.getByTestId(trigger))
     }
@@ -815,6 +860,9 @@ describe("SourceControlPanel", () => {
       "tag-panel-stub",
       "compare-panel-stub",
       "worktree-panel-stub",
+      "submodule-panel-stub",
+      "lfs-panel-stub",
+      "identity-panel-stub",
     ]) {
       fireEvent.click(screen.getByTestId(panel))
       expect(screen.queryByTestId(panel)).not.toBeInTheDocument()

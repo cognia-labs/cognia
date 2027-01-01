@@ -339,7 +339,62 @@
     "saveAndRetry": "保存并重试提交",
     "saveFailed": "保存 Git 身份失败",
     "saving": "正在保存…",
-    "title": "设置 Git 身份"
+    "title": "设置 Git 身份",
+    "changeDescription": "Git 写入新提交的姓名和邮箱，已有的提交不受影响。",
+    "save": "保存",
+    "hiddenValue": "在仓库之外设置",
+    "scope": {
+      "system": "本机设置",
+      "global": "用户设置",
+      "local": "仓库设置",
+      "worktree": "工作树设置",
+      "command": "由 Cognia 指定",
+      "environment": "环境变量"
+    },
+    "panel": {
+      "title": "提交身份",
+      "description": "提交署谁的名，如何证明，以及用谁的身份推送。"
+    },
+    "author": {
+      "title": "作者",
+      "change": "修改",
+      "noName": "没有设置姓名，Git 会拒绝提交。",
+      "noEmail": "没有设置邮箱，Git 会拒绝提交。",
+      "committer": "提交者，与作者分开设置"
+    },
+    "signing": {
+      "title": "签名",
+      "on": "提交会使用 {format} 签名",
+      "off": "提交不签名",
+      "test": "试一下",
+      "testDone": "签名正常：",
+      "testFailed": "签名失败：{error}",
+      "keyFileMissing": "密钥文件不存在，请把 user.signingKey 指向存在的文件。",
+      "noSshKey": "没有指定密钥，Git 会通过 gpg.ssh.defaultKeyCommand 获取。",
+      "defaultKey": "没有指定密钥，会使用与提交者邮箱匹配的密钥。",
+      "noAllowedSigners": "可以生成 SSH 签名，但无法确认签名人，因为没有设置 gpg.ssh.allowedSignersFile。",
+      "commitFailed": "提交没有完成，因为无法签名。",
+      "commitAgain": "重新提交"
+    },
+    "signoff": {
+      "title": "签署行",
+      "description": "“Signed-off-by”是提交消息里的一行文字，写着作者的名字。它不能证明身份，和签名是两回事。可以在提交按钮的菜单里开启。"
+    },
+    "push": {
+      "title": "推送",
+      "none": "这个仓库没有远端。",
+      "check": "检查权限",
+      "ssh": "通过 SSH，用户 {user}，密钥由 SSH 代理或配置决定。",
+      "helpers": "通过 HTTPS，登录信息来自：{helpers}。",
+      "noHelper": "通过 HTTPS，但没有设置凭据助手，Git 无法获取登录信息。",
+      "embedded": "通过 HTTPS。地址里直接写着密码或令牌，能读到配置的人也能读到它。",
+      "asUser": "地址指定的用户是 {user}。",
+      "local": "这台机器上的文件夹。",
+      "allowed": "推送会被接受。",
+      "upToDate": "权限正常，没有需要推送的内容。",
+      "behind": "权限正常，但远端有这个分支没有的提交。",
+      "refused": "远端拒绝了：{error}"
+    }
   },
   "irebase": {
     "action": {
@@ -777,7 +832,9 @@
       "fetch": "正在抓取…",
       "pull": "正在拉取…",
       "push": "正在推送…",
-      "sync": "正在同步…"
+      "sync": "正在同步…",
+      "submodule": "正在更新子模块…",
+      "lfs": "正在下载大文件…"
     },
     "progress": "{activity} · {percent}%",
     "activity": {
@@ -994,6 +1051,77 @@
       "ready": "拉取请求仍是草稿：{error}",
       "enqueue": "没有加入合并队列：{error}",
       "dequeue": "仍在合并队列中：{error}"
+    }
+  },
+  "submodules": {
+    "title": "子模块",
+    "description": "每个子模块都是独立的仓库，当前仓库只记录使用它的哪个提交。",
+    "none": "这个仓库没有子模块。",
+    "gone": "仓库里已经没有这个子模块了。",
+    "row": {
+      "commit": "提交有变",
+      "edited": "内部有改动"
+    },
+    "asRecorded": "在 {commit}，与记录一致。",
+    "notCheckedOut": "尚未检出，记录的提交是 {commit}。",
+    "moved": "记录的是 {recorded}，检出的是 {checkedOut}。",
+    "pointerAhead": "比记录的新 {count} 个提交：",
+    "pointerBehind": "比记录的旧 {count} 个提交，缺少：",
+    "pointerDiverged": "比记录的多 {ahead} 个、少 {behind} 个提交。多出的：",
+    "pointerUnknown": "其中一个提交不在本地，无法比较。请先在子模块里抓取。",
+    "edited": "内部有 {count} 个文件改动，需要在子模块里提交，不会随当前仓库提交。",
+    "urlChanged": "仓库为它记录了新的地址：{url}",
+    "useUrl": "使用新地址",
+    "checkOut": "检出",
+    "backToRecorded": "回到记录的提交",
+    "stage": "暂存这个提交",
+    "latest": "更新到最新提交",
+    "latestOf": "更新到 {branch} 的最新提交",
+    "open": "打开"
+  },
+  "lfs": {
+    "title": "大文件",
+    "description": "由 Git LFS 保管的文件。仓库里只有一个很小的指针，需要时才下载内容。",
+    "none": "这个仓库没有由 Git LFS 保管的文件。",
+    "noClient": "这台机器没有安装 Git LFS，无法下载内容。下载地址：",
+    "notSetUp": "已安装 Git LFS，但这个仓库还没有启用，检出后只会得到指针。",
+    "setUp": "启用",
+    "absent": "{total} 个文件中有 {count} 个不在这台机器上（{size}）。",
+    "allHere": "{count} 个文件都在这台机器上。",
+    "download": "下载",
+    "downloadAll": "全部下载",
+    "downloadFile": "下载 {path}",
+    "more": "还有 {count} 个",
+    "state": {
+      "notCheckedOut": "已下载，未检出",
+      "missing": "未下载",
+      "deleted": "已删除",
+      "notAPointer": "内容已直接提交"
+    },
+    "changed": "由 Git LFS 保管的大文件：原来 {before}，现在 {after}。下面是它的指针。",
+    "added": "由 Git LFS 保管的大文件，{size}。下面是它的指针。",
+    "removed": "由 Git LFS 保管的大文件（{size}）已删除。下面是它的指针。",
+    "isMissing": "它的内容不在这台机器上。",
+    "isNotCheckedOut": "内容已下载，但还没有放进工作区。"
+  },
+  "signature": {
+    "none": "未签名",
+    "good": "已签名",
+    "goodBy": "由 {signer} 签名",
+    "untrusted": "已签名，但本机不信任该密钥",
+    "untrustedBy": "由 {signer} 签名，本机不信任",
+    "expired": "签名密钥已过期",
+    "expiredBy": "由 {signer} 签名，密钥已过期",
+    "revoked": "签名密钥已吊销",
+    "revokedBy": "由 {signer} 签名，密钥已吊销",
+    "bad": "签名不匹配",
+    "badBy": "{signer} 的签名不匹配",
+    "unverifiable": "已签名，本机无法验证",
+    "unverifiableBy": "使用 {signer} 签名，本机无法验证",
+    "format": {
+      "openpgp": "GPG",
+      "ssh": "SSH",
+      "x509": "X.509"
     }
   }
 }

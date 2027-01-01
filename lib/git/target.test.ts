@@ -2,6 +2,7 @@ import {
   gitTargetArgs,
   gitTargetFromPluginCache,
   gitTargetFromRemote,
+  gitTargetInside,
   parseGitTarget,
 } from "./target"
 
@@ -31,6 +32,25 @@ describe("Git repository targets", () => {
 
   it("rejects malformed encoded remote handles", () => {
     expect(() => parseGitTarget("git-workspace:not-base64")).toThrow("Invalid remote Git target")
+  })
+
+  it("finds the repository inside another one, on whatever machine it is", () => {
+    expect(gitTargetInside("/work/app/", "vendor/lib")).toBe("/work/app/vendor/lib")
+    expect(parseGitTarget(gitTargetInside(gitTargetFromRemote("ws", "app"), "vendor/lib"))).toEqual(
+      {
+        kind: "remote",
+        workspaceId: "ws",
+        relativePath: "app/vendor/lib",
+      }
+    )
+    expect(parseGitTarget(gitTargetInside(gitTargetFromRemote("ws", ""), "lib"))).toEqual({
+      kind: "remote",
+      workspaceId: "ws",
+      relativePath: "lib",
+    })
+    expect(
+      parseGitTarget(gitTargetInside(gitTargetFromPluginCache("docs", ["repo"]), "vendor/lib"))
+    ).toEqual({ kind: "plugin-cache", pluginId: "docs", segments: ["repo", "vendor", "lib"] })
   })
 
   it("round-trips a plugin cache without exposing a host path", () => {

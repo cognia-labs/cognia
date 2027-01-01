@@ -159,6 +159,9 @@ interface ChangesViewProps {
   compactCommit?: boolean
 }
 
+/** A submodule's row stands for a commit, and what is done to files is not for it. */
+const isFile = (change: GitFileChange) => change.submodule === undefined
+
 export function ChangesView({
   variant = "panel",
   density = "compact",
@@ -255,12 +258,13 @@ export function ChangesView({
           disabled: changes.length === 0 || !can("git_stage"),
         },
         {
+          // Not the submodules: each is a repository of its own.
           key: "discard-all",
           label: list ? t("lists.discard", { name: list.name }) : t("actions.discardAll"),
           icon: <Trash2Icon className="size-3.5" />,
           destructive: true,
-          onClick: () => requestDiscard({ paths: collectPaths(changes) }),
-          disabled: changes.length === 0 || !can("git_discard"),
+          onClick: () => requestDiscard({ paths: collectPaths(changes.filter(isFile)) }),
+          disabled: !changes.some(isFile) || !can("git_discard"),
         },
       ]
     }
@@ -274,7 +278,7 @@ export function ChangesView({
       onSelect: () => onSelectFile(c.path, group === "staged"),
       onCopyPath: () => copyPath(c.path),
       onViewHistory: onViewHistory ? () => onViewHistory(c.path) : undefined,
-      onViewBlame: onViewBlame ? () => onViewBlame(c.path) : undefined,
+      onViewBlame: onViewBlame && isFile(c) ? () => onViewBlame(c.path) : undefined,
       density,
     }
     if (group === "merge") return <ChangeItem {...shared} />
@@ -283,7 +287,7 @@ export function ChangesView({
         <ChangeItem
           {...shared}
           onUnstage={can("git_unstage") ? () => void actions.unstage(changePaths(c)) : undefined}
-          onRestore={onRestore ? () => onRestore(c.path, true) : undefined}
+          onRestore={onRestore && isFile(c) ? () => onRestore(c.path, true) : undefined}
         />
       )
     }
@@ -292,11 +296,11 @@ export function ChangesView({
         {...shared}
         onStage={can("git_stage") ? () => void actions.stage(changePaths(c)) : undefined}
         onDiscard={
-          can("git_discard")
+          can("git_discard") && isFile(c)
             ? () => requestDiscard({ fileName: c.path, paths: changePaths(c) })
             : undefined
         }
-        onRestore={onRestore ? () => onRestore(c.path, false) : undefined}
+        onRestore={onRestore && isFile(c) ? () => onRestore(c.path, false) : undefined}
         onAddToGitignore={can("git_ignore_add") ? () => void actions.ignorePath(c.path) : undefined}
         listChoice={{
           lists,

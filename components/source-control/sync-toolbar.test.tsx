@@ -91,6 +91,9 @@ function renderToolbar(
     onOpenTags: jest.fn(),
     onOpenCompare: jest.fn(),
     onOpenWorktrees: jest.fn(),
+    onOpenSubmodules: jest.fn(),
+    onOpenLfs: jest.fn(),
+    onOpenIdentity: jest.fn(),
     onRefresh: jest.fn(),
     ...handlers,
   }
@@ -389,6 +392,9 @@ describe("SyncToolbar", () => {
       ["more-worktrees", "onOpenWorktrees"],
       ["more-timeline", "onOpenTimeline"],
       ["more-tags", "onOpenTags"],
+      ["more-submodules", "onOpenSubmodules"],
+      ["more-lfs", "onOpenLfs"],
+      ["more-identity", "onOpenIdentity"],
     ] as const)("%s opens its panel", async (id, handler) => {
       const user = userEvent.setup()
       const props = renderToolbar()

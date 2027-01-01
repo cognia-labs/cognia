@@ -2,6 +2,11 @@ jest.mock("@/lib/git/commands", () => ({
   gitCommitFiles: jest.fn(),
   gitDiffCommit: jest.fn(),
 }))
+jest.mock("./commit-signature", () => ({
+  CommitSignature: ({ rootDir, sha }: { rootDir: string; sha: string }) => (
+    <span data-testid="commit-signature-stub">{`${rootDir}:${sha}`}</span>
+  ),
+}))
 let mockSettings: unknown = { gitSettings: {} }
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (sel: (s: unknown) => unknown) => sel({ settings: mockSettings }),
@@ -147,6 +152,12 @@ describe("CommitDetail diff cache", () => {
 })
 
 describe("CommitDetail", () => {
+  it("has the signature of the commit it shows", async () => {
+    render(<CommitDetail rootDir="/r" commit={commit} />)
+    expect(screen.getByTestId("commit-signature-stub")).toHaveTextContent(`/r:${commit.hash}`)
+    await act(async () => {})
+  })
+
   it("renders commit metadata and the file list", async () => {
     render(<CommitDetail rootDir="/r" commit={commit} />)
     expect(screen.getByText("feat: thing")).toBeInTheDocument()

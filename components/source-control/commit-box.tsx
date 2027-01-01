@@ -84,10 +84,12 @@ import {
   DEFAULT_GIT_SETTINGS,
   type GitFileChange,
   type GitHeadExpectation,
+  type GitErrorPayload,
   type GitPushTarget,
   type GitStatus,
 } from "@cognia/plugin-contract/types/git/index"
 import { GitIdentityDialog } from "./git-identity-dialog"
+import { IdentityPanel } from "./identity-panel"
 
 /** The chord that commits from the message box, in the stored-chord form. */
 const COMMIT_SHORTCUT = "Ctrl+Enter"
@@ -178,6 +180,12 @@ export function CommitBox({
     rootDir: string
     run: () => void
   } | null>(null)
+  /** One that could not be signed, and what Git said about it. */
+  const [signingRetry, setSigningRetry] = useState<{
+    rootDir: string
+    run: () => void
+    detail: string
+  } | null>(null)
   const aiEnabled = useSettingsStore(
     (s) =>
       s.settings?.gitSettings?.commitMessageAI?.enabled ??
@@ -250,7 +258,7 @@ export function CommitBox({
   )
 
   const runCommit = useCallback(
-    async (attempt: CommitAttempt): Promise<"identityRequired" | undefined> => {
+    async (attempt: CommitAttempt): Promise<GitErrorPayload | undefined> => {
       const store = useGitStore.getState()
       if (store.running.some((entry) => entry.op === "commit" && entry.rootDir === rootDir)) return
       const finish = store.beginOp("commit", rootDir)
@@ -263,9 +271,7 @@ export function CommitBox({
           expected,
           ...(attempt.onlyPaths ? { paths: attempt.onlyPaths } : {}),
         })
-        if (error) {
-          return error.kind === "identityRequired" ? "identityRequired" : undefined
-        }
+        if (error) return error
         // Whatever was typed while this one was under way is the next message.
         const { commitDraft, amendTarget } = useGitStore.getState()
         if (commitDraft[draftKey] === message) setCommitDraft(draftKey, "")
@@ -299,9 +305,12 @@ export function CommitBox({
 
   function submit(attempt: CommitAttempt) {
     void runCommit(attempt).then((stopped) => {
-      if (!stopped) return
       // What was to be staged already is.
-      setIdentityRetry({ rootDir, run: () => submit({ ...attempt, stagePaths: [] }) })
+      const again = { rootDir, run: () => submit({ ...attempt, stagePaths: [] }) }
+      if (stopped?.kind === "identityRequired") setIdentityRetry(again)
+      if (stopped?.kind === "signingFailed") {
+        setSigningRetry({ ...again, detail: stopped.detail ?? "" })
+      }
     })
   }
 
@@ -615,6 +624,18 @@ export function CommitBox({
         onSaved={() => {
           // The dialog closes on the saved identity; the commit reports itself.
           identityRetry?.run()
+        }}
+      />
+      <IdentityPanel
+        open={signingRetry !== null}
+        rootDir={signingRetry?.rootDir ?? rootDir}
+        onOpenChange={(open) => {
+          if (!open) setSigningRetry(null)
+        }}
+        signingFailure={signingRetry?.detail ?? null}
+        onRetry={() => {
+          setSigningRetry(null)
+          signingRetry?.run()
         }}
       />
     </div>

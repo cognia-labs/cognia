@@ -94,6 +94,17 @@ export function gitTargetArgs(
   }
 }
 
+/** The repository at `path` inside the one at `root`: a submodule of it. */
+export function gitTargetInside(root: string, path: string): string {
+  const target = parseGitTarget(root)
+  const join = (base: string) => (base ? `${base.replace(/[/\\]+$/, "")}/${path}` : path)
+  if (target.kind === "local") return join(target.repoPath)
+  if (target.kind === "remote") {
+    return gitTargetFromRemote(target.workspaceId, join(target.relativePath))
+  }
+  return gitTargetFromPluginCache(target.pluginId, [...target.segments, ...path.split("/")])
+}
+
 export function isRemoteGitTarget(value: string): boolean {
   return value.startsWith(REMOTE_GIT_TARGET_PREFIX)
 }
