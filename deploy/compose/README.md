@@ -191,6 +191,10 @@ and `/readyz`. Upgrade the API and the reader before enabling new senders. The
 `/v1/share-capabilities`, `/v1/share`, its children and the organization
 share routes to `share:8787`. Port 8787 alone serves only the API.
 
+For an existing certificate, set `COGNIA_TLS_CERT_FILE` and
+`COGNIA_TLS_KEY_FILE` to the host paths and add `-f compose.tls-existing.yaml`
+after the base Compose file. This keeps the same Caddy routes and reader.
+
 Build the Web image for the public origin. Compose defaults
 `NEXT_PUBLIC_SHARE_URL` to `https://${COGNIA_DOMAIN}`. Set it explicitly for a
 different public scheme, name or port. Changing it requires rebuilding the

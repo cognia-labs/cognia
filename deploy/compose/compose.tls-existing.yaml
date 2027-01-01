@@ -3,10 +3,7 @@
 services:
   caddy:
     environment:
-      COGNIA_TLS_CERT_FILE: /run/secrets/tls_certificate
-      COGNIA_TLS_KEY_FILE: /run/secrets/tls_private_key
-    volumes:
-      - ./Caddyfile.existing:/etc/caddy/Caddyfile:ro
+      COGNIA_TLS_DIRECTIVE: tls /run/secrets/tls_certificate /run/secrets/tls_private_key
     secrets: [tls_certificate, tls_private_key]
 
 secrets:

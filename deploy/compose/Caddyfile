@@ -2,6 +2,7 @@
 # routes only canonical API/WS/signaling paths to their internal services.
 
 {$COGNIA_DOMAIN:localhost} {
+	{$COGNIA_TLS_DIRECTIVE}
 	encode zstd gzip
 
 	@signaling path /signaling*

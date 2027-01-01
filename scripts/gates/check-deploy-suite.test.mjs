@@ -1255,6 +1255,35 @@ test("the Web edge forwards share calls and serves a readable public viewer (S10
 })
 
 test(
+  "an existing TLS certificate keeps the same share routes and reader (S10)",
+  { skip: noCompose },
+  () => {
+    const result = composeConfig(
+      "audit-share",
+      ["compose.tls-existing.yaml"],
+      {
+        COGNIA_DOMAIN: "links.example",
+        COGNIA_TLS_CERT_FILE: "/tmp/example-cert",
+        COGNIA_TLS_KEY_FILE: "/tmp/example-key",
+      },
+      ["tls"]
+    )
+    assert.equal(result.status, 0, result.stderr)
+    const { caddy } = JSON.parse(result.stdout).services
+    assert.equal(caddy.build.args.NEXT_PUBLIC_SHARE_URL, "https://links.example")
+    assert.ok(!caddy.volumes.some(({ target }) => target === "/etc/caddy/Caddyfile"))
+    const routes = readFileSync("deploy/compose/Caddyfile", "utf8")
+    assert.ok(routes.includes("{$COGNIA_TLS_DIRECTIVE}"))
+    assert.equal(
+      caddy.environment.COGNIA_TLS_DIRECTIVE,
+      "tls /run/secrets/tls_certificate /run/secrets/tls_private_key"
+    )
+    for (const name of ["tls_certificate", "tls_private_key"])
+      assert.ok(caddy.secrets.some(({ source }) => source === name))
+  }
+)
+
+test(
   "production Compose binds a stable ticket key, separate health and volume budgets (S10, S35, S36, S38)",
   { skip: noCompose },
   () => {
