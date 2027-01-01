@@ -4164,6 +4164,16 @@ export class RemoteChromiumService {
   }
 
   /**
+   * Refuse new sessions and stop keeping browsers warm, ahead of `closeAll`:
+   * the runtime lets accepted work in the open sessions finish in between.
+   */
+  beginShutdown() {
+    this.shuttingDown = true
+    clearInterval(this.reaper)
+    this.warmPoolClosed ??= this.warmPool.closeAll()
+  }
+
+  /**
    * Runtime shutdown: refuse new sessions, then close every session's browser
    * concurrently so one hung Chromium cannot keep the others alive past the
    * entrypoint's grace period. A launch still in flight (local, user-chrome or
@@ -4171,10 +4181,9 @@ export class RemoteChromiumService {
    * `shuttingDown`, so nothing registers after this resolves.
    */
   async closeAll() {
-    this.shuttingDown = true
-    clearInterval(this.reaper)
+    this.beginShutdown()
     await Promise.allSettled([
-      this.warmPool.closeAll(),
+      this.warmPoolClosed,
       ...[...this.sessions.keys()].map((sessionId) => this.closeSession(sessionId, "shutdown")),
       ...this.pendingLaunches,
       ...this.pendingCreations.values(),

@@ -158,6 +158,15 @@ export class AgentSupervisor {
     if (typeof id !== "string" || id.length === 0) {
       throw supervisorError("agent_id_required", "agent id is required")
     }
+    if (
+      typeof command !== "string" ||
+      command.length === 0 ||
+      !Array.isArray(args) ||
+      args.some((arg) => typeof arg !== "string") ||
+      typeof cwd !== "string"
+    ) {
+      throw supervisorError("agent_input_invalid", "agent command, args or cwd is invalid")
+    }
     if (this.closing) {
       throw supervisorError("agent_supervisor_closing", "agent supervisor is shutting down")
     }
@@ -267,7 +276,11 @@ export class AgentSupervisor {
       })
       await new Promise((resolve, reject) => {
         child.once("spawn", resolve)
-        child.once("error", reject)
+        child.once("error", (error) =>
+          reject(
+            supervisorError("agent_start_failed", `agent ${id} did not start: ${error.message}`)
+          )
+        )
       })
       record.started = true
     } catch (error) {
@@ -308,6 +321,9 @@ export class AgentSupervisor {
   }
 
   async send(id, message, streamId) {
+    if (typeof message !== "string") {
+      throw supervisorError("agent_input_invalid", "agent message must be a string")
+    }
     const record = this.requireRunning(id)
     if (streamId && record.output?.id !== streamId) {
       throw supervisorError("agent_stream_gone", "agent run has been replaced")
@@ -375,7 +391,9 @@ export class AgentSupervisor {
 
   requireRunning(id) {
     const record = this.agents.get(id)
-    if (!record || record.state !== "running") throw new Error(`agent ${id} is not running`)
+    if (!record || record.state !== "running") {
+      throw supervisorError("agent_not_running", `agent ${id} is not running`)
+    }
     return record
   }
 
@@ -386,7 +404,10 @@ export class AgentSupervisor {
     }
     const [realWorkspaceRoot, realCwd] = await Promise.all([
       fs.realpath(this.workspaceRoot),
-      fs.realpath(resolvedCwd),
+      fs.realpath(resolvedCwd).catch((error) => {
+        if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error
+        throw supervisorError("agent_cwd_missing", "agent cwd does not exist")
+      }),
     ])
     if (!isWithin(realWorkspaceRoot, realCwd)) {
       throw supervisorError("agent_cwd_outside_workspace", "agent cwd is outside workspace")

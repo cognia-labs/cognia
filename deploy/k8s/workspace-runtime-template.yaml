@@ -36,6 +36,8 @@ spec:
         app: workspace-runtime-${WORKSPACE_ID}
     spec:
       automountServiceAccountToken: false
+      # The runtime drains for 5 s, then closes browsers and stops agents (10 s).
+      terminationGracePeriodSeconds: 30
       securityContext:
         fsGroup: 10001
         runAsUser: 10001
@@ -83,13 +85,14 @@ spec:
                   fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
             initialDelaySeconds: 10
             periodSeconds: 10
+          # 503 is a live runtime that is draining: not ready, but not to be restarted.
           livenessProbe:
             exec:
               command:
                 - node
                 - -e
                 - >-
-                  fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+                  fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok||r.status===503?0:1)).catch(()=>process.exit(1))
             initialDelaySeconds: 30
             periodSeconds: 30
           volumeMounts:

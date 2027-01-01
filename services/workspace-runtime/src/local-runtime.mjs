@@ -9,6 +9,13 @@ import { RemoteChromiumService } from "./browser-service.mjs"
 import { RuntimeEventJournal, createRuntimeServer } from "./runtime-server.mjs"
 
 /**
+ * How long accepted work may run once the desktop stops the runtime. Short:
+ * the person is quitting, and Chromium still has to close within the 10 s the
+ * desktop gives the process (`stop_grace` in `cognia-local-browser`).
+ */
+const DRAIN_MS = 2_000
+
+/**
  * Remove leftovers Playwright could not delete when a previous runtime was
  * killed mid-download. The staging directory is derived from `profilesRoot`
  * (never configurable), so this only ever empties Cognia's own folder.
@@ -62,6 +69,7 @@ export async function startLocalRuntime({
     secret: config.secret,
     browserService,
     eventJournal,
+    drainMs: DRAIN_MS,
   })
   const address = await runtime.listen(port, host)
   let closing = null

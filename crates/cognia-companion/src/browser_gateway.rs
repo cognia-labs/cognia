@@ -14,8 +14,8 @@ use tokio::sync::{broadcast, watch};
 
 #[cfg(feature = "workspace-runtime-exec")]
 use cognia_external_agent::workspace_runtime_backend::{
-    locator_from_env, HttpWorkspaceRuntimeClient, WorkspaceRuntimeClient, WorkspaceRuntimeEndpoint,
-    WorkspaceRuntimeLocator,
+    locator_from_env, runtime_error_code, HttpWorkspaceRuntimeClient, WorkspaceRuntimeClient,
+    WorkspaceRuntimeEndpoint, WorkspaceRuntimeLocator, WORKSPACE_RUNTIME_PROTOCOL_ERROR,
 };
 
 const AGENT_LEASE_MS: i64 = 15_000;
@@ -334,6 +334,39 @@ pub struct BrowserGatewayError {
 }
 
 impl BrowserGatewayError {
+    /// How a browser RPC answers this. A runtime that is stopping has not run
+    /// the command, so the caller may repeat it. A failure inside the runtime
+    /// is not the caller's mistake, and is not repeated for it: the command may
+    /// have had an effect.
+    pub fn into_rpc(
+        self,
+    ) -> (
+        axum::http::StatusCode,
+        axum::Json<crate::rpc_error::RpcError>,
+    ) {
+        use axum::http::StatusCode;
+        let draining = matches!(
+            self.code.as_str(),
+            "runtime_draining" | "browser_runtime_shutting_down"
+        );
+        let status = match self.code.as_str() {
+            _ if draining => StatusCode::SERVICE_UNAVAILABLE,
+            "browser_disabled" | "browser_runtime_unavailable" | "browser_runtime_unhealthy" => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            "browser_session_forbidden" | "browser_control_held_by_human" => StatusCode::FORBIDDEN,
+            "browser_session_quota_exceeded" => StatusCode::TOO_MANY_REQUESTS,
+            "browser_session_not_found" => StatusCode::NOT_FOUND,
+            "browser_runtime_error" | "runtime_error" | "runtime_protocol_error" => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            _ => StatusCode::BAD_REQUEST,
+        };
+        let error = crate::rpc_error::RpcError::new(self.code, self.message);
+        let error = if draining { error.retryable() } else { error };
+        (status, axum::Json(error))
+    }
+
     fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -1120,8 +1153,64 @@ const NO_VIEWER_GRACE_AFTER_DISCONNECT: std::time::Duration = std::time::Duratio
 #[cfg(feature = "workspace-runtime-exec")]
 const NO_VIEWER_INITIAL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A session as its runtime holds it now, read after events were lost.
+#[cfg(feature = "workspace-runtime-exec")]
+struct PresentState {
+    pages: Vec<BrowserPageSummary>,
+    downloads: Vec<Value>,
+}
+
 #[cfg(feature = "workspace-runtime-exec")]
 impl WorkspaceRuntimeBrowserControl {
+    /// `None` when the runtime no longer has the session: the lost events
+    /// included its close, or the runtime was replaced.
+    async fn present_state(
+        client: &dyn WorkspaceRuntimeClient,
+        endpoint: &WorkspaceRuntimeEndpoint,
+        session_id: &str,
+    ) -> Result<Option<PresentState>, String> {
+        let read = |operation: &'static str| {
+            client.control(endpoint, operation, json!({ "sessionId": session_id }))
+        };
+        let gone =
+            |error: &String| runtime_error_code(error) == Some("browser_session_not_found");
+        let pages = match read("browser.pages").await {
+            Err(error) if gone(&error) => return Ok(None),
+            pages => pages?,
+        };
+        let downloads = match read("browser.downloads").await {
+            Err(error) if gone(&error) => return Ok(None),
+            downloads => downloads?,
+        };
+        Ok(Some(PresentState {
+            pages: serde_json::from_value(pages).map_err(|error| error.to_string())?,
+            downloads: serde_json::from_value(downloads).map_err(|error| error.to_string())?,
+        }))
+    }
+
+    /// Tell a session's viewers what it holds now, in the events they already
+    /// know: each open dialog and each download again, pages if they changed.
+    fn publish_present_state(session_id: &str, state: PresentState) {
+        let dialogs: Vec<Value> = state
+            .pages
+            .iter()
+            .filter(|page| page.dialog.is_some())
+            .map(|page| {
+                json!({ "kind": "dialog.opened", "pageId": page.id, "dialog": page.dialog })
+            })
+            .collect();
+        let _ = gateway().update_pages(session_id, state.pages);
+        for event in dialogs {
+            gateway().publish_event(session_id, event);
+        }
+        for download in state.downloads {
+            gateway().publish_event(
+                session_id,
+                json!({ "kind": "download.updated", "download": download }),
+            );
+        }
+    }
+
     async fn refresh_pages(
         client: &dyn WorkspaceRuntimeClient,
         endpoint: &WorkspaceRuntimeEndpoint,
@@ -1200,21 +1289,26 @@ impl WorkspaceRuntimeBrowserControl {
             .control(&endpoint, operation, payload)
             .await
             .map_err(|error| {
-                if let Some(code) = error
-                    .strip_prefix("runtime_code=")
-                    .and_then(|value| value.split(';').next())
-                {
-                    BrowserGatewayError::new(
-                        code,
-                        "workspace runtime rejected the browser operation",
+                let code = runtime_error_code(&error);
+                // Nothing answered, or not as the runtime this address named:
+                // its replacement may have another secret.
+                if matches!(
+                    code,
+                    None | Some(
+                        "runtime_draining" | "unauthorized" | WORKSPACE_RUNTIME_PROTOCOL_ERROR
                     )
-                } else {
+                ) {
+                    tracing::warn!(operation, %error, "workspace runtime call failed");
                     self.endpoints.lock().remove(workspace_id);
-                    BrowserGatewayError::new(
-                        "browser_runtime_error",
-                        "workspace runtime rejected the browser operation",
-                    )
                 }
+                BrowserGatewayError::new(
+                    code.unwrap_or("browser_runtime_error"),
+                    if code == Some("runtime_draining") {
+                        "workspace runtime is stopping; try again in a moment"
+                    } else {
+                        "workspace runtime rejected the browser operation"
+                    },
+                )
             })
     }
 
@@ -1404,7 +1498,10 @@ impl WorkspaceRuntimeBrowserControl {
                 json!({ "sessionId": session_id, "quality": 70, "streamId": stream_id }),
             )
             .await
-            .map_err(|error| BrowserGatewayError::new("browser_runtime_error", error))?;
+            .map_err(|error| {
+                let code = runtime_error_code(&error).unwrap_or("browser_runtime_error");
+                BrowserGatewayError::new(code.to_owned(), error)
+            })?;
 
         if member_browser_mode() {
             let (tenant, device) = gateway()
@@ -1644,14 +1741,39 @@ impl WorkspaceRuntimeBrowserControl {
                         break;
                     }
                     let started = tokio::time::Instant::now();
-                    match input_client.events(&endpoint, event_cursor).await {
-                        Ok(events) => {
+                    match input_client
+                        .events(&endpoint, event_cursor, Some(&input_session))
+                        .await
+                    {
+                        Ok(batch) => {
                             if !gateway().is_stream_active(&input_session) {
                                 break;
                             }
-                            let had_events = !events.is_empty();
-                            for event in events {
-                                event_cursor = event_cursor.max(event.sequence);
+                            // The cursor stays until the present state is read,
+                            // so a failed read is repeated. What is left of the
+                            // batch is older than that state and goes first.
+                            let present = if batch.gap {
+                                let client = input_client.as_ref();
+                                match Self::present_state(client, &endpoint, &input_session).await {
+                                    Ok(Some(state)) => Some(state),
+                                    Ok(None) => {
+                                        gateway().mark_failed(&input_session);
+                                        return;
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(%error, "browser events were lost and the session could not be read");
+                                        tokio::time::sleep(std::time::Duration::from_millis(250))
+                                            .await;
+                                        continue;
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            event_cursor = batch.cursor;
+                            let had_events = !batch.events.is_empty() || batch.gap;
+                            for event in batch.events {
+                                // An older runtime answers with every session's.
                                 if event.session_id.as_deref() != Some(input_session.as_str()) {
                                     continue;
                                 }
@@ -1697,6 +1819,9 @@ impl WorkspaceRuntimeBrowserControl {
                                     }
                                     _ => {}
                                 }
+                            }
+                            if let Some(state) = present {
+                                Self::publish_present_state(&input_session, state);
                             }
                             if !had_events
                                 && started.elapsed() < std::time::Duration::from_millis(100)
@@ -2766,6 +2891,8 @@ pub fn validate_scoped_browser_gateway_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "workspace-runtime-exec")]
+    use cognia_external_agent::workspace_runtime_backend::WorkspaceRuntimeEvents;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::Barrier;
 
@@ -2942,6 +3069,11 @@ mod tests {
     struct EnsureRuntimeClient {
         operations: Mutex<Vec<(String, Value)>>,
         pages: Mutex<Vec<BrowserPageSummary>>,
+        downloads: Mutex<Vec<Value>>,
+        /// Answers to the next `browser.pages` calls, before `pages`.
+        page_errors: Mutex<std::collections::VecDeque<String>>,
+        event_batches: Mutex<std::collections::VecDeque<WorkspaceRuntimeEvents>>,
+        event_reads: Mutex<Vec<(u64, Option<String>)>>,
         stall_pages: std::sync::atomic::AtomicBool,
         delay_ack: bool,
         ack_started: tokio::sync::Notify,
@@ -3007,8 +3139,14 @@ mod tests {
                     self.pages_started.notify_one();
                     std::future::pending::<()>().await;
                 }
+                if let Some(error) = self.page_errors.lock().pop_front() {
+                    return Err(error);
+                }
                 return serde_json::to_value(self.pages.lock().clone())
                     .map_err(|error| error.to_string());
+            }
+            if operation == "browser.downloads" {
+                return Ok(Value::Array(self.downloads.lock().clone()));
             }
             if operation == "browser.input" {
                 self.input_forwarded.notify_one();
@@ -3024,12 +3162,15 @@ mod tests {
         async fn events(
             &self,
             _endpoint: &WorkspaceRuntimeEndpoint,
-            _after: u64,
-        ) -> Result<
-            Vec<cognia_external_agent::workspace_runtime_backend::WorkspaceRuntimeEvent>,
-            String,
-        > {
-            Ok(Vec::new())
+            after: u64,
+            session_id: Option<&str>,
+        ) -> Result<WorkspaceRuntimeEvents, String> {
+            self.event_reads
+                .lock()
+                .push((after, session_id.map(str::to_owned)));
+            Ok(self.event_batches.lock().pop_front().unwrap_or_else(|| {
+                WorkspaceRuntimeEvents::without_cursor(after, Vec::new())
+            }))
         }
         async fn media(
             &self,
@@ -3378,6 +3519,127 @@ mod tests {
     }
 
     #[cfg(feature = "workspace-runtime-exec")]
+    fn lost_events(cursor: u64) -> WorkspaceRuntimeEvents {
+        WorkspaceRuntimeEvents {
+            events: serde_json::from_value(json!([
+                { "sequence": cursor, "type": "pages.changed", "sessionId": "other", "pages": [] }
+            ]))
+            .unwrap(),
+            cursor,
+            gap: true,
+        }
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[tokio::test(start_paused = true)]
+    async fn a_gap_in_the_events_is_filled_from_the_sessions_present_state() {
+        let client = Arc::new(EnsureRuntimeClient::default());
+        *client.pages.lock() = vec![BrowserPageSummary {
+            id: "page".into(),
+            url: "https://example.com/".into(),
+            title: "Example".into(),
+            active: true,
+            dialog: Some(json!({ "type": "confirm", "message": "Leave?" })),
+        }];
+        *client.downloads.lock() = vec![json!({ "id": "d1", "state": "quarantined" })];
+        // The first read of the present state fails: nothing was read, so the
+        // same cursor has to be asked again.
+        client.page_errors.lock().push_back("unavailable".into());
+        client
+            .event_batches
+            .lock()
+            .extend([lost_events(900), lost_events(901)]);
+        let unique = uuid::Uuid::new_v4().to_string();
+        let session = gateway()
+            .ensure_session(EnsureBrowserSession {
+                tenant_id: unique.clone(),
+                device_id: unique.clone(),
+                chat_session_id: unique.clone(),
+                parent_chat_session_id: None,
+                workspace_id: unique.clone(),
+                backend: BrowserBackend::RemoteChromium,
+                profile_id: None,
+            })
+            .unwrap();
+        let mut events = gateway().subscribe_events(&session.id).unwrap();
+        let control = WorkspaceRuntimeBrowserControl {
+            locator: Arc::new(MockRuntimeLocator),
+            client: client.clone(),
+            endpoints: Mutex::new(HashMap::new()),
+        };
+        control
+            .start_streams(unique.clone(), session.id.clone())
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            seen.push(events.recv().await.unwrap());
+        }
+        let reads = loop {
+            let reads = client.event_reads.lock().clone();
+            if reads.len() >= 3 {
+                break reads;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        gateway()
+            .close_session(&unique, &unique, &session.id)
+            .unwrap();
+        assert_eq!(seen[0]["kind"], "pages.changed");
+        assert_eq!(seen[0]["pages"][0]["url"], "https://example.com/");
+        assert_eq!(seen[1]["kind"], "dialog.opened");
+        assert_eq!(seen[1]["pageId"], "page");
+        assert_eq!(seen[1]["dialog"]["message"], "Leave?");
+        assert_eq!(seen[2]["kind"], "download.updated");
+        assert_eq!(seen[2]["download"]["id"], "d1");
+        let cursors: Vec<u64> = reads.iter().map(|(after, _)| *after).collect();
+        assert_eq!(cursors[..3], [0, 0, 901]);
+        assert!(reads.iter().all(|(_, scope)| scope.as_deref() == Some(&session.id)));
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[tokio::test(start_paused = true)]
+    async fn a_session_whose_close_was_lost_is_reported_failed() {
+        let client = Arc::new(EnsureRuntimeClient::default());
+        client.page_errors.lock().extend(std::iter::repeat_n(
+            "runtime_code=browser_session_not_found; control browser.pages failed (400)".into(),
+            50,
+        ));
+        client.event_batches.lock().push_back(lost_events(900));
+        let (owner, session) = start_media_test(client.clone()).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while gateway()
+                .session_for_account(&owner, &session)
+                .is_ok_and(|summary| summary.state != "failed")
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the lost close must still end the session");
+        gateway().close_session(&owner, &owner, &session).unwrap();
+    }
+
+    #[test]
+    fn a_stopping_runtime_and_a_failing_one_answer_differently_from_bad_input() {
+        let answer = |code: &str| {
+            let (status, axum::Json(error)) = BrowserGatewayError::new(code, "x").into_rpc();
+            assert_eq!(error.code, code);
+            (status.as_u16(), error.retryable)
+        };
+        assert_eq!(answer("runtime_draining"), (503, true));
+        assert_eq!(answer("browser_runtime_shutting_down"), (503, true));
+        assert_eq!(answer("browser_runtime_unhealthy"), (503, false));
+        assert_eq!(answer("runtime_error"), (500, false));
+        assert_eq!(answer("browser_runtime_error"), (500, false));
+        assert_eq!(answer("runtime_protocol_error"), (500, false));
+        assert_eq!(answer("browser_session_quota_exceeded"), (429, false));
+        assert_eq!(answer("browser_session_not_found"), (404, false));
+        assert_eq!(answer("browser_control_held_by_human"), (403, false));
+        assert_eq!(answer("browser_option_invalid"), (400, false));
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
     #[tokio::test]
     async fn concurrent_runtime_ensures_start_one_stream_and_never_revive_failed_sessions() {
         let unique = uuid::Uuid::new_v4().to_string();
@@ -3510,12 +3772,10 @@ mod tests {
         async fn events(
             &self,
             _endpoint: &WorkspaceRuntimeEndpoint,
-            _after: u64,
-        ) -> Result<
-            Vec<cognia_external_agent::workspace_runtime_backend::WorkspaceRuntimeEvent>,
-            String,
-        > {
-            Ok(Vec::new())
+            after: u64,
+            _session_id: Option<&str>,
+        ) -> Result<WorkspaceRuntimeEvents, String> {
+            Ok(WorkspaceRuntimeEvents::without_cursor(after, Vec::new()))
         }
 
         async fn media(

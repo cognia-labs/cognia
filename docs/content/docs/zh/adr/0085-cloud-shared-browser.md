@@ -80,3 +80,17 @@ runtime secret 是 `COGNIA_WORKSPACE_RUNTIME_SECRET_DIR` 下以 workspace id 命
 
 runtime 原先以 `pwuser` 运行，它的 root entrypoint 每次启动都会把 `/workspace` 交给这个用户。在 T2 Compose 中，`/workspace` 就是工作区卷的 `default` 子目录，cognia-server 和 Runner 也以 uid 10001 写入这里。runtime 启动后，两者都无法在该工作区根目录新建文件。现在镜像定义了 uid 与 gid 均为 10001 的 `cognia` 用户，`HOME=/home/cognia`。entrypoint 只把工作区目录本身和 runtime 独占的 profiles 卷交给这个用户，然后用 `gosu` 切换过去。`pnpm audit:deploy-suite` 会检查 cognia-server、两个 Runner 目标和这个 entrypoint 使用同一个 uid。
 
+## 附录（2027-01-01）——runtime 先排空再关闭，日志会说明缺口，错误会说明责任方
+
+**停止。** runtime 收到停止信号后立即拒绝新工作：控制接口返回 503 `runtime_draining` 并带 `retryable: true`，`/v1/health` 返回 503 和 `status: "draining"`。已经接受的请求有五秒时间完成（桌面端的本地 runtime 为两秒），之后 runtime 关闭浏览器、预热池和 Agent 进程。排空期间，结束或观察工作的操作仍然可用：Agent 的事件、状态和终止，浏览器的取消和会话关闭。存活不等于就绪：Kubernetes 的存活探针接受排空状态的回答，就绪探针不接受；Compose 和 Kubernetes 的宽限期都是 30 秒。
+
+**事件。** 日志只保留最新的事件。`GET /v1/events?after=N` 现在会返回用于继续读取的 `cursor`；如果 `N` 之后的事件已被丢弃，还会返回 `gap: true`。读取方随后先读取当前状态（页面和下载），再移动游标；已经不存在的会话会对其观看者关闭。`sessionId` 把回答和等待都限制在一个会话内，所以各会话不再读取彼此的事件。缺口之后有三类内容无法补读：选中的元素、打开的文件选择器和已提交的登录。
+
+**错误。** 无效输入是 4xx，资源繁忙是 409，排空是 503，runtime 内部故障是 500 `runtime_error`；每个回答都带稳定的 `code`。如果回答缺少 payload、类型不符或协议版本不同，Host 会把它当作 `runtime_protocol_error`，不会当作空结果。
+
+协议版本仍为 1，因为任一侧都能与较旧的另一侧配合：
+
+| Host | Runtime | 行为 |
+| --- | --- | --- |
+| 旧 | 新 | 不发送 `sessionId`，所以回答与以前一样包含所有会话的事件。`cursor` 和 `gap` 会被忽略，缺口与以前一样不会被发现。每个拒绝仍然带 `code`。 |
+| 新 | 旧 | `sessionId` 会被忽略，由 Host 像以前一样过滤。没有 `cursor` 时以最新事件为游标，缺口不会被发现。 |

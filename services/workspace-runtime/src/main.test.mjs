@@ -66,6 +66,64 @@ test(
   }
 )
 
+test(
+  "SIGTERM withdraws readiness while a running agent stops, then exits cleanly",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "cognia-runtime-main-"))
+    t.after(() => fs.rm(workspace, { recursive: true, force: true }))
+    const secret = "x".repeat(40)
+    const child = spawn(process.execPath, args, {
+      env: {
+        PATH: process.env.PATH,
+        COGNIA_WORKSPACE_ROOT: workspace,
+        COGNIA_BROWSER_PROFILES_ROOT: path.join(workspace, "profiles"),
+        COGNIA_WORKSPACE_RUNTIME_SECRET: secret,
+        COGNIA_WORKSPACE_RUNTIME_PORT: "0",
+        COGNIA_WORKSPACE_RUNTIME_HOST: "127.0.0.1",
+        COGNIA_BROWSER_OVERLAY_PATH: runtimeEnvironment(workspace).COGNIA_BROWSER_OVERLAY_PATH,
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    })
+    t.after(() => child.kill("SIGKILL"))
+    const exited = once(child, "exit")
+    const [ready] = await once(readline.createInterface({ input: child.stdout }), "line")
+    const url = `http://127.0.0.1:${JSON.parse(ready).address.port}/v1`
+    const headers = { authorization: `Bearer ${secret}` }
+    const control = async (type, payload) => {
+      const response = await fetch(`${url}/control`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ version: 1, type, payload }),
+      })
+      return { status: response.status, body: await response.json() }
+    }
+    // It answers SIGTERM late, so the runtime is caught while it drains.
+    const program =
+      "process.on('SIGTERM', () => setTimeout(() => process.exit(7), 700));" +
+      "setInterval(() => {}, 1000); console.log('up')"
+    const agent = { id: "slow", command: process.execPath, args: ["-e", program], cwd: workspace }
+    const { streamId } = (await control("agent.spawn", { ...agent, outputStream: true })).body
+      .payload
+    const output = async (after) =>
+      (await control("agent.events", { id: "slow", streamId, after })).body.payload
+    let events = []
+    while (!events.some((event) => event.type === "stdout")) events = await output(0)
+
+    child.kill("SIGTERM")
+    while ((await fetch(`${url}/health`, { headers })).status !== 503);
+    const refused = await control("agent.spawn", { ...agent, id: "late" })
+    assert.equal(refused.status, 503)
+    assert.equal(refused.body.code, "runtime_draining")
+    assert.equal((await control("agent.list")).body.payload.length, 1)
+    while (!events.some((event) => event.type === "exit")) {
+      events = await output(events.at(-1)?.sequence ?? 0)
+    }
+    assert.equal(events.find((event) => event.type === "exit").code, 7)
+    assert.deepEqual(await exited, [0, null])
+  }
+)
+
 const fixture = process.env.COGNIA_TEST_MEMBER_RUNTIME_VOLUME
 test(
   "private runtime requires its own bounded disk and starts with isolated directories",

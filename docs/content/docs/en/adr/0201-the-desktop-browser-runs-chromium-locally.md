@@ -70,6 +70,9 @@ the user's own Chrome.
   remote canvas preview are reused unchanged.
 - Events: Rust tails `/v1/events` and re-emits them as `browser-local://event`
   (`pages.changed`, `download.updated`, `dialog.opened`, `session.closed`).
+  When the runtime says that events were dropped before they were read, Rust
+  reads each open session's pages, dialogs and downloads and emits those, then
+  goes on (ADR-0085, addendum 2027-01-01).
 - Profile: one persistent Cognia profile at `<app_data>/browser/profiles/default`
   (named profiles allowed), separate from Cognia's own webview data.
 - Staging: `scripts/build/stage-browser-runtime.mjs` copies the runtime source,

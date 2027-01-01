@@ -25,8 +25,17 @@ test("resolves uploads inside the workspace and rejects traversal/symlink escape
   assert.deepEqual(await bridge.resolveUploads(["upload.txt"]), [
     await fs.realpath(path.join(root, "upload.txt")),
   ])
-  await assert.rejects(() => bridge.resolveUploads(["../secret.txt"]), /outside workspace/)
-  await assert.rejects(() => bridge.resolveUploads(["escape.txt"]), /outside workspace/)
+  for (const outside of ["../secret.txt", "escape.txt", path.join(root, "upload.txt")]) {
+    await assert.rejects(() => bridge.resolveUploads([outside]), {
+      code: "browser_upload_path_denied",
+      message: "upload path is outside workspace",
+    })
+  }
+  await assert.rejects(() => bridge.resolveUploads(["missing.txt"]), {
+    code: "browser_upload_not_found",
+  })
+  await assert.rejects(() => bridge.resolveUploads(["."]), { code: "browser_upload_invalid" })
+  await assert.rejects(() => bridge.resolveUploads(undefined), { code: "browser_upload_invalid" })
 })
 
 test("enforces upload count and size quotas", async (t) => {
@@ -36,8 +45,13 @@ test("enforces upload count and size quotas", async (t) => {
     maxUploadFiles: 1,
     maxUploadFileBytes: 3,
   })
-  await assert.rejects(() => bridge.resolveUploads(["upload.txt", "upload.txt"]), /too many/)
-  await assert.rejects(() => bridge.resolveUploads(["upload.txt"]), /too large/)
+  await assert.rejects(() => bridge.resolveUploads(["upload.txt", "upload.txt"]), {
+    code: "browser_upload_invalid",
+    message: "too many upload files",
+  })
+  await assert.rejects(() => bridge.resolveUploads(["upload.txt"]), {
+    code: "browser_upload_too_large",
+  })
 })
 
 test("quarantines downloads until the user explicitly saves or deletes them", async (t) => {
@@ -52,6 +66,15 @@ test("quarantines downloads until the user explicitly saves or deletes them", as
   assert.equal(await fs.readFile(path.join(root, "report.txt"), "utf8"), "ok")
 
   const disposable = await bridge.quarantineDownload("session-1", "delete.txt", Buffer.from("x"))
+  for (const [target, code] of [
+    ["report.txt", "browser_download_target_exists"],
+    ["../report.txt", "browser_download_target_invalid"],
+    ["missing/report.txt", "browser_download_target_invalid"],
+    [undefined, "browser_download_target_invalid"],
+  ]) {
+    await assert.rejects(bridge.saveDownload(disposable.id, target), { code }, target)
+  }
+  await assert.rejects(bridge.saveDownload("unknown", "x"), { code: "browser_download_not_found" })
   await bridge.deleteDownload(disposable.id)
   assert.equal(bridge.listDownloads("session-1").length, 1)
 })
@@ -88,5 +111,8 @@ test("parallel reservations share quota and a saved file cannot be saved again",
   assert.equal(outcomes.filter((result) => result.status === "fulfilled").length, 1)
   const [item] = bridge.listDownloads("session")
   await bridge.saveDownload(item.id, "first")
-  await assert.rejects(bridge.saveDownload(item.id, "second"), /already saved/)
+  await assert.rejects(bridge.saveDownload(item.id, "second"), {
+    code: "browser_download_not_ready",
+    message: "download already saved",
+  })
 })

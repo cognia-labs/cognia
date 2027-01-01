@@ -34,7 +34,7 @@ OpenAI 在 2026 年发布的桌面浏览器收敛到了同样的产品形态：�
 - 新 crate `crates/cognia-local-browser`（层级为 `domain`，不依赖 tauri，命令壳所需的 `tauri-host` feature 无需启用：壳层代码位于 `src-tauri/src/browser/local.rs`）负责：进程监管（内置的 Node、带退避的重启、应用退出时终止）、回环 HTTP 客户端、Chromium 查找（见下文）、Cognia 自有副本的安装器（运行打包好的 `playwright-core` CLI，`PLAYWRIGHT_BROWSERS_PATH=<app_data>/browser/chromium`）、扩展商店，以及用户 Chrome 发现。
 - 渲染进程永远看不到运行时的 URL 或密钥。每次调用都经过 `browser_local_rpc(op, payload)`，其 op 白名单排除了携带敏感值的 op（`browser.cookies.set`、`browser.credential.fill`）；只有 Rust 会发出这些调用。
 - 画面帧：Rust 轮询 `/v1/media/:session`，并通过 Tauri 的 `Channel<Vec<u8>>` 推送既有的 24 字节帧头 JPEG，因此 `decodeRemoteBrowserFrame` 和远程画布预览无需改动即可复用。
-- 事件：Rust 追踪 `/v1/events` 并重新以 `browser-local://event` 的形式发出（`pages.changed`、`download.updated`、`dialog.opened`、`session.closed`）。
+- 事件：Rust 追踪 `/v1/events` 并重新以 `browser-local://event` 的形式发出（`pages.changed`、`download.updated`、`dialog.opened`、`session.closed`）。当 runtime 说明有事件在读取前已被丢弃时，Rust 会读取每个打开会话的页面、对话框和下载，按当前状态发出这些事件，然后继续追踪（ADR-0085 附录 2027-01-01）。
 - 配置文件：一个持久化的 Cognia 配置文件位于 `<app_data>/browser/profiles/default`（允许命名配置文件），与 Cognia 自身 webview 的数据分离。
 - 打包：`scripts/build/stage-browser-runtime.mjs` 在 `predev`/`prebuild` 阶段把运行时源码、共享的注入覆盖层以及 `playwright-core` 复制到 `src-tauri/resources/browser-runtime/`。
 

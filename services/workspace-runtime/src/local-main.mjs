@@ -2,10 +2,11 @@
 //   stdin  line 1: {"secret","profilesRoot","overlayPath","maxSessions"?,"maxPages"?}
 //   stdout line 1: {"type":"ready","mode":"local","address":{address,family,port}}
 //                  or {"type":"error","code","message"} followed by exit 78.
-//   stdin EOF (parent died), SIGTERM or SIGINT: close every session's browser
-//   first, then the control plane, and exit 0. If closing takes longer than
-//   the grace period the process exits anyway (the desktop additionally kills
-//   the runtime's whole process group, which takes any Chromium child with it).
+//   stdin EOF (parent died), SIGTERM or SIGINT: refuse new work at once, let
+//   accepted work finish briefly, close every session's browser, then the
+//   control plane, and exit 0. If that takes longer than the grace period the
+//   process exits anyway (the desktop additionally kills the runtime's whole
+//   process group, which takes any Chromium child with it).
 import {
   errorLine,
   parseConfigLine,

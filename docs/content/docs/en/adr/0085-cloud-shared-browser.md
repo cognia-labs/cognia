@@ -97,3 +97,17 @@ workspace directory itself and the runtime's own profiles volume for that
 user, then drops to it with `gosu`. `pnpm audit:deploy-suite` checks that
 cognia-server, both Runner targets and this entrypoint run as the same uid.
 
+## Addendum (2027-01-01) — the runtime drains, its journal admits gaps, and its errors say whose they are
+
+**Stopping.** A runtime asked to stop refuses new work at once: control answers 503 `runtime_draining` with `retryable: true`, and `/v1/health` answers 503 with `status: "draining"`. Requests it had already accepted get five seconds to finish (two for the desktop's local runtime), then it closes the browser, the warm pool and the Agent processes. What ends or observes work stays available while it drains: Agent events, status and kill, browser cancel and session close. Liveness is not readiness: the Kubernetes liveness probe accepts the draining answer, readiness does not, and the grace period of both Compose and Kubernetes is 30 seconds.
+
+**Events.** The journal keeps the newest events only. `GET /v1/events?after=N` now answers a `cursor` to continue from and, when events after `N` are gone, `gap: true`. The reader then reads the present state (pages and downloads) before it moves its cursor; a session that no longer exists is closed for its viewers. `sessionId` limits the answer, and the wait, to one session, so sessions no longer read each other's events. Three things cannot be read back after a gap: a picked element, an open file chooser and a submitted login.
+
+**Errors.** Invalid input is 4xx, a busy resource is 409, draining is 503, and a failure inside the runtime is 500 `runtime_error`; each carries a stable `code`. The Host treats an answer without its payload, of another type or of another protocol version as `runtime_protocol_error`, never as an empty result.
+
+The protocol stays at version 1, because each side still works with an older other side:
+
+| Host | Runtime | Behaviour |
+| --- | --- | --- |
+| older | newer | No `sessionId` is sent, so the answer holds every session's events as before. `cursor` and `gap` are ignored: a gap passes unnoticed, as before. Every refusal still has its `code`. |
+| newer | older | `sessionId` is ignored and the Host filters as before. Without `cursor` the newest event is the cursor, and a gap passes unnoticed. |

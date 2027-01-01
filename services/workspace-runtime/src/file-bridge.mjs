@@ -7,7 +7,18 @@ import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 
+import { RemoteBrowserError } from "./browser-errors.mjs"
 import { isWithin, safeFilename } from "./local-files.mjs"
+
+/** A path under the workspace, or the refusal `code` when it does not exist. */
+async function realPathOr(code, message, target) {
+  try {
+    return await fs.realpath(target)
+  } catch (error) {
+    if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error
+    throw new RemoteBrowserError(code, message)
+  }
+}
 
 /** Scoped filesystem bridge handling file read, write, and upload staging for browser sessions. */
 export class WorkspaceFileBridge {
@@ -37,19 +48,32 @@ export class WorkspaceFileBridge {
 
   async resolveUploads(relativePaths) {
     await this.ready
-    if (relativePaths.length > this.maxUploadFiles) throw new Error("too many upload files")
+    if (!Array.isArray(relativePaths) || relativePaths.some((item) => typeof item !== "string")) {
+      throw new RemoteBrowserError("browser_upload_invalid", "upload paths are required")
+    }
+    if (relativePaths.length > this.maxUploadFiles) {
+      throw new RemoteBrowserError("browser_upload_invalid", "too many upload files")
+    }
+    const outside = () =>
+      new RemoteBrowserError("browser_upload_path_denied", "upload path is outside workspace")
     const resolved = []
     for (const relativePath of relativePaths) {
-      if (path.isAbsolute(relativePath)) throw new Error("upload path is outside workspace")
+      if (path.isAbsolute(relativePath)) throw outside()
       const lexical = path.resolve(this.workspaceRoot, relativePath)
-      if (!isWithin(this.workspaceRoot, lexical))
-        throw new Error("upload path is outside workspace")
-      const real = await fs.realpath(lexical)
-      if (!isWithin(this.realWorkspaceRoot, real))
-        throw new Error("upload path is outside workspace")
+      if (!isWithin(this.workspaceRoot, lexical)) throw outside()
+      const real = await realPathOr(
+        "browser_upload_not_found",
+        "upload file does not exist",
+        lexical
+      )
+      if (!isWithin(this.realWorkspaceRoot, real)) throw outside()
       const stat = await fs.stat(real)
-      if (!stat.isFile()) throw new Error("upload path is not a file")
-      if (stat.size > this.maxUploadFileBytes) throw new Error("upload file is too large")
+      if (!stat.isFile()) {
+        throw new RemoteBrowserError("browser_upload_invalid", "upload path is not a file")
+      }
+      if (stat.size > this.maxUploadFileBytes) {
+        throw new RemoteBrowserError("browser_upload_too_large", "upload file is too large")
+      }
       resolved.push(real)
     }
     return resolved
@@ -111,14 +135,20 @@ export class WorkspaceFileBridge {
   async saveDownload(id, relativePath) {
     await this.ready
     const record = this.requireDownload(id)
-    if (path.isAbsolute(relativePath)) throw new Error("save path is outside workspace")
+    const outside = () =>
+      new RemoteBrowserError("browser_download_target_invalid", "save path is outside workspace")
+    if (typeof relativePath !== "string" || path.isAbsolute(relativePath)) throw outside()
     const destination = path.resolve(this.workspaceRoot, relativePath)
-    if (!isWithin(this.workspaceRoot, destination))
-      throw new Error("save path is outside workspace")
-    const realParent = await fs.realpath(path.dirname(destination))
-    if (!isWithin(this.realWorkspaceRoot, realParent))
-      throw new Error("save path is outside workspace")
-    if (record.state === "saved" || this.saving.has(id)) throw new Error("download already saved")
+    if (!isWithin(this.workspaceRoot, destination)) throw outside()
+    const realParent = await realPathOr(
+      "browser_download_target_invalid",
+      "save folder does not exist",
+      path.dirname(destination)
+    )
+    if (!isWithin(this.realWorkspaceRoot, realParent)) throw outside()
+    if (record.state === "saved" || this.saving.has(id)) {
+      throw new RemoteBrowserError("browser_download_not_ready", "download already saved")
+    }
     this.saving.add(id)
     try {
       await fs.copyFile(
@@ -129,6 +159,9 @@ export class WorkspaceFileBridge {
       record.state = "saved"
       record.savedRelativePath = path.relative(this.workspaceRoot, destination)
       await fs.rm(record.quarantinePath, { force: true })
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error
+      throw new RemoteBrowserError("browser_download_target_exists", "Target file exists")
     } finally {
       this.saving.delete(id)
     }
@@ -160,7 +193,7 @@ export class WorkspaceFileBridge {
 
   requireDownload(id) {
     const record = this.downloads.get(id)
-    if (!record) throw new Error("download not found")
+    if (!record) throw new RemoteBrowserError("browser_download_not_found", "download not found")
     return record
   }
 

@@ -80,6 +80,8 @@ const overlay = {
       mem_limit: "2g",
       cpus: 2,
       shm_size: "1gb",
+      // Drain, browser close and agent stop take longer than Docker's 10 s.
+      stop_grace_period: "30s",
       restart: "unless-stopped",
       healthcheck: {
         test: [

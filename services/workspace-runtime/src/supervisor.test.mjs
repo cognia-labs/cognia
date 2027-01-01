@@ -292,12 +292,31 @@ test("a kill that arrives while the start is in progress cancels that start", as
   assert.equal(supervisor.status("racing").state, "stopped")
 })
 
+test("agent input that cannot start anything is refused with its own code", async () => {
+  const supervisor = new AgentSupervisor({ workspaceRoot: os.tmpdir() })
+  for (const input of [
+    { command: undefined },
+    { command: "" },
+    { command: "node", args: "x" },
+    { command: "node", args: [1] },
+    { command: "node", cwd: null },
+  ]) {
+    await assert.rejects(supervisor.spawn({ id: "bad", ...input }), { code: "agent_input_invalid" })
+  }
+  await assert.rejects(
+    supervisor.spawn({ id: "bad", command: "node", cwd: path.join(os.tmpdir(), "no-such-folder") }),
+    { code: "agent_cwd_missing" }
+  )
+  await assert.rejects(supervisor.send("bad", "hi"), { code: "agent_not_running" })
+  await assert.rejects(supervisor.send("bad", undefined), { code: "agent_input_invalid" })
+})
+
 test("a start whose command does not exist ends failed and never blocks killAll", async () => {
   const events = []
   const supervisor = new AgentSupervisor({ onEvent: (event) => events.push(event) })
   await assert.rejects(
     supervisor.spawn({ id: "missing", command: "cognia-no-such-agent-command" }),
-    (error) => error.code === "ENOENT"
+    (error) => error.code === "agent_start_failed" && /ENOENT/.test(error.message)
   )
   assert.equal(supervisor.status("missing").state, "failed")
   assert.deepEqual(

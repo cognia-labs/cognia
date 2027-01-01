@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::client::{ClientError, MediaFrame};
+use crate::client::{ClientError, EventBatch, MediaFrame};
 
 /// Header size of a framed media message (`FRAME_HEADER_BYTES`).
 pub const FRAME_HEADER_BYTES: usize = 24;
@@ -399,7 +399,7 @@ pub trait RuntimeTransport: Send + Sync {
         session_id: &str,
         after: u64,
     ) -> impl Future<Output = Result<Option<MediaFrame>, ClientError>> + Send;
-    fn events(&self, after: u64) -> impl Future<Output = Result<Vec<Value>, ClientError>> + Send;
+    fn events(&self, after: u64) -> impl Future<Output = Result<EventBatch, ClientError>> + Send;
 }
 
 /// The live transport: the supervised process's current endpoint, looked up
@@ -443,7 +443,7 @@ impl RuntimeTransport for SupervisedTransport {
         self.client.media(&endpoint, session_id, after).await
     }
 
-    async fn events(&self, after: u64) -> Result<Vec<Value>, ClientError> {
+    async fn events(&self, after: u64) -> Result<EventBatch, ClientError> {
         let endpoint = self.endpoint()?;
         self.client.events(&endpoint, after).await
     }
@@ -766,12 +766,68 @@ pub fn map_event(raw: &Value) -> Option<BridgeEvent> {
     Some(BridgeEvent::Forward(Value::Object(forwarded)))
 }
 
-/// Highest journal sequence in a batch.
-fn max_sequence(events: &[Value]) -> Option<u64> {
-    events
+/// What `session_id` holds now, as the events that would have said so: its
+/// pages, every open dialog and every download, or that it is closed. A lost
+/// pick signal, file chooser or submitted login cannot be read again.
+async fn present_state<T: RuntimeTransport>(
+    transport: &T,
+    session_id: &str,
+    settle: Duration,
+) -> Result<Vec<Value>, ClientError> {
+    let read = |operation: &'static str| {
+        transport.control(operation, json!({ "sessionId": session_id }))
+    };
+    let gone = |error: &ClientError| error.code == "browser_session_not_found";
+    let mut pages = read("browser.pages").await;
+    if pages.as_ref().is_err_and(gone) {
+        // The shell names a session before its create request arrives.
+        tokio::time::sleep(settle).await;
+        pages = read("browser.pages").await;
+    }
+    let downloads = match &pages {
+        Ok(_) => read("browser.downloads").await,
+        Err(_) => Ok(Value::Null),
+    };
+    let (pages, downloads) = match (pages, downloads) {
+        (Ok(pages), Ok(downloads)) => (pages, downloads),
+        (Err(error), _) | (_, Err(error)) if gone(&error) => {
+            return Ok(vec![json!({
+                "type": "session.closed",
+                "sessionId": session_id,
+                "reason": "events_lost",
+            })]);
+        }
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let active = list(&pages)
         .iter()
-        .filter_map(|event| event.get("sequence").and_then(Value::as_u64))
-        .max()
+        .find(|page| page["active"] == true)
+        .map_or(Value::Null, |page| page["id"].clone());
+    let mut events = vec![json!({
+        "type": "pages.changed",
+        "sessionId": session_id,
+        "pages": pages,
+        "activePageId": active,
+    })];
+    for page in list(&pages) {
+        if let Some(dialog) = page.get("dialog").filter(|dialog| !dialog.is_null()) {
+            events.push(json!({
+                "type": "dialog.opened",
+                "sessionId": session_id,
+                "pageId": page["id"],
+                "dialog": dialog,
+            }));
+        }
+    }
+    for download in list(&downloads) {
+        events.push(json!({
+            "type": "download.updated",
+            "sessionId": session_id,
+            "download": download,
+        }));
+    }
+    Ok(events)
 }
 
 /// Event tail cadence.
@@ -792,13 +848,18 @@ impl Default for EventTailConfig {
 
 /// Tail the journal until stopped. The cursor resets whenever the runtime's
 /// generation changes (a new process restarts its journal at 1).
-pub async fn run_event_tailer<T, F>(
+///
+/// When the journal dropped events before they were read, the present state of
+/// every session in `sessions` is read and forwarded before the cursor moves.
+pub async fn run_event_tailer<T, S, F>(
     transport: &T,
+    sessions: S,
     mut on_event: F,
     mut stop: StopSignal,
     config: EventTailConfig,
 ) where
     T: RuntimeTransport,
+    S: Fn() -> Vec<String> + Send,
     F: FnMut(BridgeEvent) + Send,
 {
     let mut generation = None;
@@ -825,16 +886,43 @@ pub async fn run_event_tailer<T, F>(
         };
         let mut sleep_needed = true;
         match polled {
-            Ok(events) => {
+            Ok(batch) => {
                 if transport.generation() != generation {
                     continue;
                 }
-                if let Some(sequence) = max_sequence(&events) {
-                    cursor = cursor.max(sequence);
+                let mut present = Vec::new();
+                if batch.gap {
+                    let reading = async {
+                        for session_id in sessions() {
+                            present.extend(
+                                present_state(transport, &session_id, config.interval).await?,
+                            );
+                        }
+                        Ok::<_, ClientError>(())
+                    };
+                    let read = tokio::select! {
+                        read = reading => read,
+                        _ = stop.0.changed() => return,
+                    };
+                    if transport.generation() != generation {
+                        continue;
+                    }
+                    if let Err(error) = read {
+                        tracing::warn!(%error, "browser events were lost and a session could not be read");
+                        if stop.sleep_or_stop(config.interval).await {
+                            return;
+                        }
+                        continue;
+                    }
                 }
-                let had_events = !events.is_empty();
-                for event in events.iter().filter_map(map_event) {
+                cursor = batch.cursor;
+                let had_events = !batch.events.is_empty() || batch.gap;
+                // What is left of the batch is older than the state just read.
+                for event in batch.events.iter().filter_map(map_event) {
                     on_event(event);
+                }
+                for event in present {
+                    on_event(BridgeEvent::Forward(event));
                 }
                 // Long-poll already paced the loop (or delivered fresh events
                 // immediately); only fall back to `config.interval` when an
@@ -876,7 +964,7 @@ mod tests {
     struct FakeTransport {
         generation: AtomicU64,
         media: Mutex<VecDeque<Result<Option<MediaFrame>, ClientError>>>,
-        events: Mutex<VecDeque<Result<Vec<Value>, ClientError>>>,
+        events: Mutex<VecDeque<Result<EventBatch, ClientError>>>,
         controls: Mutex<Vec<(String, Value)>>,
         control_results: Mutex<VecDeque<Result<Value, ClientError>>>,
         stall_control: std::sync::atomic::AtomicBool,
@@ -926,13 +1014,12 @@ mod tests {
             self.media.lock().unwrap().pop_front().unwrap_or(Ok(None))
         }
 
-        async fn events(&self, after: u64) -> Result<Vec<Value>, ClientError> {
+        async fn events(&self, after: u64) -> Result<EventBatch, ClientError> {
             self.event_cursors.lock().unwrap().push(after);
-            self.events
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Ok(Vec::new()))
+            self.events.lock().unwrap().pop_front().unwrap_or(Ok(EventBatch {
+                cursor: after,
+                ..EventBatch::default()
+            }))
         }
     }
 
@@ -1518,19 +1605,28 @@ mod tests {
     async fn event_tailer_advances_the_cursor_and_resets_on_restart() {
         let transport = FakeTransport::running(1);
         transport.events.lock().unwrap().extend([
-            Ok(vec![
-                json!({"sequence": 4, "type": "pages.changed", "sessionId": "s1"}),
-                json!({"sequence": 5, "kind": "runtime.operation"}),
-            ]),
-            Ok(vec![
-                json!({"sequence": 6, "type": "session.closed", "sessionId": "s1"}),
-            ]),
+            Ok(EventBatch {
+                events: vec![
+                    json!({"sequence": 4, "type": "pages.changed", "sessionId": "s1"}),
+                    json!({"sequence": 5, "kind": "runtime.operation"}),
+                ],
+                cursor: 5,
+                gap: false,
+            }),
+            Ok(EventBatch {
+                events: vec![
+                    json!({"sequence": 6, "type": "session.closed", "sessionId": "s1"}),
+                ],
+                cursor: 6,
+                gap: false,
+            }),
         ]);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
         let (handle, stop) = stop_pair();
         let tail = run_event_tailer(
             &transport,
+            Vec::new,
             move |event| sink.lock().unwrap().push(event),
             stop,
             EventTailConfig {
@@ -1560,6 +1656,83 @@ mod tests {
         assert_eq!(&cursors[..2], &[0, 5]);
         assert!(cursors.iter().all(|cursor| [0, 5, 6].contains(cursor)));
         assert_eq!(*cursors.last().unwrap(), 0, "a new generation restarts at 0");
+    }
+
+    #[tokio::test]
+    async fn lost_events_are_replaced_by_the_present_state_before_the_cursor_moves() {
+        let transport = FakeTransport::running(1);
+        let lost = || {
+            Ok(EventBatch {
+                events: vec![json!({
+                    "sequence": 900, "type": "pages.changed", "sessionId": "open", "pages": []
+                })],
+                cursor: 900,
+                gap: true,
+            })
+        };
+        transport.events.lock().unwrap().extend([lost(), lost()]);
+        let missing = || Err(ClientError::new("browser_session_not_found", "Session not found"));
+        transport.control_results.lock().unwrap().extend([
+            // The first attempt cannot read the session: the cursor must stay.
+            Err(ClientError::new("runtime_unreachable", "reset")),
+            Ok(json!([
+                {"id": "p1", "active": false},
+                {"id": "p2", "active": true, "dialog": {"type": "alert", "message": "hi"}},
+            ])),
+            Ok(json!([{"id": "d1", "state": "completed"}])),
+            missing(),
+            missing(),
+        ]);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let (handle, stop) = stop_pair();
+        let tail = run_event_tailer(
+            &transport,
+            || vec!["open".to_string(), "closed".to_string()],
+            move |event| sink.lock().unwrap().push(event),
+            stop,
+            EventTailConfig {
+                interval: Duration::from_millis(1),
+                idle_interval: Duration::from_millis(1),
+            },
+        );
+        let drive = async {
+            while transport.event_cursors.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            handle.stop();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(tail, drive) })
+            .await
+            .expect("the tailer must go on after the gap");
+        assert_eq!(transport.event_cursors.lock().unwrap()[..3], [0, 0, 900]);
+        let forward = |value: Value| BridgeEvent::Forward(value);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                forward(json!({"type": "pages.changed", "sessionId": "open", "pages": []})),
+                forward(json!({
+                    "type": "pages.changed",
+                    "sessionId": "open",
+                    "pages": [
+                        {"id": "p1", "active": false},
+                        {"id": "p2", "active": true, "dialog": {"type": "alert", "message": "hi"}},
+                    ],
+                    "activePageId": "p2",
+                })),
+                forward(json!({
+                    "type": "dialog.opened", "sessionId": "open", "pageId": "p2",
+                    "dialog": {"type": "alert", "message": "hi"},
+                })),
+                forward(json!({
+                    "type": "download.updated", "sessionId": "open",
+                    "download": {"id": "d1", "state": "completed"},
+                })),
+                forward(json!({
+                    "type": "session.closed", "sessionId": "closed", "reason": "events_lost",
+                })),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1593,6 +1766,7 @@ mod tests {
         let (handle, stop) = stop_pair();
         let tail = run_event_tailer(
             &transport,
+            Vec::new,
             |_| {},
             stop,
             EventTailConfig {

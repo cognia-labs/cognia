@@ -165,7 +165,12 @@ test("close shuts every browser session concurrently before the listener and ref
   assert.deepEqual(order, ["hung:closing", "quick:closed"])
   // The listener is still up until every browser is closed, but refuses new sessions.
   const refused = await control(runtime.address, "browser.session.create", { id: "late" })
-  assert.equal((await refused.json()).code, "browser_runtime_shutting_down")
+  assert.equal(refused.status, 503)
+  assert.equal((await refused.json()).code, "runtime_draining")
+  const health = await fetch(`http://127.0.0.1:${runtime.address.port}/v1/health`, {
+    headers: { authorization: `Bearer ${secret}` },
+  })
+  assert.equal(health.status, 503)
   releaseHung()
   await closing
   assert.deepEqual(order, ["hung:closing", "quick:closed", "hung:closed"])

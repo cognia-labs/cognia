@@ -14,6 +14,88 @@ import { PRIVATE_PROTOCOL_VERSION, protocolEnvelope } from "./protocol.mjs"
 
 const MAX_CONTROL_BODY_BYTES = 4 * 1024 * 1024
 
+/** How long accepted work may still run once the runtime starts to stop. */
+const DRAIN_MS = 5_000
+/** How long the last answers may take to leave before their connections are cut. */
+const FLUSH_MS = 1_000
+
+/**
+ * Operations that only end accepted work or read how it ended. They answer
+ * while the runtime drains; every other one is refused.
+ */
+const DRAINING_OPS = new Set([
+  "agent.events",
+  "agent.status",
+  "agent.list",
+  "agent.kill",
+  "agent.kill-all",
+  "browser.cancel",
+  "browser.session.close",
+  "browser.screencast.ack",
+  "browser.screencast.stop",
+  "browser.submission.drain",
+  "browser.submission.resolve",
+])
+
+/** The runtime is stopping: the same request succeeds once its replacement is up. */
+const UNAVAILABLE_CODES = new Set([
+  "runtime_draining",
+  "browser_runtime_shutting_down",
+  "agent_supervisor_closing",
+])
+/** The request was sound, but something it needs is taken or not ready. */
+const BUSY_CODES = new Set([
+  "agent_already_running",
+  "agent_stopped_while_starting",
+  "browser_action_in_progress",
+  "browser_dialog_pending",
+  "browser_download_not_ready",
+  "browser_page_quota_exceeded",
+  "browser_profile_in_use",
+  "browser_session_exists",
+  "browser_session_quota_exceeded",
+])
+/** Our own code names a failure of this runtime, not of the request. */
+const INTERNAL_CODES = new Set([
+  "agent_start_failed",
+  "browser_recording_unavailable",
+  "browser_screencast_timeout",
+  "browser_snapshot_failed",
+  "browser_user_chrome_connect_failed",
+])
+
+function refusal(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+/**
+ * What a failed operation answers. Every refusal of ours carries a lower-case
+ * code; anything else (a Playwright error, a Node `ENOENT` or `ERR_*`) broke
+ * inside the runtime and is reported as `runtime_error`.
+ */
+function failureOf(error) {
+  const code =
+    typeof error?.code === "string" && /^[a-z][a-z0-9_]*$/.test(error.code) ? error.code : null
+  const status =
+    code === null || INTERNAL_CODES.has(code)
+      ? 500
+      : UNAVAILABLE_CODES.has(code)
+        ? 503
+        : BUSY_CODES.has(code)
+          ? 409
+          : code === "request_too_large"
+            ? 413
+            : 400
+  return {
+    status,
+    body: {
+      code: code ?? "runtime_error",
+      message: error instanceof Error ? error.message : String(error),
+      ...(status === 503 ? { retryable: true } : {}),
+    },
+  }
+}
+
 function authorized(request, secret) {
   const value = request.headers.authorization ?? ""
   const expected = `Bearer ${secret}`
@@ -40,16 +122,42 @@ async function readJson(request) {
   let size = 0
   for await (const chunk of request) {
     size += chunk.length
-    if (size > MAX_CONTROL_BODY_BYTES) throw new Error("control request is too large")
+    if (size > MAX_CONTROL_BODY_BYTES) {
+      throw refusal("request_too_large", "control request is too large")
+    }
     chunks.push(chunk)
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  } catch {
+    return null
+  }
+}
+
+/** The `after` cursor of a poll: a sequence this runtime handed out, or 0. */
+function cursorParam(url) {
+  const after = Number(url.searchParams.get("after") ?? 0)
+  if (!Number.isSafeInteger(after) || after < 0) {
+    throw refusal("invalid_cursor", "after must be a non-negative integer")
+  }
+  return after
+}
+
+function waitParam(url) {
+  const waitMs = Number(url.searchParams.get("waitMs") ?? 0)
+  return Number.isFinite(waitMs) ? Math.max(0, Math.min(MAX_MEDIA_WAIT_MS, waitMs)) : 0
 }
 
 const SENSITIVE_EVENT_FIELDS = ["password"]
 
 /**
- * In-memory event ring served by `GET /v1/events?after=N`.
+ * In-memory event ring served by `GET /v1/events?after=N[&sessionId=S]`.
+ *
+ * A read answers `{events, cursor, gap}`. `cursor` is where the next read goes
+ * on from: the newest sequence, even when the newest events belong to another
+ * session. `gap` means events this reader never saw are gone, because the ring
+ * dropped them or the cursor comes from an earlier runtime. The reader has to
+ * read the present state again before it moves its cursor.
  *
  * Events published with `sensitive: true` (local-mode `credential.submitted`)
  * carry a secret for exactly one hand-off to the authenticated host: the
@@ -63,9 +171,12 @@ export class RuntimeEventJournal {
     this.sensitiveTtlMs = sensitiveTtlMs
     this.now = now
     this.sequence = 0
+    /** The newest sequence the ring has dropped. */
+    this.dropped = 0
     this.events = []
     this.sensitive = new Map()
-    this.waiters = new Set()
+    /** One wake-up per waiting read, with the session it reads for. */
+    this.waiters = new Map()
     this.closed = false
   }
 
@@ -77,15 +188,18 @@ export class RuntimeEventJournal {
     if (sensitive === true) this.sensitive.set(entry.sequence, entry)
     if (this.events.length > this.maxEvents) {
       for (const dropped of this.events.splice(0, this.events.length - this.maxEvents)) {
+        this.dropped = dropped.sequence
         this.scrub(dropped)
       }
     }
-    for (const wake of [...this.waiters]) wake()
+    for (const [wake, sessionId] of [...this.waiters]) {
+      if (sessionId === null || sessionId === entry.sessionId) wake()
+    }
   }
 
   close() {
     this.closed = true
-    for (const wake of [...this.waiters]) wake()
+    for (const wake of [...this.waiters.keys()]) wake()
   }
 
   scrub(entry) {
@@ -94,19 +208,29 @@ export class RuntimeEventJournal {
     entry.scrubbed = true
   }
 
-  after(sequence) {
+  after(sequence, sessionId = null) {
     const at = this.now()
+    const mine = (entry) => sessionId === null || entry.sessionId === sessionId
     for (const entry of [...this.sensitive.values()]) {
-      if (entry.sequence <= sequence || at - entry.timestamp >= this.sensitiveTtlMs) {
+      if (
+        (entry.sequence <= sequence && mine(entry)) ||
+        at - entry.timestamp >= this.sensitiveTtlMs
+      ) {
         this.scrub(entry)
       }
     }
-    return this.events.filter((event) => event.sequence > sequence)
+    return {
+      events: this.events.filter((entry) => entry.sequence > sequence && mine(entry)),
+      cursor: this.sequence,
+      gap: sequence < this.dropped || sequence > this.sequence,
+    }
   }
 
-  async waitAfter(sequence, waitMs, signal) {
-    const ready = this.after(sequence)
-    if (ready.length > 0 || waitMs <= 0 || signal?.aborted || this.closed) return ready
+  async waitAfter(sequence, waitMs, { signal, sessionId = null } = {}) {
+    const ready = this.after(sequence, sessionId)
+    if (ready.events.length > 0 || ready.gap || waitMs <= 0 || signal?.aborted || this.closed) {
+      return ready
+    }
     await new Promise((resolve) => {
       let timer = null
       const done = () => {
@@ -115,12 +239,11 @@ export class RuntimeEventJournal {
         this.waiters.delete(done)
         resolve()
       }
-      this.waiters.add(done)
+      this.waiters.set(done, sessionId)
       timer = setTimeout(done, waitMs)
       signal?.addEventListener("abort", done, { once: true })
     })
-    if (signal?.aborted) return []
-    return this.after(sequence)
+    return this.after(sequence, sessionId)
   }
 }
 
@@ -629,6 +752,7 @@ export function createRuntimeServer({
   supervisor = null,
   agentBundle = null,
   eventJournal = new RuntimeEventJournal(),
+  drainMs = DRAIN_MS,
 }) {
   if (typeof secret !== "string" || secret.length < 32) {
     throw new Error("workspace runtime secret must be at least 32 characters")
@@ -638,6 +762,9 @@ export function createRuntimeServer({
     if (event.type === "session.closed") media.release(event.sessionId)
   })
   let closing = null
+  // Accepted control operations that are still running, and every open answer.
+  const working = new Set()
+  const answering = new Set()
   const shared =
     supervisor?.multiTenant ||
     /^(multi[-_]?tenant|cloud)$/i.test(String(process.env.COGNIA_DEPLOYMENT_MODE ?? "").trim())
@@ -654,18 +781,23 @@ export function createRuntimeServer({
       json(response, 403, { code: "runtime_partition_mismatch" })
       return
     }
-    const url = new URL(request.url, "http://runtime.invalid")
+    answering.add(response)
+    response.once("close", () => answering.delete(response))
+    if (closing) response.setHeader("connection", "close")
     try {
+      const url = new URL(request.url, "http://runtime.invalid")
       if (request.method === "GET" && url.pathname === "/v1/health") {
         const warmPool =
           typeof browserService.warmPoolStats === "function"
             ? browserService.warmPoolStats()
             : undefined
-        json(response, 200, {
+        // Readiness, not liveness: a 503 here still comes from a live process.
+        const state = closing ? "draining" : "ready"
+        json(response, closing ? 503 : 200, {
           version: PRIVATE_PROTOCOL_VERSION,
-          status: "ready",
-          browser: "ready",
-          supervisor: supervisor ? "ready" : "absent",
+          status: state,
+          browser: state,
+          supervisor: supervisor ? state : "absent",
           ...(supervisor
             ? {
                 agentBundle: agentBundle
@@ -683,33 +815,37 @@ export function createRuntimeServer({
         return
       }
       if (request.method === "GET" && url.pathname === "/v1/events") {
-        const after = Number(url.searchParams.get("after") ?? 0)
-        const requestedWait = Number(url.searchParams.get("waitMs") ?? 0)
-        const waitMs = Number.isFinite(requestedWait)
-          ? Math.max(0, Math.min(MAX_MEDIA_WAIT_MS, requestedWait))
-          : 0
-        if (waitMs > 0 && typeof eventJournal.waitAfter === "function") {
-          const abandoned = new AbortController()
-          response.on("close", () => abandoned.abort())
-          const events = await eventJournal.waitAfter(after, waitMs, abandoned.signal)
-          if (response.destroyed) return
-          json(response, 200, protocolEnvelope("events", events))
-          return
-        }
-        json(response, 200, protocolEnvelope("events", eventJournal.after(after)))
+        const after = cursorParam(url)
+        const abandoned = new AbortController()
+        response.on("close", () => abandoned.abort())
+        const { events, cursor, gap } = await eventJournal.waitAfter(after, waitParam(url), {
+          signal: abandoned.signal,
+          sessionId: url.searchParams.get("sessionId"),
+        })
+        if (response.destroyed) return
+        json(response, 200, {
+          ...protocolEnvelope("events", events),
+          cursor,
+          ...(gap ? { gap: true } : {}),
+        })
         return
       }
       const mediaMatch = request.method === "GET" && url.pathname.match(/^\/v1\/media\/([^/]+)$/)
       if (mediaMatch) {
-        const sessionId = decodeURIComponent(mediaMatch[1])
-        const after = Number(url.searchParams.get("after") ?? 0)
-        const requestedWait = Number(url.searchParams.get("waitMs") ?? 0)
-        const waitMs = Number.isFinite(requestedWait)
-          ? Math.max(0, Math.min(MAX_MEDIA_WAIT_MS, requestedWait))
-          : 0
+        let sessionId
+        try {
+          sessionId = decodeURIComponent(mediaMatch[1])
+        } catch {
+          throw refusal("invalid_session_id", "media session id is not valid percent-encoding")
+        }
         const abandoned = new AbortController()
         response.on("close", () => abandoned.abort())
-        const frame = await media.next(sessionId, after, waitMs, abandoned.signal)
+        const frame = await media.next(
+          sessionId,
+          cursorParam(url),
+          waitParam(url),
+          abandoned.signal
+        )
         if (response.destroyed) return
         if (!frame) {
           response.writeHead(204, { "cache-control": "no-store" })
@@ -727,22 +863,82 @@ export function createRuntimeServer({
       }
       if (request.method === "POST" && url.pathname === "/v1/control") {
         const envelope = await readJson(request)
-        if (envelope.version !== PRIVATE_PROTOCOL_VERSION || typeof envelope.type !== "string") {
-          json(response, 400, { code: "invalid_envelope" })
-          return
+        if (envelope?.version !== PRIVATE_PROTOCOL_VERSION || typeof envelope.type !== "string") {
+          throw refusal("invalid_envelope", "control request is not a supported envelope")
         }
-        const result = await dispatch(envelope.type, envelope.payload)
+        const settling = DRAINING_OPS.has(envelope.type)
+        if (closing && !settling) {
+          throw refusal("runtime_draining", "the workspace runtime is stopping")
+        }
+        const operation = dispatch(envelope.type, envelope.payload)
+        if (!settling) {
+          working.add(operation)
+          const settled = () => working.delete(operation)
+          operation.then(settled, settled)
+        }
+        const result = await operation
         json(response, 200, protocolEnvelope("result", result ?? null, envelope.requestId))
         return
       }
       json(response, 404, { code: "not_found" })
     } catch (error) {
-      json(response, 400, {
-        code: typeof error?.code === "string" ? error.code : "runtime_error",
-        message: error instanceof Error ? error.message : String(error),
-      })
+      if (response.headersSent || response.destroyed) {
+        response.destroy()
+        return
+      }
+      const { status, body } = failureOf(error)
+      json(response, status, body)
     }
   })
+
+  /** Accepted work, for as long as it may still take. */
+  async function drain() {
+    if (working.size === 0) return
+    let timer
+    await Promise.race([
+      Promise.allSettled([...working]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, drainMs)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+
+  /** Stop listening, and let the answers still on their way leave. */
+  async function stopServer() {
+    const stopped = new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+    const cut = setTimeout(() => server.closeAllConnections?.(), FLUSH_MS)
+    try {
+      await stopped
+    } finally {
+      clearTimeout(cut)
+    }
+  }
+
+  async function shutDown() {
+    for (const response of answering) {
+      if (!response.headersSent) response.setHeader("connection", "close")
+    }
+    // No session is worth starting now, so one still launching is refused too.
+    browserService.beginShutdown?.()
+    await drain()
+    // Together, so neither a hung Chromium nor an agent that ignores SIGTERM
+    // keeps the other running past the supervisor's grace period. Events and
+    // agent output stay readable until both are done.
+    const [browsers, agents] = await Promise.allSettled([
+      browserService.closeAll(),
+      supervisor?.close(),
+    ])
+    media.clear()
+    eventJournal.close()
+    unsubscribe?.()
+    await stopServer()
+    for (const outcome of [browsers, agents]) {
+      if (outcome.status === "rejected") throw outcome.reason
+    }
+  }
 
   return {
     listen(port, host) {
@@ -751,26 +947,9 @@ export function createRuntimeServer({
         server.listen(port, host, () => resolve(server.address()))
       })
     },
-    // Browsers first (so no Chromium outlives the runtime even if a later
-    // step stalls), then agents, then the listener. Open keep-alive and
-    // event-tail connections are dropped so `server.close` cannot hang.
+    // From the first call on, the runtime is not ready and starts nothing new.
     close() {
-      if (!closing) {
-        closing = (async () => {
-          media.clear()
-          eventJournal.close?.()
-          try {
-            await browserService.closeAll()
-            await supervisor?.close()
-          } finally {
-            unsubscribe?.()
-            await new Promise((resolve, reject) => {
-              server.close((error) => (error ? reject(error) : resolve()))
-              server.closeAllConnections?.()
-            })
-          }
-        })()
-      }
+      closing ??= shutDown()
       return closing
     },
   }

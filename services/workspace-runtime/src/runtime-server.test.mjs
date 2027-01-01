@@ -570,20 +570,20 @@ test("sensitive journal events are scrubbed once acknowledged or expired", async
     sensitive: true,
   })
   journal.publish({ kind: "browser.event", type: "pages.changed", sessionId: "s1" })
-  const [first] = journal.after(0)
+  const [first] = journal.after(0).events
   assert.equal(first.password, "pw-1")
   assert.equal("sensitive" in first, false)
   // Polling again from 0 (no acknowledgement) still delivers it inside the TTL.
-  assert.equal(journal.after(0)[0].password, "pw-1")
+  assert.equal(journal.after(0).events[0].password, "pw-1")
   // Acknowledged: the reader moved past it.
   journal.after(1)
-  assert.equal(journal.after(0)[0].password, undefined)
-  assert.equal(journal.after(0)[0].scrubbed, true)
-  assert.equal(journal.after(0)[0].username, "ada")
+  assert.equal(journal.after(0).events[0].password, undefined)
+  assert.equal(journal.after(0).events[0].scrubbed, true)
+  assert.equal(journal.after(0).events[0].username, "ada")
 
   journal.publish({ type: "credential.submitted", password: "pw-2", sensitive: true })
   now = 1000
-  const expired = journal.after(0).find((event) => event.sequence === 3)
+  const expired = journal.after(0).events.find((event) => event.sequence === 3)
   assert.equal(expired.password, undefined)
 
   const small = new RuntimeEventJournal(1)
@@ -1070,7 +1070,7 @@ test("a failed capture start invalidates its publisher without releasing a repla
   await control("browser.session.close")
   await control("browser.screencast.start")
   fail(new Error("old capture failed"))
-  assert.equal((await starting).status, 400)
+  assert.equal((await starting).status, 500)
   oldPublisher(Buffer.from("late"))
   const response = await fetch(`${baseUrl}/v1/media/reused`, { headers })
   assert.equal(await response.text(), "replacement")
@@ -1105,7 +1105,7 @@ test("consumer retirement releases media even when CDP cleanup rejects and canno
       body: JSON.stringify({ version: 1, type, payload: { sessionId: "s", streamId } }),
     })
   await control("browser.screencast.start", "old")
-  assert.equal((await control("browser.screencast.stop", "old")).status, 400)
+  assert.equal((await control("browser.screencast.stop", "old")).status, 500)
   publishers[0](Buffer.from("late"))
   assert.equal((await fetch(`${baseUrl}/v1/media/s`, { headers })).status, 204)
   await control("browser.screencast.start", "new")
@@ -1184,10 +1184,272 @@ test("RuntimeEventJournal.waitAfter wakes immediately on new events and resolves
     journal.publish({ kind: "browser.event", type: "pages.changed", sessionId: "s1" })
   })
   const first = await waiting
-  assert.equal(first.length, 1)
-  assert.equal(first[0].type, "pages.changed")
+  assert.equal(first.events.length, 1)
+  assert.equal(first.events[0].type, "pages.changed")
 
-  const closingWait = journal.waitAfter(first[0].sequence, 500)
+  const closingWait = journal.waitAfter(first.cursor, 500)
   journal.close()
-  assert.deepEqual(await closingWait, [])
+  assert.deepEqual(await closingWait, { events: [], cursor: 1, gap: false })
+})
+
+/** A runtime whose browser shutdown waits for `release`, plus the calls a Host makes on it. */
+async function drainable(t, { browser = serviceStub(), supervisor = null, ...options } = {}) {
+  let release
+  const released = new Promise((resolve) => {
+    release = resolve
+  })
+  const order = []
+  browser.closeAll = async () => {
+    order.push("browsers")
+    await released
+  }
+  const eventJournal = new RuntimeEventJournal()
+  const secret = "x".repeat(32)
+  const runtime = createRuntimeServer({
+    secret,
+    browserService: browser,
+    supervisor,
+    eventJournal,
+    ...options,
+  })
+  const { port } = await runtime.listen(0, "127.0.0.1")
+  t.after(() => {
+    release()
+    return runtime.close()
+  })
+  const base = `http://127.0.0.1:${port}/v1`
+  const headers = { authorization: `Bearer ${secret}`, "content-type": "application/json" }
+  return {
+    runtime,
+    eventJournal,
+    order,
+    release,
+    get: (route) => fetch(base + route, { headers }),
+    control: (type, payload = {}) =>
+      fetch(`${base}/control`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ version: 1, type, payload }),
+      }),
+  }
+}
+
+test("a stopping runtime is not ready and starts nothing new", async (t) => {
+  const supervisor = new AgentSupervisor({ workspaceRoot: os.tmpdir(), killGraceMs: 200 })
+  const host = await drainable(t, { supervisor })
+  assert.equal((await host.get("/health")).status, 200)
+  const closing = host.runtime.close()
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const health = await host.get("/health")
+    assert.equal(health.status, 503)
+    assert.equal((await health.json()).status, "draining")
+    for (const [type, payload] of [
+      ["agent.spawn", { id: `late-${attempt}`, command: process.execPath, args: ["-e", "0"] }],
+      ["agent.send", { id: "late", message: "hi" }],
+      ["browser.session.create", { id: "late" }],
+      ["browser.navigate", { sessionId: "s", url: "https://example.com" }],
+    ]) {
+      const refused = await host.control(type, payload)
+      assert.equal(refused.status, 503, type)
+      const body = await refused.json()
+      assert.equal(body.code, "runtime_draining", type)
+      assert.equal(body.retryable, true, type)
+    }
+  }
+  assert.deepEqual(supervisor.list(), [])
+  // The Host can still read how accepted work ended, and end more of it.
+  assert.equal((await host.control("agent.list")).status, 200)
+  assert.equal((await host.control("browser.session.close", { sessionId: "s" })).status, 200)
+  assert.equal((await host.get("/events?after=0")).status, 200)
+  host.release()
+  await closing
+  await assert.rejects(() => host.get("/health"))
+})
+
+test("accepted work finishes before its browser closes, up to the drain deadline", async (t) => {
+  const browser = serviceStub()
+  const pending = []
+  browser.navigate = () => new Promise((resolve) => pending.push(resolve))
+  const host = await drainable(t, { browser, drainMs: 2_000 })
+  const accepted = host.control("browser.navigate", { sessionId: "s", url: "https://a.example" })
+  while (pending.length === 0) await new Promise((resolve) => setImmediate(resolve))
+  const closing = host.runtime.close()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(host.order, [], "the browser stays open while accepted work runs")
+  pending[0]()
+  assert.equal((await accepted).status, 200)
+  while (host.order.length === 0) await new Promise((resolve) => setImmediate(resolve))
+  host.release()
+  await closing
+
+  const stuck = serviceStub()
+  stuck.navigate = () => new Promise(() => {})
+  const late = await drainable(t, { browser: stuck, drainMs: 40 })
+  const abandoned = late.control("browser.navigate", { sessionId: "s", url: "https://a.example" })
+  abandoned.catch(() => undefined)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const started = Date.now()
+  const stopping = late.runtime.close()
+  while (late.order.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.ok(Date.now() - started >= 35, "waits for the deadline")
+  late.release()
+  await stopping
+  assert.ok(Date.now() - started < 5_000, "work that never ends cannot hold the runtime open")
+  await assert.rejects(abandoned)
+})
+
+test("a browser that hangs on close does not keep agents running, and their exit is delivered", async (t) => {
+  const supervisor = new AgentSupervisor({ workspaceRoot: os.tmpdir(), killGraceMs: 2_000 })
+  const host = await drainable(t, { supervisor })
+  const spawned = await host.control("agent.spawn", {
+    id: "a",
+    command: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+    outputStream: true,
+  })
+  const { streamId } = (await spawned.json()).payload
+  const closing = host.runtime.close()
+  let exit
+  for (let after = 0; !exit;) {
+    const batch = await host.control("agent.events", { id: "a", streamId, after })
+    assert.equal(batch.status, 200)
+    const events = (await batch.json()).payload
+    exit = events.find((event) => event.type === "exit")
+    after = events.at(-1)?.sequence ?? after
+  }
+  assert.equal(exit.signal, "SIGTERM")
+  assert.deepEqual(host.order, ["browsers"], "the browser close is still pending")
+  host.release()
+  await closing
+})
+
+test("a reader behind the event ring is told so and given the cursor to go on from", async (t) => {
+  const host = await drainable(t)
+  const events = async (query) => (await host.get(`/events?${query}`)).json()
+  assert.deepEqual(await events("after=0"), { version: 1, type: "events", payload: [], cursor: 0 })
+  host.eventJournal.publish({ type: "session.closed", sessionId: "s0" })
+  const first = await events("after=0")
+  assert.equal(first.gap, undefined)
+  assert.equal(first.cursor, 1)
+  for (let index = 0; index < 512; index += 1) {
+    host.eventJournal.publish({ type: "pages.changed", sessionId: `s${index % 8}` })
+  }
+  const late = await events("after=0")
+  assert.equal(late.payload.length, 512)
+  assert.equal(JSON.stringify(late).includes("session.closed"), false)
+  assert.equal(late.gap, true)
+  assert.equal(late.cursor, 513)
+  // A reader that has read everything dropped so far lost nothing.
+  assert.equal((await events("after=1")).gap, undefined)
+  // A cursor from before a restart is ahead of the new journal.
+  const restarted = await events("after=9000&waitMs=1000")
+  assert.equal(restarted.gap, true)
+  assert.deepEqual(restarted.payload, [])
+  assert.equal(restarted.cursor, 513)
+  for (const after of ["-1", "x", "1.5"]) {
+    const refused = await host.get(`/events?after=${after}`)
+    assert.equal(refused.status, 400, after)
+    assert.equal((await refused.json()).code, "invalid_cursor")
+  }
+})
+
+test("an event reader gets only its session's events, without losing its place", async (t) => {
+  const host = await drainable(t)
+  const pages = [{ title: "local".repeat(60) }]
+  for (let index = 0; index < 512; index += 1) {
+    host.eventJournal.publish({ type: "pages.changed", sessionId: `s${index % 8}`, pages })
+  }
+  const all = Buffer.byteLength(await (await host.get("/events?after=0")).text())
+  let scoped = 0
+  const sequences = []
+  for (let session = 0; session < 8; session += 1) {
+    const text = await (await host.get(`/events?after=0&sessionId=s${session}`)).text()
+    scoped += Buffer.byteLength(text)
+    const batch = JSON.parse(text)
+    assert.ok(batch.payload.every((event) => event.sessionId === `s${session}`))
+    assert.equal(batch.cursor, 512)
+    sequences.push(...batch.payload.map((event) => event.sequence))
+  }
+  assert.ok(scoped < all * 1.1, `8 readers moved ${scoped} bytes, one full read is ${all}`)
+  assert.deepEqual(
+    sequences.sort((a, b) => a - b),
+    Array.from({ length: 512 }, (_, index) => index + 1)
+  )
+
+  // Another session's event neither wakes this reader nor ends its wait.
+  let settled = false
+  const waiting = host.get("/events?after=512&waitMs=1000&sessionId=quiet").then((response) => {
+    settled = true
+    return response.json()
+  })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  host.eventJournal.publish({ type: "pages.changed", sessionId: "s1" })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(settled, false)
+  host.eventJournal.publish({ type: "dialog.opened", sessionId: "quiet" })
+  const woken = await waiting
+  assert.deepEqual(
+    woken.payload.map((event) => event.type),
+    ["dialog.opened"]
+  )
+  assert.equal(woken.cursor, 514)
+})
+
+test("one session's reader does not acknowledge another session's credential", () => {
+  const journal = new RuntimeEventJournal()
+  journal.publish({ type: "credential.submitted", sessionId: "a", password: "pw", sensitive: true })
+  journal.after(1, "b")
+  assert.equal(journal.after(0, "a").events[0].password, "pw")
+  journal.after(1, "a")
+  assert.equal(journal.after(0, "a").events[0].password, undefined)
+})
+
+test("refused input, a busy runtime and an internal failure are told apart", async (t) => {
+  const browser = serviceStub()
+  const host = await drainable(t, { browser })
+  const coded = (code) => Object.assign(new Error(`${code} happened`), { code })
+  for (const [error, status, code] of [
+    [coded("browser_option_invalid"), 400, "browser_option_invalid"],
+    [coded("browser_session_not_found"), 400, "browser_session_not_found"],
+    [coded("browser_session_quota_exceeded"), 409, "browser_session_quota_exceeded"],
+    [coded("browser_profile_in_use"), 409, "browser_profile_in_use"],
+    [coded("browser_dialog_pending"), 409, "browser_dialog_pending"],
+    [coded("browser_runtime_shutting_down"), 503, "browser_runtime_shutting_down"],
+    [coded("browser_snapshot_failed"), 500, "browser_snapshot_failed"],
+    [new Error("page crashed"), 500, "runtime_error"],
+    [new TypeError("x is not a function"), 500, "runtime_error"],
+    // A Node code says what broke inside, not what the caller did wrong.
+    [coded("ENOSPC"), 500, "runtime_error"],
+    [coded("ERR_STREAM_DESTROYED"), 500, "runtime_error"],
+  ]) {
+    browser.navigate = async () => {
+      throw error
+    }
+    const response = await host.control("browser.navigate", { sessionId: "s", url: "https://a" })
+    const body = await response.json()
+    assert.equal(response.status, status, code)
+    assert.equal(body.code, code)
+    assert.equal(body.message, error.message)
+    assert.equal(body.retryable, status === 503 ? true : undefined)
+  }
+})
+
+test("a malformed control request is the caller's error", async (t) => {
+  const runtime = createRuntimeServer({ secret: "x".repeat(32), browserService: serviceStub() })
+  const { port } = await runtime.listen(0, "127.0.0.1")
+  t.after(() => runtime.close())
+  const headers = { authorization: `Bearer ${"x".repeat(32)}` }
+  const post = (body) =>
+    fetch(`http://127.0.0.1:${port}/v1/control`, { method: "POST", headers, body })
+  for (const body of ["", "{", "null", "[]", '"x"', '{"version":2,"type":"browser.pages"}']) {
+    const response = await post(body)
+    assert.equal(response.status, 400, body)
+    assert.equal((await response.json()).code, "invalid_envelope", body)
+  }
+  const large = await post(JSON.stringify({ version: 1, type: "x", payload: "y".repeat(5e6) }))
+  assert.equal(large.status, 413)
+  assert.equal((await large.json()).code, "request_too_large")
+  const media = await fetch(`http://127.0.0.1:${port}/v1/media/%E0%A4%A`, { headers })
+  assert.equal(media.status, 400)
+  assert.equal((await media.json()).code, "invalid_session_id")
 })

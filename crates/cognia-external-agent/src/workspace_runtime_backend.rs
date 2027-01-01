@@ -139,6 +139,44 @@ pub struct WorkspaceRuntimeEvent {
     pub extra: serde_json::Map<String, Value>,
 }
 
+/// One read of a runtime's event journal.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceRuntimeEvents {
+    pub events: Vec<WorkspaceRuntimeEvent>,
+    /// Where the next read goes on from.
+    pub cursor: u64,
+    /// Events this reader never saw are gone: the journal overwrote them, or
+    /// the cursor came from an earlier runtime. The reader has to read the
+    /// present state before it moves to `cursor`.
+    pub gap: bool,
+}
+
+impl WorkspaceRuntimeEvents {
+    /// An answer without a cursor of its own, as older runtime images send:
+    /// the newest event seen is the only place to go on from.
+    pub fn without_cursor(after: u64, events: Vec<WorkspaceRuntimeEvent>) -> Self {
+        let cursor = events
+            .iter()
+            .map(|event| event.sequence)
+            .fold(after, u64::max);
+        Self {
+            events,
+            cursor,
+            gap: false,
+        }
+    }
+}
+
+/// The code a failed [`WorkspaceRuntimeClient`] call carries: the runtime's own
+/// (`runtime_draining`, `browser_session_not_found`, ...) or
+/// [`WORKSPACE_RUNTIME_PROTOCOL_ERROR`]. `None` when no runtime answered.
+pub fn runtime_error_code(error: &str) -> Option<&str> {
+    error.strip_prefix("runtime_code=")?.split(';').next()
+}
+
+/// The code of an answer that is not one this build understands.
+pub const WORKSPACE_RUNTIME_PROTOCOL_ERROR: &str = "runtime_protocol_error";
+
 #[async_trait]
 pub trait WorkspaceRuntimeLocator: Send + Sync + 'static {
     async fn locate(&self, workspace_id: &str) -> Result<WorkspaceRuntimeEndpoint, String>;
@@ -153,11 +191,15 @@ pub trait WorkspaceRuntimeClient: Send + Sync + 'static {
         payload: Value,
     ) -> Result<Value, String>;
 
+    /// The journal after `after`, only `session_id`'s events when one is named.
+    /// An older runtime image ignores the session and answers with every
+    /// session's events, so a caller still checks `WorkspaceRuntimeEvent::session_id`.
     async fn events(
         &self,
         endpoint: &WorkspaceRuntimeEndpoint,
         after: u64,
-    ) -> Result<Vec<WorkspaceRuntimeEvent>, String>;
+        session_id: Option<&str>,
+    ) -> Result<WorkspaceRuntimeEvents, String>;
 
     async fn media(
         &self,
@@ -451,6 +493,70 @@ pub fn locator_from_env() -> Result<Option<Arc<dyn WorkspaceRuntimeLocator>>, St
     }
 }
 
+/// The private protocol version this build speaks (`PRIVATE_PROTOCOL_VERSION`
+/// in `services/workspace-runtime/src/protocol.mjs`).
+#[cfg(feature = "workspace-runtime-exec")]
+const PROTOCOL_VERSION: u64 = 1;
+
+/// Read one answer: the `kind` envelope of a success, or an error starting
+/// `runtime_code=`. A success that is not the envelope asked for is a protocol
+/// error, never an empty result.
+#[cfg(feature = "workspace-runtime-exec")]
+fn decode_envelope(
+    what: &str,
+    status: u16,
+    body: &[u8],
+    kind: &str,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let protocol = |why: String| {
+        format!("runtime_code={WORKSPACE_RUNTIME_PROTOCOL_ERROR}; {what} answered {status}: {why}")
+    };
+    let envelope = match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(envelope)) => envelope,
+        Ok(_) => return Err(protocol("the answer is not an object".into())),
+        Err(error) => return Err(protocol(format!("the answer is not JSON: {error}"))),
+    };
+    if !(200..300).contains(&status) {
+        let Some(code) = envelope.get("code").and_then(Value::as_str) else {
+            return Err(protocol("the refusal names no code".into()));
+        };
+        return Err(format!("runtime_code={code}; {what} failed ({status})"));
+    }
+    if envelope.get("version").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
+        return Err(protocol(format!(
+            "unsupported protocol version {}",
+            envelope.get("version").unwrap_or(&Value::Null)
+        )));
+    }
+    if envelope.get("type").and_then(Value::as_str) != Some(kind) {
+        return Err(protocol(format!(
+            "expected a {kind} envelope, got {}",
+            envelope.get("type").unwrap_or(&Value::Null)
+        )));
+    }
+    if !envelope.contains_key("payload") {
+        return Err(protocol("the envelope has no payload".into()));
+    }
+    Ok(envelope)
+}
+
+#[cfg(feature = "workspace-runtime-exec")]
+fn decode_events(after: u64, status: u16, body: &[u8]) -> Result<WorkspaceRuntimeEvents, String> {
+    let mut envelope = decode_envelope("events", status, body, "events")?;
+    let events = envelope.remove("payload").unwrap_or_default();
+    let events: Vec<WorkspaceRuntimeEvent> = serde_json::from_value(events).map_err(|error| {
+        format!("runtime_code={WORKSPACE_RUNTIME_PROTOCOL_ERROR}; events payload: {error}")
+    })?;
+    let Some(cursor) = envelope.get("cursor").and_then(Value::as_u64) else {
+        return Ok(WorkspaceRuntimeEvents::without_cursor(after, events));
+    };
+    Ok(WorkspaceRuntimeEvents {
+        events,
+        cursor,
+        gap: envelope.get("gap").and_then(Value::as_bool) == Some(true),
+    })
+}
+
 /// HTTP client for the workspace runtime's control plane.
 ///
 /// Pools `reqwest::Client` instances keyed by `(proxy_policy_revision, target_origin)`
@@ -558,33 +664,30 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
             .send()
             .await
             .map_err(|error| format!("runtime control request failed: {error}"))?;
-        let status = response.status();
-        let body: Value = response
-            .json()
+        let status = response.status().as_u16();
+        let body = response
+            .bytes()
             .await
-            .map_err(|error| format!("runtime control response was not JSON: {error}"))?;
-        if !status.is_success() {
-            let code = body
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("runtime_error");
-            return Err(format!(
-                "runtime_code={code}; control {operation} failed ({})",
-                status.as_u16()
-            ));
-        }
-        Ok(body.get("payload").cloned().unwrap_or(Value::Null))
+            .map_err(|error| format!("runtime control answer was cut short: {error}"))?;
+        let what = format!("control {operation}");
+        let mut envelope = decode_envelope(&what, status, &body, "result")?;
+        Ok(envelope.remove("payload").unwrap_or_default())
     }
 
     async fn events(
         &self,
         endpoint: &WorkspaceRuntimeEndpoint,
         after: u64,
-    ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
-        let url = format!(
+        session_id: Option<&str>,
+    ) -> Result<WorkspaceRuntimeEvents, String> {
+        let mut url = format!(
             "{}/v1/events?after={after}&waitMs=500",
             endpoint.base_url.trim_end_matches('/')
         );
+        if let Some(session_id) = session_id {
+            url.push_str("&sessionId=");
+            url.extend(url::form_urlencoded::byte_serialize(session_id.as_bytes()));
+        }
         let response = self
             .client_for(&url)?
             .get(&url)
@@ -594,18 +697,12 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
             .send()
             .await
             .map_err(|error| format!("runtime events request failed: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "runtime events request failed with {}",
-                response.status().as_u16()
-            ));
-        }
-        let body: Value = response
-            .json()
+        let status = response.status().as_u16();
+        let body = response
+            .bytes()
             .await
-            .map_err(|error| format!("runtime events response was not JSON: {error}"))?;
-        serde_json::from_value(body.get("payload").cloned().unwrap_or_else(|| json!([])))
-            .map_err(|error| format!("runtime events payload was invalid: {error}"))
+            .map_err(|error| format!("runtime events answer was cut short: {error}"))?;
+        decode_events(after, status, &body)
     }
 
     async fn media(
@@ -769,7 +866,7 @@ impl WorkspaceRuntimeBackend {
             Ok(_) => Ok(()),
             // A runtime image older than the probe: `agent.spawn` still
             // refuses a missing command itself, only less precisely.
-            Err(error) if error.contains("runtime_code=unknown_operation") => Ok(()),
+            Err(error) if runtime_error_code(&error) == Some("unknown_operation") => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -797,7 +894,7 @@ impl WorkspaceRuntimeBackend {
                 async move {
                     let Some(stream_id) = stream_id else {
                         // Older runtime images still expose only the shared journal.
-                        return client.events(endpoint, after).await;
+                        return client.events(endpoint, after, None).await;
                     };
                     let batch = client
                         .control(
@@ -806,7 +903,9 @@ impl WorkspaceRuntimeBackend {
                             json!({ "id": agent_id, "streamId": stream_id, "after": after }),
                         )
                         .await?;
-                    serde_json::from_value(batch).map_err(|e| format!("invalid agent events: {e}"))
+                    serde_json::from_value(batch)
+                        .map(|events| WorkspaceRuntimeEvents::without_cursor(after, events))
+                        .map_err(|e| format!("invalid agent events: {e}"))
                 }
             };
             loop {
@@ -816,9 +915,9 @@ impl WorkspaceRuntimeBackend {
                     result = poll(cursor) => result,
                 };
                 match result {
-                    Ok(events) => {
-                        for event in events {
-                            cursor = cursor.max(event.sequence);
+                    Ok(batch) => {
+                        cursor = batch.cursor;
+                        for event in batch.events {
                             if event.agent_id.as_deref() != Some(agent_id.as_str()) {
                                 continue;
                             }
@@ -873,7 +972,7 @@ impl WorkspaceRuntimeBackend {
                             }
                         }
                     }
-                    Err(error) if error.contains("runtime_code=agent_stream_gone") => {
+                    Err(error) if runtime_error_code(&error) == Some("agent_stream_gone") => {
                         let finished = agents.lock().remove(&agent_id);
                         sink.stderr_line(&agent_id, "Workspace runtime output stream expired");
                         sink.exited(&agent_id, None, None);
@@ -1510,9 +1609,10 @@ mod tests {
         async fn events(
             &self,
             _endpoint: &WorkspaceRuntimeEndpoint,
-            _after: u64,
-        ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
-            Ok(Vec::new())
+            after: u64,
+            _session_id: Option<&str>,
+        ) -> Result<WorkspaceRuntimeEvents, String> {
+            Ok(WorkspaceRuntimeEvents::without_cursor(after, Vec::new()))
         }
     }
 
@@ -1864,6 +1964,159 @@ mod tests {
 
     #[cfg(feature = "workspace-runtime-exec")]
     #[test]
+    fn an_answer_that_is_not_the_envelope_asked_for_is_a_protocol_error() {
+        let decode = |status: u16, body: &str| {
+            decode_envelope("control browser.pages", status, body.as_bytes(), "result")
+                .map(|mut envelope| envelope.remove("payload").unwrap())
+        };
+        // An empty result is a result.
+        assert_eq!(
+            decode(200, r#"{"version":1,"type":"result","payload":null}"#).unwrap(),
+            Value::Null
+        );
+        for (status, body) in [
+            (200, r#"{"version":1,"type":"result"}"#),
+            (200, r#"{"version":1,"type":"events","payload":[]}"#),
+            (200, r#"{"version":2,"type":"result","payload":[]}"#),
+            (200, r#"{"type":"result","payload":[]}"#),
+            (200, r#"[]"#),
+            (200, "<html>"),
+            (502, "<html>"),
+            (500, r#"{"message":"no code"}"#),
+        ] {
+            let error = decode(status, body).unwrap_err();
+            assert_eq!(
+                runtime_error_code(&error),
+                Some(WORKSPACE_RUNTIME_PROTOCOL_ERROR),
+                "{body}"
+            );
+        }
+        for (status, code) in [
+            (400, "browser_option_invalid"),
+            (409, "browser_profile_in_use"),
+            (500, "runtime_error"),
+            (503, "runtime_draining"),
+        ] {
+            let error = decode(status, &json!({ "code": code }).to_string()).unwrap_err();
+            assert_eq!(runtime_error_code(&error), Some(code));
+            assert!(error.contains(&status.to_string()));
+        }
+        assert_eq!(runtime_error_code("runtime control request failed: x"), None);
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[test]
+    fn an_events_answer_carries_its_cursor_and_gap() {
+        let decode = |body: Value| decode_events(4, 200, body.to_string().as_bytes());
+        let event = json!({ "sequence": 9, "type": "pages.changed", "sessionId": "s" });
+        let batch = decode(json!({
+            "version": 1, "type": "events", "payload": [event], "cursor": 12, "gap": true
+        }))
+        .unwrap();
+        assert_eq!((batch.events.len(), batch.cursor, batch.gap), (1, 12, true));
+        // A restarted runtime numbers its events from 1 again.
+        let batch = decode(json!({
+            "version": 1, "type": "events", "payload": [], "cursor": 0, "gap": true
+        }))
+        .unwrap();
+        assert_eq!((batch.cursor, batch.gap), (0, true));
+        // An image older than the cursor.
+        let batch = decode(json!({ "version": 1, "type": "events", "payload": [event] })).unwrap();
+        assert_eq!((batch.cursor, batch.gap), (9, false));
+        let batch = decode(json!({ "version": 1, "type": "events", "payload": [] })).unwrap();
+        assert_eq!((batch.cursor, batch.gap), (4, false));
+        for body in [
+            json!({ "version": 1, "type": "events" }),
+            json!({ "version": 1, "type": "events", "payload": null }),
+            json!({ "version": 1, "type": "result", "payload": [] }),
+            json!({ "version": 3, "type": "events", "payload": [] }),
+        ] {
+            let error = decode(body.clone()).unwrap_err();
+            assert_eq!(
+                runtime_error_code(&error),
+                Some(WORKSPACE_RUNTIME_PROTOCOL_ERROR),
+                "{body}"
+            );
+        }
+    }
+
+    /// The real runtime server, so the client is checked against what the
+    /// service sends rather than against a copy of it.
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[tokio::test]
+    async fn the_client_reads_sessions_gaps_and_a_drain_from_the_real_runtime() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        cognia_net::proxy_config::ensure_crypto_provider();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../services/workspace-runtime/src/runtime-server.mjs");
+        let program = r#"
+            const { createRuntimeServer, RuntimeEventJournal } = await import(process.argv[1])
+            const { createInterface } = await import("node:readline")
+            const eventJournal = new RuntimeEventJournal(4)
+            const browserService = {
+              listPages: async () => [],
+              getPage: async () => { throw new Error("page crashed") },
+              closeAll: () => new Promise(() => {}),
+            }
+            const runtime = createRuntimeServer({ secret: "x".repeat(32), browserService, eventJournal })
+            const { port } = await runtime.listen(0, "127.0.0.1")
+            console.log(port)
+            createInterface({ input: process.stdin }).on("line", (line) => {
+              if (line === "stop") void runtime.close()
+              else eventJournal.publish(JSON.parse(line))
+              console.log("ok")
+            })
+        "#;
+        let mut node = tokio::process::Command::new("node")
+            .args(["--input-type=module", "-e", program, "--"])
+            .arg(url::Url::from_file_path(source.canonicalize().unwrap()).unwrap().as_str())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("node");
+        let mut stdin = node.stdin.take().unwrap();
+        let mut lines = BufReader::new(node.stdout.take().unwrap()).lines();
+        let port = lines.next_line().await.unwrap().expect("port");
+        let endpoint = WorkspaceRuntimeEndpoint {
+            base_url: format!("http://127.0.0.1:{port}"),
+            secret: "x".repeat(32),
+            partition_key: None,
+        };
+        let client = HttpWorkspaceRuntimeClient::new();
+        for session in ["a", "b", "a b&c", "b", "b", "b"] {
+            let event = json!({ "type": "pages.changed", "sessionId": session });
+            stdin.write_all(format!("{event}
+").as_bytes()).await.unwrap();
+            lines.next_line().await.unwrap();
+        }
+        let batch = client.events(&endpoint, 2, Some("a b&c")).await.unwrap();
+        assert_eq!(
+            batch.events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+            [3]
+        );
+        assert_eq!((batch.cursor, batch.gap), (6, false));
+        assert!(client.events(&endpoint, 0, Some("a")).await.unwrap().gap);
+        assert!(client.events(&endpoint, 99, None).await.unwrap().gap);
+        let code = |result: Result<Value, String>| {
+            runtime_error_code(&result.unwrap_err()).map(str::to_owned)
+        };
+        let control = |operation: &'static str| {
+            client.control(&endpoint, operation, json!({ "sessionId": "a" }))
+        };
+        assert_eq!(control("browser.pages").await.unwrap(), json!([]));
+        assert_eq!(code(control("browser.page").await).as_deref(), Some("runtime_error"));
+        assert!(client.healthy(&endpoint).await.unwrap());
+        stdin.write_all(b"stop
+").await.unwrap();
+        lines.next_line().await.unwrap();
+        assert!(!client.healthy(&endpoint).await.unwrap());
+        assert_eq!(code(control("browser.pages").await).as_deref(), Some("runtime_draining"));
+    }
+
+    #[cfg(feature = "workspace-runtime-exec")]
+    #[test]
     fn http_runtime_client_derives_origin_keys_and_per_op_timeouts() {
         assert_eq!(
             HttpWorkspaceRuntimeClient::origin_key("http://127.0.0.1:27910/v1/media/s1?after=1"),
@@ -1946,7 +2199,8 @@ mod tests {
                 &self,
                 _: &WorkspaceRuntimeEndpoint,
                 _: u64,
-            ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
+                _: Option<&str>,
+            ) -> Result<WorkspaceRuntimeEvents, String> {
                 panic!("scoped stream must not consume the shared journal")
             }
         }
@@ -2001,13 +2255,11 @@ mod tests {
                 &self,
                 _endpoint: &WorkspaceRuntimeEndpoint,
                 since: u64,
-            ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
+                _session_id: Option<&str>,
+            ) -> Result<WorkspaceRuntimeEvents, String> {
                 let all = self.events.lock();
-                Ok(all
-                    .iter()
-                    .filter(|e| e.sequence > since)
-                    .cloned()
-                    .collect())
+                let fresh = all.iter().filter(|e| e.sequence > since).cloned();
+                Ok(WorkspaceRuntimeEvents::without_cursor(since, fresh.collect()))
             }
         }
         #[derive(Default)]

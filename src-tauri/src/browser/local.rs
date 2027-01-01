@@ -186,6 +186,10 @@ impl LocalBrowserState {
         self.sessions.lock().drain().collect()
     }
 
+    fn session_ids(&self) -> Vec<String> {
+        self.sessions.lock().keys().cloned().collect()
+    }
+
     pub(crate) fn session_kind(&self, session_id: &str) -> Option<bridge::SessionKind> {
         self.sessions
             .lock()
@@ -492,6 +496,12 @@ async fn ensure_started(
         tauri::async_runtime::spawn(async move {
             bridge::run_event_tailer(
                 &transport,
+                || {
+                    tail_app
+                        .try_state::<LocalBrowserState>()
+                        .map(|state| state.session_ids())
+                        .unwrap_or_default()
+                },
                 |event| handle_bridge_event(&tail_app, event),
                 stop,
                 bridge::EventTailConfig::default(),
@@ -1373,8 +1383,11 @@ mod tests {
         async fn events(
             &self,
             _: u64,
-        ) -> Result<Vec<Value>, cognia_local_browser::client::ClientError> {
-            Ok(Vec::new())
+        ) -> Result<
+            cognia_local_browser::client::EventBatch,
+            cognia_local_browser::client::ClientError,
+        > {
+            Ok(Default::default())
         }
     }
 

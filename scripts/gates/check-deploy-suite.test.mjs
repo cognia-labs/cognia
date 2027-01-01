@@ -1139,6 +1139,46 @@ test(
   }
 )
 
+test("a draining workspace runtime is not ready, and its liveness probe leaves it alone", async () => {
+  const template = readFileSync(
+    new URL("../../deploy/k8s/workspace-runtime-template.yaml", import.meta.url),
+    "utf8"
+  )
+  const pod = parseAllDocuments(template)
+    .map((document) => document.toJS())
+    .find((item) => item?.kind === "StatefulSet").spec.template.spec
+  const [{ readinessProbe, livenessProbe }] = pod.containers
+  const secret = "s".repeat(40)
+  let finish
+  const held = new Promise((resolve) => {
+    finish = resolve
+  })
+  const server = createRuntimeServer({ secret, browserService: { closeAll: () => held } })
+  const { port } = await server.listen(0, "127.0.0.1")
+  const probe = (definition, token = secret) => {
+    const [command, flag, script] = definition.exec.command
+    assert.deepEqual([command, flag], ["node", "-e"])
+    return promisify(execFile)(process.execPath, ["-e", script.replace(":27910/", `:${port}/`)], {
+      env: { COGNIA_WORKSPACE_RUNTIME_SECRET: token },
+      timeout: 5000,
+    })
+  }
+  try {
+    await probe(readinessProbe)
+    await probe(livenessProbe)
+    await assert.rejects(probe(livenessProbe, "wrong"), { code: 1 })
+    const closing = server.close()
+    await assert.rejects(probe(readinessProbe), { code: 1 })
+    await probe(livenessProbe)
+    finish()
+    await closing
+    await assert.rejects(probe(livenessProbe), { code: 1 })
+  } finally {
+    finish()
+    await server.close()
+  }
+})
+
 test(
   "production and control-only person workers require an existing cgroup delegation",
   { skip: noCompose },

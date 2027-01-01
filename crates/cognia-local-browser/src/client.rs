@@ -5,19 +5,21 @@
 //!
 //! - `POST /v1/control` with the envelope `{version: 1, type, requestId?, payload}`;
 //!   the reply is `{version, type: "result", requestId?, payload}` on success and
-//!   `{code, message}` with a 4xx status on failure;
+//!   `{code, message}` on failure: 4xx refuses the request (409 when something
+//!   it needs is busy), 5xx is the runtime's own failure, and a retryable 503
+//!   (`runtime_draining`) says it is stopping;
 //! - `GET /v1/media/:session?after=<sequence>&waitMs=<ms>` returns the latest
 //!   24-byte framed JPEG newer than `after` (`200` + `x-cognia-media-sequence`),
 //!   waiting up to `waitMs` for one to be published, or `204`;
-//! - `GET /v1/events?after=<sequence>` returns `{..., payload: [event]}` from the
-//!   runtime's event journal.
+//! - `GET /v1/events?after=<sequence>` returns `{..., payload: [event], cursor,
+//!   gap?}` from the runtime's event journal ([`EventBatch`]).
 //!
 //! Every request carries `Authorization: Bearer <secret>`. The secret and the
 //! port come from [`crate::supervisor`] and never leave Rust.
 
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// The private protocol version both halves speak (`PRIVATE_PROTOCOL_VERSION`).
 pub const PRIVATE_PROTOCOL_VERSION: u64 = 1;
@@ -101,70 +103,101 @@ pub fn envelope(operation: &str, payload: Value, request_id: Option<&str>) -> Va
     value
 }
 
-/// Unwrap a control reply: `payload` of a `result` envelope, or the runtime's
-/// `{code, message}` error.
-pub fn decode_control_reply(status: u16, body: &[u8]) -> Result<Value, ClientError> {
-    let value: Value = serde_json::from_slice(body).map_err(|error| {
-        ClientError::new(
-            "runtime_protocol_error",
-            format!("runtime reply was not JSON (status {status}): {error}"),
-        )
-    })?;
-    if status == 401 {
-        return Err(ClientError::new(
-            "runtime_unauthorized",
-            "the local browser runtime rejected the secret",
-        ));
-    }
-    if !(200..300).contains(&status) {
-        let code = value
-            .get("code")
-            .and_then(Value::as_str)
-            .unwrap_or("runtime_error");
-        let message = value
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the local browser runtime rejected the operation");
-        return Err(ClientError::new(code, message));
-    }
-    if value.get("version").and_then(Value::as_u64) != Some(PRIVATE_PROTOCOL_VERSION)
-        || value.get("type").and_then(Value::as_str) != Some("result")
-    {
-        return Err(ClientError::new(
-            "runtime_protocol_error",
-            "runtime reply was not a result envelope",
-        ));
-    }
-    Ok(value.get("payload").cloned().unwrap_or(Value::Null))
+/// One read of the runtime's event journal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventBatch {
+    pub events: Vec<Value>,
+    /// Where the next read goes on from.
+    pub cursor: u64,
+    /// Events this reader never saw are gone. It has to read the present state
+    /// before it moves to `cursor`.
+    pub gap: bool,
 }
 
-/// Unwrap an events reply into the raw journal entries.
-pub fn decode_events_reply(status: u16, body: &[u8]) -> Result<Vec<Value>, ClientError> {
+fn protocol_error(message: impl Into<String>) -> ClientError {
+    ClientError::new("runtime_protocol_error", message)
+}
+
+/// Unwrap a reply: the `kind` envelope of a success, or the runtime's
+/// `{code, message}` error. A success that is not the envelope asked for is a
+/// protocol error, never an empty result.
+fn decode_envelope(
+    status: u16,
+    body: &[u8],
+    kind: &str,
+) -> Result<Map<String, Value>, ClientError> {
     if status == 401 {
         return Err(ClientError::new(
             "runtime_unauthorized",
             "the local browser runtime rejected the secret",
         ));
     }
+    let envelope = match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(envelope)) => envelope,
+        Ok(_) => {
+            return Err(protocol_error(format!(
+                "runtime reply was not an object (status {status})"
+            )))
+        }
+        Err(error) => {
+            return Err(protocol_error(format!(
+                "runtime reply was not JSON (status {status}): {error}"
+            )))
+        }
+    };
+    let text = |key: &str| envelope.get(key).and_then(Value::as_str);
     if !(200..300).contains(&status) {
-        return Err(ClientError::new(
-            "runtime_protocol_error",
-            format!("events request failed with status {status}"),
-        ));
+        let Some(code) = text("code") else {
+            return Err(protocol_error(format!(
+                "runtime refusal named no code (status {status})"
+            )));
+        };
+        let message =
+            text("message").unwrap_or("the local browser runtime rejected the operation");
+        return Err(ClientError::new(code, message));
     }
-    let value: Value = serde_json::from_slice(body).map_err(|error| {
-        ClientError::new(
-            "runtime_protocol_error",
-            format!("events reply was not JSON: {error}"),
-        )
-    })?;
-    match value.get("payload") {
-        Some(Value::Array(events)) => Ok(events.clone()),
-        _ => Err(ClientError::new(
-            "runtime_protocol_error",
-            "events reply carried no event list",
-        )),
+    if envelope.get("version").and_then(Value::as_u64) != Some(PRIVATE_PROTOCOL_VERSION)
+        || text("type") != Some(kind)
+    {
+        return Err(protocol_error(format!(
+            "runtime reply was not a {kind} envelope of version {PRIVATE_PROTOCOL_VERSION}"
+        )));
     }
+    if !envelope.contains_key("payload") {
+        return Err(protocol_error(format!("the {kind} reply carried no payload")));
+    }
+    Ok(envelope)
+}
+
+/// The `payload` of a control reply.
+pub fn decode_control_reply(status: u16, body: &[u8]) -> Result<Value, ClientError> {
+    let mut envelope = decode_envelope(status, body, "result")?;
+    Ok(envelope.remove("payload").unwrap_or_default())
+}
+
+/// The journal entries of an events reply to a read after `after`.
+pub fn decode_events_reply(
+    after: u64,
+    status: u16,
+    body: &[u8],
+) -> Result<EventBatch, ClientError> {
+    let mut envelope = decode_envelope(status, body, "events")?;
+    let Some(Value::Array(events)) = envelope.remove("payload") else {
+        return Err(protocol_error("events reply carried no event list"));
+    };
+    // A runtime that predates `cursor`: the newest event is where to go on from.
+    let newest = events
+        .iter()
+        .filter_map(|event| event.get("sequence").and_then(Value::as_u64))
+        .fold(after, u64::max);
+    Ok(EventBatch {
+        cursor: envelope
+            .get("cursor")
+            .and_then(Value::as_u64)
+            .unwrap_or(newest),
+        gap: envelope.get("gap").and_then(Value::as_bool) == Some(true),
+        events,
+    })
 }
 
 fn media_path(session_id: &str, after: u64) -> String {
@@ -299,7 +332,7 @@ impl RuntimeClient {
         &self,
         endpoint: &RuntimeEndpoint,
         after: u64,
-    ) -> Result<Vec<Value>, ClientError> {
+    ) -> Result<EventBatch, ClientError> {
         let response = self
             .http
             .get(Self::url(endpoint, &events_path(after)))
@@ -310,7 +343,7 @@ impl RuntimeClient {
             .map_err(Self::unreachable)?;
         let status = response.status().as_u16();
         let body = response.bytes().await.map_err(Self::unreachable)?;
-        decode_events_reply(status, &body)
+        decode_events_reply(after, status, &body)
     }
 
     /// Whether `/v1/health` answers `ready`.
@@ -371,7 +404,7 @@ mod tests {
         let ok = br#"{"version":1,"type":"result","requestId":"r","payload":{"id":"s1"}}"#;
         assert_eq!(decode_control_reply(200, ok).unwrap(), json!({"id": "s1"}));
 
-        let null_payload = br#"{"version":1,"type":"result"}"#;
+        let null_payload = br#"{"version":1,"type":"result","payload":null}"#;
         assert_eq!(decode_control_reply(200, null_payload).unwrap(), Value::Null);
 
         let failed = br#"{"code":"browser_session_not_found","message":"no session"}"#;
@@ -382,27 +415,41 @@ mod tests {
         let unauthorized = decode_control_reply(401, br#"{"code":"unauthorized"}"#).unwrap_err();
         assert_eq!(unauthorized.code, "runtime_unauthorized");
 
-        let wrong_version = decode_control_reply(200, br#"{"version":2,"type":"result"}"#);
-        assert_eq!(wrong_version.unwrap_err().code, "runtime_protocol_error");
-
-        let not_json = decode_control_reply(200, b"<html>");
-        assert_eq!(not_json.unwrap_err().code, "runtime_protocol_error");
+        for (status, body) in [
+            (200, r#"{"version":1,"type":"result"}"#),
+            (200, r#"{"version":2,"type":"result","payload":{}}"#),
+            (200, r#"{"version":1,"type":"events","payload":[]}"#),
+            (200, "[]"),
+            (200, "<html>"),
+            (502, "<html>"),
+            (500, r#"{"message":"no code"}"#),
+        ] {
+            let error = decode_control_reply(status, body.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "runtime_protocol_error", "{body}");
+        }
     }
 
     #[test]
     fn events_reply_decodes_the_journal() {
         let body = br#"{"version":1,"type":"events","payload":[{"sequence":3,"type":"pages.changed"}]}"#;
-        let events = decode_events_reply(200, body).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["sequence"], 3);
+        let batch = decode_events_reply(1, 200, body).unwrap();
+        assert_eq!(batch.events.len(), 1);
+        // No cursor of its own: a runtime that predates the field.
+        assert_eq!((batch.cursor, batch.gap), (3, false));
+        let body = br#"{"version":1,"type":"events","payload":[],"cursor":900,"gap":true}"#;
+        let batch = decode_events_reply(1, 200, body).unwrap();
+        assert_eq!((batch.events.len(), batch.cursor, batch.gap), (0, 900, true));
+        for body in [
+            r#"{"version":1,"type":"events","payload":{}}"#,
+            r#"{"version":1,"type":"events"}"#,
+            r#"{"version":1,"type":"result","payload":[]}"#,
+            r#"{"version":2,"type":"events","payload":[]}"#,
+        ] {
+            let error = decode_events_reply(1, 200, body.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "runtime_protocol_error", "{body}");
+        }
         assert_eq!(
-            decode_events_reply(200, br#"{"payload":{}}"#)
-                .unwrap_err()
-                .code,
-            "runtime_protocol_error"
-        );
-        assert_eq!(
-            decode_events_reply(401, b"{}").unwrap_err().code,
+            decode_events_reply(0, 401, b"{}").unwrap_err().code,
             "runtime_unauthorized"
         );
     }
@@ -563,8 +610,9 @@ mod tests {
             .mount(&server)
             .await;
         let client = RuntimeClient::new().unwrap();
-        let events = client.events(&endpoint(&server), 2).await.unwrap();
-        assert_eq!(events[0]["type"], "session.closed");
+        let batch = client.events(&endpoint(&server), 2).await.unwrap();
+        assert_eq!(batch.events[0]["type"], "session.closed");
+        assert_eq!(batch.cursor, 3);
         assert!(client.health(&endpoint(&server)).await.unwrap());
     }
 
