@@ -49,6 +49,15 @@ describe("git-ocr-forms", () => {
     expect(onChange).toHaveBeenCalledWith({ paths: ["a.ts", "b.ts", "c.ts"] })
   })
 
+  it("GitStageConfig: an emptied box is every change again, not an empty selection", () => {
+    const onChange = jest.fn()
+    const { container } = render(
+      <GitStageConfig params={{ paths: ["a.ts"] }} onChange={onChange} />
+    )
+    fireEvent.change(fieldInput(container, "paths"), { target: { value: "" } })
+    expect(onChange).toHaveBeenCalledWith({ paths: undefined })
+  })
+
   it("GitCommitConfig reflects the message and toggles signoff", () => {
     const onChange = jest.fn()
     const { container } = render(

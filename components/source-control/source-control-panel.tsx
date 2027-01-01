@@ -48,7 +48,7 @@ import { cn } from "@/lib/utils"
 import { commitShell } from "@/lib/git/commit-shell"
 import { parseGitTarget } from "@/lib/git/target"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
-import { useGitRepo } from "@/hooks/git/use-git-repo"
+import { offeredWorkspace, useGitRepo } from "@/hooks/git/use-git-repo"
 import { useGitActions } from "@/hooks/git/use-git-actions"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useGitStore } from "@/stores/git/git-store"
@@ -62,16 +62,22 @@ import { BlameView } from "./blame-view"
 import { DiffPane } from "./diff-pane"
 import { InteractiveRebaseDialog } from "./interactive-rebase-dialog"
 import { RemotePanel } from "./remote-panel"
-import { RestoreDialog } from "./restore-dialog"
+import { RestoreDialog, type RestoreTarget } from "./restore-dialog"
 import { PanelRootChip } from "@/components/workspace/panel-root-chip"
 import { useGitBranchIndicator } from "@/hooks/git/use-git-branch-indicator"
 import { RootSwitcher } from "./root-switcher"
 import { RepositoryNavigator } from "./repository-navigator"
 import { StackPanel } from "./stack-panel"
 import { StashPanel } from "./stash-panel"
-import { SequencerBanner, StaleStatusBanner, WriteUnavailableBanner } from "./status-banners"
+import {
+  NetworkOperationBanner,
+  SequencerBanner,
+  StaleStatusBanner,
+  WriteUnavailableBanner,
+} from "./status-banners"
 import { SyncToolbar } from "./sync-toolbar"
 import { TagPanel } from "./tag-panel"
+import { RecoveryPanel } from "./recovery-panel"
 import { TimelineView } from "./timeline-view"
 import { SourceControlViewSettings } from "./view-settings"
 import { WorktreePanel } from "./worktree-panel"
@@ -79,8 +85,6 @@ import { CloneRepositoryDialog } from "./clone-repository-dialog"
 import { UnifiedReviewSheet } from "./unified-review-sheet"
 import { useProjectStore } from "@/stores/project/project-store"
 import { allRootPaths } from "@/lib/workspace/roots"
-import { useChatStore } from "@/stores/chat"
-import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 
 /**
  * Below this PANE width the panel stacks its two columns instead of splitting
@@ -152,25 +156,22 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       ? state.projects.find((project) => project.id === state.activeProjectId)
       : undefined
   )
-  const activeSessionId = useChatStore((state) => state.activeSessionId)
-  const activeTaskRun = useTaskWorkspaceStore((state) =>
-    activeSessionId ? state.activeBySession[activeSessionId] : undefined
-  )
 
   const [cloneOpen, setCloneOpen] = useState(false)
   const [stashOpen, setStashOpen] = useState(false)
   const [stacksOpen, setStacksOpen] = useState(false)
   const [remoteOpen, setRemoteOpen] = useState(false)
   const [tagOpen, setTagOpen] = useState(false)
+  const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [compareOpen, setCompareOpen] = useState(false)
   const [worktreesOpen, setWorktreesOpen] = useState(false)
   const [blameTarget, setBlameTarget] = useState<{ path: string; rev?: string } | null>(null)
-  const [restorePath, setRestorePath] = useState<string | null>(null)
+  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
   const [rebaseBase, setRebaseBase] = useState<string | null>(null)
   const [prevPanelRoot, setPrevPanelRoot] = useState(rootDir)
   if (prevPanelRoot !== rootDir) {
     setPrevPanelRoot(rootDir)
-    if (restorePath !== null) setRestorePath(null)
+    if (restoreTarget !== null) setRestoreTarget(null)
     if (rebaseBase !== null) setRebaseBase(null)
   }
   const [timelineOpen, setTimelineOpen] = useState(false)
@@ -212,6 +213,14 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         selectedRemoteTarget?.kind === "remote" ? selectedRemoteTarget.workspaceId : undefined
       }
       available={can("git_clone")}
+    />
+  )
+
+  const rootSwitcher = (
+    <RootSwitcher
+      taskCopies={indicator.taskCopies}
+      remoteWorkspaces={remote ? remoteWorkspaces : undefined}
+      onSelectRemoteWorkspace={selectRemoteWorkspace}
     />
   )
 
@@ -312,6 +321,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                 {t("emptyState.openFolder")}
               </Button>
             )}
+            {rootSwitcher}
           </EmptyContent>
         </Empty>
         {cloneDialog}
@@ -390,15 +400,20 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
               className="flex min-w-0 max-w-[30cqw] items-center gap-1.5 overflow-hidden"
               data-testid="sc-repo-context"
             >
-              <RootSwitcher
-                taskCopies={indicator.taskCopies}
-                remoteWorkspaces={remote ? remoteWorkspaces : undefined}
-                onSelectRemoteWorkspace={selectRemoteWorkspace}
-              />
+              {rootSwitcher}
               <PanelRootChip
                 panel="sourceControl"
                 target={indicator.target}
-                onTogglePin={indicator.togglePin}
+                // A paired host's repository has no path here, and no
+                // conversation of this machine works in it.
+                {...(remote
+                  ? {
+                      label: offeredWorkspace(rootDir, remoteWorkspaces)?.displayName ?? t("title"),
+                    }
+                  : {
+                      followedRoot: indicator.followed.root,
+                      onTogglePin: indicator.togglePin,
+                    })}
               />
             </div>
             <span aria-hidden className="mx-0.5 h-4 w-px bg-border/80" />
@@ -418,6 +433,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
               onOpenTimeline={() => openTimelineFor(null)}
               onOpenRemotes={() => setRemoteOpen(true)}
               onOpenTags={() => setTagOpen(true)}
+              onOpenRecovery={() => setRecoveryOpen(true)}
               onOpenCompare={() => setCompareOpen(true)}
               onOpenWorktrees={() => setWorktreesOpen(true)}
               onOpenStacks={() => setStacksOpen(true)}
@@ -455,6 +471,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       />
 
       <SequencerBanner operation={repoState?.operationInProgress ?? null} actions={actions} />
+      <NetworkOperationBanner actions={actions} />
       <StaleStatusBanner message={loadError && status ? loadError : null} onRetry={refreshSafely} />
       <WriteUnavailableBanner />
 
@@ -539,7 +556,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                     onSelectFile={(path, staged) => selectFile(path, staged)}
                     onViewHistory={(path) => openTimelineFor(path)}
                     onViewBlame={(path) => setBlameTarget({ path })}
-                    onRestore={(path) => setRestorePath(path)}
+                    onRestore={(path, staged) => setRestoreTarget({ path, staged })}
                     onOpenHistory={() => openTimelineFor(null)}
                   />
                 )}
@@ -592,15 +609,17 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
                     </div>
                   ) : conflict ? (
                     <ConflictResolver
+                      rootDir={rootDir}
                       conflict={conflict}
                       onResolve={
                         can("git_resolve_conflict")
-                          ? (resolution) => {
-                              void actions
-                                .resolveConflict(conflict.path, resolution)
-                                .then((failure) => {
-                                  if (!failure) selectFile(null, false)
-                                })
+                          ? async (resolution) => {
+                              const failure = await actions.resolveConflict(
+                                conflict.path,
+                                resolution
+                              )
+                              if (!failure) selectFile(null, false)
+                              return failure
                             }
                           : undefined
                       }
@@ -625,6 +644,7 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
       <StashPanel
         open={stashOpen}
         onOpenChange={setStashOpen}
+        rootDir={rootDir}
         stashes={stashes}
         actions={actions}
       />
@@ -633,6 +653,16 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         onOpenChange={setRemoteOpen}
         rootDir={rootDir}
         actions={actions}
+      />
+      <RecoveryPanel
+        open={recoveryOpen}
+        onOpenChange={setRecoveryOpen}
+        rootDir={rootDir}
+        actions={actions}
+        onPickCommit={(sha) => {
+          selectCommit(sha)
+          setRecoveryOpen(false)
+        }}
       />
       <TagPanel open={tagOpen} onOpenChange={setTagOpen} rootDir={rootDir} actions={actions} />
       <CompareRefsSheet open={compareOpen} onOpenChange={setCompareOpen} rootDir={rootDir} />
@@ -649,17 +679,16 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         branches={branches}
       />
       <RestoreDialog
-        key={`${rootDir}\u0000${restorePath ?? "none"}`}
         rootDir={rootDir}
-        path={restorePath}
-        onOpenChange={(open) => !open && setRestorePath(null)}
+        target={restoreTarget}
+        onOpenChange={(open) => !open && setRestoreTarget(null)}
         actions={actions}
       />
       {/* Keyed by repository AND base: the dialog holds the user's edited
           todo list, which must not survive into another repository that
           happens to share the base name ("main"). */}
       <InteractiveRebaseDialog
-        key={`${rootDir}\u0000${rebaseBase ?? "none"}`}
+        key={`rebase\u0000${rootDir}\u0000${rebaseBase ?? "none"}`}
         rootDir={rootDir}
         base={rebaseBase}
         onOpenChange={(open) => !open && setRebaseBase(null)}
@@ -703,16 +732,9 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
         onOpenChange={setReviewOpen}
         rootDir={rootDir}
         repositoryRoots={activeProject ? allRootPaths(activeProject) : [rootDir]}
-        stagedCount={status?.staged.length ?? 0}
+        status={status}
         committing={committing}
         actions={actions}
-        // One entry, for the root the active task run actually wrote in. A
-        // last-turn review of any OTHER selected root has no run to read, and
-        // the scope collector says so by name instead of silently reviewing
-        // this root's patch against a repository it never touched.
-        lastTurnRunIdByRoot={
-          activeTaskRun ? { [activeTaskRun.workspaceRoot]: activeTaskRun.runId } : undefined
-        }
       />
     </div>
   )

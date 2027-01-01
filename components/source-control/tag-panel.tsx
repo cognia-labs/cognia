@@ -2,8 +2,8 @@
 
 /**
  * Tag management Sheet: lists tags (lightweight + annotated) and supports
- * create (optionally annotated with a message) and delete. Backed by
- * `git_tags` (read) + `git_create_tag` / `git_delete_tag` (mutations).
+ * create (optionally annotated with a message), delete and push. A push names
+ * its remote: with more than one, the person picks it here.
  */
 
 import { useState } from "react"
@@ -18,11 +18,20 @@ import {
 } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { gitTags } from "@/lib/git/commands"
+import { gitRemotes, gitTags } from "@/lib/git/commands"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
+import { useGitStore } from "@/stores/git/git-store"
 import { ReadError } from "./read-error"
 
 interface TagPanelProps {
@@ -44,6 +53,20 @@ export function TagPanel({ open, onOpenChange, rootDir, actions }: TagPanelProps
   const list = useGitRead(`${rootDir}\u0000tags`, () => gitTags(rootDir), { enabled: open })
   const tags = list.data ?? []
   const reload = list.retry
+
+  const remotesRead = useGitRead(`${rootDir}\u0000remotes`, () => gitRemotes(rootDir), {
+    enabled: open,
+  })
+  const remotes = (remotesRead.data ?? []).map((remote) => remote.name)
+  const upstream = useGitStore((s) => s.status?.upstream ?? null)
+  const [picked, setPicked] = useState<string | null>(null)
+  const remote =
+    remotes.find((name) => name === picked) ??
+    remotes.find((name) => upstream?.startsWith(`${name}/`)) ??
+    remotes.find((name) => name === "origin") ??
+    remotes[0] ??
+    null
+  const pushLabel = remote ? t("tags.pushTo", { remote }) : t("tags.noRemote")
 
   const doCreate = async () => {
     const n = name.trim()
@@ -91,6 +114,31 @@ export function TagPanel({ open, onOpenChange, rootDir, actions }: TagPanelProps
             <PlusIcon className="size-3.5" />
             {t("tags.create")}
           </Button>
+          {remotesRead.error ? (
+            <ReadError
+              message={remotesRead.error}
+              onRetry={remotesRead.retry}
+              testId="tags-remotes-error"
+            />
+          ) : remotes.length > 1 && remote ? (
+            <div className="flex items-center gap-2 pt-1">
+              <Label htmlFor="tag-remote" className="text-xs text-muted-foreground">
+                {t("tags.remote")}
+              </Label>
+              <Select value={remote} onValueChange={setPicked}>
+                <SelectTrigger id="tag-remote" size="sm" data-testid="tag-remote">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {remotes.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
         </div>
 
         <ScrollArea className="min-h-0 flex-1 border-t">
@@ -117,11 +165,11 @@ export function TagPanel({ open, onOpenChange, rootDir, actions }: TagPanelProps
                   size="icon"
                   variant="ghost"
                   className="size-6"
-                  aria-label={t("tags.push")}
-                  title={t("tags.push")}
-                  onClick={() => void actions.pushTag(tag.name)}
+                  aria-label={pushLabel}
+                  title={pushLabel}
+                  onClick={() => remote && void actions.pushTag(tag.name, remote)}
                   data-testid={`tag-push-${tag.name}`}
-                  disabled={!can("git_push_tag")}
+                  disabled={!remote || !can("git_push_tag")}
                 >
                   <ArrowUpFromLineIcon className="size-3" />
                 </Button>

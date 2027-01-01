@@ -57,7 +57,7 @@
   "targetRefFor": "Target reference for {root}",
   "title": "Review and pull request",
   "unavailable": {
-    "missing-run": "{root} has no agent run to review — only the repository the last turn wrote in does.",
+    "missing-run": "{root} has no agent run in this turn to review.",
     "missing-commit": "{root} needs its own commit SHA.",
     "missing-refs": "{root} needs its own base and target references.",
     "missing-patch": "{root} no longer has this turn’s retained patch.",
@@ -86,5 +86,12 @@
     "refsFailed": "Could not read the repository",
     "noCommits": "No commits yet",
     "noBranches": "No other branches"
-  }
+  },
+  "publishBlocked": {
+    "stale": "The scope or its refs changed after this review was loaded. Load it again before publishing.",
+    "loadFailed": "The review could not be loaded, so what is shown may be out of date. Load it again before publishing.",
+    "unreadFiles": "{count, plural, one {# file with saved comments could not be read.} other {# files with saved comments could not be read.}} Read them again, or clear their selection to publish without them."
+  },
+  "reload": "Load again",
+  "fileFailed": "This file could not be read: {message}"
 }

@@ -2,12 +2,13 @@
 
 /**
  * Loads + renders the diff for the selected working/staged file, wiring the
- * per-hunk gutter actions (Stage / Unstage / Discard Hunk) to the backend.
+ * per-hunk gutter actions (Stage / Unstage a hunk or some of its lines, Discard
+ * Hunk) to the backend.
  *
- * Freshness: the store drops every working-tree and staged diff on each
- * status write (`setStatus`), which the fs watcher triggers on any relevant
- * edit. The cache miss re-enables the read below, so an agent's write or an
- * editor save shows up in the open diff instead of the diff from before it.
+ * Freshness: a status write, which the fs watcher triggers on any relevant
+ * edit, drops the diff of every file whose row changed. The cache miss
+ * re-enables the read below, so an agent's write or an editor save shows up in
+ * the open diff instead of the diff from before it.
  *
  * One Monaco instance for the pane's lifetime. While a newly selected file
  * loads, the viewer keeps the last diff it had but is faded out and inert, and
@@ -30,6 +31,7 @@ import { Button } from "@/components/ui/button"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { gitDiffFile } from "@/lib/git/commands"
 import { hunkStats } from "@/lib/git/diff-presentation"
+import { isWholeHunk } from "@/lib/git/hunk-review"
 import { notifyProjectFileSaved } from "@/lib/files/project-editor-bridge"
 import { joinProjectPath } from "@/hooks/codeserver/use-code-server-project-opener"
 import { hasWorkspaceFsBackend } from "@/lib/files/workspace-backend"
@@ -62,8 +64,10 @@ import {
   type HunkAction,
 } from "./diff-viewer"
 import { sendHunkToChatAction, type DiffChatPayload } from "./hunk-actions"
+import { canPickLines, LineStageDialog } from "./line-stage-dialog"
 import { HunkReviewList } from "./hunk-review-list"
 import { AiExplainPopover } from "./ai-explain-popover"
+import { useDiscardFlow, type DiscardActions } from "./use-discard-flow"
 import { ReadError } from "./read-error"
 
 interface DiffPaneProps {
@@ -73,8 +77,8 @@ interface DiffPaneProps {
   actions: {
     stage: (paths: string[], patch?: string) => Promise<GitActionResult | void>
     unstage: (paths: string[], patch?: string) => Promise<GitActionResult | void>
-    discard: (paths: string[], patch?: string) => Promise<GitActionResult | void>
-  } & Partial<Pick<UseGitActionsResult, "can">>
+  } & DiscardActions &
+    Partial<Pick<UseGitActionsResult, "can">>
   density?: "compact" | "touch"
   /**
    * Stage this diff as context for the next chat message.
@@ -171,6 +175,11 @@ export function DiffPane({
   const reviewLayout = useResizableLayout("cognia-git-diff-review")
   const fade = useReducedMotionTransition(mobileTransition("fast"))
   const can = actions.can ?? (() => true)
+  const { requestDiscard, discardDialog } = useDiscardFlow({
+    rootDir,
+    branch: statusStamp?.branch ?? null,
+    actions,
+  })
 
   // The active change row backs rename-aware diff reads and review keys. Fall back
   // to a plain modified change when the status row isn't found (e.g. mid-refresh).
@@ -220,6 +229,24 @@ export function DiffPane({
     [invalidateDiff, path, staged]
   )
 
+  // Bound to the file it was opened on: following the pane to another file
+  // would put one file's lines under the other's name.
+  const [lineTarget, setLineTarget] = useState<{ readKey: string; hunk: GitHunk } | null>(null)
+  const pickLines = (label: string): HunkAction => ({
+    icon: "lines",
+    label,
+    when: canPickLines,
+    onClick: (hunk) => setLineTarget({ readKey, hunk }),
+  })
+  const applyLines = useCallback(
+    async (patch: string) => {
+      const failure = await (staged ? actions.unstage([], patch) : actions.stage([], patch))
+      if (!failure) invalidateDiff(fileDiffKey(path, staged))
+      return failure
+    },
+    [staged, actions, invalidateDiff, path]
+  )
+
   const gitHunkActions: HunkAction[] = staged
     ? can("git_unstage")
       ? [
@@ -228,6 +255,7 @@ export function DiffPane({
             label: t("actions.unstageHunk"),
             onClick: (h) => void runHunk((p) => actions.unstage([], p), h),
           },
+          pickLines(t("lines.unstage.action")),
         ]
       : []
     : [
@@ -238,6 +266,7 @@ export function DiffPane({
                 label: t("actions.stageHunk"),
                 onClick: (h) => void runHunk((p) => actions.stage([], p), h),
               } satisfies HunkAction,
+              pickLines(t("lines.stage.action")),
             ]
           : []),
         ...(can("git_discard")
@@ -245,16 +274,23 @@ export function DiffPane({
               {
                 icon: "discard",
                 label: t("actions.discardHunk"),
-                onClick: (h) => void runHunk((p) => actions.discard([], p), h),
+                onClick: (h) =>
+                  requestDiscard({
+                    fileName: path,
+                    hunkPatch: h.patch,
+                    onDiscarded: () => invalidateDiff(fileDiffKey(path, staged)),
+                  }),
               } satisfies HunkAction,
             ]
           : []),
       ]
   // One change, with its lines, is the narrowest thing the chat can be told
   // about; the whole-file send stays in the toolbar.
-  const hunkActions: HunkAction[] = onSendToChat
-    ? [...gitHunkActions, sendHunkToChatAction(t("sendHunkToChat"), path, onSendToChat)]
-    : gitHunkActions
+  const hunkActions: HunkAction[] = (
+    onSendToChat
+      ? [...gitHunkActions, sendHunkToChatAction(t("sendHunkToChat"), path, onSendToChat)]
+      : gitHunkActions
+  ).map((action) => ({ ...action, when: action.when ?? isWholeHunk }))
 
   const loadedDiff: GitDiff | null = cachedDiff ?? read.data ?? null
   // A hunks-only diff whose full texts were rebuilt on request ("Load whole
@@ -334,7 +370,11 @@ export function DiffPane({
   // Counts from the hunks the host already parsed — no second diff pass. From
   // the CURRENT diff only, so a held previous file never lends its numbers to
   // the name of the one loading.
-  const stats = useMemo(() => (diff && !diff.isBinary ? hunkStats(diff.hunks) : null), [diff])
+  // A diff cut for size has no total to show: what arrived is only its start.
+  const stats = useMemo(
+    () => (diff && !diff.isBinary && !diff.hunksTruncated ? hunkStats(diff.hunks) : null),
+    [diff]
+  )
   const touch = density === "touch"
   // Words only once the row has room for them after the file's name.
   const labelClass = "hidden @2xl/diff:inline"
@@ -437,6 +477,20 @@ export function DiffPane({
     </div>
   )
 
+  const dialogs = (
+    <>
+      {discardDialog}
+      <LineStageDialog
+        path={path}
+        hunk={lineTarget?.readKey === readKey ? lineTarget.hunk : null}
+        direction={staged ? "unstage" : "stage"}
+        density={density}
+        onApply={applyLines}
+        onClose={() => setLineTarget(null)}
+      />
+    </>
+  )
+
   // Per-hunk review (accept/reject/comment) — working-tree files only.
   const showReview = !staged && !!diff && !diff.isBinary && diff.hunks.length > 0
 
@@ -444,6 +498,7 @@ export function DiffPane({
     return (
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1">{viewer}</div>
+        {dialogs}
       </div>
     )
   }
@@ -471,6 +526,7 @@ export function DiffPane({
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1">{viewer}</div>
         {review}
+        {dialogs}
       </div>
     )
   }
@@ -486,6 +542,7 @@ export function DiffPane({
     >
       <ResizablePanel id="sc-diff-body" defaultSize="65%" minSize="25%">
         {viewer}
+        {dialogs}
       </ResizablePanel>
       <ResizableHandle withHandle />
       <ResizablePanel id="sc-diff-review" defaultSize="35%" minSize="15%">

@@ -33,7 +33,6 @@ import {
 } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { createGitHubPullRequestProvider } from "@/lib/review/github-runtime"
-import { refsForSelection, selectionFromScope } from "@/lib/review/scope"
 import { useChatStore } from "@/stores/chat/chat-store"
 import {
   isUniqueHunk,
@@ -47,6 +46,7 @@ import type { PullRequestProvider, ReviewDeliveryLeg } from "@/types/review"
 import { CommitBox } from "./commit-box"
 import { ReviewScopePicker } from "./review-scope-picker"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 type CommitActions = Pick<UseGitActionsResult, "commit" | "push" | "sync" | "stage">
 
@@ -55,20 +55,18 @@ export function UnifiedReviewSheet({
   onOpenChange,
   rootDir,
   repositoryRoots,
-  stagedCount,
+  status,
   committing,
   actions,
-  lastTurnRunIdByRoot,
   provider: providerOverride,
 }: {
   open: boolean
   onOpenChange(open: boolean): void
   rootDir: string
   repositoryRoots: string[]
-  stagedCount: number
+  status: GitStatus | null
   committing: boolean
   actions: CommitActions
-  lastTurnRunIdByRoot?: Record<string, string>
   provider?: PullRequestProvider
 }) {
   const t = useTranslations("unifiedReview")
@@ -81,33 +79,33 @@ export function UnifiedReviewSheet({
   const workspace = useReviewWorkspace({
     rootDir,
     repositoryRoots,
-    ...(lastTurnRunIdByRoot ? { lastTurnRunIdByRoot } : {}),
     provider,
     open,
   })
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  // Open files belong to one load: the next one has not read them yet.
+  const [opened, setOpened] = useState<{
+    snapshot: ReviewWorkspace["loadedSnapshot"]
+    keys: ReadonlySet<string>
+  }>({ snapshot: null, keys: new Set() })
+  const expanded = opened.snapshot === workspace.loadedSnapshot ? opened.keys : new Set<string>()
   const [prTitle, setPrTitle] = useState("")
   const [prBody, setPrBody] = useState("")
   const [draftPr, setDraftPr] = useState(true)
 
-  const allRoots = repositoryRoots.length > 0 ? repositoryRoots : [rootDir]
-  // Turns are the focused conversation's; the picker sets the primary root's
-  // refs, and any other root keeps its own inputs below.
+  // Turns are the focused conversation's and name their own roots. Otherwise the
+  // picker sets the primary root's refs, and any other root keeps its inputs below.
   const activeSessionId = useChatStore((state) => state.activeSessionId)
-  const scopeValue = selectionFromScope(workspace.scope, workspace.rootState(rootDir).refs)
   const needsRefs = workspace.scope === "commit" || workspace.scope === "branch"
 
   const toggleExpanded = (ref: ReviewScopeFileRef) => {
     const key = reviewFileKey(ref)
-    setExpanded((current) => {
-      const next = new Set(current)
-      if (next.has(key)) next.delete(key)
-      else {
-        next.add(key)
-        if (!workspace.hunksByFile[key]) void workspace.loadFile(ref)
-      }
-      return next
-    })
+    const keys = new Set(expanded)
+    if (keys.has(key)) keys.delete(key)
+    else {
+      keys.add(key)
+      if (!workspace.hunksByFile[key]) void workspace.loadFile(ref)
+    }
+    setOpened({ snapshot: workspace.loadedSnapshot, keys })
   }
 
   return (
@@ -119,28 +117,29 @@ export function UnifiedReviewSheet({
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-4 p-4">
-            <section className="space-y-2 rounded-md border p-3">
-              <Label className="text-xs">{t("commitSection")}</Label>
-              <CommitBox
-                rootDir={rootDir}
-                stagedCount={stagedCount}
-                committing={committing}
-                actions={actions}
-                openPullRequest={activeSessionId ? { sessionId: activeSessionId } : {}}
-              />
-            </section>
+            {status ? (
+              <section className="space-y-2 rounded-md border p-3">
+                <Label className="text-xs">{t("commitSection")}</Label>
+                <CommitBox
+                  rootDir={rootDir}
+                  status={status}
+                  committing={committing}
+                  actions={actions}
+                  openPullRequest={activeSessionId ? { sessionId: activeSessionId } : {}}
+                />
+              </section>
+            ) : null}
 
             <section className="space-y-3 rounded-md border p-3">
               <Label className="text-xs">{t("scope")}</Label>
               <div>
                 <ReviewScopePicker
-                  value={scopeValue}
+                  value={workspace.selection}
                   onChange={(next) => {
                     // The sheet has no conversation filter; the picker only
                     // offers one when asked.
                     if (next.scope === "conversation") return
-                    workspace.setScope(next.scope)
-                    workspace.setRootRefs(rootDir, refsForSelection(next))
+                    workspace.selectScope(next)
                   }}
                   rootDir={rootDir}
                   sessionId={activeSessionId}
@@ -152,7 +151,7 @@ export function UnifiedReviewSheet({
                 {needsRefs && (
                   <p className="text-[10px] text-muted-foreground">{t("perRootRefs")}</p>
                 )}
-                {allRoots.map((repositoryRoot) => {
+                {workspace.availableRoots.map((repositoryRoot) => {
                   const state = workspace.rootState(repositoryRoot)
                   const selected = workspace.selectedRoots.has(repositoryRoot)
                   return (
@@ -260,10 +259,35 @@ export function UnifiedReviewSheet({
                 value={workspace.summary}
                 onChange={(event) => workspace.setSummary(event.target.value)}
               />
+              {workspace.publishBlock && (
+                <div
+                  className="flex items-center justify-between gap-2 text-xs text-amber-600"
+                  role="status"
+                >
+                  <span>
+                    {t(`publishBlocked.${workspace.publishBlock}`, {
+                      count: workspace.unreadFiles.length,
+                    })}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={workspace.busy}
+                    onClick={() =>
+                      void (workspace.publishBlock === "unreadFiles"
+                        ? workspace.loadUnreadFiles()
+                        : workspace.loadScope())
+                    }
+                  >
+                    <RefreshCwIcon className="size-3" />
+                    {t("reload")}
+                  </Button>
+                </div>
+              )}
               <Button
                 size="sm"
                 variant="outline"
-                disabled={workspace.busy}
+                disabled={workspace.busy || workspace.publishBlock !== null}
                 onClick={() => void workspace.publish()}
               >
                 {t("publish")}
@@ -277,7 +301,12 @@ export function UnifiedReviewSheet({
                 role="alert"
               >
                 <span>{t("error", { message: workspace.error })}</span>
-                <Button size="sm" variant="ghost" onClick={() => void workspace.lookupAll()}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={workspace.busy}
+                  onClick={() => void workspace.retryFailedStep()}
+                >
                   <RefreshCwIcon className="size-3" />
                   {t("retry")}
                 </Button>
@@ -304,6 +333,7 @@ function FileRow({
   const t = useTranslations("unifiedReview")
   const key = reviewFileKey(fileRef)
   const hunks = workspace.hunksByFile[key]
+  const error = workspace.fileErrors[key]
   const selected = workspace.selectedFiles.has(key)
 
   return (
@@ -329,7 +359,23 @@ function FileRow({
         </button>
       </div>
       {expanded &&
-        (hunks === undefined ? (
+        (hunks === undefined && error !== undefined ? (
+          <div
+            className="flex items-center justify-between gap-2 text-xs text-destructive"
+            role="alert"
+          >
+            <span className="min-w-0 break-words">{t("fileFailed", { message: error })}</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={workspace.busy}
+              onClick={() => void workspace.loadFile(fileRef)}
+            >
+              <RefreshCwIcon className="size-3" />
+              {t("retry")}
+            </Button>
+          </div>
+        ) : hunks === undefined ? (
           <p className="text-xs text-muted-foreground">{t("loading")}</p>
         ) : hunks.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t("noHunks")}</p>
@@ -499,7 +545,7 @@ function DeliveryReport({ workspace }: { workspace: ReviewWorkspace }) {
         <Button
           size="sm"
           variant="outline"
-          disabled={workspace.busy}
+          disabled={workspace.busy || workspace.publishBlock !== null}
           onClick={() => void workspace.publish({ retry: true })}
         >
           {t("delivery.retryFailed", { count: workspace.failedLegs.length })}

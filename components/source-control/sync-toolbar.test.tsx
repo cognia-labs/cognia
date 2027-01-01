@@ -1,9 +1,14 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { SyncToolbar } from "./sync-toolbar"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import type {
+  GitDiscardPreview,
+  GitPushTarget,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 
 /** Set panel prefs (confirm toggles) on the settings singleton. */
 function setPanelPrefs(panel: Record<string, unknown>) {
@@ -16,24 +21,44 @@ function setPanelPrefs(panel: Record<string, unknown>) {
   })
 }
 
+/** Tracks `origin/main`, pushes to a fork: what a force push must name. */
+const FORK_TARGET: GitPushTarget = {
+  remote: "fork",
+  url: "https://github.com/me/app.git",
+  remoteId: "id",
+  branch: "main",
+  sourceOid: "feedface1234567890",
+  targetRef: "refs/heads/main",
+  remoteOid: "deadbeef1234567890",
+}
+
+const PREVIEW: GitDiscardPreview = {
+  expected: { branch: "main", head: "h" },
+  targets: [
+    { path: "a.ts", tracked: true, stamp: "1" },
+    { path: "notes.md", tracked: false, stamp: "1" },
+  ],
+}
+
 function makeActions() {
   return {
     fetch: jest.fn().mockResolvedValue(undefined),
     pull: jest.fn().mockResolvedValue(undefined),
-    push: jest.fn().mockResolvedValue(undefined),
+    push: jest.fn().mockResolvedValue({ error: null }),
+    pushTarget: jest.fn().mockResolvedValue({ error: null, value: FORK_TARGET }),
     sync: jest.fn().mockResolvedValue(undefined),
-    discardAll: jest.fn().mockResolvedValue(undefined),
+    discard: jest.fn().mockResolvedValue(null),
+    previewDiscard: jest.fn().mockResolvedValue({ error: null, value: PREVIEW }),
     mergeAbort: jest.fn().mockResolvedValue(undefined),
     reset: jest.fn().mockResolvedValue(undefined),
   }
 }
 
-function setStatus(
-  overrides: Partial<import("@cognia/plugin-contract/types/git/index").GitStatus>
-) {
+function setStatus(overrides: Partial<GitStatus>) {
   act(() =>
     useGitStore.getState().setStatus({
       branch: "main",
+      headOid: "h",
       upstream: "origin/main",
       ahead: 0,
       behind: 0,
@@ -81,6 +106,7 @@ function renderToolbar(
 beforeEach(() => {
   act(() => {
     useGitStore.getState().reset()
+    useGitStore.setState({ rootDir: "/r" })
     useSettingsStore.setState({ settings: null as never })
   })
 })
@@ -137,7 +163,7 @@ describe("SyncToolbar", () => {
       const actions = makeActions()
       renderToolbar(actions)
       await user.click(screen.getByTestId("sync-primary"))
-      expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+      expect(actions.push).toHaveBeenCalledWith({ branch: "main", setUpstream: true })
     })
 
     it("pushes and synchronizes", async () => {
@@ -146,7 +172,7 @@ describe("SyncToolbar", () => {
       setStatus({ ahead: 1 })
       const { unmount } = renderToolbarWithUnmount(actions)
       await user.click(screen.getByTestId("sync-primary"))
-      expect(actions.push).toHaveBeenCalledWith()
+      expect(actions.push).toHaveBeenCalledWith({ branch: "main" })
       unmount()
       setStatus({ ahead: 1, behind: 1 })
       renderToolbar(actions)
@@ -155,7 +181,7 @@ describe("SyncToolbar", () => {
     })
 
     it("spins and waits while any network operation runs", () => {
-      act(() => useGitStore.getState().setOp("push", true))
+      act(() => void useGitStore.getState().beginOp("push", "/r"))
       renderToolbar()
       expect(screen.getByTestId("sync-primary")).toBeDisabled()
     })
@@ -207,7 +233,7 @@ describe("SyncToolbar", () => {
       await openSyncMenu(user)
       expect(screen.queryByTestId("sync-push")).not.toBeInTheDocument()
       await user.click(await screen.findByTestId("sync-publish"))
-      expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+      expect(actions.push).toHaveBeenCalledWith({ branch: "main", setUpstream: true })
     })
 
     it("shows the plain Push item when an upstream is configured", async () => {
@@ -221,7 +247,7 @@ describe("SyncToolbar", () => {
 
     it("disables an item while its op is busy", async () => {
       const user = userEvent.setup()
-      act(() => useGitStore.getState().setOp("push", true))
+      act(() => void useGitStore.getState().beginOp("push", "/r"))
       renderToolbar()
       await openSyncMenu(user)
       expect(await screen.findByTestId("sync-push")).toHaveAttribute("data-disabled")
@@ -245,41 +271,60 @@ describe("SyncToolbar", () => {
       expect(actions.fetch).toHaveBeenCalledWith({ prune: true })
     })
 
-    it("force pushes behind a confirm dialog bound to the captured upstream OID and repo", async () => {
-      act(() => useGitStore.setState({ rootDir: "/r" }))
-      setStatus({ upstreamOid: "deadbeef1234567890" }) // has an upstream → force push is enabled
+    it("confirms a force push against the place it really goes to, and pushes there", async () => {
+      setStatus({ upstreamOid: "0123456789" })
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
       await openSyncMenu(user)
       await user.click(await screen.findByTestId("more-force-push"))
-      // Guarded — nothing pushed until confirmed, and target summary is visible.
+      expect(actions.pushTarget).toHaveBeenCalledWith({ branch: "main" })
+      const shown = await screen.findByTestId("force-push-confirm-target")
+      expect(shown).toHaveTextContent("r (main) @ feedfac")
+      expect(shown).toHaveTextContent("fork · main")
+      expect(shown).toHaveTextContent("https://github.com/me/app.git")
+      expect(shown).toHaveTextContent("deadbee")
+      // The branch it tracks is not where this goes.
+      expect(shown).not.toHaveTextContent("origin")
       expect(actions.push).not.toHaveBeenCalled()
-      expect(screen.getByTestId("force-push-confirm-target")).toHaveTextContent("deadbee")
-      await user.click(await screen.findByTestId("force-push-confirm-action"))
+      await user.click(screen.getByTestId("force-push-confirm-action"))
       expect(actions.push).toHaveBeenCalledWith({
         forceWithLease: true,
-        expectedRemoteOid: "deadbeef1234567890",
+        target: FORK_TARGET,
+        branch: "main",
         expectedRootDir: "/r",
       })
     })
 
-    it("closes the force-push confirmation when the repository switches underneath it", async () => {
-      act(() => useGitStore.setState({ rootDir: "/r1" }))
-      setStatus({ upstreamOid: "deadbeef1234567890" })
+    it("asks nothing when it cannot be told where the push would go", async () => {
+      setStatus({})
+      const user = userEvent.setup()
+      const actions = makeActions()
+      actions.pushTarget.mockResolvedValue({ error: { kind: "commandFailed" } })
+      renderToolbar(actions)
+      await openSyncMenu(user)
+      await user.click(await screen.findByTestId("more-force-push"))
+      expect(screen.queryByTestId("force-push-confirm")).not.toBeInTheDocument()
+      expect(actions.push).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["repository", { rootDir: "/r2" }],
+      ["branch", { status: null }],
+    ])("closes the confirmation when the %s changes underneath it", async (_, state) => {
+      setStatus({})
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
       await openSyncMenu(user)
       await user.click(await screen.findByTestId("more-force-push"))
-      expect(screen.getByTestId("force-push-confirm")).toBeInTheDocument()
-      act(() => useGitStore.setState({ rootDir: "/r2" }))
+      expect(await screen.findByTestId("force-push-confirm")).toBeInTheDocument()
+      act(() => useGitStore.setState(state))
       expect(screen.queryByTestId("force-push-confirm")).not.toBeInTheDocument()
       expect(actions.push).not.toHaveBeenCalled()
     })
 
-    it("force pushes immediately when its confirm pref is off", async () => {
-      act(() => useGitStore.setState({ rootDir: "/r" }))
+    it("force pushes immediately when its confirm pref is off, to the same pinned place", async () => {
       setStatus({})
       setPanelPrefs({ confirmForcePush: false })
       const user = userEvent.setup()
@@ -287,10 +332,11 @@ describe("SyncToolbar", () => {
       renderToolbar(actions)
       await openSyncMenu(user)
       await user.click(await screen.findByTestId("more-force-push"))
-      expect(actions.push).toHaveBeenCalledWith({
-        forceWithLease: true,
-        expectedRootDir: "/r",
-      })
+      await waitFor(() =>
+        expect(actions.push).toHaveBeenCalledWith(
+          expect.objectContaining({ forceWithLease: true, target: FORK_TARGET })
+        )
+      )
     })
 
     it("disables force push when the branch has no upstream", async () => {
@@ -353,13 +399,16 @@ describe("SyncToolbar", () => {
       expect(screen.getByTestId("more-stash")).toBeInTheDocument()
     })
 
-    it("undo last commit soft-resets to HEAD~1", async () => {
+    it("undo last commit soft-resets to HEAD~1, for the commit on screen", async () => {
+      setStatus({})
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
       await user.click(screen.getByTestId("sync-more"))
       await user.click(await screen.findByTestId("more-undo-commit"))
-      expect(actions.reset).toHaveBeenCalledWith("soft", "HEAD~1")
+      expect(actions.reset).toHaveBeenCalledWith("soft", "HEAD~1", {
+        expected: { branch: "main", head: "h" },
+      })
     })
 
     it("disables undo last commit while a sequencer operation is in progress", async () => {
@@ -401,19 +450,21 @@ describe("SyncToolbar", () => {
       expect(actions.mergeAbort).toHaveBeenCalled()
     })
 
-    it("confirms before discarding all", async () => {
-      act(() => useGitStore.setState({ rootDir: "/r" }))
+    it("confirms before discarding all, with every file it covers", async () => {
       const user = userEvent.setup()
       const actions = makeActions()
       renderToolbar(actions)
       await user.click(screen.getByTestId("sync-more"))
       await user.click(await screen.findByTestId("more-discard-all"))
-      expect(actions.discardAll).not.toHaveBeenCalled()
-      // The confirmation names what else goes: untracked files.
-      expect(screen.getByTestId("discard-confirm")).toHaveTextContent(/untracked files/i)
-      await user.click(await screen.findByTestId("discard-confirm-action"))
-      // Same meaning as the Changes group's "Discard All": untracked included.
-      expect(actions.discardAll).toHaveBeenCalledWith(true, "/r")
+      const files = await screen.findByTestId("discard-confirm-files")
+      expect(files).toHaveTextContent("a.ts")
+      expect(files).toHaveTextContent("notes.mdUntracked")
+      expect(actions.discard).not.toHaveBeenCalled()
+      await user.click(screen.getByTestId("discard-confirm-action"))
+      expect(actions.discard).toHaveBeenCalledWith(["a.ts", "notes.md"], {
+        confirmed: PREVIEW,
+        expectedRootDir: "/r",
+      })
     })
   })
 

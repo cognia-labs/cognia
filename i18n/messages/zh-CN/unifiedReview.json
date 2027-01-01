@@ -57,7 +57,7 @@
   "targetRefFor": "{root} 的目标引用",
   "title": "审查与拉取请求",
   "unavailable": {
-    "missing-run": "{root} 没有可供评审的 Agent 运行——只有上一轮实际写入的那个仓库才有。",
+    "missing-run": "{root} 在这个回合中没有可审阅的智能体运行。",
     "missing-commit": "{root} 需要填写自己的提交 SHA。",
     "missing-refs": "{root} 需要填写自己的基准与目标引用。",
     "missing-patch": "{root} 已无法读取这一轮保存的 patch。",
@@ -86,5 +86,12 @@
     "refsFailed": "无法读取仓库",
     "noCommits": "暂无提交",
     "noBranches": "没有其他分支"
-  }
+  },
+  "publishBlocked": {
+    "stale": "加载后审阅范围或引用已改动，请重新加载后再发布。",
+    "loadFailed": "审阅内容未能加载，当前显示的可能已过期，请重新加载后再发布。",
+    "unreadFiles": "有 {count} 个带已存评论的文件未能读取。请重新读取，或取消勾选后再发布。"
+  },
+  "reload": "重新加载",
+  "fileFailed": "无法读取此文件：{message}"
 }

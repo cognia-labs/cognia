@@ -23,7 +23,7 @@ import {
 import { CommitDetail } from "./commit-detail"
 import { registerInlineLinkKind } from "@/lib/chat/inline-links"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
+import type { GitCommit, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 const filesMock = gitCommitFiles as jest.Mock
 const diffMock = gitDiffCommit as jest.Mock
@@ -55,6 +55,9 @@ beforeEach(() => {
   mockSettings = { gitSettings: {} }
   act(() => useGitStore.getState().reset())
 })
+
+const onBranch = (branch: string, headOid: string) =>
+  act(() => useGitStore.setState({ status: { branch, headOid } as unknown as GitStatus }))
 
 describe("CommitDetail reads", () => {
   it("reports a failed file listing with a retry", async () => {
@@ -93,6 +96,22 @@ describe("CommitDetail reads", () => {
   })
 })
 
+describe("CommitDetail renamed file", () => {
+  it("reads the parent's side from the old path, and an edited file from its own", async () => {
+    filesMock.mockResolvedValue([
+      { path: "b.ts", origPath: "a.ts", status: "renamed", staged: false, group: "changes" },
+      { path: "c.ts", origPath: "c.ts", status: "modified", staged: false, group: "changes" },
+    ])
+    render(<CommitDetail rootDir="/r" commit={commit} />)
+    fireEvent.click(await screen.findByTestId("commit-file-b.ts"))
+    await waitFor(() =>
+      expect(diffMock).toHaveBeenLastCalledWith("/r", commit.hash, "b.ts", "a.ts")
+    )
+    fireEvent.click(screen.getByTestId("commit-file-c.ts"))
+    await waitFor(() => expect(diffMock).toHaveBeenLastCalledWith("/r", commit.hash, "c.ts", null))
+  })
+})
+
 describe("CommitDetail diff cache", () => {
   it("serves a cached commit diff without reading it again", async () => {
     act(() =>
@@ -122,7 +141,7 @@ describe("CommitDetail diff cache", () => {
     act(() => useGitStore.getState().setRootDir("/other"))
     render(<CommitDetail rootDir="/r" commit={{ ...commit, hash: "1111111111" }} />)
     fireEvent.click(await screen.findByTestId("commit-file-a.ts"))
-    await waitFor(() => expect(diffMock).toHaveBeenCalledWith("/r", "1111111111", "a.ts"))
+    await waitFor(() => expect(diffMock).toHaveBeenCalledWith("/r", "1111111111", "a.ts", null))
     expect(useGitStore.getState().getCachedDiff("c:1111111111:a.ts")).toBeUndefined()
   })
 })
@@ -142,7 +161,7 @@ describe("CommitDetail", () => {
     await act(async () => {
       fireEvent.click(file)
     })
-    await waitFor(() => expect(diffMock).toHaveBeenCalledWith("/r", commit.hash, "a.ts"))
+    await waitFor(() => expect(diffMock).toHaveBeenCalledWith("/r", commit.hash, "a.ts", null))
   })
 
   it("hides the reset control without actions", async () => {
@@ -241,20 +260,32 @@ describe("CommitDetail", () => {
     const reset = jest.fn().mockResolvedValue(undefined)
     render(<CommitDetail rootDir="/r" commit={commit} actions={{ reset }} />)
     await user.click(screen.getByTestId("commit-reset"))
+    onBranch("main", "1111111aaaa")
     await user.click(await screen.findByTestId("reset-soft"))
-    expect(reset).toHaveBeenCalledWith("soft", commit.hash)
+    expect(reset).toHaveBeenCalledWith("soft", commit.hash, {
+      expected: { branch: "main", head: "1111111aaaa" },
+    })
   })
 
   it("confirms before a hard reset", async () => {
     const user = userEvent.setup()
-    const reset = jest.fn().mockResolvedValue(undefined)
+    const reset = jest.fn().mockResolvedValue({ kind: "targetChanged" })
+    onBranch("main", "1111111aaaa")
     render(<CommitDetail rootDir="/r" commit={commit} actions={{ reset }} />)
     await user.click(screen.getByTestId("commit-reset"))
     await user.click(await screen.findByTestId("reset-hard"))
     // Not reset yet — confirmation dialog is shown.
     expect(reset).not.toHaveBeenCalled()
+    expect(screen.getByTestId("reset-hard-move")).toHaveTextContent("main: 1111111 → abcdef1")
+    // The branch moves on while the question is open: what was confirmed is
+    // still what gets checked, and the refusal closes the question.
+    onBranch("main", "2222222bbbb")
     await user.click(await screen.findByTestId("reset-hard-confirm-action"))
-    expect(reset).toHaveBeenCalledWith("hard", commit.hash, "/r")
+    expect(reset).toHaveBeenCalledWith("hard", commit.hash, {
+      expected: { branch: "main", head: "1111111aaaa" },
+      expectedRootDir: "/r",
+    })
+    expect(screen.queryByTestId("reset-hard-confirm")).not.toBeInTheDocument()
   })
 
   it("creates a branch from the commit via the dialog", async () => {
@@ -299,7 +330,7 @@ describe("CommitDetail", () => {
     // Not checked out yet — confirmation dialog is shown.
     expect(checkout).not.toHaveBeenCalled()
     await user.click(await screen.findByTestId("checkout-commit-confirm-action"))
-    expect(checkout).toHaveBeenCalledWith(commit.hash, "/r")
+    expect(checkout).toHaveBeenCalledWith(commit.hash, { detach: true, expectedRootDir: "/r" })
   })
 
   it("keeps the checkout confirmation open after a failed checkout", async () => {

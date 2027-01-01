@@ -3,10 +3,11 @@
 /**
  * InteractiveRebaseDialog — a GitLens-style interactive-rebase planner. Lists
  * the commits in `base..HEAD` (oldest first) with a per-row action
- * (pick/reword/squash/fixup/drop) and up/down reordering. `reword` reveals an
- * inline message field (collected up-front; the backend feeds it via a queued
- * GIT_EDITOR). Apply runs `git rebase -i` with the assembled plan; a conflict
- * leaves the rebase in progress and the panel's in-progress banner takes over.
+ * (pick/reword/squash/fixup/drop) and up/down reordering. `reword` reveals the
+ * commit's whole message, body and trailers included. Apply runs `git rebase -i`
+ * with the assembled plan on the branch the list was read from, and on no other;
+ * a conflict leaves the rebase in progress and the panel's in-progress banner
+ * takes over.
  *
  * Keyed by `base` in the panel, so it mounts fresh per base — no in-effect
  * state reset (which would trip set-state-in-effect).
@@ -24,7 +25,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
@@ -34,7 +34,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Textarea } from "@/components/ui/textarea"
 import { gitRebaseCommits } from "@/lib/git/commands"
+import { useGitStore } from "@/stores/git/git-store"
 import type {
   GitCommit,
   RebaseAction,
@@ -71,7 +73,7 @@ function toRows(commits: GitCommit[]): Row[] {
     shortHash: c.shortHash,
     summary: c.summary,
     action: "pick" as RebaseAction,
-    message: c.summary,
+    message: c.body ? `${c.summary}\n\n${c.body}` : c.summary,
     isMerge: c.parents.length > 1,
   }))
 }
@@ -87,11 +89,14 @@ export function InteractiveRebaseDialog({
 
   // The todo list as read, then as the user edits it. The panel re-keys this
   // dialog per base, so an edit never outlives the base it was made against.
-  const todo = useGitRead(base === null ? null : `${rootDir}\u0000${base}`, () =>
-    gitRebaseCommits(rootDir, base ?? "")
-  )
+  const todo = useGitRead(base === null ? null : `${rootDir}\u0000${base}`, async () => {
+    // Read before the list: if the branch is switched in between, the plan is
+    // refused instead of run on a branch that happens to hold the same commits.
+    const branch = useGitStore.getState().status?.branch ?? null
+    return { branch, commits: await gitRebaseCommits(rootDir, base ?? "") }
+  })
   const [edited, setEdited] = useState<Row[] | null>(null)
-  const rows = edited ?? (todo.data ? toRows(todo.data) : null)
+  const rows = edited ?? (todo.data ? toRows(todo.data.commits) : null)
 
   const update = (i: number, patch: Partial<Row>) =>
     setEdited(rows?.map((r, idx) => (idx === i ? { ...r, ...patch } : r)) ?? null)
@@ -112,12 +117,9 @@ export function InteractiveRebaseDialog({
       action: r.action,
       message: r.action === "reword" ? r.message : undefined,
     }))
-    const commits = todo.data ?? []
-    const expectedHead = commits.length > 0 ? commits[commits.length - 1].hash : undefined
-    const expectedBase = commits[0]?.parents?.[0] ?? base
+    const head = todo.data?.commits.at(-1)?.hash
     const failure = await actions.interactiveRebase(base, entries, {
-      expectedHead,
-      expectedBase,
+      ...(head ? { expected: { branch: todo.data?.branch ?? null, head } } : {}),
       expectedRootDir: rootDir,
     })
     if (failure) return
@@ -125,6 +127,7 @@ export function InteractiveRebaseDialog({
   }
 
   const hasMergeCommits = rows?.some((r) => r.isMerge) ?? false
+  const unworded = rows?.some((r) => r.action === "reword" && !r.message.trim()) ?? false
   const allDropped = rows?.every((r) => r.action === "drop") ?? false
 
   return (
@@ -202,11 +205,14 @@ export function InteractiveRebaseDialog({
                   <span className="min-w-0 flex-1 truncate text-xs">{row.summary}</span>
                 </div>
                 {row.action === "reword" && (
-                  <Input
+                  <Textarea
                     value={row.message}
                     onChange={(e) => update(i, { message: e.target.value })}
                     placeholder={t("irebase.rewordPlaceholder")}
-                    className="h-7 text-xs"
+                    aria-label={t("irebase.rewordPlaceholder")}
+                    aria-invalid={!row.message.trim() || undefined}
+                    rows={Math.min(8, row.message.split("\n").length + 1)}
+                    className="min-h-0 font-mono text-xs"
                     data-testid={`irebase-message-${row.sha}`}
                   />
                 )}
@@ -231,6 +237,11 @@ export function InteractiveRebaseDialog({
           </ul>
         </ScrollArea>
 
+        {unworded ? (
+          <p role="alert" className="text-xs text-destructive">
+            {t("irebase.rewordRequired")}
+          </p>
+        ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t("irebase.cancel")}
@@ -241,6 +252,7 @@ export function InteractiveRebaseDialog({
               !rows ||
               rows.length === 0 ||
               allDropped ||
+              unworded ||
               hasMergeCommits ||
               !can("git_interactive_rebase")
             }

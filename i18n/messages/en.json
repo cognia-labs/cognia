@@ -17037,9 +17037,6 @@
       "changeCount": "{count, plural, one {# change} other {# changes}}",
       "clean": "Working tree clean",
       "cleanDescription": "No uncommitted changes.",
-      "commit": "Commit",
-      "commitLabel": "Commit message",
-      "commitPlaceholder": "Commit message…",
       "detached": "HEAD detached",
       "noRepo": "No repository",
       "noRepoDescription": "Open a project with a Git repository to see source control here.",
@@ -72196,7 +72193,7 @@
       "pullRebase": "Pull (Rebase)",
       "push": "Push",
       "refresh": "Refresh",
-      "restore": "Restore (to HEAD)",
+      "restore": "Restore…",
       "stage": "Stage Changes",
       "stageAll": "Stage All Changes",
       "stageHunk": "Stage Hunk",
@@ -72223,7 +72220,7 @@
       "detached": "Detached HEAD",
       "empty": "No branches found",
       "forceDeleteAction": "Delete anyway",
-      "forceDeleteDescription": "“{name}” has commits that are not merged anywhere else. Deleting it discards them.",
+      "forceDeleteDescription": "“{name}” has commits that are not merged anywhere else. After deleting it, its last commit is kept for 14 days under More actions → Recovery.",
       "forceDeleteTitle": "Delete an unmerged branch?",
       "inWorktree": "In {name}",
       "newName": "New branch name",
@@ -72265,10 +72262,13 @@
         "noStaged": "Stage changes first to generate a message",
         "redacted": "Sensitive data was redacted before sending to the model",
         "stop": "Stop generating",
+        "truncated": "The staged diff is long, so only its first part was read for the message.",
         "withheld": "Sensitive data could not be removed safely, so nothing was sent to the model",
         "writingWith": "{agent} is writing…"
       },
       "amend": "Commit (Amend)",
+      "amendPlaceholder": "Leave empty to keep the message",
+      "amending": "Replaces {sha} {subject}",
       "autoGenerateAI": "Generate message with AI",
       "commit": "Commit",
       "commitAll": "Commit all {count, plural, one {# file} other {# files}}",
@@ -72276,16 +72276,18 @@
       "commitAndPush": "Commit & Push",
       "commitAndSync": "Commit & Sync",
       "commitCount": "Commit {count, plural, one {# file} other {# files}}",
+      "commitListed": "Commit the {count, plural, one {# file} other {# files}} listed here",
+      "detachedPush": "Committed, but no branch is checked out, so there is nothing to push.",
       "messageLabel": "Commit message",
       "more": "More commit actions",
       "placeholder": "Describe what changed and why",
       "pullRequest": {
-        "detached": "Check out a branch to open a pull request.",
         "failed": "The pull request could not be opened: {error}",
         "open": "Open",
         "opened": "Pull request #{number} is open.",
         "refused": {
           "default_branch": "{branch} is the repository's main branch. Commit on another branch to propose it.",
+          "head_mismatch": "The branch was pushed, but pull request #{number} does not show that commit. Check it on GitHub before anyone reviews it.",
           "no_credentials": "Connect a GitHub account, or sign in with the gh CLI, to open pull requests.",
           "no_repository": "This checkout does not push to a GitHub repository.",
           "push_repository_mismatch": "This checkout pushes to a different repository than it fetches from, so no pull request was opened."
@@ -72321,11 +72323,40 @@
       "acceptOursDelete": "Accept Current (Delete)",
       "acceptTheirs": "Accept Incoming",
       "acceptTheirsDelete": "Accept Incoming (Delete)",
+      "allDecided": "All decided",
+      "base": "Before both changes",
       "binaryNotice": "Binary conflict — choose Current or Incoming. Text merge is unavailable.",
+      "compare": "Compare files",
+      "copied": "Copied",
+      "copyDraft": "Copy my text",
+      "current": "Current",
+      "dropDraft": "Discard",
+      "dropText": "Discard my text",
       "editMerged": "Edit Merged",
+      "incoming": "Incoming",
+      "keep": {
+        "both": "Both",
+        "bothReversed": "Both, incoming first",
+        "ours": "Current",
+        "theirs": "Incoming"
+      },
+      "keepHere": "Keep here",
+      "nextOpen": "Next undecided",
+      "nextSpot": "Next conflict",
+      "nothingHere": "Nothing was here",
+      "nothingOpen": "Nothing here needs a decision: the changes of both sides fit together. Save the merged result, or edit it first.",
+      "openCount": "{count, plural, one {# undecided} other {# undecided}}",
+      "openMarkers": "Some spots are still undecided. Replace everything between the <<<<<<< and >>>>>>> lines, then save.",
       "oursDeletedNotice": "Current branch deleted this file while incoming modified it.",
+      "outdatedDraft": "This file is in conflict again with different content. What you wrote for the earlier conflict was not applied; copy it if you still need it.",
+      "position": "Conflict {current} of {total}, line {line}",
+      "previousSpot": "Previous conflict",
+      "removedHere": "This side removed these lines",
       "saveMerged": "Save Merged",
-      "theirsDeletedNotice": "Incoming branch deleted this file while current modified it."
+      "showSpots": "Spot by spot",
+      "spotNav": "Conflicts in this file",
+      "theirsDeletedNotice": "Incoming branch deleted this file while current modified it.",
+      "tooDifferent": "These two versions are too different to line up. Take one side, or write the result by hand."
     },
     "description": "Stage, commit and sync the repository this workspace is working in.",
     "desktopOnly": {
@@ -72352,7 +72383,8 @@
         "loadFull": "Load full diff",
         "loadOmitted": "Load whole file",
         "loadOmittedFailed": "Couldn't load the whole file — it may have changed since the diff was read. Showing its changed hunks.",
-        "omitted": "This file is too large to send in full — showing its changed hunks."
+        "omitted": "This file is too large to send in full — showing its changed hunks.",
+        "truncated": "This file is too large to send in full — showing only the first part of its changes."
       },
       "loading": "Loading diff…",
       "nav": {
@@ -72370,10 +72402,22 @@
       }
     },
     "discard": {
+      "changed": "The files changed after this list was made. This is how they are now.",
       "confirmAction": "Discard",
-      "confirmAll": "Discard all changes in the working tree? This permanently throws away every uncommitted edit and deletes untracked files. It cannot be undone.",
-      "confirmFile": "Discard changes to {file}? This permanently throws away the uncommitted edits and cannot be undone.",
-      "confirmTitle": "Discard changes?"
+      "confirmEverything": "Every uncommitted change in this repository goes, whether or not it was listed where you came from. Untracked files are removed from disk.",
+      "confirmFile": "{file} goes back to its staged or last committed version.",
+      "confirmHunk": "This part of {file} is taken out of the file. It cannot be undone.",
+      "confirmList": "{count, plural, one {# file goes} other {# files go}} back to the staged or last committed version. Untracked files are removed from disk.",
+      "confirmTitle": "Discard changes?",
+      "confirmUntracked": "{file} is not tracked by Git and is removed from disk.",
+      "done": "Discarded {count, plural, one {# file} other {# files}}",
+      "more": "and {count} more",
+      "nothing": "There is nothing left to discard",
+      "partial": "Discarded {done, plural, one {# file} other {# files}}, but {failed, plural, one {# could} other {# could}} not be discarded",
+      "reading": "Checking what would be discarded…",
+      "recoverable": "Kept for 14 days under More actions → Recovery.",
+      "undo": "Undo",
+      "untracked": "Untracked"
     },
     "emptyState": {
       "initRepo": "Initialize Repository",
@@ -72388,13 +72432,16 @@
       "checkoutFailed": "Switch branch failed: {message}",
       "commitFailed": "Commit failed: {message}",
       "generic": "Git operation failed: {message}",
+      "inRepository": "In {name}",
       "noRepo": "No repository is bound — open a folder first",
       "pullFailed": "Pull failed: {message}",
       "pushFailed": "Push failed: {message}",
       "refreshFailed": "Repository changed, but its status could not refresh",
       "repoChanged": "Repository changed before confirmation — action cancelled",
+      "stopped": "Stopped",
       "syncPushFailed": "Pulled latest changes, but push failed: {message}",
-      "syncPushFailedFallback": "push rejected by remote"
+      "syncPushFailedFallback": "push rejected by remote",
+      "targetChanged": "This changed after you looked at it, so nothing was done. Check it and try again."
     },
     "explain": {
       "button": "Explain",
@@ -72411,8 +72458,13 @@
     },
     "forcePush": {
       "confirmAction": "Force push",
-      "confirmDescription": "This overwrites the remote branch with your local history using --force-with-lease. It is rejected if someone else has pushed since your last fetch.",
-      "confirmTitle": "Force push with lease?"
+      "confirmDescription": "This replaces what the remote branch has now with your local history. It is refused if the branch on the remote is no longer at the commit shown here.",
+      "confirmTitle": "Force push with lease?",
+      "from": "From",
+      "replaces": "Replaces",
+      "replacesNothing": "Nothing: the remote does not have this branch yet",
+      "repository": "Repository",
+      "to": "To"
     },
     "groups": {
       "changes": "Changes",
@@ -72450,12 +72502,60 @@
       "moveDown": "Move down",
       "moveUp": "Move up",
       "rewordPlaceholder": "New commit message",
+      "rewordRequired": "Give every reworded commit a message.",
       "title": "Interactive rebase"
+    },
+    "lines": {
+      "added": "Added line {line}: {text}",
+      "all": "Select all",
+      "cancel": "Cancel",
+      "description": "{path} — lines you leave out stay where they are. Shift-click selects a range.",
+      "linesLabel": "Changed lines of {path}",
+      "none": "Clear",
+      "removed": "Removed line {line}: {text}",
+      "selected": "{count} of {total} changed lines selected",
+      "stage": {
+        "action": "Stage Lines…",
+        "confirm": "{count, plural, one {Stage # line} other {Stage # lines}}",
+        "title": "Stage selected lines"
+      },
+      "unstage": {
+        "action": "Unstage Lines…",
+        "confirm": "{count, plural, one {Unstage # line} other {Unstage # lines}}",
+        "title": "Unstage selected lines"
+      }
     },
     "read": {
       "failed": "Could not load: {message}",
       "failedTitle": "Could not load",
       "loading": "Loading…"
+    },
+    "recovery": {
+      "branchHere": "Create a branch here",
+      "commitGone": "Git has already removed this commit",
+      "description": "Bring back what was discarded, dropped or left behind.",
+      "forget": "Delete for good",
+      "forgetDescription": "It can no longer be put back after this.",
+      "forgetTitle": "Delete this copy for good?",
+      "kept": "Kept by Cognia",
+      "kind": {
+        "branchDelete": "Deleted branch {branch}",
+        "discard": "{count, plural, one {# discarded file} other {# discarded files}}",
+        "reset": "{branch} before a hard reset",
+        "stashDrop": "Dropped stash"
+      },
+      "noPlaces": "Git has no history of HEAD here",
+      "nothingKept": "Nothing was thrown away in the last 14 days",
+      "places": "Where HEAD has been",
+      "putBack": "Put back",
+      "putBackFile": "Put back {path}",
+      "restored": "Put back {count, plural, one {# file} other {# files}}",
+      "showCommit": "Show commit {commit}",
+      "showFiles": "Show files",
+      "skipped": "{count, plural, one {# file was} other {# files were}} left alone because something else is there now",
+      "stashRestored": "The stash is back on the list",
+      "title": "Recovery",
+      "until": "kept until {date}"
     },
     "remote": {
       "noWorkspace": "No authorized Git workspace",
@@ -72482,20 +72582,28 @@
     "reset": {
       "cancel": "Cancel",
       "confirmAction": "Hard reset",
-      "confirmDescription": "This permanently discards all staged and working-tree changes back to the selected commit. This cannot be undone.",
+      "confirmDescription": "All staged and working-tree changes are replaced by the selected commit. Uncommitted changes to tracked files go into the stash first, and the commit you leave is kept for 14 days under More actions → Recovery.",
       "confirmTitle": "Hard reset?",
       "hard": "Hard — discard all changes",
       "label": "Reset",
       "mixed": "Mixed — unstage changes",
+      "moves": "{branch}: {from} → {to}",
       "soft": "Soft — keep staged changes"
     },
     "restore": {
+      "both": "Both",
+      "bothHint": "Unstaged edits and the staged version are both replaced.",
       "cancel": "Cancel",
       "confirm": "Restore",
-      "description": "Restore {path} from a chosen source.",
+      "description": "Put {path} back to what it was in another version.",
+      "index": "The staged version",
+      "indexHint": "What the next commit would contain is replaced. The file on disk stays as it is.",
+      "layer": "What to replace",
       "source": "Source (branch, tag, or commit)",
       "sourcePlaceholder": "HEAD",
-      "title": "Restore file"
+      "title": "Restore file",
+      "worktree": "The file on disk",
+      "worktreeHint": "Unstaged edits are replaced. What is staged stays as it is."
     },
     "review": {
       "accept": "Accept hunk",
@@ -72519,10 +72627,12 @@
       "collapse": "Collapse review",
       "comment": "Hunk comment",
       "commentPlaceholder": "Leave a note on this hunk…",
+      "cut": "This change is longer than what was loaded. Load the whole file to review or stage it.",
       "expand": "Expand review",
       "hunkLabel": "Hunk @ line {line}",
       "reject": "Reject hunk",
-      "remapNotice": "{count} earlier decision(s) no longer match the current diff and were skipped.",
+      "remapDismiss": "Dismiss",
+      "remapNotice": "{count, plural, one {# earlier decision does} other {# earlier decisions do}} not match a change here any more:",
       "short": "Review",
       "showInDiff": "Show in diff",
       "title": "Review hunks"
@@ -72561,17 +72671,31 @@
       "forge": {
         "noCredential": "No GitHub credential for {repository}. Connect a GitHub account in Settings → Connections, or sign in with `gh auth login`, and try again.",
         "noRemote": "This repository has no remote that hosts pull requests.",
+        "splitRemote": "{remote} fetches from {fetch} and pushes to {push}. A stack needs one repository for both.",
         "unsupportedHost": "{host} is not a forge Cognia can publish to yet. A GitHub Enterprise server needs an account on it connected in Settings → Connections first."
       },
       "healthy": "Every layer sits on the one below it.",
+      "historyFailed": "Earlier tips could not be read: {message}",
+      "keepAsBranch": "Keep as branch",
+      "keptAsBranch": "The earlier tip is now the branch {branch}.",
       "land": "Land",
       "layerCount": "{count, plural, =1 {# layer} other {# layers}}",
+      "loop": {
+        "title": "These branches are recorded as sitting on each other, so none of them belongs to a stack. Unstack one to break the loop."
+      },
       "mergeBlocked": {
+        "ambiguousPullRequest": "several pull requests are open for it",
+        "baseMoved": "its pull request is no longer based on the trunk",
         "changesRequested": "a reviewer requested changes",
+        "checksRequired": "a required check has not passed",
         "ciFailing": "its checks are failing",
         "ciPending": "its checks are still running",
         "ciUnknown": "its checks could not be read",
+        "closed": "its pull request was closed",
         "conflict": "it conflicts with its base",
+        "headMoved": "its pull request is at another commit than your branch",
+        "mergeQueueRequired": "this repository lands through a merge queue",
+        "mergedElsewhere": "it was merged into another branch than the trunk",
         "noPullRequest": "it has no open pull request",
         "notMergeable": "GitHub does not consider it mergeable",
         "reviewRequired": "it still needs a review"
@@ -72585,6 +72709,17 @@
       "newLayerTitle": "What the layer does",
       "newLayerTitlePlaceholder": "Extract the retry helper",
       "parent": "Sits on",
+      "pending": {
+        "abandon": "Give up",
+        "abandonBody": "The worktree at {worktree} is removed, along with every conflict resolved in it. No branch has moved.",
+        "abandonTitle": "Give up this restack?",
+        "abandoned": "The restack was given up. No branch moved.",
+        "cancel": "Cancel",
+        "continue": "Continue",
+        "explain": "No branch has moved yet. Resolve and stage the files there, then continue.",
+        "resolved": "A restack stopped at {branch}. Every conflict in {worktree} is resolved.",
+        "unresolved": "A restack stopped at {branch}. {count, plural, =1 {# file is} other {# files are}} still in conflict in {worktree}."
+      },
       "problem": {
         "behindParent": "{branch} no longer contains {parent} — its pull request would include the layer below it.",
         "checkedOut": "{branch} is checked out in a worktree, so moving it would leave that worktree out of step.",
@@ -72596,6 +72731,7 @@
       "publish": "Publish",
       "publishing": "Publishing…",
       "pullRequest": "#{number}",
+      "readFailed": "The stacks could not be read: {message}",
       "record": "Record",
       "remedy": {
         "blocked": "This cannot be published from here.",
@@ -72609,11 +72745,17 @@
       "restackAndPush": "Restack & push",
       "restacking": "Restacking…",
       "result": {
+        "ambiguous": "{branch} has several open pull requests ({numbers}) and none is based on the layer below. Close the ones you do not want, then publish again.",
         "blocked": "Stopped at {branch}: {reason}.",
-        "conflict": "{branch} hit a conflict. Resolve it in {worktree}, then continue.",
+        "conflict": "{branch} hit a conflict and nothing has moved. Resolve it in {worktree}, then continue the restack.",
         "forkOnly": "You can only push to a fork of {repository}, and a stack cannot cross a fork boundary. Nothing was published.",
-        "mergeConflict": "Landing stopped at {branch} — resolve the conflict in {worktree}, then run it again.",
+        "landed": "{branch} has already landed as #{number}. Land the rest of the stack to move it onto the trunk first.",
+        "landedSoFar": "{count, plural, =1 {# layer} other {# layers}} landed before this.",
+        "mergeConflict": "Landing stopped at {branch}. Resolve the conflict in {worktree}, continue the restack, then publish and land the rest.",
+        "mergeInterrupted": "Landing stopped at {branch}: {message}. Land again to go on.",
         "merged": "{count, plural, =1 {# layer landed} other {# layers landed}}.",
+        "notReady": "The stack changed since it was listed, so nothing was done.",
+        "publishInterrupted": "The branches were pushed, but publishing stopped at {branch}: {message}. Publish again to go on.",
         "published": "{created, plural, =0 {No new pull requests} =1 {# pull request opened} other {# pull requests opened}}, {retargeted, plural, =0 {none retargeted} =1 {# retargeted} other {# retargeted}}.",
         "refused": "Nothing was moved.",
         "restackRefused": "The layers above the one that landed could not be put back on the trunk.",
@@ -72622,23 +72764,34 @@
         "upToDate": "Already up to date.",
         "weakLease": "Pushed with the weaker lease — this git has no --force-if-includes, so a background fetch could have satisfied it."
       },
+      "retry": "Try again",
+      "rowReadFailed": "The layers could not be read: {message}",
       "stackOn": "Stack on",
       "title": "Stacks",
       "trunk": "on {branch}",
       "undo": "Undo",
+      "undoFailed": "{branch} was not moved: {message}",
       "undoTitle": "Put this branch back on the tip kept at {ref}",
+      "undone": "{branch} is back on its earlier tip.",
       "unstack": "Unstack"
     },
     "stash": {
       "apply": "Apply",
       "description": "Save and restore working-tree changes.",
       "drop": "Drop",
+      "dropDescription": "It leaves the list. For 14 days it can be put back under More actions → Recovery.",
+      "dropTitle": "Drop this stash?",
       "empty": "No stashes",
       "includeUntracked": "Include untracked files",
       "keepIndex": "Keep staged changes",
+      "noFiles": "This stash changes no files",
+      "onlyRenamed": "Renamed without changes",
+      "pickFile": "Select {path}",
       "pop": "Pop",
       "push": "Stash",
       "pushMessage": "Stash message (optional)",
+      "replaces": "{count, plural, one {# selected file has} other {# selected files have}} changes now. They will be replaced, and kept for 14 days under More actions → Recovery.",
+      "restoreFiles": "{count, plural, =0 {Bring back selected files} one {Bring back # file} other {Bring back # files}}",
       "title": "Stashes"
     },
     "status": {
@@ -72654,6 +72807,15 @@
       "openSourceControl": "Open Source Control"
     },
     "sync": {
+      "activity": {
+        "compressing": "Compressing objects",
+        "counting": "Counting objects",
+        "enumerating": "Listing objects",
+        "receiving": "Downloading objects",
+        "resolving": "Resolving deltas",
+        "updating": "Updating files",
+        "writing": "Uploading objects"
+      },
       "describe": {
         "fetch": "Fetch new commits from the remotes",
         "fetchUpToDate": "Up to date with {upstream}. Fetch to check for new commits",
@@ -72671,6 +72833,15 @@
       },
       "menu": "More sync actions",
       "noUpstreamLabel": "No upstream branch",
+      "progress": "{activity} · {percent}%",
+      "running": {
+        "fetch": "Fetching…",
+        "pull": "Pulling…",
+        "push": "Pushing…",
+        "sync": "Syncing…"
+      },
+      "stop": "Stop",
+      "stopping": "Stopping…",
       "theRemote": "the remote",
       "trackingLabel": "Tracking {upstream}"
     },
@@ -72681,7 +72852,9 @@
       "empty": "No tags",
       "messagePlaceholder": "Annotation message (optional)",
       "namePlaceholder": "Tag name (e.g. v1.0.0)",
-      "push": "Push Tag to remote",
+      "noRemote": "No remote to push to",
+      "pushTo": "Push tag to {remote}",
+      "remote": "Push tags to",
       "title": "Tags"
     },
     "timeline": {
@@ -76907,6 +77080,7 @@
     "empty": "No files are in this review scope.",
     "error": "Review operation failed: {message}",
     "existing": "Pull request #{number}: {title}",
+    "fileFailed": "This file could not be read: {message}",
     "files": "Files in scope",
     "hunkHint": "Use the existing hunk controls in the diff pane to accept, reject, stage, or comment before publishing this draft.",
     "hunkLine": "Hunk at line {line}",
@@ -76921,7 +77095,13 @@
     "prBody": "Pull request description",
     "prTitle": "Pull request title",
     "publish": "Publish feedback review",
+    "publishBlocked": {
+      "loadFailed": "The review could not be loaded, so what is shown may be out of date. Load it again before publishing.",
+      "stale": "The scope or its refs changed after this review was loaded. Load it again before publishing.",
+      "unreadFiles": "{count, plural, one {# file with saved comments could not be read.} other {# files with saved comments could not be read.}} Read them again, or clear their selection to publish without them."
+    },
     "push": "Push branch",
+    "reload": "Load again",
     "repositories": "Repositories",
     "retry": "Retry",
     "roots": "Repository roots",
@@ -76960,7 +77140,7 @@
       "missing-patch": "{root} no longer has this turn’s retained patch.",
       "missing-refs": "{root} needs its own base and target references.",
       "missing-root": "{root} no longer exists on disk, so its changes could not be compared.",
-      "missing-run": "{root} has no agent run to review — only the repository the last turn wrote in does.",
+      "missing-run": "{root} has no agent run in this turn to review.",
       "missing-session": "{root} needs a conversation to look up its net changes."
     }
   },
@@ -79499,7 +79679,7 @@
             "placeholder": "main"
           },
           "remote": {
-            "hint": "Defaults to origin. Supports '{{ }}' expressions.",
+            "hint": "Defaults to the remote this repository pushes to. Supports '{{ }}' expressions.",
             "label": "Remote",
             "placeholder": "origin"
           },
@@ -81035,7 +81215,7 @@
         },
         "push": {
           "remote": {
-            "hint": "Defaults to origin.",
+            "hint": "Defaults to origin, or to the only remote when there is no origin.",
             "label": "Remote",
             "placeholder": "origin"
           }
@@ -85977,10 +86157,12 @@
       "you": "You"
     },
     "panelRoot": {
+      "conversationWorksIn": "This conversation works in {path}",
       "following": "following this conversation",
       "none": "No folder",
       "pinLabel": "Pin this panel to the current folder",
       "pinned": "pinned",
+      "selected": "chosen here",
       "unpinLabel": "Follow the conversation again",
       "workspace": "workspace root",
       "worktree": "worktree"

@@ -47,7 +47,7 @@ import { useResizableLayout } from "@/hooks/ui/use-resizable-layout"
 import {
   listReviewScopeFiles,
   loadReviewScopeDiff,
-  refsForSelection,
+  requestForSelection,
   type ReviewScopeFileRef,
   type ReviewScopeRequest,
   type UnavailableReviewRoot,
@@ -143,35 +143,6 @@ function findFocused(
   )
 }
 
-/** The request a selection reads, for one root (or, for a turn, its runs' roots). */
-export function snapshotRequest(
-  rootPath: string,
-  selection: SnapshotSelection
-): ReviewScopeRequest {
-  if (selection.scope === "sessionNet") {
-    // The ledger knows every root the conversation touched; naming none asks
-    // for all of them.
-    return { scope: "sessionNet", repositoryRoots: [], defaults: refsForSelection(selection) }
-  }
-  if (selection.scope === "lastTurn" && selection.runs?.length) {
-    return {
-      scope: selection.scope,
-      repositoryRoots: [...new Set(selection.runs.map((run) => run.workspaceRoot))],
-      refsByRoot: Object.fromEntries(
-        selection.runs.map((run) => [
-          run.workspaceRoot,
-          { lastTurnRunId: run.runId, ...(run.origin ? { origin: run.origin } : {}) },
-        ])
-      ),
-    }
-  }
-  return {
-    scope: selection.scope,
-    repositoryRoots: [rootPath],
-    defaults: refsForSelection(selection),
-  }
-}
-
 export function SnapshotReview({
   rootPath,
   selection,
@@ -191,7 +162,7 @@ export function SnapshotReview({
   const splitLayout = useResizableLayout("cognia-dock-review-split")
   const key = selectionKey(rootPath, selection)
   const request = useMemo<ReviewScopeRequest>(
-    () => snapshotRequest(rootPath, selection),
+    () => requestForSelection(rootPath, selection),
     // `key` is the value identity of (rootPath, selection).
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key]

@@ -67,7 +67,9 @@ describe("BranchPicker", () => {
     const actions = makeActions()
     render(<BranchPicker branches={branches} actions={actions} />)
     fireEvent.click(screen.getByTestId("branch-delete-feature"))
-    expect(actions.deleteBranch).toHaveBeenCalledWith("feature", false)
+    expect(actions.deleteBranch).toHaveBeenCalledWith("feature", false, {
+      expectedRootDir: "/repo",
+    })
   })
 
   it("does not offer delete for the current branch", () => {
@@ -263,16 +265,23 @@ describe("BranchPicker", () => {
       kind: "branchNotFullyMerged",
       detail: "not fully merged",
     })
-    render(<BranchPicker branches={branches} actions={actions} />)
+    const at = (tipOid: string) => [makeBranch({ name: "feature", tipOid })]
+    const view = render(<BranchPicker branches={at("1111111aaaa")} actions={actions} />)
+    const asked = { expectedOid: "1111111aaaa", expectedRootDir: "/repo" }
 
     fireEvent.click(screen.getByTestId("branch-delete-feature"))
-    await waitFor(() => expect(actions.deleteBranch).toHaveBeenCalledWith("feature", false))
+    await waitFor(() => expect(actions.deleteBranch).toHaveBeenCalledWith("feature", false, asked))
 
     const confirm = await screen.findByTestId("branch-force-delete-confirm")
-    expect(confirm).toBeInTheDocument()
+    expect(confirm).toHaveTextContent("1111111")
 
+    // Somebody commits to it while the question is open. The answer is still
+    // about the commit that was shown, so the Host can refuse it.
+    view.rerender(<BranchPicker branches={at("2222222bbbb")} actions={actions} />)
     fireEvent.click(screen.getByTestId("branch-force-delete-action"))
-    await waitFor(() => expect(actions.deleteBranch).toHaveBeenCalledWith("feature", true, "/repo"))
+    await waitFor(() =>
+      expect(actions.deleteBranch).toHaveBeenLastCalledWith("feature", true, asked)
+    )
   })
 
   it("does not ask to force-delete when git refused for another reason", async () => {

@@ -62,7 +62,10 @@ export function GitStageConfig({ params, onChange }: ConfigProps) {
         <ListField
           id="git-paths"
           value={readStringList(params, "paths")}
-          onChange={(list) => onChange(patchParam(params, "paths", list))}
+          // An empty box is "every change"; an empty list is "none of them".
+          onChange={(list) =>
+            onChange(patchParam(params, "paths", list.length > 0 ? list : undefined))
+          }
           placeholder={t("paths.placeholder")}
         />
       </Field>

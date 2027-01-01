@@ -92,8 +92,8 @@ export function AgentBranchesSection({ rootDir, variant = "card" }: AgentBranche
    */
   const [loadedRoot, setLoadedRoot] = useState<string | null>(null)
   const [compareOpen, setCompareOpen] = useState(false)
-  /** The branch awaiting a delete confirmation. */
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  /** The branch awaiting a delete confirmation, as it was when that was asked. */
+  const [deleteTarget, setDeleteTarget] = useState<GitBranch | null>(null)
 
   const refresh = useCallback(async () => {
     if (!rootDir) return
@@ -136,10 +136,12 @@ export function AgentBranchesSection({ rootDir, variant = "card" }: AgentBranche
   )
 
   const doDelete = useCallback(
-    async (name: string) => {
+    async ({ name, tipOid }: GitBranch) => {
       if (!rootDir) return
       try {
-        await runGitUserAction("git_delete_branch", () => gitDeleteBranch(rootDir, name, true))
+        await runGitUserAction("git_delete_branch", () =>
+          gitDeleteBranch(rootDir, name, true, tipOid ?? undefined)
+        )
         toast.success(t("deleted", { name }))
       } catch (err) {
         log.warn("delete_failed", { name, err: String(err) })
@@ -258,7 +260,7 @@ export function AgentBranchesSection({ rootDir, variant = "card" }: AgentBranche
                   // A forced delete (`-D`), and after a run has settled the
                   // branch is the only trace of what it did. One stray click
                   // must not be enough.
-                  onClick={() => setDeleteTarget(branch.name)}
+                  onClick={() => setDeleteTarget(branch)}
                   data-testid={`workspace-agent-branch-delete-${branch.name}`}
                 >
                   {t("actions.delete")}
@@ -293,7 +295,7 @@ export function AgentBranchesSection({ rootDir, variant = "card" }: AgentBranche
           <AlertDialogHeader>
             <AlertDialogTitle>{t("deleteTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("deleteDescription", { name: deleteTarget ?? "" })}
+              {t("deleteDescription", { name: deleteTarget?.name ?? "" })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -301,9 +303,9 @@ export function AgentBranchesSection({ rootDir, variant = "card" }: AgentBranche
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
-                const name = deleteTarget
+                const branch = deleteTarget
                 setDeleteTarget(null)
-                if (name) void doDelete(name)
+                if (branch) void doDelete(branch)
               }}
               data-testid="workspace-agent-branch-delete-confirm"
             >

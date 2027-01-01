@@ -267,14 +267,19 @@ jest.mock("./compare-refs-sheet", () => ({
 }))
 jest.mock("./restore-dialog", () => ({
   RestoreDialog: ({
-    path,
+    target,
     onOpenChange,
   }: {
-    path: string | null
+    target: { path: string; staged: boolean } | null
     onOpenChange: (open: boolean) => void
   }) =>
-    path ? (
-      <button type="button" data-testid="restore-dialog-stub" onClick={() => onOpenChange(false)}>
+    target ? (
+      <button
+        type="button"
+        data-testid="restore-dialog-stub"
+        data-staged={String(target.staged)}
+        onClick={() => onOpenChange(false)}
+      >
         close restore
       </button>
     ) : null,
@@ -895,11 +900,10 @@ describe("SourceControlPanel", () => {
         detachedHead: false,
         operationInProgress: null,
       })
-      useGitStore.getState().setOp("init", true)
+      useGitStore.getState().beginOp("init", "/repo")
     })
     render(<SourceControlPanel />)
     expect(screen.getByTestId("init-repo-button")).toBeDisabled()
-    act(() => useGitStore.getState().setOp("init", false))
   })
 
   it("draws the two-pane skeleton once a first load outlasts the delay", () => {

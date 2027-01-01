@@ -44,12 +44,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { gitCommitFiles, gitDiffCommit } from "@/lib/git/commands"
+import { expectedHead } from "@/lib/git/expectation"
 import {
   commitDiffKey,
   type GitCommit,
   type GitDiff,
   type GitFileChange,
-  type GitResetMode,
+  type GitHeadExpectation,
 } from "@cognia/plugin-contract/types/git/index"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -83,10 +84,13 @@ export function CommitDetail({
   onInteractiveRebase,
 }: CommitDetailProps) {
   const t = useTranslations("sourceControl")
+  const status = useGitStore((s) => s.status)
   const [confirmHardReset, setConfirmHardReset] = useState<{
     rootDir: string
     hash: string
     shortHash: string
+    /** The branch and commit on screen when it was asked; what the reset gives up. */
+    expected: GitHeadExpectation | undefined
   } | null>(null)
   const [branchDialogOpen, setBranchDialogOpen] = useState(false)
   const [branchName, setBranchName] = useState("")
@@ -117,6 +121,9 @@ export function CommitDetail({
   // reads as loading rather than showing the previous commit's list.
   const filesRead = useGitRead(commitKey, () => gitCommitFiles(rootDir, commit.hash))
   const files: GitFileChange[] = filesRead.data ?? []
+  // A renamed file is read from its old path on the parent's side.
+  const selectedOrigin = files.find((file) => file.path === selected)?.origPath ?? null
+  const renamedFrom = selectedOrigin === selected ? null : selectedOrigin
 
   // The selected file's diff: served from the cache (commit diffs never go
   // stale), else read, keyed so a new selection never shows the old diff.
@@ -124,7 +131,7 @@ export function CommitDetail({
   const cachedDiff = useGitStore((s) => (selectedKey ? s.diffCache[selectedKey] : undefined))
   const diffRead = useGitRead(
     selectedKey ? `${rootDir}\u0000${selectedKey}` : null,
-    () => gitDiffCommit(rootDir, commit.hash, selected ?? ""),
+    () => gitDiffCommit(rootDir, commit.hash, selected ?? "", renamedFrom),
     {
       enabled: !cachedDiff,
       onData: (fresh) => {
@@ -237,14 +244,18 @@ export function CommitDetail({
                   actions.checkout ||
                   onInteractiveRebase) && <DropdownMenuSeparator />}
                 <DropdownMenuItem
-                  onSelect={() => void actions.reset("soft", commit.hash)}
+                  onSelect={() =>
+                    void actions.reset("soft", commit.hash, { expected: expectedHead(status) })
+                  }
                   disabled={!can("git_reset")}
                   data-testid="reset-soft"
                 >
                   {t("reset.soft")}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onSelect={() => void actions.reset("mixed", commit.hash)}
+                  onSelect={() =>
+                    void actions.reset("mixed", commit.hash, { expected: expectedHead(status) })
+                  }
                   disabled={!can("git_reset")}
                   data-testid="reset-mixed"
                 >
@@ -258,6 +269,7 @@ export function CommitDetail({
                       rootDir,
                       hash: commit.hash,
                       shortHash: commit.shortHash,
+                      expected: expectedHead(status),
                     })
                   }}
                   disabled={!can("git_reset")}
@@ -341,7 +353,10 @@ export function CommitDetail({
                 const checkout = actions?.checkout
                 const target = confirmCheckout
                 if (!checkout || !target) return
-                void checkout(target.hash, target.rootDir).then((failure) => {
+                void checkout(target.hash, {
+                  detach: true,
+                  expectedRootDir: target.rootDir,
+                }).then((failure) => {
                   if (!failure) setConfirmCheckout(null)
                 })
               }}
@@ -363,8 +378,15 @@ export function CommitDetail({
             <AlertDialogTitle>{t("reset.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("reset.confirmDescription")}</AlertDialogDescription>
             {confirmHardReset ? (
-              <p className="truncate font-mono text-xs text-muted-foreground">
-                {confirmHardReset.shortHash}
+              <p
+                className="truncate font-mono text-xs text-muted-foreground"
+                data-testid="reset-hard-move"
+              >
+                {t("reset.moves", {
+                  branch: confirmHardReset.expected?.branch ?? t("branches.detached"),
+                  from: confirmHardReset.expected?.head?.slice(0, 7) ?? "–",
+                  to: confirmHardReset.shortHash,
+                })}
               </p>
             ) : null}
           </AlertDialogHeader>
@@ -376,9 +398,14 @@ export function CommitDetail({
                 const target = confirmHardReset
                 if (!actions || !target) return
                 void actions
-                  .reset("hard" as GitResetMode, target.hash, target.rootDir)
+                  .reset("hard", target.hash, {
+                    expected: target.expected,
+                    expectedRootDir: target.rootDir,
+                  })
                   .then((failure) => {
-                    if (!failure) setConfirmHardReset(null)
+                    // Moved on since it was asked: closing makes asking again
+                    // show what would be given up now.
+                    if (!failure || failure.kind === "targetChanged") setConfirmHardReset(null)
                   })
               }}
               disabled={!can("git_reset")}

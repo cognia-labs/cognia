@@ -12,6 +12,7 @@ const meta = {
   args: {
     open: true,
     onOpenChange: fn(),
+    rootDir: "/repo",
     stashes: [makeStash(0), makeStash(1), makeStash(2)],
     actions: makeGitActions(),
   },

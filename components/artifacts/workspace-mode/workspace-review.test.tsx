@@ -129,17 +129,17 @@ jest.mock("@/hooks/git/use-conversation-changed-paths", () => ({
 }))
 jest.mock("@/components/source-control/commit-box", () => ({
   CommitBox: ({
-    stagedCount,
+    status,
     compact,
     density,
   }: {
-    stagedCount: number
+    status: { staged: unknown[] }
     compact?: boolean
     density?: string
   }) => (
     <div
       data-testid="commit-box"
-      data-staged={stagedCount}
+      data-staged={status.staged.length}
       data-compact={String(Boolean(compact))}
       data-density={density}
     />

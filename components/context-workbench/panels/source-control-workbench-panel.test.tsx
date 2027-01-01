@@ -3,78 +3,26 @@ import {
   HOVER_REVEAL_FORBIDDEN_CLASSES,
   HOVER_REVEAL_REQUIRED_VARIANTS,
 } from "@/lib/ui/hover-reveal"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 import { SourceControlWorkbenchPanel } from "./source-control-workbench-panel"
 
-// Mock next-intl
-jest.mock("next-intl", () => ({
-  useTranslations: (namespace: string) => {
-    const keys: Record<string, string> = {
-      "contextWorkbench.sourceControlPanel.noRepo": "No repository",
-      "contextWorkbench.sourceControlPanel.noRepoDescription":
-        "Open a project with a Git repository.",
-      "contextWorkbench.sourceControlPanel.detached": "HEAD detached",
-      "contextWorkbench.sourceControlPanel.changeCount": "{count} changes",
-      "contextWorkbench.sourceControlPanel.commitPlaceholder": "Commit message…",
-      "contextWorkbench.sourceControlPanel.commitLabel": "Commit message",
-      "contextWorkbench.sourceControlPanel.commit": "Commit",
-      "contextWorkbench.sourceControlPanel.clean": "Working tree clean",
-      "contextWorkbench.sourceControlPanel.cleanDescription": "No uncommitted changes.",
-      "contextWorkbench.sourceControlPanel.staged": "{count} staged",
-      "contextWorkbench.sourceControlPanel.unstaged": "{count} changes",
-      "contextWorkbench.sourceControlPanel.openFullPage": "Open full source control",
-      "sourceControl.errors.commitFailed": "Commit failed",
-    }
-    return (key: string, params?: Record<string, unknown>) => {
-      const fullKey = `${namespace}.${key}`
-      const value = keys[fullKey] ?? key
-      if (params && "count" in params) return value.replace("{count}", String(params.count))
-      return value
-    }
-  },
-}))
+const CLEAN: GitStatus = {
+  branch: "main",
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  staged: [],
+  changes: [],
+  merge: [],
+  isRebasing: false,
+  isMerging: false,
+}
 
 // Mock git store
 const mockGitState = {
   rootDir: "/project",
-  status: null as null | {
-    branch: string | null
-    upstream: string | null
-    ahead: number
-    behind: number
-    staged: Array<{ path: string; origPath: null; status: string; staged: boolean; group: string }>
-    changes: Array<{ path: string; origPath: null; status: string; staged: boolean; group: string }>
-    merge: []
-    isRebasing: boolean
-    isMerging: boolean
-  },
-  commitDraft: {} as Record<string, string>,
-  ops: {
-    commit: false,
-    status: false,
-    push: false,
-    pull: false,
-    checkout: false,
-    fetch: false,
-    stage: false,
-    unstage: false,
-    discard: false,
-    stash: false,
-    merge: false,
-    rebase: false,
-    sync: false,
-    cherryPick: false,
-    revert: false,
-    reset: false,
-    restore: false,
-    "sequencer-continue": false,
-    "sequencer-abort": false,
-    "interactive-rebase": false,
-    tag: false,
-    remote: false,
-    ignore: false,
-    branch: false,
-  },
-  setCommitDraft: jest.fn(),
+  status: null as GitStatus | null,
+  ops: { commit: false },
 }
 
 jest.mock("@/stores/git/git-store", () => ({
@@ -108,20 +56,29 @@ jest.mock("@/components/source-control/status-decoration", () => ({
   }),
 }))
 
-// Mock GitIdentityDialog
-jest.mock("@/components/source-control/git-identity-dialog", () => ({
-  GitIdentityDialog: ({
-    open,
-    onSaved,
+// The commit box and the discard dialog have their own suites; what this panel
+// owes them is the right status, and that a discard goes through the dialog.
+jest.mock("@/components/source-control/commit-box", () => ({
+  CommitBox: ({
+    rootDir,
+    status,
+    compact,
   }: {
-    open: boolean
-    onSaved?: () => Promise<void> | void
-  }) =>
-    open ? (
-      <div data-testid="git-identity-dialog-mock">
-        <button data-testid="identity-save-retry" onClick={() => void onSaved?.()} />
-      </div>
-    ) : null,
+    rootDir: string
+    status: { staged: unknown[] }
+    compact?: boolean
+  }) => (
+    <div data-testid="commit-box" data-compact={String(Boolean(compact))}>
+      {`${rootDir}:${status.staged.length}`}
+    </div>
+  ),
+}))
+const mockRequestDiscard = jest.fn()
+jest.mock("@/components/source-control/use-discard-flow", () => ({
+  useDiscardFlow: () => ({
+    requestDiscard: mockRequestDiscard,
+    discardDialog: <div data-testid="discard-dialog" />,
+  }),
 }))
 
 // Mock ScrollArea
@@ -137,7 +94,6 @@ describe("SourceControlWorkbenchPanel", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGitState.status = null
-    mockGitState.commitDraft = {}
   })
 
   it("shows empty state when no git repo is active", () => {
@@ -222,8 +178,8 @@ describe("SourceControlWorkbenchPanel", () => {
       isMerging: false,
     }
     render(<SourceControlWorkbenchPanel />)
-    expect(screen.getByPlaceholderText("Commit message…")).toBeInTheDocument()
-    expect(screen.getByText("Commit")).toBeInTheDocument()
+    expect(screen.getByTestId("commit-box")).toHaveTextContent("/project:1")
+    expect(screen.getByTestId("commit-box")).toHaveAttribute("data-compact", "true")
   })
 
   it("calls stage action when stage button is clicked on unstaged file", () => {
@@ -298,39 +254,41 @@ describe("SourceControlWorkbenchPanel", () => {
     expect(link).toHaveAttribute("href", "/source-control")
   })
 
-  it("keeps the commit draft when commit fails and opens GitIdentityDialog on identityRequired", async () => {
+  it("names conflicted files, and offers no action that would mark them resolved", () => {
     mockGitState.status = {
-      branch: "main",
-      upstream: null,
-      ahead: 0,
-      behind: 0,
-      staged: [
-        { path: "src/app.ts", origPath: null, status: "modified", staged: true, group: "staged" },
+      ...CLEAN,
+      merge: [
+        { path: "src/a.ts", origPath: null, status: "conflicted", staged: false, group: "merge" },
       ],
-      changes: [],
-      merge: [],
-      isRebasing: false,
-      isMerging: false,
+      isMerging: true,
     }
-    mockGitState.commitDraft = { "/project": "fix: preserve draft" }
-    mockActions.commit.mockResolvedValueOnce({ kind: "commandFailed", detail: "hook failed" })
-
     render(<SourceControlWorkbenchPanel />)
-    fireEvent.click(screen.getByText("Commit"))
-    await Promise.resolve()
-    expect(mockGitState.setCommitDraft).not.toHaveBeenCalled()
+    expect(screen.queryByText("Working tree clean")).not.toBeInTheDocument()
+    const row = screen.getByTestId("change-row-src/a.ts")
+    expect(screen.getByTestId("workbench-conflicts")).toContainElement(row)
+    expect(row.querySelector("button")).toBeNull()
+  })
 
-    mockActions.commit
-      .mockResolvedValueOnce({ kind: "identityRequired", detail: "Author identity unknown" })
-      .mockResolvedValueOnce(null)
-    fireEvent.click(screen.getByText("Commit"))
-    expect(await screen.findByTestId("git-identity-dialog-mock")).toBeInTheDocument()
-    expect(mockGitState.setCommitDraft).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByTestId("identity-save-retry"))
-    await Promise.resolve()
-    expect(mockActions.commit).toHaveBeenLastCalledWith("fix: preserve draft")
-    expect(mockGitState.setCommitDraft).toHaveBeenCalledWith("/project", "")
+  it("asks through the shared dialog before discarding, both sides of a rename", () => {
+    mockGitState.status = {
+      ...CLEAN,
+      changes: [
+        {
+          path: "src/new.ts",
+          origPath: "src/old.ts",
+          status: "renamed",
+          staged: false,
+          group: "changes",
+        },
+      ],
+    }
+    render(<SourceControlWorkbenchPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Discard Changes" }))
+    expect(mockRequestDiscard).toHaveBeenCalledWith({
+      fileName: "src/new.ts",
+      paths: ["src/old.ts", "src/new.ts"],
+    })
+    expect(mockActions.discard).not.toHaveBeenCalled()
   })
 
   it("passes both old and new paths when unstaging a renamed file", () => {
@@ -342,7 +300,7 @@ describe("SourceControlWorkbenchPanel", () => {
       staged: [
         {
           path: "src/new.ts",
-          origPath: "src/old.ts" as unknown as null,
+          origPath: "src/old.ts",
           status: "renamed",
           staged: true,
           group: "staged",

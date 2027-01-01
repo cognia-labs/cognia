@@ -17,10 +17,11 @@
  * tell apart.
  */
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   ArchiveIcon,
+  ArchiveRestoreIcon,
   ArrowDownIcon,
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
@@ -68,14 +69,23 @@ import {
 import { useGitBranchInfo, useGitStore } from "@/stores/git/git-store"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
+import {
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import { resolveSyncIntent, type SyncIntent } from "@/lib/git/sync-intent"
-import { DiscardConfirmDialog } from "./discard-confirm-dialog"
+import { expectedHead } from "@/lib/git/expectation"
+import { repoLabel } from "@/lib/git/repo-label"
+import type { GitPushTarget } from "@cognia/plugin-contract/types/git/index"
+import { useDiscardFlow, type DiscardActions } from "./use-discard-flow"
 
 interface SyncToolbarProps {
   actions: Pick<
     UseGitActionsResult,
-    "fetch" | "pull" | "push" | "sync" | "discardAll" | "mergeAbort" | "reset"
+    "fetch" | "pull" | "push" | "pushTarget" | "sync" | "mergeAbort" | "reset"
   > &
+    DiscardActions &
     Partial<Pick<UseGitActionsResult, "can">>
   onOpenStash: () => void
   onOpenTimeline: () => void
@@ -84,6 +94,7 @@ interface SyncToolbarProps {
   onOpenCompare: () => void
   onOpenWorktrees?: () => void
   onOpenStacks?: () => void
+  onOpenRecovery?: () => void
   onRefresh: () => void
   /**
    * Drop the sync button's word and keep its icon and counts.
@@ -114,6 +125,7 @@ export function SyncToolbar({
   onOpenCompare,
   onOpenWorktrees = () => {},
   onOpenStacks = () => {},
+  onOpenRecovery = () => {},
   onRefresh,
   dense = false,
 }: SyncToolbarProps) {
@@ -121,7 +133,6 @@ export function SyncToolbar({
   const ops = useGitStore((s) => s.ops)
   const rootDir = useGitStore((s) => s.rootDir)
   const isMerging = useGitStore((s) => s.status?.isMerging ?? false)
-  const upstreamOid = useGitStore((s) => s.status?.upstreamOid ?? null)
   const { branch, upstream, ahead, behind } = useGitBranchInfo()
   const { prefs } = useSourceControlPrefs()
   // A checked-out branch with no upstream pushes nowhere — offer publish instead.
@@ -132,31 +143,31 @@ export function SyncToolbar({
   const sequencerBusy = useGitStore((s) => s.repoState?.operationInProgress != null)
   const can = actions.can ?? (() => true)
 
-  type ForcePushTarget = {
-    rootDir: string
-    branch: string
-    upstream: string
-    expectedRemoteOid: string | null
-  }
-  type DiscardAllTarget = {
-    rootDir: string
-    branch: string | null
-  }
-  const [forcePushTarget, setForcePushTarget] = useState<ForcePushTarget | null>(null)
-  const [discardAllTarget, setDiscardAllTarget] = useState<DiscardAllTarget | null>(null)
-  const [prevScopeKey, setPrevScopeKey] = useState(`${rootDir ?? ""}\u0000${branch ?? ""}`)
+  /** A force push waiting to be confirmed: what it writes, and where. */
+  const [forcePush, setForcePush] = useState<{ rootDir: string; target: GitPushTarget } | null>(
+    null
+  )
   const scopeKey = `${rootDir ?? ""}\u0000${branch ?? ""}`
+  const [prevScopeKey, setPrevScopeKey] = useState(scopeKey)
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey)
-    if (forcePushTarget !== null) setForcePushTarget(null)
-    if (discardAllTarget !== null) setDiscardAllTarget(null)
+    if (forcePush !== null) setForcePush(null)
   }
+  const scope = useRef(scopeKey)
+  useEffect(() => {
+    scope.current = scopeKey
+  }, [scopeKey])
+  const { requestDiscard, discardDialog } = useDiscardFlow({ rootDir, branch, actions })
 
   const intent = resolveSyncIntent({ branch, upstream, ahead, behind })
   const networkBusy = ops.fetch || ops.pull || ops.push || ops.sync
   const runFetch = () => void actions.fetch({ prune: prefs.fetchPrune })
   const runPull = () => void actions.pull({ rebase: prefs.pullRebase })
-  const runPush = () => void (needsPublish ? actions.push({ setUpstream: true }) : actions.push())
+  const runPush = () =>
+    void actions.push({
+      ...(branch ? { branch } : {}),
+      ...(needsPublish ? { setUpstream: true } : {}),
+    })
   const runSync = () => void actions.sync()
   const runIntent: Record<SyncIntent, () => void> = {
     publish: runPush,
@@ -187,35 +198,21 @@ export function SyncToolbar({
               : t("sync.describe.fetch")
   const IntentIcon = INTENT_ICON[intent]
 
-  const executeForcePush = (target: { rootDir?: string; expectedRemoteOid?: string | null }) => {
+  const executeForcePush = (target: GitPushTarget, root: string) =>
     void actions.push({
       forceWithLease: true,
-      ...(target.expectedRemoteOid ? { expectedRemoteOid: target.expectedRemoteOid } : {}),
-      ...(target.rootDir ? { expectedRootDir: target.rootDir } : {}),
+      target,
+      ...(target.branch ? { branch: target.branch } : {}),
+      expectedRootDir: root,
     })
-  }
-  const requestForcePush = () => {
-    const snapshot =
-      rootDir && branch && upstream
-        ? { rootDir, branch, upstream, expectedRemoteOid: upstreamOid }
-        : {
-            rootDir: rootDir ?? "",
-            branch: branch ?? "",
-            upstream: upstream ?? "",
-            expectedRemoteOid: upstreamOid,
-          }
-    if (prefs.confirmForcePush) setForcePushTarget(snapshot)
-    else executeForcePush(snapshot)
-  }
-  // Untracked files included, the same as the Changes group's "Discard All".
-  // One label with two meanings is how a user who reached for one of them got
-  // the other; the confirmation says untracked files go too.
-  const executeDiscardAll = (targetRootDir?: string) =>
-    void (targetRootDir ? actions.discardAll(true, targetRootDir) : actions.discardAll(true))
-  const requestDiscardAll = () => {
-    const snapshot = { rootDir: rootDir ?? "", branch }
-    if (prefs.confirmDiscard) setDiscardAllTarget(snapshot)
-    else executeDiscardAll(snapshot.rootDir || undefined)
+  const requestForcePush = async () => {
+    if (!rootDir || !branch) return
+    // Asked of the Host rather than read off the tracking branch: a branch can
+    // track one remote and push to another.
+    const { value: target } = await actions.pushTarget({ branch })
+    if (!target || scope.current !== scopeKey) return
+    if (prefs.confirmForcePush) setForcePush({ rootDir, target })
+    else executeForcePush(target, rootDir)
   }
 
   return (
@@ -346,7 +343,7 @@ export function SyncToolbar({
                 // preventDefault: opening the confirm dialog from a closing menu
                 // races Radix focus restore (sticky body[pointer-events:none]).
                 e.preventDefault()
-                requestForcePush()
+                void requestForcePush()
               }}
               data-testid="more-force-push"
             >
@@ -458,6 +455,17 @@ export function SyncToolbar({
               <LayersIcon className="size-3.5" />
               {t("stacks.title")}
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!can("git_recovery_list")}
+              onSelect={(e) => {
+                e.preventDefault()
+                onOpenRecovery()
+              }}
+              data-testid="more-recovery"
+            >
+              <ArchiveRestoreIcon className="size-3.5" />
+              {t("recovery.title")}
+            </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
@@ -465,7 +473,11 @@ export function SyncToolbar({
           </DropdownMenuLabel>
           <DropdownMenuGroup>
             <DropdownMenuItem
-              onSelect={() => void actions.reset("soft", "HEAD~1")}
+              onSelect={() =>
+                void actions.reset("soft", "HEAD~1", {
+                  expected: expectedHead(useGitStore.getState().status),
+                })
+              }
               disabled={sequencerBusy || !can("git_reset")}
               data-testid="more-undo-commit"
             >
@@ -490,10 +502,10 @@ export function SyncToolbar({
           </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"
-            disabled={!can("git_discard_all")}
+            disabled={!can("git_discard")}
             onSelect={(e) => {
               e.preventDefault()
-              requestDiscardAll()
+              requestDiscard({})
             }}
             data-testid="more-discard-all"
           >
@@ -504,36 +516,48 @@ export function SyncToolbar({
       </DropdownMenu>
 
       <AlertDialog
-        open={forcePushTarget !== null}
+        open={forcePush !== null}
         onOpenChange={(open) => {
-          if (!open) setForcePushTarget(null)
+          if (!open) setForcePush(null)
         }}
       >
         <AlertDialogContent data-testid="force-push-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("forcePush.confirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("forcePush.confirmDescription")}</AlertDialogDescription>
-            {forcePushTarget ? (
-              <p
-                className="truncate font-mono text-xs text-muted-foreground"
-                data-testid="force-push-confirm-target"
-              >
-                {`${forcePushTarget.branch} → ${forcePushTarget.upstream}${
-                  forcePushTarget.expectedRemoteOid
-                    ? ` @ ${forcePushTarget.expectedRemoteOid.slice(0, 7)}`
-                    : ""
-                }`}
-              </p>
-            ) : null}
           </AlertDialogHeader>
+          {forcePush ? (
+            <DecisionSurfaceBox data-testid="force-push-confirm-target">
+              <DecisionKeyValueList>
+                <DecisionKeyValueRow
+                  label={t("forcePush.from")}
+                  value={`${repoLabel(forcePush.rootDir, forcePush.target.branch)} @ ${forcePush.target.sourceOid.slice(0, 7)}`}
+                />
+                <DecisionKeyValueRow
+                  label={t("forcePush.to")}
+                  value={`${forcePush.target.remote} · ${forcePush.target.targetRef.replace(/^refs\/heads\//, "")}`}
+                />
+                <DecisionKeyValueRow
+                  label={t("forcePush.repository")}
+                  value={forcePush.target.url}
+                />
+                <DecisionKeyValueRow
+                  label={t("forcePush.replaces")}
+                  mono={forcePush.target.remoteOid !== null}
+                  tone="danger"
+                  value={forcePush.target.remoteOid?.slice(0, 7) ?? t("forcePush.replacesNothing")}
+                />
+              </DecisionKeyValueList>
+            </DecisionSurfaceBox>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={() => {
-                const target = forcePushTarget
-                setForcePushTarget(null)
-                if (target) executeForcePush(target)
+                const confirmed = forcePush
+                setForcePush(null)
+                if (confirmed) executeForcePush(confirmed.target, confirmed.rootDir)
               }}
               data-testid="force-push-confirm-action"
             >
@@ -543,27 +567,7 @@ export function SyncToolbar({
         </AlertDialogContent>
       </AlertDialog>
 
-      <DiscardConfirmDialog
-        open={discardAllTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDiscardAllTarget(null)
-        }}
-        targetSummary={
-          discardAllTarget
-            ? `${
-                discardAllTarget.rootDir
-                  .replace(/[/\\]+$/, "")
-                  .split(/[/\\]/)
-                  .pop() || discardAllTarget.rootDir
-              }${discardAllTarget.branch ? ` (${discardAllTarget.branch})` : ""}`
-            : null
-        }
-        onConfirm={() => {
-          const target = discardAllTarget
-          setDiscardAllTarget(null)
-          if (target) executeDiscardAll(target.rootDir || undefined)
-        }}
-      />
+      {discardDialog}
     </div>
   )
 }

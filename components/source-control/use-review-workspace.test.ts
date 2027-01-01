@@ -13,6 +13,7 @@ import type { PullRequestProvider, PullRequestRef, ReviewFeedbackBundle } from "
 const listMock = jest.fn()
 const loadMock = jest.fn()
 jest.mock("@/lib/review/scope", () => ({
+  ...jest.requireActual("@/lib/review/scope"),
   listReviewScopeFiles: (...args: unknown[]) => listMock(...args),
   loadReviewScopeFile: (...args: unknown[]) => loadMock(...args),
 }))
@@ -129,15 +130,63 @@ describe("per-repository refs", () => {
     expect(request.refsByRoot["/b"]).toMatchObject({ baseRef: "develop", targetRef: "fb" })
   })
 
-  /**
-   * The panel supplies one entry — the root the active task run wrote in. Other
-   * roots get no run, and the scope collector says so by name.
-   */
-  it("seeds a root's last-turn run from the supplied map", async () => {
-    const { result } = setup({ lastTurnRunIdByRoot: { "/b": "run-b" } })
-    await waitFor(() => expect(result.current.auth).toBe("authenticated"))
-    expect(result.current.rootState("/b").refs.lastTurnRunId).toBe("run-b")
-    expect(result.current.rootState("/a").refs.lastTurnRunId).toBeUndefined()
+  /** F32: the sheet used to keep one run, in the primary root, for the whole turn. */
+  it("reads a turn in every root it wrote in, each with that root's own run", async () => {
+    const origin = { kind: "host" } as never
+    const { result } = setup()
+    act(() => result.current.toggleRoot("/b", false))
+    act(() =>
+      result.current.selectScope({
+        scope: "lastTurn",
+        runId: "run-b",
+        runs: [
+          { workspaceRoot: "/b", runId: "run-b", origin },
+          { workspaceRoot: "/worktrees/a", runId: "run-a", origin },
+        ],
+      })
+    )
+    expect(result.current.availableRoots).toEqual(["/b", "/worktrees/a"])
+    expect(result.current.selection).toMatchObject({ scope: "lastTurn", runId: "run-b" })
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(listMock.mock.calls[0][0]).toEqual({
+      scope: "lastTurn",
+      repositoryRoots: ["/b", "/worktrees/a"],
+      refsByRoot: {
+        "/b": { lastTurnRunId: "run-b", origin },
+        "/worktrees/a": { lastTurnRunId: "run-a", origin },
+      },
+    })
+
+    act(() => result.current.selectScope({ scope: "uncommitted" }))
+    expect(result.current.availableRoots).toEqual(["/a", "/b"])
+    expect(result.current.publishBlock).toBe("stale")
+  })
+
+  it("drops the runs of an earlier turn when another one is picked", async () => {
+    const { result } = setup()
+    act(() =>
+      result.current.selectScope({
+        scope: "lastTurn",
+        runId: "1a",
+        runs: [
+          { workspaceRoot: "/a", runId: "1a" },
+          { workspaceRoot: "/b", runId: "1b" },
+        ] as never,
+      })
+    )
+    act(() =>
+      result.current.selectScope({
+        scope: "lastTurn",
+        runId: "2b",
+        runs: [{ workspaceRoot: "/b", runId: "2b" }] as never,
+      })
+    )
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(listMock.mock.calls[0][0].refsByRoot).toEqual({ "/b": { lastTurnRunId: "2b" } })
   })
 
   it("only asks about the roots that are still selected", async () => {
@@ -202,6 +251,45 @@ describe("loading", () => {
       await result.current.loadScope()
     })
     expect(result.current.error).toBe("git exploded")
+  })
+
+  it("repeats the step that failed, not another one", async () => {
+    const findForBranch = jest.fn(async (root: string) => pr(root, 1))
+    listMock.mockRejectedValueOnce(new Error("git exploded"))
+    const { result } = setup({ provider: provider({ findForBranch }) })
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    await act(async () => {
+      await result.current.retryFailedStep()
+    })
+    expect(listMock).toHaveBeenCalledTimes(2)
+    expect(findForBranch).not.toHaveBeenCalled()
+    expect(result.current.error).toBeNull()
+    expect(result.current.files).toHaveLength(1)
+  })
+
+  it("reads commented files a few at a time", async () => {
+    const files = Array.from({ length: 30 }, (_, index) => ref("/a", `f${index}.ts`))
+    for (const file of files) {
+      useDiffReviewStore.getState().setComment("/a", file.path, 0, "h1", "note")
+    }
+    listMock.mockResolvedValue({ files, unavailable: [] })
+    let inFlight = 0
+    let peak = 0
+    loadMock.mockImplementation(async (_r: unknown, r: { path: string }) => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      inFlight -= 1
+      return { ...r, hunks: [hunk()] }
+    })
+    const { result } = setup()
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(loadMock).toHaveBeenCalledTimes(30)
+    expect(peak).toBeLessThanOrEqual(4)
   })
 })
 
@@ -285,8 +373,7 @@ describe("publishing", () => {
       unavailable: [],
     })
     const { result } = setup()
-    act(() => result.current.setScope("commit"))
-    act(() => result.current.setRootRefs("/a", { commitSha: "sha-a" }))
+    act(() => result.current.selectScope({ scope: "commit", commitSha: "sha-a" }))
     await act(async () => {
       await result.current.loadScope()
     })
@@ -353,8 +440,7 @@ describe("publishing", () => {
       unavailable: [],
     })
     const { result } = setup()
-    act(() => result.current.setScope("commit"))
-    act(() => result.current.setRootRefs("/a", { commitSha: "sha-1" }))
+    act(() => result.current.selectScope({ scope: "commit", commitSha: "sha-1" }))
     await act(async () => {
       await result.current.loadScope()
     })
@@ -367,12 +453,83 @@ describe("publishing", () => {
     })
     // User edits commitSha without reloading hunks -> must block stale mix!
     act(() => result.current.setRootRefs("/a", { commitSha: "sha-2" }))
-    expect(result.current.snapshotStale).toBe(true)
+    expect(result.current.publishBlock).toBe("stale")
     await act(async () => {
       await result.current.publish()
     })
     expect(published).toHaveLength(0)
-    expect(result.current.error).toMatch(/reload scope/i)
+  })
+
+  /**
+   * F31: files and SHA used to change before the commented files were read, so
+   * a failed read left sha-1's comments on screen under sha-2 and published them.
+   */
+  it("never anchors an earlier commit's comments to the one that failed to load", async () => {
+    listMock.mockResolvedValue({
+      files: [{ ...ref("/a", "x.ts"), source: "commit" as const }],
+      unavailable: [],
+    })
+    useDiffReviewStore.getState().setComment("/a", "x.ts", 0, "h1", "about sha-1")
+    const { result } = setup()
+    act(() => result.current.selectScope({ scope: "commit", commitSha: "sha-1" }))
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    await act(async () => {
+      await result.current.lookupAll()
+    })
+    expect(Object.values(result.current.comments)).toEqual(["about sha-1"])
+
+    loadMock.mockRejectedValueOnce(new Error("object missing"))
+    act(() => result.current.selectScope({ scope: "commit", commitSha: "sha-2" }))
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(result.current.comments).toEqual({})
+    expect(result.current.hunksByFile).toEqual({})
+    expect(Object.values(result.current.fileErrors)).toEqual(["object missing"])
+    expect(result.current.publishBlock).toBe("unreadFiles")
+    await act(async () => {
+      await result.current.publish()
+    })
+    expect(published).toHaveLength(0)
+
+    // Only the file that failed is read again; then the review can go out.
+    listMock.mockClear()
+    await act(async () => {
+      await result.current.loadUnreadFiles()
+    })
+    expect(listMock).not.toHaveBeenCalled()
+    expect(result.current.publishBlock).toBeNull()
+    await act(async () => {
+      await result.current.publish()
+    })
+    expect(published[0][1].comments[0].anchor.commitSha).toBe("sha-2")
+  })
+
+  it("lets a review go out without an unreadable file once it is deselected", async () => {
+    useDiffReviewStore.getState().setComment("/a", "x.ts", 0, "h1", "note")
+    loadMock.mockRejectedValue(new Error("gone"))
+    const { result } = setup()
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(result.current.publishBlock).toBe("unreadFiles")
+    act(() => result.current.toggleFile(reviewFileKey(ref("/a", "x.ts")), false))
+    expect(result.current.publishBlock).toBeNull()
+  })
+
+  it("publishes nothing after a reload of the same scope failed", async () => {
+    const result = await authored()
+    listMock.mockRejectedValueOnce(new Error("git exploded"))
+    await act(async () => {
+      await result.current.loadScope()
+    })
+    expect(result.current.publishBlock).toBe("loadFailed")
+    await act(async () => {
+      await result.current.publish()
+    })
+    expect(published).toHaveLength(0)
   })
 
   it("allocates a fresh bundleId when retrying after comments were edited", async () => {

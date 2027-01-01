@@ -102,7 +102,12 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
   const [name, setName] = useState("")
   // A `branch -d` that git refused as unmerged. Escalating to `-D` is a
   // different, destructive decision, so it is asked rather than retried.
-  const [forceDelete, setForceDelete] = useState<{ branch: string; rootDir: string } | null>(null)
+  const [forceDelete, setForceDelete] = useState<{
+    branch: string
+    /** The commit it was refused for. A branch that moved on is asked about again. */
+    tipOid: string | null
+    rootDir: string
+  } | null>(null)
   const [prevPickerRoot, setPrevPickerRoot] = useState(rootDir)
   if (prevPickerRoot !== rootDir) {
     setPrevPickerRoot(rootDir)
@@ -190,13 +195,21 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
     onPicked?.()
   }
 
-  const requestDelete = (branchName: string) => {
-    const targetRoot = rootDir
-    void actions.deleteBranch(branchName, false).then((failure) => {
+  const deleteTarget = (
+    target: { branch: string; tipOid: string | null; rootDir: string },
+    force: boolean
+  ) =>
+    actions.deleteBranch(target.branch, force, {
+      expectedOid: target.tipOid ?? undefined,
+      expectedRootDir: target.rootDir,
+    })
+
+  const requestDelete = (branch: GitBranch) => {
+    if (!rootDir) return
+    const target = { branch: branch.name, tipOid: branch.tipOid ?? null, rootDir }
+    void deleteTarget(target, false).then((failure) => {
       // Git refuses an unmerged branch. That is a question, not a dead end.
-      if (failure?.kind === "branchNotFullyMerged") {
-        setForceDelete({ branch: branchName, rootDir: targetRoot ?? "" })
-      }
+      if (failure?.kind === "branchNotFullyMerged") setForceDelete(target)
     })
   }
 
@@ -224,7 +237,7 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
                     if (!failure) onPicked?.()
                   })
                 }}
-                onDelete={() => requestDelete(row.branch.name)}
+                onDelete={() => requestDelete(row.branch)}
               />
             ))}
           </CommandGroup>
@@ -294,6 +307,11 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
             <AlertDialogDescription>
               {t("branches.forceDeleteDescription", { name: forceDelete?.branch ?? "" })}
             </AlertDialogDescription>
+            {forceDelete?.tipOid ? (
+              <p className="truncate font-mono text-xs text-muted-foreground">
+                {forceDelete.tipOid.slice(0, 7)}
+              </p>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("actions.cancel")}</AlertDialogCancel>
@@ -302,11 +320,7 @@ export function BranchPicker({ branches, actions, onPicked, className }: BranchP
               onClick={() => {
                 const target = forceDelete
                 setForceDelete(null)
-                if (target) {
-                  void (target.rootDir
-                    ? actions.deleteBranch(target.branch, true, target.rootDir)
-                    : actions.deleteBranch(target.branch, true))
-                }
+                if (target) void deleteTarget(target, true)
               }}
               data-testid="branch-force-delete-action"
             >

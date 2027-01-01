@@ -1,10 +1,13 @@
 "use client"
 
 /**
- * RestoreDialog — restore a single file's working-tree content from a chosen
- * source ref (HEAD, a branch, a tag, or any commit-ish). This is what makes
- * Restore distinct from Discard (which only reverts to the index): you can pull
- * an older revision of one file back into the working tree.
+ * RestoreDialog — put one file back to what it is in a chosen source (HEAD, a
+ * branch, a tag, or any commit-ish). This is what makes Restore distinct from
+ * Discard, which only goes back to the index.
+ *
+ * A changed file has two copies, the one on disk and the staged one. The dialog
+ * says which it replaces, starting with the one whose row it was opened from,
+ * and leaves the other alone.
  */
 
 import { useCallback, useState } from "react"
@@ -20,32 +23,47 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { gitRefs } from "@/lib/git/commands"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { ReadError } from "./read-error"
 
+const LAYERS = ["worktree", "index", "both"] as const
+type RestoreLayer = (typeof LAYERS)[number]
+
+export interface RestoreTarget {
+  path: string
+  /** Opened from the staged group. */
+  staged: boolean
+}
+
 interface RestoreDialogProps {
   rootDir: string
   /** File to restore; `null` keeps the dialog closed. */
-  path: string | null
+  target: RestoreTarget | null
   onOpenChange: (open: boolean) => void
   actions: Pick<UseGitActionsResult, "restore"> & Partial<Pick<UseGitActionsResult, "can">>
 }
 
-export function RestoreDialog({ rootDir, path, onOpenChange, actions }: RestoreDialogProps) {
+export function RestoreDialog({ rootDir, target, onOpenChange, actions }: RestoreDialogProps) {
   const t = useTranslations("sourceControl")
   const [source, setSource] = useState("HEAD")
+  const [layer, setLayer] = useState<RestoreLayer>("worktree")
   const can = actions.can ?? (() => true)
+  const path = target?.path ?? null
 
-  // Reset the source to HEAD when a new file opens, and capture the repo root
-  // this confirmation belongs to so switching repos closes/blocks the dialog.
-  const [prevPath, setPrevPath] = useState(path)
+  // Start over when a file opens, and capture the repo root this confirmation
+  // belongs to so switching repos closes/blocks the dialog.
+  const [prevTarget, setPrevTarget] = useState<RestoreTarget | null>(null)
   const [boundRootDir, setBoundRootDir] = useState(rootDir)
-  if (prevPath !== path) {
-    setPrevPath(path)
-    setBoundRootDir(rootDir)
-    setSource("HEAD")
+  if (prevTarget !== target) {
+    setPrevTarget(target)
+    if (target) {
+      setBoundRootDir(rootDir)
+      setSource("HEAD")
+      setLayer(target.staged ? "index" : "worktree")
+    }
   }
   const rootChanged = path !== null && boundRootDir !== rootDir
 
@@ -61,10 +79,18 @@ export function RestoreDialog({ rootDir, path, onOpenChange, actions }: RestoreD
       onOpenChange(false)
       return
     }
-    const failure = await actions.restore([path], false, source.trim() || "HEAD", boundRootDir)
+    const failure = await actions.restore(
+      [path],
+      {
+        staged: layer !== "worktree",
+        worktree: layer !== "index",
+        source: source.trim() || "HEAD",
+      },
+      boundRootDir
+    )
     if (failure) return
     onOpenChange(false)
-  }, [path, rootChanged, source, actions, boundRootDir, onOpenChange])
+  }, [path, rootChanged, layer, source, actions, boundRootDir, onOpenChange])
 
   return (
     <Dialog open={path !== null && !rootChanged} onOpenChange={onOpenChange}>
@@ -81,6 +107,31 @@ export function RestoreDialog({ rootDir, path, onOpenChange, actions }: RestoreD
             {boundRootDir}
           </p>
         </DialogHeader>
+        <RadioGroup
+          value={layer}
+          onValueChange={(value) => setLayer(value as RestoreLayer)}
+          aria-label={t("restore.layer")}
+          className="gap-3"
+        >
+          {LAYERS.map((option) => (
+            <div key={option} className="flex items-start gap-2">
+              <RadioGroupItem
+                value={option}
+                id={`restore-layer-${option}`}
+                data-testid={`restore-layer-${option}`}
+              />
+              <Label
+                htmlFor={`restore-layer-${option}`}
+                className="flex flex-col items-start gap-0.5"
+              >
+                <span className="font-medium">{t(`restore.${option}`)}</span>
+                <span className="text-xs font-normal text-muted-foreground">
+                  {t(`restore.${option}Hint`)}
+                </span>
+              </Label>
+            </div>
+          ))}
+        </RadioGroup>
         <div className="space-y-1.5">
           <Label htmlFor="restore-source">{t("restore.source")}</Label>
           <Input

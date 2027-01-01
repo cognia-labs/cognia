@@ -45,6 +45,8 @@ interface Props {
   /** The diff's reader is on this hunk. */
   current?: boolean
   disabled?: boolean
+  /** The diff was cut inside this hunk, so there is no whole change to decide on. */
+  cut?: boolean
   density?: "compact" | "touch"
 }
 
@@ -66,7 +68,8 @@ export const HunkReviewItem = memo(function HunkReviewItem({
   actions = [],
   onReveal,
   current = false,
-  disabled,
+  disabled: busy,
+  cut = false,
   density = "compact",
 }: Props) {
   const t = useTranslations("sourceControl.review")
@@ -77,6 +80,7 @@ export const HunkReviewItem = memo(function HunkReviewItem({
     if (current) rootRef.current?.scrollIntoView?.({ block: "nearest" })
   }, [current])
   const touchTarget = density === "touch" && "h-11 min-w-11"
+  const disabled = busy || cut
 
   // Toggling an already-set decision clears it back to undecided.
   const toggle = (next: HunkDecision) => onDecision(index, decision === next ? "undecided" : next)
@@ -185,6 +189,12 @@ export const HunkReviewItem = memo(function HunkReviewItem({
           })()}
         </div>
       </div>
+
+      {cut && (
+        <p className="text-[11px] text-muted-foreground" data-testid="hunk-cut">
+          {t("cut")}
+        </p>
+      )}
 
       {ai && (
         <div

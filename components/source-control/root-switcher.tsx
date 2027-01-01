@@ -10,9 +10,12 @@
  * without fighting the auto-follow (the follow guard tracks the primary, so a
  * manual pick persists until the workspace itself changes).
  *
- * Renders nothing when there is only one directory to choose from.
+ * Renders nothing when there is nothing to choose: the one directory on offer is
+ * the one already shown. Shown in every state of the panel, the ones without a
+ * repository on screen included, since choosing another is the way out of them.
  */
 
+import { Fragment } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, ChevronsUpDownIcon, FolderGitIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -29,9 +32,23 @@ import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { RemoteGitWorkspace } from "@/lib/git/commands"
-import { gitTargetFromRemote } from "@/lib/git/target"
+import { parseGitTarget } from "@/lib/git/target"
+import { repoFolderName } from "@/lib/git/repo-label"
+import { offeredWorkspace, remoteWorkspaceRoot } from "@/hooks/git/use-git-repo"
 
 const EMPTY_ROOTS: WorkspaceRoot[] = []
+
+interface SwitcherOption {
+  id: string
+  /** The root it binds, as the Git store holds it. */
+  root: string
+  /** Whether what is bound belongs to it, a worktree of it included. */
+  active: boolean
+  label: string
+  title?: string
+  primary?: boolean
+  select: () => void
+}
 
 function rootLabel(root: WorkspaceRoot): string {
   if (root.label) return root.label
@@ -54,6 +71,7 @@ interface RootSwitcherProps {
   taskCopies?: WorkspaceRoot[]
   remoteWorkspaces?: RemoteGitWorkspace[]
   onSelectRemoteWorkspace?: (workspace: RemoteGitWorkspace) => void
+  density?: "compact" | "touch"
 }
 
 export function RootSwitcher({
@@ -61,6 +79,7 @@ export function RootSwitcher({
   taskCopies,
   remoteWorkspaces,
   onSelectRemoteWorkspace,
+  density = "compact",
 }: RootSwitcherProps = {}) {
   const t = useTranslations("sourceControl")
   const rootDir = useGitStore((s) => s.rootDir)
@@ -71,75 +90,44 @@ export function RootSwitcher({
     return project?.roots ?? EMPTY_ROOTS
   })
   const roots = explicitRoots ?? activeProjectRoots
-  const remote = remoteWorkspaces ?? []
 
-  if (remoteWorkspaces) {
-    if (remote.length <= 1) return null
-    const current = remote.find(
-      (workspace) =>
-        gitTargetFromRemote(workspace.workspaceId, workspace.repositoryState.rootDir ?? "") ===
-        rootDir
-    )
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1 px-1.5 text-xs"
-            aria-label={t("roots.switchRoot")}
-            data-testid="root-switcher"
-          >
-            <FolderGitIcon className="size-3.5" />
-            <span className="max-w-32 truncate">{current?.displayName ?? t("roots.select")}</span>
-            <ChevronsUpDownIcon className="size-3 opacity-60" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-56">
-          {remote.map((workspace) => {
-            const target = gitTargetFromRemote(
-              workspace.workspaceId,
-              workspace.repositoryState.rootDir ?? ""
-            )
-            return (
-              <DropdownMenuItem
-                key={workspace.workspaceId}
-                onSelect={() => onSelectRemoteWorkspace?.(workspace)}
-                data-testid={`root-option-${workspace.workspaceId}`}
-              >
-                <CheckIcon
-                  className={cn("size-3.5", target === rootDir ? "opacity-100" : "opacity-0")}
-                />
-                <span className="min-w-0 flex-1 truncate">{workspace.displayName}</span>
-              </DropdownMenuItem>
-            )
-          })}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    )
-  }
+  const local = (root: WorkspaceRoot): SwitcherOption => ({
+    id: root.id,
+    root: root.path,
+    active: root.path === rootDir,
+    label: rootLabel(root),
+    title: root.path,
+    primary: root.isPrimary,
+    select: () => setRootDir(root.path),
+  })
+  const groups: { label: string | null; options: SwitcherOption[] }[] = remoteWorkspaces
+    ? [
+        {
+          label: null,
+          options: remoteWorkspaces.map((workspace) => ({
+            id: workspace.workspaceId,
+            root: remoteWorkspaceRoot(workspace),
+            active: offeredWorkspace(rootDir, [workspace]) !== undefined,
+            label: workspace.displayName,
+            select: () => onSelectRemoteWorkspace?.(workspace),
+          })),
+        },
+      ]
+    : taskCopies?.length
+      ? [
+          { label: t("roots.taskCopies"), options: taskCopies.map(local) },
+          { label: t("roots.originals"), options: roots.map(local) },
+        ]
+      : [{ label: null, options: roots.map(local) }]
+  const shown = groups.filter((group) => group.options.length > 0)
+  const options = shown.flatMap((group) => group.options)
+  if (options.every((option) => option.root === rootDir)) return null
 
-  const copies = taskCopies ?? []
-  // Only meaningful when there is more than one directory to choose from: the
-  // workspace's roots, plus the conversation's copies of them.
-  if (roots.length + copies.length <= 1) return null
-
-  const current = [...copies, ...roots].find((r) => r.path === rootDir)
-  const option = (r: WorkspaceRoot) => (
-    <DropdownMenuItem
-      key={r.id}
-      onSelect={() => setRootDir(r.path)}
-      data-testid={`root-option-${r.id}`}
-    >
-      <CheckIcon className={cn("size-3.5", r.path === rootDir ? "opacity-100" : "opacity-0")} />
-      <span className="min-w-0 flex-1 truncate" title={r.path}>
-        {rootLabel(r)}
-      </span>
-      {r.isPrimary && (
-        <span className="ml-auto text-[10px] text-muted-foreground">{t("roots.primary")}</span>
-      )}
-    </DropdownMenuItem>
-  )
+  const current = options.find((option) => option.active)
+  // Bound to a repository that is not on the list, as a link to one can do:
+  // say which, rather than that none was chosen.
+  const unlisted =
+    rootDir && parseGitTarget(rootDir).kind === "local" ? repoFolderName(rootDir) : null
 
   return (
     <DropdownMenu>
@@ -147,37 +135,48 @@ export function RootSwitcher({
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-1.5 text-xs"
+          className={cn("gap-1 px-1.5 text-xs", density === "touch" ? "h-9" : "h-7")}
           aria-label={t("roots.switchRoot")}
           data-testid="root-switcher"
         >
           <FolderGitIcon className="size-3.5" />
           <span className="max-w-32 truncate">
-            {current ? rootLabel(current) : t("roots.select")}
+            {current?.label ?? unlisted ?? t("roots.select")}
           </span>
           <ChevronsUpDownIcon className="size-3 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
-        {copies.length > 0 ? (
-          <>
-            <DropdownMenuLabel className="text-[11px] text-muted-foreground">
-              {t("roots.taskCopies")}
-            </DropdownMenuLabel>
-            {copies.map(option)}
-            {roots.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-[11px] text-muted-foreground">
-                  {t("roots.originals")}
-                </DropdownMenuLabel>
-                {roots.map(option)}
-              </>
-            )}
-          </>
-        ) : (
-          roots.map(option)
-        )}
+        {shown.map((group, index) => (
+          <Fragment key={group.label ?? "all"}>
+            {index > 0 ? <DropdownMenuSeparator /> : null}
+            {group.label ? (
+              <DropdownMenuLabel className="text-[11px] text-muted-foreground">
+                {group.label}
+              </DropdownMenuLabel>
+            ) : null}
+            {group.options.map((option) => (
+              <DropdownMenuItem
+                key={option.id}
+                className={cn(density === "touch" && "min-h-11")}
+                onSelect={option.select}
+                data-testid={`root-option-${option.id}`}
+              >
+                <CheckIcon
+                  className={cn("size-3.5", option.active ? "opacity-100" : "opacity-0")}
+                />
+                <span className="min-w-0 flex-1 truncate" title={option.title}>
+                  {option.label}
+                </span>
+                {option.primary && (
+                  <span className="ml-auto text-[10px] text-muted-foreground">
+                    {t("roots.primary")}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            ))}
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -694,6 +694,101 @@ describe("DiffViewer editing", () => {
     expect(screen.getByTestId("monaco-diff-mock")).toHaveAttribute("data-modified", "mine\n")
   })
 
+  it("keeps what is typed while a save is out, on top of the saved text", async () => {
+    let finish!: (outcome: "saved") => void
+    const edit = {
+      draftKey: KEY,
+      save: jest.fn(
+        (_content: string, _disk: string | null) =>
+          new Promise<"saved" | "conflict">((resolve) => (finish = resolve))
+      ),
+    }
+    const { rerender } = render(<DiffViewer diff={editable} staged={false} edit={edit} />)
+    type("first\n")
+    fireEvent.click(screen.getByTestId("diff-edit-save"))
+    type("first\nsecond\n")
+    await act(async () => finish("saved"))
+    expect(useGitStore.getState().diffEdits[KEY]).toEqual({
+      content: "first\nsecond\n",
+      base: "first\n",
+    })
+    // A changed `modified` prop would make Monaco replace the buffer.
+    expect(screen.getByTestId("monaco-diff-mock")).toHaveAttribute("data-modified", "disk\n")
+    expect(screen.queryByTestId("diff-edit-banner")).not.toBeInTheDocument()
+    rerender(
+      <DiffViewer diff={{ ...editable, newContent: "first\n" }} staged={false} edit={edit} />
+    )
+    expect(screen.queryByTestId("diff-edit-banner")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("diff-edit-save"))
+    await act(async () => finish("saved"))
+    expect(edit.save).toHaveBeenLastCalledWith("first\nsecond\n", "first\n")
+    expect(useGitStore.getState().diffEdits[KEY]).toBeUndefined()
+  })
+
+  it("saves again after the running save, not beside it", async () => {
+    const finish: Array<(outcome: "saved") => void> = []
+    const edit = {
+      draftKey: KEY,
+      save: jest.fn(
+        (_content: string, _disk: string | null) =>
+          new Promise<"saved" | "conflict">((resolve) => finish.push(resolve))
+      ),
+    }
+    render(<DiffViewer diff={editable} staged={false} edit={edit} />)
+    const saveAction = () =>
+      mockAddAction.mock.calls.find(([a]) => a.id === "cognia.diff.save")![0].run()
+    type("one\n")
+    await act(async () => saveAction())
+    type("two\n")
+    await act(async () => saveAction())
+    expect(edit.save).toHaveBeenCalledTimes(1)
+    await act(async () => finish[0]("saved"))
+    // Measured against what the first save wrote, so it is no conflict.
+    expect(edit.save).toHaveBeenLastCalledWith("two\n", "one\n")
+    await act(async () => finish[1]("saved"))
+    expect(useGitStore.getState().diffEdits[KEY]).toBeUndefined()
+  })
+
+  it("keeps the newer text of a file the reader left while it was being saved", async () => {
+    let finish!: (outcome: "saved") => void
+    const edit = {
+      draftKey: KEY,
+      save: jest.fn(() => new Promise<"saved">((resolve) => (finish = resolve))),
+    }
+    const { rerender } = render(<DiffViewer diff={editable} staged={false} edit={edit} />)
+    type("first\n")
+    fireEvent.click(screen.getByTestId("diff-edit-save"))
+    type("newer\n")
+    rerender(
+      <DiffViewer
+        diff={{ ...editable, path: "b.ts" }}
+        staged={false}
+        edit={{ ...edit, draftKey: "/r\u0000b.ts" }}
+      />
+    )
+    await act(async () => finish("saved"))
+    expect(useGitStore.getState().diffEdits).toEqual({
+      [KEY]: { content: "newer\n", base: "first\n" },
+    })
+  })
+
+  it("says when a diff was cut, and that only its start is shown", () => {
+    render(
+      <DiffViewer
+        diff={{
+          ...editable,
+          oldContent: "",
+          newContent: "",
+          contentOmitted: true,
+          hunksTruncated: true,
+        }}
+        staged={false}
+      />
+    )
+    expect(screen.getByTestId("diff-large-banner")).toHaveTextContent("first part")
+  })
+
   it("ignores edits it did not see the reader make", () => {
     render(<DiffViewer diff={editable} staged={false} edit={binding()} />)
     mockBuffer.value = "synced by monaco\n"

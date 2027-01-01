@@ -1180,7 +1180,7 @@
         "placeholder": "main"
       },
       "remote": {
-        "hint": "默认为 origin。支持 '{{ }}' 表达式。",
+        "hint": "默认为该仓库配置的推送远端。支持 '{{ }}' 表达式。",
         "label": "远程仓库",
         "placeholder": "origin"
       },
@@ -2513,7 +2513,7 @@
     },
     "push": {
       "remote": {
-        "hint": "默认 origin。",
+        "hint": "默认 origin；没有 origin 时使用唯一的远端。",
         "label": "远端",
         "placeholder": "origin"
       }

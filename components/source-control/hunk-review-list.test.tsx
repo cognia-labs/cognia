@@ -159,6 +159,60 @@ describe("HunkReviewList", () => {
     expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toEqual([])
   })
 
+  it("keeps the rejections, comments and AI findings on the hunks it did not stage", async () => {
+    const user = userEvent.setup()
+    const hunks = [hunk(1, "a"), hunk(5, "b"), hunk(9, "c")]
+    const store = useDiffReviewStore.getState()
+    act(() => {
+      store.setDecision("/r", "a.ts", 1, hunkContentHash(hunks[1]), "rejected")
+      store.setComment("/r", "a.ts", 1, hunkContentHash(hunks[1]), "not this one")
+      store.setAiFinding("/r", "a.ts", 2, hunkContentHash(hunks[2]), {
+        severity: "critical",
+        note: "overflow",
+      })
+    })
+    render(
+      <HunkReviewList
+        rootDir="/r"
+        change={change}
+        diff={diff(hunks)}
+        onStagePatch={jest.fn().mockResolvedValue(undefined)}
+        onInvalidate={jest.fn()}
+      />
+    )
+    await user.click(screen.getByTestId("item-0"))
+    await user.click(screen.getByTestId("apply-accepted"))
+    expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toEqual([
+      expect.objectContaining({ decision: "rejected", comment: "not this one" }),
+      expect.objectContaining({ ai: { severity: "critical", note: "overflow" } }),
+    ])
+  })
+
+  it("is done only with the hunks that were staged before one failed", async () => {
+    const user = userEvent.setup()
+    const hunks = [hunk(1, "a"), hunk(5, "b")]
+    const onInvalidate = jest.fn()
+    render(
+      <HunkReviewList
+        rootDir="/r"
+        change={change}
+        diff={diff(hunks)}
+        onStagePatch={jest
+          .fn()
+          .mockResolvedValueOnce(undefined)
+          .mockResolvedValueOnce({ kind: "commandFailed", detail: "no longer applies" })}
+        onInvalidate={onInvalidate}
+      />
+    )
+    await user.click(screen.getByTestId("item-0"))
+    await user.click(screen.getByTestId("item-1"))
+    await user.click(screen.getByTestId("apply-accepted"))
+    expect(onInvalidate).toHaveBeenCalledTimes(1)
+    expect(useDiffReviewStore.getState().getFileDecisions("/r", "a.ts")).toEqual([
+      expect.objectContaining({ hash: hunkContentHash(hunks[0]), decision: "accepted" }),
+    ])
+  })
+
   it("preserves accepted decisions when staging a reviewed hunk fails", async () => {
     const user = userEvent.setup()
     const onStagePatch = jest
@@ -228,13 +282,13 @@ describe("HunkReviewList", () => {
     expect(onToggleCollapse).toHaveBeenCalledTimes(1)
   })
 
-  it("shows the remap notice when stored decisions no longer match", () => {
+  it("shows what no longer matches and lets it be dismissed", async () => {
     // Seed a decision whose hash matches nothing in the current diff.
     act(() =>
       useDiffReviewStore.setState({
         decisions: {
           [diffReviewFileKey("/r", "a.ts")]: [
-            { hunkIndex: 0, hash: "stale", decision: "accepted" },
+            { hunkIndex: 0, hash: "stale", decision: "rejected", comment: "rename this" },
           ],
         },
         order: [diffReviewFileKey("/r", "a.ts")],
@@ -250,6 +304,10 @@ describe("HunkReviewList", () => {
       />
     )
     expect(screen.getByTestId("remap-notice")).toHaveTextContent('"count":1')
+    expect(screen.getByTestId("remap-notice")).toHaveTextContent("rename this")
+    await userEvent.click(screen.getByTestId("remap-dismiss"))
+    expect(screen.queryByTestId("remap-notice")).not.toBeInTheDocument()
+    expect(useDiffReviewStore.getState().decisions).toEqual({})
   })
 
   it("hides the AI review button when the feature is disabled", () => {

@@ -23,7 +23,7 @@ jest.mock("@/lib/project-coordinator/thread-runtime", () => ({
 jest.mock("@/lib/project-coordinator/pr-actions", () => ({
   ...jest.requireActual("@/lib/project-coordinator/pr-actions"),
   mergeThreadPr: jest.fn(async () => undefined),
-  createThreadPr: jest.fn(async () => ({ number: 1, url: "u", created: true })),
+  createThreadPr: jest.fn(async () => ({ outcome: "opened" })),
 }))
 
 import { sendToThread } from "@/lib/project-coordinator/thread-runtime"
@@ -121,5 +121,18 @@ describe("ThreadPrActions", () => {
       />
     )
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it("says why no pull request was opened for the pushed branch", async () => {
+    ;(createThreadPr as jest.Mock).mockResolvedValueOnce({
+      outcome: "refused",
+      reason: "no_credentials",
+    })
+    render(<ThreadPrActions thread={thread(false)} />)
+    fireEvent.click(screen.getByTestId("thread-pr-create-t1"))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(expect.stringContaining("Connect a GitHub account"))
+    )
+    expect(toastSuccess).not.toHaveBeenCalled()
   })
 })

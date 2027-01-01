@@ -46,7 +46,11 @@ jest.mock("./diff-viewer", () => ({
     onCurrentChange,
   }: {
     diff: { newContent?: string; oldContent?: string; contentOmitted?: boolean } | null
-    hunkActions?: { icon: string; onClick: (h: unknown) => void }[]
+    hunkActions?: {
+      icon: string
+      onClick: (h: unknown) => void
+      when?: (h: unknown) => boolean
+    }[]
     toolbarStart?: React.ReactNode
     toolbarEnd?: React.ReactNode
     onOpenLine?: (line: number) => void
@@ -88,7 +92,12 @@ jest.mock("./diff-viewer", () => ({
         </button>
       ) : null}
       {(hunkActions ?? []).map((a) => (
-        <button key={a.icon} data-testid={`stub-hunk-${a.icon}`} onClick={() => a.onClick(hunk)}>
+        <button
+          key={a.icon}
+          data-testid={`stub-hunk-${a.icon}`}
+          onClick={() => a.onClick(mockActedHunk ?? hunk)}
+          data-offered={String(a.when?.(mockActedHunk ?? hunk) ?? true)}
+        >
           {a.icon}
         </button>
       ))}
@@ -109,6 +118,8 @@ import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 const gitDiffFileMock = gitDiffFile as jest.Mock
 
+/** The shown hunk unless a test hands the viewer's action another one. */
+let mockActedHunk: GitHunk | null = null
 const hunk: GitHunk = {
   header: "@@",
   oldStart: 1,
@@ -123,7 +134,8 @@ function makeActions() {
   return {
     stage: jest.fn().mockResolvedValue(undefined),
     unstage: jest.fn().mockResolvedValue(undefined),
-    discard: jest.fn().mockResolvedValue(undefined),
+    discard: jest.fn().mockResolvedValue(null),
+    previewDiscard: jest.fn(),
   }
 }
 
@@ -136,6 +148,7 @@ beforeEach(() => {
     isBinary: false,
   })
   mockSettings = { gitSettings: {} }
+  mockActedHunk = null
   act(() => {
     useGitStore.getState().reset()
     // Every real mount reviews the store's own repository (the dock gates on
@@ -176,6 +189,37 @@ describe("DiffPane", () => {
     expect(useGitStore.getState().getCachedDiff("w:a.ts")).toBeDefined()
   })
 
+  it("stages picked lines of a hunk, and closes the picker with the file", async () => {
+    mockActedHunk = {
+      ...hunk,
+      patch: "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n-a\n+A\n+B\n",
+      lines: [
+        { kind: "del", content: "a\n" },
+        { kind: "add", content: "A\n" },
+        { kind: "add", content: "B\n" },
+      ],
+    }
+    const actions = makeActions()
+    const { rerender } = render(
+      <DiffPane rootDir="/r" path="a.ts" staged={false} actions={actions} />
+    )
+    expect(await screen.findByTestId("stub-hunk-lines")).toHaveAttribute("data-offered", "true")
+    fireEvent.click(screen.getByTestId("stub-hunk-lines"))
+    fireEvent.click(await screen.findByTestId("line-stage-2"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("line-stage-confirm"))
+    })
+    expect(actions.stage).toHaveBeenCalledWith([], expect.stringContaining("\n a\n+B\n"))
+    expect(screen.queryByTestId("line-stage-dialog")).not.toBeInTheDocument()
+
+    // Another file under the same dialog would stage one file's lines as the other's.
+    fireEvent.click(screen.getByTestId("stub-hunk-lines"))
+    expect(await screen.findByTestId("line-stage-dialog")).toBeInTheDocument()
+    rerender(<DiffPane rootDir="/r" path="b.ts" staged={false} actions={actions} />)
+    expect(screen.queryByTestId("line-stage-dialog")).not.toBeInTheDocument()
+    mockActedHunk = null
+  })
+
   it("shows an unstage action for staged diffs", async () => {
     const actions = makeActions()
     render(<DiffPane rootDir="/r" path="a.ts" staged actions={actions} />)
@@ -185,6 +229,59 @@ describe("DiffPane", () => {
       fireEvent.click(screen.getByTestId("stub-hunk-unstage"))
     })
     expect(actions.unstage).toHaveBeenCalledWith([], "PATCH")
+  })
+
+  it("asks before discarding a hunk, showing it, and discards exactly that one", async () => {
+    const actions = makeActions()
+    render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={actions} />)
+    fireEvent.click(await screen.findByTestId("stub-hunk-discard"))
+    expect(screen.getByTestId("discard-confirm-hunk")).toHaveTextContent("PATCH")
+    expect(actions.discard).not.toHaveBeenCalled()
+    await act(async () => void fireEvent.click(screen.getByTestId("discard-confirm-action")))
+    expect(actions.discard).toHaveBeenCalledWith([], {
+      hunkPatch: "PATCH",
+      expectedRootDir: "/r",
+    })
+    expect(screen.queryByTestId("discard-confirm")).not.toBeInTheDocument()
+  })
+
+  it("discards a hunk at once for somebody who turned the question off", async () => {
+    mockSettings = { gitSettings: { panel: { confirmDiscard: false } } }
+    const actions = makeActions()
+    render(<DiffPane rootDir="/r" path="a.ts" staged={false} actions={actions} />)
+    const discard = await screen.findByTestId("stub-hunk-discard")
+    await act(async () => void fireEvent.click(discard))
+    expect(screen.queryByTestId("discard-confirm")).not.toBeInTheDocument()
+    expect(actions.discard).toHaveBeenCalledTimes(1)
+  })
+
+  it("offers nothing on a hunk the diff was cut inside, and no totals for the file", async () => {
+    gitDiffFileMock.mockResolvedValue({
+      path: "a.ts",
+      oldContent: "",
+      newContent: "",
+      hunks: [hunk],
+      isBinary: false,
+      contentOmitted: true,
+      hunksTruncated: true,
+    })
+    mockActedHunk = { ...hunk, patch: "" }
+    render(
+      <DiffPane
+        rootDir="/r"
+        path="a.ts"
+        staged={false}
+        actions={makeActions()}
+        onSendToChat={jest.fn()}
+      />
+    )
+    for (const icon of ["stage", "discard", "send"]) {
+      expect(await screen.findByTestId(`stub-hunk-${icon}`)).toHaveAttribute(
+        "data-offered",
+        "false"
+      )
+    }
+    expect(screen.queryByTestId("diff-file-stats")).not.toBeInTheDocument()
   })
 
   it("mounts the per-hunk review list for a working (unstaged) diff", async () => {
@@ -767,7 +864,16 @@ describe("DiffPane editing and whole-file loading", () => {
         ahead: 0,
         behind: 0,
         staged: [],
-        changes: [],
+        changes: [
+          {
+            path: "a.ts",
+            origPath: null,
+            status: "modified",
+            staged: false,
+            group: "changes",
+            stamp: "2",
+          },
+        ],
         merge: [],
         isRebasing: false,
         isMerging: false,

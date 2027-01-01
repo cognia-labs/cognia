@@ -7,7 +7,7 @@
  * without rendering, and so the sheet is layout again rather than layout plus a
  * publish pipeline.
  *
- * Three things it does that the inline version could not:
+ * Four things it does that the inline version could not:
  *
  *  - **Per-repository everything.** Branch, pull request and refs are keyed by
  *    root. The sheet used to collect scope across every selected root and then
@@ -17,6 +17,10 @@
  *    when it is opened. Files that already carry a stored comment are loaded up
  *    front regardless — a stored comment on an unopened file would otherwise be
  *    missing from the bundle, silently dropping review someone had written.
+ *  - **A load is one result.** Files, hunks, comments and the refs they were
+ *    read at change together. A file that could not be read shows no earlier
+ *    hunks, and publishing waits until it has been read again: its stored
+ *    comments would be anchored to the wrong commit, or silently missing.
  *  - **A delivery, not a boolean.** Publishing returns per-repository legs, so
  *    a failure in one root neither hides the others' success nor forces a retry
  *    that re-posts to them.
@@ -32,9 +36,14 @@ import {
   uncertainLegs,
   type ReviewDeliveryTarget,
 } from "@/lib/review/delivery"
+import { mapBounded } from "@/lib/utils/map-bounded"
 import {
   listReviewScopeFiles,
   loadReviewScopeFile,
+  refsForRoot,
+  refsForSelection,
+  requestForSelection,
+  selectionFromScope,
   type ReviewScopeFileRef,
   type ReviewScopeRequest,
   type ReviewScopedHunk,
@@ -48,9 +57,50 @@ import type {
   ReviewFeedbackBundle,
   ReviewRepositoryRefs,
   ReviewScope,
+  ReviewScopeSelection,
 } from "@/types/review"
 
 export type AuthState = "authenticated" | "unauthenticated" | "unavailable"
+
+/** Commented files read at once while a scope loads. */
+const LOAD_CONCURRENCY = 4
+
+/**
+ * Why the review on screen must not be published: the scope or refs changed
+ * since it was read (`stale`), the last load did not finish (`loadFailed`), or
+ * files that carry comments have not been read (`unreadFiles`).
+ */
+export type PublishBlock = "stale" | "loadFailed" | "unreadFiles"
+
+type TurnSelection = Extract<ReviewScopeSelection, { scope: "lastTurn" }>
+
+/** The step that failed last, so Retry repeats that one and not another. */
+type ReviewStep =
+  | { kind: "load" }
+  | { kind: "file"; ref: ReviewScopeFileRef }
+  | { kind: "unreadFiles" }
+  | { kind: "lookup" }
+  | { kind: "push"; repositoryRoot: string }
+  | { kind: "create"; repositoryRoot: string; input: PullRequestDraft }
+  | { kind: "publish"; retry: boolean }
+
+export interface PullRequestDraft {
+  title: string
+  body: string
+  draft: boolean
+}
+
+interface LoadedReviewFile {
+  hunks: ReviewScopedHunk[]
+  /** Stored comments placed on a hunk, by {@link reviewHunkKey}. */
+  stored: Record<string, string>
+  /** Stored comments whose hunk is gone or no longer unique. */
+  stale: number
+}
+
+function causeMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
 
 export interface ReviewRootState {
   repositoryRoot: string
@@ -83,24 +133,41 @@ export function isUniqueHunk(hunks: readonly ReviewScopedHunk[], hunk: ReviewSco
 export interface UseReviewWorkspaceOptions {
   rootDir: string
   repositoryRoots: string[]
-  lastTurnRunIdByRoot?: Record<string, string>
   provider: PullRequestProvider
   open: boolean
 }
 
 export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
-  const { provider, repositoryRoots, rootDir, lastTurnRunIdByRoot, open } = options
+  const { provider, repositoryRoots, rootDir, open } = options
 
   const [scope, setScope] = useState<ReviewScope>("uncommitted")
-  const [selectedRoots, setSelectedRoots] = useState<Set<string>>(
-    () => new Set(repositoryRoots.length > 0 ? repositoryRoots : [rootDir])
+  // A turn is reviewed in the roots it wrote in, which need not be the
+  // project's own (a linked worktree, a second repository).
+  const [turn, setTurn] = useState<TurnSelection | null>(null)
+  const turnRequest = useMemo(
+    () => (scope === "lastTurn" && turn ? requestForSelection(rootDir, turn) : null),
+    [scope, turn, rootDir]
+  )
+  // Callers build the list while rendering, so its identity says nothing.
+  const projectRootsKey = JSON.stringify(repositoryRoots.length > 0 ? repositoryRoots : [rootDir])
+  const availableRoots = useMemo(
+    () => turnRequest?.repositoryRoots ?? (JSON.parse(projectRootsKey) as string[]),
+    [turnRequest, projectRootsKey]
+  )
+  const [deselectedRoots, setDeselectedRoots] = useState<ReadonlySet<string>>(new Set())
+  const selectedRoots = useMemo(
+    () => new Set(availableRoots.filter((root) => !deselectedRoots.has(root))),
+    [availableRoots, deselectedRoots]
   )
   const [roots, setRoots] = useState<Record<string, ReviewRootState>>({})
   const [files, setFiles] = useState<ReviewScopeFileRef[]>([])
   const [hunksByFile, setHunksByFile] = useState<Record<string, ReviewScopedHunk[]>>({})
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
   const [comments, setComments] = useState<Record<string, string>>({})
-  const [staleCommentCount, setStaleCommentCount] = useState(0)
+  const [staleByFile, setStaleByFile] = useState<Record<string, number>>({})
+  const [fileErrors, setFileErrors] = useState<Record<string, string>>({})
+  // Files the last load owed their stored comments to and could not read.
+  const [unreadKeys, setUnreadKeys] = useState<ReadonlySet<string>>(new Set())
   const [unavailableRoots, setUnavailableRoots] = useState<UnavailableReviewRoot[]>([])
   const [summary, setSummary] = useState("")
   const [authByRoot, setAuthByRoot] = useState<Record<string, AuthState>>({})
@@ -114,8 +181,11 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     : selectedAuth.includes("unauthenticated")
       ? "unauthenticated"
       : "unavailable"
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // A count, not a flag: an earlier step finishing must not end a later one's.
+  const [running, setRunning] = useState(0)
+  const busy = running > 0
+  const [failure, setFailure] = useState<{ step: ReviewStep; message: string } | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [delivery, setDelivery] = useState<ReviewDelivery | null>(null)
   const [loadedSnapshot, setLoadedSnapshot] = useState<ReviewScopeRequest | null>(null)
   const loadEpochRef = useRef(0)
@@ -151,13 +221,9 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
         repositoryRoot,
         branch: null,
         pullRequest: null,
-        refs: {
-          ...(lastTurnRunIdByRoot?.[repositoryRoot]
-            ? { lastTurnRunId: lastTurnRunIdByRoot[repositoryRoot] }
-            : {}),
-        },
+        refs: {},
       },
-    [roots, lastTurnRunIdByRoot]
+    [roots]
   )
 
   const patchRoot = useCallback((repositoryRoot: string, patch: Partial<ReviewRootState>) => {
@@ -187,11 +253,35 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     })
   }, [])
 
+  /** Take a picker choice. A turn is shown whole: every root it wrote in is selected. */
+  const selectScope = useCallback(
+    (selection: ReviewScopeSelection) => {
+      setScope(selection.scope)
+      if (selection.scope !== "lastTurn") {
+        setRootRefs(rootDir, refsForSelection(selection))
+        return
+      }
+      setTurn(selection)
+      const { repositoryRoots: turnRoots } = requestForSelection(rootDir, selection)
+      setDeselectedRoots(
+        (current) => new Set([...current].filter((root) => !turnRoots.includes(root)))
+      )
+    },
+    [rootDir, setRootRefs]
+  )
+
+  /** What the picker shows: a turn is known by its own run, not by one root's. */
+  const selection = useMemo(
+    (): ReviewScopeSelection =>
+      scope === "lastTurn" && turn ? turn : selectionFromScope(scope, rootState(rootDir).refs),
+    [scope, turn, rootState, rootDir]
+  )
+
   const toggleRoot = useCallback((repositoryRoot: string, on: boolean) => {
-    setSelectedRoots((current) => {
+    setDeselectedRoots((current) => {
       const next = new Set(current)
-      if (on) next.add(repositoryRoot)
-      else next.delete(repositoryRoot)
+      if (on) next.delete(repositoryRoot)
+      else next.add(repositoryRoot)
       return next
     })
   }, [])
@@ -217,46 +307,37 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
       scope,
       repositoryRoots: selected,
       refsByRoot: Object.fromEntries(
-        selected.map((repositoryRoot) => {
-          const state = rootState(repositoryRoot)
-          return [
-            repositoryRoot,
-            {
-              ...state.refs,
-              ...(lastTurnRunIdByRoot?.[repositoryRoot] && !state.refs.lastTurnRunId
-                ? { lastTurnRunId: lastTurnRunIdByRoot[repositoryRoot] }
-                : {}),
-            },
-          ]
-        })
+        selected.map((repositoryRoot) => [
+          repositoryRoot,
+          turnRequest
+            ? refsForRoot(turnRequest, repositoryRoot)
+            : { ...rootState(repositoryRoot).refs },
+        ])
       ),
     }
-  }, [scope, selectedRoots, rootState, lastTurnRunIdByRoot])
+  }, [scope, selectedRoots, rootState, turnRequest])
 
-  const run = useCallback(async (operation: () => Promise<void>) => {
-    setBusy(true)
-    setError(null)
+  const run = useCallback(async (step: ReviewStep, operation: () => Promise<void>) => {
+    setRunning((current) => current + 1)
+    setFailure(null)
     try {
       await operation()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setFailure({ step, message: causeMessage(cause) })
     } finally {
-      setBusy(false)
+      setRunning((current) => current - 1)
     }
   }, [])
 
   /**
    * Read one file's hunks and re-attach any comment stored against them.
    *
-   * Returns the count of stored comments that could not be placed: their hunk
-   * is gone, or its content now appears more than once. Those are reported, not
-   * silently dropped.
+   * Counts the stored comments that could not be placed: their hunk is gone, or
+   * its content now appears more than once. Those are reported, not silently
+   * dropped.
    */
   const loadFileInternal = useCallback(
-    async (
-      request: ReviewScopeRequest,
-      ref: ReviewScopeFileRef
-    ): Promise<{ hunks: ReviewScopedHunk[]; stored: Record<string, string>; stale: number }> => {
+    async (request: ReviewScopeRequest, ref: ReviewScopeFileRef): Promise<LoadedReviewFile> => {
       const loaded = await loadReviewScopeFile(request, ref)
       const stored: Record<string, string> = {}
       let stale = 0
@@ -300,25 +381,95 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
     return false
   }, [loadedSnapshot, scopeRequest])
 
-  const loadFile = useCallback(
-    (ref: ReviewScopeFileRef) =>
-      run(async () => {
-        const epoch = loadEpochRef.current
-        const request = loadedSnapshot ?? scopeRequest
+  /** Selected files whose stored comments the review would go out without. */
+  const unreadFiles = useMemo(
+    () =>
+      files.filter((ref) => {
         const key = reviewFileKey(ref)
-        const { hunks, stored, stale } = await loadFileInternal(request, ref)
-        if (loadEpochRef.current !== epoch) return
-        editRevisionRef.current += 1
-        setHunksByFile((current) => ({ ...current, [key]: hunks }))
-        setComments((current) => ({ ...stored, ...current }))
-        if (stale > 0) setStaleCommentCount((current) => current + stale)
+        return unreadKeys.has(key) && selectedFiles.has(key)
       }),
-    [run, loadedSnapshot, scopeRequest, loadFileInternal]
+    [files, unreadKeys, selectedFiles]
+  )
+
+  const publishBlock: PublishBlock | null = loadFailed
+    ? "loadFailed"
+    : snapshotStale
+      ? "stale"
+      : unreadFiles.length > 0
+        ? "unreadFiles"
+        : null
+
+  /**
+   * Read `refs` at `request` and show what came back. Files that failed are
+   * recorded with their reason; the first reason is thrown once the rest is in.
+   */
+  const readFiles = useCallback(
+    async (request: ReviewScopeRequest, refs: readonly ReviewScopeFileRef[], epoch: number) => {
+      const results = await mapBounded(refs, LOAD_CONCURRENCY, async (ref) => {
+        const key = reviewFileKey(ref)
+        // A newer load makes the rest of this one pointless.
+        if (loadEpochRef.current !== epoch) return { key, skipped: true as const }
+        try {
+          return { key, file: await loadFileInternal(request, ref) }
+        } catch (cause) {
+          return { key, error: causeMessage(cause) }
+        }
+      })
+      return loadEpochRef.current === epoch ? results : null
+    },
+    [loadFileInternal]
+  )
+
+  const openFiles = useCallback(
+    async (refs: readonly ReviewScopeFileRef[]) => {
+      if (!loadedSnapshot) return
+      const results = await readFiles(loadedSnapshot, refs, loadEpochRef.current)
+      if (!results) return
+      const read = results.flatMap((entry) =>
+        entry.file ? [[entry.key, entry.file] as const] : []
+      )
+      const failed = results.flatMap((entry) =>
+        entry.error !== undefined ? [[entry.key, entry.error] as const] : []
+      )
+      editRevisionRef.current += 1
+      setHunksByFile((current) => ({
+        ...current,
+        ...Object.fromEntries(read.map(([key, file]) => [key, file.hunks])),
+      }))
+      setComments((current) => Object.assign({}, ...read.map(([, file]) => file.stored), current))
+      setStaleByFile((current) => ({
+        ...current,
+        ...Object.fromEntries(read.map(([key, file]) => [key, file.stale])),
+      }))
+      setFileErrors((current) => {
+        const next = { ...current, ...Object.fromEntries(failed) }
+        for (const [key] of read) delete next[key]
+        return next
+      })
+      setUnreadKeys((current) => {
+        const next = new Set(current)
+        for (const [key] of read) next.delete(key)
+        return next
+      })
+      if (failed[0]) throw new Error(failed[0][1])
+    },
+    [loadedSnapshot, readFiles]
+  )
+
+  const loadFile = useCallback(
+    (ref: ReviewScopeFileRef) => run({ kind: "file", ref }, () => openFiles([ref])),
+    [run, openFiles]
+  )
+
+  /** Read again only the files the last load could not. */
+  const loadUnreadFiles = useCallback(
+    () => run({ kind: "unreadFiles" }, () => openFiles(unreadFiles)),
+    [run, openFiles, unreadFiles]
   )
 
   const loadScope = useCallback(
     () =>
-      run(async () => {
+      run({ kind: "load" }, async () => {
         const epoch = ++loadEpochRef.current
         const request: ReviewScopeRequest = {
           scope: scopeRequest.scope,
@@ -327,15 +478,16 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
             Object.entries(scopeRequest.refsByRoot ?? {}).map(([root, refs]) => [root, { ...refs }])
           ),
         }
-        const listing = await listReviewScopeFiles(request)
+        let listing: Awaited<ReturnType<typeof listReviewScopeFiles>>
+        try {
+          listing = await listReviewScopeFiles(request)
+        } catch (cause) {
+          // What is on screen is what the person just asked to replace.
+          if (loadEpochRef.current === epoch) setLoadFailed(true)
+          throw cause
+        }
         if (loadEpochRef.current !== epoch) return
         const refs = listing.files
-        setFiles(refs)
-        setUnavailableRoots(listing.unavailable)
-        setSelectedFiles(new Set(refs.map(reviewFileKey)))
-        setDelivery(null)
-        publishedSnapshotRef.current = null
-        setLoadedSnapshot(request)
 
         // A file the user already commented on MUST be loaded now: its comments
         // reach the bundle only through the hunks, so leaving it collapsed would
@@ -346,32 +498,43 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
             .getFileDecisions(ref.repositoryRoot, ref.reviewKey)
             .some((decision) => Boolean(decision.comment?.trim()))
         )
-        const loaded = await Promise.all(
-          withStoredComments.map(async (ref) => ({
-            key: reviewFileKey(ref),
-            ...(await loadFileInternal(request, ref)),
-          }))
-        )
-        if (loadEpochRef.current !== epoch) return
+        const results = await readFiles(request, withStoredComments, epoch)
+        if (!results) return
+
         const nextHunks: Record<string, ReviewScopedHunk[]> = {}
         const nextComments: Record<string, string> = {}
-        let stale = 0
-        for (const entry of loaded) {
-          nextHunks[entry.key] = entry.hunks
-          Object.assign(nextComments, entry.stored)
-          stale += entry.stale
+        const nextStale: Record<string, number> = {}
+        const nextErrors: Record<string, string> = {}
+        for (const entry of results) {
+          if (entry.file) {
+            nextHunks[entry.key] = entry.file.hunks
+            nextStale[entry.key] = entry.file.stale
+            Object.assign(nextComments, entry.file.stored)
+          } else if (entry.error !== undefined) nextErrors[entry.key] = entry.error
         }
         // Refs that already carried their hunks (Task Workspace patch sets) cost
         // nothing to keep, so keep them all rather than re-reading on expand.
         for (const ref of refs) {
-          if (ref.hunks) nextHunks[reviewFileKey(ref)] ??= ref.hunks
+          const key = reviewFileKey(ref)
+          if (ref.hunks && !(key in nextErrors)) nextHunks[key] ??= ref.hunks
         }
+
+        // Everything the review is made of changes here, together.
         editRevisionRef.current += 1
+        publishedSnapshotRef.current = null
+        setLoadFailed(false)
+        setLoadedSnapshot(request)
+        setFiles(refs)
+        setUnavailableRoots(listing.unavailable)
+        setSelectedFiles(new Set(refs.map(reviewFileKey)))
+        setDelivery(null)
         setHunksByFile(nextHunks)
         setComments(nextComments)
-        setStaleCommentCount(stale)
+        setStaleByFile(nextStale)
+        setFileErrors(nextErrors)
+        setUnreadKeys(new Set(Object.keys(nextErrors)))
       }),
-    [run, scopeRequest, loadFileInternal]
+    [run, scopeRequest, readFiles]
   )
 
   const setComment = useCallback(
@@ -384,9 +547,8 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   )
 
   const buildBundle = useCallback(async (): Promise<ReviewFeedbackBundle> => {
-    const activeSnapshot = loadedSnapshot
-    const effectiveScope = activeSnapshot?.scope ?? scope
-    const effectiveRoots = activeSnapshot?.repositoryRoots ?? [...selectedRoots]
+    const effectiveScope = loadedSnapshot?.scope ?? scope
+    const effectiveRoots = loadedSnapshot?.repositoryRoots ?? [...selectedRoots]
     const now = Date.now()
     const authored = await Promise.all(
       files.flatMap((ref) => {
@@ -397,9 +559,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
           const body = comments[reviewHunkKey(ref, hunk)]?.trim()
           if (!body || !isUniqueHunk(hunks, hunk)) return []
           // Bind commitSha from the loaded snapshot, never from un-reloaded UI edits.
-          const commitSha = activeSnapshot
-            ? activeSnapshot.refsByRoot?.[ref.repositoryRoot]?.commitSha
-            : rootState(ref.repositoryRoot).refs.commitSha
+          const commitSha = loadedSnapshot?.refsByRoot?.[ref.repositoryRoot]?.commitSha
           return [
             createReviewComment({
               anchor: {
@@ -428,21 +588,11 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
       createdAt: now,
       updatedAt: now,
     }
-  }, [
-    loadedSnapshot,
-    files,
-    selectedFiles,
-    hunksByFile,
-    comments,
-    scope,
-    selectedRoots,
-    summary,
-    rootState,
-  ])
+  }, [loadedSnapshot, files, selectedFiles, hunksByFile, comments, scope, selectedRoots, summary])
 
   const lookupAll = useCallback(
     () =>
-      run(async () => {
+      run({ kind: "lookup" }, async () => {
         for (const repositoryRoot of selectedRoots) {
           if ((await provider.getAuthenticationState(repositoryRoot)) !== "authenticated") continue
           // Each repository has its own checked-out branch; the primary root's
@@ -458,7 +608,7 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
 
   const pushRoot = useCallback(
     (repositoryRoot: string) =>
-      run(async () => {
+      run({ kind: "push", repositoryRoot }, async () => {
         const branch = rootState(repositoryRoot).branch ?? (await gitStatus(repositoryRoot)).branch
         if (!branch) throw new Error(`The current branch is unavailable for ${repositoryRoot}`)
         await provider.push(repositoryRoot, branch)
@@ -468,8 +618,8 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   )
 
   const createFor = useCallback(
-    (repositoryRoot: string, input: { title: string; body: string; draft: boolean }) =>
-      run(async () => {
+    (repositoryRoot: string, input: PullRequestDraft) =>
+      run({ kind: "create", repositoryRoot, input }, async () => {
         const state = rootState(repositoryRoot)
         const branch = state.branch ?? (await gitStatus(repositoryRoot)).branch
         if (!branch) throw new Error(`The current branch is unavailable for ${repositoryRoot}`)
@@ -495,13 +645,10 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
   }, [selectedRoots, rootState])
 
   const publish = useCallback(
-    (options: { retry?: boolean } = {}) =>
-      run(async () => {
-        if (snapshotStale) {
-          throw new Error(
-            "Review scope or refs changed after loading; reload scope before publishing"
-          )
-        }
+    async (options: { retry?: boolean } = {}) => {
+      // The sheet says why next to the button it disables for the same reason.
+      if (publishBlock) return
+      await run({ kind: "publish", retry: Boolean(options.retry) }, async () => {
         const canReusePrevious =
           Boolean(options.retry) &&
           delivery !== null &&
@@ -518,34 +665,63 @@ export function useReviewWorkspace(options: UseReviewWorkspaceOptions) {
         })
         publishedSnapshotRef.current = { bundle, revision }
         setDelivery(result)
-      }),
-    [run, snapshotStale, buildBundle, provider, targets, delivery]
+      })
+    },
+    [run, publishBlock, buildBundle, provider, targets, delivery]
   )
+
+  /** Repeat the step that failed, with what is on screen now. */
+  const retryFailedStep = useCallback(async () => {
+    const step = failure?.step
+    switch (step?.kind) {
+      case "load":
+        return loadScope()
+      case "file":
+        return loadFile(step.ref)
+      case "unreadFiles":
+        return loadUnreadFiles()
+      case "lookup":
+        return lookupAll()
+      case "push":
+        return pushRoot(step.repositoryRoot)
+      case "create":
+        return createFor(step.repositoryRoot, step.input)
+      case "publish":
+        return publish({ retry: step.retry })
+    }
+  }, [failure, loadScope, loadFile, loadUnreadFiles, lookupAll, pushRoot, createFor, publish])
 
   return {
     scope,
-    setScope,
+    selection,
+    selectScope,
+    availableRoots,
     selectedRoots,
     toggleRoot,
     rootState,
     setRootRefs,
+    loadedSnapshot,
     files,
     hunksByFile,
+    fileErrors,
+    unreadFiles,
     loadFile,
+    loadUnreadFiles,
     loadScope,
     selectedFiles,
     toggleFile,
     comments,
     setComment,
-    staleCommentCount,
+    staleCommentCount: Object.values(staleByFile).reduce((sum, count) => sum + count, 0),
     unavailableRoots,
     summary,
     setSummary: updateSummary,
-    snapshotStale,
+    publishBlock,
     auth,
     authForRoot,
     busy,
-    error,
+    error: failure?.message ?? null,
+    retryFailedStep,
     delivery,
     failedLegs: delivery ? retryableLegs(delivery) : [],
     uncertain: delivery ? uncertainLegs(delivery) : [],

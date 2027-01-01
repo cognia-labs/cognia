@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, string>) =>
+    values ? `${key}:${Object.values(values).join(",")}` : key,
 }))
 
 import { fireEvent, render, screen } from "@testing-library/react"
@@ -98,4 +99,32 @@ it("needs no tooltip provider above it", () => {
   // It is meant to drop into any panel header; requiring a provider above each
   // of them would be a coupling one path string never earns.
   expect(() => renderChip({ panel: "terminal", target: target() })).not.toThrow()
+})
+
+it("does not claim to follow when the panel was switched to another root", () => {
+  renderChip({
+    panel: "sourceControl",
+    target: target({ root: "/repos/lib", source: "selected" }),
+    followedRoot: "/repos/app",
+    onTogglePin: () => {},
+  })
+  const chip = screen.getByTestId("panel-root-chip")
+  expect(chip).toHaveTextContent("lib")
+  expect(chip).toHaveTextContent("selected")
+  expect(chip).not.toHaveTextContent("following")
+  expect(screen.getByTitle(/\/repos\/lib\s+conversationWorksIn:\/repos\/app/)).toBeInTheDocument()
+})
+
+it("says nothing about the conversation's root while it is the same one", () => {
+  renderChip({ panel: "sourceControl", target: target(), followedRoot: "/repos/app" })
+  expect(screen.getByTitle("/repos/app")).toBeInTheDocument()
+})
+
+it("shows the given label for a root that is not a readable path", () => {
+  renderChip({
+    panel: "sourceControl",
+    target: target({ root: "b64:L3JlcG9zL2FwcA==" }),
+    label: "app on the server",
+  })
+  expect(screen.getByTestId("panel-root-name")).toHaveTextContent("app on the server")
 })

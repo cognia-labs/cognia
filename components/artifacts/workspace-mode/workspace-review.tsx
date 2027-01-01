@@ -472,7 +472,8 @@ export function WorkspaceReview({
       ) : null}
       <CommitBox
         rootDir={rootPath}
-        stagedCount={status.staged.length}
+        status={status}
+        listedChanges={scopedStatus?.changes}
         committing={committing}
         actions={actions}
         compact

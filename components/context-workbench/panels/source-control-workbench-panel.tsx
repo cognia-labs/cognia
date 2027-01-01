@@ -4,13 +4,13 @@
  * Compact source-control panel for the Context Workbench.
  *
  * Shows the current branch, changed file list (staged + unstaged) with inline
- * stage/unstage/discard actions, and a quick commit message box. For the full
+ * stage/unstage/discard actions, and the commit box. For the full
  * source-control experience (diff viewer, timeline, blame), use `/source-control`.
  *
  * Desktop-only: the panel requires the Tauri git backend.
  */
 
-import { useCallback, useState } from "react"
+import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 import { GitBranchIcon, ExternalLinkIcon, CheckIcon, MinusIcon, Undo2Icon } from "lucide-react"
 import Link from "next/link"
@@ -20,55 +20,34 @@ import { useGitActions } from "@/hooks/git/use-git-actions"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Empty, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
-import { GitIdentityDialog } from "@/components/source-control/git-identity-dialog"
+import { changePaths } from "@/lib/git/change-paths"
+import { refreshGitStatus } from "@/lib/git/load"
+import { CommitBox } from "@/components/source-control/commit-box"
+import { useDiscardFlow } from "@/components/source-control/use-discard-flow"
 import { splitPath, statusDecoration } from "@/components/source-control/status-decoration"
 
-function changePaths(change: GitFileChange): string[] {
-  return change.origPath && change.origPath !== change.path
-    ? [change.origPath, change.path]
-    : [change.path]
-}
-
-export interface SourceControlWorkbenchPanelProps {
-  /** Refresh callback from the host (calls the backend to re-fetch status). */
-  onRefresh?: () => Promise<void>
-}
-
-export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenchPanelProps) {
+export function SourceControlWorkbenchPanel() {
   const t = useTranslations("contextWorkbench.sourceControlPanel")
+  const tGroups = useTranslations("sourceControl.groups")
   const status = useGitStatus()
   const rootDir = useGitStore((s) => s.rootDir)
-  const commitDraft = useGitStore((s) => (rootDir ? (s.commitDraft[rootDir] ?? "") : ""))
-  const setCommitDraft = useGitStore((s) => s.setCommitDraft)
-  const isCommitting = useGitStore((s) => s.ops.commit)
-
-  const refresh = useCallback(async () => {
-    if (onRefresh) await onRefresh()
-  }, [onRefresh])
-
+  const committing = useGitStore((s) => s.ops.commit)
+  const refresh = useCallback(() => refreshGitStatus(rootDir), [rootDir])
   const actions = useGitActions(refresh)
-  const [identityOpen, setIdentityOpen] = useState(false)
+  const { requestDiscard, discardDialog } = useDiscardFlow({
+    rootDir,
+    branch: status?.branch ?? null,
+    actions,
+  })
 
   const stagedCount = status?.staged.length ?? 0
   const changedCount = status?.changes.length ?? 0
-  const totalCount = stagedCount + changedCount
+  const conflictCount = status?.merge.length ?? 0
+  const totalCount = stagedCount + changedCount + conflictCount
 
-  const handleCommit = useCallback(async () => {
-    const message = commitDraft.trim()
-    if (!message || stagedCount === 0) return
-    const failure = await actions.commit(message)
-    if (failure?.kind === "identityRequired") {
-      setIdentityOpen(true)
-      return
-    }
-    if (failure) return
-    if (rootDir) setCommitDraft(rootDir, "")
-  }, [actions, commitDraft, rootDir, setCommitDraft, stagedCount])
-
-  if (!status) {
+  if (!status || !rootDir) {
     return (
       <Empty className="h-full rounded-none">
         <EmptyMedia variant="icon">
@@ -97,31 +76,15 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
         </span>
       </div>
 
-      {/* Quick commit box */}
       {stagedCount > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-          <Input
-            value={commitDraft}
-            onChange={(e) => rootDir && setCommitDraft(rootDir, e.target.value)}
-            placeholder={t("commitPlaceholder")}
-            aria-label={t("commitLabel")}
-            className="h-7 flex-1 text-xs"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault()
-                void handleCommit()
-              }
-            }}
+        <div className="shrink-0 border-b">
+          <CommitBox
+            rootDir={rootDir}
+            status={status}
+            committing={committing}
+            actions={actions}
+            compact
           />
-          <Button
-            variant="default"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            disabled={!commitDraft.trim() || isCommitting}
-            onClick={() => void handleCommit()}
-          >
-            {t("commit")}
-          </Button>
         </div>
       )}
 
@@ -134,6 +97,18 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
           </Empty>
         ) : (
           <div className="divide-y">
+            {/* Named, never stageable from here: staging a conflicted file marks
+                it resolved, and the resolver is on the full page. */}
+            {conflictCount > 0 && (
+              <div data-testid="workbench-conflicts">
+                <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                  {tGroups("merge")}
+                </div>
+                {status.merge.map((change) => (
+                  <CompactChangeRow key={`merge:${change.path}`} change={change} />
+                ))}
+              </div>
+            )}
             {stagedCount > 0 && (
               <div>
                 <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
@@ -158,7 +133,9 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
                     key={`unstaged:${change.path}`}
                     change={change}
                     onStage={() => void actions.stage(changePaths(change))}
-                    onDiscard={() => void actions.discard(changePaths(change))}
+                    onDiscard={() =>
+                      requestDiscard({ fileName: change.path, paths: changePaths(change) })
+                    }
                   />
                 ))}
               </div>
@@ -177,14 +154,7 @@ export function SourceControlWorkbenchPanel({ onRefresh }: SourceControlWorkbenc
         </Button>
       </div>
 
-      {rootDir ? (
-        <GitIdentityDialog
-          open={identityOpen}
-          repoPath={rootDir}
-          onOpenChange={setIdentityOpen}
-          onSaved={() => handleCommit()}
-        />
-      ) : null}
+      {discardDialog}
     </div>
   )
 }

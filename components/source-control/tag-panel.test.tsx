@@ -1,11 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { TagPanel } from "./tag-panel"
-import type { GitTag } from "@cognia/plugin-contract/types/git/index"
+import { useGitStore } from "@/stores/git/git-store"
+import type { GitRemote, GitStatus, GitTag } from "@cognia/plugin-contract/types/git/index"
 
 const gitTags = jest.fn<Promise<GitTag[]>, [string]>()
+const gitRemotes = jest.fn<Promise<GitRemote[]>, [string]>()
 jest.mock("@/lib/git/commands", () => ({
   gitTags: (rp: string) => gitTags(rp),
+  gitRemotes: (rp: string) => gitRemotes(rp),
 }))
+
+const remotes = (...names: string[]): GitRemote[] =>
+  names.map((name) => ({ name, fetchUrl: `/${name}`, pushUrl: `/${name}` }))
 
 const tags: GitTag[] = [
   { name: "v1.0", targetHash: "abcdef1234567890", message: null, isAnnotated: false },
@@ -23,6 +29,8 @@ function makeActions() {
 beforeEach(() => {
   jest.clearAllMocks()
   gitTags.mockResolvedValue(tags)
+  gitRemotes.mockResolvedValue(remotes("origin"))
+  act(() => useGitStore.getState().reset())
 })
 
 describe("TagPanel", () => {
@@ -91,12 +99,39 @@ describe("TagPanel", () => {
     expect(gitTags).toHaveBeenCalledTimes(2)
   })
 
-  it("pushes a tag to the remote", async () => {
-    const actions = makeActions()
+  async function pushFirst(actions: ReturnType<typeof makeActions>) {
     render(<TagPanel open rootDir="/repo" onOpenChange={() => {}} actions={actions} />)
     expect(await screen.findByTestId("tag-entry-v1.0")).toBeInTheDocument()
+    await act(async () => {})
     fireEvent.click(screen.getByTestId("tag-push-v1.0"))
-    expect(actions.pushTag).toHaveBeenCalledWith("v1.0")
+  }
+
+  it("pushes a tag to the only remote, whatever it is called", async () => {
+    gitRemotes.mockResolvedValue(remotes("upstream"))
+    const actions = makeActions()
+    await pushFirst(actions)
+    expect(screen.getByTestId("tag-push-v1.0")).toHaveAccessibleName("Push tag to upstream")
+    expect(actions.pushTag).toHaveBeenCalledWith("v1.0", "upstream")
+    expect(screen.queryByTestId("tag-remote")).not.toBeInTheDocument()
+  })
+
+  it("names the target when there are several, starting from the branch's own remote", async () => {
+    gitRemotes.mockResolvedValue(remotes("fork", "origin", "team/fork"))
+    act(() =>
+      useGitStore.setState({ status: { upstream: "team/fork/main" } as unknown as GitStatus })
+    )
+    const actions = makeActions()
+    await pushFirst(actions)
+    expect(screen.getByTestId("tag-remote")).toHaveTextContent("team/fork")
+    expect(actions.pushTag).toHaveBeenCalledWith("v1.0", "team/fork")
+  })
+
+  it("has nowhere to push without a remote", async () => {
+    gitRemotes.mockResolvedValue([])
+    const actions = makeActions()
+    await pushFirst(actions)
+    expect(screen.getByTestId("tag-push-v1.0")).toBeDisabled()
+    expect(actions.pushTag).not.toHaveBeenCalled()
   })
 
   it("shows empty state with no tags", async () => {

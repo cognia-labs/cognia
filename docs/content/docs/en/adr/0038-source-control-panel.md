@@ -134,6 +134,18 @@ URL-credential redactor (`exec::redact`) before it leaves the backend.
   (`git_identity` / `git_set_identity`). Missing-identity commit failures use a
   typed `identityRequired` error, open an inline recovery dialog, and retry the
   original commit after the user saves their name and email.
+- **Line-level staging**: a dialog picks the added and removed lines of one file
+  (`line-stage-dialog.tsx`); `lib/git/partial-patch.ts` cuts the hunks' own
+  patches down to them, so the backend still applies an ordinary patch.
+- **Recovery view** (`recovery-panel.tsx`, `git_reflog`): what a discard, a
+  dropped stash, a deleted branch or a hard reset left behind, and where the
+  branch has been. Files go back where they were; a commit comes back as a new
+  branch.
+- **Conflict blocks** (`conflict-blocks-view.tsx`): each conflict is decided on
+  its own (ours, theirs, or both in either order), with a jump to the next open
+  one. This replaces D3's whole-file "accept both".
+- **Stash preview** (`stash-preview.tsx`): a stash's files and their diffs, and
+  restoring only chosen files.
 
 ## Out of scope / follow-ups
 
@@ -141,5 +153,5 @@ URL-credential redactor (`exec::redact`) before it leaves the backend.
 - Backing the sidecar VSCode `scm` shim with this UI.
 - Migrating `twin/code_repo.rs` onto the crate's `read.rs` and converging
   `github/workspace.rs` onto the crate's `exec.rs`.
-- Not yet implemented (candidate follow-ups): reflog/recovery view, GPG `-S`
-  commit signing (only signoff today), and line-level / sub-hunk staging.
+- Not yet implemented (candidate follow-ups): a per-commit GPG `-S` switch (the
+  repository's own `commit.gpgsign` already applies) and named changelists.

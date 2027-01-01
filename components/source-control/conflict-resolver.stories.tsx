@@ -4,14 +4,13 @@ import { fn } from "storybook/test"
 import { ConflictResolver } from "./conflict-resolver"
 import { makeConflict } from "@/lib/storybook/fixtures/source-control"
 
-// Monaco mounts async into the sized container; the accept-ours/theirs/both
-// toolbar renders synchronously above it.
 const meta = {
   title: "SourceControl/ConflictResolver",
   component: ConflictResolver,
   args: {
+    rootDir: "/repo",
     conflict: makeConflict(),
-    onResolve: fn(),
+    onResolve: fn(async () => null),
   },
   parameters: { layout: "fullscreen" },
   decorators: [

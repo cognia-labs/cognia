@@ -1180,7 +1180,7 @@
         "placeholder": "main"
       },
       "remote": {
-        "hint": "Defaults to origin. Supports '{{ }}' expressions.",
+        "hint": "Defaults to the remote this repository pushes to. Supports '{{ }}' expressions.",
         "label": "Remote",
         "placeholder": "origin"
       },
@@ -2513,7 +2513,7 @@
     },
     "push": {
       "remote": {
-        "hint": "Defaults to origin.",
+        "hint": "Defaults to origin, or to the only remote when there is no origin.",
         "label": "Remote",
         "placeholder": "origin"
       }

@@ -7,6 +7,7 @@ import type { ReviewDeliveryLeg } from "@/types/review"
 import type { UnavailableReviewRoot } from "@/lib/review/scope"
 import { diffReviewFileKey, useDiffReviewStore } from "@/stores/git/diff-review-store"
 import type { PullRequestRef, ReviewFeedbackBundle } from "@/types/review"
+import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 const listMock = jest.fn()
 const loadMock = jest.fn()
@@ -55,6 +56,7 @@ jest.mock("@/lib/git/commands", () => ({
 jest.mock("./commit-box", () => ({ CommitBox: () => <div>Commit controls</div> }))
 
 import { UnifiedReviewSheet } from "./unified-review-sheet"
+import type { PublishBlock } from "./use-review-workspace"
 
 function pr(repository: string, number: number): PullRequestRef {
   return {
@@ -91,6 +93,19 @@ const provider = {
   ),
 }
 
+const status: GitStatus = {
+  branch: "feature",
+  detached: false,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  staged: [],
+  changes: [],
+  untracked: [],
+  merge: [],
+  operationInProgress: null,
+} as never
+
 const actions = { commit: jest.fn(), push: jest.fn(), sync: jest.fn(), stage: jest.fn() }
 
 function fileRef(repositoryRoot: string, path: string) {
@@ -108,7 +123,7 @@ function renderSheet(repositoryRoots = ["/repo"]) {
       onOpenChange={jest.fn()}
       rootDir="/repo"
       repositoryRoots={repositoryRoots}
-      stagedCount={0}
+      status={status}
       committing={false}
       actions={actions as never}
       provider={provider}
@@ -291,9 +306,29 @@ it("marks a repository with no pull request as skipped rather than failing the d
   expect(provider.publishFeedback).not.toHaveBeenCalled()
 })
 
+it("shows which file could not be read, holds publishing, and reads it again", async () => {
+  useDiffReviewStore.getState().setComment("/repo", "src/a.ts", 0, "hash:src/a.ts", "Earlier note")
+  loadMock.mockRejectedValueOnce(new Error("object missing"))
+  renderSheet()
+  fireEvent.click(screen.getByRole("button", { name: "Load review" }))
+  const publish = screen.getByRole("button", { name: "Publish feedback review" })
+  expect(await screen.findByText(/with saved comments could not be read/)).toBeInTheDocument()
+  expect(publish).toBeDisabled()
+
+  loadMock.mockRejectedValueOnce(new Error("object missing"))
+  fireEvent.click(screen.getByRole("button", { name: /src\/a\.ts/ }))
+  expect(await screen.findByText("This file could not be read: object missing")).toBeInTheDocument()
+
+  await waitFor(() => expect(screen.getByRole("button", { name: en.reload })).toBeEnabled())
+  fireEvent.click(screen.getByRole("button", { name: en.reload }))
+  expect(await screen.findByDisplayValue("Earlier note")).toBeInTheDocument()
+  await waitFor(() => expect(publish).toBeEnabled())
+  expect(listMock).toHaveBeenCalledTimes(1)
+})
+
 /**
- * Both of these keys are interpolated (`delivery.${status}`,
- * `unavailable.${reason}`), and `lint:i18n` skips every dynamic reference — a
+ * These keys are interpolated (`delivery.${status}`, `unavailable.${reason}`,
+ * `publishBlocked.${block}`), and `lint:i18n` skips every dynamic reference — a
  * missing entry would render the raw enum to the user and no gate would notice.
  * The `never` witnesses fail the typecheck if either union grows.
  */
@@ -313,12 +348,19 @@ const UNAVAILABLE_REASONS = [
 ] as const
 const _reasons: Covers<UnavailableReviewRoot["reason"], typeof UNAVAILABLE_REASONS> = true
 
-void [_legStatuses, _reasons]
+const PUBLISH_BLOCKS = ["stale", "loadFailed", "unreadFiles"] as const
+const _blocks: Covers<PublishBlock, typeof PUBLISH_BLOCKS> = true
+
+void [_legStatuses, _reasons, _blocks]
 
 it("has a label for every delivery status and unavailable reason, in both locales", () => {
   for (const status of LEG_STATUSES) {
     expect([status, typeof en.delivery[status]]).toEqual([status, "string"])
     expect([status, typeof zh.delivery[status]]).toEqual([status, "string"])
+  }
+  for (const block of PUBLISH_BLOCKS) {
+    expect([block, typeof en.publishBlocked[block]]).toEqual([block, "string"])
+    expect([block, typeof zh.publishBlocked[block]]).toEqual([block, "string"])
   }
   for (const reason of UNAVAILABLE_REASONS) {
     expect([reason, typeof en.unavailable[reason]]).toEqual([reason, "string"])
@@ -386,7 +428,7 @@ it("admits the person's default review provider explicitly in the Host UI", asyn
       onOpenChange={jest.fn()}
       rootDir="/repo"
       repositoryRoots={["/repo"]}
-      stagedCount={0}
+      status={status}
       committing={false}
       actions={actions as never}
     />

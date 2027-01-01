@@ -61,10 +61,14 @@ crate 的 `error.rs` 定义 `thiserror` 枚举，序列化为 `{ kind, detail }`
 - **`git init`**，从非仓库状态（`git_init`在`repo.rs`中）加`git_ignore_add`——非非-仓库状态不再仅限解释者。
 - **worktree管理**，从同步工具栏：列出、创建、打开、删除，选择性删除链接分支，并通过现有`git_worktree_*` 命令接口层修剪陈旧的worktree记录。
 - **仓库从空源控制器状态（`git_clone`）和repository-local/global提交身份恢复（`git_identity` / `git_set_identity`）进行克隆**。缺失身份提交失败会使用带有类型错误的`identityRequired`错误，打开内联恢复对话框，并在用户保存姓名和邮箱后重新尝试原始提交。
+- **行级暂存**：在对话框中选择一个文件的新增行和删除行（`line-stage-dialog.tsx`）；`lib/git/partial-patch.ts` 把各 hunk 自带的补丁裁剪到所选行，后端应用的仍是普通补丁。
+- **恢复视图**（`recovery-panel.tsx`、`git_reflog`）：列出丢弃、删除贮藏、删除分支、硬重置留下的内容，以及分支到过的位置。文件放回原处，提交则以新分支的形式找回。
+- **逐块解决冲突**（`conflict-blocks-view.tsx`）：每处冲突单独决定（我方、对方，或按任一顺序保留两者），并可跳到下一处未解决的冲突。它取代了 D3 中整文件的“两者都要”。
+- **贮藏预览**（`stash-preview.tsx`）：查看贮藏中的文件及其差异，并可只恢复选中的文件。
 
 ## 超出范围 / 后续
 
 - 多仓库工作区（每个项目一个活跃仓库）和子模块。
 - 用这个UI来支持sidecar VSCode `scm`垫片。
 - `twin/code_repo.rs`迁移到crate的`read.rs`，并汇聚到crate `exec.rs` `github/workspace.rs`。
-- 尚未实现（候选后续）：reflog/recovery视图、GPG `-S`提交签名（今天仅签出）、以及行级/子层hunk 暂存。
+- 尚未实现（候选后续）：单次提交的 GPG `-S` 开关（仓库自身的 `commit.gpgsign` 已经生效），以及命名变更列表。

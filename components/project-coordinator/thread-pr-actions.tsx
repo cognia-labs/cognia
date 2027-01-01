@@ -65,6 +65,7 @@ const INSTRUCTION_LABEL: Record<
 
 export function ThreadPrActions({ thread, pr, hideInstructions = false }: ThreadPrActionsProps) {
   const t = useTranslations("projectCoordinator.pr")
+  const tRefused = useTranslations("sourceControl.commit.pullRequest.refused")
   const [busy, setBusy] = useState(false)
   const [confirmMerge, setConfirmMerge] = useState(false)
   const actions = availablePrActions(thread, pr).filter(
@@ -95,8 +96,16 @@ export function ThreadPrActions({ thread, pr, hideInstructions = false }: Thread
   const create = () =>
     run(async () => {
       try {
-        await createThreadPr(thread)
-        toast.success(t("created"))
+        const result = await createThreadPr(thread)
+        if (result.outcome === "opened") toast.success(t("created"))
+        else {
+          toast.error(
+            tRefused(result.reason, {
+              branch: thread.executionContext?.branch ?? "",
+              number: result.opened?.number ?? 0,
+            })
+          )
+        }
       } catch (error) {
         toast.error(
           t("createFailed", { error: error instanceof Error ? error.message : String(error) })

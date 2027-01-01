@@ -290,14 +290,25 @@ export function DiffViewer({
     justSaved && justSaved.key === draftKey && diff?.newContent === justSaved.before
       ? justSaved.text
       : null
+  // What was typed while a save was out stays in the buffer as a new draft on
+  // top of the saved text. Monaco is still handed the text it already has: a
+  // changed `modified` prop would replace the buffer with the saved text.
+  const [typedOn, setTypedOn] = useState<{ key: string; base: string; given: string } | null>(null)
+  const draftBase =
+    draft && typedOn?.key === draftKey && typedOn.base === draft.base ? typedOn.given : draft?.base
   const modifiedText = editable
-    ? (draft?.base ?? savedText ?? diff?.newContent ?? "")
+    ? (draftBase ?? savedText ?? diff?.newContent ?? "")
     : (diff?.newContent ?? "")
   const dirty = editable && draft !== undefined
   // The file moved on underneath unsaved edits.
   const diskMoved =
-    editable && draft !== undefined && diff !== null && diff.newContent !== draft.base
+    editable &&
+    draft !== undefined &&
+    diff !== null &&
+    diff.newContent !== draft.base &&
+    savedText !== draft.base
   const [saving, setSaving] = useState(false)
+  const savingNow = useRef<Promise<void> | null>(null)
   const [saveIssue, setSaveIssue] = useState<{ key: string; kind: "conflict" | "failed" } | null>(
     null
   )
@@ -390,6 +401,10 @@ export function DiffViewer({
   const save = useCallback(
     async (force = false) => {
       if (!edit || !editableRef.current || !draftKey || !diff) return
+      // One write at a time: the next one starts from what this one leaves on
+      // disk, or it would read its own predecessor as somebody else's change.
+      while (savingNow.current) await savingNow.current
+      if (draftKeyRef.current !== draftKey) return
       flushDraft()
       const modified = editorRef.current?.getModifiedEditor?.()
       if (!modified) return
@@ -397,6 +412,9 @@ export function DiffViewer({
       const stored = useGitStore.getState().diffEdits[draftKey]
       if (!stored && !force) return
       const expected = force ? null : (stored?.base ?? diff.newContent)
+      const given = baseRef.current
+      let finished = () => {}
+      savingNow.current = new Promise((resolve) => (finished = resolve))
       setSaving(true)
       setSaveIssue(null)
       try {
@@ -405,11 +423,22 @@ export function DiffViewer({
           setSaveIssue({ key: draftKey, kind: "conflict" })
           return
         }
+        // Keys pressed while it was being written: still only in the buffer if
+        // this file is open, already in the store if the reader moved on.
+        if (draftKeyRef.current === draftKey) flushDraft()
+        const now = useGitStore.getState().diffEdits[draftKey]
         setJustSaved({ key: draftKey, text: content, before: diff.newContent })
-        setDiffEdit(draftKey, null)
+        if (now && now.content !== content) {
+          setTypedOn({ key: draftKey, base: content, given })
+          setDiffEdit(draftKey, { content: now.content, base: content })
+        } else {
+          setDiffEdit(draftKey, null)
+        }
       } catch {
         setSaveIssue({ key: draftKey, kind: "failed" })
       } finally {
+        savingNow.current = null
+        finished()
         setSaving(false)
       }
     },
@@ -882,7 +911,11 @@ export function DiffViewer({
         data-testid="diff-large-banner"
       >
         <span className="min-w-0 flex-1">
-          {omittedState === "failed" ? t("diff.large.loadOmittedFailed") : t("diff.large.omitted")}
+          {omittedState === "failed"
+            ? t("diff.large.loadOmittedFailed")
+            : diff.hunksTruncated
+              ? t("diff.large.truncated")
+              : t("diff.large.omitted")}
         </span>
         {onLoadOmitted ? (
           <Button

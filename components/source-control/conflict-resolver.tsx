@@ -1,10 +1,16 @@
 "use client"
 
 /**
- * Merge-conflict resolver: a side-by-side Monaco diff of "current" (ours) vs
- * "incoming" (theirs) for the selected conflicted file, plus accept buttons.
- * "Accept Both" sends a merged buffer (ours then theirs); the single-side
- * actions check out that stage and mark the path resolved.
+ * Merge-conflict resolver for one file. Three ways to get there:
+ *
+ *  - one side for the whole file, which checks out that stage;
+ *  - spot by spot ({@link ConflictBlocksView}), where everything only one side
+ *    changed is already merged;
+ *  - by hand, in the merged text, with markers where nothing was decided.
+ *
+ * What was picked or typed is a draft of this conflict, not of this path: when
+ * the same file conflicts again with other content it is never applied to it,
+ * and hand-written text stays available to copy. The Host checks the same.
  */
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -15,6 +21,7 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { useCopy } from "@/hooks/ui/use-copy"
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import {
   COGNIA_ACTIVE_THEME_ID,
@@ -22,9 +29,25 @@ import {
 } from "@/lib/canvas/themes/cognia-active-theme"
 import { resolveActiveThemeColors } from "@/lib/themes"
 import { useSettingsStore } from "@/stores"
+import {
+  conflictBlocks,
+  conflictId,
+  hasOpenMarkers,
+  markedText,
+  mergeBlocks,
+  mergedText,
+  type ConflictChoice,
+} from "@/lib/git/conflict-merge"
 import { languageFromPath } from "@/lib/git/language-map"
 import { cn } from "@/lib/utils"
-import type { ConflictSide, GitConflict } from "@cognia/plugin-contract/types/git/index"
+import type { GitActionResult } from "@/hooks/git/use-git-actions"
+import { diffEditKey, useGitStore, type ConflictDraft } from "@/stores/git/git-store"
+import type {
+  ConflictSide,
+  GitConflict,
+  GitConflictStages,
+} from "@cognia/plugin-contract/types/git/index"
+import { ConflictBlocksView } from "./conflict-blocks-view"
 
 const MonacoDiff = dynamic(
   () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),
@@ -34,9 +57,17 @@ const MonacoDiff = dynamic(
   }
 )
 
+export interface ConflictResolution {
+  mergedContent?: string
+  side?: ConflictSide
+  /** The conflict that was on screen; another one at this path is refused. */
+  expectedStages?: GitConflictStages
+}
+
 interface ConflictResolverProps {
+  rootDir: string
   conflict: GitConflict
-  onResolve?: (resolution: { mergedContent?: string; side?: ConflictSide }) => void
+  onResolve?: (resolution: ConflictResolution) => Promise<GitActionResult>
   /**
    * `touch` for the phone's drawer: the path gets its own line, the three
    * accept buttons share the row at a 44px tap height, and the diff renders
@@ -46,6 +77,7 @@ interface ConflictResolverProps {
 }
 
 export function ConflictResolver({
+  rootDir,
   conflict,
   onResolve,
   density = "compact",
@@ -69,13 +101,60 @@ export function ConflictResolver({
   const isModifyDelete = oursAbsent || theirsAbsent
   const canMergeText = !isBinary && !isModifyDelete
 
-  const [editingMerged, setEditingMerged] = useState(false)
-  const [mergedDraft, setMergedDraft] = useState("")
-  const [prevConflictKey, setPrevConflictKey] = useState(conflict.path)
-  if (prevConflictKey !== conflict.path) {
-    setPrevConflictKey(conflict.path)
-    setEditingMerged(false)
-    setMergedDraft("")
+  const id = conflictId(conflict)
+  const draftKey = diffEditKey(rootDir, conflict.path)
+  const stored = useGitStore((state) => state.conflictDrafts[draftKey])
+  const setConflictDraft = useGitStore((state) => state.setConflictDraft)
+  const draft: ConflictDraft =
+    stored?.conflict === id
+      ? stored
+      : { conflict: id, choices: {}, text: null, earlier: stored?.text ?? stored?.earlier ?? null }
+  const updateDraft = (patch: Partial<ConflictDraft>) =>
+    setConflictDraft(draftKey, { ...draft, ...patch })
+  const { copied, copy } = useCopy({ scope: "conflict-resolver" })
+
+  const merge = useMemo(
+    () => (canMergeText ? mergeBlocks(conflict) : null),
+    [canMergeText, conflict]
+  )
+  const spots = useMemo(() => (merge ? conflictBlocks(merge) : []), [merge])
+  const open = spots.filter((_, index) => !draft.choices[index]).length
+  const [comparing, setComparing] = useState(false)
+  const view: "spots" | "compare" | "text" =
+    draft.text !== null ? "text" : merge && !comparing ? "spots" : "compare"
+  const unfinished = draft.text !== null ? hasOpenMarkers(draft.text) : open > 0
+
+  const [resolving, setResolving] = useState(false)
+  const resolve = async (resolution: Omit<ConflictResolution, "expectedStages">) => {
+    if (!onResolve || resolving) return
+    setResolving(true)
+    try {
+      const failure = await onResolve({
+        ...resolution,
+        ...(conflict.stages ? { expectedStages: conflict.stages } : {}),
+      })
+      if (!failure) setConflictDraft(draftKey, null)
+    } finally {
+      setResolving(false)
+    }
+  }
+  const disabled = !onResolve || resolving
+
+  /** Write by hand from here, keeping what was picked so far. */
+  const editText = () =>
+    updateDraft({ text: merge ? mergedText(merge, draft.choices) : markedText(conflict) })
+
+  const acceptBoth = () => {
+    if (!merge) {
+      // Putting the two files one after the other is not a merge. Whoever asked
+      // for both has to say how.
+      editText()
+      return
+    }
+    const both = Object.fromEntries(
+      spots.map((_, index): [number, ConflictChoice] => [index, "both"])
+    )
+    void resolve({ mergedContent: mergedText(merge, both) })
   }
 
   // Paint the conflict diff with the user's appearance palette (cognia-active),
@@ -149,8 +228,8 @@ export function ConflictResolver({
           size="sm"
           variant="outline"
           className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={() => onResolve?.({ side: "ours" })}
-          disabled={!onResolve}
+          onClick={() => void resolve({ side: "ours" })}
+          disabled={disabled}
           data-testid="accept-ours"
         >
           {oursAbsent ? t("conflicts.acceptOursDelete") : t("conflicts.acceptOurs")}
@@ -159,8 +238,8 @@ export function ConflictResolver({
           size="sm"
           variant="outline"
           className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={() => onResolve?.({ side: "theirs" })}
-          disabled={!onResolve}
+          onClick={() => void resolve({ side: "theirs" })}
+          disabled={disabled}
           data-testid="accept-theirs"
         >
           {theirsAbsent ? t("conflicts.acceptTheirsDelete") : t("conflicts.acceptTheirs")}
@@ -169,52 +248,105 @@ export function ConflictResolver({
           size="sm"
           variant="outline"
           className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-          onClick={() => {
-            if (!canMergeText) return
-            onResolve?.({ mergedContent: mergeBoth(conflict) })
-          }}
-          disabled={!onResolve || !canMergeText}
+          onClick={acceptBoth}
+          disabled={disabled || !canMergeText || view === "text"}
           data-testid="accept-both"
         >
           {t("conflicts.acceptBoth")}
         </Button>
         {canMergeText && onResolve ? (
-          editingMerged ? (
-            <>
-              <Button
-                size="sm"
-                className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
-                onClick={() => onResolve({ mergedContent: mergedDraft })}
-                data-testid="save-merged"
-              >
-                {t("conflicts.saveMerged")}
-              </Button>
+          <>
+            {view === "text" ? (
               <Button
                 size="sm"
                 variant="ghost"
                 className={cn("text-xs", touch ? "min-h-11" : "h-6")}
-                onClick={() => setEditingMerged(false)}
+                disabled={resolving}
+                onClick={() => updateDraft({ text: null })}
                 data-testid="cancel-edit-merged"
               >
-                {t("actions.cancel")}
+                {t("conflicts.dropText")}
               </Button>
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant="ghost"
-              className={cn("text-xs", touch ? "min-h-11" : "h-6")}
-              onClick={() => {
-                setMergedDraft(mergeBoth(conflict))
-                setEditingMerged(true)
-              }}
-              data-testid="edit-merged"
-            >
-              {t("conflicts.editMerged")}
-            </Button>
-          )
+            ) : (
+              <>
+                {merge ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={cn("text-xs", touch ? "min-h-11" : "h-6")}
+                    aria-pressed={comparing}
+                    onClick={() => setComparing((on) => !on)}
+                    data-testid="conflict-compare"
+                  >
+                    {comparing ? t("conflicts.showSpots") : t("conflicts.compare")}
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={cn("text-xs", touch ? "min-h-11" : "h-6")}
+                  disabled={resolving}
+                  onClick={editText}
+                  data-testid="edit-merged"
+                >
+                  {t("conflicts.editMerged")}
+                </Button>
+              </>
+            )}
+            {merge || view === "text" ? (
+              <Button
+                size="sm"
+                className={cn("text-xs", touch ? "min-h-11 flex-1" : "h-6")}
+                disabled={disabled || unfinished}
+                onClick={() =>
+                  void resolve({
+                    mergedContent: draft.text ?? mergedText(merge!, draft.choices),
+                  })
+                }
+                data-testid="save-merged"
+              >
+                {t("conflicts.saveMerged")}
+              </Button>
+            ) : null}
+          </>
         ) : null}
       </div>
+      {draft.earlier !== null ? (
+        <div
+          className="flex flex-wrap items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+          role="status"
+          data-testid="conflict-outdated-draft"
+        >
+          <span className="min-w-0 flex-1">{t("conflicts.outdatedDraft")}</span>
+          <Button
+            size="xs"
+            variant="outline"
+            className={cn(touch && "min-h-11 px-3")}
+            onClick={() => void copy(draft.earlier ?? "")}
+            data-testid="conflict-copy-draft"
+          >
+            {copied ? t("conflicts.copied") : t("conflicts.copyDraft")}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            className={cn(touch && "min-h-11 px-3")}
+            onClick={() => updateDraft({ earlier: null })}
+            data-testid="conflict-drop-draft"
+          >
+            {t("conflicts.dropDraft")}
+          </Button>
+        </div>
+      ) : null}
+      {canMergeText && (view === "text" ? unfinished : !merge) ? (
+        <div
+          className="border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+          role="status"
+          data-testid="conflict-hint"
+        >
+          {merge ? t("conflicts.openMarkers") : t("conflicts.tooDifferent")}
+        </div>
+      ) : null}
       {isModifyDelete && !isBinary ? (
         <div
           className="border-b bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
@@ -231,16 +363,28 @@ export function ConflictResolver({
           >
             {t("conflicts.binaryNotice")}
           </div>
-        ) : editingMerged ? (
+        ) : view === "text" ? (
           <div className="flex h-full flex-col p-3">
             <Textarea
-              value={mergedDraft}
-              onChange={(e) => setMergedDraft(e.target.value)}
+              value={draft.text ?? ""}
+              disabled={resolving}
+              onChange={(e) => updateDraft({ text: e.target.value })}
               className="h-full min-h-0 flex-1 resize-none font-mono text-xs"
               aria-label={t("conflicts.editMerged")}
               data-testid="merged-content-editor"
             />
           </div>
+        ) : merge && view === "spots" ? (
+          <ConflictBlocksView
+            key={id}
+            merge={merge}
+            choices={draft.choices}
+            onChoose={(index, choice) =>
+              updateDraft({ choices: { ...draft.choices, [index]: choice } })
+            }
+            disabled={disabled}
+            density={density}
+          />
         ) : (
           <Suspense fallback={<Spinner className="m-4 size-4" />}>
             <MonacoDiff
@@ -261,205 +405,4 @@ export function ConflictResolver({
       </div>
     </div>
   )
-}
-
-/** Split text into lines preserving trailing newline information. */
-function splitLines(text: string): { lines: string[]; trailingNewline: boolean } {
-  if (text.length === 0) return { lines: [], trailingNewline: false }
-  const trailingNewline = text.endsWith("\n")
-  const body = trailingNewline ? text.slice(0, -1) : text
-  return { lines: body.split("\n"), trailingNewline }
-}
-
-/** Longest common subsequence line alignment between two string arrays. */
-function lcsMatches(a: string[], b: string[]): Array<[number, number]> {
-  const m = a.length
-  const n = b.length
-  // Fall back when files are enormous so we never allocate a huge DP table.
-  if (m * n > 250_000) return []
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-    }
-  }
-  const matches: Array<[number, number]> = []
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      matches.push([i, j])
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      i++
-    } else {
-      j++
-    }
-  }
-  return matches
-}
-
-/**
- * Line-level "Accept both": keeps shared unchanged lines once, applies
- * non-overlapping edits from both sides (when a common base is available), and
- * emits ours followed by theirs only for conflicting hunks.
- */
-export function mergeBoth(conflict: GitConflict): string {
-  if (conflict.isBinary || conflict.oursState === "binary" || conflict.theirsState === "binary") {
-    throw new Error("Binary conflicts cannot be merged as text")
-  }
-  if (conflict.oursState === "absent") return conflict.theirs
-  if (conflict.theirsState === "absent") return conflict.ours
-  if (conflict.ours === conflict.theirs) return conflict.ours
-
-  const ours = splitLines(conflict.ours)
-  const theirs = splitLines(conflict.theirs)
-  const trailingNewline = ours.trailingNewline || theirs.trailingNewline
-
-  // Three-way hunk merge when a common ancestor is present.
-  if (conflict.base !== null && conflict.base.length > 0) {
-    const base = splitLines(conflict.base)
-    const merged = mergeThreeWayLines(base.lines, ours.lines, theirs.lines)
-    if (merged !== null) {
-      return merged.join("\n") + (trailingNewline && merged.length > 0 ? "\n" : "")
-    }
-  }
-
-  // Two-way line LCS merge: keep identical lines once, emit ours then theirs on differing spans.
-  const matches = lcsMatches(ours.lines, theirs.lines)
-  if (matches.length === 0) {
-    const left = conflict.ours.endsWith("\n") ? conflict.ours : `${conflict.ours}\n`
-    return `${left}${conflict.theirs}`
-  }
-
-  const out: string[] = []
-  let oi = 0
-  let ti = 0
-  for (const [mo, mt] of matches) {
-    while (oi < mo) out.push(ours.lines[oi++])
-    while (ti < mt) out.push(theirs.lines[ti++])
-    out.push(ours.lines[mo])
-    oi = mo + 1
-    ti = mt + 1
-  }
-  while (oi < ours.lines.length) out.push(ours.lines[oi++])
-  while (ti < theirs.lines.length) out.push(theirs.lines[ti++])
-  return out.join("\n") + (trailingNewline && out.length > 0 ? "\n" : "")
-}
-
-interface DiffEdit {
-  baseStart: number
-  baseEnd: number
-  lines: string[]
-}
-
-function editsAgainstBase(base: string[], side: string[]): DiffEdit[] | null {
-  if (base.length * side.length > 250_000) return null
-  const matches = lcsMatches(base, side)
-  const edits: DiffEdit[] = []
-  let bi = 0
-  let si = 0
-  for (const [mb, ms] of matches) {
-    if (bi < mb || si < ms) {
-      edits.push({ baseStart: bi, baseEnd: mb, lines: side.slice(si, ms) })
-    }
-    bi = mb + 1
-    si = ms + 1
-  }
-  if (bi < base.length || si < side.length) {
-    edits.push({ baseStart: bi, baseEnd: base.length, lines: side.slice(si) })
-  }
-  return edits
-}
-
-function mergeThreeWayLines(base: string[], ours: string[], theirs: string[]): string[] | null {
-  const oursEdits = editsAgainstBase(base, ours)
-  const theirsEdits = editsAgainstBase(base, theirs)
-  if (!oursEdits || !theirsEdits) return null
-
-  const out: string[] = []
-  let cursor = 0
-  let oi = 0
-  let ti = 0
-
-  while (oi < oursEdits.length || ti < theirsEdits.length) {
-    const o = oursEdits[oi]
-    const th = theirsEdits[ti]
-    const nextStart = Math.min(o ? o.baseStart : Infinity, th ? th.baseStart : Infinity)
-    while (cursor < nextStart && cursor < base.length) {
-      out.push(base[cursor++])
-    }
-
-    // Collect any overlapping cluster of edits from both sides.
-    if (
-      o &&
-      (!th ||
-        (o.baseEnd <= th.baseStart && !(o.baseStart === th.baseStart && o.baseEnd === th.baseEnd)))
-    ) {
-      out.push(...o.lines)
-      cursor = o.baseEnd
-      oi++
-      continue
-    }
-    if (
-      th &&
-      (!o ||
-        (th.baseEnd <= o.baseStart && !(o.baseStart === th.baseStart && o.baseEnd === th.baseEnd)))
-    ) {
-      out.push(...th.lines)
-      cursor = th.baseEnd
-      ti++
-      continue
-    }
-
-    // Overlapping region: expand end until neither side overlaps further.
-    let regionEnd = Math.max(o!.baseEnd, th!.baseEnd)
-    const oStart = oi
-    const tStart = ti
-    oi++
-    ti++
-    let grew = true
-    while (grew) {
-      grew = false
-      while (oi < oursEdits.length && oursEdits[oi].baseStart <= regionEnd) {
-        regionEnd = Math.max(regionEnd, oursEdits[oi].baseEnd)
-        oi++
-        grew = true
-      }
-      while (ti < theirsEdits.length && theirsEdits[ti].baseStart <= regionEnd) {
-        regionEnd = Math.max(regionEnd, theirsEdits[ti].baseEnd)
-        ti++
-        grew = true
-      }
-    }
-
-    const oursChunk = reconstructSpan(base, cursor, regionEnd, oursEdits.slice(oStart, oi))
-    const theirsChunk = reconstructSpan(base, cursor, regionEnd, theirsEdits.slice(tStart, ti))
-    if (arraysEqual(oursChunk, theirsChunk)) {
-      out.push(...oursChunk)
-    } else {
-      out.push(...oursChunk, ...theirsChunk)
-    }
-    cursor = regionEnd
-  }
-
-  while (cursor < base.length) out.push(base[cursor++])
-  return out
-}
-
-function reconstructSpan(base: string[], start: number, end: number, edits: DiffEdit[]): string[] {
-  const result: string[] = []
-  let pos = start
-  for (const edit of edits) {
-    while (pos < edit.baseStart) result.push(base[pos++])
-    result.push(...edit.lines)
-    pos = edit.baseEnd
-  }
-  while (pos < end) result.push(base[pos++])
-  return result
-}
-
-function arraysEqual(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i])
 }

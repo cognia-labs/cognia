@@ -1,6 +1,17 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { useGitStore } from "@/stores/git/git-store"
-import { SequencerBanner, StaleStatusBanner, WriteUnavailableBanner } from "./status-banners"
+import {
+  NetworkOperationBanner,
+  SequencerBanner,
+  StaleStatusBanner,
+  WriteUnavailableBanner,
+} from "./status-banners"
+
+const mockStatus = jest.fn()
+jest.mock("@/lib/git/commands", () => ({
+  ...jest.requireActual("@/lib/git/commands"),
+  gitOperationStatus: (...args: unknown[]) => mockStatus(...args),
+}))
 
 let mockWriteVerdict: { available: boolean; reason: string | null } = {
   available: true,
@@ -20,7 +31,10 @@ function sequencerActions(available = true) {
 }
 
 beforeEach(() => {
-  act(() => useGitStore.getState().setOp("sequence", false))
+  act(() => {
+    useGitStore.getState().reset()
+    useGitStore.getState().setRootDir("/r")
+  })
 })
 
 describe("SequencerBanner", () => {
@@ -40,7 +54,7 @@ describe("SequencerBanner", () => {
   })
 
   it("disables both while a sequencer step is running", () => {
-    act(() => useGitStore.getState().setOp("sequence", true))
+    act(() => void useGitStore.getState().beginOp("sequence", "/r"))
     render(<SequencerBanner operation="merge" actions={sequencerActions()} />)
     expect(screen.getByTestId("sequencer-continue")).toBeDisabled()
     expect(screen.getByTestId("sequencer-abort")).toBeDisabled()
@@ -60,7 +74,7 @@ describe("SequencerBanner", () => {
   })
 
   it("shows a spinner on continue while a sequencer step is running", () => {
-    act(() => useGitStore.getState().setOp("sequence", true))
+    act(() => void useGitStore.getState().beginOp("sequence", "/r"))
     render(<SequencerBanner operation="merge" actions={sequencerActions()} />)
     expect(
       screen.getByTestId("sequencer-continue").querySelector("[role='status'], svg")
@@ -70,6 +84,68 @@ describe("SequencerBanner", () => {
   it("grows its buttons to touch size on a phone", () => {
     render(<SequencerBanner operation="revert" actions={sequencerActions()} density="touch" />)
     expect(screen.getByTestId("sequencer-continue").className).toMatch(/\bh-9\b/)
+  })
+})
+
+describe("NetworkOperationBanner", () => {
+  const begin = (op: "push" | "commit", rootDir = "/r") => {
+    let finish!: () => void
+    act(() => {
+      finish = useGitStore.getState().beginOp(op, rootDir, "op-1")
+    })
+    return () => act(finish)
+  }
+  const wait = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms))
+
+  beforeEach(() => {
+    jest.useFakeTimers()
+    mockStatus.mockReset().mockResolvedValue(null)
+  })
+  afterEach(() => jest.useRealTimers())
+
+  it("says nothing about an operation that is over in a moment", async () => {
+    render(<NetworkOperationBanner actions={{ stopOperation: jest.fn() }} />)
+    const finish = begin("push")
+    await wait(300)
+    finish()
+    await wait(2_000)
+    expect(screen.queryByTestId("sc-network-banner")).not.toBeInTheDocument()
+    expect(mockStatus).not.toHaveBeenCalled()
+  })
+
+  it("shows how far Git has got, and stops it on request", async () => {
+    mockStatus.mockResolvedValue({
+      step: "push",
+      activity: "Writing objects",
+      percent: 45,
+      stopping: false,
+    })
+    const stopOperation = jest.fn().mockResolvedValue(undefined)
+    render(<NetworkOperationBanner actions={{ stopOperation }} />)
+    const finish = begin("push")
+    await wait(1_000)
+    expect(screen.getByTestId("sc-network-banner")).toHaveTextContent("Pushing…")
+    expect(screen.getByTestId("sc-network-progress")).toHaveTextContent("Uploading objects · 45%")
+    expect(mockStatus).toHaveBeenCalledWith("/r", "op-1")
+
+    fireEvent.click(screen.getByTestId("sc-network-stop"))
+    expect(stopOperation).toHaveBeenCalledWith("op-1")
+    expect(screen.getByTestId("sc-network-stop")).toBeDisabled()
+    expect(screen.getByTestId("sc-network-stop")).toHaveTextContent("Stopping…")
+
+    finish()
+    await wait(1_000)
+    const asked = mockStatus.mock.calls.length
+    await wait(5_000)
+    expect(mockStatus).toHaveBeenCalledTimes(asked)
+  })
+
+  it("is only about the repository on screen and about the network", async () => {
+    render(<NetworkOperationBanner actions={{ stopOperation: jest.fn() }} />)
+    begin("push", "/elsewhere")
+    begin("commit")
+    await wait(2_000)
+    expect(screen.queryByTestId("sc-network-banner")).not.toBeInTheDocument()
   })
 })
 

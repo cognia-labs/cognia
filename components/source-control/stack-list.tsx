@@ -52,6 +52,18 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -66,18 +78,24 @@ import {
 } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { Surface } from "@/components/surface/surface"
-import { useStacks, type StackRow } from "@/hooks/git/use-stacks"
-import { useStackForge, type StackForgeOutcome } from "@/hooks/git/use-stack-forge"
-import { gitCreateBranch, gitIdentity } from "@/lib/git/commands"
 import {
-  DEFAULT_BRANCH_TEMPLATE,
-  renderBranchName,
-  type Stack,
-  type StackPullRequest,
-} from "@/lib/stack/model"
+  PENDING_RESTACK,
+  useStacks,
+  type StackRow,
+  type UseStacksResult,
+} from "@/hooks/git/use-stacks"
+import { useStackForge, type StackForgeOutcome } from "@/hooks/git/use-stack-forge"
+import { gitIdentity } from "@/lib/git/commands"
+import type { ForgePullRequest } from "@/lib/stack/forge/types"
+import { DEFAULT_BRANCH_TEMPLATE, renderBranchName, type Stack } from "@/lib/stack/model"
+import { personStackGit } from "@/lib/stack/person-git"
 import { canRestack, type StackProblem } from "@/lib/stack/validate"
 import { cn } from "@/lib/utils"
-import { type GitBranch, type GitIdentity } from "@cognia/plugin-contract/types/git/index"
+import type {
+  GitBranch,
+  GitIdentity,
+  GitPendingRestack,
+} from "@cognia/plugin-contract/types/git/index"
 import { gitErrorDetail as errorDetail } from "@/lib/utils/git-error"
 
 export interface StackListProps {
@@ -95,7 +113,7 @@ export interface StackListProps {
   forgeDeps?: Parameters<typeof useStackForge>[1]
   /** Commit identity, for the `{user}` half of a new layer's branch name. */
   identity?: (repoPath: string) => Promise<GitIdentity>
-  createBranch?: typeof gitCreateBranch
+  createBranch?: typeof personStackGit.createBranch
   /** Applied to the scroll container, so a host can size it. */
   className?: string
 }
@@ -132,6 +150,7 @@ function StackCard({
   forgeBusy,
   willPush,
   pullRequests,
+  can,
   actions,
 }: {
   row: StackRow
@@ -139,11 +158,13 @@ function StackCard({
   forgeBusy: boolean
   /** True when Restack will also force-push the layers it moves. */
   willPush: boolean
-  pullRequests: Record<string, StackPullRequest>
+  pullRequests: Record<string, ForgePullRequest>
+  can: UseStacksResult["can"]
   actions: StackCardActions
 }) {
   const t = useTranslations("sourceControl.stacks")
-  const fixable = canRestack(row.verdict)
+  const { verdict } = row
+  const ready = verdict?.ok === true
   const stateOf = (branch: string) => row.states.find((state) => state.branch === branch)
   const anyBusy = busy || forgeBusy
 
@@ -152,7 +173,7 @@ function StackCard({
       layer="raised"
       className="space-y-2 rounded-md border p-3"
       data-testid={`stack-${row.stack.id}`}
-      data-ok={row.verdict.ok ? "true" : "false"}
+      data-ok={ready ? "true" : "false"}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -165,12 +186,12 @@ function StackCard({
             {t("layerCount", { count: row.stack.layers.length })}
           </p>
         </div>
-        {fixable ? (
+        {verdict && canRestack(verdict) ? (
           <Button
             size="sm"
             variant="outline"
             className="h-7 shrink-0 px-2 text-[11px]"
-            disabled={anyBusy}
+            disabled={anyBusy || !can(willPush ? "restackAndPush" : "restack")}
             onClick={actions.onRestack}
             data-testid={`stack-restack-${row.stack.id}`}
           >
@@ -220,7 +241,7 @@ function StackCard({
                       size="sm"
                       variant="ghost"
                       className="h-5 shrink-0 gap-1 px-1.5 text-[10px]"
-                      disabled={anyBusy}
+                      disabled={anyBusy || !can("undo")}
                       title={t("undoTitle", { ref: pinned.ref })}
                       onClick={() => actions.onUndo(layer.branch, pinned.ref)}
                       data-testid={`stack-undo-${layer.branch}`}
@@ -233,8 +254,9 @@ function StackCard({
                     size="sm"
                     variant="ghost"
                     className="h-5 shrink-0 px-1.5 text-[10px]"
-                    disabled={anyBusy}
+                    disabled={anyBusy || !can("record")}
                     onClick={() => actions.onUnstack(layer.branch)}
+                    data-testid={`stack-unstack-${layer.branch}`}
                   >
                     {t("unstack")}
                   </Button>
@@ -244,11 +266,20 @@ function StackCard({
           })}
       </ol>
 
-      {row.verdict.ok ? (
+      {row.historyError ? (
+        <p className="text-[10px] text-muted-foreground" data-testid="stack-history-error">
+          {t("historyFailed", { message: row.historyError })}
+        </p>
+      ) : null}
+      {!verdict ? (
+        <p className="text-[10px] text-destructive" data-testid="stack-row-error">
+          {t("rowReadFailed", { message: row.readError ?? "" })}
+        </p>
+      ) : ready ? (
         <p className="text-[10px] text-muted-foreground">{t("healthy")}</p>
       ) : (
         <div className="space-y-1" data-testid={`stack-problems-${row.stack.id}`}>
-          {row.verdict.problems.map((problem, index) => (
+          {verdict.problems.map((problem, index) => (
             <p
               key={`${problem.kind}-${index}`}
               className="text-[10px] text-amber-600 dark:text-amber-500"
@@ -256,7 +287,7 @@ function StackCard({
               {t(`problem.${problem.kind}`, problemValues(problem))}
             </p>
           ))}
-          <p className="text-[10px] font-medium">{t(`remedy.${row.verdict.remedy}`)}</p>
+          <p className="text-[10px] font-medium">{t(`remedy.${verdict.remedy}`)}</p>
         </div>
       )}
 
@@ -268,7 +299,7 @@ function StackCard({
           size="sm"
           variant="outline"
           className="h-7 flex-1 px-2 text-[11px]"
-          disabled={anyBusy || !row.verdict.ok}
+          disabled={anyBusy || !ready || !can("publish")}
           onClick={actions.onPublish}
           data-testid={`stack-publish-${row.stack.id}`}
         >
@@ -279,7 +310,7 @@ function StackCard({
           size="sm"
           variant="ghost"
           className="h-7 flex-1 px-2 text-[11px]"
-          disabled={anyBusy || !row.verdict.ok}
+          disabled={anyBusy || !ready || !can("land")}
           onClick={actions.onLand}
           data-testid={`stack-land-${row.stack.id}`}
         >
@@ -287,6 +318,94 @@ function StackCard({
         </Button>
       </div>
     </Surface>
+  )
+}
+
+/**
+ * A restack that stopped on a conflict, kept with its worktree until somebody
+ * continues it or says to throw it away.
+ */
+function PendingRestackNotice({
+  pending,
+  busy,
+  disabled,
+  can,
+  onResume,
+  onAbandon,
+}: {
+  pending: GitPendingRestack
+  busy: boolean
+  disabled: boolean
+  can: UseStacksResult["can"]
+  onResume: () => void
+  onAbandon: () => void
+}) {
+  const t = useTranslations("sourceControl.stacks.pending")
+  const { branch, worktree, unresolved } = pending
+  return (
+    <Alert className="px-3 py-2" data-testid="stack-pending">
+      <AlertDescription className="space-y-2 text-xs">
+        <p className="break-words">
+          {unresolved.length > 0
+            ? t("unresolved", { branch, worktree, count: unresolved.length })
+            : t("resolved", { branch, worktree })}
+        </p>
+        {unresolved.length > 0 ? (
+          <ul className="max-h-24 overflow-y-auto font-mono text-[10px]">
+            {unresolved.map((path) => (
+              <li key={path} className="truncate">
+                {path}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <p className="text-[10px] text-muted-foreground">{t("explain")}</p>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-[11px]"
+            disabled={disabled || unresolved.length > 0 || !can("restack")}
+            onClick={onResume}
+            data-testid="stack-pending-continue"
+          >
+            {busy ? <Spinner className="size-3" /> : null}
+            {t("continue")}
+          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[11px] text-destructive"
+                disabled={disabled || !can("abandon")}
+                data-testid="stack-pending-abandon"
+              >
+                {t("abandon")}
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>{t("abandonTitle")}</AlertDialogTitle>
+                <AlertDialogDescription className="break-words">
+                  {t("abandonBody", { worktree })}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onClick={onAbandon}
+                  data-testid="stack-pending-abandon-confirm"
+                >
+                  {t("abandon")}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -298,10 +417,24 @@ export function StackList({
   deps,
   forgeDeps,
   identity = gitIdentity,
-  createBranch = gitCreateBranch,
+  createBranch = personStackGit.createBranch,
 }: StackListProps) {
   const t = useTranslations("sourceControl.stacks")
-  const { rows, loading, busy, restack, setParent, undo } = useStacks(active ? rootDir : null, deps)
+  const {
+    rows,
+    loops,
+    pending,
+    error,
+    loading,
+    busy,
+    can,
+    refresh,
+    restack,
+    resume,
+    abandon,
+    setParent,
+    undo,
+  } = useStacks(active ? rootDir : null, deps)
   const forge = useStackForge(active ? rootDir : null, forgeDeps)
   const [child, setChild] = useState("")
   const [parent, setParent_] = useState("")
@@ -335,53 +468,97 @@ export function StackList({
 
   const report = (outcome: StackForgeOutcome) => {
     if (outcome.kind === "unavailable") {
-      const unavailable = outcome.forge
-      toast.warning(
-        t(`forge.${unavailable.status}`, {
-          host: unavailable.status === "unsupportedHost" ? unavailable.host : "",
-          repository: unavailable.status === "noCredential" ? unavailable.repository : "",
-        })
-      )
+      toast.warning(t(`forge.${outcome.forge.status}`, { ...outcome.forge }))
+      return
+    }
+    if (outcome.kind === "notReady") {
+      toast.warning(t("result.notReady"))
       return
     }
     if (outcome.kind === "published") {
       const result = outcome.result
-      if (result.status === "forkOnly") {
-        toast.warning(t("result.forkOnly", { repository: result.repository }))
-        return
+      switch (result.status) {
+        case "forkOnly":
+          toast.warning(t("result.forkOnly", { repository: result.repository }))
+          return
+        case "ambiguous":
+          toast.warning(
+            t("result.ambiguous", {
+              branch: result.branch,
+              numbers: result.numbers.map((number) => `#${number}`).join(", "),
+            })
+          )
+          return
+        case "landed":
+          toast.warning(t("result.landed", { branch: result.branch, number: result.pullRequest }))
+          return
+        case "interrupted":
+          toast.error(
+            t("result.publishInterrupted", {
+              branch: result.branch,
+              message: errorDetail(result.error),
+            })
+          )
+          break
+        case "published":
+          toast.success(
+            t("result.published", {
+              created: result.layers.filter((entry) => entry.action === "created").length,
+              retargeted: result.layers.filter((entry) => entry.action === "retargeted").length,
+            })
+          )
+          break
       }
-      const created = result.layers.filter((entry) => entry.action === "created").length
-      const retargeted = result.layers.filter((entry) => entry.action === "retargeted").length
-      toast.success(t("result.published", { created, retargeted }))
       // Said out loud rather than implied: this git could only offer the lease
       // a background fetch can satisfy, which is not the guarantee people
       // believe `--force-with-lease` gives them.
-      if (!outcome.pushed.forceIfIncludes) toast.warning(t("result.weakLease"))
+      if (result.pushed && !result.pushed.forceIfIncludes) toast.warning(t("result.weakLease"))
       return
     }
     const result = outcome.result
+    if (result.status === "merged") {
+      toast.success(t("result.merged", { count: result.merged.length }))
+      return
+    }
+    if (result.status === "unsupportedMethod") {
+      toast.warning(t("result.unsupportedMethod", { allowed: result.allowed.join(", ") }))
+      return
+    }
+    if (result.status === "notReady") {
+      toast.warning(t("result.notReady"))
+      return
+    }
+    // What landed before it stopped is on the trunk, whatever happened next.
+    const landed = result.merged.length
+      ? t("result.landedSoFar", { count: result.merged.length })
+      : undefined
     switch (result.status) {
-      case "merged":
-        toast.success(t("result.merged", { count: result.merged.length }))
-        break
       case "blocked":
         toast.warning(
           t("result.blocked", {
             branch: result.branch,
             reason: t(`mergeBlocked.${result.reason}`),
-          })
+          }),
+          { description: [result.detail, landed].filter(Boolean).join(" ") || undefined }
         )
         break
       case "conflict":
         toast.warning(
-          t("result.mergeConflict", { branch: result.branch, worktree: result.worktree })
+          t("result.mergeConflict", { branch: result.branch, worktree: result.worktree }),
+          { description: landed }
         )
         break
       case "restackRefused":
-        toast.warning(t("result.restackRefused"))
+        toast.warning(t("result.restackRefused"), { description: landed })
         break
-      case "unsupportedMethod":
-        toast.warning(t("result.unsupportedMethod", { allowed: result.allowed.join(", ") }))
+      case "interrupted":
+        toast.error(
+          t("result.mergeInterrupted", {
+            branch: result.branch,
+            message: errorDetail(result.error),
+          }),
+          { description: landed }
+        )
         break
     }
   }
@@ -436,21 +613,119 @@ export function StackList({
       else toast.warning(t("result.refused"))
     })
 
-  const runPublish = (stack: Stack) => guard(async () => report(await forge.publish(stack)))
-  const runLand = (stack: Stack) => guard(async () => report(await forge.merge(stack)))
+  // Both read the layers again afterwards: landing moves branches, and a stack
+  // that turned out to have changed has to be shown as it is now.
+  const runPublish = (stack: Stack) =>
+    guard(async () => report(await forge.publish(stack))).finally(refresh)
+  const runLand = (stack: Stack) =>
+    guard(async () => report(await forge.merge(stack))).finally(refresh)
+
+  const runResume = () =>
+    guard(async () => {
+      const outcome = await resume()
+      if (!outcome) return
+      if (outcome.conflict) toast.warning(t("result.conflict", { ...outcome.conflict }))
+      else toast.success(t("result.restacked", { count: outcome.updates.length }))
+    })
+
+  const runAbandon = () =>
+    guard(async () => {
+      await abandon()
+      toast.success(t("pending.abandoned"))
+    })
+
+  const runUnstack = (branch: string) => guard(() => setParent(branch, null))
+
+  /** Another way to the earlier tip, for when the branch itself cannot go back to it. */
+  const keepAsBranch = (branch: string, historyRef: string) =>
+    guard(async () => {
+      const name = `${branch}-before-restack`
+      await createBranch(rootDir, name, false, historyRef)
+      toast.success(t("keptAsBranch", { branch: name }))
+    })
+
+  const runUndo = async (branch: string, historyRef: string) => {
+    try {
+      await undo(branch, historyRef)
+      toast.success(t("undone", { branch }))
+    } catch (err) {
+      toast.error(
+        t("undoFailed", { branch, message: errorDetail(err) }),
+        can("keepAsBranch")
+          ? {
+              action: {
+                label: t("keepAsBranch"),
+                onClick: () => void keepAsBranch(branch, historyRef),
+              },
+            }
+          : undefined
+      )
+    }
+  }
 
   return (
     <ScrollArea className={cn("px-4 pb-4", className)}>
       <div className="space-y-3" data-testid="stack-panel-body">
+        {error ? (
+          <Alert variant="destructive" className="px-3 py-2" data-testid="stack-read-error">
+            <AlertDescription className="flex items-center gap-2 text-xs">
+              <span className="min-w-0 flex-1 break-words">
+                {t("readFailed", { message: error })}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 shrink-0 px-2 text-[11px]"
+                onClick={refresh}
+              >
+                {t("retry")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {pending ? (
+          <PendingRestackNotice
+            pending={pending}
+            busy={busy === PENDING_RESTACK}
+            disabled={busy !== null || forge.busy !== null}
+            can={can}
+            onResume={() => void runResume()}
+            onAbandon={() => void runAbandon()}
+          />
+        ) : null}
+        {loops.map((loop) => (
+          <Alert key={loop.join(" ")} className="px-3 py-2" data-testid="stack-loop">
+            <AlertDescription className="space-y-1 text-xs">
+              <p>{t("loop.title")}</p>
+              {loop.map((branch) => (
+                <div key={branch} className="flex items-center justify-between gap-2">
+                  <span className="truncate font-mono text-[11px]">{branch}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-5 shrink-0 px-1.5 text-[10px]"
+                    disabled={busy !== null || !can("record")}
+                    onClick={() => void runUnstack(branch)}
+                    data-testid={`stack-unstack-${branch}`}
+                  >
+                    {t("unstack")}
+                  </Button>
+                </div>
+              ))}
+            </AlertDescription>
+          </Alert>
+        ))}
         {loading ? (
           <div className="flex justify-center py-6">
             <Spinner className="size-4" />
           </div>
         ) : rows.length === 0 ? (
-          <div className="space-y-1" data-testid="stack-panel-empty">
-            <p className="text-xs text-muted-foreground">{t("empty")}</p>
-            <p className="text-[10px] text-muted-foreground">{t("emptyHint")}</p>
-          </div>
+          error || loops.length > 0 ? null : (
+            <div className="space-y-1" data-testid="stack-panel-empty">
+              <p className="text-xs text-muted-foreground">{t("empty")}</p>
+              <p className="text-[10px] text-muted-foreground">{t("emptyHint")}</p>
+            </div>
+          )
         ) : (
           rows.map((row) => (
             <StackCard
@@ -463,12 +738,13 @@ export function StackList({
                 row.stack.layers.some((layer) => forge.pullRequests[layer.branch])
               }
               pullRequests={forge.pullRequests}
+              can={can}
               actions={{
                 onRestack: () => void runRestack(row),
-                onUnstack: (branch) => void setParent(branch, null),
+                onUnstack: (branch) => void runUnstack(branch),
                 onPublish: () => void runPublish(row.stack),
                 onLand: () => void runLand(row.stack),
-                onUndo: (branch, ref) => void undo(branch, ref),
+                onUndo: (branch, ref) => void runUndo(branch, ref),
               }}
             />
           ))
@@ -513,7 +789,7 @@ export function StackList({
               size="sm"
               variant="outline"
               className="h-7 text-[11px]"
-              disabled={!child || !parent || child === parent || busy !== null}
+              disabled={!child || !parent || child === parent || busy !== null || !can("record")}
               onClick={() => void record()}
               data-testid="stack-record-parent"
             >
@@ -566,7 +842,7 @@ export function StackList({
               size="sm"
               variant="outline"
               className="h-7 text-[11px]"
-              disabled={!newBase || !branchName || busy !== null}
+              disabled={!newBase || !branchName || busy !== null || !can("newLayer")}
               onClick={() => void addLayer()}
               data-testid="stack-add-layer"
             >

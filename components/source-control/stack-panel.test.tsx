@@ -3,8 +3,9 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+jest.mock("@/hooks/git/use-git-can", () => ({ useGitCan: () => () => true }))
+
 import { createFakeForge } from "@/lib/stack/forge/fake"
-import { mergeStack } from "@/lib/stack/merge"
 import type { StackForge } from "@/lib/stack/forge-session"
 import type { Stack } from "@/lib/stack/model"
 import type { RestackStackResult } from "@/lib/stack/restack"
@@ -87,7 +88,8 @@ const HEALTHY = [
 
 function deps(over: Record<string, unknown> = {}) {
   return {
-    discover: jest.fn(async () => [STACK]),
+    discover: jest.fn(async () => ({ stacks: [STACK], loops: [] })),
+    pending: jest.fn(async () => null),
     validate: jest.fn(async () => HEALTHY),
     restack: jest.fn(async (): Promise<RestackStackResult> => ({
       status: "restacked",
@@ -102,10 +104,27 @@ function deps(over: Record<string, unknown> = {}) {
   }
 }
 
-const PUSHED: GitStackPushOutcome = { pushed: ["me/a", "me/b"], forceIfIncludes: true }
+const PUSHED: GitStackPushOutcome = {
+  pushed: ["me/a", "me/b"],
+  unchanged: [],
+  atomic: true,
+  forceIfIncludes: true,
+}
 
 function forgeDeps(over: Record<string, unknown> = {}) {
   const adapter = createFakeForge()
+  const parents = new Map<string, string | null>([
+    ["me/a", "main"],
+    ["me/b", "me/a"],
+  ])
+  const git = {
+    push: jest.fn(async () => PUSHED),
+    restack: jest.fn(async () => ({ method: "replay", updates: [], conflict: null })),
+    setParent: jest.fn(async (_root: string, branch: string, parent: string | null) => {
+      parents.set(branch, parent)
+    }),
+    fetch: jest.fn(async () => {}),
+  }
   const injected = {
     open: jest.fn(async (): Promise<StackForge> => ({
       status: "ready",
@@ -113,20 +132,17 @@ function forgeDeps(over: Record<string, unknown> = {}) {
       remote: "origin",
       adapter,
     })),
-    push: jest.fn(async () => PUSHED),
-    // `mergeStack` restacks and re-parents the layers above each merge, which
-    // is real git. Its own deps seam is what a test drives it through.
-    merge: ((input) =>
-      mergeStack(input, {
-        setParent: async () => {},
-        restack: async () => ({
-          status: "upToDate",
-          verdict: { ok: true, problems: [], remedy: "none" },
-        }),
-      })) satisfies typeof mergeStack,
+    validate: jest.fn(async (_root: string, branches: string[]) =>
+      branches.map((branch) =>
+        // The commit the fake forge says a newly opened pull request is at.
+        state({ branch, parent: parents.get(branch) ?? null, head: `${branch}-sha` })
+      )
+    ),
+    git,
+    record: jest.fn(async () => undefined),
     ...over,
   }
-  return { injected, adapter }
+  return { injected, adapter, git }
 }
 
 function renderPanel(over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
@@ -220,7 +236,7 @@ describe("StackPanel", () => {
   })
 
   it("records a parent from the form — the only way to create a stack here", async () => {
-    const injected = renderPanel({ discover: jest.fn(async () => []) })
+    const injected = renderPanel({ discover: jest.fn(async () => ({ stacks: [], loops: [] })) })
     await waitFor(() => expect(screen.getByTestId("stack-panel-empty")).toBeInTheDocument())
 
     await userEvent.click(screen.getByRole("combobox", { name: "Branch" }))
@@ -235,7 +251,7 @@ describe("StackPanel", () => {
   })
 
   it("offers only local branches — a remote ref cannot be a stack layer", async () => {
-    renderPanel({ discover: jest.fn(async () => []) })
+    renderPanel({ discover: jest.fn(async () => ({ stacks: [], loops: [] })) })
     await waitFor(() => expect(screen.getByTestId("stack-panel-empty")).toBeInTheDocument())
     await userEvent.click(screen.getByRole("combobox", { name: "Branch" }))
     expect(await screen.findByRole("option", { name: "me/a" })).toBeInTheDocument()
@@ -245,13 +261,16 @@ describe("StackPanel", () => {
   it("pushes before it publishes, then links each layer's pull request", async () => {
     // A pull request for a branch the remote has never seen is rejected, and a
     // restacked-but-unpushed stack publishes the commits that were replaced.
-    const { injected: forge } = forgeDeps()
+    const { injected: forge, git } = forgeDeps()
     renderPanel({}, { forgeDeps: forge })
     await waitFor(() => expect(screen.getByTestId("stack-publish-stack:me/b")).toBeInTheDocument())
     await userEvent.click(screen.getByTestId("stack-publish-stack:me/b"))
 
     await waitFor(() => expect(screen.getByTestId("stack-pr-me/a")).toBeInTheDocument())
-    expect(forge.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/a", "me/b"])
+    expect(git.push).toHaveBeenCalledWith("/repos/app", "origin", ["me/a", "me/b"], {
+      "me/a": "me/a-sha",
+      "me/b": "me/b-sha",
+    })
     expect(screen.getByTestId("stack-pr-me/b")).toBeInTheDocument()
   })
 
@@ -281,14 +300,14 @@ describe("StackPanel", () => {
   })
 
   it("says which of the four things is missing instead of doing nothing", async () => {
-    const { injected: forge } = forgeDeps({
+    const { injected: forge, git } = forgeDeps({
       open: jest.fn(async (): Promise<StackForge> => ({ status: "noRemote" })),
     })
     renderPanel({}, { forgeDeps: forge })
     await waitFor(() => expect(screen.getByTestId("stack-publish-stack:me/b")).toBeInTheDocument())
     await userEvent.click(screen.getByTestId("stack-publish-stack:me/b"))
     await waitFor(() => expect(forge.open).toHaveBeenCalled())
-    expect(forge.push).not.toHaveBeenCalled()
+    expect(git.push).not.toHaveBeenCalled()
     expect(screen.queryByTestId("stack-pr-me/a")).not.toBeInTheDocument()
   })
 
@@ -340,7 +359,10 @@ describe("StackPanel", () => {
 
   it("names a new layer's branch from the commit identity, and lets it be overridden", async () => {
     const createBranch = jest.fn(async () => {})
-    const injected = renderPanel({ discover: jest.fn(async () => []) }, { createBranch })
+    const injected = renderPanel(
+      { discover: jest.fn(async () => ({ stacks: [], loops: [] })) },
+      { createBranch }
+    )
     await waitFor(() => expect(screen.getByTestId("stack-panel-empty")).toBeInTheDocument())
 
     await userEvent.click(screen.getByRole("combobox", { name: "On top of" }))
@@ -374,7 +396,7 @@ describe("StackPanel", () => {
   it("says out loud that the other authoring model is not available", async () => {
     // Both are in the type; only one can be produced. An unlabelled half is
     // indistinguishable from one somebody assumes is switched on.
-    renderPanel({ discover: jest.fn(async () => []) })
+    renderPanel({ discover: jest.fn(async () => ({ stacks: [], loops: [] })) })
     await waitFor(() => expect(screen.getByTestId("stack-panel-empty")).toBeInTheDocument())
     expect(
       screen.getByText(/Authoring a stack as one branch of commits is not available yet/)
@@ -382,7 +404,7 @@ describe("StackPanel", () => {
   })
 
   it("explains itself when the repository has no stacks", async () => {
-    renderPanel({ discover: jest.fn(async () => []) })
+    renderPanel({ discover: jest.fn(async () => ({ stacks: [], loops: [] })) })
     await waitFor(() => expect(screen.getByTestId("stack-panel-empty")).toBeInTheDocument())
     expect(screen.getByTestId("stack-panel-empty")).toHaveTextContent("No stacks recorded")
   })

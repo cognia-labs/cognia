@@ -423,7 +423,9 @@
     "workspace": "workspace root",
     "pinned": "pinned",
     "pinLabel": "Pin this panel to the current folder",
-    "unpinLabel": "Follow the conversation again"
+    "unpinLabel": "Follow the conversation again",
+    "selected": "chosen here",
+    "conversationWorksIn": "This conversation works in {path}"
   },
   "members": {
     "title": "Members",

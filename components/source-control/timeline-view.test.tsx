@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { gitFileHistory, gitLog, gitRefs } from "@/lib/git/commands"
 import { TimelineView } from "./timeline-view"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
+import type { GitCommit, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
 const gitLogMock = gitLog as jest.Mock
 const gitFileHistoryMock = gitFileHistory as jest.Mock
@@ -37,10 +37,18 @@ beforeEach(() => {
   })
 })
 
+const headAt = (headOid: string) =>
+  act(() => useGitStore.setState({ status: { headOid } as unknown as GitStatus }))
+
+const pageOf = (prefix: string, from: number, count: number) =>
+  Array.from({ length: count }, (_, i) =>
+    commit(`${prefix}${`${from + i}`.padStart(7, "0")}`, `${prefix}${from + i}`)
+  )
+
 describe("TimelineView", () => {
   it("loads repo history when open", async () => {
     render(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath={null} />)
-    await waitFor(() => expect(gitLogMock).toHaveBeenCalledWith("/r", 50, 0))
+    await waitFor(() => expect(gitLogMock).toHaveBeenCalledWith("/r", 50, 0, undefined))
     expect(await screen.findByText("first")).toBeInTheDocument()
   })
 
@@ -55,7 +63,58 @@ describe("TimelineView", () => {
     act(() => useGitStore.getState().setTimelineScope("file"))
     render(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath="a.ts" />)
     expect(screen.getByTestId("timeline-tab-file")).toBeInTheDocument()
-    await waitFor(() => expect(gitFileHistoryMock).toHaveBeenCalledWith("/r", "a.ts", 50))
+    await waitFor(() =>
+      expect(gitFileHistoryMock).toHaveBeenCalledWith("/r", "a.ts", 50, {
+        skip: 0,
+        startRef: undefined,
+      })
+    )
+  })
+
+  it("pages through a file's history from the commit it started at", async () => {
+    headAt("head1")
+    act(() => useGitStore.getState().setTimelineScope("file"))
+    gitFileHistoryMock.mockImplementation(async (_root, _path, max, { skip }) =>
+      pageOf("f", 0, 120).slice(skip, skip + max)
+    )
+    render(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath="a.ts" />)
+    fireEvent.click(await screen.findByTestId("timeline-load-more"))
+    expect(await screen.findByText("f99")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(await screen.findByText("f119")).toBeInTheDocument()
+    expect(screen.queryByTestId("timeline-load-more")).not.toBeInTheDocument()
+    expect(gitFileHistoryMock).toHaveBeenLastCalledWith("/r", "a.ts", 50, {
+      skip: 100,
+      startRef: "head1",
+    })
+  })
+
+  it("never joins pages that start from different commits", async () => {
+    const histories: Record<string, GitCommit[]> = {
+      head1: pageOf("o", 0, 101),
+      head2: [commit("new00000", "newest"), ...pageOf("o", 0, 101)],
+    }
+    gitLogMock.mockImplementation(async (_root, max, skip, start) =>
+      histories[start].slice(skip, skip + max)
+    )
+    headAt("head1")
+    const view = render(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath={null} />)
+    fireEvent.click(await screen.findByTestId("timeline-load-more"))
+    expect(await screen.findByText("o99")).toBeInTheDocument()
+
+    // Closed, a commit is made, opened again.
+    view.rerender(
+      <TimelineView open={false} onOpenChange={() => {}} rootDir="/r" filePath={null} />
+    )
+    headAt("head2")
+    view.rerender(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath={null} />)
+    expect(await screen.findByText("newest")).toBeInTheDocument()
+    expect(screen.queryByText("o99")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(await screen.findByText("o98")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("timeline-load-more"))
+    expect(await screen.findByText("o100")).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^timeline-commit-/)).toHaveLength(102)
   })
 
   it("does not load when closed", () => {
@@ -147,14 +206,14 @@ describe("TimelineView", () => {
       .mockResolvedValueOnce(page)
       .mockRejectedValueOnce(new Error("network down"))
       .mockResolvedValueOnce([commit("zzzzzzz9", "older")])
+    headAt("head1")
     render(<TimelineView open onOpenChange={() => {}} rootDir="/r" filePath={null} />)
     fireEvent.click(await screen.findByTestId("timeline-load-more"))
     expect(await screen.findByTestId("timeline-more-error")).toHaveTextContent("network down")
     fireEvent.click(screen.getByTestId("timeline-more-error-retry"))
     expect(await screen.findByText("older")).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByTestId("timeline-more-error")).not.toBeInTheDocument())
-    // Paginated loads pin to the first page's HEAD commit so new commits don't shift offsets.
-    expect(gitLogMock).toHaveBeenCalledWith("/r", 50, 50, page[0].hash)
+    expect(gitLogMock).toHaveBeenLastCalledWith("/r", 50, 50, "head1")
   })
 
   it("ignores a late first-page response after rootDir switches without polluting the store", async () => {

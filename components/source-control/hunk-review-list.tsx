@@ -20,11 +20,12 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { diffReviewFileKey, useDiffReviewStore } from "@/stores/git/diff-review-store"
 import {
-  countUnmappedDecisions,
   hunkContentHash,
+  isWholeHunk,
   normalizeReviewKey,
   replayDecisions,
   selectAcceptedPatches,
+  unplacedDecisions,
   type HunkDecision,
 } from "@/lib/git/hunk-review"
 import { useAiDiffReview } from "@/hooks/git/use-ai-diff-review"
@@ -75,7 +76,7 @@ export function HunkReviewList({
   const [applying, setApplying] = useState(false)
   const setDecision = useDiffReviewStore((s) => s.setDecision)
   const setComment = useDiffReviewStore((s) => s.setComment)
-  const clearFile = useDiffReviewStore((s) => s.clearFile)
+  const dropDecisions = useDiffReviewStore((s) => s.dropDecisions)
   const clearAiFindings = useDiffReviewStore((s) => s.clearAiFindings)
   // Subscribe to this file's slice so decisions re-render on change.
   const reviewKey = normalizeReviewKey(change)
@@ -86,13 +87,10 @@ export function HunkReviewList({
 
   const remapped = useMemo(() => replayDecisions(stored ?? [], diff.hunks), [stored, diff.hunks])
   const hasAiFindings = useMemo(() => [...remapped.values()].some((d) => d.ai), [remapped])
-  const unmapped = useMemo(
-    () => countUnmappedDecisions(stored ?? [], diff.hunks),
-    [stored, diff.hunks]
-  )
+  const unplaced = useMemo(() => unplacedDecisions(stored ?? [], diff.hunks), [stored, diff.hunks])
   const acceptedCount = useMemo(
-    () => [...remapped.values()].filter((d) => d.decision === "accepted").length,
-    [remapped]
+    () => selectAcceptedPatches(diff.hunks, remapped).length,
+    [diff.hunks, remapped]
   )
 
   const handleDecision = useCallback(
@@ -124,13 +122,15 @@ export function HunkReviewList({
           return
         }
         appliedAny = true
+        // Only what was staged is done with. A rejection, a comment or an AI
+        // finding on another hunk is still about a change that is still there.
+        dropDecisions(rootDir, reviewKey, [hunkContentHash(hunk)])
       }
-      clearFile(rootDir, reviewKey)
       onInvalidate()
     } finally {
       setApplying(false)
     }
-  }, [diff.hunks, remapped, onStagePatch, clearFile, rootDir, reviewKey, onInvalidate])
+  }, [diff.hunks, remapped, onStagePatch, dropDecisions, rootDir, reviewKey, onInvalidate])
 
   if (diff.hunks.length === 0) return null
 
@@ -238,15 +238,49 @@ export function HunkReviewList({
               onReveal={onReveal}
               current={index === currentIndex}
               disabled={applying}
+              cut={!isWholeHunk(hunk)}
               density={density}
             />
           )
         })}
 
-        {unmapped > 0 && (
-          <p className="text-[11px] text-amber-600 dark:text-amber-400" data-testid="remap-notice">
-            {t("remapNotice", { count: unmapped })}
-          </p>
+        {unplaced.length > 0 && (
+          <div
+            className="space-y-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+            data-testid="remap-notice"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="min-w-0">{t("remapNotice", { count: unplaced.length })}</p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={cn(
+                  "h-5 shrink-0 px-1.5 text-[11px]",
+                  density === "touch" && "h-11 px-3"
+                )}
+                onClick={() =>
+                  dropDecisions(
+                    rootDir,
+                    reviewKey,
+                    unplaced.map((decision) => decision.hash)
+                  )
+                }
+                data-testid="remap-dismiss"
+              >
+                {t("remapDismiss")}
+              </Button>
+            </div>
+            <ul className="space-y-0.5">
+              {unplaced
+                .filter((decision) => decision.comment || decision.ai)
+                .map((decision) => (
+                  <li key={decision.hash} className="break-words whitespace-pre-wrap">
+                    {decision.comment || decision.ai?.note}
+                  </li>
+                ))}
+            </ul>
+          </div>
         )}
       </div>
 

@@ -1,4 +1,12 @@
-import { CheckIcon, MessageSquarePlusIcon, MinusIcon, Undo2Icon } from "lucide-react"
+import {
+  ArrowDownToLineIcon,
+  CheckIcon,
+  ListChecksIcon,
+  MessageSquarePlusIcon,
+  MinusIcon,
+  RotateCcwIcon,
+  Undo2Icon,
+} from "lucide-react"
 import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 import { HUNK_ACTION_ICON, hunkLineRange, sendHunkToChatAction } from "./hunk-actions"
 
@@ -20,9 +28,14 @@ describe("HUNK_ACTION_ICON", () => {
     expect(HUNK_ACTION_ICON).toEqual({
       stage: CheckIcon,
       unstage: MinusIcon,
+      lines: ListChecksIcon,
       discard: Undo2Icon,
       send: MessageSquarePlusIcon,
+      apply: ArrowDownToLineIcon,
+      revert: RotateCcwIcon,
     })
+    const glyphs = Object.values(HUNK_ACTION_ICON)
+    expect(new Set(glyphs).size).toBe(glyphs.length)
   })
 })
 

@@ -1,14 +1,15 @@
 /**
- * The direct actions on one hunk — Stage, Unstage, Discard, handing the change
- * to the chat, and the ledger's Apply and Revert (ADR-0267) — as the diff
- * viewer's change navigator and the hunk review list both offer them. One
- * definition, so the places that show them can never disagree on what an
- * action is called, how it looks, or what it does.
+ * The direct actions on one hunk — Stage, Unstage, either of them for chosen
+ * lines, Discard, handing the change to the chat, and the ledger's Apply and
+ * Revert (ADR-0267) — as the diff viewer's change navigator and the hunk review
+ * list both offer them. One definition, so the places that show them can never
+ * disagree on what an action is called, how it looks, or what it does.
  */
 
 import {
   ArrowDownToLineIcon,
   CheckIcon,
+  ListChecksIcon,
   MessageSquarePlusIcon,
   MinusIcon,
   RotateCcwIcon,
@@ -18,7 +19,7 @@ import type { GitHunk } from "@cognia/plugin-contract/types/git/index"
 
 export interface HunkAction {
   label: string
-  icon: "stage" | "unstage" | "discard" | "send" | "apply" | "revert"
+  icon: "stage" | "unstage" | "lines" | "discard" | "send" | "apply" | "revert"
   onClick: (hunk: GitHunk) => void
   /** Optional per-hunk visibility filter (e.g. Apply vs Revert per hunk state). */
   when?: (hunk: GitHunk) => boolean
@@ -28,6 +29,7 @@ export interface HunkAction {
 export const HUNK_ACTION_ICON = {
   stage: CheckIcon,
   unstage: MinusIcon,
+  lines: ListChecksIcon,
   discard: Undo2Icon,
   send: MessageSquarePlusIcon,
   apply: ArrowDownToLineIcon,

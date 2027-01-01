@@ -19,12 +19,12 @@ jest.mock("@tanstack/react-virtual", () => ({
   },
 }))
 
-import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react"
+import { act, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { ChangesView, ROW_MOTION_LIMIT } from "./changes-view"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
+import type { GitDiscardPreview, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 
 /** Tooltips need their provider, which the app mounts in its root layout. */
@@ -75,6 +75,11 @@ const status: GitStatus = {
   isMerging: true,
 }
 
+const previewOf = (paths: string[]): GitDiscardPreview => ({
+  expected: { branch: "main", head: "h" },
+  targets: paths.map((path) => ({ path, tracked: true, stamp: `stamp of ${path}` })),
+})
+
 function makeActions(): UseGitActionsResult {
   return {
     // The capability probe every action row consults before enabling itself.
@@ -82,8 +87,13 @@ function makeActions(): UseGitActionsResult {
     init: jest.fn().mockResolvedValue(undefined),
     stage: jest.fn().mockResolvedValue(undefined),
     unstage: jest.fn().mockResolvedValue(undefined),
-    discard: jest.fn().mockResolvedValue(undefined),
-    discardAll: jest.fn().mockResolvedValue(undefined),
+    discard: jest.fn().mockResolvedValue(null),
+    restoreDiscarded: jest.fn(),
+    dropRecovery: jest.fn(),
+    previewDiscard: jest.fn(async (paths?: string[]) => ({
+      error: null,
+      value: previewOf(paths ?? []),
+    })),
     commit: jest.fn().mockResolvedValue(undefined),
     checkout: jest.fn(),
     createBranch: jest.fn(),
@@ -92,6 +102,8 @@ function makeActions(): UseGitActionsResult {
     fetch: jest.fn(),
     pull: jest.fn(),
     push: jest.fn(),
+    pushTarget: jest.fn(),
+    stopOperation: jest.fn(),
     sync: jest.fn(),
     stashPush: jest.fn(),
     stashPop: jest.fn(),
@@ -99,7 +111,7 @@ function makeActions(): UseGitActionsResult {
     stashDrop: jest.fn(),
     resolveConflict: jest.fn(),
     merge: jest.fn(),
-    ignoreAdd: jest.fn().mockResolvedValue(undefined),
+    ignorePath: jest.fn().mockResolvedValue(undefined),
     mergeAbort: jest.fn(),
     remoteAdd: jest.fn().mockResolvedValue(undefined),
     remoteRemove: jest.fn().mockResolvedValue(undefined),
@@ -221,7 +233,7 @@ describe("ChangesView", () => {
     )
     fireEvent.contextMenu(screen.getByTestId("change-item-tmp.log"))
     fireEvent.click(await screen.findByTestId("gitignore-tmp.log"))
-    expect(actions.ignoreAdd).toHaveBeenCalledWith("tmp.log")
+    expect(actions.ignorePath).toHaveBeenCalledWith("tmp.log")
   })
 
   it("selects a file with the correct staged flag", () => {
@@ -288,29 +300,32 @@ describe("ChangesView", () => {
     const actions = makeActions()
     renderView(actions)
     fireEvent.click(screen.getByTestId("discard-work.ts"))
+    const confirm = await screen.findByTestId("discard-confirm-action")
+    await waitFor(() => expect(confirm).toBeEnabled())
     // Dialog intercepts — nothing discarded yet.
     expect(actions.discard).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByTestId("discard-confirm-action"))
-    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], undefined, "/r")
+    await act(async () => {
+      fireEvent.click(confirm)
+    })
+    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], {
+      confirmed: previewOf(["work.ts"]),
+      expectedRootDir: "/r",
+    })
   })
 
-  it("confirms before discarding all changes", async () => {
+  it("discards all of what is listed, and only that", async () => {
     setConfirmDiscard(true)
     const actions = makeActions()
     renderView(actions)
     fireEvent.click(screen.getByTestId("group-action-changes-discard-all"))
-    expect(actions.discardAll).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByTestId("discard-confirm-action"))
-    expect(actions.discardAll).toHaveBeenCalledWith(true, "/r")
-  })
-
-  it("discards immediately when the confirm pref is off", () => {
-    setConfirmDiscard(false)
-    const actions = makeActions()
-    renderView(actions)
-    fireEvent.click(screen.getByTestId("discard-work.ts"))
-    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], undefined, "/r")
-    expect(screen.queryByTestId("discard-confirm")).not.toBeInTheDocument()
+    const confirm = await screen.findByTestId("discard-confirm-action")
+    await waitFor(() => expect(confirm).toBeEnabled())
+    await act(async () => {
+      fireEvent.click(confirm)
+    })
+    // By name: a file this view hides, or one written since, is not among them.
+    expect(actions.previewDiscard).toHaveBeenCalledWith(["work.ts"])
+    expect(actions.discard).toHaveBeenCalledWith(["work.ts"], expect.anything())
   })
 
   it("sends both old and new paths when unstaging a renamed file", () => {
@@ -416,9 +431,11 @@ describe("ChangesView", () => {
       await chooseMenuAction(path, "View File History")
       await chooseMenuAction(path, "View Blame")
     }
-    await chooseMenuAction("staged.ts", "Restore (to HEAD)")
-    fireEvent.keyDown(document, { key: "Escape" })
-    await chooseMenuAction("work.ts", "Restore (to HEAD)")
+    for (const path of ["staged.ts", "work.ts"]) {
+      fireEvent.contextMenu(screen.getByTestId(`change-item-${path}`))
+      fireEvent.click(await screen.findByTestId(`restore-${path}`))
+      fireEvent.keyDown(document, { key: "Escape" })
+    }
 
     expect(actions.unstage).toHaveBeenCalledWith(["staged.ts"])
     expect(actions.stage).toHaveBeenCalledWith(["work.ts"])
@@ -426,7 +443,10 @@ describe("ChangesView", () => {
     expect(writeText).toHaveBeenCalledTimes(3)
     expect(onViewHistory).toHaveBeenCalledTimes(3)
     expect(onViewBlame).toHaveBeenCalledTimes(3)
-    expect(onRestore).toHaveBeenCalledTimes(2)
+    expect(onRestore.mock.calls).toEqual([
+      ["staged.ts", true],
+      ["work.ts", false],
+    ])
   })
 
   it("removes or disables unavailable file mutations", () => {

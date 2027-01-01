@@ -14,13 +14,19 @@
  * the platform's commit chord. While a message streams in it is shown in the
  * box, read-only, with a Stop control in place of Generate.
  *
+ * A commit is one flow bound to what was on screen when it was started: the
+ * repository, the branch and commit it goes on top of, the files it stages and,
+ * for an amend, the commit it replaces. The flow marks the repository as
+ * committing from the first step to the last, so a second commit cannot start
+ * in between, and only what it committed itself is pushed afterwards.
+ *
  * `compact` is the dock review's footer: the message box is one line until
  * it is focused or holds a message, so the list above keeps its height, and
  * `density="touch"` sizes every control for a finger (and the text at 16px,
  * which keeps iOS from zooming into the field).
  */
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -53,16 +59,26 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Spinner } from "@/components/ui/spinner"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useAiCommitMessage } from "@/hooks/git/use-ai-commit-message"
+import { useGitRead } from "@/hooks/git/use-git-read"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useCommandHistory, handleHistoryArrowKey } from "@/hooks/use-command-history"
 import { GIT_DEFAULTS, useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { collectPaths } from "@/lib/git/change-paths"
+import { gitLog } from "@/lib/git/commands"
+import { expectedHead } from "@/lib/git/expectation"
 import type { PostCommitAction } from "@/lib/git/panel-prefs"
 import { openBranchPullRequest, pullRequestTextOf } from "@/lib/scm/pull-request"
 import { openExternal } from "@/lib/tauri/opener"
 import { formatKeybinding, toAriaKeyShortcuts } from "@/lib/shortcuts/utils"
 import { cn } from "@/lib/utils"
-import { DEFAULT_GIT_SETTINGS } from "@cognia/plugin-contract/types/git/index"
+import {
+  DEFAULT_GIT_SETTINGS,
+  type GitFileChange,
+  type GitHeadExpectation,
+  type GitPushTarget,
+  type GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
 import { GitIdentityDialog } from "./git-identity-dialog"
 
 /** The chord that commits from the message box, in the stored-chord form. */
@@ -71,9 +87,28 @@ const COMMIT_SHORTCUT = "Ctrl+Enter"
 /** What follows a commit: the configured post-commit action, or a pull request. */
 type CommitFollowUp = PostCommitAction | "pull-request"
 
+/** One press of Commit: everything it goes by, fixed when it was pressed. */
+interface CommitAttempt {
+  message: string
+  amend: boolean
+  signoff: boolean
+  expected: GitHeadExpectation | undefined
+  branch: string | null
+  hasUpstream: boolean
+  /** Staged first; empty when the index is committed as it is. */
+  stagePaths: string[]
+  followUp: CommitFollowUp
+}
+
 interface CommitBoxProps {
   rootDir: string
-  stagedCount: number
+  /** The whole repository's status: a commit takes the whole index. */
+  status: GitStatus
+  /**
+   * The unstaged changes the surface lists, when it lists only some of them.
+   * Smart commit stages these and leaves the rest alone.
+   */
+  listedChanges?: readonly GitFileChange[]
   committing: boolean
   /** One line until focused or filled (the dock review's footer). */
   compact?: boolean
@@ -86,7 +121,8 @@ interface CommitBoxProps {
 
 export function CommitBox({
   rootDir,
-  stagedCount,
+  status,
+  listedChanges = status.changes,
   committing,
   actions,
   compact = false,
@@ -99,11 +135,23 @@ export function CommitBox({
   const draft = useGitStore((s) => s.commitDraft[rootDir] ?? "")
   const collapsed = compact && !focused && draft === ""
   const setCommitDraft = useGitStore((s) => s.setCommitDraft)
-  const amend = useGitStore((s) => s.commitAmend)
+  const amendTarget = useGitStore((s) =>
+    s.amendTarget?.rootDir === rootDir ? s.amendTarget : null
+  )
+  const amend = amendTarget !== null
   const setAmend = useGitStore((s) => s.setAmend)
+  const amendOid = amendTarget?.head ?? null
+  const amended = useGitRead(
+    `${rootDir}\u0000${amendOid ?? ""}`,
+    () => gitLog(rootDir, 1, 0, amendOid ?? undefined),
+    { enabled: amendOid !== null }
+  )
   const [signoff, setSignoff] = useState(false)
-  const [identityOpen, setIdentityOpen] = useState(false)
-  const pendingPostCommit = useRef<CommitFollowUp | undefined>(undefined)
+  /** A commit waiting for a name and email, in the repository it was made in. */
+  const [identityRetry, setIdentityRetry] = useState<{
+    rootDir: string
+    run: () => void
+  } | null>(null)
   const aiEnabled = useSettingsStore(
     (s) =>
       s.settings?.gitSettings?.commitMessageAI?.enabled ??
@@ -111,10 +159,13 @@ export function CommitBox({
   )
   const ai = useAiCommitMessage(rootDir)
   const { prefs } = useSourceControlPrefs()
-  const unstagedCount = useGitStore((s) => s.status?.changes.length ?? 0)
+  const stagedCount = status.staged.length
+  const unstagedCount = listedChanges.length
+  const listsPart = unstagedCount < status.changes.length
   // Smart commit (VSCode parity): when nothing is staged but there are
-  // working-tree changes, the primary Commit stages them all first.
-  const smartWillStage = prefs.smartCommit && stagedCount === 0 && unstagedCount > 0
+  // working-tree changes, the primary Commit stages them all first. An amend
+  // never does: "nothing staged" there means rewording the commit.
+  const smartWillStage = prefs.smartCommit && !amend && stagedCount === 0 && unstagedCount > 0
   // ↑/↓ recall of prior commit messages for THIS repo (multi-line aware: the
   // arrows only step history on the first/last line, leaving normal caret
   // movement inside a multi-line message intact). Persisted per repo root.
@@ -125,29 +176,30 @@ export function CommitBox({
     (draft.trim().length > 0 || amend) &&
     (stagedCount > 0 || amend || smartWillStage) &&
     !committing &&
+    !ai.generating &&
     can("git_commit") &&
     (!smartWillStage || can("git_stage"))
 
-  // Open (or find) the pull request for the branch just pushed. Its failures
-  // are the person's to read: the commit and the push already happened.
+  // Open (or find) the pull request for what was just pushed. Its failures are
+  // the person's to read: the commit and the push already happened.
   const pullRequestSessionId = openPullRequest?.sessionId
   const proposeBranch = useCallback(
-    async (message: string) => {
-      const branch = useGitStore.getState().status?.branch
-      if (!branch) {
-        toast.error(t("commit.pullRequest.detached"))
-        return
-      }
+    async (message: string, branch: string, pushed: GitPushTarget) => {
       try {
         const result = await openBranchPullRequest({
           repoPath: rootDir,
-          branch,
+          pushed,
           ...pullRequestTextOf(message),
           surface: "commit-box",
           ...(pullRequestSessionId ? { sessionId: pullRequestSessionId } : {}),
         })
         if (result.outcome === "refused") {
-          toast.error(t(`commit.pullRequest.refused.${result.reason}`, { branch }))
+          toast.error(
+            t(`commit.pullRequest.refused.${result.reason}`, {
+              branch,
+              number: result.opened?.number ?? 0,
+            })
+          )
           return
         }
         const { url, number } = result.pullRequest
@@ -165,71 +217,80 @@ export function CommitBox({
     [pullRequestSessionId, rootDir, t]
   )
 
-  const doCommit = useCallback(
-    async (afterOverride?: CommitFollowUp, retryAfterIdentity = false) => {
-      if (!canCommit) return
-      if (!retryAfterIdentity) history.record(draft)
-      if (smartWillStage && !retryAfterIdentity) {
-        // Read the paths fresh so this callback needn't depend on a new array
-        // each render.
-        const paths = useGitStore.getState().status?.changes.map((c) => c.path) ?? []
-        if (paths.length > 0) {
-          const stageFailure = await actions.stage(paths)
-          if (stageFailure) return
+  const runCommit = useCallback(
+    async (attempt: CommitAttempt): Promise<"identityRequired" | undefined> => {
+      const store = useGitStore.getState()
+      if (store.running.some((entry) => entry.op === "commit" && entry.rootDir === rootDir)) return
+      const finish = store.beginOp("commit", rootDir)
+      try {
+        if (attempt.stagePaths.length > 0 && (await actions.stage(attempt.stagePaths))) return
+        const { message, amend, signoff, expected, branch } = attempt
+        const { value: sha, error } = await actions.commit(message, { amend, signoff, expected })
+        if (error) {
+          return error.kind === "identityRequired" ? "identityRequired" : undefined
         }
-      }
-      const failure = await actions.commit(draft, { amend, signoff })
-      if (failure?.kind === "identityRequired") {
-        pendingPostCommit.current = afterOverride
-        setIdentityOpen(true)
-        return
-      }
-      if (failure) return
-      setCommitDraft(rootDir, "")
-      setAmend(false)
-      // The default button chains the configured post-commit action; the split
-      // menu items pass an explicit override.
-      const after = afterOverride ?? prefs.postCommit
-      const hasUpstream = useGitStore.getState().status?.upstream != null
-      if (after === "push") {
-        // Preserve an existing tracking target (which may not be `origin`).
-        // `--set-upstream` is only a publish operation for a new branch.
-        if (hasUpstream) await actions.push()
-        else await actions.push({ setUpstream: true })
-      } else if (after === "sync") {
-        // A new branch cannot pull/sync until it has an upstream; publishing it
-        // already leaves local and remote synchronized.
-        if (hasUpstream) await actions.sync()
-        else await actions.push({ setUpstream: true })
-      } else if (after === "pull-request") {
-        const pushFailure = hasUpstream
-          ? await actions.push()
-          : await actions.push({ setUpstream: true })
-        if (!pushFailure) await proposeBranch(draft)
+        // Whatever was typed while this one was under way is the next message.
+        const { commitDraft, amendTarget } = useGitStore.getState()
+        if (commitDraft[rootDir] === message) setCommitDraft(rootDir, "")
+        if (amendTarget?.rootDir === rootDir) setAmend(false)
+
+        if (attempt.followUp === "none") return
+        if (attempt.followUp === "sync" && attempt.hasUpstream) {
+          await actions.sync()
+          return
+        }
+        if (branch === null) {
+          toast.error(t("commit.detachedPush"))
+          return
+        }
+        // An existing tracking target may not be `origin`, so only a branch
+        // that has none is published; that also leaves it synchronized.
+        const pushed = await actions.push({
+          branch,
+          source: sha,
+          ...(attempt.hasUpstream ? {} : { setUpstream: true }),
+        })
+        if (attempt.followUp === "pull-request" && pushed.value) {
+          await proposeBranch(message, branch, pushed.value.target)
+        }
+      } finally {
+        finish()
       }
     },
-    [
-      proposeBranch,
-      canCommit,
-      actions,
-      draft,
+    [actions, proposeBranch, rootDir, setAmend, setCommitDraft, t]
+  )
+
+  function submit(attempt: CommitAttempt) {
+    void runCommit(attempt).then((stopped) => {
+      if (!stopped) return
+      // What was to be staged already is.
+      setIdentityRetry({ rootDir, run: () => submit({ ...attempt, stagePaths: [] }) })
+    })
+  }
+
+  const doCommit = (followUp: CommitFollowUp = prefs.postCommit) => {
+    if (!canCommit) return
+    history.record(draft)
+    submit({
+      message: draft,
       amend,
       signoff,
-      setCommitDraft,
-      rootDir,
-      setAmend,
-      history,
-      smartWillStage,
-      prefs.postCommit,
-    ]
-  )
+      expected: amendTarget
+        ? { branch: amendTarget.branch, head: amendTarget.head }
+        : expectedHead(status),
+      branch: status.branch,
+      hasUpstream: status.upstream !== null,
+      stagePaths: smartWillStage ? collectPaths(listedChanges) : [],
+      followUp,
+    })
+  }
 
   // The label says what a click will commit: a count, "all" when smart commit
   // is about to stage the working tree, or an amend.
   const commitLabel = amend
     ? t("commit.amend")
     : smartWillStage
-      ? t("commit.commitAll", { count: unstagedCount })
+      ? t(listsPart ? "commit.commitListed" : "commit.commitAll", { count: unstagedCount })
       : stagedCount > 0
         ? t("commit.commitCount", { count: stagedCount })
         : t("commit.commit")
@@ -297,6 +358,18 @@ export function CommitBox({
 
   return (
     <div className="flex flex-col gap-2 p-2" data-testid="commit-box">
+      {amendOid ? (
+        <p
+          className="truncate px-1 text-xs text-muted-foreground"
+          title={amended.data?.[0]?.summary}
+          data-testid="commit-amend-target"
+        >
+          {t("commit.amending", {
+            sha: amendOid.slice(0, 7),
+            subject: amended.data?.[0]?.summary ?? "",
+          })}
+        </p>
+      ) : null}
       <InputGroup
         className={cn(
           "bg-background",
@@ -314,15 +387,16 @@ export function CommitBox({
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault()
-              void doCommit()
+              doCommit()
               return
             }
+            if (ai.generating) return
             handleHistoryArrowKey(e, history, (v) => setCommitDraft(rootDir, v))
           }}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           rows={collapsed ? 1 : GIT_DEFAULTS.commitBoxRows}
-          placeholder={t("commit.placeholder")}
+          placeholder={t(amend ? "commit.amendPlaceholder" : "commit.placeholder")}
           aria-label={t("commit.messageLabel")}
           aria-keyshortcuts={toAriaKeyShortcuts(COMMIT_SHORTCUT)}
           aria-busy={ai.generating || undefined}
@@ -368,8 +442,8 @@ export function CommitBox({
         <Button
           className={cn("min-w-0 flex-1 gap-1.5", touch && "h-11")}
           size="sm"
-          disabled={!canCommit || ai.generating}
-          onClick={() => void doCommit()}
+          disabled={!canCommit}
+          onClick={() => doCommit()}
           data-testid="commit-button"
         >
           {committing ? <Spinner className="size-3.5" /> : <CheckIcon className="size-3.5" />}
@@ -393,7 +467,7 @@ export function CommitBox({
           <DropdownMenuContent align="end" className="w-52">
             <DropdownMenuItem
               disabled={!canCommit || !can("git_push")}
-              onSelect={() => void doCommit("push")}
+              onSelect={() => doCommit("push")}
               data-testid="commit-and-push"
             >
               <ArrowUpFromLineIcon className="size-3.5" />
@@ -401,7 +475,7 @@ export function CommitBox({
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!canCommit || !can("git_sync")}
-              onSelect={() => void doCommit("sync")}
+              onSelect={() => doCommit("sync")}
               data-testid="commit-and-sync"
             >
               <RefreshCwIcon className="size-3.5" />
@@ -410,7 +484,7 @@ export function CommitBox({
             {openPullRequest ? (
               <DropdownMenuItem
                 disabled={!canCommit || amend || !can("git_push")}
-                onSelect={() => void doCommit("pull-request")}
+                onSelect={() => doCommit("pull-request")}
                 data-testid="commit-and-pull-request"
               >
                 <GitPullRequestIcon className="size-3.5" />
@@ -420,6 +494,7 @@ export function CommitBox({
             <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
               checked={amend}
+              disabled={!status.headOid}
               onCheckedChange={setAmend}
               data-testid="commit-amend-toggle"
             >
@@ -436,10 +511,15 @@ export function CommitBox({
         </DropdownMenu>
       </ButtonGroup>
       <GitIdentityDialog
-        open={identityOpen}
-        repoPath={rootDir}
-        onOpenChange={setIdentityOpen}
-        onSaved={() => doCommit(pendingPostCommit.current, true)}
+        open={identityRetry !== null}
+        repoPath={identityRetry?.rootDir ?? rootDir}
+        onOpenChange={(open) => {
+          if (!open) setIdentityRetry(null)
+        }}
+        onSaved={() => {
+          // The dialog closes on the saved identity; the commit reports itself.
+          identityRetry?.run()
+        }}
       />
     </div>
   )

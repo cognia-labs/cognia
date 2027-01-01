@@ -6,6 +6,8 @@
  *  - `SequencerBanner`: a merge, rebase, cherry-pick or revert stopped
  *    half-way. Continue and Abort are the only ways out, so they live on the
  *    strip itself rather than in a menu.
+ *  - `NetworkOperationBanner`: a fetch, pull, push or sync that is taking a
+ *    while. Says how far Git has got and offers to stop it.
  *  - `StaleStatusBanner`: a refresh failed while an earlier snapshot is still
  *    on screen. The list below is honest about being old, with a retry.
  *  - `WriteUnavailableBanner`: this device can read the repository but not
@@ -20,6 +22,7 @@
  * down by a full row in one frame; under reduced motion they snap.
  */
 
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion } from "motion/react"
 import { AlertTriangleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
@@ -28,8 +31,10 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { mobileTransition, useReducedMotionTransition } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
+import { gitOperationStatus } from "@/lib/git/commands"
+import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitStore } from "@/stores/git/git-store"
-import type { GitOperationKind } from "@cognia/plugin-contract/types/git/index"
+import type { GitOperationKind, GitOperationStatus } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 
@@ -101,6 +106,114 @@ export function SequencerBanner({ operation, actions, density = "compact" }: Seq
             data-testid="sequencer-abort"
           >
             {t("sequencer.abort")}
+          </Button>
+        </AlertDescription>
+      </Alert>
+    </Reveal>
+  )
+}
+
+const NETWORK_OPS = ["sync", "pull", "push", "fetch"] as const
+type NetworkOp = (typeof NETWORK_OPS)[number]
+
+/** What Git says it is counting, as the key of our own word for it. */
+const ACTIVITY_KEYS: Readonly<Record<string, string>> = {
+  "Enumerating objects": "enumerating",
+  "Counting objects": "counting",
+  "Compressing objects": "compressing",
+  "Writing objects": "writing",
+  "Receiving objects": "receiving",
+  "Resolving deltas": "resolving",
+  "Updating files": "updating",
+}
+
+/** Shorter than this, an operation is over before anybody could read about it. */
+const NETWORK_BANNER_DELAY_MS = 800
+const PROGRESS_POLL_MS = 1_000
+
+export function NetworkOperationBanner({
+  actions,
+  density = "compact",
+}: {
+  actions: Pick<UseGitActionsResult, "stopOperation"> & Partial<Pick<UseGitActionsResult, "can">>
+  density?: Density
+}) {
+  const t = useTranslations("sourceControl")
+  const entry = useGitStore((s) =>
+    s.running.find(
+      (running) =>
+        running.rootDir === s.rootDir && (NETWORK_OPS as readonly string[]).includes(running.op)
+    )
+  )
+  const id = entry?.id ?? null
+  const rootDir = entry?.rootDir ?? null
+  const visible = useDeferredLoading(entry !== undefined, {
+    key: id,
+    delayMs: NETWORK_BANNER_DELAY_MS,
+    minDisplayMs: 0,
+  })
+  const [seen, setSeen] = useState<{ id: string; status: GitOperationStatus } | null>(null)
+  const [stopped, setStopped] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!visible || !id || !rootDir) return
+    let active = true
+    const read = async () => {
+      // Progress is a courtesy: a read of it that fails says nothing about the
+      // operation, which reports its own end.
+      const status = await gitOperationStatus(rootDir, id).catch(() => null)
+      if (active && status) setSeen({ id, status })
+    }
+    void read()
+    const timer = window.setInterval(() => void read(), PROGRESS_POLL_MS)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [id, rootDir, visible])
+
+  const touch = density === "touch"
+  const status = seen?.id === id ? seen.status : null
+  const stopping = id !== null && (stopped === id || status?.stopping === true)
+  const activity = status?.activity ? ACTIVITY_KEYS[status.activity] : undefined
+  const can = actions.can ?? (() => true)
+
+  return (
+    <Reveal show={visible && entry !== undefined} id="network">
+      <Alert
+        role="status"
+        className={cn("rounded-none border-x-0 border-t-0 px-3", touch ? "py-2" : "py-1.5")}
+        data-testid="sc-network-banner"
+      >
+        <Spinner className="size-3.5" />
+        <AlertDescription className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="min-w-0 flex-1 truncate">
+            {entry ? t(`sync.running.${entry.op as NetworkOp}`) : null}
+            {activity && status?.percent != null ? (
+              <span
+                className="ml-2 tabular-nums text-muted-foreground"
+                data-testid="sc-network-progress"
+              >
+                {t("sync.progress", {
+                  activity: t(`sync.activity.${activity}` as never),
+                  percent: status.percent,
+                })}
+              </span>
+            ) : null}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn("shrink-0 px-2 text-xs", touch ? "h-9" : "h-6")}
+            disabled={stopping || !can("git_operation_cancel")}
+            onClick={() => {
+              if (!id) return
+              setStopped(id)
+              void actions.stopOperation(id)
+            }}
+            data-testid="sc-network-stop"
+          >
+            {t(stopping ? "sync.stopping" : "sync.stop")}
           </Button>
         </AlertDescription>
       </Alert>

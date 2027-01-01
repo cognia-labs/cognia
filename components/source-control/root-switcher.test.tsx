@@ -28,6 +28,17 @@ describe("RootSwitcher", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("offers the way back when the panel shows a repository that is not listed", async () => {
+    const user = userEvent.setup()
+    projectRoots = [{ id: "r1", path: "/repo/a", isPrimary: true }]
+    gitRootDir = "/elsewhere/worktree-b"
+    render(<RootSwitcher />)
+    expect(screen.getByTestId("root-switcher")).toHaveTextContent("worktree-b")
+    await user.click(screen.getByTestId("root-switcher"))
+    await user.click(await screen.findByTestId("root-option-r1"))
+    expect(setRootDir).toHaveBeenCalledWith("/repo/a")
+  })
+
   it("renders nothing for a rootless workspace", () => {
     projectRoots = []
     const { container } = render(<RootSwitcher />)
@@ -118,6 +129,15 @@ describe("RootSwitcher", () => {
     )
 
     expect(screen.getByTestId("root-switcher")).toHaveTextContent("Resource API")
+  })
+
+  it("keeps a worktree of a remote workspace under that workspace's name", () => {
+    const remoteWorkspaces = [
+      { workspaceId: "a", displayName: "Alpha", repositoryState: { isRepo: true, rootDir: "" } },
+    ] as never
+    gitRootDir = gitTargetFromRemote("a", "worktrees/topic")
+    render(<RootSwitcher remoteWorkspaces={remoteWorkspaces} />)
+    expect(screen.getByTestId("root-switcher")).toHaveTextContent("Alpha")
   })
 
   it("switches among opaque remote workspaces without exposing paths", async () => {

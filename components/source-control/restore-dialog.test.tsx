@@ -7,6 +7,9 @@ jest.mock("@/lib/git/commands", () => ({
   gitRefs: (rp: string) => gitRefs(rp),
 }))
 
+const WORKTREE = { path: "a.ts", staged: false }
+const STAGED = { path: "a.ts", staged: true }
+
 function makeActions() {
   return { restore: jest.fn().mockResolvedValue(undefined) }
 }
@@ -22,14 +25,19 @@ beforeEach(() => {
 describe("RestoreDialog", () => {
   it("stays closed when path is null", () => {
     render(
-      <RestoreDialog rootDir="/r" path={null} onOpenChange={() => {}} actions={makeActions()} />
+      <RestoreDialog rootDir="/r" target={null} onOpenChange={() => {}} actions={makeActions()} />
     )
     expect(screen.queryByTestId("restore-dialog")).not.toBeInTheDocument()
   })
 
   it("opens for a path and loads source refs", async () => {
     render(
-      <RestoreDialog rootDir="/r" path="a.ts" onOpenChange={() => {}} actions={makeActions()} />
+      <RestoreDialog
+        rootDir="/r"
+        target={WORKTREE}
+        onOpenChange={() => {}}
+        actions={makeActions()}
+      />
     )
     expect(await screen.findByTestId("restore-dialog")).toBeInTheDocument()
     await waitFor(() => expect(gitRefs).toHaveBeenCalledWith("/r"))
@@ -37,32 +45,83 @@ describe("RestoreDialog", () => {
 
   it("restores from HEAD by default", async () => {
     const actions = makeActions()
-    render(<RestoreDialog rootDir="/r" path="a.ts" onOpenChange={() => {}} actions={actions} />)
+    render(
+      <RestoreDialog rootDir="/r" target={WORKTREE} onOpenChange={() => {}} actions={actions} />
+    )
     await screen.findByTestId("restore-dialog")
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD", "/r")
+    expect(actions.restore).toHaveBeenCalledWith(
+      ["a.ts"],
+      { staged: false, worktree: true, source: "HEAD" },
+      "/r"
+    )
+  })
+
+  it("opened from a staged row, replaces the staged copy and not the file on disk", async () => {
+    const actions = makeActions()
+    render(<RestoreDialog rootDir="/r" target={STAGED} onOpenChange={() => {}} actions={actions} />)
+    expect(await screen.findByTestId("restore-layer-index")).toBeChecked()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("restore-confirm"))
+    })
+    expect(actions.restore).toHaveBeenCalledWith(
+      ["a.ts"],
+      { staged: true, worktree: false, source: "HEAD" },
+      "/r"
+    )
+  })
+
+  it("replaces both copies only when asked to", async () => {
+    const actions = makeActions()
+    render(<RestoreDialog rootDir="/r" target={STAGED} onOpenChange={() => {}} actions={actions} />)
+    fireEvent.click(await screen.findByTestId("restore-layer-both"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("restore-confirm"))
+    })
+    expect(actions.restore).toHaveBeenCalledWith(
+      ["a.ts"],
+      { staged: true, worktree: true, source: "HEAD" },
+      "/r"
+    )
+  })
+
+  it("starts over for the next file", async () => {
+    const props = { rootDir: "/r", onOpenChange: () => {}, actions: makeActions() }
+    const { rerender } = render(<RestoreDialog {...props} target={STAGED} />)
+    fireEvent.click(await screen.findByTestId("restore-layer-both"))
+    rerender(<RestoreDialog {...props} target={null} />)
+    rerender(<RestoreDialog {...props} target={WORKTREE} />)
+    expect(await screen.findByTestId("restore-layer-worktree")).toBeChecked()
   })
 
   it("restores from a chosen source ref", async () => {
     const actions = makeActions()
-    render(<RestoreDialog rootDir="/r" path="a.ts" onOpenChange={() => {}} actions={actions} />)
+    render(
+      <RestoreDialog rootDir="/r" target={WORKTREE} onOpenChange={() => {}} actions={actions} />
+    )
     await screen.findByTestId("restore-dialog")
     fireEvent.change(screen.getByTestId("restore-source-input"), { target: { value: "v1" } })
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "v1", "/r")
+    expect(actions.restore).toHaveBeenCalledWith(
+      ["a.ts"],
+      { staged: false, worktree: true, source: "v1" },
+      "/r"
+    )
   })
 
   it("closes if the active repository changes while the restore dialog is open", async () => {
     const actions = makeActions()
     const { rerender } = render(
-      <RestoreDialog rootDir="/r1" path="a.ts" onOpenChange={() => {}} actions={actions} />
+      <RestoreDialog rootDir="/r1" target={WORKTREE} onOpenChange={() => {}} actions={actions} />
     )
     expect(await screen.findByTestId("restore-dialog")).toBeInTheDocument()
-    rerender(<RestoreDialog rootDir="/r2" path="a.ts" onOpenChange={() => {}} actions={actions} />)
+    rerender(
+      <RestoreDialog rootDir="/r2" target={WORKTREE} onOpenChange={() => {}} actions={actions} />
+    )
     expect(screen.queryByTestId("restore-dialog")).not.toBeInTheDocument()
     expect(actions.restore).not.toHaveBeenCalled()
   })
@@ -70,7 +129,12 @@ describe("RestoreDialog", () => {
   it("closes after a successful restore", async () => {
     const onOpenChange = jest.fn()
     render(
-      <RestoreDialog rootDir="/r" path="a.ts" onOpenChange={onOpenChange} actions={makeActions()} />
+      <RestoreDialog
+        rootDir="/r"
+        target={WORKTREE}
+        onOpenChange={onOpenChange}
+        actions={makeActions()}
+      />
     )
     await screen.findByTestId("restore-dialog")
     await act(async () => {
@@ -83,7 +147,9 @@ describe("RestoreDialog", () => {
     const actions = makeActions()
     actions.restore.mockResolvedValue({ kind: "notFound", detail: "unknown revision" })
     const onOpenChange = jest.fn()
-    render(<RestoreDialog rootDir="/r" path="a.ts" onOpenChange={onOpenChange} actions={actions} />)
+    render(
+      <RestoreDialog rootDir="/r" target={WORKTREE} onOpenChange={onOpenChange} actions={actions} />
+    )
     await screen.findByTestId("restore-dialog")
 
     await act(async () => {
@@ -98,7 +164,7 @@ describe("RestoreDialog", () => {
     render(
       <RestoreDialog
         rootDir="/r"
-        path="a.ts"
+        target={WORKTREE}
         onOpenChange={() => {}}
         actions={{ ...makeActions(), can: () => false }}
       />
@@ -109,11 +175,17 @@ describe("RestoreDialog", () => {
   it("keeps restore usable when the ref suggestions fail, and says so", async () => {
     gitRefs.mockRejectedValueOnce(new Error("refs unavailable"))
     const actions = makeActions()
-    render(<RestoreDialog rootDir="/r" path="a.ts" onOpenChange={() => {}} actions={actions} />)
+    render(
+      <RestoreDialog rootDir="/r" target={WORKTREE} onOpenChange={() => {}} actions={actions} />
+    )
     expect(await screen.findByTestId("restore-refs-error")).toHaveTextContent("refs unavailable")
     await act(async () => {
       fireEvent.click(screen.getByTestId("restore-confirm"))
     })
-    expect(actions.restore).toHaveBeenCalledWith(["a.ts"], false, "HEAD", "/r")
+    expect(actions.restore).toHaveBeenCalledWith(
+      ["a.ts"],
+      { staged: false, worktree: true, source: "HEAD" },
+      "/r"
+    )
   })
 })

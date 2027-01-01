@@ -4,6 +4,17 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { CommitBox } from "./commit-box"
 import { useGitStore } from "@/stores/git/git-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import type {
+  GitFileChange,
+  GitPushTarget,
+  GitStatus,
+} from "@cognia/plugin-contract/types/git/index"
+
+const mockLog = jest.fn()
+jest.mock("@/lib/git/commands", () => ({
+  ...jest.requireActual("@/lib/git/commands"),
+  gitLog: (...args: unknown[]) => mockLog(...args),
+}))
 
 /** Tooltips need their provider, which the app mounts in its root layout. */
 const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
@@ -47,12 +58,49 @@ jest.mock("@/lib/tauri/opener", () => ({
 
 function makeActions() {
   return {
-    commit: jest.fn().mockResolvedValue(undefined),
-    push: jest.fn().mockResolvedValue(undefined),
-    sync: jest.fn().mockResolvedValue(undefined),
-    stage: jest.fn().mockResolvedValue(undefined),
+    commit: jest.fn().mockResolvedValue({ error: null, value: COMMITTED }),
+    push: jest.fn().mockResolvedValue({ error: null, value: { target: PUSHED, upToDate: false } }),
+    sync: jest.fn().mockResolvedValue(null),
+    stage: jest.fn().mockResolvedValue(null),
   }
 }
+
+const HEAD = "a".repeat(40)
+const COMMITTED = "b".repeat(40)
+const PUSHED: GitPushTarget = {
+  remote: "origin",
+  url: "https://github.com/o/n.git",
+  remoteId: "id",
+  branch: "main",
+  sourceOid: COMMITTED,
+  targetRef: "refs/heads/main",
+  remoteOid: HEAD,
+}
+
+function change(path: string, over: Partial<GitFileChange> = {}): GitFileChange {
+  return { path, origPath: null, status: "modified", staged: false, group: "changes", ...over }
+}
+
+/** A repository with `staged` files in the index, on `main` at {@link HEAD}. */
+function repoStatus(staged = 0, over: Partial<GitStatus> = {}): GitStatus {
+  return {
+    branch: "main",
+    headOid: HEAD,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    staged: Array.from({ length: staged }, (_, index) =>
+      change(`staged-${index}.ts`, { staged: true, group: "staged" })
+    ),
+    changes: [],
+    merge: [],
+    isRebasing: false,
+    isMerging: false,
+    ...over,
+  }
+}
+
+const ON_HEAD = { branch: "main", head: HEAD }
 
 function setAiEnabled(enabled: boolean) {
   act(() => {
@@ -75,26 +123,14 @@ function setPanelPrefs(panel: Record<string, unknown>) {
   })
 }
 
-function statusWithUpstream(upstream: string | null) {
-  return {
-    branch: "main",
-    upstream,
-    ahead: 0,
-    behind: 0,
-    staged: [],
-    changes: [],
-    merge: [],
-    isRebasing: false,
-    isMerging: false,
-  } as never
-}
-
 beforeEach(() => {
   jest.clearAllMocks()
+  mockLog.mockResolvedValue([{ summary: "feat: the last one" }])
   mockAi = { generating: false, preview: "", agentName: null }
   window.localStorage.clear()
   act(() => {
-    useGitStore.setState({ commitDraft: {}, commitAmend: false, status: null })
+    useGitStore.getState().reset()
+    useGitStore.setState({ rootDir: "/r", commitDraft: {}, status: repoStatus() })
   })
   setAiEnabled(false)
 })
@@ -102,7 +138,13 @@ beforeEach(() => {
 describe("CommitBox", () => {
   it("stays one line in compact mode until focused or filled", () => {
     render(
-      <CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} compact />
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(1)}
+        committing={false}
+        actions={makeActions()}
+        compact
+      />
     )
     const box = screen.getByTestId("commit-message")
     expect(box).toHaveAttribute("data-expanded", "false")
@@ -116,7 +158,9 @@ describe("CommitBox", () => {
   })
 
   it("is always expanded outside compact mode", () => {
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-message")).toHaveAttribute("data-expanded", "true")
   })
 
@@ -124,7 +168,7 @@ describe("CommitBox", () => {
     render(
       <CommitBox
         rootDir="/r"
-        stagedCount={1}
+        status={repoStatus(1)}
         committing={false}
         actions={makeActions()}
         density="touch"
@@ -136,26 +180,32 @@ describe("CommitBox", () => {
   })
 
   it("disables commit with no message and no staged files", () => {
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(0)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-button")).toBeDisabled()
   })
 
   it("enables and commits when message + staged present", async () => {
     const actions = makeActions()
-    render(<CommitBox rootDir="/r" stagedCount={2} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(2)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
     expect(screen.getByTestId("commit-button")).not.toBeDisabled()
     await act(async () => {
       fireEvent.click(screen.getByTestId("commit-button"))
     })
-    expect(actions.commit).toHaveBeenCalledWith("feat: x", { amend: false, signoff: false })
-    expect(useGitStore.getState().commitDraft["/r"]).toBe("")
+    expect(actions.commit).toHaveBeenCalledWith("feat: x", {
+      amend: false,
+      signoff: false,
+      expected: ON_HEAD,
+    })
+    expect(useGitStore.getState().commitDraft["/r"]).toBeUndefined()
   })
 
   it("commits on Ctrl+Enter", async () => {
     const actions = makeActions()
     act(() => useGitStore.getState().setCommitDraft("/r", "msg"))
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     await act(async () => {
       fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "Enter", ctrlKey: true })
     })
@@ -166,11 +216,10 @@ describe("CommitBox", () => {
     const actions = makeActions()
     actions.commit
       .mockResolvedValueOnce({
-        kind: "identityRequired",
-        detail: "Author identity unknown",
+        error: { kind: "identityRequired", detail: "Author identity unknown" },
       })
-      .mockResolvedValueOnce(null)
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+      .mockResolvedValueOnce({ error: null, value: COMMITTED })
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), {
       target: { value: "feat: recover identity" },
     })
@@ -188,19 +237,20 @@ describe("CommitBox", () => {
     expect(actions.commit).toHaveBeenLastCalledWith("feat: recover identity", {
       amend: false,
       signoff: false,
+      expected: ON_HEAD,
     })
-    expect(useGitStore.getState().commitDraft["/r"]).toBe("")
+    expect(useGitStore.getState().commitDraft["/r"]).toBeUndefined()
   })
 
   it("recalls a prior commit message with ArrowUp on the first line", async () => {
     const actions = makeActions()
     act(() => useGitStore.getState().setCommitDraft("/r", "feat: one"))
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     await act(async () => {
       fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "Enter", ctrlKey: true })
     })
-    expect(actions.commit).toHaveBeenCalledWith("feat: one", { amend: false, signoff: false })
-    expect(useGitStore.getState().commitDraft["/r"]).toBe("") // cleared after commit
+    expect(actions.commit).toHaveBeenCalledWith("feat: one", expect.anything())
+    expect(useGitStore.getState().commitDraft["/r"]).toBeUndefined() // cleared after commit
     fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "ArrowUp" })
     expect(useGitStore.getState().commitDraft["/r"]).toBe("feat: one")
   })
@@ -210,14 +260,14 @@ describe("CommitBox", () => {
     // Seed history with one committed message.
     act(() => useGitStore.getState().setCommitDraft("/r", "feat: seed"))
     const { rerender } = render(
-      <CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />
     )
     await act(async () => {
       fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "Enter", ctrlKey: true })
     })
     // New multi-line draft; place the caret on the SECOND line.
     act(() => useGitStore.getState().setCommitDraft("/r", "line1\nline2"))
-    rerender(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    rerender(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     const ta = screen.getByTestId("commit-message") as HTMLTextAreaElement
     ta.setSelectionRange(11, 11) // end of "line2"
     fireEvent.keyDown(ta, { key: "ArrowUp" })
@@ -225,15 +275,20 @@ describe("CommitBox", () => {
     expect(useGitStore.getState().commitDraft["/r"]).toBe("line1\nline2")
   })
 
-  it("shows the amend label when amend is active and allows committing with no staged files", () => {
+  it("shows the amend label when amend is active and allows committing with no staged files", async () => {
     act(() => useGitStore.getState().setAmend(true))
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(0)} committing={false} actions={makeActions()} />
+    )
+    expect(await screen.findByText(/feat: the last one/)).toBeInTheDocument()
     expect(screen.getByTestId("commit-button")).not.toBeDisabled()
   })
 
   it("hides the AI generate button when the feature is disabled", () => {
     setAiEnabled(false)
-    render(<CommitBox rootDir="/r" stagedCount={2} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(2)} committing={false} actions={makeActions()} />
+    )
     expect(screen.queryByTestId("commit-ai-generate")).not.toBeInTheDocument()
   })
 
@@ -241,7 +296,7 @@ describe("CommitBox", () => {
     setAiEnabled(true)
     render(
       <TooltipProvider>
-        <CommitBox rootDir="/r" stagedCount={2} committing={false} actions={makeActions()} />
+        <CommitBox rootDir="/r" status={repoStatus(2)} committing={false} actions={makeActions()} />
       </TooltipProvider>
     )
     const btn = screen.getByTestId("commit-ai-generate")
@@ -256,7 +311,7 @@ describe("CommitBox", () => {
     setAiEnabled(true)
     render(
       <TooltipProvider>
-        <CommitBox rootDir="/r" stagedCount={0} committing={false} actions={makeActions()} />
+        <CommitBox rootDir="/r" status={repoStatus(0)} committing={false} actions={makeActions()} />
       </TooltipProvider>
     )
     expect(screen.getByTestId("commit-ai-generate")).toBeDisabled()
@@ -264,14 +319,18 @@ describe("CommitBox", () => {
 
   it("shows the AI button by default, before settings load", () => {
     act(() => useSettingsStore.setState({ settings: null }))
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-ai-generate")).toBeInTheDocument()
   })
 
   it("names the agent that will write the message", () => {
     setAiEnabled(true)
     mockAi = { generating: false, preview: "", agentName: "Codex" }
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-ai-agent")).toHaveTextContent("Codex")
     expect(screen.getByTestId("commit-ai-generate")).toHaveAccessibleName(
       "Generate a message with Codex"
@@ -282,7 +341,9 @@ describe("CommitBox", () => {
     setAiEnabled(true)
     act(() => useGitStore.getState().setCommitDraft("/r", "my notes"))
     mockAi = { generating: true, preview: "feat: half a mess", agentName: "Codex" }
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+    )
     const box = screen.getByTestId("commit-message")
     expect(box).toHaveValue("feat: half a mess")
     expect(box).toHaveAttribute("readonly")
@@ -294,30 +355,52 @@ describe("CommitBox", () => {
   })
 
   it("says how many files a click commits", () => {
-    render(<CommitBox rootDir="/r" stagedCount={3} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(3)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-button")).toHaveTextContent("Commit 3 files")
   })
 
   it("says it commits everything when smart commit will stage the tree", () => {
     setPanelPrefs({ smartCommit: true })
-    act(() =>
-      useGitStore.setState({
-        status: {
-          ...(statusWithUpstream("origin/main") as object),
-          changes: [
-            { path: "a.ts", status: "modified" },
-            { path: "b.ts", status: "modified" },
-          ],
-        } as never,
-      })
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(0, { changes: [change("a.ts"), change("b.ts")] })}
+        committing={false}
+        actions={makeActions()}
+      />
     )
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={makeActions()} />)
     expect(screen.getByTestId("commit-button")).toHaveTextContent("Commit all 2 files")
+  })
+
+  it("stages only what a filtered view lists, and says so", async () => {
+    setPanelPrefs({ smartCommit: true })
+    const listed = [change("a.ts"), change("b.ts")]
+    const actions = makeActions()
+    act(() => useGitStore.getState().setCommitDraft("/r", "feat: listed"))
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(0, { changes: [...listed, change("hidden.ts")] })}
+        listedChanges={listed}
+        committing={false}
+        actions={actions}
+      />
+    )
+    const button = screen.getByTestId("commit-button")
+    expect(button).toHaveTextContent("Commit the 2 files listed here")
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    expect(actions.stage).toHaveBeenCalledWith(["a.ts", "b.ts"])
   })
 
   it("dims the menu half with the commit half, but keeps it usable", async () => {
     const user = userEvent.setup()
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={makeActions()} />)
+    render(
+      <CommitBox rootDir="/r" status={repoStatus(0)} committing={false} actions={makeActions()} />
+    )
     expect(screen.getByTestId("commit-button")).toBeDisabled()
     const more = screen.getByTestId("commit-more")
     expect(more).toHaveClass("opacity-50")
@@ -328,14 +411,14 @@ describe("CommitBox", () => {
 
   it("prints the commit chord, outside touch density", () => {
     const { unmount } = render(
-      <CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />
+      <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
     )
     expect(screen.getByTestId("commit-shortcut-hint")).toHaveTextContent(/Enter/)
     unmount()
     render(
       <CommitBox
         rootDir="/r"
-        stagedCount={1}
+        status={repoStatus(1)}
         committing={false}
         actions={makeActions()}
         density="touch"
@@ -346,36 +429,51 @@ describe("CommitBox", () => {
 
   it("publishes after a plain commit when the branch has no upstream", async () => {
     setPanelPrefs({ postCommit: "push" })
-    act(() => useGitStore.setState({ status: statusWithUpstream(null) }))
     const actions = makeActions()
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
     await act(async () => {
       fireEvent.click(screen.getByTestId("commit-button"))
     })
     expect(actions.commit).toHaveBeenCalled()
-    expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+    expect(actions.push).toHaveBeenCalledWith({
+      branch: "main",
+      source: COMMITTED,
+      setUpstream: true,
+    })
   })
 
   it("pushes to the configured upstream without republishing it", async () => {
     setPanelPrefs({ postCommit: "push" })
-    act(() => useGitStore.setState({ status: statusWithUpstream("upstream/main") }))
     const actions = makeActions()
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(1, { upstream: "upstream/main" })}
+        committing={false}
+        actions={actions}
+      />
+    )
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
 
     await act(async () => {
       fireEvent.click(screen.getByTestId("commit-button"))
     })
 
-    expect(actions.push).toHaveBeenCalledWith()
+    expect(actions.push).toHaveBeenCalledWith({ branch: "main", source: COMMITTED })
   })
 
   it("supports commit-and-sync plus amend and signoff menu actions", async () => {
     const user = userEvent.setup()
     const actions = makeActions()
-    act(() => useGitStore.setState({ status: statusWithUpstream("origin/main") }))
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(1, { upstream: "origin/main" })}
+        committing={false}
+        actions={actions}
+      />
+    )
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: menu" } })
 
     await user.click(screen.getByTestId("commit-more"))
@@ -385,15 +483,18 @@ describe("CommitBox", () => {
     await user.click(screen.getByTestId("commit-more"))
     await user.click(screen.getByTestId("commit-and-sync"))
 
-    expect(actions.commit).toHaveBeenCalledWith("feat: menu", { amend: true, signoff: true })
+    expect(actions.commit).toHaveBeenCalledWith("feat: menu", {
+      amend: true,
+      signoff: true,
+      expected: ON_HEAD,
+    })
     expect(actions.sync).toHaveBeenCalled()
   })
 
   it("publishes instead of running sync when commit-and-sync has no upstream", async () => {
     const user = userEvent.setup()
     const actions = makeActions()
-    act(() => useGitStore.setState({ status: statusWithUpstream(null) }))
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), {
       target: { value: "feat: publish" },
     })
@@ -401,20 +502,28 @@ describe("CommitBox", () => {
     await user.click(screen.getByTestId("commit-more"))
     await user.click(screen.getByTestId("commit-and-sync"))
 
-    expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+    expect(actions.push).toHaveBeenCalledWith({
+      branch: "main",
+      source: COMMITTED,
+      setUpstream: true,
+    })
     expect(actions.sync).not.toHaveBeenCalled()
   })
 
   it("supports the explicit commit-and-push menu action", async () => {
     const user = userEvent.setup()
     const actions = makeActions()
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: push" } })
 
     await user.click(screen.getByTestId("commit-more"))
     await user.click(screen.getByTestId("commit-and-push"))
 
-    expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+    expect(actions.push).toHaveBeenCalledWith({
+      branch: "main",
+      source: COMMITTED,
+      setUpstream: true,
+    })
   })
 
   describe("commit, push and open pull request", () => {
@@ -429,19 +538,18 @@ describe("CommitBox", () => {
         baseBranch: "main",
       },
     }
-    const onBranch = (upstream: string | null) =>
-      act(() => {
-        useGitStore.setState({
-          status: { ...(statusWithUpstream(upstream) as object), branch: "feat/login" } as never,
-        })
-      })
-    const commitForPr = async (props: { sessionId?: string } = {}) => {
+    const pushed = { ...PUSHED, branch: "feat/login", targetRef: "refs/heads/feat/login" }
+    const commitForPr = async (
+      props: { sessionId?: string } = {},
+      over: Partial<GitStatus> = {},
+      actions = makeActions()
+    ) => {
       const user = userEvent.setup()
-      const actions = makeActions()
+      actions.push.mockResolvedValueOnce({ error: null, value: { target: pushed } })
       render(
         <CommitBox
           rootDir="/r"
-          stagedCount={1}
+          status={repoStatus(1, { branch: "feat/login", ...over })}
           committing={false}
           actions={actions}
           openPullRequest={props}
@@ -457,21 +565,26 @@ describe("CommitBox", () => {
 
     it("is offered only where the box is given a pull request target", async () => {
       const user = userEvent.setup()
-      render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={makeActions()} />)
+      render(
+        <CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={makeActions()} />
+      )
       await user.click(screen.getByTestId("commit-more"))
       expect(screen.queryByTestId("commit-and-pull-request")).not.toBeInTheDocument()
     })
 
     it("publishes the branch and opens its pull request for the conversation", async () => {
-      onBranch(null)
       mockOpenBranchPullRequest.mockResolvedValue(opened)
       const actions = await commitForPr({ sessionId: "s1" })
 
       expect(actions.commit).toHaveBeenCalled()
-      expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+      expect(actions.push).toHaveBeenCalledWith({
+        branch: "feat/login",
+        source: COMMITTED,
+        setUpstream: true,
+      })
       expect(mockOpenBranchPullRequest).toHaveBeenCalledWith({
         repoPath: "/r",
-        branch: "feat/login",
+        pushed,
         title: "feat: add login",
         body: "Adds the form.",
         surface: "commit-box",
@@ -487,11 +600,10 @@ describe("CommitBox", () => {
     })
 
     it("pushes to an existing upstream and says why a pull request was refused", async () => {
-      onBranch("origin/feat/login")
       mockOpenBranchPullRequest.mockResolvedValue({ outcome: "refused", reason: "no_credentials" })
-      const actions = await commitForPr()
+      const actions = await commitForPr({}, { upstream: "origin/feat/login" })
 
-      expect(actions.push).toHaveBeenCalledWith()
+      expect(actions.push).toHaveBeenCalledWith({ branch: "feat/login", source: COMMITTED })
       expect(mockOpenBranchPullRequest).toHaveBeenCalledWith(
         expect.not.objectContaining({ sessionId: expect.anything() })
       )
@@ -500,42 +612,27 @@ describe("CommitBox", () => {
       )
     })
 
-    it("opens nothing when the push failed or no branch is checked out", async () => {
-      onBranch(null)
-      const user = userEvent.setup()
+    it("opens nothing when the push failed", async () => {
       const actions = makeActions()
-      actions.push.mockResolvedValue({ kind: "pushFailed" })
-      render(
-        <CommitBox
-          rootDir="/r"
-          stagedCount={1}
-          committing={false}
-          actions={actions}
-          openPullRequest={{}}
-        />
-      )
-      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
-      await user.click(screen.getByTestId("commit-more"))
-      await user.click(screen.getByTestId("commit-and-pull-request"))
+      actions.push.mockResolvedValueOnce({ error: { kind: "commandFailed" } })
+      await commitForPr({}, {}, actions)
       expect(mockOpenBranchPullRequest).not.toHaveBeenCalled()
+    })
 
-      act(() => {
-        useGitStore.setState({
-          status: { ...(statusWithUpstream("origin/x") as object), branch: null } as never,
-        })
-      })
-      actions.push.mockResolvedValue(undefined)
-      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: y" } })
-      await user.click(screen.getByTestId("commit-more"))
-      await user.click(screen.getByTestId("commit-and-pull-request"))
+    it("commits on a detached HEAD and says there is nothing to push", async () => {
+      const actions = await commitForPr({}, { branch: null })
+      expect(actions.commit).toHaveBeenCalled()
+      expect(actions.push).not.toHaveBeenCalled()
       expect(mockOpenBranchPullRequest).not.toHaveBeenCalled()
-      expect(mockToast.error).toHaveBeenCalledWith("Check out a branch to open a pull request.")
+      expect(mockToast.error).toHaveBeenCalledWith(
+        "Committed, but no branch is checked out, so there is nothing to push."
+      )
     })
   })
 
   it("does not chain a post-commit action by default", async () => {
     const actions = makeActions()
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: x" } })
     await act(async () => {
       fireEvent.click(screen.getByTestId("commit-button"))
@@ -546,52 +643,43 @@ describe("CommitBox", () => {
 
   it("smart commit stages all changes when nothing is staged, then commits", async () => {
     setPanelPrefs({ smartCommit: true })
-    act(() => {
-      useGitStore.getState().setStatus({
-        branch: "main",
-        upstream: null,
-        ahead: 0,
-        behind: 0,
-        staged: [],
-        changes: [
-          { path: "a.ts", status: "modified" },
-          { path: "b.ts", status: "modified" },
-        ],
-        merge: [],
-        isRebasing: false,
-        isMerging: false,
-      } as never)
-    })
     const actions = makeActions()
-    // stagedCount is 0, but smart commit + unstaged changes → commit is enabled.
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={actions} />)
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(0, {
+          changes: [change("a.ts"), change("new.ts", { origPath: "old.ts", status: "renamed" })],
+        })}
+        committing={false}
+        actions={actions}
+      />
+    )
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: all" } })
     expect(screen.getByTestId("commit-button")).not.toBeDisabled()
     await act(async () => {
       fireEvent.click(screen.getByTestId("commit-button"))
     })
-    expect(actions.stage).toHaveBeenCalledWith(["a.ts", "b.ts"])
-    expect(actions.commit).toHaveBeenCalledWith("feat: all", { amend: false, signoff: false })
+    // Both sides of the rename, or the commit keeps the old file.
+    expect(actions.stage).toHaveBeenCalledWith(["a.ts", "old.ts", "new.ts"])
+    expect(actions.commit).toHaveBeenCalledWith("feat: all", {
+      amend: false,
+      signoff: false,
+      expected: ON_HEAD,
+    })
   })
 
   it("does not commit or clear the draft when smart staging fails", async () => {
     setPanelPrefs({ smartCommit: true })
-    act(() => {
-      useGitStore.getState().setStatus({
-        branch: "main",
-        upstream: null,
-        ahead: 0,
-        behind: 0,
-        staged: [],
-        changes: [{ path: "a.ts", status: "modified" }],
-        merge: [],
-        isRebasing: false,
-        isMerging: false,
-      } as never)
-    })
     const actions = makeActions()
     actions.stage.mockResolvedValue({ kind: "lockHeld", detail: "index.lock exists" })
-    render(<CommitBox rootDir="/r" stagedCount={0} committing={false} actions={actions} />)
+    render(
+      <CommitBox
+        rootDir="/r"
+        status={repoStatus(0, { changes: [change("a.ts")] })}
+        committing={false}
+        actions={actions}
+      />
+    )
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: keep me" } })
 
     await act(async () => {
@@ -602,13 +690,148 @@ describe("CommitBox", () => {
     expect(useGitStore.getState().commitDraft["/r"]).toBe("feat: keep me")
   })
 
+  describe("one commit is one flow", () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+
+    /** As the hosts mount it: busy state comes from the store. */
+    function Host(props: Omit<React.ComponentProps<typeof CommitBox>, "committing">) {
+      return <CommitBox {...props} committing={useGitStore((s) => s.ops.commit)} />
+    }
+
+    it("takes one commit however often the chord is pressed while it stages", async () => {
+      setPanelPrefs({ smartCommit: true })
+      act(() => useGitStore.getState().setCommitDraft("/r", "feat: once"))
+      const actions = makeActions()
+      const staging = deferred<null>()
+      actions.stage.mockReturnValue(staging.promise)
+      render(
+        <Host
+          rootDir="/r"
+          status={repoStatus(0, { changes: [change("a.ts")] })}
+          actions={actions}
+        />
+      )
+      const box = screen.getByTestId("commit-message")
+      act(() => {
+        fireEvent.keyDown(box, { key: "Enter", ctrlKey: true })
+        fireEvent.keyDown(box, { key: "Enter", ctrlKey: true })
+      })
+      expect(screen.getByTestId("commit-button")).toBeDisabled()
+      fireEvent.keyDown(box, { key: "Enter", ctrlKey: true })
+      await act(async () => staging.resolve(null))
+      expect(actions.stage).toHaveBeenCalledTimes(1)
+      expect(actions.commit).toHaveBeenCalledTimes(1)
+      expect(useGitStore.getState().running).toEqual([])
+    })
+
+    it("keeps what was typed while the commit was under way", async () => {
+      act(() => useGitStore.getState().setCommitDraft("/r", "feat: first"))
+      const actions = makeActions()
+      const committing = deferred<{ error: null; value: string }>()
+      actions.commit.mockReturnValue(committing.promise)
+      render(<Host rootDir="/r" status={repoStatus(1)} actions={actions} />)
+      fireEvent.click(screen.getByTestId("commit-button"))
+      fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: second" } })
+      await act(async () => committing.resolve({ error: null, value: COMMITTED }))
+      expect(useGitStore.getState().commitDraft["/r"]).toBe("feat: second")
+    })
+
+    it("finishes in the repository it started in after the panel moves on", async () => {
+      setPanelPrefs({ smartCommit: true, postCommit: "push" })
+      act(() => useGitStore.getState().setCommitDraft("/r", "feat: A only"))
+      const first = makeActions()
+      const second = makeActions()
+      const staging = deferred<null>()
+      first.stage.mockReturnValue(staging.promise)
+      const { rerender } = render(
+        <Host rootDir="/r" status={repoStatus(0, { changes: [change("a.ts")] })} actions={first} />
+      )
+      fireEvent.click(screen.getByTestId("commit-button"))
+      act(() => useGitStore.getState().setRootDir("/other"))
+      rerender(<Host rootDir="/other" status={repoStatus(1)} actions={second} />)
+      await act(async () => staging.resolve(null))
+
+      expect(first.commit).toHaveBeenCalledWith("feat: A only", expect.anything())
+      expect(first.push).toHaveBeenCalledWith(expect.objectContaining({ source: COMMITTED }))
+      expect(second.commit).not.toHaveBeenCalled()
+      expect(second.push).not.toHaveBeenCalled()
+    })
+
+    it("commits nothing while a message is being generated", () => {
+      setAiEnabled(true)
+      act(() => useGitStore.getState().setCommitDraft("/r", "old message"))
+      mockAi = { generating: true, preview: "feat: new", agentName: null }
+      const actions = makeActions()
+      render(<Host rootDir="/r" status={repoStatus(1)} actions={actions} />)
+      fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "Enter", ctrlKey: true })
+      fireEvent.keyDown(screen.getByTestId("commit-message"), { key: "ArrowUp" })
+      expect(actions.commit).not.toHaveBeenCalled()
+      expect(useGitStore.getState().commitDraft["/r"]).toBe("old message")
+    })
+  })
+
+  describe("amending", () => {
+    it("names the commit it replaces and commits against exactly that one", async () => {
+      act(() => useGitStore.getState().setAmend(true))
+      const actions = makeActions()
+      render(<CommitBox rootDir="/r" status={repoStatus()} committing={false} actions={actions} />)
+      expect(await screen.findByText(`Replaces ${HEAD.slice(0, 7)} feat: the last one`)).toBe(
+        screen.getByTestId("commit-amend-target")
+      )
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("commit-button"))
+      })
+      expect(actions.commit).toHaveBeenCalledWith("", {
+        amend: true,
+        signoff: false,
+        expected: ON_HEAD,
+      })
+    })
+
+    it("stages nothing by itself", async () => {
+      setPanelPrefs({ smartCommit: true })
+      act(() => useGitStore.getState().setAmend(true))
+      const actions = makeActions()
+      render(
+        <CommitBox
+          rootDir="/r"
+          status={repoStatus(0, { changes: [change("a.ts")] })}
+          committing={false}
+          actions={actions}
+        />
+      )
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("commit-button"))
+      })
+      expect(actions.stage).not.toHaveBeenCalled()
+      expect(actions.commit).toHaveBeenCalled()
+    })
+
+    it("ends when the repository is on another branch", () => {
+      act(() => useGitStore.getState().setAmend(true))
+      const elsewhere = repoStatus(1, { branch: "topic" })
+      act(() => useGitStore.getState().setStatus(elsewhere))
+      render(
+        <CommitBox rootDir="/r" status={elsewhere} committing={false} actions={makeActions()} />
+      )
+      expect(screen.queryByTestId("commit-amend-target")).not.toBeInTheDocument()
+      expect(screen.getByTestId("commit-button")).toHaveTextContent("Commit 1 file")
+    })
+  })
+
   it("gates commit and post-commit actions by exact command availability", async () => {
     const user = userEvent.setup()
     const actions = {
       ...makeActions(),
       can: jest.fn((command: string) => command === "git_commit"),
     }
-    render(<CommitBox rootDir="/r" stagedCount={1} committing={false} actions={actions} />)
+    render(<CommitBox rootDir="/r" status={repoStatus(1)} committing={false} actions={actions} />)
     fireEvent.change(screen.getByTestId("commit-message"), { target: { value: "feat: gate" } })
     expect(screen.getByTestId("commit-button")).not.toBeDisabled()
     await user.click(screen.getByTestId("commit-more"))

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { InteractiveRebaseDialog } from "./interactive-rebase-dialog"
+import { useGitStore } from "@/stores/git/git-store"
 import type { GitCommit } from "@cognia/plugin-contract/types/git/index"
 
 const gitRebaseCommits = jest.fn<Promise<GitCommit[]>, [string, string]>()
@@ -27,6 +28,7 @@ function makeActions() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  act(() => useGitStore.setState({ status: { branch: "main" } as never }))
   gitRebaseCommits.mockResolvedValue([c("aaaaaaa1", "first"), c("bbbbbbb2", "second")])
 })
 
@@ -78,8 +80,7 @@ describe("InteractiveRebaseDialog", () => {
         { sha: "bbbbbbb2", action: "pick", message: undefined },
       ],
       {
-        expectedHead: "bbbbbbb2",
-        expectedBase: "HEAD~2",
+        expected: { branch: "main", head: "bbbbbbb2" },
         expectedRootDir: "/r",
       }
     )
@@ -166,6 +167,44 @@ describe("InteractiveRebaseDialog", () => {
     })
     const plan = actions.interactiveRebase.mock.calls[0][1]
     expect(plan[0]).toEqual({ sha: "aaaaaaa1", action: "reword", message: "reworded subject" })
+  })
+
+  it("keeps the whole message when only the title is changed", async () => {
+    const body = "Why it was needed.\n\nFixes: #42\nReviewed-by: T <t@e.com>"
+    gitRebaseCommits.mockResolvedValue([{ ...c("aaaaaaa1", "first"), body }])
+    const user = userEvent.setup()
+    const actions = makeActions()
+    render(
+      <InteractiveRebaseDialog rootDir="/r" base="abc" onOpenChange={() => {}} actions={actions} />
+    )
+    await user.click(await screen.findByTestId("irebase-action-aaaaaaa1"))
+    await user.click(await screen.findByRole("option", { name: "reword" }))
+    const field = screen.getByTestId("irebase-message-aaaaaaa1")
+    expect(field).toHaveValue(`first\n\n${body}`)
+    fireEvent.change(field, { target: { value: `better title\n\n${body}` } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("irebase-apply"))
+    })
+    expect(actions.interactiveRebase.mock.calls[0][1][0].message).toBe(`better title\n\n${body}`)
+
+    fireEvent.change(field, { target: { value: "  " } })
+    expect(screen.getByTestId("irebase-apply")).toBeDisabled()
+    expect(screen.getByRole("alert")).toHaveTextContent(/message/)
+  })
+
+  it("names the branch the list was read from, not the one checked out by then", async () => {
+    const actions = makeActions()
+    render(
+      <InteractiveRebaseDialog rootDir="/r" base="abc" onOpenChange={() => {}} actions={actions} />
+    )
+    await screen.findByTestId("irebase-row-aaaaaaa1")
+    act(() => useGitStore.setState({ status: { branch: "other" } as never }))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("irebase-apply"))
+    })
+    expect(actions.interactiveRebase.mock.calls[0][2]).toMatchObject({
+      expected: { branch: "main" },
+    })
   })
 
   it("disables apply when every commit is dropped", async () => {

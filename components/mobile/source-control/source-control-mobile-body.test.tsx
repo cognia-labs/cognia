@@ -17,6 +17,8 @@ const repo = {
   refresh: jest.fn(async () => undefined),
   openFolder: jest.fn(async () => undefined),
   remote: false as boolean | { id: string },
+  remoteWorkspaces: [],
+  selectRemoteWorkspace: jest.fn(),
 }
 jest.mock("@/hooks/git/use-git-repo", () => ({ useGitRepo: () => repo }))
 
@@ -81,9 +83,29 @@ jest.mock("@/components/source-control/repository-navigator", () => ({
   RepositoryNavigator: () => <div data-testid="repository-navigator" />,
 }))
 jest.mock("@/components/source-control/commit-box", () => ({
-  CommitBox: ({ stagedCount }: { stagedCount: number }) => (
-    <div data-testid="commit-box">{stagedCount}</div>
+  CommitBox: ({ status }: { status: { staged: unknown[] } }) => (
+    <div data-testid="commit-box">{status.staged.length}</div>
   ),
+}))
+jest.mock("@/components/source-control/agent-changes/agent-changes-view", () => ({
+  AgentChangesView: ({ initialDetailId }: { initialDetailId: string | null }) => (
+    <div data-testid="agent-changes-view">{initialDetailId}</div>
+  ),
+}))
+jest.mock("@/components/source-control/root-switcher", () => ({
+  RootSwitcher: ({ remoteWorkspaces }: { remoteWorkspaces?: unknown[] }) => (
+    <div data-testid="root-switcher" data-remote={String(remoteWorkspaces !== undefined)} />
+  ),
+}))
+jest.mock("@/components/source-control/recovery-panel", () => ({
+  RecoveryPanel: ({
+    open,
+    onPickCommit,
+  }: {
+    open: boolean
+    onPickCommit?: (sha: string) => void
+  }) =>
+    open ? <button data-testid="recovery-panel" onClick={() => onPickCommit?.("abc1234")} /> : null,
 }))
 jest.mock("@/components/source-control/diff-pane", () => ({
   DiffPane: ({ path, density }: { path: string; density: string }) => (
@@ -193,6 +215,7 @@ beforeEach(() => {
     conflicts: [],
     timelineRepo: [],
     timelineFile: [],
+    running: [],
     loadError: null,
     loadingStatus: false,
     ops: { commit: false, pull: false, push: false, sync: false, init: false, sequence: false },
@@ -387,7 +410,7 @@ describe("network actions", () => {
     render(<SourceControlMobileBody />)
     expect(screen.queryByTestId("sc-mobile-push")).toBeNull()
     fireEvent.click(screen.getByTestId("sc-mobile-publish"))
-    expect(actions.push).toHaveBeenCalledWith({ setUpstream: true })
+    expect(actions.push).toHaveBeenCalledWith({ branch: "dev", setUpstream: true })
   })
 
   it("pulls with the rebase preference the desktop honours", () => {
@@ -414,6 +437,41 @@ describe("network actions", () => {
     await user.click(screen.getByTestId("sc-mobile-more"))
     await user.click(await screen.findByTestId("sc-mobile-sync"))
     expect(actions.sync).toHaveBeenCalled()
+  })
+})
+
+describe("running and recoverable work", () => {
+  it("says once what the network is doing", async () => {
+    storeState.rootDir = "/repo"
+    storeState.running = [{ id: "op-1", op: "push", rootDir: "/repo", startedAt: Date.now() }]
+    render(<SourceControlMobileBody />)
+    expect(await screen.findAllByTestId("sc-network-banner")).toHaveLength(1)
+  })
+
+  it("opens the recovery list, and a picked commit in the drawer", async () => {
+    const user = userEvent.setup()
+    render(<SourceControlMobileBody />)
+    await user.click(screen.getByTestId("sc-mobile-more"))
+    await user.click(await screen.findByTestId("sc-mobile-recovery"))
+    fireEvent.click(screen.getByTestId("recovery-panel"))
+    expect(selectCommit).toHaveBeenCalledWith("abc1234")
+    expect(screen.queryByTestId("recovery-panel")).toBeNull()
+  })
+})
+
+describe("where the page opens", () => {
+  it("opens a linked changeset on its own detail instead of the change list", () => {
+    render(<SourceControlMobileBody initialChangesetId="cs-1" />)
+    expect(screen.getByTestId("agent-changes-view")).toHaveTextContent("cs-1")
+    expect(screen.queryByTestId("changes-view-touch")).toBeNull()
+  })
+
+  it("keeps the repository switch on a root that is not a repository", () => {
+    storeState.repoState = { isRepo: false }
+    repo.remote = true
+    render(<SourceControlMobileBody />)
+    expect(screen.getByTestId("sc-mobile-not-a-repo")).toBeInTheDocument()
+    expect(screen.getByTestId("root-switcher")).toHaveAttribute("data-remote", "true")
   })
 })
 

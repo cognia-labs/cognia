@@ -42,7 +42,7 @@ describe("AgentBranchesSection", () => {
     gateVerdict = { available: true, reason: null }
     gitBranches.mockResolvedValue([
       { name: "dev" },
-      { name: "agent/run-1/ada/task-9" },
+      { name: "agent/run-1/ada/task-9", tipOid: "tip-9" },
       { name: "feature/x" },
       { name: "agent/run-2/cleo/task-3" },
     ])
@@ -166,7 +166,7 @@ describe("AgentBranchesSection", () => {
     expect(dialog).toHaveTextContent(`deleteDescription:${name}`)
     fireEvent.click(screen.getByTestId("workspace-agent-branch-delete-confirm"))
 
-    await waitFor(() => expect(gitDeleteBranch).toHaveBeenCalledWith("/repo", name, true))
+    await waitFor(() => expect(gitDeleteBranch).toHaveBeenCalledWith("/repo", name, true, "tip-9"))
     // The list re-reads after the delete, so the row goes away on the host's word.
     await waitFor(() => expect(gitBranches).toHaveBeenCalledTimes(2))
   })

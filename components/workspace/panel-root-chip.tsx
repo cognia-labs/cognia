@@ -32,6 +32,10 @@ import { cn } from "@/lib/utils"
 export interface PanelRootChipProps {
   panel: WorkspacePanel
   target: PanelRootTarget
+  /** Where the conversation works, when that may be somewhere else. */
+  followedRoot?: string | null
+  /** Shown instead of the folder name, for a root that is not a readable path. */
+  label?: string
   /** Omitted for a panel that always follows; ignored for one that must. */
   onTogglePin?: () => void
   className?: string
@@ -43,7 +47,14 @@ function basename(path: string): string {
   return parts[parts.length - 1] ?? path
 }
 
-export function PanelRootChip({ panel, target, onTogglePin, className }: PanelRootChipProps) {
+export function PanelRootChip({
+  panel,
+  target,
+  followedRoot,
+  label,
+  onTogglePin,
+  className,
+}: PanelRootChipProps) {
   const t = useTranslations("workspace.panelRoot")
   const pinnable = isPinnablePanel(panel)
   const pinned = target.source === "pinned"
@@ -59,13 +70,19 @@ export function PanelRootChip({ panel, target, onTogglePin, className }: PanelRo
     )
   }
 
+  const elsewhere =
+    followedRoot && followedRoot !== target.root
+      ? t("conversationWorksIn", { path: followedRoot })
+      : null
   const stateLabel = pinned
     ? t("pinned")
-    : target.managed
-      ? t("worktree")
-      : target.source === "execution"
-        ? t("following")
-        : t("workspace")
+    : target.source === "selected"
+      ? t("selected")
+      : target.managed
+        ? t("worktree")
+        : target.source === "execution"
+          ? t("following")
+          : t("workspace")
 
   return (
     <div
@@ -80,7 +97,7 @@ export function PanelRootChip({ panel, target, onTogglePin, className }: PanelRo
           The full path matters because a basename is exactly what makes two
           worktrees of the same repo indistinguishable. */}
       <span
-        title={target.root}
+        title={[label ?? target.root, elsewhere].filter(Boolean).join("\n")}
         className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground"
       >
         {target.managed ? (
@@ -89,7 +106,7 @@ export function PanelRootChip({ panel, target, onTogglePin, className }: PanelRo
           <FolderIcon aria-hidden className="size-3 shrink-0" />
         )}
         <span className="min-w-0 truncate font-mono" data-testid="panel-root-name">
-          {basename(target.root)}
+          {label ?? basename(target.root)}
         </span>
         <span className="shrink-0 opacity-70">· {stateLabel}</span>
       </span>

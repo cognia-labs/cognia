@@ -15,7 +15,7 @@
  * roots.
  */
 
-import { Fragment, useMemo, useRef, useState, type ReactNode } from "react"
+import { Fragment, useMemo, useRef, type ReactNode } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react"
@@ -38,11 +38,11 @@ import type {
 } from "@cognia/plugin-contract/types/git/index"
 import type { UseGitActionsResult } from "@/hooks/git/use-git-actions"
 import { useGitStore } from "@/stores/git/git-store"
-import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
+import { changePaths, collectPaths } from "@/lib/git/change-paths"
 import { ChangeGroup, type GroupAction } from "./change-group"
 import { ChangeItem } from "./change-item"
 import { CommitBox } from "./commit-box"
-import { DiscardConfirmDialog } from "./discard-confirm-dialog"
+import { useDiscardFlow } from "./use-discard-flow"
 
 /** Above this many changed files, rows render without enter/exit motion, windowed. */
 export const ROW_MOTION_LIMIT = 150
@@ -110,32 +110,15 @@ function ChangeRows({
   )
 }
 
-/** Both sides of a rename must travel together to stage/unstage/discard cleanly. */
-function changePaths(change: GitFileChange): string[] {
-  return change.origPath && change.origPath !== change.path
-    ? [change.origPath, change.path]
-    : [change.path]
-}
-
-function collectPaths(changes: GitFileChange[]): string[] {
-  return Array.from(new Set(changes.flatMap(changePaths)))
-}
-
-function repoLabel(rootDir: string, branch: string | null): string {
-  const normalized = rootDir.replace(/[/\\]+$/, "")
-  const name = normalized.split(/[/\\]/).pop() || rootDir
-  return branch ? `${name} (${branch})` : name
-}
-
-/** A discard the user requested that may be behind a confirmation. */
-type PendingDiscard =
-  | { kind: "file"; path: string; paths: string[]; rootDir: string; branch: string | null }
-  | { kind: "all"; includeUntracked: boolean; rootDir: string; branch: string | null }
-
 interface ChangesViewProps {
   variant?: "panel" | "review"
   density?: "compact" | "touch"
   rootDir: string
+  /**
+   * What the list shows. A host that filters it passes the filtered status, and
+   * every action here, "Discard All" included, covers what is listed and
+   * nothing beyond it.
+   */
   status: GitStatus
   actions: UseGitActionsResult
   committing: boolean
@@ -143,7 +126,7 @@ interface ChangesViewProps {
   onSelectFile: (path: string, staged: boolean) => void
   onViewHistory?: (path: string) => void
   onViewBlame?: (path: string) => void
-  onRestore?: (path: string) => void
+  onRestore?: (path: string, staged: boolean) => void
   /** Opens the repository's history; offered from the clean-tree state. */
   onOpenHistory?: () => void
 }
@@ -165,25 +148,12 @@ export function ChangesView({
   const t = useTranslations("sourceControl")
   const expandedGroups = useGitStore((s) => s.expandedGroups)
   const toggleGroup = useGitStore((s) => s.toggleGroup)
-  const { prefs } = useSourceControlPrefs()
-  const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null)
-  const [prevRootDir, setPrevRootDir] = useState(rootDir)
-  if (prevRootDir !== rootDir) {
-    setPrevRootDir(rootDir)
-    if (pendingDiscard !== null) setPendingDiscard(null)
-  }
+  const { requestDiscard, discardDialog } = useDiscardFlow({
+    rootDir,
+    branch: status.branch,
+    actions,
+  })
   const can = actions.can ?? (() => true)
-
-  const runDiscard = (d: PendingDiscard) => {
-    if (d.kind === "file") void actions.discard(d.paths, undefined, d.rootDir)
-    else void actions.discardAll(d.includeUntracked, d.rootDir)
-  }
-
-  // Confirm first when the pref is on; otherwise discard immediately.
-  const requestDiscard = (d: PendingDiscard) => {
-    if (prefs.confirmDiscard) setPendingDiscard(d)
-    else runDiscard(d)
-  }
 
   const copyPath = (path: string) => {
     void navigator.clipboard?.writeText(path)
@@ -221,14 +191,8 @@ export function ChangesView({
           label: t("actions.discardAll"),
           icon: <Trash2Icon className="size-3" />,
           destructive: true,
-          onClick: () =>
-            requestDiscard({
-              kind: "all",
-              includeUntracked: true,
-              rootDir,
-              branch: status.branch,
-            }),
-          disabled: !can("git_discard_all"),
+          onClick: () => requestDiscard({ paths: collectPaths(status.changes) }),
+          disabled: !can("git_discard"),
         },
       ]
     }
@@ -251,7 +215,7 @@ export function ChangesView({
         <ChangeItem
           {...shared}
           onUnstage={can("git_unstage") ? () => void actions.unstage(changePaths(c)) : undefined}
-          onRestore={onRestore ? () => onRestore(c.path) : undefined}
+          onRestore={onRestore ? () => onRestore(c.path, true) : undefined}
         />
       )
     }
@@ -261,18 +225,11 @@ export function ChangesView({
         onStage={can("git_stage") ? () => void actions.stage(changePaths(c)) : undefined}
         onDiscard={
           can("git_discard")
-            ? () =>
-                requestDiscard({
-                  kind: "file",
-                  path: c.path,
-                  paths: changePaths(c),
-                  rootDir,
-                  branch: status.branch,
-                })
+            ? () => requestDiscard({ fileName: c.path, paths: changePaths(c) })
             : undefined
         }
-        onRestore={onRestore ? () => onRestore(c.path) : undefined}
-        onAddToGitignore={can("git_ignore_add") ? () => void actions.ignoreAdd(c.path) : undefined}
+        onRestore={onRestore ? () => onRestore(c.path, false) : undefined}
+        onAddToGitignore={can("git_ignore_add") ? () => void actions.ignorePath(c.path) : undefined}
       />
     )
   }
@@ -297,7 +254,7 @@ export function ChangesView({
       {variant === "panel" && (
         <CommitBox
           rootDir={rootDir}
-          stagedCount={status.staged.length}
+          status={status}
           committing={committing}
           actions={actions}
           openPullRequest={{}}
@@ -370,20 +327,7 @@ export function ChangesView({
         </ScrollArea>
       )}
 
-      <DiscardConfirmDialog
-        open={pendingDiscard !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingDiscard(null)
-        }}
-        fileName={pendingDiscard?.kind === "file" ? pendingDiscard.path : null}
-        targetSummary={
-          pendingDiscard ? repoLabel(pendingDiscard.rootDir, pendingDiscard.branch) : null
-        }
-        onConfirm={() => {
-          if (pendingDiscard) runDiscard(pendingDiscard)
-          setPendingDiscard(null)
-        }}
-      />
+      {discardDialog}
     </div>
   )
 }

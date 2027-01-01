@@ -50,6 +50,7 @@ import { LayoutGroup, motion } from "motion/react"
 import {
   AlertTriangleIcon,
   ArchiveIcon,
+  ArchiveRestoreIcon,
   ArrowDownToLineIcon,
   ArrowUpFromLineIcon,
   FolderOpenIcon,
@@ -61,6 +62,7 @@ import {
   UploadCloudIcon,
 } from "lucide-react"
 
+import { AgentChangesView } from "@/components/source-control/agent-changes/agent-changes-view"
 import { BranchHeader } from "@/components/source-control/branch-header"
 import { RepositoryNavigator } from "@/components/source-control/repository-navigator"
 import { ChangesView } from "@/components/source-control/changes-view"
@@ -68,8 +70,11 @@ import { CommitBox } from "@/components/source-control/commit-box"
 import { CommitDetail } from "@/components/source-control/commit-detail"
 import { ConflictResolver } from "@/components/source-control/conflict-resolver"
 import { DiffPane } from "@/components/source-control/diff-pane"
+import { RecoveryPanel } from "@/components/source-control/recovery-panel"
+import { RootSwitcher } from "@/components/source-control/root-switcher"
 import { StashPanel } from "@/components/source-control/stash-panel"
 import {
+  NetworkOperationBanner,
   SequencerBanner,
   StaleStatusBanner,
   WriteUnavailableBanner,
@@ -103,8 +108,9 @@ import { useGitRepo } from "@/hooks/git/use-git-repo"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useGitStore } from "@/stores/git/git-store"
+import { useProjectStore } from "@/stores/project/project-store"
 
-const VIEWS = ["changes", "browse"] as const
+const VIEWS = ["changes", "browse", "agents"] as const
 
 interface SourceControlMobileBodyProps {
   /**
@@ -113,11 +119,25 @@ interface SourceControlMobileBodyProps {
    * return to this screen leaves it closed (see `diffOpen` below).
    */
   initialDiffOpen?: boolean
+  /** Open on Agent changes with this changeset's detail (a `?changeset=` link). */
+  initialChangesetId?: string | null
 }
 
-export function SourceControlMobileBody({ initialDiffOpen = false }: SourceControlMobileBodyProps) {
+export function SourceControlMobileBody({
+  initialDiffOpen = false,
+  initialChangesetId = null,
+}: SourceControlMobileBodyProps) {
   const t = useTranslations("sourceControl")
-  const { available, rootDir, refresh, openFolder, remote } = useGitRepo()
+  const {
+    available,
+    rootDir,
+    refresh,
+    openFolder,
+    remote,
+    remoteWorkspaces,
+    selectRemoteWorkspace,
+  } = useGitRepo()
+  const projectId = useProjectStore((s) => s.activeProjectId)
   const actions = useGitActions(refresh)
   const can = actions.can ?? (() => true)
   const { prefs } = useSourceControlPrefs()
@@ -148,13 +168,16 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
    * that named the file (`initialDiffOpen`).
    */
   const [diffOpen, setDiffOpen] = useState(initialDiffOpen)
-  // Which body: the change list, or the repository navigator. Same two views
-  // the desktop panel offers, so a phone is not a different product.
-  const [view, setView] = useState<(typeof VIEWS)[number]>("changes")
+  // Which body: the change list, the repository navigator, or what agents have
+  // pinned. Same three views the desktop panel offers, so a phone is not a different product.
+  const [view, setView] = useState<(typeof VIEWS)[number]>(
+    initialChangesetId ? "agents" : "changes"
+  )
   const [timelineOpen, setTimelineOpen] = useState(false)
   // The file whose history the timeline opened on, or null for the repository.
   const [historyPath, setHistoryPath] = useState<string | null>(null)
   const [stashOpen, setStashOpen] = useState(false)
+  const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
 
   // Hooks before the early returns below.
@@ -177,6 +200,14 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
   // A failed refresh is already on screen (the stale strip, or the error
   // state); the rejection itself has nowhere further to go.
   const refreshSafely = useCallback(() => refresh().catch(() => undefined), [refresh])
+
+  const rootSwitcher = (
+    <RootSwitcher
+      density="touch"
+      remoteWorkspaces={remote ? remoteWorkspaces : undefined}
+      onSelectRemoteWorkspace={selectRemoteWorkspace}
+    />
+  )
 
   if (!available) {
     return (
@@ -240,12 +271,12 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
             {ops.init ? <Spinner className="size-4" /> : <SparklesIcon className="size-4" />}
             {t("emptyState.initRepo")}
           </Button>
+          {rootSwitcher}
         </EmptyContent>
       </Empty>
     )
   }
 
-  const stagedCount = status?.staged.length ?? 0
   const ahead = status?.ahead ?? 0
   const behind = status?.behind ?? 0
   // A checked-out branch with no upstream pushes nowhere; publish it instead.
@@ -266,6 +297,7 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
           branches={branches}
           actions={actions}
         />
+        {rootSwitcher}
         <div className="flex-1" />
         {/* Pull and push carry their counts, because on a phone the reason to
             open this screen is usually "is there anything to pull". */}
@@ -288,7 +320,12 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
             className="h-9 gap-1 px-2 text-xs"
             disabled={ops.push || !can("git_push")}
             aria-label={t("actions.publish")}
-            onClick={() => void actions.push({ setUpstream: true })}
+            onClick={() =>
+              void actions.push({
+                ...(status?.branch ? { branch: status.branch } : {}),
+                setUpstream: true,
+              })
+            }
             data-testid="sc-mobile-publish"
           >
             {ops.push ? <Spinner className="size-4" /> : <UploadCloudIcon className="size-4" />}
@@ -300,7 +337,7 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
             className="h-9 gap-1 px-2 text-xs"
             disabled={ops.push || !can("git_push")}
             aria-label={t("actions.push")}
-            onClick={() => void actions.push()}
+            onClick={() => void actions.push(status?.branch ? { branch: status.branch } : {})}
             data-testid="sc-mobile-push"
           >
             {ops.push ? <Spinner className="size-4" /> : <ArrowUpFromLineIcon className="size-4" />}
@@ -367,6 +404,18 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
               <ArchiveIcon className="size-4" />
               {t("stash.title")}
             </DropdownMenuItem>
+            <DropdownMenuItem
+              className="min-h-11"
+              disabled={!can("git_recovery_list")}
+              onSelect={(e) => {
+                e.preventDefault()
+                setRecoveryOpen(true)
+              }}
+              data-testid="sc-mobile-recovery"
+            >
+              <ArchiveRestoreIcon className="size-4" />
+              {t("recovery.title")}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
@@ -376,6 +425,7 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
         actions={actions}
         density="touch"
       />
+      <NetworkOperationBanner actions={actions} density="touch" />
       <StaleStatusBanner
         message={loadError && status ? loadError : null}
         onRetry={() => void refreshSafely()}
@@ -435,6 +485,12 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
               canMutate={actions.can}
             />
           </div>
+        ) : view === "agents" ? (
+          <AgentChangesView
+            rootDir={rootDir}
+            projectId={projectId}
+            initialDetailId={initialChangesetId}
+          />
         ) : !status && loadError ? (
           // Nothing loaded and the read failed. The skeleton used to stay up
           // here for good, which says "still loading" about a read that is
@@ -504,7 +560,7 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
               <div className="shrink-0 border-t px-2 py-2">
                 <CommitBox
                   rootDir={rootDir}
-                  stagedCount={stagedCount}
+                  status={status}
                   committing={committing}
                   actions={actions}
                 />
@@ -526,16 +582,18 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
         <div className="h-[68dvh] min-h-0">
           {selectedPath && conflict ? (
             <ConflictResolver
+              rootDir={rootDir}
               conflict={conflict}
               density="touch"
               onResolve={
                 can("git_resolve_conflict")
-                  ? (resolution) => {
-                      void actions.resolveConflict(conflict.path, resolution).then((failure) => {
-                        if (failure) return
+                  ? async (resolution) => {
+                      const failure = await actions.resolveConflict(conflict.path, resolution)
+                      if (!failure) {
                         setDiffOpen(false)
                         selectFile(null, false)
-                      })
+                      }
+                      return failure
                     }
                   : undefined
               }
@@ -580,9 +638,22 @@ export function SourceControlMobileBody({ initialDiffOpen = false }: SourceContr
           ) : null}
         </div>
       </ResponsiveDetailSheet>
+      <RecoveryPanel
+        open={recoveryOpen}
+        onOpenChange={setRecoveryOpen}
+        rootDir={rootDir}
+        actions={actions}
+        density="touch"
+        onPickCommit={(sha) => {
+          selectCommit(sha)
+          setRecoveryOpen(false)
+          setCommitOpen(true)
+        }}
+      />
       <StashPanel
         open={stashOpen}
         onOpenChange={setStashOpen}
+        rootDir={rootDir}
         stashes={stashes}
         actions={actions}
       />
