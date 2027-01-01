@@ -112,13 +112,28 @@ spec:
                 secretKeyRef:
                   name: cognia-secrets
                   key: SHARE_UPLOAD_SECRET
+            - name: SHARE_TICKET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cognia-secrets
+                  key: SHARE_TICKET_KEY
+            - name: SHARE_GRANT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cognia-secrets
+                  key: SHARE_GRANT_KEY
+                  optional: true
+            - name: SHARE_MAX_STORAGE_BYTES
+              value: "3221225472"
+            - name: SHARE_STORAGE_RESERVE_BYTES
+              value: "268435456"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 8787
           livenessProbe:
             httpGet:
@@ -150,7 +165,7 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: 1Gi
+            storage: 4Gi
 ---
 apiVersion: v1
 kind: Service

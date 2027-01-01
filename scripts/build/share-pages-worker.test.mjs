@@ -23,7 +23,7 @@ function route(url, applicationId, method = "GET") {
 
 const HOST = "https://share.example"
 
-test("serves the viewer, the pairing page and real files", () => {
+test("serves the viewer, the pairing page and real files", async () => {
   for (const path of [
     "/share/view?c=abc",
     "/share/view/",
@@ -35,7 +35,7 @@ test("serves the viewer, the pairing page and real files", () => {
     "/offline.html",
   ]) {
     const { response, served } = route(`${HOST}${path}`)
-    assert.equal(response.status, 200, path)
+    assert.equal((await response).status, 200, path)
     assert.deepEqual(served, [path], path)
   }
 })
@@ -99,4 +99,12 @@ test("an unconfigured iOS host never advertises an app or redirects to the web v
     assert.equal(response.headers.get("location"), null)
     assert.deepEqual(served, [])
   }
+})
+
+test("can verify the public viewer build from a different app origin (S10, S39)",async()=>{
+  const {response}=route(HOST+"/share/view")
+  const viewer=await response
+  assert.equal(viewer.headers.get("access-control-allow-origin"),"*")
+  assert.equal(await viewer.text(),"asset")
+  assert.equal(route(HOST+"/pair").response.headers.has("access-control-allow-origin"),false)
 })

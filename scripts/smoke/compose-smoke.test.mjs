@@ -7,10 +7,30 @@ import {
   hostStateAction,
   parsePersons,
   partitionAccountId,
+  probeShareDeployment,
   signalingRelay,
   smokeFailureCount,
   waitForBrainReady,
 } from "./compose-smoke.mjs"
+
+test("TLS smoke requires the share API and its matching reader at the edge", async () => {
+  const origin = "https://cognia.test:8443"
+  function edge(marker, api) {
+    return async (url, init) => {
+      assert.equal(init.redirect, "error")
+      assert.equal(new URL(url).origin, origin)
+      if (url === origin + "/v1/share-capabilities") return Response.json(api)
+      assert.equal(url, origin + "/share/view")
+      return new Response(`<meta name="cognia-share-api" content="${marker}"/>`, {
+        headers: { "Content-Type": "text/html" },
+      })
+    }
+  }
+  const current = { drafts: true, claims: true }
+  await probeShareDeployment(origin + "/", edge(origin, current))
+  await assert.rejects(probeShareDeployment(origin, edge(origin, {})), /capabilities/)
+  await assert.rejects(probeShareDeployment(origin, edge("https://other.test", current)), /reader/)
+})
 
 test("waits for required readiness even after bridge hello and tolerates optional degradation", async (t) => {
   const responses = [

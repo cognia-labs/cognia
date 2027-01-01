@@ -48,6 +48,13 @@ const sharePagesWorker = {
     const isPair = path === "/pair"
     const fileName = path.slice(path.lastIndexOf("/") + 1)
     const isAsset = path.startsWith("/_next/") || ASSET_FILE.test(fileName)
+    if (path === "/share/view") {
+      return Promise.resolve(env.ASSETS.fetch(request)).then((asset) => {
+        const response = new Response(asset.body, asset)
+        response.headers.set("Access-Control-Allow-Origin", "*")
+        return response
+      })
+    }
     if (isViewer || isPair || isAsset) return env.ASSETS.fetch(request)
     url.pathname = "/share/view"
     url.search = ""

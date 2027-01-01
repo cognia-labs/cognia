@@ -27,7 +27,9 @@ services:
     environment:
       SHARE_UPLOAD_SECRET: ""
       SHARE_UPLOAD_SECRET_FILE: /run/secrets/share_upload_secret
-    secrets: [share_upload_secret]
+      SHARE_TICKET_KEY: ""
+      SHARE_TICKET_KEY_FILE: /run/secrets/share_ticket_key
+    secrets: [share_upload_secret, share_ticket_key]
     read_only: true
     tmpfs:
       - /tmp:size=32m,noexec,nosuid,nodev
@@ -118,3 +120,5 @@ services:
 secrets:
   share_upload_secret:
     file: ${SHARE_UPLOAD_SECRET_FILE:?set SHARE_UPLOAD_SECRET_FILE}
+  share_ticket_key:
+    file: ${SHARE_TICKET_KEY_FILE:?set SHARE_TICKET_KEY_FILE}

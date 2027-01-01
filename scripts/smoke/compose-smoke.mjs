@@ -1067,6 +1067,24 @@ async function peerCertificate(url) {
   })
 }
 
+export async function probeShareDeployment(baseUrl, request = fetch) {
+  const origin = new URL(baseUrl).origin
+  const init = { redirect: "error", cache: "no-store" }
+  const api = await request(origin + "/v1/share-capabilities", init)
+  const limits = api.ok && (await api.json().catch(() => null))
+  if (limits?.drafts !== true || limits?.claims !== true) {
+    throw new Error("Share capabilities unavailable at " + origin)
+  }
+  const reader = await request(origin + "/share/view", init)
+  if (
+    !reader.ok ||
+    !reader.headers.get("content-type")?.startsWith("text/html") ||
+    !(await reader.text()).includes(`<meta name="cognia-share-api" content="${origin}"`)
+  ) {
+    throw new Error("Missing or mismatched public share reader at " + origin)
+  }
+}
+
 async function tierTls() {
   log("tier: tls")
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
@@ -1092,6 +1110,8 @@ async function tierTls() {
   for (const edge of await checkWebEdgeContract({ baseUrl: CADDY_URL })) {
     check(edge.ok, `static edge: ${edge.name} (${edge.detail})`)
   }
+  await probeShareDeployment(CADDY_URL)
+  log("  ok: public share reader and API use the Caddy origin")
 
   const authConfigResponse = await fetch(`${CADDY_URL}/api/auth/config`)
   const authConfig = await authConfigResponse.json()

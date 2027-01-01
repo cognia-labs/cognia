@@ -58,12 +58,17 @@ services:
       # Production replaces this with a Docker secret file. Keep interpolation
       # optional so Compose can merge the production override first.
       SHARE_UPLOAD_SECRET: ${SHARE_UPLOAD_SECRET:-}
+      SHARE_TICKET_KEY: ${SHARE_TICKET_KEY:-}
+      SHARE_GRANT_KEY: ${SHARE_GRANT_KEY:-}
+      SHARE_MAX_STORAGE_BYTES: ${SHARE_MAX_STORAGE_BYTES:-3221225472}
+      SHARE_STORAGE_RESERVE_BYTES: ${SHARE_STORAGE_RESERVE_BYTES:-268435456}
+      SHARE_MAX_ORG_STORAGE_BYTES:
     volumes:
       - share_data:/data
     ports:
       - "${COGNIA_BIND_ADDRESS:-0.0.0.0}:${SHARE_PORT:-8787}:8787"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8787/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8787/readyz"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -356,6 +361,7 @@ services:
       additional_contexts:
         plugin-artifacts: ${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifact-releases/current}
       args:
+        NEXT_PUBLIC_SHARE_URL: ${NEXT_PUBLIC_SHARE_URL:-https://${COGNIA_DOMAIN:-localhost}}
         NEXT_PUBLIC_E2E: ${NEXT_PUBLIC_E2E:-}
         NEXT_PUBLIC_E2E_CLOUD_GATE: ${NEXT_PUBLIC_E2E_CLOUD_GATE:-}
         NEXT_PUBLIC_ACCOUNT_GATE: ${NEXT_PUBLIC_ACCOUNT_GATE:-}
@@ -364,6 +370,8 @@ services:
         NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST: ${NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST:-1}
         NEXT_PUBLIC_GIT_COMMIT: ${NEXT_PUBLIC_GIT_COMMIT:-}
     depends_on:
+      share:
+        condition: service_healthy
       cognia-server:
         condition: service_healthy
       signaling:

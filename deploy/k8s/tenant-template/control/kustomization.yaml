@@ -1,6 +1,6 @@
 # Copy the directory beside tenant-template, set the namespace and replace the
 # example origins. Supply collabOrgId, collabUrl, logtoIssuer and logtoAudience.
-# Provision cognia-secrets (COGNIA_MASTER_KEY, SHARE_UPLOAD_SECRET,
+# Provision cognia-secrets (COGNIA_MASTER_KEY, SHARE_UPLOAD_SECRET, SHARE_TICKET_KEY,
 # COGNIA_HOST_PUBLIC_KEY, COGNIA_COLLAB_SERVICE_CREDENTIAL), backup Secrets
 # and explicit authority/backup egress destinations before applying.
 #

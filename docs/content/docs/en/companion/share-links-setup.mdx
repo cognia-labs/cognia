@@ -1,26 +1,19 @@
 ---
 title: Public share links (zero-knowledge)
-description: Self-host the Cognia share worker on Cloudflare (R2 + KV) so you can turn a chat export, workflow image, A2UI app, or backup into a short public link. Contents are end-to-end encrypted in your browser; the server only ever stores ciphertext.
+description: Connect a self-hosted share API and public reader to publish encrypted links, share files and manage their lifetimes.
 ---
 
 # Public share links (zero-knowledge)
 
-Cognia can share an artifact through a short URL that anyone can open in a browser.
-Supported artifacts include chat transcripts, workflow diagrams, A2UI apps, and backup packages.
-Cognia **encrypts the content on your device** and generates a random key locally.
-It places the key in the URL `#fragment` and **never uploads the key**.
-The worker stores only opaque ciphertext. The recipient's browser decrypts it, and the `#fragment` never reaches a server.
-The host therefore cannot read your shares.
+Cognia encrypts chat exports, workflow diagrams, A2UI apps, backups and files
+on your device. The link carries the decryption key in the URL fragment.
+Keep the full link private. Anyone who receives it can open the content
+unless you add a passphrase.
 
-This is a **self-hosted, single-tenant** model, like the signaling server.
-Deploy the worker to *your own* Cloudflare account. Configure the app to use it.
-Anyone with the link can read the shared content.
-Creating and revoking links requires a bearer secret that only you hold.
-
-<Callout type="info">
-  Free-tier friendly: Cloudflare R2 (10&nbsp;GB free), Workers KV, and Workers
-  all have free tiers sufficient for personal use.
-</Callout>
+A share deployment needs a public Web reader and a matching API on one origin.
+Use the Rust server with a reverse proxy or Cloudflare Workers with Pages.
+Personal publishing uses a service-specific upload secret. Organization
+publishing uses the signed-in collaboration account.
 
 ## What gets shared
 
@@ -33,118 +26,85 @@ Creating and revoking links requires a bearer secret that only you hold.
 | A2UI app | Rendered live in the browser (read-only) |
 | Files from a conversation (alone, or with a chat export) | A file list: download, and in-browser preview for images, PDFs and text |
 
-## Prerequisites
+## Use a single origin
 
-- A Cloudflare account, and `wrangler` installed (`npm i -g wrangler`, then `wrangler login`).
-- Optional: a domain on Cloudflare DNS if you want a custom hostname
-  (`share.example.com`); otherwise the worker is reachable on `*.workers.dev`.
+Choose a public address such as `https://share.example.com`. Serve the reader
+at `/share/view` and the API under `/v1/`. The reader uses the address
+compiled into the Web export. A change in the sender's settings cannot
+reconfigure a reader that is already deployed.
 
-## Deploy the worker (the API)
+For the Rust service, follow the [single-origin example](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/README.md#run-locally)
+or the [Compose setup](https://github.com/cognia-labs/cognia-next/blob/dev/deploy/compose/README.md#public-share-links).
+Port 8787 by itself serves only the API. Configure a persistent ticket key
+before sharing attachments and back up both the database and the file
+directory before upgrading.
 
-The worker lives in `services/share-server/worker/` of
-[cognia-labs/cognia-services](https://github.com/cognia-labs/cognia-services). Run the commands below from a clone of that
-repository. It is a standalone pnpm project and is now a pure JSON API — the viewer is the
-app's own `/share/view` route, deployed separately to Cloudflare Pages (next
-section). Its [operator guide](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/worker/README.md) is the maintained reference, including
-lifecycle migrations for an existing deployment; the steps below are the short path.
+## Cloudflare Worker
 
-```bash
-# 1. Install deps (in the cognia-services clone)
-cd services/share-server/worker && pnpm install --frozen-lockfile
+In the [services repository](https://github.com/cognia-labs/cognia-services/tree/main/services/share-server/worker),
+configure the Worker zone and its two routes for your domain. Use the
+[operator guide](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/worker/README.md)
+to provision R2, KV, the lifecycle Durable Object and secrets. Keep existing
+storage bindings during upgrades. Set `CF_SHARE_KV_NAMESPACE_ID` in the selected
+environment and verify the production namespace guard before the first
+deployment of a new installation. Route `/v1/*` to the Worker, including
+`/v1/share-capabilities`. A standalone workers.dev endpoint has no reader.
 
-# 2. Create the storage the worker binds to
-wrangler r2 bucket create cognia-shares
-wrangler kv namespace create SHARE_KV
-#   → paste the printed namespace id into services/share-server/worker/wrangler.toml
-#     under [[kv_namespaces]] id = "..."
+## Cloudflare Pages
 
-# 3. Set the bearer secret the app will use to create/revoke links
-wrangler secret put SHARE_UPLOAD_SECRET
-#   → enter a long random string; keep a copy for the app config below
-
-# 3b. Set the key that signs file read tickets (links that carry files)
-wrangler secret put SHARE_TICKET_KEY
-#   → 64 hex characters, e.g. the output of `openssl rand -hex 32`.
-#     Without it, links work but cannot carry files.
-
-# 4. Deploy the API
-wrangler deploy
-```
-
-<Callout type="info">
-  `wrangler.toml` scopes the Worker to `share.cognia.cn/v1/*` so Cloudflare Pages
-  can serve the viewer on the same host — change the hostname to your own
-  (requires that zone active on your account), or comment the `routes` line out
-  to use the `*.workers.dev` subdomain only.
-</Callout>
-
-## Deploy the viewer (Cloudflare Pages)
-
-The viewer is the app's `/share/view` route, shipped in the normal static
-export. Build the app and deploy `out/` to Pages on the same host:
+From the app root, use a matching cognia-services checkout beside the app
+and a new staging directory. Bind the Pages project to the same public origin.
 
 ```bash
-# from the cognia-next repo root
+export NEXT_PUBLIC_SHARE_URL=https://share.example.com
 pnpm build
-wrangler pages deploy out --project-name cognia-share-viewer
+node ../cognia-services/services/share-server/pages/prepare.mjs out .cache/share-pages-release
+wrangler pages deploy .cache/share-pages-release --project-name cognia-share-viewer --branch main
 ```
 
-Bind the Pages project to your share host (e.g. `share.cognia.cn`). The Worker
-route `…/v1/*` takes precedence, so `/v1/*` hits the API and `/share/view` (plus
-the rest of the static app) is served by Pages. See
-[`services/share-server/pages/README.md`](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/pages/README.md) for details and the note that the full app shell
-becomes publicly reachable at that host.
+The [staging tool](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/pages/README.md)
+checks the reader origin and prepares only the new directory for the
+[Pages per-file limit](https://developers.cloudflare.com/pages/platform/limits/).
+It keeps oversized WASM available at its original URLs. Keep `out/` intact
+for other platforms. Verify `/share/view`, a WASM URL, and
+`/v1/share-capabilities` on the public host. Allow cross-origin GET on
+the public viewer HTML if the sender runs elsewhere.
 
-Run the test suite any time without an account — it uses miniflare:
+## Connect the app
 
-```bash
-cd services/share-server/worker && pnpm test
-```
+In **Settings → Data → Public share links**, enter the **Share service URL**
+without `/v1`. For personal uploads, enter that service's **Upload secret**.
+Save to verify the reader and see the limits. Unlock persistent key storage
+before creating a link. Check the link and an attachment in a fresh browser.
 
-## Point the app at it
-
-In Cognia: **Settings → Data → Public share links**.
-
-1. **Share worker URL** — the deployed origin, e.g. `https://share.example.com`
-   (no trailing `/v1`). Also settable at build time via `NEXT_PUBLIC_SHARE_URL`.
-2. **Upload secret** — paste the same value you gave to
-   `wrangler secret put SHARE_UPLOAD_SECRET`. It is stored in your OS keyring
-   (desktop) / encrypted IndexedDB (web), never in plaintext settings.
-
-Now a **Share via link** action appears in the chat export dialog, the workflow
-editor's overflow menu, the A2UI workspace toolbar, and the backup export card.
+On a deployment with a matching collaboration origin and grant key,
+choose the current organization when creating a link. Personal is the
+default. Organization members can see the creator, page through the
+organization's links and revoke them. A public link remains accessible to
+anyone who has the required link and passphrase. Existing personal links keep
+their original ownership.
 
 ## Link controls
 
-When you create a link you can set:
+Choose a lifetime, an optional view limit or burn-after-reading, and an
+optional extra passphrase. Send the passphrase separately. The dialog
+shows the service's actual expiry. For files the stricter of personal and
+organization policy applies.
 
-- **Expiry** — 1 hour / 24 hours / 7 days / up to 30 days. Both server
-  implementations enforce a maximum of 30 days by default; an operator can set
-  a shorter limit. Omitting the TTL requests the server maximum, not permanent
-  storage. After creation, the dialog shows the actual expiry returned by the server.
-- **View limit / burn-after-reading** — the link self-destructs after N views.
-- **Extra passphrase** — derives the key from `urlKey ‖ passphrase`, so even
-  someone with the full link can't open it without the passphrase (share it
-  out-of-band). Still zero-knowledge: the server never sees either.
+The sender saves protected recovery information before uploading a private
+draft. The link becomes usable once all attachments commit and the service
+confirms publication. If withdrawal is uncertain, use **My shared links** to
+check status and retry revocation on the original account. Revocation blocks
+access immediately after confirmation. Physical cleanup can finish later.
+Extending expiry shows eligible later deadlines. Repeating an interrupted
+renewal keeps the original target.
 
-Manage and revoke existing links under the same settings panel
-(**My shared links**). Revoking deletes the object from the server immediately.
-**Extend expiry** requests at least seven days from now (subject to the server
-limit), preserves any later existing expiry, and reports the returned expiry.
-It never shortens a link’s lifetime.
-
-The viewer first reads `GET /v1/share/:code/metadata`, which does not consume a
-view. This metadata exposes only lifecycle controls and whether an extra
-passphrase is required; the passphrase itself remains secret. A protected link
-waits for a passphrase before fetching its encrypted content. A link with a
-view limit asks the recipient to open it before spending a view. For a protected
-burn-after-reading link, unlocking spends the single view; the viewer keeps the
-envelope in memory so an incorrect passphrase can be retried while the page
-stays open.
-
-Upgrade the deployed Rust server or Cloudflare Worker together with the viewer
-to enable the metadata endpoint. The viewer does not fall back to a consuming
-content request when an older server lacks this endpoint.
+Metadata does not spend a view. For a limited link, choose whether to read
+or import before the first claim when the app offers that choice. Submitting
+a passphrase for the first time spends a view even if the passphrase is
+wrong. Retry in the same page without reloading. A lost claim can be replayed
+briefly with the same request ID. Older servers use a single content read
+without automatic retries. Upgrade the API and reader together for new links.
 
 ## Sharing files
 
@@ -161,14 +121,13 @@ Pick files or whole folders. A folder brings everything under it except files
 that look like credentials (`.env`, private keys, `.ssh/`, and so on), which
 are counted and left out; a credential-like file you pick by name needs its own
 tick. One link carries at most 200 files, 512&nbsp;MiB per file and 2&nbsp;GiB
-in total.
+in total including encryption overhead. The service may report a smaller budget.
 
-Each file is encrypted in the app before upload, with a key derived from the
-link's own key, so files are as zero-knowledge as the rest of the link. If a
-file changes while it is being shared, or the upload fails, nothing stays
-published. A recipient's view unlocks the files for an hour (never past the
-link's expiry): a burn-after-reading link can still be downloaded within that
-hour after it is opened.
+Files are encrypted on the sender's device. If a file changes during upload,
+check whether withdrawal was confirmed before sharing again. After the last
+view, a download ticket can remain valid for up to one hour, bounded by link
+expiry and revocation. Large downloads use a streaming destination when
+available. A browser without a file picker can buffer a complete file.
 
 **File sharing policy** (Settings → Data) decides whether files may be shared as
 links and the longest such a link may last. If you belong to an organization,
@@ -181,8 +140,7 @@ Agent sharing appears in the policy but is not available yet.
 
 ## Security notes
 
-- The worker is **untrusted by design** — it stores ciphertext, lifecycle counters and a
-  non-secret passphrase-required flag. Losing the link means losing the content (there is no recovery).
+- The service stores ciphertext, lifecycle counters, a passphrase flag and any organization and creator identifiers. Losing the link means losing the content (there is no recovery).
 - Sharing a backup that includes API keys puts those (encrypted) on a public
   URL — only do so when you trust the link's distribution and ideally add a
   passphrase.

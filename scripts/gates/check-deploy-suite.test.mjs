@@ -767,7 +767,7 @@ const quotaFixture = {
   COGNIA_SANDBOX_STORAGE_MIB: "4444",
 }
 
-function composeConfig(project, overlays, env) {
+function composeConfig(project, overlays, env, profiles = []) {
   const image = "example.invalid/test@sha256:" + "a".repeat(64)
   return spawnSync(
     "docker",
@@ -781,6 +781,7 @@ function composeConfig(project, overlays, env) {
       "server",
       "--profile",
       "remote-browser",
+      ...profiles.flatMap((profile) => ["--profile", profile]),
       ...(overlays.includes("docker-compose.web-headless-e2e.yml")
         ? ["--profile", "web-headless-e2e", "--profile", "collab"]
         : []),
@@ -802,6 +803,7 @@ function composeConfig(project, overlays, env) {
         COGNIA_S3_BUCKET: "test",
         COGNIA_SECRET_ROOT: "/tmp/secrets",
         SHARE_UPLOAD_SECRET_FILE: "/tmp/secret",
+        SHARE_TICKET_KEY_FILE: "/tmp/ticket-key",
         COGNIA_LOGTO_ISSUER: "https://id.invalid",
         COGNIA_LOGTO_AUDIENCE: "https://server.invalid/api",
         COGNIA_COLLAB_URL: "https://collab.invalid",
@@ -1238,3 +1240,83 @@ test("cognia-server gets the time its shutdown takes, from the base file only", 
   assert.equal(overlaid.length, 1)
   assert.match(overlaid[0], /sets its own/)
 })
+
+test("the Web edge forwards share calls and serves a readable public viewer (S10)", () => {
+  const caddy = readFileSync("deploy/compose/Caddyfile", "utf8")
+  assert.match(
+    caddy,
+    /@share path \/v1\/share \/v1\/share\/\* \/v1\/share-capabilities \/v1\/orgs\/\*\/shares \/v1\/orgs\/\*\/shares\/\*/
+  )
+  assert.match(caddy, /handle @share \{\s+reverse_proxy share:8787/)
+  assert.match(caddy, /header \/share\/view Access-Control-Allow-Origin "\*"/)
+  const web = readFileSync("deploy/compose/Dockerfile.web", "utf8")
+  assert.match(web, /ARG NEXT_PUBLIC_SHARE_URL=/)
+  assert.match(web, /NEXT_PUBLIC_SHARE_URL=\$\{NEXT_PUBLIC_SHARE_URL\}/)
+})
+
+test(
+  "production Compose binds a stable ticket key, separate health and volume budgets (S10, S35, S36, S38)",
+  { skip: noCompose },
+  () => {
+    for (const url of [undefined, "https://links.example:8443"]) {
+      const result = composeConfig(
+        "audit-share",
+        [t2, runtime, production],
+        {
+          COGNIA_DOMAIN: "team.example",
+          NEXT_PUBLIC_SHARE_URL: url,
+          SHARE_TICKET_KEY: "ignored",
+          SHARE_MAX_ORG_STORAGE_BYTES: "1234567",
+        },
+        ["tls"]
+      )
+      assert.equal(result.status, 0, result.stderr)
+      const { services, secrets } = JSON.parse(result.stdout)
+      assert.equal(services.share.environment.SHARE_TICKET_KEY, "")
+      assert.equal(
+        services.share.environment.SHARE_TICKET_KEY_FILE,
+        "/run/secrets/share_ticket_key"
+      )
+      assert.equal(secrets.share_ticket_key.file, "/tmp/ticket-key")
+      assert.ok(services.share.secrets.some((binding) => binding.source === "share_ticket_key"))
+      assert.equal(services.share.environment.SHARE_STORAGE_RESERVE_BYTES, "268435456")
+      assert.equal(services.share.environment.SHARE_MAX_STORAGE_BYTES, "3221225472")
+      assert.equal(services.share.environment.SHARE_MAX_ORG_STORAGE_BYTES, "1234567")
+      assert.equal(services.share.healthcheck.test.at(-1), "http://localhost:8787/readyz")
+      assert.equal(services.caddy.build.args.NEXT_PUBLIC_SHARE_URL, url ?? "https://team.example")
+      assert.equal(services.caddy.depends_on.share.condition, "service_healthy")
+    }
+    const invalid = composeConfig("audit-share", [t2, runtime, production], {
+      SHARE_TICKET_KEY_FILE: "",
+    })
+    assert.notEqual(invalid.status, 0)
+    assert.match(invalid.stderr, /SHARE_TICKET_KEY_FILE/)
+  }
+)
+
+test(
+  "share readiness, restart ticket secret and storage headroom survive the kind overlay (S35, S36, S38)",
+  { skip: spawnSync("kubectl", ["version", "--client"]).status !== 0 },
+  () => {
+    const result = spawnSync("kubectl", ["kustomize", "deploy/k8s/overlays/kind"], {
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const docs = parseAllDocuments(result.stdout).map((doc) => doc.toJSON())
+    const spec = docs.find(
+      (doc) => doc.kind === "StatefulSet" && doc.metadata.name === "share"
+    ).spec
+    const container = spec.template.spec.containers.find((c) => c.name === "share")
+    const variables = new Map(container.env.map((v) => [v.name, v]))
+    assert.equal(container.readinessProbe.httpGet.path, "/readyz")
+    assert.equal(container.livenessProbe.httpGet.path, "/healthz")
+    assert.equal(spec.volumeClaimTemplates[0].spec.resources.requests.storage, "4Gi")
+    assert.equal(variables.get("SHARE_STORAGE_RESERVE_BYTES").value, "268435456")
+    assert.equal(variables.get("SHARE_MAX_STORAGE_BYTES").value, "3221225472")
+    const ticket = variables.get("SHARE_TICKET_KEY").valueFrom.secretKeyRef
+    assert.equal(ticket.key, "SHARE_TICKET_KEY")
+    const secret = docs.find((d) => d.kind === "Secret" && d.metadata.name === ticket.name)
+    assert.match(Buffer.from(secret.data[ticket.key], "base64").toString(), /^[a-f0-9]{64}$/)
+    assert.equal(variables.get("SHARE_GRANT_KEY").valueFrom.secretKeyRef.optional, true)
+  }
+)

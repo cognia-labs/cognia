@@ -111,7 +111,10 @@ Secrets come from files, never from `.env`:
 | `s3-access-key`, `s3-secret-key` | object-store credentials                         |
 | `metrics-operator-token`         | the `/metrics` operator bearer                   |
 
-and `SHARE_UPLOAD_SECRET_FILE` names the share service's upload secret.
+Set `SHARE_UPLOAD_SECRET_FILE` for personal uploads and
+`SHARE_TICKET_KEY_FILE` for the separate 64-hex-digit ticket signing key.
+Both files are required by the production overlay. Back them up and keep
+the ticket key stable when restarting or replacing the container.
 
 A backup the controller starts on a running server refuses writes only while it
 fixes the moment to copy. The server logs how long that took
@@ -179,6 +182,42 @@ or leave it empty for `/api/auth/config` to derive the same-origin URL from the
 Caddy forwarded host and scheme. Caddy routes `/signaling` to the signaling
 service while keeping the remaining API and WebSocket paths on
 `cognia-server`.
+
+## Public share links
+
+Use matching Web and share images that implement drafts, claims, capabilities
+and `/readyz`. Upgrade the API and the reader before enabling new senders. The
+`tls` profile serves the reader at `/share/view` and forwards
+`/v1/share-capabilities`, `/v1/share`, its children and the organization
+share routes to `share:8787`. Port 8787 alone serves only the API.
+
+Build the Web image for the public origin. Compose defaults
+`NEXT_PUBLIC_SHARE_URL` to `https://${COGNIA_DOMAIN}`. Set it explicitly for a
+different public scheme, name or port. Changing it requires rebuilding the
+Web image. A prebuilt image must already contain the intended origin.
+
+```bash
+docker compose --profile server --profile tls build caddy
+docker compose --profile server --profile tls up -d --wait
+curl -fsS "https://${COGNIA_DOMAIN}/v1/share-capabilities"
+curl -fsS "https://${COGNIA_DOMAIN}/share/view" | grep -o 'name="cognia-share-api" content="[^"]*"'
+```
+
+Check that the marker and the URL in **Settings → Data → Public share links**
+match. Use a persistent `SHARE_TICKET_KEY` for the base profile too. With
+no ticket key a restart invalidates outstanding attachment tickets. To enable
+organization sharing, use the `collab` profile on this origin and set
+`SHARE_GRANT_KEY` to the signing key used by `COLLAB_GRANT_KEY`. Keep these
+values server-side.
+
+Allow at least 4 GiB for the example `share_data` volume. The logical budget
+is 3 GiB and the free-space reserve is 256 MiB. Tune `SHARE_MAX_STORAGE_BYTES`,
+`SHARE_STORAGE_RESERVE_BYTES` and optionally `SHARE_MAX_ORG_STORAGE_BYTES`.
+Leave the last variable unset to omit the organization cap. Before upgrading
+stop the writer and back up the database, its WAL state and the entire blob
+tree including the hidden volume marker. The native schema migration is
+one-way. Restore the matching set together for rollback. See the
+[native store guide](https://github.com/cognia-labs/cognia-services/blob/main/services/share-server/README.md#upgrade-the-native-store).
 
 ## Collaboration storage
 

@@ -79,7 +79,7 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   `collabOrgId`, `collabUrl`, `logtoIssuer`, `logtoAudience` and origins in
   `control/kustomization.yaml`. Provision the backup Secrets and a tenant-only
   `cognia-secrets` with `COGNIA_MASTER_KEY` (64 hex), `SHARE_UPLOAD_SECRET`,
-  `COGNIA_HOST_PUBLIC_KEY` and `COGNIA_COLLAB_SERVICE_CREDENTIAL`. Add explicit
+  `SHARE_TICKET_KEY` (64 hex), `COGNIA_HOST_PUBLIC_KEY` and `COGNIA_COLLAB_SERVICE_CREDENTIAL`. Add explicit
   authority, backup and, for runners, API server egress to
   `control/control-network.yaml`. Verify NetworkPolicy enforcement in the
   actual CNI. Person workers require the Linux namespace and cgroup delegation
@@ -374,3 +374,27 @@ in event mode, or relists with the gate disabled in polling mode. If the
 process start timestamp changes, take a fresh pair of samples even when the
 supervisor PID appears unchanged. Counts cover node-wide CRI attempts.
 Correlate Pod UIDs with task events and measure end-to-end latency separately.
+
+## Public share storage
+
+Provision `SHARE_UPLOAD_SECRET` and a separate, stable 64-hex-digit
+`SHARE_TICKET_KEY` in `cognia-secrets`. Use the optional `SHARE_GRANT_KEY`
+only with a matching collaboration signing key. The kind overlay contains
+public smoke fixtures. Replace them outside kind. Check the native image
+serves `/readyz` for readiness and `/healthz` for liveness.
+
+The share StatefulSet has one writer. Its 4 GiB claim, 3 GiB logical budget
+and 256 MiB reserve leave space for SQLite, WAL and temporary writes. Adjust
+`SHARE_MAX_STORAGE_BYTES`, `SHARE_STORAGE_RESERVE_BYTES` and the optional
+`SHARE_MAX_ORG_STORAGE_BYTES` in an overlay. For existing installations,
+back up the stopped writer's database, WAL and complete blob directory
+including its hidden marker first. Plan the PVC expansion separately with
+your storage class. Updating the template alone does not resize an existing
+claim. Keep the live StatefulSet's immutable claim template when rolling out
+an in-place expansion. The schema upgrade is one-way. Roll back by restoring
+both the database and file tree from the same backup.
+
+The share Service is API-only and the default Host ingress does not serve
+the reader. Expose the matching Web export and share API on one HTTPS
+origin using the [Web edge routing rules](../compose/README.md#public-share-links).
+Verify the reader marker, capabilities and an attachment from a fresh browser.

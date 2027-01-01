@@ -48,6 +48,7 @@ ARG NPM_CONFIG_REGISTRY
 #   keeps .git out of the context, so next.config.ts cannot resolve it here;
 #   images.yml passes github.sha, a local build passes
 #   `--build-arg NEXT_PUBLIC_GIT_COMMIT=$(git rev-parse HEAD)`.
+ARG NEXT_PUBLIC_SHARE_URL=https://share.cognia.cn
 ARG NEXT_PUBLIC_E2E
 ARG NEXT_PUBLIC_E2E_CLOUD_GATE
 ARG NEXT_PUBLIC_ACCOUNT_GATE
@@ -58,6 +59,7 @@ ARG NEXT_PUBLIC_GIT_COMMIT
 ARG NEXT_PUBLIC_UPDATE_TRUST_ROOT
 ENV HUSKY=0 \
     CI=true \
+    NEXT_PUBLIC_SHARE_URL=${NEXT_PUBLIC_SHARE_URL} \
     NEXT_PUBLIC_E2E=${NEXT_PUBLIC_E2E} \
     NEXT_PUBLIC_E2E_CLOUD_GATE=${NEXT_PUBLIC_E2E_CLOUD_GATE} \
     NEXT_PUBLIC_ACCOUNT_GATE=${NEXT_PUBLIC_ACCOUNT_GATE} \

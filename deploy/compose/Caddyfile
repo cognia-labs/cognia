@@ -9,6 +9,11 @@
 		reverse_proxy signaling:7892
 	}
 
+	@share path /v1/share /v1/share/* /v1/share-capabilities /v1/orgs/*/shares /v1/orgs/*/shares/*
+	handle @share {
+		reverse_proxy share:8787
+	}
+
 	@headless path /api/* /ws/* /internal/* /operator/* /connectors/* /integrations/* /ide/* /a2a /healthz /livez /readyz /metrics /.well-known/agent-card.json
 	handle @headless {
 		reverse_proxy https://cognia-server:27890 {
@@ -37,6 +42,7 @@
 	# every rule here against a real Caddy.
 	handle {
 		root * /srv
+		header /share/view Access-Control-Allow-Origin "*"
 
 		# The slashless URL is canonical. `/settings/` would otherwise resolve
 		# to the RSC segment directory beside `settings.html` and 404.
