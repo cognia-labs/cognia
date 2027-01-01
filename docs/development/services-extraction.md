@@ -46,6 +46,14 @@ A breaking contract change needs the services and the app out together, because 
 
 The revision pinned on 2026-12-27 adds the snapshot routes of ADR-0215 phase 3b and changes no contract. It is the oldest sync Worker that keeps an account's log from growing without end. The client also works against the one before: a sync Worker that answers `not_found` for `GET /snapshots` has never dropped an op, so a new device replays its whole log. Deploying the snapshot routes needs the Worker's R2 bucket first (`docs/runbooks/sync-worker.md` in cognia-services).
 
+The revision pinned on 2027-01-02 changes how a public share is made and read. The app reserves a private draft, uploads, then publishes, and refuses to publish or extend a link on a share service without `/v1/share-capabilities`. Links made before still open, and can be checked and revoked. Release it in this order:
+
+1. back up the share database and its whole blob directory: the native store's upgrade is one-way;
+2. deploy the share server or the share Worker from the pinned revision, with a persistent `SHARE_TICKET_KEY`, together with the reader built for the same address;
+3. publish the app builds.
+
+A self-hosted suite pulls `cognia-share:latest`, which moves only when cognia-services is tagged `v*`. Until then, set `SHARE_IMAGE` to the `sha-` image of the pinned revision.
+
 ## The status page
 
 This repository builds the public status page and cognia-services serves it (ADR-0211). When the page changes, run the `Status site` workflow by hand. It builds the page, adds the archive to the `status-site` branch in a folder named by its SHA-256, and prints a pin. Commit that pin in cognia-services as `integrations/status-site.json` and deploy from there. To go back, commit the previous pin: a published archive is never replaced.
