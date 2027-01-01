@@ -1915,6 +1915,11 @@ export function useAgentSession({
             return
           }
           if (handle !== executionHandleRef.current || sid !== historySessionId()) return
+          // Without the names there is nothing to save for /redo.
+          if (!preview.paths) {
+            notice(t("redoCapture", { paths: "" }).trim(), "warn")
+            return
+          }
           for (const file of preview.paths) targets.push(path.resolve(configRef.current.cwd, file))
         }
         for (const entry of checkpoints) {

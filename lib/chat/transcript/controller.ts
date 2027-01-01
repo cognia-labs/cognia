@@ -8,10 +8,12 @@
 import type {
   SessionTimelinePage,
   SessionTurnMessagesPage,
+  TranscriptMessagePreview,
   TranscriptTimelineItem,
 } from "@cognia/agent-config-types"
 
 import { TranscriptDetailCache } from "./detail-cache"
+import { completePreview } from "./projection"
 import type { TranscriptSource } from "./source"
 
 export type { SessionTimelinePage, SessionTurnMessagesPage, TranscriptSource }
@@ -33,6 +35,9 @@ interface DetailWindow {
 }
 
 export const TRANSCRIPT_DETAIL_WINDOW_MESSAGES = 200
+
+/** Long messages read whole for their collapsed rows; the turns' details have their own budget. */
+const WHOLE_MESSAGE_CACHE_BYTES = 8 * 1024 * 1024
 
 export interface TranscriptControllerSnapshot {
   mode: "unknown" | "timeline"
@@ -124,6 +129,14 @@ export class TranscriptController {
   private pendingTurnKeys = new Set<string>()
   private pendingFull = true
   private refreshPromise: Promise<void> | undefined
+  private readonly wholeMessages = new TranscriptDetailCache<TranscriptMessagePreview>({
+    softBytes: WHOLE_MESSAGE_CACHE_BYTES,
+    hardBytes: WHOLE_MESSAGE_CACHE_BYTES,
+  })
+  private readonly wholeMessageReads = new Map<
+    string,
+    Promise<TranscriptMessagePreview | undefined>
+  >()
   private readonly detailRequests = new Map<string, Promise<void>>()
   private readonly detailReadVersions = new Map<string, number>()
   private nextDetailReadVersion = 0
@@ -490,6 +503,90 @@ export class TranscriptController {
     }
   }
 
+  /** A message `readWholeMessage` already brought here, for this version of its turn. */
+  getWholeMessage(
+    item: Extract<TranscriptTimelineItem, { kind: "completed-turn" }>,
+    messageId: string
+  ): TranscriptMessagePreview | undefined {
+    return this.wholeMessages.get(this.wholeMessageKey(item, messageId))
+  }
+
+  /**
+   * Read the rest of a message a collapsed turn shows the beginning of.
+   * Undefined when the Host will not send it whole; rejects when the read
+   * failed, and the caller may ask again.
+   */
+  readWholeMessage(
+    item: Extract<TranscriptTimelineItem, { kind: "completed-turn" }>,
+    cut: TranscriptMessagePreview
+  ): Promise<TranscriptMessagePreview | undefined> {
+    const key = this.wholeMessageKey(item, cut.id)
+    const known = this.wholeMessages.get(key)
+    if (known) return Promise.resolve(known)
+    const pending = this.wholeMessageReads.get(key)
+    if (pending) return pending
+    const read = this.fetchWholeMessage(item, cut).then((whole) => {
+      if (whole) {
+        this.wholeMessages.set(key, whole, (whole.text?.length ?? 0) * 2, this.sessionId)
+      }
+      return whole
+    })
+    this.wholeMessageReads.set(key, read)
+    const forget = () => {
+      if (this.wholeMessageReads.get(key) === read) this.wholeMessageReads.delete(key)
+    }
+    void read.then(forget, forget)
+    return read
+  }
+
+  private async fetchWholeMessage(
+    item: Extract<TranscriptTimelineItem, { kind: "completed-turn" }>,
+    cut: TranscriptMessagePreview
+  ): Promise<TranscriptMessagePreview | undefined> {
+    const loaded = this.getDetail(item.turnKey)?.messages.find((message) => message.id === cut.id)
+    if (loaded) return completePreview(cut, loaded)
+    // A turn opens with its questions, so the first page need hold no more;
+    // a reply comes after however many messages the turn took.
+    const questions = item.userMessages.some((message) => message.id === cut.id)
+      ? item.userMessages.length
+      : undefined
+    const cursors = new Set<string>()
+    let cursor: string | undefined
+    try {
+      for (;;) {
+        const page = await this.source.turnMessages({
+          sessionId: this.sessionId,
+          turnKey: item.turnKey,
+          revision: item.revision,
+          detailRevision: item.detailRevision,
+          ...(questions && !cursor ? { limit: questions } : {}),
+          ...(cursor ? { cursor } : {}),
+        })
+        if (page.detailRevision !== item.detailRevision) throw staleTranscript()
+        const found = page.messages.find((message) => message.id === cut.id)
+        if (found) return completePreview(cut, found)
+        if (!page.hasMore) return undefined
+        if (!page.nextCursor || cursors.has(page.nextCursor))
+          throw new Error("transcript detail cursor did not advance")
+        cursors.add(page.nextCursor)
+        cursor = page.nextCursor
+      }
+    } catch (error) {
+      // The turn moved on: its new version arrives with a refresh, and the
+      // row asks for that one.
+      const code = errorCode(error)
+      if (code === "TRANSCRIPT_STALE" || code === "TURN_NOT_FOUND") void this.loadInitial()
+      throw error
+    }
+  }
+
+  private wholeMessageKey(
+    item: Extract<TranscriptTimelineItem, { kind: "completed-turn" }>,
+    messageId: string
+  ): string {
+    return `${item.detailRevision}:${messageId}`
+  }
+
   expandTurn(turnKey: string, revision: number, detailRevision: number): Promise<void> {
     return this.loadTurn(turnKey, revision, detailRevision, true)
   }
@@ -823,6 +920,8 @@ export class TranscriptController {
     this.unsubscribeRevision = undefined
     this.started = false
     this.detailCache.clearSession(this.sessionId)
+    this.wholeMessages.clearSession(this.sessionId)
+    this.wholeMessageReads.clear()
     this.listeners.clear()
   }
 

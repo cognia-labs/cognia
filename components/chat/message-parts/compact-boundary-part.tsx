@@ -17,6 +17,7 @@ import { toast } from "sonner"
 import type { UIMessage } from "ai"
 
 import { useChatStore } from "@/stores/chat"
+import { useMessageSessionId } from "@/components/chat/transcript-session-context"
 import { restoreSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { getUndoSnapshot, hasUndoSnapshot, clearUndoSnapshot } from "@/lib/chat/compaction-undo"
 import {
@@ -70,14 +71,12 @@ export function CompactBoundaryMarker({ message }: { message: UIMessage }) {
   const t = useTranslations("chat.compactBoundary")
   const tc = useTranslations("chat.compaction")
   const part = message.parts[0] as unknown as CompactBoundaryPartData
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const replaceMessages = useChatStore((s) => s.replaceMessages)
   // The marker's own conversation, which in a split pane or the dock is not
   // the focused one.
-  const ownSessionId = (message.metadata as { sessionId?: unknown } | undefined)?.sessionId
+  const sessionId = useMessageSessionId(message)
   const messages = useChatStore((s) =>
-    typeof ownSessionId === "string" && ownSessionId !== s.activeSessionId
-      ? (s.sessions[ownSessionId]?.messages ?? NO_MESSAGES)
+    sessionId !== null && sessionId !== s.activeSessionId
+      ? (s.sessions[sessionId]?.messages ?? NO_MESSAGES)
       : s.messages
   )
   const [undoing, setUndoing] = useState(false)
@@ -102,19 +101,26 @@ export function CompactBoundaryMarker({ message }: { message: UIMessage }) {
       ? t("effectiveness", { pct: Math.round(metric.effectiveness * 100) })
       : null
 
-  const canUndo = !!part.undoToken && hasUndoSnapshot(part.undoToken) && !!activeSessionId
+  const canUndo = !!part.undoToken && hasUndoSnapshot(part.undoToken) && !!sessionId
 
   const onUndo = async () => {
-    if (!part.undoToken || !activeSessionId) return
+    if (!part.undoToken || !sessionId) return
     const entry = getUndoSnapshot(part.undoToken)
     if (!entry) return
     setUndoing(true)
     try {
-      await restoreSession(activeSessionId, entry.snapshot)
+      await restoreSession(sessionId, entry.snapshot)
       clearUndoSnapshot(part.undoToken)
       // Drop this boundary marker from the visible transcript.
-      const remaining = useChatStore.getState().messages.filter((m) => m.id !== message.id)
-      replaceMessages(remaining)
+      const store = useChatStore.getState()
+      const shown =
+        sessionId === store.activeSessionId
+          ? store.messages
+          : (store.sessions[sessionId]?.messages ?? NO_MESSAGES)
+      store.setSessionMessages(
+        sessionId,
+        shown.filter((m) => m.id !== message.id)
+      )
       toast.success(tc("undoSuccess"))
     } catch {
       toast.error(tc("undoFailed"))

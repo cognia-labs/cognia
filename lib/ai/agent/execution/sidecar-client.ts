@@ -1307,32 +1307,42 @@ export async function steerSession(
   )
 }
 
+/** What a file rewind would do (`dryRun`), or did. */
 export interface RewindFilesResult {
+  /** `unknown`: the answer said neither yes nor no, so nothing may be assumed. */
   status: "ready" | "unavailable" | "unknown"
   reason?: string
-  paths: string[]
+  /** The files it changes. Absent when the answer did not name them. */
+  paths?: string[]
+  /**
+   * Files left as they are: no usable backup, or a link where the file was.
+   * A dry run only knows about the backups.
+   */
+  skipped?: number
 }
 
-/** Normalize SDK-version-specific rewind previews at the IPC boundary. */
+/** The Agent SDK's `RewindFilesResult` as the app reads it. */
 export function normalizeRewindFilesResult(value: unknown): RewindFilesResult {
   const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
-  const candidates = [record.paths, record.files, record.affectedFiles, record.changedFiles]
-  const paths =
-    candidates.find(Array.isArray)?.flatMap((item) => {
-      if (typeof item === "string" && item) return [item]
-      if (!item || typeof item !== "object") return []
-      const row = item as Record<string, unknown>
-      const path = row.path ?? row.filePath ?? row.file_path
-      return typeof path === "string" && path ? [path] : []
-    }) ?? []
-  const reason = typeof record.reason === "string" ? record.reason : undefined
   const status =
-    record.canRewind === false
-      ? "unavailable"
-      : record.canRewind === true || paths.length > 0
-        ? "ready"
-        : "unknown"
-  return { status, ...(reason ? { reason } : {}), paths: [...new Set(paths)] }
+    record.canRewind === true ? "ready" : record.canRewind === false ? "unavailable" : "unknown"
+  const reason = typeof record.error === "string" && record.error ? record.error : undefined
+  const paths = Array.isArray(record.filesChanged)
+    ? [...new Set(record.filesChanged.filter((path): path is string => typeof path === "string"))]
+    : undefined
+  // `skippedLinks` already counts the failed backups on a real rewind, and is
+  // never set on a dry run.
+  const skipped = Math.max(
+    ...[record.skippedLinks, record.skippedForFailedBackup].map((count) =>
+      typeof count === "number" && count > 0 ? count : 0
+    )
+  )
+  return {
+    status,
+    ...(reason ? { reason } : {}),
+    ...(paths ? { paths } : {}),
+    ...(skipped > 0 ? { skipped } : {}),
+  }
 }
 
 // ---- Mobile-only message + session RPCs (mobile completeness Phase 2) ----

@@ -7,6 +7,7 @@ import {
   type TranscriptControllerSnapshot,
 } from "@/lib/chat/transcript/controller"
 import type { TranscriptSource } from "@/lib/chat/transcript/source"
+import type { WholeMessageReader } from "@/hooks/chat/use-whole-previews"
 
 const EMPTY_SNAPSHOT: TranscriptControllerSnapshot = {
   mode: "unknown",
@@ -27,6 +28,8 @@ export interface UseTranscriptControllerResult {
   expandTurn: TranscriptController["expandTurn"]
   collapseTurn: TranscriptController["collapseTurn"]
   pageTurn: TranscriptController["pageTurn"]
+  /** Reads the rest of a long message; the same object for a session's life. */
+  wholeMessages: WholeMessageReader | undefined
   locateMessage: TranscriptController["locateMessage"]
   retry: TranscriptController["loadInitial"]
 }
@@ -61,6 +64,7 @@ export function useTranscriptController(
     expandTurn: controller?.expandTurn.bind(controller) ?? (async () => {}),
     collapseTurn: controller?.collapseTurn.bind(controller) ?? (() => {}),
     pageTurn: controller?.pageTurn.bind(controller) ?? (async () => {}),
+    wholeMessages: controller ?? undefined,
     locateMessage: controller?.locateMessage.bind(controller) ?? (async () => ({ found: false })),
     retry: controller?.loadInitial.bind(controller) ?? (async () => {}),
   }

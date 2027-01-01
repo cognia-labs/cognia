@@ -12,6 +12,8 @@
 
 import { createContext, useContext, type ReactNode } from "react"
 
+import { useChatStore } from "@/stores/chat"
+
 const TranscriptSessionContext = createContext<string | null>(null)
 
 export function TranscriptSessionProvider({
@@ -31,4 +33,22 @@ export function TranscriptSessionProvider({
 /** The session of the nearest transcript list, or null outside one. */
 export function useTranscriptSessionId(): string | null {
   return useContext(TranscriptSessionContext)
+}
+
+/** The session a stored row names for itself; a live one does not yet. */
+function ownSessionIdOf(message: unknown): string | undefined {
+  const row = message as { sessionId?: unknown; metadata?: { sessionId?: unknown } } | null
+  const own = row?.metadata?.sessionId ?? row?.sessionId
+  return typeof own === "string" ? own : undefined
+}
+
+/**
+ * The conversation a row belongs to, and so what every action on it acts on:
+ * the one it was stored in, else the transcript drawing it, else (outside any
+ * transcript) the focused one.
+ */
+export function useMessageSessionId(message: unknown): string | null {
+  const transcriptSessionId = useTranscriptSessionId()
+  const own = ownSessionIdOf(message) ?? transcriptSessionId
+  return useChatStore((state) => own ?? state.activeSessionId)
 }

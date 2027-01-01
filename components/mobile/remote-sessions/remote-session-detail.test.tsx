@@ -890,7 +890,7 @@ describe("<RemoteSessionDetail />", () => {
       expect(context.onEditResend).toBeUndefined()
       // The transcript is the Host's: nothing that writes it locally is offered.
       expect([...(context.allowedCommands as Set<string>)].sort()).toEqual(
-        ["bookmark", "copy", "readAloud", "selectText", "share", "shareCard"].sort()
+        ["copy", "readAloud", "selectText", "share", "shareCard"].sort()
       )
     })
 

@@ -759,6 +759,7 @@ export function PetCardConversation({
                 items={view.items}
                 expandedTurnKeys={transcript.snapshot.expandedTurnKeys}
                 getDetail={transcript.getDetail}
+                wholeMessages={transcript.wholeMessages}
                 onPageTurn={(turnKey, direction) => void transcript.pageTurn(turnKey, direction)}
                 loadingTurnKeys={transcript.snapshot.loadingTurnKeys}
                 onExpand={(turnKey, revision, detailRevision) => {

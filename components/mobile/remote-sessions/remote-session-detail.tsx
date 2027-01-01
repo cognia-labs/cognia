@@ -59,7 +59,10 @@ import { RefusedHostMessages } from "@/components/chat/refused-host-messages"
 import { useRefusedHostMessages } from "@/hooks/chat/use-refused-host-messages"
 import { useStableCharacterById } from "@/hooks/data/use-stable-character-by-id"
 import { useCharacter, useCharacters } from "@/lib/data-hooks/context"
-import type { MessageActionCommandId } from "@/lib/chat/message-action-commands"
+import {
+  READ_ONLY_MESSAGE_COMMANDS,
+  type MessageActionCommandId,
+} from "@/lib/chat/message-action-commands"
 import type { MessageRenderContextValue } from "@/lib/chat/message-render-context"
 import { withoutRefusedHostMessages } from "@/lib/chat/refused-host-message"
 import { useCompanionFusionRuns } from "@/components/router-fusion/companion/use-companion-fusion-runs"
@@ -70,21 +73,12 @@ import { CompanionFusionRunList } from "@/components/router-fusion/companion/com
 const remoteTranscriptSource = createRemoteTranscriptSource(() => transport, { onTransportChange })
 
 /**
- * The row commands this view can carry out. The transcript is the Host's, so
- * anything that writes it locally (branch, truncate, restore point, quote or
- * reply into the local composer, save as memory or issue against a local
- * session) is left out.
- */
-const REMOTE_MESSAGE_COMMANDS: ReadonlySet<MessageActionCommandId> = new Set<MessageActionCommandId>(
-  ["copy", "share", "shareCard", "bookmark", "readAloud", "selectText"]
-)
-
-/**
- * With a Host that branches a turn for this device (`HostStateMessageBranch`):
+ * The transcript is the Host's, so without more this view only reads it. With
+ * a Host that branches a turn for this device (`HostStateMessageBranch`):
  * edit, resend and regenerate run there, keeping what they replace as siblings.
  */
 const REMOTE_BRANCH_COMMANDS: ReadonlySet<MessageActionCommandId> = new Set<MessageActionCommandId>(
-  [...REMOTE_MESSAGE_COMMANDS, "edit", "resend", "regenerate"]
+  [...READ_ONLY_MESSAGE_COMMANDS, "edit", "resend", "regenerate"]
 )
 
 export const REMOTE_SESSION_TABS = ["transcript", "changes", "tests"] as const
@@ -207,7 +201,7 @@ export function RemoteSessionDetail({
       onCopy,
       messageDisplay,
       actionSheet: MessageActionSheet,
-      allowedCommands: branchOffered ? REMOTE_BRANCH_COMMANDS : REMOTE_MESSAGE_COMMANDS,
+      allowedCommands: branchOffered ? REMOTE_BRANCH_COMMANDS : READ_ONLY_MESSAGE_COMMANDS,
       ...(branchOffered ? { onRegenerate, onEditResend: editResend } : {}),
     }),
     [
@@ -321,6 +315,7 @@ export function RemoteSessionDetail({
                 items={view.items}
                 expandedTurnKeys={transcript.snapshot.expandedTurnKeys}
                 getDetail={transcript.getDetail}
+                wholeMessages={transcript.wholeMessages}
                 onPageTurn={(turnKey, direction) => void transcript.pageTurn(turnKey, direction)}
                 loadingTurnKeys={transcript.snapshot.loadingTurnKeys}
                 onExpand={(turnKey, revision, detailRevision) => {

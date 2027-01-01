@@ -2469,6 +2469,31 @@ describe("useAgentSession", () => {
     )
   })
 
+  it("leaves the files alone when the native checkpoint does not name them", async () => {
+    // /redo saves the named files first; unnamed ones could not come back.
+    handleRewindFiles.mockResolvedValueOnce({ status: "ready" })
+    const h = harness({
+      nativeFileCheckpointing: true,
+      resolvedSpec: nativeSpec(),
+      canonicalEnvelopes: [userReplayEnvelope()],
+    })
+    await act(async () => {
+      await h.api().send("Native prompt")
+    })
+    await act(async () => {
+      await h.api().rewind(0, "files", [])
+    })
+    expect(handleRewindFiles).toHaveBeenCalledWith("user-message-1", { dryRun: true })
+    expect(handleRewindFiles).not.toHaveBeenCalledWith("user-message-1", { dryRun: false })
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "NOTICE",
+        severity: "warn",
+        message: "Could not save the current files for /redo. No files were rewound.",
+      })
+    )
+  })
+
   const nativeReply = (content: string, sdkEntryId?: string) => ({
     role: "assistant" as const,
     content,

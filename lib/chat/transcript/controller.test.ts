@@ -49,6 +49,93 @@ function page(overrides: Partial<SessionTimelinePage> = {}): SessionTimelinePage
   return { items: [], revision: 1, hasMore: false, ...overrides }
 }
 
+describe("reading a long message whole", () => {
+  const question = {
+    id: "u1",
+    role: "user" as const,
+    text: "the begin",
+    createdAt: 1,
+    truncated: true,
+  }
+  const item = { ...completedItem(1), userMessages: [question] }
+  const row = (id: string, role: "user" | "assistant", text: string, createdAt: number) => ({
+    id,
+    sessionId: "s1",
+    role,
+    parts: [{ type: "text" as const, text }],
+    createdAt,
+  })
+  const turnPage = (overrides: Partial<SessionTurnMessagesPage>): SessionTurnMessagesPage => ({
+    messages: [],
+    revision: 1,
+    detailRevision: 1,
+    total: 3,
+    approximateBytes: 10,
+    hasMore: false,
+    ...overrides,
+  })
+  const controllerWith = (
+    turnMessages: PublicTranscriptSource["turnMessages"],
+    timeline: PublicTranscriptSource["timeline"] = jest.fn(async () => page())
+  ) =>
+    new TranscriptController("s1", {
+      capabilities: async () => transcriptCapabilitiesV1(),
+      timeline,
+      turnMessages,
+    })
+
+  it("reads only the questions for a question, once per version of its turn", async () => {
+    const turnMessages = jest.fn(async () =>
+      turnPage({ messages: [row("u1", "user", "the beginning and the end", 1)], hasMore: true })
+    )
+    const controller = controllerWith(turnMessages)
+    const [first, second] = await Promise.all([
+      controller.readWholeMessage(item, question),
+      controller.readWholeMessage(item, question),
+    ])
+    expect(first).toMatchObject({ id: "u1", text: "the beginning and the end" })
+    expect(second).toBe(first)
+    expect(turnMessages).toHaveBeenCalledTimes(1)
+    expect(turnMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ turnKey: "turn:u1", detailRevision: 1, limit: 1 })
+    )
+    expect(controller.getWholeMessage(item, "u1")).toBe(first)
+    // A rewritten turn has to be read again.
+    expect(controller.getWholeMessage({ ...item, detailRevision: 2 }, "u1")).toBeUndefined()
+    await controller.readWholeMessage(item, question)
+    expect(turnMessages).toHaveBeenCalledTimes(1)
+  })
+
+  it("pages through the turn's steps to its reply", async () => {
+    const reply = { ...question, id: "a9", role: "assistant" as const }
+    const turnMessages = jest
+      .fn()
+      .mockResolvedValueOnce(
+        turnPage({ messages: [row("u1", "user", "q", 1)], hasMore: true, nextCursor: "c1" })
+      )
+      .mockResolvedValueOnce(turnPage({ messages: [row("a9", "assistant", "all of it", 9)] }))
+    const controller = controllerWith(turnMessages)
+    await expect(controller.readWholeMessage(item, reply)).resolves.toMatchObject({
+      text: "all of it",
+    })
+    expect(turnMessages).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "c1" }))
+  })
+
+  it("fails a turn that moved on, and asks for its new version", async () => {
+    const timeline = jest.fn(async () => page({ items: [completedItem(2)], revision: 2 }))
+    const controller = controllerWith(
+      jest.fn(async () => {
+        throw Object.assign(new Error("stale"), { code: "TRANSCRIPT_STALE" })
+      }),
+      timeline
+    )
+    await expect(controller.readWholeMessage(item, question)).rejects.toThrow("stale")
+    await flushRequests()
+    expect(timeline).toHaveBeenCalled()
+    expect(controller.getSnapshot().items[0]).toMatchObject({ detailRevision: 2 })
+  })
+})
+
 describe("TranscriptController", () => {
   it("bounds a 20,000-message turn and navigates every window without losing history", async () => {
     const turnMessages = jest.fn(async ({ cursor }: { cursor?: string }) => {

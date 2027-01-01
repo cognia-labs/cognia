@@ -19,6 +19,7 @@ import { useMemo } from "react"
 import { Button } from "@/components/ui/button"
 import { useChatStore, selectBranchSiblings } from "@/stores/chat/chat-store"
 import { cn } from "@/lib/utils"
+import { useMessageSessionId } from "@/components/chat/transcript-session-context"
 import type { UIMessage } from "ai"
 import { setSessionActiveBranchSelection } from "@/lib/db/sessions"
 
@@ -31,14 +32,13 @@ const NO_SIBLINGS: UIMessage[] = []
 
 export function BranchNavigator({ message, className }: BranchNavigatorProps) {
   const t = useTranslations("chat.branchNavigator")
-  const meta = message.metadata as { branchGroupId?: string; sessionId?: string } | undefined
+  const meta = message.metadata as { branchGroupId?: string } | undefined
   const groupId = meta?.branchGroupId
   // The session this message belongs to, which is NOT necessarily the focused
   // one — a split pane or a sidechat renders its own thread. Reading the
   // top-level projection here flipped branches against whatever happened to be
   // in front instead of the pane the arrows are in.
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const sessionId = typeof meta?.sessionId === "string" ? meta.sessionId : activeSessionId
+  const sessionId = useMessageSessionId(message)
   // Subscribe to the message COUNT, not the array: this navigator mounts in
   // every row, and the array ref swaps on every streamed token frame. Branch
   // siblings only change when a message lands or is removed (regenerations and

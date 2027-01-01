@@ -14,6 +14,7 @@ import {
 
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import {
+  completePreview,
   encodeTimelineCursor,
   encodeTurnDetailCursor,
   projectTranscriptTimeline,
@@ -46,6 +47,41 @@ function message(
 function text(value: string): StoredMessage["parts"][number] {
   return { type: "text", text: value, state: "done" } as StoredMessage["parts"][number]
 }
+
+describe("completePreview", () => {
+  it("fills a cut preview with the message's own words, without its context envelope", () => {
+    const end = "末尾标记 END"
+    const long = "长".repeat(20_000) + end
+    const stored = message("u1", "user", [
+      text(composeTurnText(long, [{ kind: "references", text: "SNAPSHOT" }]).text),
+      { type: "file", url: "cognia-media:1", mediaType: "image/png" },
+    ])
+    const [item] = projectTranscriptTimeline({
+      sessionId: "session-1",
+      revision: 1,
+      messages: [stored, message("a2", "assistant", [text("ok")])],
+    })
+    if (item?.kind !== "completed-turn") throw new Error("expected a turn")
+    const cut = item.userMessages[0]!
+    expect(cut.truncated).toBe(true)
+    expect(cut.text?.endsWith(end)).toBe(false)
+
+    const whole = completePreview(cut, stored)!
+    expect(whole.text?.endsWith(end)).toBe(true)
+    expect(whole.text?.length).toBe(long.length)
+    expect(whole.media).toEqual(cut.media)
+    expect(whole).not.toHaveProperty("truncated")
+  })
+
+  it("gives nothing for a message the Host left out as too large", () => {
+    const omitted = message("a1", "assistant", [text("[Message omitted]")], {
+      metadata: { transcriptOmitted: { reason: "oversized" } },
+    })
+    expect(
+      completePreview({ id: "a1", role: "assistant", createdAt: 1, truncated: true }, omitted)
+    ).toBeUndefined()
+  })
+})
 
 describe("transcript projection", () => {
   it("lets a preview say the pet started the turn, and sets a delivery apart", () => {

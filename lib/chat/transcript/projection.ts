@@ -25,6 +25,7 @@ import { runMetadataOf } from "@/lib/chat/message-run-metadata"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { normalizeToolName, type ToolPartLike } from "@/lib/chat/tool-summary"
 import { assistantAgentKey } from "@/lib/chat/transcript-agents"
+import { toolCallFailed } from "@/lib/chat/turn-fold"
 
 /**
  * The cursors' own format, apart from the protocol version: a cursor is
@@ -89,7 +90,7 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
   return { text: value.slice(0, read), truncated: read < value.length }
 }
 
-function messageText(message: StoredMessage): string {
+function messageText(message: Pick<TranscriptMessage, "parts">): string {
   const chunks: string[] = []
   // A companion's turn preview shows the typed text, not the context envelope.
   for (const part of stripPromptPreambleFromParts(message.parts)) {
@@ -101,7 +102,7 @@ function messageText(message: StoredMessage): string {
   return chunks.join("\n")
 }
 
-function collectMedia(message: StoredMessage): TranscriptMediaReference[] {
+function collectMedia(message: Pick<TranscriptMessage, "parts">): TranscriptMediaReference[] {
   const media: TranscriptMediaReference[] = []
   for (const part of message.parts) {
     const candidate = part as {
@@ -123,6 +124,22 @@ function collectMedia(message: StoredMessage): TranscriptMediaReference[] {
     }
   }
   return media
+}
+
+/**
+ * `cut` with everything its text and files hold, read off the message itself:
+ * what the timeline would have sent without its size limits. Undefined when
+ * the Host would not send the message whole either.
+ */
+export function completePreview(
+  cut: TranscriptMessagePreview,
+  message: TranscriptMessage
+): TranscriptMessagePreview | undefined {
+  if (message.metadata?.transcriptOmitted !== undefined) return undefined
+  const { text: _text, media: _media, truncated: _truncated, ...rest } = cut
+  const text = messageText(message)
+  const media = collectMedia(message)
+  return { ...rest, ...(text ? { text } : {}), ...(media.length > 0 ? { media } : {}) }
 }
 
 function preview(message: StoredMessage): TranscriptMessagePreview {
@@ -183,7 +200,7 @@ function turnActivity(replies: readonly StoredMessage[]): TranscriptTurnActivity
       const candidate = part as { type?: unknown; state?: unknown; sources?: unknown }
       const type = typeof candidate.type === "string" ? candidate.type : ""
       if (isToolPartType(type)) {
-        const failed = candidate.state === "output-error" ? 1 : 0
+        const failed = toolCallFailed(part as { type?: string; state?: string }) ? 1 : 0
         toolCount += 1
         failedCount += failed
         const name = clipToolName(normalizeToolName(part as unknown as ToolPartLike))

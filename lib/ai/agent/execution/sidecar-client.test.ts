@@ -1300,18 +1300,36 @@ describe("steerSession", () => {
 })
 
 describe("normalizeRewindFilesResult", () => {
-  it("normalizes status, reason, and affected paths across SDK result shapes", () => {
+  it("reads the SDK's own fields: the files, the reason and what is left as is", () => {
     expect(
       normalizeRewindFilesResult({
         canRewind: true,
-        affectedFiles: [{ filePath: "src/a.ts" }, { path: "src/b.ts" }],
+        filesChanged: ["src/a.ts", "src/b.ts", "src/a.ts"],
+        insertions: 3,
+        deletions: 1,
       })
     ).toEqual({ status: "ready", paths: ["src/a.ts", "src/b.ts"] })
-    expect(normalizeRewindFilesResult({ canRewind: false, reason: "checkpoint expired" })).toEqual({
+    expect(normalizeRewindFilesResult({ canRewind: false, error: "checkpoint expired" })).toEqual({
       status: "unavailable",
       reason: "checkpoint expired",
-      paths: [],
     })
+    // A real rewind's link count already holds the failed backups.
+    expect(
+      normalizeRewindFilesResult({
+        canRewind: true,
+        filesChanged: [],
+        skippedLinks: 3,
+        skippedForFailedBackup: 2,
+      })
+    ).toEqual({ status: "ready", paths: [], skipped: 3 })
+  })
+
+  it("takes only an explicit yes as ready", () => {
+    expect(normalizeRewindFilesResult({ filesChanged: ["src/a.ts"] })).toEqual({
+      status: "unknown",
+      paths: ["src/a.ts"],
+    })
+    expect(normalizeRewindFilesResult(null)).toEqual({ status: "unknown" })
   })
 })
 

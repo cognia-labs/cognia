@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore, useState } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { Checkpoint, CheckpointIcon, CheckpointTrigger } from "@/components/ai-elements/checkpoint"
 import {
@@ -56,12 +57,17 @@ export function CheckpointAction({
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Only a plan that says it can run, and has something to change, is offered.
+  // One that does not name its files still can: the SDK may leave them out.
+  const executable = preview?.status === "ready" && preview.paths?.length !== 0
 
   if (!enabled || !checkpointCapability || !checkpointId) return null
 
   const prepare = async () => {
     setLoading(true)
     setError(null)
+    // A plan from an earlier opening must not be confirmable if this one fails.
+    setPreview(null)
     try {
       const result = await rewindFiles(checkpointId, true)
       setPreview(result)
@@ -75,11 +81,27 @@ export function CheckpointAction({
   }
 
   const confirm = async () => {
+    if (!executable) return
     setLoading(true)
     setError(null)
     try {
-      await rewindFiles(checkpointId, false)
+      // The files may have moved on since the preview: say what was done, not
+      // what was planned.
+      const result = await rewindFiles(checkpointId, false)
+      if (result.status !== "ready") {
+        setError(
+          result.reason
+            ? t("restoreRefused", { reason: result.reason })
+            : t(result.status === "unknown" ? "restoreUnconfirmed" : "restoreFailed")
+        )
+        return
+      }
       setOpen(false)
+      const done = result.paths
+        ? t("restored", { count: result.paths.length })
+        : t("restoredUnlisted")
+      if (result.skipped) toast.warning(`${done} ${t("skipped", { count: result.skipped })}`)
+      else toast.success(done)
     } catch {
       setError(t("restoreFailed"))
     } finally {
@@ -134,21 +156,35 @@ export function CheckpointAction({
               ) : null}
               <div>
                 <p className="font-medium">{t("affectedFiles")}</p>
-                {preview.paths.length > 0 ? (
+                {preview.paths?.length ? (
                   <ul className="mt-1 space-y-1 font-mono">
                     {preview.paths.map((path) => (
                       <li key={path}>{path}</li>
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-1 text-muted-foreground">{t("noAffectedFiles")}</p>
+                  <p className="mt-1 text-muted-foreground">
+                    {t(
+                      preview.status === "ready" && preview.paths
+                        ? "alreadyMatches"
+                        : "noAffectedFiles"
+                    )}
+                  </p>
                 )}
               </div>
+              {preview.skipped ? <p>{t("skipped", { count: preview.skipped })}</p> : null}
             </div>
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction disabled={loading || !!error} onClick={() => void confirm()}>
+            <AlertDialogAction
+              disabled={loading || !!error || !executable}
+              onClick={(event) => {
+                // Closing is the result's to decide: a refusal stays readable.
+                event.preventDefault()
+                void confirm()
+              }}
+            >
               {t("confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>

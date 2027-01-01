@@ -51,6 +51,7 @@ import { resolveToolDisplayTitle } from "@/lib/chat/tool-summary"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useChatStore } from "@/stores/chat/chat-store"
+import { useTranscriptSessionId } from "@/components/chat/transcript-session-context"
 import { cn } from "@/lib/utils"
 
 /**
@@ -190,11 +191,8 @@ const BashOutputView = memo(function BashOutputView({
 
 /** Everything the "Run in dock" affordance needs; shared by both render shapes. */
 function useRunInDock(command: string | undefined) {
-  const chatSessionId = useChatStore((s) =>
-    typeof (s as { activeSessionId?: string }).activeSessionId === "string"
-      ? (s as { activeSessionId: string }).activeSessionId
-      : ""
-  )
+  const transcriptSessionId = useTranscriptSessionId()
+  const chatSessionId = useChatStore((s) => transcriptSessionId ?? s.activeSessionId ?? "")
   const project = useProjectStore((s) =>
     s.activeProjectId ? (s.projects.find((p) => p.id === s.activeProjectId) ?? null) : null
   )

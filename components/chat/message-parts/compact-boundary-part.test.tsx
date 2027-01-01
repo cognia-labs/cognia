@@ -3,6 +3,7 @@
  */
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { TranscriptSessionProvider } from "@/components/chat/transcript-session-context"
 import type { UIMessage } from "ai"
 import { CompactBoundaryMarker, isCompactBoundaryMessage } from "./compact-boundary-part"
 import {
@@ -34,7 +35,7 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 
 let mockStoreState: {
   activeSessionId: string | null
-  replaceMessages: jest.Mock
+  setSessionMessages: jest.Mock
   messages: UIMessage[]
   sessions?: Record<string, { messages: UIMessage[] }>
 }
@@ -58,7 +59,7 @@ beforeEach(() => {
   restoreSessionMock.mockClear()
   mockStoreState = {
     activeSessionId: "sess-1",
-    replaceMessages: jest.fn(),
+    setSessionMessages: jest.fn(),
     messages: [],
   }
 })
@@ -190,11 +191,30 @@ describe("CompactBoundaryMarker", () => {
 
     await waitFor(() => expect(restoreSessionMock).toHaveBeenCalledWith("sess-1", snapshot))
     // Boundary marker removed from the transcript; snapshot cleared.
-    expect(mockStoreState.replaceMessages).toHaveBeenCalledWith([
+    expect(mockStoreState.setSessionMessages).toHaveBeenCalledWith("sess-1", [
       expect.objectContaining({ id: "other" }),
     ])
     expect(hasUndoSnapshot("compact-1")).toBe(false)
     expect(toastSuccess).toHaveBeenCalled()
+  })
+
+  it("undoes in the pane the marker is in, not in the focused conversation", async () => {
+    const snapshot = [{ role: "user", content: "m0" }]
+    registerUndoSnapshot({ token: "compact-1", createdAt: 1, snapshot })
+    const msg = boundary({ undoToken: "compact-1" })
+    const kept = { id: "kept", role: "user", parts: [] } as unknown as UIMessage
+    mockStoreState.messages = [{ id: "focused", role: "user", parts: [] } as unknown as UIMessage]
+    mockStoreState.sessions = { pane: { messages: [msg, kept] } }
+
+    render(
+      <TranscriptSessionProvider sessionId="pane">
+        <CompactBoundaryMarker message={msg} />
+      </TranscriptSessionProvider>
+    )
+    await userEvent.click(screen.getByTestId("compact-undo"))
+
+    await waitFor(() => expect(restoreSessionMock).toHaveBeenCalledWith("pane", snapshot))
+    expect(mockStoreState.setSessionMessages).toHaveBeenCalledWith("pane", [kept])
   })
 
   it("toasts an error when restore fails", async () => {
