@@ -46,6 +46,22 @@ const runner = {
 const createRunner = jest.fn((_options: unknown) => runner)
 jest.mock("@/lib/queue/outbound-queue", () => ({
   createOutboundRunner: (options: unknown) => createRunner(options),
+  finishedOperationResult: (answer: unknown) => {
+    const { isOperation } = jest.requireActual("@/lib/tauri/companion-paging")
+    return isOperation(answer) ? (answer as { result: unknown }).result : answer
+  },
+}))
+
+const mockSettleWorkflow = jest.fn()
+let workflowNotice: ((notice: unknown) => void) | undefined
+jest.mock("@/lib/workflow/remote/host-write-outcomes", () => ({
+  settleWorkflowHostWrite: (...args: unknown[]) => mockSettleWorkflow(...args),
+  subscribeWorkflowHostWriteNotices: (listener: (notice: unknown) => void) => {
+    workflowNotice = listener
+    return () => {
+      workflowNotice = undefined
+    }
+  },
 }))
 
 const mockSettleToggle = jest.fn(async (_answer: unknown) => undefined)
@@ -58,7 +74,7 @@ jest.mock("@/lib/platform/web-companion", () => ({
 }))
 
 jest.mock("sonner", () => ({
-  toast: { loading: jest.fn(), dismiss: jest.fn(), error: jest.fn() },
+  toast: { loading: jest.fn(), dismiss: jest.fn(), error: jest.fn(), warning: jest.fn() },
 }))
 
 let mockApprovalState: "not-required" | "held" | "blocked" = "not-required"
@@ -886,4 +902,53 @@ it("says so when the host refused a memory command, wherever the user now is", a
   expect(toast.error).toHaveBeenCalledWith(
     expect.stringContaining("The host didn't apply your memory change")
   )
+})
+
+it("settles a queued workflow change on the host's answer, and says what came of it", async () => {
+  render(
+    <CompanionOutboundRunnerProvider
+      platformOverride="web"
+      webCompanionOverride={true}
+      scopeOverride={{ accountId: "local_acct_a", targetId: "host-a", routingGeneration: 1 }}
+    />
+  )
+  const options = createRunner.mock.calls.at(-1)![0] as {
+    dispatcher: {
+      call: (command: string, payload: Record<string, unknown>) => Promise<unknown>
+    }
+  }
+  const payload = { id: "wf" }
+  const refusal = Object.assign(new Error("draft_changed: x"), { code: "workflow_run_rejected" })
+  transportCall.mockRejectedValueOnce(refusal)
+  await expect(options.dispatcher.call("workflow_update", payload)).rejects.toBe(refusal)
+  expect(mockSettleWorkflow).toHaveBeenLastCalledWith("workflow_update", payload, {
+    ok: false,
+    error: refusal,
+  })
+
+  // A retry may find the answer inside the finished operation.
+  transportCall.mockResolvedValueOnce({
+    id: "op",
+    done: true,
+    status: "succeeded",
+    metadata: { createdAt: 1, updatedAt: 1 },
+    result: { uncleared: "daemon" },
+  })
+  await options.dispatcher.call("workflow_delete", payload)
+  expect(mockSettleWorkflow).toHaveBeenLastCalledWith("workflow_delete", payload, {
+    ok: true,
+    result: { uncleared: "daemon" },
+  })
+
+  for (const [outcome, text] of [
+    ["save-refused", "yours was not saved there"],
+    ["delete-refused", "“Digest” was not deleted"],
+    ["delete-uncleared", "“Digest” was deleted on the host, but"],
+  ]) {
+    workflowNotice?.({ workflowId: "wf", name: "Digest", outcome })
+    expect(toast.warning).toHaveBeenLastCalledWith(
+      expect.stringContaining(text),
+      expect.objectContaining({ id: "workflow-host-write:wf" })
+    )
+  }
 })

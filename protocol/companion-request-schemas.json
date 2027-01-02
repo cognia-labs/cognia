@@ -25621,6 +25621,20 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "baseDigests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Digests of the definitions the person saw when confirming. The Host refuses the delete with `workflow_run_rejected` when its copy is none of them."
+        },
+        "environments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Environments the person was told it is live in. The Host refuses the delete when it is live in another one."
         }
       },
       "additionalProperties": false
@@ -25902,7 +25916,8 @@
       "type": "object",
       "required": [
         "workflowId",
-        "mode"
+        "mode",
+        "definitionDigest"
       ],
       "properties": {
         "workflowId": {
@@ -25917,6 +25932,11 @@
             "single-step"
           ]
         },
+        "definitionDigest": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The definition the caller has on screen. The Host refuses to run any other."
+        },
         "stepId": {
           "type": "string",
           "minLength": 1
@@ -25930,6 +25950,13 @@
           "type": "object",
           "additionalProperties": true,
           "description": "Step outputs by step id, used in place of running those steps, for this run only."
+        },
+        "confirmedUpstream": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Earlier steps the person agreed to run as well. The Host refuses a start that would run others."
         }
       },
       "additionalProperties": false
@@ -25979,6 +26006,26 @@
     "workflow_reload_in_flight_runs": {
       "type": "object",
       "properties": {},
+      "additionalProperties": false
+    },
+    "workflow_run_delete": {
+      "type": "object",
+      "required": [
+        "workflowId"
+      ],
+      "properties": {
+        "workflowId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ended runs to delete. Without it, every ended run of the workflow."
+        }
+      },
       "additionalProperties": false
     },
     "workflow_run_events_list": {
@@ -26090,6 +26137,11 @@
         "workflowId": {
           "type": "string"
         },
+        "versionId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The published version the caller means. The Host refuses the run when another one is live."
+        },
         "input": {
           "description": "Optional trigger payload (any JSON)."
         }
@@ -26127,6 +26179,13 @@
         "patch": {
           "type": "object",
           "additionalProperties": true
+        },
+        "baseDigests": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Digests of the definitions, or of the changed fields, the change was made from. The Host refuses it with `workflow_run_rejected` when its copy is none of them."
         }
       },
       "additionalProperties": false

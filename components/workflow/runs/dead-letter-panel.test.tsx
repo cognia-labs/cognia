@@ -16,6 +16,13 @@ function makeRow(patch: Partial<WorkflowRunRow> = {}): WorkflowRunRow {
     startedAt: 1,
     error: { message: "boom", nodeId: "n_fail" },
     lastCompletedStepId: "n_ok",
+    executionBinding: {
+      versionId: "version_1",
+      deploymentId: "deployment_1",
+      deploymentRevision: 1,
+      entrypoint: "http",
+      caller: "client:test",
+    },
     replayedByRunIds: ["replay_0", "replay_00"],
     workflowSnapshot: {
       id: "wf",
@@ -63,6 +70,12 @@ jest.mock("sonner", () => ({
 }))
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }))
 
+jest.mock("@/lib/workflow/remote/write-authority", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/workflow/remote/write-authority"),
+}))
+
+import * as writeAuthority from "@/lib/workflow/remote/write-authority"
 import { SeedHistoryIncompleteError } from "@/lib/workflow/runtime/seed-history"
 import { DeadLetterPanel } from "./dead-letter-panel"
 
@@ -130,6 +143,18 @@ describe("DeadLetterPanel", () => {
     expect(retryWorkflowRun).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run_1", mode: "original-version" })
     )
+  })
+
+  it("does not offer to run a copy of the paired computer's run here", () => {
+    const paired = jest.spyOn(writeAuthority, "workflowWriteAuthority").mockReturnValue("host")
+    wrap()
+    for (const action of ["resume", "replay"]) {
+      const button = screen.getByTestId(`dead-letter-${action}-run_1`)
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute("title", "Re-run this from the desktop that ran it.")
+    }
+    expect(screen.getByTestId("dead-letter-dismiss-run_1")).toBeEnabled()
+    paired.mockRestore()
   })
 
   it("dismiss acknowledges the run", async () => {

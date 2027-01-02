@@ -82,7 +82,12 @@ describe("publishWorkflowOnHost", () => {
   it.each([
     [{ outcome: "pending" }, { status: "host-pending" }],
     [
-      { outcome: "refused", command: "workflow_update", error: "400 bad request" },
+      {
+        outcome: "refused",
+        command: "workflow_update",
+        reason: "host_write_refused",
+        error: "400 bad request",
+      },
       { status: "refused", reason: "host_write_refused", detail: "400 bad request" },
     ],
   ])("publishes nothing while the Host lacks the last save: %j", async (settlement, outcome) => {

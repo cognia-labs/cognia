@@ -482,6 +482,17 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         // Result chunks may contain camera data. Unlike ordinary sent rows,
         // never retain these for the 24-hour queue history after Host ACK.
         await deleteRow(row.id)
+      } else if (row.command === "workflow_delete" && unclearedDeletion(result) !== undefined) {
+        // The workflow is gone, and a repeat clears what it left behind. Out of
+        // attempts, the row stays in the queue with the reason.
+        await recordFailure({
+          id: row.id,
+          error: unclearedDeletion(result),
+          nowMs: now(),
+          random,
+          forceRetryable: true,
+          freshKey: true,
+        })
       } else {
         await markSent(row.id, deliveryReference(row, result))
       }
@@ -630,7 +641,7 @@ async function resyncHostState(): Promise<void> {
  * What a command answered, whether the Host sent the result itself or the
  * finished operation document around it (ADR-0175). Throws the Host's problem.
  */
-function finishedOperationResult(answer: unknown): unknown {
+export function finishedOperationResult(answer: unknown): unknown {
   if (!isOperation(answer)) return answer
   if (answer.error) {
     const problem = parseProblem(answer.error)
@@ -640,6 +651,12 @@ function finishedOperationResult(answer: unknown): unknown {
     throw Object.assign(new Error(init.message), init)
   }
   return answer.result
+}
+
+/** What a deleted workflow left behind, when the Host could not clear all of it. */
+export function unclearedDeletion(answer: unknown): string | undefined {
+  const uncleared = (answer as { uncleared?: unknown } | null | undefined)?.uncleared
+  return typeof uncleared === "string" ? uncleared : undefined
 }
 
 function terminalHostStateErrorCode(error: unknown): string | null {

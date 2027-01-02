@@ -28,6 +28,14 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const mockRestore = jest.fn()
+jest.mock("@/lib/workflow/remote/host-write-outcomes", () => ({
+  discardWorkflowHostWrite: async (_row: unknown, discard: () => Promise<void>) => {
+    await discard()
+    mockRestore()
+  },
+}))
+
 const scope = { accountId: "acct_sheet", targetId: "desktop-studio", routingGeneration: 1 }
 
 function renderSheet() {
@@ -181,5 +189,25 @@ describe("OutboundQueueSheet", () => {
     await waitFor(async () =>
       expect(await getDb().mobileOutboundQueue.get(row.id)).toBeUndefined()
     )
+  })
+
+  // Sent again it would only be refused again.
+  it.each([
+    ["draft_changed", "The workflow was changed on the host after this"],
+    ["deletion_scope_changed", "The workflow was published to more places after this"],
+  ])("explains a workflow the host has changed (%s) and offers no retry", async (reason, text) => {
+    const row = await enqueue({ command: "workflow_delete", payload: { id: "wf" }, ...scope })
+    await getDb().mobileOutboundQueue.update(row.id, {
+      status: "deadlettered",
+      lastError: `${reason}: Workflow wf`,
+    })
+    renderSheet()
+    const item = await screen.findByTestId(`outbound-queue-row-${row.id}`)
+    expect(item).toHaveTextContent(text)
+    expect(item).not.toHaveTextContent("Workflow wf")
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1))
+    expect(await getDb().mobileOutboundQueue.get(row.id)).toBeUndefined()
   })
 })

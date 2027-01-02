@@ -4,6 +4,7 @@
 import "fake-indexeddb/auto"
 import "@testing-library/jest-dom"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import userEvent from "@testing-library/user-event"
 
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
@@ -38,8 +39,10 @@ const persistEditorWorkflow = jest.fn(
     hostWrite: false,
   })
 )
+const reloadStoredWorkflow = jest.fn(async (..._a: unknown[]) => true)
 jest.mock("@/lib/workflow/editor/persist-workflow", () => ({
   persistEditorWorkflow: (...a: unknown[]) => persistEditorWorkflow(...a),
+  reloadStoredWorkflow: (...a: unknown[]) => reloadStoredWorkflow(...a),
 }))
 
 const downloadWorkflowJson = jest.fn()
@@ -319,6 +322,23 @@ describe("<MobileEditorTopbar />", () => {
     await user.click(screen.getByTestId("mobile-editor-save"))
     await waitFor(() => expect(persistEditorWorkflow).toHaveBeenCalledTimes(1))
     expect(toastSuccess).toHaveBeenCalledWith("saved")
+  })
+
+  // W34: the phone said "reload" and had nothing to reload with.
+  it("offers the latest version when the workflow was saved somewhere else", async () => {
+    const user = userEvent.setup()
+    const { store } = renderTopbar()
+    act(() => store.getState().setName("Edited"))
+    persistEditorWorkflow.mockRejectedValueOnce(
+      new WorkflowSaveConflictError("wf", 1, 2, store.getState().savedWorkflow)
+    )
+    await user.click(screen.getByTestId("mobile-editor-save"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("saveConflict", expect.anything()))
+    const { action } = toastError.mock.calls[0][1]
+    expect(action.label).toBe("reloadLatest")
+    act(() => action.onClick())
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("reloaded"))
+    expect(reloadStoredWorkflow).toHaveBeenCalledWith(store)
   })
 
   it("warns when saving invalidates a published callable contract", async () => {

@@ -53,7 +53,7 @@ import { WORKFLOW_EVAL_FAILURES, workflowEvaluation } from "@/lib/workflow/quali
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
 import {
   hasBeenInProduction,
-  WorkflowPromotionStaleError,
+  WorkflowPublicationChangedError,
   type DraftRevisionStep,
 } from "@/lib/workflow/publish/publication-lifecycle"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
@@ -66,7 +66,11 @@ import {
   type WorkflowPromotionPreflightReport,
 } from "@/lib/workflow/publish/promotion-preflight"
 import { getWorkflow } from "@/lib/db/workflows"
-import { getWorkflowDeployment, listWorkflowVersions } from "@/lib/db/workflow-deployments"
+import {
+  getWorkflowDeployment,
+  getWorkflowVersion,
+  listWorkflowVersionPage,
+} from "@/lib/db/workflow-deployments"
 import {
   deleteWorkflowVersion,
   exportWorkflowVersion,
@@ -92,6 +96,16 @@ import {
 const EvalDialog = lazy(async () => ({
   default: await (await workflowEvaluation()).loadDialog(),
 }))
+
+/** Versions shown at first, and added by "older versions". Each one holds a whole graph. */
+const VERSION_PAGE = 20
+
+function useVersionSequence(versionId: string | undefined): number | undefined {
+  return useLiveQuery(
+    async () => (versionId ? (await getWorkflowVersion(versionId))?.sequence : undefined),
+    [versionId]
+  )
+}
 
 function preflightBadgeVariant(
   status: PreflightCheckStatus
@@ -130,8 +144,8 @@ interface WorkflowPublishSectionProps {
     draft?: DraftRevisionStep
   ) => void
   onDraftRestored?: (workflow: VisualWorkflow) => void
-  /** Show the saved workflow in place of what the editor holds. */
-  onReload?: (workflow: VisualWorkflow) => void
+  /** Show the latest saved workflow in place of what the editor holds. */
+  onReload?: () => Promise<void>
   /** The publish gate refused the graph; the host shows where. */
   onPublishBlocked?: () => void
 }
@@ -162,7 +176,7 @@ function LocalPublishSection({
   const [evalRevision, setEvalRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [conflict, setConflict] = useState<VisualWorkflow | null>(null)
+  const [savedElsewhere, setSavedElsewhere] = useState(false)
   const [triggerFailure, setTriggerFailure] = useState<string | null>(null)
   const [label, setLabel] = useState(EMPTY_VERSION_LABEL)
   const [filter, setFilter] = useState("")
@@ -179,13 +193,16 @@ function LocalPublishSection({
     () => getWorkflowDeployment(workflowId, "staging"),
     [workflowId]
   )
-  const versions = useLiveQuery(
-    async () => (await listWorkflowVersions(workflowId)).sort((a, b) => b.sequence - a.sequence),
-    [workflowId]
+  const [shownVersions, setShownVersions] = useState(VERSION_PAGE)
+  const history = useLiveQuery(
+    () => listWorkflowVersionPage(workflowId, { limit: shownVersions, text: filter }),
+    [workflowId, shownVersions, filter]
   )
+  const productionSequence = useVersionSequence(deployment?.versionId)
 
   const stagingVersionId =
     stagingDeployment?.status === "active" ? stagingDeployment.versionId : undefined
+  const stagingSequence = useVersionSequence(stagingVersionId)
   // What the verdict on screen depends on. One reached for anything else says
   // nothing about the next promotion and is not shown.
   const checkKey = JSON.stringify([
@@ -202,7 +219,7 @@ function LocalPublishSection({
     let cancelled = false
     const run = async () => {
       const candidateVersion = stagingVersionId
-        ? versions?.find((version) => version.id === stagingVersionId)
+        ? await getWorkflowVersion(stagingVersionId)
         : undefined
       const workflow = candidateVersion?.definition ?? (await getWorkflow(workflowId))
       if (!workflow || cancelled) return
@@ -221,16 +238,16 @@ function LocalPublishSection({
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- checkKey serializes the rest stably
-  }, [checkKey, versions?.length])
+  }, [checkKey])
 
   /** Show a failure; a publish-gate refusal gets its own copy and the panel. */
   const showFailure = (e: unknown) => {
     if (e instanceof WorkflowSaveConflictError) {
-      setConflict(e.currentWorkflow)
+      setSavedElsewhere(true)
       return
     }
-    if (e instanceof WorkflowPromotionStaleError) {
-      setError(t("promotionStale"))
+    if (e instanceof WorkflowPublicationChangedError) {
+      setError(t("publicationChanged"))
       return
     }
     if (isWorkflowPublishBlockedError(e)) {
@@ -253,7 +270,7 @@ function LocalPublishSection({
   const change = async (action: () => Promise<void>) => {
     setBusy(true)
     setError(null)
-    setConflict(null)
+    setSavedElsewhere(false)
     try {
       await action()
     } catch (e) {
@@ -317,14 +334,20 @@ function LocalPublishSection({
       setLabel(EMPTY_VERSION_LABEL)
     })
 
+  // What a change of production was decided on. Another one is refused, and the
+  // section, which follows the deployments, shows what is there now.
+  const seenProduction = { productionRevision: deployment?.revision ?? 0 }
+
   /**
-   * Put a version into production, by default the one in staging. The gate it
-   * is held to is the draft's, so the gate on screen is saved first.
+   * Put a version into production: one of the list, or the one shown in staging
+   * while staging still has it. The gate it is held to is the draft's, so the
+   * gate on screen is saved first.
    */
-  const onPromote = (versionId?: string) =>
+  const onPromote = (candidate: { versionId: string } | { stagingVersionId: string }) =>
     withShownDraft(async (at, expectedUpdatedAt) => {
       const result = await promoteWorkflowVersion(workflowId, at, {
-        ...(versionId ? { versionId } : {}),
+        ...candidate,
+        ...seenProduction,
         ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
       })
       applyPublication(result, at)
@@ -375,30 +398,20 @@ function LocalPublishSection({
       setDetails(null)
     })
 
-  const hasVersions = (versions?.length ?? 0) > 0
+  const hasVersions = (history?.total ?? 0) > 0
   // Only an active production pointer has a "current" version; after
   // unpublishing, the disabled deployment still names the last one.
   const activeVersionId =
     published && deployment?.status === "active" ? deployment.versionId : undefined
 
-  const normalizedFilter = filter.trim().toLocaleLowerCase()
-  const filteredVersions = versions?.filter((version) => {
-    if (!normalizedFilter) return true
-    return [
-      version.id,
-      String(version.sequence),
-      version.versionName,
-      version.releaseNotes,
-      version.createdBy,
-    ].some((value) => value?.toLocaleLowerCase().includes(normalizedFilter))
-  })
-
   const onRollback = (versionId: string, at: number) =>
-    change(async () => applyPublication(await rollbackWorkflow(workflowId, versionId, at), at))
+    change(async () =>
+      applyPublication(await rollbackWorkflow(workflowId, versionId, at, seenProduction), at)
+    )
 
   const onUnpublish = () =>
     change(async () => {
-      const { draft, triggerRegistration } = await unpublishWorkflow(workflowId)
+      const { draft, triggerRegistration } = await unpublishWorkflow(workflowId, seenProduction)
       onPublicationChange(undefined, undefined, draft)
       showTriggers(triggerRegistration)
     })
@@ -416,8 +429,7 @@ function LocalPublishSection({
           {deployment ? (
             <p className="text-[11px] text-muted-foreground" data-testid="deployment-summary">
               {t("deploymentSummary", {
-                sequence:
-                  versions?.find((version) => version.id === deployment.versionId)?.sequence ?? 0,
+                sequence: productionSequence ?? 0,
                 revision: deployment.revision,
                 status: deployment.status,
               })}
@@ -478,9 +490,7 @@ function LocalPublishSection({
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">
               {t("stagingSummary", {
-                sequence:
-                  versions?.find((version) => version.id === stagingDeployment.versionId)
-                    ?.sequence ?? 0,
+                sequence: stagingSequence ?? 0,
                 revision: stagingDeployment.revision,
               })}
             </span>
@@ -488,7 +498,7 @@ function LocalPublishSection({
               size="sm"
               className="h-6 px-2 text-[11px]"
               disabled={busy}
-              onClick={() => void onPromote()}
+              onClick={() => void onPromote({ stagingVersionId: stagingDeployment.versionId })}
               data-testid="workflow-promote-staging-button"
             >
               {t("promoteToProduction")}
@@ -634,7 +644,7 @@ function LocalPublishSection({
             placeholder={t("filterPlaceholder")}
             aria-label={t("filter")}
           />
-          {filteredVersions?.map((version) => {
+          {history?.versions.map((version) => {
             const current = activeVersionId === version.id
             const inStaging = stagingVersionId === version.id
             const wasLive = hasBeenInProduction(deployment, version.id)
@@ -700,7 +710,9 @@ function LocalPublishSection({
                       className="h-6 px-2 text-[11px]"
                       disabled={busy}
                       onClick={() =>
-                        void (wasLive ? onRollback(version.id, Date.now()) : onPromote(version.id))
+                        void (wasLive
+                          ? onRollback(version.id, Date.now())
+                          : onPromote({ versionId: version.id }))
                       }
                     >
                       {published && wasLive ? t("rollback") : t("publishVersion")}
@@ -710,8 +722,19 @@ function LocalPublishSection({
               </div>
             )
           })}
-          {filteredVersions?.length === 0 ? (
+          {history?.versions.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">{t("noVersions")}</p>
+          ) : null}
+          {history?.more ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 w-full text-[11px]"
+              onClick={() => setShownVersions((count) => count + VERSION_PAGE)}
+              data-testid="workflow-older-versions"
+            >
+              {t("olderVersions")}
+            </Button>
           ) : null}
           {details ? (
             <div
@@ -758,17 +781,15 @@ function LocalPublishSection({
         </div>
       ) : null}
       {error ? <p className="text-[11px] text-destructive">{error}</p> : null}
-      {conflict ? (
+      {savedElsewhere ? (
         <div role="alert" className="space-y-1.5" data-testid="workflow-publish-conflict">
           <p className="text-[11px] text-destructive">{t("savedElsewhere")}</p>
           {onReload ? (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
-                onReload(conflict)
-                setConflict(null)
-              }}
+              disabled={busy}
+              onClick={() => void change(onReload)}
             >
               {t("reloadLatest")}
             </Button>

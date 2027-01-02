@@ -43,15 +43,17 @@ export function WorkflowDeleteDialog() {
       onOpenChange={(open) => {
         if (!open) close()
       }}
-      onDelete={async () => {
+      onDelete={async (seen) => {
         const rows = await Promise.all(ids.map((id) => getWorkflow(id)))
         const deletable = rows.flatMap((row) => (row && !row.isBuiltIn ? [row] : []))
         const skipped = rows.filter((row) => row?.isBuiltIn).length
-        const outcomes = await deleteAuthoredWorkflows(deletable)
+        const outcomes = await deleteAuthoredWorkflows(deletable, { seen })
         if (skipped > 0) toast.message(t("builtinSkipped", { count: skipped }))
         return report(outcomes)
       }}
-      onRetry={async (unfinished) => report(await retryWorkflowDeletions(unfinished))}
+      onRetry={async (unfinished, seen) =>
+        report(await retryWorkflowDeletions(unfinished, { seen }))
+      }
     />
   )
 }

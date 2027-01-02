@@ -17308,6 +17308,20 @@
           "id": {
             "type": "string"
           },
+          "baseDigests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Digests of the definitions the person saw when confirming. The Host refuses the delete with `workflow_run_rejected` when its copy is none of them."
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Environments the person was told it is live in. The Host refuses the delete when it is live in another one."
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -17395,6 +17409,34 @@
           "releaseNotes": {
             "type": "string",
             "maxLength": 10000
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "workflow_run_delete": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workflowId",
+          "adminLease"
+        ],
+        "properties": {
+          "workflowId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ended runs to delete. Without it, every ended run of the workflow."
           },
           "adminLease": {
             "type": "string",

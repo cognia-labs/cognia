@@ -1568,6 +1568,11 @@ export async function recordFailure(opts: {
   forgetOffer?: boolean
   /** Retry even when the error's own verdict says not to (see `decideNextAttempt`). */
   forceRetryable?: boolean
+  /**
+   * The Host answered and there is more for it to do. Its ledger replays that
+   * answer for the same idempotency key, so the next attempt needs its own.
+   */
+  freshKey?: boolean
 }): Promise<MobileOutboundStatus> {
   const db = getDb()
   return db.transaction(
@@ -1591,6 +1596,7 @@ export async function recordFailure(opts: {
         lastError: decision.lastError,
       }
       if (opts.forgetOffer) delete next.offeredHostGeneration
+      if (opts.freshKey) next.idempotencyKey = crypto.randomUUID()
       await db.mobileOutboundQueue.put(next)
       if (decision.status === "deadlettered") {
         await settleManualRelay(db, row, "failed")

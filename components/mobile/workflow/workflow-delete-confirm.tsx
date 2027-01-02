@@ -29,6 +29,7 @@ export function WorkflowDeleteConfirm({
   onOpenChange,
 }: WorkflowDeleteConfirmProps) {
   const t = useTranslations("mobile.workflowList.deleteConfirm")
+  const label = (name: string) => t("queueLabel", { name })
   const report = (outcomes: WorkflowDeletionOutcome[]) => {
     if (outcomes.every(({ status }) => status === "deleted")) {
       toast.success(t("toast", { name: workflow.name }))
@@ -43,10 +44,12 @@ export function WorkflowDeleteConfirm({
       title={t("title", { name: workflow.name })}
       description={t("body")}
       onOpenChange={onOpenChange}
-      onDelete={async () =>
-        report(await deleteAuthoredWorkflows([workflow], (name) => t("queueLabel", { name })))
+      onDelete={async (seen) =>
+        report(await deleteAuthoredWorkflows([workflow], { seen, label }))
       }
-      onRetry={async (unfinished) => report(await retryWorkflowDeletions(unfinished))}
+      onRetry={async (unfinished, seen) =>
+        report(await retryWorkflowDeletions(unfinished, { seen, label }))
+      }
     />
   )
 }

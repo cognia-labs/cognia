@@ -46,3 +46,8 @@ it("writes nothing when the full content is declined", async () => {
   await user.click(screen.getByText("Cancel"))
   expect(onExport.mock.calls).toEqual([["summary-csv"]])
 })
+
+it("offers nothing before it is known which runs there are", () => {
+  renderMenu({ runCount: undefined })
+  expect(screen.getByTestId("export")).toBeDisabled()
+})

@@ -19,7 +19,8 @@
  *   - sending, but abandoned (its dispatcher died — the app was killed or
  *     restarted mid-send): shown as stuck, not "Sending…", and withdrawable.
  *     It used to read "Sending…" forever with no control at all.
- *   - dead-lettered: Retry (same idempotency key) or Discard.
+ *   - dead-lettered: Retry (same idempotency key) or Discard. A change of a
+ *     workflow the Host refused because it has another one offers no Retry.
  *   - rejected: Discard. Conflicted (collab): Discard, as the Issues conflict
  *     panel does.
  */
@@ -40,6 +41,8 @@ import {
 } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
 import { cn } from "@/lib/utils"
+import { discardWorkflowHostWrite } from "@/lib/workflow/remote/host-write-outcomes"
+import { workflowChangedRefusal } from "@/lib/workflow/remote/run-rejection"
 
 /** Everything the user can still see or act on; `sent` rows are history. */
 export const QUEUE_SHEET_STATUSES: readonly MobileOutboundStatus[] = [
@@ -133,7 +136,7 @@ export function OutboundQueueSheet({ open, onOpenChange }: OutboundQueueSheetPro
                     () =>
                       row.status === "conflicted"
                         ? discardCollabConflict(row.id)
-                        : deleteRow(row.id),
+                        : discardWorkflowHostWrite(row, () => deleteRow(row.id)),
                     t("discarded")
                   )
                 }
@@ -167,6 +170,7 @@ function QueueRow({
   // be receiving it right now. A pending row, or a claim whose dispatcher died,
   // can be taken back.
   const withdrawable = (status === "pending" || stuck) && !row.channel
+  const hostChanged = workflowChangedRefusal(row.command, row.lastError)
 
   return (
     <li
@@ -183,7 +187,9 @@ function QueueRow({
           <p className="text-xs text-muted-foreground">{t("inOrder")}</p>
         ) : null}
         {(status === "deadlettered" || status === "rejected") && row.lastError ? (
-          <p className="line-clamp-2 text-xs text-destructive">{row.lastError}</p>
+          <p className={cn("text-xs text-destructive", !hostChanged && "line-clamp-2")}>
+            {hostChanged ? t(`hostChanged.${hostChanged}`) : row.lastError}
+          </p>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -192,7 +198,7 @@ function QueueRow({
             {t("withdraw")}
           </Button>
         ) : null}
-        {status === "deadlettered" ? (
+        {status === "deadlettered" && !hostChanged ? (
           <Button size="sm" variant="outline" onClick={onRetry}>
             {t("retry")}
           </Button>

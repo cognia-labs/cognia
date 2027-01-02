@@ -1,4 +1,15 @@
 {
+  "actions": {
+    "cancelEnded": "Nothing was cancelled: the run had already ended.",
+    "cancelFailed": "The run could not be cancelled: {error}",
+    "cancelRequested": "Asked the run to stop. It ends once its current steps have stopped.",
+    "cancelUnconfirmed": "The host did not confirm, so the run may still be going. Check its status.",
+    "cancelled": "Run cancelled",
+    "deleteUnconfirmed": "The host did not confirm, so the run history may still be there.",
+    "needsApproval": "Someone has to allow this on the host first (code {code}). Then try again.",
+    "needsApprovalNoCode": "Someone has to allow this on the host first. Then try again.",
+    "onHost": "They are deleted on the host, and with that on every paired device."
+  },
   "detail": {
     "backToRuns": "Back to runs",
     "breakdown": {
@@ -49,22 +60,20 @@
       "revision": "deployment revision {value}",
       "trace": "trace {value}",
       "trigger": "trigger {value}",
-      "version": "version {value}"
+      "version": "version {value}",
+      "environment": "environment {environment}"
     },
     "receipt": {
       "cancelQueued": "Cancel queued",
       "host": "Host: {host}",
-      "queuedCancelled": "Removed from queue",
       "state": "Receipt: {state}",
       "version": "Version: {version}"
     },
     "reproduceInEditor": "Reproduce in editor",
-    "rerun": "Re-run",
-    "rerunFromStep": "Re-run from step",
     "rerunFromStepHint": "Select a step in the timeline to re-run from it",
     "rerunning": "Re-running…",
     "retry": {
-      "currentDeployment": "Run current production",
+      "currentDeployment": "{environment, select, production {Run current production} staging {Run current staging} other {Run current version in {environment}}}",
       "failedStep": "Continue from step",
       "fromStep": "Continue from “{step}”",
       "originalVersion": "Run original version"
@@ -75,7 +84,12 @@
       "title": "Duration trend"
     },
     "totalCost": "{cost} est.",
-    "totalTokens": "{tokens} tok"
+    "totalTokens": "{tokens} tok",
+    "environment": "{environment, select, production {Production} staging {Staging} development {Development} other {{environment}}}",
+    "openWork": {
+      "title": "Check what “{step}” did",
+      "description": "It may have done its work, but this run has no record of it. Running the workflow again may do the work a second time."
+    }
   },
   "handoff": {
     "cancel": "Cancel",
@@ -153,8 +167,7 @@
       "open": "Open",
       "prunedBadge": "Pruned",
       "queuedBadge": "Queued",
-      "queuedCancelled": "Removed from queue",
-      "rerun": "Re-run"
+      "openWorkBadge": "Needs a check"
     },
     "search": {
       "placeholder": "Search runs…"
@@ -283,7 +296,9 @@
   "startRefused": {
     "historyGone": "Can't continue from this step. The results of these steps are gone: {steps}.",
     "runAll": "Run it all again",
-    "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead."
+    "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead.",
+    "workOpen": "“{step}” may already have done its work, and this run has no record of it. Check what it did before you run it again.",
+    "runAgainAnyway": "I checked, run again"
   },
   "export": {
     "button": "Export",

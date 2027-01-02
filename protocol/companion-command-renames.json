@@ -4481,6 +4481,9 @@
     "workflow_reload_in_flight_runs": {
       "to": "workflow.run.reload_in_flight"
     },
+    "workflow_run_delete": {
+      "to": "workflow.run.delete"
+    },
     "workflow_run_events_list": {
       "to": "workflow.run.event.read"
     },

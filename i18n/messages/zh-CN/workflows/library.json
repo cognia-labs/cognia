@@ -200,7 +200,8 @@
     "empty": "未找到有效的工作流",
     "failed": "{count} 项导入失败",
     "success": "已导入 {count} 个工作流",
-    "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
+    "unresolvedReferences": "导入的步骤引用的 {count} 个工作流在当前账户中未找到。",
+    "unresolvedVersions": "有 {count} 个步骤固定了某个导入工作流的版本，但文件中不包含该版本。运行前请为这些步骤重新选择版本：{steps}。"
   },
   "move": {
     "cancel": "取消",
@@ -251,7 +252,10 @@
   "deletion": {
     "impact": {
       "apps": "将下线的应用：{names}",
+      "checkAgain": "重新检查",
+      "checking": "正在检查仍在使用的内容…",
       "environments": "已发布到：{names}",
+      "host": "主机上属于它的应用也会下线，正在进行的运行也会停止。",
       "production": "生产",
       "runs": "{count, plural, other {# 个正在进行的运行会被停止}}",
       "staging": "预发",
@@ -259,6 +263,7 @@
       "unknown": "无法检查这些工作流是否仍在使用。"
     },
     "failed": {
+      "changed": "“{name}”没有被删除：在你查看之后它有了变化。",
       "close": "关闭",
       "kept": "{name} 未删除：{error}",
       "none": "没有删除任何内容：{error}",

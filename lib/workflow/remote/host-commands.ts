@@ -17,6 +17,8 @@
  *   paired clients fetch them on demand here.
  * - {@link publishWorkflowDraft} — Publishes the Host's saved draft to
  *   production, when it is the definition the client has on screen.
+ * - {@link updateWorkflowForClient}, {@link deleteWorkflowForClient} — Change
+ *   or delete a workflow, when it still is what the client last saw.
  *
  * Rejections throw {@link WorkflowRunRejectedError} (`./run-rejection.ts`),
  * which companion RPC maps to HTTP 422 `workflow_run_rejected` so clients stop
@@ -26,9 +28,17 @@
 import { nanoid } from "nanoid"
 
 import { getDb } from "@/lib/db/schema"
-import { getWorkflow } from "@/lib/db/workflows"
+import {
+  deleteWorkflow,
+  getWorkflow,
+  organizeWorkflows,
+  updateWorkflow,
+  WorkflowCleanupError,
+  type WorkflowPatch,
+} from "@/lib/db/workflows"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
+import { WorkflowDeletionChangedError } from "@/lib/workflow/publish/deletion-impact"
 import { isWorkflowPromotionBlockedError } from "@/lib/workflow/publish/promotion-preflight"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
@@ -41,20 +51,26 @@ import {
   type WorkflowAdmissionReceipt,
 } from "@/lib/workflow/runtime/placed-trigger"
 import { planSingleNode, runSingleNode } from "@/lib/workflow/runtime/run-single-node"
+import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   RunStatus,
   TriggerEvent,
   VisualWorkflow,
   WorkflowInterface,
   WorkflowPublication,
+  WorkflowRow,
   WorkflowRunEventRow,
   WorkflowRunRow,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
-import { workflowDefinitionDigest } from "./definition"
+import { workflowDefinitionDigest, workflowFieldsDigest } from "./definition"
 import { assertRunnableAlone, StepInLoopError } from "@/lib/workflow/runtime/step-scope"
-import { UpstreamUnconfirmedError, WorkflowRunRejectedError } from "./run-rejection"
+import {
+  draftChangedRefusal,
+  UpstreamUnconfirmedError,
+  WorkflowRunRejectedError,
+} from "./run-rejection"
 
 export type WorkflowPreviewMode = "full" | "from-step" | "single-step"
 
@@ -77,6 +93,8 @@ export interface StartWorkflowPreviewRunInput {
   inputs?: Record<string, unknown>
   /** Pins of the editor's repro session, laid over the saved copy's own for this run. */
   pinData?: Record<string, unknown>
+  /** Run steps that have pinned data for real, for a caller that shows no pins. */
+  ignorePins?: true
   triggeredBy: WorkflowTriggeredFrom
 }
 
@@ -118,7 +136,7 @@ export async function startWorkflowPreviewRun(
     )
   }
   if (input.definitionDigest && workflowDefinitionDigest(saved) !== input.definitionDigest) {
-    throw draftChanged(saved.id)
+    throw draftChangedRefusal(saved.id)
   }
   const workflow = input.pinData
     ? { ...saved, pinData: { ...saved.pinData, ...input.pinData } }
@@ -172,7 +190,7 @@ export async function startWorkflowPreviewRun(
           trigger: manualTrigger(workflow.id, input.inputs),
           ...(input.mode === "from-step" ? { startStepId: input.stepId! } : {}),
           // Editor manual runs honour pinned node data; production never does.
-          honorPinData: true,
+          honorPinData: !input.ignorePins,
           triggeredBy: input.triggeredBy,
           onPersisted: persisted,
         })
@@ -215,6 +233,10 @@ export type PublishedWorkflowRunAcceptance =
 
 export interface TriggerPublishedWorkflowRunInput {
   workflowId: string
+  /** Production unless it says otherwise. */
+  environment?: WorkflowEnvironment
+  /** The version the caller saw. The run is refused once another one is published. */
+  versionId?: string
   input?: unknown
   triggeredBy: WorkflowTriggeredFrom
 }
@@ -248,6 +270,8 @@ export async function triggerPublishedWorkflowRun(
   })
   const dispatch = deps.dispatchPlaced({
     event,
+    ...(input.environment ? { environment: input.environment } : {}),
+    ...(input.versionId ? { expectedVersionId: input.versionId } : {}),
     triggeredBy: input.triggeredBy,
     // Somebody pressed Run, here or on a paired device, which answers from its
     // own list of pending approvals.
@@ -370,7 +394,7 @@ export async function publishWorkflowDraft({
   if (!draft) {
     throw new WorkflowRunRejectedError("workflow_not_found", `Workflow ${id} is not on this Host`)
   }
-  if (workflowDefinitionDigest(draft) !== definitionDigest) throw draftChanged(id)
+  if (workflowDefinitionDigest(draft) !== definitionDigest) throw draftChangedRefusal(id)
   const at = Date.now()
   try {
     const result = await publishWorkflow(id, at, {
@@ -385,7 +409,7 @@ export async function publishWorkflowDraft({
       ...(triggerRegistration?.ok === false ? { triggerError: triggerRegistration.error } : {}),
     }
   } catch (error) {
-    if (error instanceof WorkflowSaveConflictError) throw draftChanged(id)
+    if (error instanceof WorkflowSaveConflictError) throw draftChangedRefusal(id)
     if (isWorkflowPublishBlockedError(error)) {
       throw new WorkflowRunRejectedError(
         "publish_blocked",
@@ -399,9 +423,74 @@ export async function publishWorkflowDraft({
   }
 }
 
-function draftChanged(id: string): WorkflowRunRejectedError {
-  return new WorkflowRunRejectedError(
-    "draft_changed",
-    `Workflow ${id} on this Host is not the definition the caller has`
-  )
+/**
+ * Change a workflow for a paired client that may have been away for days.
+ *
+ * What it changes has to be as it last saw it (`baseDigests`, compared in the
+ * write's transaction), or already as it wants it: the same change again, whose
+ * answer was lost. A client that predates this names nothing, and its change is
+ * taken as it always was. Undefined when there is no such workflow.
+ */
+export async function updateWorkflowForClient({
+  id,
+  changes,
+  baseDigests,
+}: {
+  id: string
+  changes: WorkflowPatch
+  baseDigests?: readonly string[]
+}): Promise<WorkflowRow | undefined> {
+  const fields = Object.keys(changes)
+  const checkStored = (stored: VisualWorkflow): void => {
+    if (!baseDigests) return
+    const current = workflowFieldsDigest(stored, fields)
+    if (
+      !baseDigests.includes(current) &&
+      !baseDigests.includes(workflowDefinitionDigest(stored)) &&
+      current !== workflowFieldsDigest(changes, fields)
+    ) {
+      throw draftChangedRefusal(id)
+    }
+  }
+  // Filing and tagging also apply to a read-only row, which a definition write refuses.
+  if (fields.every((field) => field === "folderId" || field === "tags")) {
+    const [filed] = await organizeWorkflows([id], (stored) => {
+      checkStored(stored)
+      return changes
+    })
+    return filed?.row
+  }
+  return updateWorkflow(id, changes, { checkStored })
+}
+
+/**
+ * Delete a workflow for a paired client, unless it was changed or published
+ * somewhere since the client saw it. The client sees neither this Host's Apps
+ * nor its latest runs, and its dialog says they stop with the workflow.
+ *
+ * `uncleared` says the workflow is gone and offline, but something it left
+ * behind is still there. Asked again, this only clears the rest.
+ */
+export async function deleteWorkflowForClient({
+  id,
+  baseDigests,
+  environments,
+}: {
+  id: string
+  baseDigests?: string[]
+  environments?: string[]
+}): Promise<{ uncleared: string } | null> {
+  try {
+    await deleteWorkflow(
+      id,
+      baseDigests && environments ? { seen: { definitions: baseDigests, environments } } : {}
+    )
+    return null
+  } catch (error) {
+    if (error instanceof WorkflowCleanupError) return { uncleared: error.message }
+    if (!(error instanceof WorkflowDeletionChangedError)) throw error
+    throw error.changed === "definition"
+      ? draftChangedRefusal(id)
+      : new WorkflowRunRejectedError("deletion_scope_changed", error.message)
+  }
 }

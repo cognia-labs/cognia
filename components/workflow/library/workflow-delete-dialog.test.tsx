@@ -26,6 +26,12 @@ beforeEach(async () => {
   })
 })
 
+/** Confirm, once the dialog knows what the delete would stop. */
+async function confirm() {
+  await waitFor(() => expect(screen.getByTestId("workflow-delete-confirm")).toBeEnabled())
+  fireEvent.click(screen.getByTestId("workflow-delete-confirm"))
+}
+
 describe("WorkflowDeleteDialog", () => {
   it("deletes the targeted workflows and clears the dialog", async () => {
     const a = await createWorkflow({ name: "A" })
@@ -33,7 +39,7 @@ describe("WorkflowDeleteDialog", () => {
     useWorkflowLibraryStore.setState({ deleteDialogTarget: { ids: [a.id, b.id] } })
 
     render(<WorkflowDeleteDialog />)
-    fireEvent.click(await screen.findByTestId("workflow-delete-confirm"))
+    await confirm()
 
     await waitFor(async () => {
       expect(await getWorkflow(a.id)).toBeUndefined()
@@ -49,7 +55,7 @@ describe("WorkflowDeleteDialog", () => {
     useWorkflowLibraryStore.setState({ deleteDialogTarget: { ids: [a.id, builtIn.id] } })
 
     render(<WorkflowDeleteDialog />)
-    fireEvent.click(await screen.findByTestId("workflow-delete-confirm"))
+    await confirm()
 
     await waitFor(async () => {
       expect(await getWorkflow(a.id)).toBeUndefined()
@@ -70,7 +76,7 @@ describe("WorkflowDeleteDialog", () => {
       selection: new Set([a.id, b.id]),
     })
     render(<WorkflowDeleteDialog />)
-    fireEvent.click(await screen.findByTestId("workflow-delete-confirm"))
+    await confirm()
 
     const unfinished = await screen.findByTestId("workflow-delete-unfinished")
     expect(unfinished).toHaveTextContent("Beta")
@@ -80,7 +86,7 @@ describe("WorkflowDeleteDialog", () => {
     expect(useWorkflowLibraryStore.getState().selection.size).toBe(0)
 
     mockUnsync.mockReset().mockResolvedValue(undefined)
-    fireEvent.click(screen.getByTestId("workflow-delete-confirm"))
+    await confirm()
     await waitFor(() => expect(useWorkflowLibraryStore.getState().deleteDialogTarget).toBeNull())
     expect(mockUnsync.mock.calls.map(([{ id }]) => id)).toEqual([b.id])
   })

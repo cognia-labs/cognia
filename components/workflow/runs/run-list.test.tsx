@@ -1,4 +1,4 @@
-import { selectOption } from "@/lib/testing/select-option"
+import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
 /**
  * @jest-environment jsdom
  *
@@ -17,7 +17,12 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   type RunStatus,
   type VisualWorkflow,
+  type WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  WorkflowEnvironment,
+  WorkflowExecutionBinding,
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import { RunList } from "./run-list"
 
 const retryWorkflowRunMock = jest.fn(async (..._args: unknown[]) => ({
@@ -48,6 +53,15 @@ const snapshot: VisualWorkflow = {
   settings: DEFAULT_WORKFLOW_SETTINGS,
 }
 
+const boundTo = (environment?: WorkflowEnvironment): WorkflowExecutionBinding => ({
+  versionId: "version_1",
+  deploymentId: "deployment_1",
+  deploymentRevision: 1,
+  entrypoint: "desktop",
+  caller: "ui",
+  ...(environment ? { environment } : {}),
+})
+
 async function seedRun(
   id: string,
   patch: Partial<{
@@ -55,6 +69,8 @@ async function seedRun(
     triggerKind: string
     startedAt: number
     completedAt: number
+    executionBinding: WorkflowExecutionBinding
+    error: WorkflowRunRow["error"]
   }> = {}
 ) {
   await getDb().workflowRuns.put({
@@ -65,6 +81,8 @@ async function seedRun(
     triggerPayload: {},
     startedAt: patch.startedAt ?? 1000,
     completedAt: patch.completedAt,
+    ...(patch.executionBinding ? { executionBinding: patch.executionBinding } : {}),
+    ...(patch.error ? { error: patch.error } : {}),
     workflowSnapshot: snapshot,
   })
   await getDb().workflowRunEvents.put({
@@ -121,8 +139,10 @@ describe("RunList", () => {
     expect(screen.getByTestId("runs-actions-r2")).toBeInTheDocument()
     // Total = 2, success rate = 50%. ("Failed" stat label collides with the
     // failed run's status pill, so assert on the unique labels instead.)
+    await waitFor(() =>
+      expect(screen.getByText("Success rate").parentElement).toHaveTextContent("50%")
+    )
     expect(screen.getByText("Total runs").parentElement).toHaveTextContent("2")
-    expect(screen.getByText("Success rate").parentElement).toHaveTextContent("50%")
   })
 
   it("sizes the stat strip against its own column, not the window", async () => {
@@ -168,6 +188,9 @@ describe("RunList", () => {
     await seedRun("r2", { triggerKind: "trigger.cron" })
     wrap()
     await screen.findByTestId("runs-actions-r1")
+    await waitFor(() =>
+      expect(getNativeSelect(screen.getByTestId("runs-filter-trigger")).options).toHaveLength(3)
+    )
     await selectOption(screen.getByTestId("runs-filter-trigger"), "trigger.cron")
     await waitFor(() => expect(screen.queryByTestId("runs-actions-r1")).not.toBeInTheDocument())
     expect(screen.getByTestId("runs-actions-r2")).toBeInTheDocument()
@@ -237,27 +260,50 @@ describe("RunList", () => {
     expect(await getDb().workflowRuns.count()).toBe(0)
   })
 
-  it("re-runs from the row menu", async () => {
-    await seedRun("r1")
+  // One "Re-run" always took the newest production version, for a staging run too.
+  it.each([
+    ["original-version", "Run original version"],
+    ["current-deployment", "Run current version in staging"],
+  ])("runs a staging run again as %s, and says so", async (mode, label) => {
+    await seedRun("r1", { executionBinding: boundTo("staging") })
+    await seedRun("r2", { executionBinding: boundTo() })
     wrap()
-    await screen.findByTestId("runs-actions-r1")
+    expect(await screen.findByTestId("runs-environment-r1")).toHaveTextContent("staging")
+    expect(screen.queryByTestId("runs-environment-r2")).not.toBeInTheDocument()
     const u = user()
     await u.click(screen.getByTestId("runs-actions-r1"))
-    await u.click(await screen.findByText("Re-run"))
+    await u.click(await screen.findByRole("menuitem", { name: label }))
     await waitFor(() => expect(retryWorkflowRunMock).toHaveBeenCalledTimes(1))
     expect(retryWorkflowRunMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runId: "r1",
-        mode: "current-deployment",
-        operatedBy: "workflow-run-history",
-      })
+      expect.objectContaining({ runId: "r1", mode, operatedBy: "workflow-run-history" })
     )
+  })
+
+  it("does not offer to repeat a test run of a draft", async () => {
+    await seedRun("r1")
+    wrap()
+    const u = user()
+    await u.click(await screen.findByTestId("runs-actions-r1"))
+    for (const mode of ["original-version", "current-deployment"]) {
+      expect(await screen.findByTestId(`runs-rerun-${mode}-r1`)).toHaveAttribute("data-disabled")
+    }
+  })
+
+  it("marks a run that left a step open", async () => {
+    await seedRun("r1", {
+      status: "failed",
+      error: { message: "gone", nodeId: "s1", code: "step_outcome_unknown" },
+    })
+    await seedRun("r2", { status: "failed", error: { message: "boom", nodeId: "s1" } })
+    wrap()
+    expect(await screen.findByTestId("runs-open-work-r1")).toBeInTheDocument()
+    expect(screen.queryByTestId("runs-open-work-r2")).not.toBeInTheDocument()
   })
 
   it("exports the filtered runs as JSON", async () => {
     await seedRun("r1")
     wrap()
-    await screen.findByTestId("runs-export")
+    await waitFor(() => expect(screen.getByTestId("runs-export")).toBeEnabled())
     const u = user()
     await u.click(screen.getByTestId("runs-export"))
     await u.click(await screen.findByText("Summary (JSON)"))
@@ -377,7 +423,7 @@ describe("RunList", () => {
   it("exports the filtered runs as CSV", async () => {
     await seedRun("r1")
     wrap()
-    await screen.findByTestId("runs-export")
+    await waitFor(() => expect(screen.getByTestId("runs-export")).toBeEnabled())
     const u = user()
     await u.click(screen.getByTestId("runs-export"))
     await u.click(await screen.findByText("Summary (CSV)"))

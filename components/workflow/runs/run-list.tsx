@@ -14,7 +14,6 @@
  */
 
 import { useState } from "react"
-import { useLiveQuery } from "dexie-react-hooks"
 import Link from "next/link"
 import {
   ArrowLeftIcon,
@@ -26,25 +25,19 @@ import {
   SearchIcon,
   Trash2Icon,
 } from "lucide-react"
-import { toast } from "sonner"
 import { useTranslations } from "next-intl"
-import {
-  ActiveWorkflowRunDeleteError,
-  clearTerminalRunsForWorkflow,
-  deleteTerminalWorkflowRuns,
-  deleteWorkflowRun,
-  getWorkflow,
-  listFilteredWorkflowRuns,
-  queryWorkflowRunListPage,
-  summarizeWorkflowRunHistory,
-} from "@/lib/db/workflows"
-import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
+import { getWorkflow, getWorkflowRunRows } from "@/lib/db/workflows"
+import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
 import { isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
+import { recordsOpenWork } from "@/lib/workflow/runtime/run-stop"
+import { runEnvironment } from "@/lib/workflow/runs/run-again"
 import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowHandoffPanel } from "./handoff-panel"
 import { RunExportMenu, type RunExportChoice } from "./run-export-menu"
 import { useRetryRun } from "./use-retry-run"
+import { useRunActions } from "./use-run-actions"
+import { useRunHistory } from "./use-run-history"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -109,6 +102,8 @@ type PendingDelete =
 export function RunList({ workflowId }: { workflowId: string }) {
   const t = useTranslations("workflows.runs.list")
   const tStatus = useTranslations("workflows.runs.status")
+  const tDetail = useTranslations("workflows.runs.detail")
+  const tActions = useTranslations("workflows.runs.actions")
 
   const [filters, setFilters] = useState<RunListFilters>(DEFAULT_RUN_FILTERS)
   const [searchText, setSearchText] = useState("")
@@ -127,7 +122,8 @@ export function RunList({ workflowId }: { workflowId: string }) {
     workflowId,
     count: PAGE_SIZE,
   })
-  const { busyRunId, retry } = useRetryRun("workflow-run-history")
+  const { busyRunId, unavailable, retry } = useRetryRun("workflow-run-history")
+  const { cancelRun, deleteRuns } = useRunActions()
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null)
 
   const selected = selectedState.workflowId === workflowId ? selectedState.ids : EMPTY_SELECTION
@@ -141,25 +137,16 @@ export function RunList({ workflowId }: { workflowId: string }) {
     }))
   }
 
-  // Pin "now" at mount so the date-window boundary is stable across renders
-  // (avoids an impure Date.now() in render and needless recompute churn).
-  const [now] = useState(() => Date.now())
-
-  const page = useLiveQuery(
-    () => queryWorkflowRunListPage({ workflowId, filters, now, limit: visibleCount }),
-    [workflowId, filters, now, visibleCount]
+  const { matched, summary, triggerKinds, refreshWindow, ...history } = useRunHistory(
+    workflowId,
+    filters,
+    visibleCount
   )
-  // Over the whole history, so it stays the same however many rows are loaded.
-  const history = useLiveQuery(
-    () => summarizeWorkflowRunHistory({ workflowId, filters, now }),
-    [workflowId, filters, now]
-  )
-
-  const visible = page?.visible ?? []
-  const totalForWorkflow = page?.totalForWorkflow ?? 0
-  const matchedTotal = page?.matchedTotal ?? 0
-  const triggerKinds = history?.triggerKinds ?? []
-  const summary = history?.summary
+  const visible = history.visible ?? []
+  // The first rows come before the whole history is counted.
+  const hasRuns = visible.length > 0 || (history.total ?? 0) > 0
+  const loading = history.visible === undefined || (!hasRuns && history.total === undefined)
+  const matchedTotal = matched?.length ?? 0
   const filterActive = isRunFilterActive(filters)
 
   const deletableVisible = visible.filter((r) => !isActiveWorkflowRunStatus(r.status))
@@ -196,8 +183,10 @@ export function RunList({ workflowId }: { workflowId: string }) {
   const activeQuery = filters.query.trim()
 
   const handleExport = async (choice: RunExportChoice) => {
+    if (!matched) return
+    // The runs the list and its numbers are about, not a new reading of them.
     const [rows, workflow] = await Promise.all([
-      listFilteredWorkflowRuns({ workflowId, filters, now }),
+      getWorkflowRunRows(matched.map(({ id }) => id)),
       getWorkflow(workflowId),
     ])
     const name = workflow?.name ?? rows[0]?.workflowSnapshot.name ?? workflowId
@@ -209,43 +198,10 @@ export function RunList({ workflowId }: { workflowId: string }) {
     const target = activePendingDelete
     setPendingDelete(null)
     if (!target || target.workflowId !== workflowId) return
-    try {
-      if (target.kind === "single") {
-        await deleteWorkflowRun(target.runId)
-        updateSelected((prev) => {
-          const next = new Set(prev)
-          next.delete(target.runId)
-          return next
-        })
-        toast.success(t("deleteSuccess"))
-      } else if (target.kind === "bulk") {
-        const outcome = await deleteTerminalWorkflowRuns(target.runIds)
-        updateSelected(() => new Set())
-        if (outcome.deletedIds.length === 0 && outcome.skippedActiveIds.length > 0) {
-          toast.error(t("activeRunDeleteBlocked"))
-        } else if (outcome.skippedActiveIds.length > 0) {
-          toast.success(t("activeRunsKept", { count: outcome.skippedActiveIds.length }))
-        } else {
-          toast.success(t("deleteSuccess"))
-        }
-      } else {
-        const outcome = await clearTerminalRunsForWorkflow(target.workflowId)
-        updateSelected(() => new Set())
-        if (outcome.deletedCount === 0 && outcome.skippedActiveCount > 0) {
-          toast.error(t("activeRunDeleteBlocked"))
-        } else if (outcome.skippedActiveCount > 0) {
-          toast.success(t("activeRunsKept", { count: outcome.skippedActiveCount }))
-        } else {
-          toast.success(t("deleteSuccess"))
-        }
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof ActiveWorkflowRunDeleteError
-          ? t("activeRunDeleteBlocked")
-          : t("deleteFailed")
-      )
-    }
+    const runIds =
+      target.kind === "all" ? undefined : target.kind === "bulk" ? target.runIds : [target.runId]
+    if (!(await deleteRuns(workflowId, runIds))) return
+    updateSelected((prev) => new Set(runIds ? [...prev].filter((id) => !runIds.includes(id)) : []))
   }
 
   const deleteDialogCopy = (): { title: string; description: string } => {
@@ -277,15 +233,15 @@ export function RunList({ workflowId }: { workflowId: string }) {
           <h1 className="text-xl font-semibold leading-tight">{t("title")}</h1>
           <p className="text-sm text-muted-foreground">{t("description")}</p>
         </div>
-        {totalForWorkflow > 0 ? (
+        {hasRuns ? (
           <RunExportMenu
-            runCount={matchedTotal}
+            runCount={matched?.length}
             csv
             onExport={(choice) => void handleExport(choice)}
             testId="runs-export"
           />
         ) : null}
-        {totalForWorkflow > 0 ? (
+        {hasRuns ? (
           <Button
             variant="outline"
             size="sm"
@@ -300,13 +256,13 @@ export function RunList({ workflowId }: { workflowId: string }) {
 
       <WorkflowHandoffPanel workflowId={workflowId} />
 
-      {totalForWorkflow > 0 ? (
+      {hasRuns ? (
         <>
           <div
             className="grid grid-cols-2 gap-px border-b bg-border @sm/run-list:grid-cols-4"
             data-hairline-grid
           >
-            <StatCell label={t("stats.total")} value={String(matchedTotal)} />
+            <StatCell label={t("stats.total")} value={String(matched?.length ?? "—")} />
             <StatCell
               label={t("stats.successRate")}
               value={
@@ -374,9 +330,10 @@ export function RunList({ workflowId }: { workflowId: string }) {
             <NativeSelect
               size="sm"
               value={filters.window}
-              onChange={(e) =>
+              onChange={(e) => {
+                refreshWindow()
                 setFilters((f) => ({ ...f, window: e.target.value as RunTimeWindow }))
-              }
+              }}
               aria-label={t("filter.window")}
               data-testid="runs-filter-window"
             >
@@ -424,13 +381,13 @@ export function RunList({ workflowId }: { workflowId: string }) {
       ) : null}
 
       <div className="flex-1 overflow-y-auto px-6 py-4">
-        {page === undefined ? (
+        {loading ? (
           <div className="space-y-2">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-12 w-full" />
             ))}
           </div>
-        ) : totalForWorkflow === 0 ? (
+        ) : !hasRuns ? (
           <Empty className="mx-auto max-w-md py-12">
             <EmptyHeader>
               <EmptyMedia>
@@ -493,6 +450,8 @@ export function RunList({ workflowId }: { workflowId: string }) {
                 <TableBody>
                   {visible.map((run) => {
                     const isActive = isActiveWorkflowRunStatus(run.status)
+                    const environment = runEnvironment(run)
+                    const rerunUnavailable = unavailable(run)
                     return (
                       <TableRow
                         key={run.id}
@@ -524,6 +483,23 @@ export function RunList({ workflowId }: { workflowId: string }) {
                                 data-testid={`runs-pruned-${run.id}`}
                               >
                                 {t("row.prunedBadge")}
+                              </span>
+                            ) : null}
+                            {environment !== "production" ? (
+                              <span
+                                className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                data-testid={`runs-environment-${run.id}`}
+                              >
+                                {tDetail("environment", { environment })}
+                              </span>
+                            ) : null}
+                            {recordsOpenWork(run.error) ? (
+                              <span
+                                className="rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive"
+                                title={tDetail("openWork.description")}
+                                data-testid={`runs-open-work-${run.id}`}
+                              >
+                                {t("row.openWorkBadge")}
                               </span>
                             ) : null}
                           </div>
@@ -559,21 +535,24 @@ export function RunList({ workflowId }: { workflowId: string }) {
                                   {t("row.open")}
                                 </Link>
                               </DropdownMenuItem>
-                              <DropdownMenuItem
-                                disabled={busyRunId !== null}
-                                onSelect={() => void retry(run, { mode: "current-deployment" })}
-                              >
-                                <RotateCcwIcon className="size-4" />
-                                {t("row.rerun")}
-                              </DropdownMenuItem>
+                              {(["original-version", "current-deployment"] as const).map((mode) => (
+                                <DropdownMenuItem
+                                  key={mode}
+                                  disabled={busyRunId !== null || rerunUnavailable !== undefined}
+                                  title={rerunUnavailable}
+                                  onSelect={() => void retry(run, { mode })}
+                                  data-testid={`runs-rerun-${mode}-${run.id}`}
+                                >
+                                  <RotateCcwIcon className="size-4" />
+                                  {mode === "original-version"
+                                    ? tDetail("retry.originalVersion")
+                                    : tDetail("retry.currentDeployment", { environment })}
+                                </DropdownMenuItem>
+                              ))}
                               {isQueuedWorkflowRun(run) ? (
                                 <DropdownMenuItem
                                   disabled={busyRunId !== null}
-                                  onSelect={() => {
-                                    void cancelWorkflowRun(run.id, "Cancelled from queue").then(
-                                      () => toast.success(t("row.queuedCancelled"))
-                                    )
-                                  }}
+                                  onSelect={() => void cancelRun(run.id, "Cancelled from queue")}
                                   data-testid={`runs-cancel-queued-${run.id}`}
                                 >
                                   {t("row.cancelQueued")}
@@ -630,7 +609,10 @@ export function RunList({ workflowId }: { workflowId: string }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{deleteDialogCopy().title}</AlertDialogTitle>
-            <AlertDialogDescription>{deleteDialogCopy().description}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {deleteDialogCopy().description}
+              {workflowWriteAuthority() === "host" ? ` ${tActions("onHost")}` : null}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>

@@ -32558,6 +32558,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "workflow_run_delete",
+      "resource": "workflow.run",
+      "verb": "delete",
+      "arm": "workflow_run_delete",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workflow.run",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "workflow_run_events_list",
       "resource": "workflow.run.event",
       "verb": "read",

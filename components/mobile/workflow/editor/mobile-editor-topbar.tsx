@@ -57,6 +57,7 @@ import { cn } from "@/lib/utils"
 import { WorkflowSaveConflictError } from "@/lib/db/workflows"
 import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
+import { useReloadLatest } from "@/components/workflow/editor/use-reload-latest"
 import type { MobileCanvasMode } from "./mobile-canvas"
 import { downloadWorkflowJson, importWorkflowJson } from "@/lib/workflow/editor/workflow-json"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
@@ -108,6 +109,7 @@ export function MobileEditorTopbar({
   const t = useTranslations("mobile.workflow.editor")
   const tWorkbench = useTranslations("contextWorkbench")
   const tPlaybook = useTranslations("workflows.playbook")
+  const tCanvas = useTranslations("workflows.canvasToast")
 
   const { id, name, dirty, snapToGrid, readOnly } = store(
     useShallow((s: EditorState) => ({
@@ -136,6 +138,7 @@ export function MobileEditorTopbar({
     return temporal.subscribe(update)
   }, [store])
 
+  const reloadLatest = useReloadLatest(store)
   const handleSave = useCallback(async () => {
     if (saving) return
     if (readOnly) {
@@ -158,14 +161,16 @@ export function MobileEditorTopbar({
       }
     } catch (err) {
       if (err instanceof WorkflowSaveConflictError) {
-        toast.error(t("saveConflict"))
+        toast.error(t("saveConflict"), {
+          action: { label: tCanvas("reloadLatest"), onClick: () => void reloadLatest() },
+        })
       } else {
         toast.error(err instanceof Error ? err.message : t("saveFailed"))
       }
     } finally {
       setSaving(false)
     }
-  }, [saving, readOnly, store, t, tPlaybook])
+  }, [saving, readOnly, store, reloadLatest, t, tCanvas, tPlaybook])
 
   const handleUndo = useCallback(() => store.temporal.getState().undo(), [store])
   const handleRedo = useCallback(() => store.temporal.getState().redo(), [store])

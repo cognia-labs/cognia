@@ -56,6 +56,16 @@ export function runWindowCutoff(window: RunTimeWindow, now: number): number {
   return window === "all" ? Number.NEGATIVE_INFINITY : now - WINDOW_MS[window]
 }
 
+/** When a run leaves a rolling window (epoch ms), or undefined when none does. */
+export function runLeavesWindowAt(window: RunTimeWindow, startedAt: number): number | undefined {
+  return window === "all" ? undefined : startedAt + WINDOW_MS[window] + 1
+}
+
+/** Newest first; runs that started together keep one order. */
+export function newestFirst(a: RunListEntry, b: RunListEntry): number {
+  return b.startedAt - a.startedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+}
+
 /**
  * Apply the status / trigger / window / text facets. `now` is injected so the
  * function stays pure and testable (no `Date.now()` inside).

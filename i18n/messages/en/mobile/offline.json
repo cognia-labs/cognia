@@ -17,6 +17,10 @@
     "discard": "Discard",
     "discarded": "Discarded.",
     "empty": "Nothing is queued.",
+    "hostChanged": {
+      "draft_changed": "The workflow was changed on the host after this. Open it to compare, then discard this entry.",
+      "deletion_scope_changed": "The workflow was published to more places after this. Look at it again, then discard this entry."
+    },
     "inOrder": "Part of a conversation, so it sends in order with the rest.",
     "notWithdrawable": "This one can no longer be withdrawn.",
     "retry": "Retry",

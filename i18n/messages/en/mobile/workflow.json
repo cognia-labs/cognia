@@ -16,9 +16,7 @@
   },
   "cancelRun": "Cancel run",
   "cancelRunConfirm": "Cancel run",
-  "cancelRunDescription": "Asks the desktop to stop this run. Steps already completed keep their results.",
-  "cancelRunFailed": "Couldn't cancel — the desktop may be unreachable or the run already finished.",
-  "cancelRunSuccess": "Run cancelled.",
+  "cancelRunDescription": "Asks the run to stop. Steps already completed keep their results.",
   "cancelRunTitle": "Cancel this run?",
   "density": {
     "comfortable": "Comfortable rows",
@@ -113,16 +111,6 @@
     "linkedSettled": "The form you opened was already answered or has expired."
   },
   "landscapeHint": "Rotate for full graph",
-  "libraryRun": {
-    "alreadyQueued": "{name} is already queued — it runs once when your desktop is back.",
-    "failed": "Couldn't start the run: {message}",
-    "handedOff": "{name} was sent to the Host that runs it.",
-    "notPublished": "{name} isn't published yet. Publish it to run it from here, or open it to run a preview.",
-    "openRun": "Open",
-    "queued": "{name} is queued — it runs when your desktop is reachable.",
-    "refused": "{name} didn't run: {detail}",
-    "started": "{name} is running."
-  },
   "noRuns": "No runs yet.",
   "pinned": "Pinned",
   "pinned_added": "Pinned.",

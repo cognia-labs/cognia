@@ -1195,6 +1195,16 @@ describe("dispatchCommand: workflow_trigger_manual", () => {
     )
   })
 
+  it("runs only the version the device saw (W07)", async () => {
+    await dispatchCommand("workflow_trigger_manual", { workflowId: "wf1", versionId: "ver_1" })
+    expect(triggerPublishedWorkflowRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workflowId: "wf1", versionId: "ver_1" })
+    )
+    await expect(
+      dispatchCommand("workflow_trigger_manual", { workflowId: "wf1", versionId: 3 })
+    ).rejects.toThrow(/versionId must be a string/)
+  })
+
   it("surfaces a refusal instead of answering success", async () => {
     ;(triggerPublishedWorkflowRun as jest.Mock).mockRejectedValueOnce(
       new Error("[WORKFLOW_RUN_REJECTED] deployment-not-found: not deployed")

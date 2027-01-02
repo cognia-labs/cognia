@@ -16,9 +16,7 @@
   },
   "cancelRun": "取消运行",
   "cancelRunConfirm": "取消运行",
-  "cancelRunDescription": "将请求桌面端停止此次运行，已完成的步骤会保留结果。",
-  "cancelRunFailed": "取消失败——桌面端可能不可达，或运行已结束。",
-  "cancelRunSuccess": "已取消运行。",
+  "cancelRunDescription": "将请求停止此次运行，已完成的步骤会保留结果。",
   "cancelRunTitle": "取消此次运行？",
   "density": {
     "comfortable": "宽松行距",
@@ -113,16 +111,6 @@
     "linkedSettled": "你打开的表单已处理或已过期。"
   },
   "landscapeHint": "横屏阅读大图",
-  "libraryRun": {
-    "alreadyQueued": "{name} 已在队列中，桌面端恢复连接后只会运行一次。",
-    "failed": "无法启动运行：{message}",
-    "handedOff": "{name} 已交给负责运行它的 Host。",
-    "notPublished": "{name} 尚未发布。发布后才能在此运行，或打开它运行预览。",
-    "openRun": "打开",
-    "queued": "{name} 已加入队列，桌面端可连接时运行。",
-    "refused": "{name} 未运行：{detail}",
-    "started": "{name} 正在运行。"
-  },
   "noRuns": "暂无运行记录。",
   "pinned": "置顶",
   "pinned_added": "已置顶。",

@@ -11,7 +11,11 @@ import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
 import { isPlaceholderRuntimeTargetId } from "@/lib/runtime/runtime-target"
-import { createOutboundRunner, type OutboundDispatcher } from "@/lib/queue/outbound-queue"
+import {
+  createOutboundRunner,
+  finishedOperationResult,
+  type OutboundDispatcher,
+} from "@/lib/queue/outbound-queue"
 import {
   clearOutboundApproval,
   ensureOutboundApproval,
@@ -29,6 +33,11 @@ import {
   settleRemoteMemoryMutation,
   subscribeRemoteMemoryRefusals,
 } from "@/lib/memory/control-plane/remote-outcomes"
+import {
+  settleWorkflowHostWrite,
+  subscribeWorkflowHostWriteNotices,
+  type WorkflowHostAnswer,
+} from "@/lib/workflow/remote/host-write-outcomes"
 import { transport } from "@/lib/tauri"
 import { isRunningOperation } from "@/lib/tauri/companion-paging"
 import {
@@ -56,6 +65,15 @@ import {
 
 const POST_TRIGGER_RUN_SYNC_DELAY_MS = 2500
 
+/** What the Host answered, also when it wrapped that in the finished operation. */
+function answerOf(result: unknown): WorkflowHostAnswer {
+  try {
+    return { ok: true, result: finishedOperationResult(result) }
+  } catch (error) {
+    return { ok: false, error }
+  }
+}
+
 const liveDispatcher: OutboundDispatcher = {
   async call(command, payload, options, accountId) {
     if (command.startsWith("collab_")) {
@@ -77,6 +95,7 @@ const liveDispatcher: OutboundDispatcher = {
     } catch (error) {
       // A toggle the Host refused: show its state, not the optimistic one.
       if (command === "plugin_set_enabled") void settleMirroredPluginToggle({ ok: false, error })
+      settleWorkflowHostWrite(command, payload, { ok: false, error })
       throw error
     }
     // Nothing below has happened yet: the runner asks again until it has.
@@ -87,6 +106,7 @@ const liveDispatcher: OutboundDispatcher = {
     // The `/memory` console's commands: the mirror already moved, so the
     // host's answer decides between a follow-up pull and a rewind-and-repull.
     if (command === "memory_mutate") void settleRemoteMemoryMutation(result)
+    settleWorkflowHostWrite(command, payload, answerOf(result))
     if (command === "workflow_trigger_manual") {
       setTimeout(() => {
         void runSyncDown({ only: ["workflowRuns"] }).catch(() => {})
@@ -142,6 +162,7 @@ export function CompanionOutboundRunnerProvider({
   // user happens to be standing.
   const tApproval = useTranslations("mobile.offline")
   const tMemoryErrors = useTranslations("memory.errors")
+  const tWorkflowWrites = useTranslations("workflows.hostWrites")
   const unlockedAccountId = useAccountStore((state) => state.unlockedAccountId)
   const hasLocalProfile = useAccountStore(
     (state) => state.activeAccountId !== null || state.accounts.length > 0
@@ -230,6 +251,18 @@ export function CompanionOutboundRunnerProvider({
         toast.error(tMemoryErrors("hostRefused", { reason: tMemoryErrors(reason) }))
       }),
     [tMemoryErrors]
+  )
+
+  // The editor or the library that made the change may be closed by now.
+  useEffect(
+    () =>
+      subscribeWorkflowHostWriteNotices(({ workflowId, name, outcome }) => {
+        toast.warning(tWorkflowWrites(outcome, { name }), {
+          id: `workflow-host-write:${workflowId}`,
+          duration: 10_000,
+        })
+      }),
+    [tWorkflowWrites]
   )
 
   useEffect(() => {

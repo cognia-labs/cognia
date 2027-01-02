@@ -3,30 +3,20 @@
  * client and the Host that owns the workflow.
  */
 
+import { WORKFLOW_CONTENT_FIELDS } from "@/lib/workflow/definition/content"
 import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /**
- * The definition fields an editor owns. Identity, timestamps, the publication
- * projection and derivation markers are the Host's, and its writers ignore
- * them anyway.
+ * The definition fields an editor owns: what the workflow is, and where the
+ * library files it. Identity, timestamps, the publication projection and
+ * derivation markers are the Host's, and its writers ignore them anyway.
  */
 const DEFINITION_FIELDS = [
-  "name",
-  "description",
-  "icon",
+  ...WORKFLOW_CONTENT_FIELDS,
   "tags",
-  "nodes",
-  "edges",
-  "settings",
-  "credentials",
-  "viewport",
   "isTemplate",
   "folderId",
-  "complexity",
-  "variables",
-  "pinData",
-  "staticData",
 ] as const satisfies ReadonlyArray<keyof VisualWorkflow>
 
 /**
@@ -50,5 +40,21 @@ export function workflowDefinitionPayload(workflow: VisualWorkflow): Record<stri
  * two agree on.
  */
 export function workflowDefinitionDigest(workflow: VisualWorkflow): string {
-  return workflowVersionDigest(workflowDefinitionPayload(workflow))
+  return workflowFieldsDigest(workflow, DEFINITION_FIELDS)
+}
+
+/**
+ * Names the content of some fields of a workflow, or of a patch that sets them.
+ * A field that is missing reads the same as one that is cleared.
+ */
+export function workflowFieldsDigest(from: object, fields: readonly string[]): string {
+  const values = from as Record<string, unknown>
+  return workflowVersionDigest(
+    Object.fromEntries(fields.map((field) => [field, values[field] ?? null]))
+  )
+}
+
+/** Whether a patch on the wire is a save of the whole definition, not of some fields. */
+export function isWholeDefinition(patch: object): boolean {
+  return DEFINITION_FIELDS.every((field) => field in patch)
 }

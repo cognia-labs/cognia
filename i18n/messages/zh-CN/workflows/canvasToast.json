@@ -1,6 +1,10 @@
 {
   "completed": "工作流执行完成",
   "exported": "已下载工作流 JSON",
+  "extractChanged": "创建“{name}”期间当前工作流有改动，因此这里没有替换任何步骤。“{name}”保存的是改动前的步骤。编辑完成后请重新提取。",
+  "extractChangedDelete": "删除它",
+  "extractChangedKept": "“{name}”没有被删除：它已被修改或正在使用。",
+  "extractChangedOpen": "打开它",
   "extractRefused": {
     "between": "“{step}”在选中的步骤之间运行，请一并选中。",
     "empty": "请至少选中一个要提取的步骤。触发器和输出步骤会留在当前工作流中。",
@@ -20,7 +24,10 @@
   "layoutUnavailable": "当前环境不支持自动布局",
   "openRun": "查看运行",
   "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
+  "reloadFailed": "无法加载最新版本",
   "reloadLatest": "重新加载最新版",
+  "reloadMissing": "该工作流已在别处删除，你的版本仍保留在这里。",
+  "reloaded": "已显示最新版本。撤销即可找回之前的内容。",
   "runCancelled": "工作流运行已取消",
   "runFailed": "运行失败",
   "runInProgress": "工作流正在运行",

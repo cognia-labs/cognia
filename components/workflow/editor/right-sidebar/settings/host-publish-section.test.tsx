@@ -12,8 +12,6 @@ const publishWorkflowOnHost = jest.fn()
 jest.mock("@/lib/workflow/remote/host-publish", () => ({
   publishWorkflowOnHost: (...args: unknown[]) => publishWorkflowOnHost(...args),
 }))
-const getWorkflow = jest.fn()
-jest.mock("@/lib/db/workflows", () => ({ getWorkflow: (id: string) => getWorkflow(id) }))
 
 import { HostPublishSection } from "./host-publish-section"
 
@@ -116,17 +114,14 @@ describe("HostPublishSection", () => {
       reason: "draft_changed",
       detail: "x",
     })
-    const latest = { ...loaded, name: "Saved on the Host" }
-    getWorkflow.mockResolvedValue(latest)
-    const onReload = jest.fn()
+    const onReload = jest.fn(async () => undefined)
     renderSection({ onReload })
     publish()
     expect(await screen.findByTestId("workflow-publish-conflict")).toHaveTextContent(
       "nothing was published"
     )
     fireEvent.click(screen.getByText("Reload latest"))
-    await waitFor(() => expect(onReload).toHaveBeenCalledWith(latest))
-    expect(getWorkflow).toHaveBeenCalledWith("wf1")
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1))
     expect(screen.queryByTestId("workflow-publish-conflict")).not.toBeInTheDocument()
   })
 

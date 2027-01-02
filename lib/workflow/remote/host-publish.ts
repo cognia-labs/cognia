@@ -36,7 +36,7 @@ export async function publishWorkflowOnHost(
   })
   if (settlement.outcome === "pending") return { status: "host-pending" }
   if (settlement.outcome === "refused") {
-    return { status: "refused", reason: "host_write_refused", detail: settlement.error }
+    return { status: "refused", reason: settlement.reason, detail: settlement.error }
   }
   const command = "workflow_publish"
   try {

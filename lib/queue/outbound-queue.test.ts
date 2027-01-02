@@ -878,6 +878,33 @@ describe("createOutboundRunner", () => {
     await runner.stop()
   })
 
+  // The Host's ledger answers the same key with the same words, for good.
+  it("asks for what a deleted workflow left behind under a new key, until it is cleared", async () => {
+    const keys: (string | undefined)[] = []
+    const answers = [{ uncleared: "daemon unavailable" }, null]
+    let time = 1
+    const runner = createOutboundRunner({
+      dispatcher: {
+        call: async (_command, _payload, options) => {
+          keys.push(options?.idempotencyKey)
+          return answers.shift()
+        },
+      },
+      enforceMobile: false,
+      scope,
+      now: () => time,
+    })
+    const row = await enqueue({ command: "workflow_delete", payload: { id: "wf" }, nowMs: 1 })
+    await runner.kick()
+    const left = await getDb().mobileOutboundQueue.get(row.id)
+    expect(left).toMatchObject({ status: "pending", attempts: 1, lastError: "daemon unavailable" })
+    time = left!.nextAttemptAt
+    await runner.kick()
+    expect((await getDb().mobileOutboundQueue.get(row.id))?.status).toBe("sent")
+    expect(new Set(keys).size).toBe(2)
+    await runner.stop()
+  })
+
   it("keeps collaboration conflicts actionable and preserves the server revision", async () => {
     const conflict = Object.assign(new Error("revision conflict"), {
       status: 409,

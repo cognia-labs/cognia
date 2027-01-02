@@ -21,7 +21,11 @@
  */
 
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
-import { commitWorkflowDefinition, projectPersistedWorkflowTriggers } from "@/lib/db/workflows"
+import {
+  commitWorkflowDefinition,
+  getWorkflow,
+  projectPersistedWorkflowTriggers,
+} from "@/lib/db/workflows"
 import { saveWithRecovery } from "./unsaved-edits"
 import type { EditorStore } from "@/lib/workflow/editor/store"
 import { saveWorkflowThroughHost } from "@/lib/workflow/remote/host-writes"
@@ -108,4 +112,17 @@ export async function persistEditorWorkflow(
       store.getState().dirty || store.getState().savedWorkflow !== persisted.workflow,
     hostWrite,
   }
+}
+
+/**
+ * Show the workflow as it is stored at this moment, whatever the editor was
+ * told about it before. Everything the editor held until then, edits made while
+ * the row was being read included, is one Undo away. False when the workflow is
+ * not stored (never saved, or deleted since): the editor is left as it is.
+ */
+export async function reloadStoredWorkflow(store: EditorStore): Promise<boolean> {
+  const stored = await getWorkflow(store.getState().savedWorkflow.id)
+  if (!stored) return false
+  store.getState().loadWorkflow(stored)
+  return true
 }

@@ -26,6 +26,7 @@ import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import { persistEditorWorkflow } from "@/lib/workflow/editor/persist-workflow"
+import { useReloadLatest } from "../use-reload-latest"
 import { DEFAULT_MAX_CONCURRENCY } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_MAX_QUEUE_DEPTH } from "@/lib/workflow/runtime/run-admission"
 import {
@@ -72,6 +73,7 @@ const RUN_ON_KINDS: readonly DeviceKind[] = Object.freeze(["remote-host", "ssh-h
 
 export function SettingsTab({ useStore }: { useStore: EditorStore }) {
   const t = useTranslations("workflowEditor.settings")
+  const reloadLatest = useReloadLatest(useStore)
   const {
     settings,
     variables,
@@ -82,7 +84,6 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
     savedAt,
     savedWorkflow,
     syncPublication,
-    applyRestoredDraft,
     loadWorkflow,
     requestProblemsPanel,
     setSettings,
@@ -99,7 +100,6 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
       savedAt: s.savedAt,
       savedWorkflow: s.savedWorkflow,
       syncPublication: s.syncPublication,
-      applyRestoredDraft: s.applyRestoredDraft,
       loadWorkflow: s.loadWorkflow,
       requestProblemsPanel: s.requestProblemsPanel,
       setSettings: s.setSettings,
@@ -572,8 +572,8 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
             onPromotionGateChange={(promotionGate) => setSettings({ promotionGate })}
             saveDraft={() => persistEditorWorkflow(useStore)}
             onPublicationChange={syncPublication}
-            onDraftRestored={(workflow) => applyRestoredDraft(workflow)}
-            onReload={loadWorkflow}
+            onDraftRestored={loadWorkflow}
+            onReload={reloadLatest}
             onPublishBlocked={requestProblemsPanel}
           />
         </section>

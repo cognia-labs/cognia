@@ -200,7 +200,8 @@
     "empty": "No valid workflows found",
     "failed": "Couldn’t import {count, plural, one {# item} other {# items}}",
     "success": "Imported {count} workflow(s)",
-    "unresolvedReferences": "{count} external sub-workflow reference(s) were not found in this workspace."
+    "unresolvedReferences": "{count, plural, one {# workflow that the imported steps name was} other {# workflows that the imported steps name were}} not found here.",
+    "unresolvedVersions": "{count, plural, one {A step is} other {# steps are}} pinned to a version of an imported workflow, which the file does not contain. Pick a version in {steps} before you run {count, plural, one {it} other {them}}."
   },
   "move": {
     "cancel": "Cancel",
@@ -251,7 +252,10 @@
   "deletion": {
     "impact": {
       "apps": "Apps that go offline: {names}",
+      "checkAgain": "Check again",
+      "checking": "Checking what still uses it…",
       "environments": "Published to: {names}",
+      "host": "Its apps on the host go offline and runs in progress there are stopped as well.",
       "production": "Production",
       "runs": "{count, plural, one {# run in progress is stopped} other {# runs in progress are stopped}}",
       "staging": "Staging",
@@ -259,6 +263,7 @@
       "unknown": "Could not check what still uses these workflows."
     },
     "failed": {
+      "changed": "{name} was not deleted: it changed since you looked.",
       "close": "Close",
       "kept": "{name} was not deleted: {error}",
       "none": "Nothing was deleted: {error}",

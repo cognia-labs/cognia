@@ -37,7 +37,8 @@ export function RunExportMenu({
   onExport,
   testId,
 }: {
-  runCount: number
+  /** Undefined until it is known which runs there are; nothing is exported before. */
+  runCount: number | undefined
   /** Log entries the full content holds. Absent where it holds the run rows only. */
   eventCount?: number
   /** Offer the summary as a table too. */
@@ -51,7 +52,13 @@ export function RunExportMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm" aria-label={t("button")} data-testid={testId}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={t("button")}
+            disabled={runCount === undefined}
+            data-testid={testId}
+          >
             <DownloadIcon className="size-4 sm:mr-1.5" />
             <span className="hidden sm:inline">{t("button")}</span>
           </Button>
@@ -71,7 +78,7 @@ export function RunExportMenu({
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("confirm.title", { count: runCount })}</AlertDialogTitle>
+            <AlertDialogTitle>{t("confirm.title", { count: runCount ?? 0 })}</AlertDialogTitle>
             <AlertDialogDescription>{t("confirm.description")}</AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">

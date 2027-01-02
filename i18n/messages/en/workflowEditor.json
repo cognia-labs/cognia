@@ -274,7 +274,8 @@
       "reloadLatest": "Reload latest",
       "triggersNotRegistered": "The change is live, but its triggers could not be updated: {error}",
       "retryTriggers": "Update triggers again",
-      "promotionStale": "The version, production or the promotion gate changed while it was being checked. Nothing was published. Try again."
+      "publicationChanged": "The staging version, production or the promotion gate changed meanwhile, so nothing was done. Check what is shown now, then try again.",
+      "olderVersions": "Show older versions"
     },
     "retention": {
       "failureDetailDays": "Failed log retention (days)",

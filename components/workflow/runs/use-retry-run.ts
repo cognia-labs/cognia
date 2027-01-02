@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { runAgainBlock } from "@/lib/workflow/runs/run-again"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
@@ -25,6 +26,8 @@ export interface RetryRunRequest {
   mode: WorkflowRetryMode
   /** Where a `failed-step` retry continues; the step the run failed at when left out. */
   startStepId?: string
+  /** The person checked what a step that may have done its work did. */
+  afterCheck?: boolean
   /** The new run exists and is reserved; it may still be waiting for its turn. */
   onAdmitted?: (runId: string) => void
 }
@@ -32,8 +35,12 @@ export interface RetryRunRequest {
 export interface RetryRun {
   /** The run whose retry has not come to rest. */
   busyRunId: string | null
-  retry: (run: Pick<WorkflowRunRow, "id" | "workflowId">, request: RetryRunRequest) => Promise<void>
+  /** Why a run cannot be run again here, for its disabled buttons. */
+  unavailable: (run: Pick<WorkflowRunRow, "executionBinding">) => string | undefined
+  retry: (run: RetriedRun, request: RetryRunRequest) => Promise<void>
 }
+
+type RetriedRun = Pick<WorkflowRunRow, "id" | "workflowId" | "executionBinding">
 
 export function useRetryRun(operatedBy: string): RetryRun {
   const t = useTranslations("workflows.runs.detail")
@@ -44,9 +51,23 @@ export function useRetryRun(operatedBy: string): RetryRun {
   // The state drives the buttons; the ref refuses a second retry in the same tick.
   const busy = useRef(false)
 
+  const unavailable = useCallback<RetryRun["unavailable"]>(
+    (run) => {
+      const block = runAgainBlock(run)
+      return block && t(block === "onHost" ? "retryOnHostOnly" : "formalRetryUnavailable")
+    },
+    [t]
+  )
+
   const retry = useCallback<RetryRun["retry"]>(
-    async function retry(run, { mode, startStepId, onAdmitted }) {
+    async function retry(run, request) {
+      const { mode, startStepId, afterCheck, onAdmitted } = request
       if (busy.current) return
+      const reason = unavailable(run)
+      if (reason) {
+        toast.error(reason)
+        return
+      }
       busy.current = true
       setBusyRunId(run.id)
       const id = toast.loading(t("rerunning"))
@@ -54,13 +75,13 @@ export function useRetryRun(operatedBy: string): RetryRun {
         label: tToast("openRun"),
         onClick: () => router.push(workflowRunHref(run.workflowId, runId)),
       })
-      let refused = false
       try {
         const { runId, result } = await retryWorkflowRun({
           runId: run.id,
           mode,
           operatedBy,
           ...(startStepId ? { startStepId } : {}),
+          ...(afterCheck ? { afterCheck } : {}),
           onAdmitted: (admitted) => {
             toast.loading(t("rerunning"), { id, action: open(admitted) })
             onAdmitted?.(admitted)
@@ -74,7 +95,6 @@ export function useRetryRun(operatedBy: string): RetryRun {
         })
       } catch (error) {
         const refusal = startRefusalOf(error)
-        refused = refusal !== null
         toast.error(
           refusal
             ? tRefused(refusal.key, refusal.params)
@@ -83,12 +103,11 @@ export function useRetryRun(operatedBy: string): RetryRun {
               : String(error),
           {
             id,
-            // Running it all repeats every action, so it stays the user's choice.
-            ...(refused
+            ...(refusal
               ? {
                   action: {
-                    label: tRefused("runAll"),
-                    onClick: () => void retry(run, { mode: "original-version", onAdmitted }),
+                    label: tRefused(refusal.instead.key),
+                    onClick: () => void retry(run, { ...request, ...refusal.instead.request }),
                   },
                 }
               : {}),
@@ -99,8 +118,8 @@ export function useRetryRun(operatedBy: string): RetryRun {
         setBusyRunId(null)
       }
     },
-    [operatedBy, router, t, tRefused, tToast]
+    [operatedBy, router, t, tRefused, tToast, unavailable]
   )
 
-  return { busyRunId, retry }
+  return { busyRunId, unavailable, retry }
 }

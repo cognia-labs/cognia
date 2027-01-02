@@ -23,21 +23,17 @@ import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflo
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
-import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
+import type { WorkflowDeletionScope } from "@/lib/workflow/publish/deletion-impact"
+import type {
+  WorkflowMutationOptions,
+  WorkflowMutationResult,
+} from "@/lib/workflow/publish/publication-lifecycle"
 export { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import {
   ACTIVE_WORKFLOW_RUN_STATUSES,
   isActiveWorkflowRunStatus,
 } from "@/lib/workflow/runtime/run-admission"
-import {
-  distinctTriggerKinds,
-  filterRuns,
-  runWindowCutoff,
-  summarizeRuns,
-  type RunListEntry,
-  type RunListFilters,
-  type RunListSummary,
-} from "@/lib/workflow/runs/run-list-filter"
+import { type RunListEntry, type RunListFilters } from "@/lib/workflow/runs/run-list-filter"
 
 interface WorkflowProjectionOptions {
   onTriggerRegistration?: (result: WorkflowTriggerProjectionResult) => void
@@ -212,11 +208,12 @@ export type WorkflowPatch = Partial<
 export async function updateWorkflow(
   id: string,
   patch: WorkflowPatch,
-  options: WorkflowProjectionOptions = {}
+  options: WorkflowProjectionOptions & Pick<WorkflowMutationOptions, "checkStored"> = {}
 ): Promise<WorkflowRow | undefined> {
   const { updateWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
-  const result = await updateWorkflowWithPublication(id, patch, nowMs())
+  const { checkStored } = options
+  const result = await updateWorkflowWithPublication(id, patch, nowMs(), { checkStored })
   if (!result) return undefined
   const triggerRegistration = await projectPersistedWorkflowTriggers(result.workflow)
   options.onTriggerRegistration?.(triggerRegistration)
@@ -327,20 +324,30 @@ export class WorkflowCleanupError extends Error {
   }
 }
 
+/** Deleted rows whose clean-up is not complete, for the next try at it. */
+const unclearedWorkflows = new Map<string, WorkflowRow>()
+
 /**
  * Delete a workflow, take it offline in every environment and stop what it has
  * running. Throws {@link WorkflowCleanupError} when the row is gone but its
- * clean-up is not complete; any other error means nothing was deleted.
+ * clean-up is not complete, and `WorkflowDeletionChangedError` when it is not
+ * what the decider was shown (`seen`). Any other error means nothing was
+ * deleted. Deleting one that is gone finishes what an earlier delete left
+ * behind.
  */
-export async function deleteWorkflow(id: string): Promise<void> {
+export async function deleteWorkflow(
+  id: string,
+  { seen }: { seen?: WorkflowDeletionScope } = {}
+): Promise<void> {
   const existing = await getDb().workflows.get(id)
   if (existing?.isBuiltIn) {
     throw new Error("Built-in workflows cannot be deleted. Duplicate first.")
   }
   const { deleteWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
-  await deleteWorkflowWithPublication(id)
-  if (existing) await finishWorkflowDeletion(existing)
+  await deleteWorkflowWithPublication(id, { seen })
+  const leftover = existing ?? unclearedWorkflows.get(id)
+  if (leftover) await finishWorkflowDeletion(leftover)
 }
 
 /**
@@ -387,7 +394,11 @@ export async function finishWorkflowDeletion(workflow: WorkflowRow): Promise<voi
       failures.push(error)
     }
   }
-  if (failures.length > 0) throw new WorkflowCleanupError(workflow, failures)
+  if (failures.length > 0) {
+    unclearedWorkflows.set(workflow.id, workflow)
+    throw new WorkflowCleanupError(workflow, failures)
+  }
+  unclearedWorkflows.delete(workflow.id)
 }
 
 /**
@@ -577,17 +588,6 @@ export async function getWorkflowRun(id: string): Promise<WorkflowRunRow | undef
   return getDb().workflowRuns.get(id)
 }
 
-export class ActiveWorkflowRunDeleteError extends Error {
-  readonly code = "active_workflow_run"
-
-  constructor(readonly runIds: string[]) {
-    super(
-      `Cannot delete active workflow run(s) (${runIds.join(", ")}); cancel or wait for completion first.`
-    )
-    this.name = "ActiveWorkflowRunDeleteError"
-  }
-}
-
 export interface WorkflowRunDeleteOutcome {
   deletedIds: string[]
   skippedActiveIds: string[]
@@ -640,29 +640,24 @@ async function deleteFinishedRuns(select: () => Promise<string[]>): Promise<stri
 }
 
 /**
- * Delete the finished runs among `runIds`. An active one is kept and named:
- * deleting it would take its crash recovery and free its concurrency slot
- * (R02-01, R02-04).
+ * Delete the finished runs of a workflow among `runIds`. An active one is kept
+ * and named: deleting it would take its crash recovery and free its concurrency
+ * slot (R02-01, R02-04). An id that is gone, or another workflow's, is ignored.
  */
 export async function deleteTerminalWorkflowRuns(
-  runIds: string[]
+  workflowId: string,
+  runIds: readonly string[]
 ): Promise<WorkflowRunDeleteOutcome> {
   const skippedActiveIds: string[] = []
   const deletedIds = await deleteFinishedRuns(async () => {
     const rows = await getDb().workflowRuns.bulkGet([...new Set(runIds)])
-    const found = rows.filter((row) => row !== undefined)
+    const found = rows.flatMap((row) => (row && row.workflowId === workflowId ? [row] : []))
     skippedActiveIds.push(
       ...found.filter((row) => isActiveWorkflowRunStatus(row.status)).map(({ id }) => id)
     )
     return found.filter((row) => !isActiveWorkflowRunStatus(row.status)).map(({ id }) => id)
   })
   return { deletedIds, skippedActiveIds }
-}
-
-/** Delete one finished run. An unknown id is a no-op; an active run is refused. */
-export async function deleteWorkflowRun(runId: string): Promise<void> {
-  const { skippedActiveIds } = await deleteTerminalWorkflowRuns([runId])
-  if (skippedActiveIds.length > 0) throw new ActiveWorkflowRunDeleteError(skippedActiveIds)
 }
 
 /** Delete every finished run of a workflow; the active ones stay (R02-01). */
@@ -685,60 +680,55 @@ export async function clearTerminalRunsForWorkflow(
   return { deletedCount: deletedIds.length, skippedActiveCount }
 }
 
-interface WorkflowRunListQuery {
-  workflowId: string
-  filters: RunListFilters
-  now: number
+/**
+ * The finished runs of a workflow as its list counts and filters them. A row
+ * holds a whole workflow snapshot, so these come from the keys of an index. It
+ * is a walk over the whole history: read it once for everything that needs it.
+ */
+export async function listFinishedRunEntries(workflowId: string): Promise<RunListEntry[]> {
+  const entries: RunListEntry[] = []
+  await getDb()
+    .workflowRuns.where("[workflowId+startedAt+completedAt+status+triggerKind]")
+    .between([workflowId], [workflowId, Dexie.maxKey])
+    .eachKey((key, { primaryKey: id }) => {
+      const [, startedAt, completedAt, status, triggerKind] = key as unknown as [
+        string,
+        number,
+        number,
+        RunListEntry["status"],
+        RunListEntry["triggerKind"],
+      ]
+      entries.push({ id, startedAt, completedAt, status, triggerKind })
+    })
+  return entries
+}
+
+/** The ids of every run of a workflow, finished or not. */
+export async function listWorkflowRunIds(workflowId: string): Promise<string[]> {
+  return getDb().workflowRuns.where("workflowId").equals(workflowId).primaryKeys()
 }
 
 /**
- * Every run of a workflow as the list counts and filters it, newest first. A
- * row holds a whole workflow snapshot, so a finished run is read from the keys
- * of an index and only the few others from their rows.
+ * These runs as their list counts and filters them, read from their rows. For
+ * the few that are not finished, and so not in `listFinishedRunEntries`: a run
+ * in progress is written to all the time and the history before it is not.
  */
-async function readRunListEntries(workflowId: string): Promise<RunListEntry[]> {
-  const { workflowRuns } = getDb()
-  const entries = new Map<string, RunListEntry>()
-  const [ids] = await Promise.all([
-    workflowRuns.where("workflowId").equals(workflowId).primaryKeys(),
-    workflowRuns
-      .where("[workflowId+startedAt+completedAt+status+triggerKind]")
-      .between([workflowId], [workflowId, Dexie.maxKey])
-      .eachKey((key, { primaryKey: id }) => {
-        const [, startedAt, completedAt, status, triggerKind] = key as unknown as [
-          string,
-          number,
-          number,
-          RunListEntry["status"],
-          RunListEntry["triggerKind"],
-        ]
-        entries.set(id, { id, startedAt, completedAt, status, triggerKind })
-      }),
-  ])
-  const unfinished = await workflowRuns.bulkGet(ids.filter((id) => !entries.has(id)))
-  for (const run of unfinished) if (run) entries.set(run.id, run)
-  return [...entries.values()].sort(
-    (a, b) => b.startedAt - a.startedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+export async function getRunListEntries(runIds: readonly string[]): Promise<RunListEntry[]> {
+  return (await getWorkflowRunRows(runIds)).map(
+    ({ id, startedAt, completedAt, status, triggerKind }) => ({
+      id,
+      startedAt,
+      completedAt,
+      status,
+      triggerKind,
+    })
   )
 }
 
-/** The runs a status and a time window select, answered by an index alone. */
-function runsInIndexRange({ workflowId, filters, now }: WorkflowRunListQuery) {
-  const cutoff = runWindowCutoff(filters.window, now)
-  const since = cutoff === Number.NEGATIVE_INFINITY ? Dexie.minKey : cutoff
-  const { workflowRuns } = getDb()
-  return filters.status === "all"
-    ? workflowRuns
-        .where("[workflowId+startedAt]")
-        .between([workflowId, since], [workflowId, Dexie.maxKey], true, true)
-    : workflowRuns
-        .where("[workflowId+status+startedAt]")
-        .between(
-          [workflowId, filters.status, since],
-          [workflowId, filters.status, Dexie.maxKey],
-          true,
-          true
-        )
+/** These runs, in this order, without the ones that are gone. */
+export async function getWorkflowRunRows(runIds: readonly string[]): Promise<WorkflowRunRow[]> {
+  const rows = await getDb().workflowRuns.bulkGet([...runIds])
+  return rows.filter((row) => row !== undefined)
 }
 
 export interface WorkflowRunListPageResult {
@@ -747,67 +737,50 @@ export interface WorkflowRunListPageResult {
   matchedTotal: number
 }
 
+interface WorkflowRunListQuery {
+  workflowId: string
+  status?: RunListFilters["status"]
+  /** The earliest start to list (epoch ms). */
+  since?: number
+}
+
+/** The runs of a workflow an index finds by status and start time, oldest first. */
+function matchingRuns({ workflowId, status = "all", since }: WorkflowRunListQuery) {
+  const { workflowRuns } = getDb()
+  const from = since ?? Dexie.minKey
+  return status === "all"
+    ? workflowRuns
+        .where("[workflowId+startedAt]")
+        .between([workflowId, from], [workflowId, Dexie.maxKey], true, true)
+    : workflowRuns
+        .where("[workflowId+status+startedAt]")
+        .between([workflowId, status, from], [workflowId, status, Dexie.maxKey], true, true)
+}
+
+/** The newest matching runs, newest first. Reads no more rows than it returns. */
+export async function listWorkflowRunRows({
+  limit,
+  ...query
+}: WorkflowRunListQuery & { limit: number }): Promise<WorkflowRunRow[]> {
+  return matchingRuns(query).reverse().limit(Math.max(1, limit)).toArray()
+}
+
 /**
- * One page of the run list, newest first, and how many runs match in all. Only
- * the rows it shows are read. What the list says about the history as a whole
- * comes from {@link summarizeWorkflowRunHistory}.
+ * One page of a run list and how many runs there are. A count walks the index,
+ * so a list that reads the whole history anyway takes `listWorkflowRunRows` and
+ * counts what it has.
  */
 export async function queryWorkflowRunListPage(
-  input: WorkflowRunListQuery & { limit: number }
+  query: WorkflowRunListQuery & { limit: number }
 ): Promise<WorkflowRunListPageResult> {
-  const { workflowId, filters, now } = input
-  const limit = Math.max(1, input.limit)
   const { workflowRuns } = getDb()
   return getDb().transaction("r", workflowRuns, async () => {
-    const totalForWorkflow = await workflowRuns.where("workflowId").equals(workflowId).count()
-    if (filters.triggerKind === "all" && filters.query.trim() === "") {
-      const [visible, matchedTotal] = await Promise.all([
-        runsInIndexRange(input).reverse().limit(limit).toArray(),
-        runsInIndexRange(input).count(),
-      ])
-      return { visible, totalForWorkflow, matchedTotal }
-    }
-    const matched = filterRuns(await readRunListEntries(workflowId), filters, now)
-    const rows = await workflowRuns.bulkGet(matched.slice(0, limit).map(({ id }) => id))
-    return {
-      visible: rows.filter((row) => row !== undefined),
-      totalForWorkflow,
-      matchedTotal: matched.length,
-    }
-  })
-}
-
-export interface WorkflowRunHistorySummary {
-  /** Over every run the filters match, however many the list shows. */
-  summary: RunListSummary
-  /** Every trigger kind in the workflow's history, whatever the filters. */
-  triggerKinds: string[]
-}
-
-export async function summarizeWorkflowRunHistory({
-  workflowId,
-  filters,
-  now,
-}: WorkflowRunListQuery): Promise<WorkflowRunHistorySummary> {
-  const { workflowRuns } = getDb()
-  const entries = await getDb().transaction("r", workflowRuns, () => readRunListEntries(workflowId))
-  return {
-    summary: summarizeRuns(filterRuns(entries, filters, now)),
-    triggerKinds: distinctTriggerKinds(entries),
-  }
-}
-
-/** Load every run matching the active filters (used on-demand by Export). */
-export async function listFilteredWorkflowRuns({
-  workflowId,
-  filters,
-  now,
-}: WorkflowRunListQuery): Promise<WorkflowRunRow[]> {
-  const { workflowRuns } = getDb()
-  return getDb().transaction("r", workflowRuns, async () => {
-    const matched = filterRuns(await readRunListEntries(workflowId), filters, now)
-    const rows = await workflowRuns.bulkGet(matched.map(({ id }) => id))
-    return rows.filter((row) => row !== undefined)
+    const [totalForWorkflow, matchedTotal, visible] = await Promise.all([
+      workflowRuns.where("workflowId").equals(query.workflowId).count(),
+      matchingRuns(query).count(),
+      listWorkflowRunRows(query),
+    ])
+    return { visible, totalForWorkflow, matchedTotal }
   })
 }
 

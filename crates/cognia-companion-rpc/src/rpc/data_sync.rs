@@ -236,6 +236,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "workflow_preview_run",
     "workflow_run_events_list",
     "workflow_cancel_run",
+    "workflow_run_delete",
     "workflow_schedule_pause",
     "workflow_schedule_resume",
     "scheduled_task_list",
@@ -1210,6 +1211,9 @@ pub(super) async fn dispatch(
         | "workflow_preview_run"
         | "workflow_run_events_list"
         | "workflow_cancel_run"
+        // Clears the history of ended runs. The TS arm keeps every run that is
+        // still going and answers how many it kept.
+        | "workflow_run_delete"
         | "workflow_schedule_pause"
         | "workflow_schedule_resume"
         // App scheduler CRUD/data plane. The bridge resolves to the connected

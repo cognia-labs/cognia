@@ -31,6 +31,7 @@ import {
   type PublishToProductionOptions,
   type PublishWorkflowResult,
   type PublishWorkflowToStagingResult,
+  type SeenPublication,
 } from "./publication-lifecycle"
 
 export { WORKFLOW_RUNNER_TOOL_NAME }
@@ -87,9 +88,10 @@ export async function registerDeployedTriggers(
 
 /** Unpublish: clear the publication and drop the backing skill entry. */
 export async function unpublishWorkflow(
-  workflowId: string
+  workflowId: string,
+  seen?: SeenPublication
 ): Promise<WithTriggerRegistration<{ draft?: DraftRevisionStep }>> {
-  const draft = await unpublishWorkflowLifecycle(workflowId)
+  const draft = await unpublishWorkflowLifecycle(workflowId, seen)
   return withTriggers(workflowId, draft ? { draft } : {})
 }
 
@@ -115,7 +117,8 @@ export async function promoteWorkflowVersion(
 export async function rollbackWorkflow(
   workflowId: string,
   versionId: string,
-  at: number
+  at: number,
+  seen?: SeenPublication
 ): Promise<WithTriggerRegistration<PublishResult>> {
-  return withTriggers(workflowId, await rollbackWorkflowLifecycle(workflowId, versionId, at))
+  return withTriggers(workflowId, await rollbackWorkflowLifecycle(workflowId, versionId, at, seen))
 }

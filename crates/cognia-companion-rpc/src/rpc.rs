@@ -145,12 +145,18 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
         );
     }
     // A workflow run the Host refused to start (not deployed, invalid graph,
-    // unknown step), or a draft it refused to publish: an answer, not an outage. 422 and not retryable, so a
-    // queued run that cannot happen is given up on with its reason instead
-    // of retried five times as a 500 (`lib/workflow/remote/run-rejection.ts`).
+    // unknown step), a draft it refused to publish, or a save or delete made
+    // from a copy it no longer has: an answer, not an outage. 422 and not
+    // retryable, so a queued request that cannot succeed is given up on with
+    // its reason instead of retried five times as a 500
+    // (`lib/workflow/remote/run-rejection.ts`).
     if matches!(
         command,
-        "workflow_preview_run" | "workflow_publish" | "workflow_trigger_manual"
+        "workflow_preview_run"
+            | "workflow_publish"
+            | "workflow_trigger_manual"
+            | "workflow_update"
+            | "workflow_delete"
     ) && detail.starts_with(WORKFLOW_RUN_REJECTED_SENTINEL)
     {
         return (
@@ -1403,6 +1409,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "workflow_handoff_run_get",
     "workflow_handoff_run_cancel",
     "workflow_cancel_run",
+    "workflow_run_delete",
     "workflow_schedule_pause",
     "workflow_schedule_resume",
     // App scheduler CRUD/data plane. Distinct from the client-local
@@ -2466,6 +2473,7 @@ const CONTROL_COMMANDS: &[&str] = &[
     "background_monitor_cancel",
     "background_monitor_register_scheduled",
     "workflow_cancel_run",
+    "workflow_run_delete",
     "workflow_approval_respond",
     "workflow_human_input_submit",
     // Twin destructive ops.

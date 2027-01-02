@@ -26087,7 +26087,17 @@
       "additionalProperties": false
     },
     "workflow_delete": {
-      "$ref": "#/$defs/LegacyResult"
+      "type": ["object", "null"],
+      "x-cognia-wire-source": "lib/workflow/remote/host-commands.ts deleteWorkflowForClient",
+      "description": "Null when the workflow and everything that served it are gone.",
+      "required": ["uncleared"],
+      "properties": {
+        "uncleared": {
+          "type": "string",
+          "description": "The workflow is gone, and why something that served it could not be cleared. Send the delete again with a new idempotency key to clear it."
+        }
+      },
+      "additionalProperties": false
     },
     "workflow_folder_delete": {
       "$ref": "#/$defs/NullResult"
@@ -26298,6 +26308,23 @@
         "triggerError": {
           "type": "string",
           "description": "The version is live, and this is why some of its triggers are not armed."
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_run_delete": {
+      "type": "object",
+      "x-cognia-wire-source": "lib/companion/desktop-write-source.ts workflowRunDelete",
+      "required": ["deletedCount", "skippedActiveCount"],
+      "properties": {
+        "deletedCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skippedActiveCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Runs that were asked for and kept because they have not ended."
         }
       },
       "additionalProperties": false

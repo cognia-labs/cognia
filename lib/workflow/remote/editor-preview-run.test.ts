@@ -375,6 +375,7 @@ describe("startEditorPreviewRun", () => {
       awaitHostWrites: jest.fn(async () => ({
         outcome: "refused" as const,
         command: "workflow_update",
+        reason: "host_write_refused" as const,
         error: "workflow_update: workflow wf_mobile not found",
       })),
     })

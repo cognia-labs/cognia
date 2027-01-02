@@ -45,21 +45,11 @@ jest.mock("./run-vertical-gantt", () => ({
   ),
 }))
 
-const transportCallMock = jest.fn(async (_cmd: string, _payload: unknown) => ({
-  cancelled: true,
-  live: true,
-}))
-jest.mock("@/lib/tauri/transport-instance", () => ({
-  transport: { call: (cmd: string, payload: unknown) => transportCallMock(cmd, payload) },
-}))
-
-const toastSuccessMock = jest.fn()
-const toastErrorMock = jest.fn()
-jest.mock("sonner", () => ({
-  toast: {
-    success: (...a: unknown[]) => toastSuccessMock(...a),
-    error: (...a: unknown[]) => toastErrorMock(...a),
-  },
+// What they do and say is pinned in `use-run-actions.test.tsx`.
+const cancelRun = jest.fn(async (..._args: unknown[]) => undefined)
+const deleteRuns = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/components/workflow/runs/use-run-actions", () => ({
+  useRunActions: () => ({ cancelRun, deleteRuns }),
 }))
 
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
@@ -71,9 +61,8 @@ function seed(rows: Array<Partial<WorkflowRunRow>>) {
 }
 
 beforeEach(async () => {
-  transportCallMock.mockClear().mockResolvedValue({ cancelled: true, live: true })
-  toastSuccessMock.mockClear()
-  toastErrorMock.mockClear()
+  cancelRun.mockClear()
+  deleteRuns.mockClear()
   await getDb().workflowRuns.clear()
 })
 
@@ -111,42 +100,23 @@ describe("<MobileRunsList />", () => {
     expect(screen.getByTestId("run-r2")).toBeInTheDocument()
   })
 
-  it("cancels an in-flight run via workflow_cancel_run after confirmation", async () => {
+  it("cancels an in-flight run after confirmation", async () => {
     await seed([{ id: "r1", workflowId: "wf1", status: "running", startedAt: 100 }])
     render(<MobileRunsList workflowId="wf1" />)
-    await waitFor(() => expect(screen.getByTestId("run-cancel-r1")).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId("run-cancel-r1"))
+    fireEvent.click(await screen.findByTestId("run-cancel-r1"))
+    expect(cancelRun).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByTestId("mobile-runs-confirm-cancel-run"))
-    await waitFor(() =>
-      expect(transportCallMock).toHaveBeenCalledWith("workflow_cancel_run", { runId: "r1" })
-    )
-    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled())
+    await waitFor(() => expect(cancelRun).toHaveBeenCalledWith("r1", expect.any(String)))
   })
 
-  it("reports a failed cancel when the desktop rejects or is unreachable", async () => {
-    transportCallMock.mockResolvedValueOnce({ cancelled: false, live: false })
-    await seed([{ id: "r1", workflowId: "wf1", status: "running", startedAt: 100 }])
+  it("clears run history after confirmation, and nothing by itself", async () => {
+    await seed([{ id: "r1", workflowId: "wf1", status: "succeeded", startedAt: 100 }])
     render(<MobileRunsList workflowId="wf1" />)
-    await waitFor(() => expect(screen.getByTestId("run-cancel-r1")).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId("run-cancel-r1"))
-    fireEvent.click(await screen.findByTestId("mobile-runs-confirm-cancel-run"))
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
-    expect(toastSuccessMock).not.toHaveBeenCalled()
-  })
-
-  it("clears run history after confirmation while preserving active runs (R02-01)", async () => {
-    await seed([
-      { id: "r1", workflowId: "wf1", status: "succeeded", startedAt: 100 },
-      { id: "r2", workflowId: "wf1", status: "failed", startedAt: 300 },
-      { id: "r_live", workflowId: "wf1", status: "running", startedAt: 400 },
-    ])
-    render(<MobileRunsList workflowId="wf1" />)
-    await waitFor(() => expect(screen.getByTestId("run-r1")).toBeInTheDocument())
-    fireEvent.click(screen.getByTestId("mobile-runs-clear"))
+    fireEvent.click(await screen.findByTestId("mobile-runs-clear"))
+    expect(deleteRuns).not.toHaveBeenCalled()
     fireEvent.click(await screen.findByTestId("mobile-runs-confirm-clear"))
-    await waitFor(async () => expect(await getDb().workflowRuns.get("r1")).toBeUndefined())
-    expect(await getDb().workflowRuns.get("r2")).toBeUndefined()
-    expect(await getDb().workflowRuns.get("r_live")).toBeDefined()
+    await waitFor(() => expect(deleteRuns).toHaveBeenCalledWith("wf1"))
+    expect(await getDb().workflowRuns.count()).toBe(1)
   })
 
   it("closes clear-history confirmation when workflowId changes so another workflow is never cleared (ADV-08)", async () => {

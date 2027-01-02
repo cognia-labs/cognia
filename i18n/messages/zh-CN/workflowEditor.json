@@ -274,7 +274,8 @@
       "reloadLatest": "重新加载最新版本",
       "triggersNotRegistered": "变更已生效，但触发器未能更新：{error}",
       "retryTriggers": "重新更新触发器",
-      "promotionStale": "检查期间，版本、生产环境或晋升条件发生了变化，因此没有发布。请重试。"
+      "publicationChanged": "Staging 版本、生产环境或晋升条件已发生变化，因此没有执行任何操作。请确认当前显示的内容后重试。",
+      "olderVersions": "显示更早的版本"
     },
     "retention": {
       "failureDetailDays": "失败日志留存（天）",

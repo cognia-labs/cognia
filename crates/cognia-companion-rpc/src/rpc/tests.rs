@@ -5554,6 +5554,7 @@ fn wave41_reads_are_read_only_and_writes_are_not() {
         "terminal_kill_port",
         "plugin_install",
         "workflow_delete",
+        "workflow_run_delete",
         "workflow_publish",
         "workflow_folder_upsert",
         "workflow_folder_delete",
@@ -5629,6 +5630,7 @@ fn wave41_destructive_writes_are_control_gated() {
         "workflow_credential_set",
         "workflow_credential_delete",
         "workflow_cancel_run",
+        "workflow_run_delete",
         "twin_delete",
         "twin_source_delete",
         "twin_job_cancel",
@@ -6133,6 +6135,33 @@ fn a_workspace_the_host_cannot_take_is_a_bad_request() {
         let (status, Json(error)) = map_desktop_write_bridge_error(command, detail);
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.code, "internal_error");
+    }
+}
+
+#[test]
+fn a_workflow_request_the_host_refuses_is_an_answer_and_not_an_outage() {
+    let refused = format!("{WORKFLOW_RUN_REJECTED_SENTINEL} draft_changed: wf-1");
+    for command in [
+        "workflow_preview_run",
+        "workflow_publish",
+        "workflow_trigger_manual",
+        "workflow_update",
+        "workflow_delete",
+    ] {
+        let (status, Json(error)) = map_desktop_write_bridge_error(command, refused.clone());
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{command}");
+        assert_eq!(error.code, "workflow_run_rejected", "{command}");
+        assert_eq!(error.message, "draft_changed: wf-1", "{command}");
+        assert!(!error.retryable, "{command}");
+    }
+
+    for (command, detail) in [
+        ("workflow_update", "the database is closed".to_string()),
+        ("workflow_create", refused),
+    ] {
+        let (status, Json(error)) = map_desktop_write_bridge_error(command, detail);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{command}");
+        assert_eq!(error.code, "internal_error", "{command}");
     }
 }
 

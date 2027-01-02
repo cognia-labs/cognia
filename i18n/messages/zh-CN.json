@@ -36594,6 +36594,10 @@
         "discard": "丢弃",
         "discarded": "已丢弃。",
         "empty": "没有待发送的操作。",
+        "hostChanged": {
+          "deletion_scope_changed": "此后该工作流又发布到了其他环境。请重新查看，然后放弃这一项。",
+          "draft_changed": "此后该工作流已在主机上被修改。请打开对照，然后放弃这一项。"
+        },
         "inOrder": "属于某个对话，会与其他消息按顺序发送。",
         "notWithdrawable": "这项操作已无法撤回。",
         "retry": "重试",
@@ -37629,9 +37633,7 @@
       },
       "cancelRun": "取消运行",
       "cancelRunConfirm": "取消运行",
-      "cancelRunDescription": "将请求桌面端停止此次运行，已完成的步骤会保留结果。",
-      "cancelRunFailed": "取消失败——桌面端可能不可达，或运行已结束。",
-      "cancelRunSuccess": "已取消运行。",
+      "cancelRunDescription": "将请求停止此次运行，已完成的步骤会保留结果。",
       "cancelRunTitle": "取消此次运行？",
       "density": {
         "comfortable": "宽松行距",
@@ -37726,16 +37728,6 @@
         "waitingForOthersToast": "答复已记录，正在等待其他人。"
       },
       "landscapeHint": "横屏阅读大图",
-      "libraryRun": {
-        "alreadyQueued": "{name} 已在队列中，桌面端恢复连接后只会运行一次。",
-        "failed": "无法启动运行：{message}",
-        "handedOff": "{name} 已交给负责运行它的 Host。",
-        "notPublished": "{name} 尚未发布。发布后才能在此运行，或打开它运行预览。",
-        "openRun": "打开",
-        "queued": "{name} 已加入队列，桌面端可连接时运行。",
-        "refused": "{name} 未运行：{detail}",
-        "started": "{name} 正在运行。"
-      },
       "noRuns": "暂无运行记录。",
       "pinned": "置顶",
       "pinned_added": "已置顶。",
@@ -78327,6 +78319,7 @@
         },
         "noVersions": "没有符合筛选条件的版本。",
         "notPublished": "未发布。以下仍可查看历史版本。",
+        "olderVersions": "显示更早的版本",
         "preflight": {
           "credentials": "凭据",
           "eval": "评测 Eval",
@@ -78348,7 +78341,7 @@
           "requireHostReady": "要求目标主机在线兼容",
           "title": "生产晋升门禁"
         },
-        "promotionStale": "检查期间，版本、生产环境或晋升条件发生了变化，因此没有发布。请重试。",
+        "publicationChanged": "Staging 版本、生产环境或晋升条件已发生变化，因此没有执行任何操作。请确认当前显示的内容后重试。",
         "publish": "发布",
         "publishStaging": "发布到 Staging",
         "publishVersion": "发布此版本",
@@ -78585,6 +78578,10 @@
     "canvasToast": {
       "completed": "工作流执行完成",
       "exported": "已下载工作流 JSON",
+      "extractChanged": "创建“{name}”期间当前工作流有改动，因此这里没有替换任何步骤。“{name}”保存的是改动前的步骤。编辑完成后请重新提取。",
+      "extractChangedDelete": "删除它",
+      "extractChangedKept": "“{name}”没有被删除：它已被修改或正在使用。",
+      "extractChangedOpen": "打开它",
       "extractRefused": {
         "between": "“{step}”在选中的步骤之间运行，请一并选中。",
         "empty": "请至少选中一个要提取的步骤。触发器和输出步骤会留在当前工作流中。",
@@ -78604,7 +78601,10 @@
       "layoutUnavailable": "当前环境不支持自动布局",
       "openRun": "查看运行",
       "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
+      "reloadFailed": "无法加载最新版本",
       "reloadLatest": "重新加载最新版",
+      "reloadMissing": "该工作流已在别处删除，你的版本仍保留在这里。",
+      "reloaded": "已显示最新版本。撤销即可找回之前的内容。",
       "runCancelled": "工作流运行已取消",
       "runFailed": "运行失败",
       "runInProgress": "工作流正在运行",
@@ -82599,6 +82599,11 @@
         }
       }
     },
+    "hostWrites": {
+      "delete-refused": "“{name}”没有被删除。在你选择删除之后，它在主机上被修改或发布过。请先重新查看。",
+      "delete-uncleared": "“{name}”已在主机上删除，但还有部分遗留内容未清理。稍后会再次请求主机清理。",
+      "save-refused": "“{name}”在你的改动等待发送期间已在主机上被修改，因此你的改动没有保存到主机。请打开工作流对照：你保存过的版本仍保留在其中。"
+    },
     "inspector": {
       "bulk": {
         "cancel": "取消",
@@ -82671,6 +82676,7 @@
         "cancel": "取消",
         "confirm": "删除",
         "failed": {
+          "changed": "“{name}”没有被删除：在你查看之后它有了变化。",
           "close": "关闭",
           "kept": "{name} 未删除：{error}",
           "none": "没有删除任何内容：{error}",
@@ -82680,7 +82686,10 @@
         },
         "impact": {
           "apps": "将下线的应用：{names}",
+          "checkAgain": "重新检查",
+          "checking": "正在检查仍在使用的内容…",
           "environments": "已发布到：{names}",
+          "host": "主机上属于它的应用也会下线，正在进行的运行也会停止。",
           "production": "生产",
           "runs": "{count, plural, other {# 个正在进行的运行会被停止}}",
           "staging": "预发",
@@ -82859,7 +82868,8 @@
         "empty": "未找到有效的工作流",
         "failed": "{count} 项导入失败",
         "success": "已导入 {count} 个工作流",
-        "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
+        "unresolvedReferences": "导入的步骤引用的 {count} 个工作流在当前账户中未找到。",
+        "unresolvedVersions": "有 {count} 个步骤固定了某个导入工作流的版本，但文件中不包含该版本。运行前请为这些步骤重新选择版本：{steps}。"
       },
       "move": {
         "cancel": "取消",
@@ -85250,6 +85260,17 @@
       "titleFor": "「{name}」的启动输入"
     },
     "runs": {
+      "actions": {
+        "cancelEnded": "没有可取消的内容：运行在此之前已经结束。",
+        "cancelFailed": "无法取消运行：{error}",
+        "cancelRequested": "已请求停止。当前步骤停下后，运行才会结束。",
+        "cancelUnconfirmed": "主机没有确认，运行可能仍在继续。请查看它的状态。",
+        "cancelled": "运行已取消",
+        "deleteUnconfirmed": "主机没有确认，运行记录可能仍然存在。",
+        "needsApproval": "需要先在主机上批准此操作（代码 {code}），然后重试。",
+        "needsApprovalNoCode": "需要先在主机上批准此操作，然后重试。",
+        "onHost": "记录会在主机上删除，所有已配对的设备也会随之删除。"
+      },
       "detail": {
         "backToRuns": "返回运行列表",
         "breakdown": {
@@ -85269,6 +85290,7 @@
           "exhausted": "已停止：预算用尽",
           "line": "预算：已用 {spent}，上限 {limit}"
         },
+        "environment": "{environment, select, production {生产} staging {预发布} development {开发} other {{environment}}}",
         "formalRetryUnavailable": "该草稿时期的运行没有不可变版本，只能在本地调试模式重放。",
         "hostUnreachable": {
           "description": "此运行保存在桌面端，当前无法连接。连接恢复后会自动加载。",
@@ -85293,10 +85315,15 @@
           "description": "该运行可能已被删除，或链接不正确。",
           "title": "未找到运行记录"
         },
+        "openWork": {
+          "description": "它可能已经执行完，但这次运行没有记录。再次运行工作流，可能会把同样的事做两遍。",
+          "title": "请核对「{step}」做了什么"
+        },
         "provenance": {
           "caller": "调用方 {value}",
           "draft": "草稿/本地调试",
           "entrypoint": "入口 {value}",
+          "environment": "环境 {environment}",
           "revision": "部署修订 {value}",
           "trace": "追踪 {value}",
           "trigger": "触发源 {value}",
@@ -85305,17 +85332,14 @@
         "receipt": {
           "cancelQueued": "取消排队",
           "host": "执行主机：{host}",
-          "queuedCancelled": "已从队列移除",
           "state": "受理回执：{state}",
           "version": "版本：{version}"
         },
         "reproduceInEditor": "在编辑器中复现",
-        "rerun": "重跑",
-        "rerunFromStep": "从此步重跑",
         "rerunFromStepHint": "在时间线中选择一个步骤以从该步重跑",
         "rerunning": "正在重跑…",
         "retry": {
-          "currentDeployment": "运行当前生产版本",
+          "currentDeployment": "{environment, select, production {运行当前生产版本} staging {运行当前预发布版本} other {运行 {environment} 的当前版本}}",
           "failedStep": "从此步骤继续",
           "fromStep": "从「{step}」继续",
           "originalVersion": "运行原发布版本"
@@ -85430,10 +85454,9 @@
           "deleteDescription": "这将永久删除该运行记录及其步骤日志，且无法撤销。",
           "deleteTitle": "删除此运行？",
           "open": "打开",
+          "openWorkBadge": "需核对",
           "prunedBadge": "已裁剪",
-          "queuedBadge": "排队中",
-          "queuedCancelled": "已从队列移除",
-          "rerun": "重新运行"
+          "queuedBadge": "排队中"
         },
         "search": {
           "placeholder": "搜索运行…"
@@ -85490,8 +85513,10 @@
       },
       "startRefused": {
         "historyGone": "无法从这一步继续，以下步骤的结果已不存在：{steps}。",
+        "runAgainAnyway": "已核对，重新运行",
         "runAll": "全部重新运行",
-        "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。"
+        "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。",
+        "workOpen": "「{step}」可能已经执行过，但这次运行没有记录。请先核对它做了什么，再决定是否重新运行。"
       },
       "status": {
         "cancelled": "已取消",

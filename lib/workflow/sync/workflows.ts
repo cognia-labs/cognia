@@ -11,7 +11,7 @@ import type { SyncCursor, SyncOutcome } from "@/lib/sync/types"
 import { runSyncHandler, type SyncApplyHold } from "@/lib/sync/handlers/base"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
-import { pendingWorkflowHostWriteIds } from "../remote/host-writes"
+import { pendingWorkflowHostWriteIds, replaceMirroredWorkflows } from "../remote/host-writes"
 
 /**
  * Write pulled rows, deferring any the client is still sending.
@@ -22,7 +22,8 @@ import { pendingWorkflowHostWriteIds } from "../remote/host-writes"
  * writing that would put the old graph back in the editor and lose the edit
  * outright if the save then failed. Such a row is not written: the pull
  * reports it deferred, the cursor stays below it, and the first pull after
- * the write settles brings the Host's row (now the saved one) whole.
+ * the write settles brings the Host's row whole: the saved one, or somebody
+ * else's when the Host refused the save.
  */
 export function applyWithoutUnsentWrites<Row extends { id: string; updatedAt: number }>(
   write: (rows: Row[]) => PromiseLike<unknown>
@@ -58,7 +59,7 @@ export function syncWorkflows(transport: Transport, cursor: SyncCursor): Promise
       table: "workflows",
       getTable: () => getDb().workflows,
       rowFilter: (row) => !row.isBuiltIn,
-      applyRows: applyWithoutUnsentWrites((rows) => getDb().workflows.bulkPut(rows)),
+      applyRows: applyWithoutUnsentWrites(replaceMirroredWorkflows),
     },
     transport,
     cursor

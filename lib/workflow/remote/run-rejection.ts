@@ -1,6 +1,6 @@
 /**
- * How a Host says "this run (or publication) will not happen", and how a client
- * reads it back.
+ * How a Host says "this run (or publication, or change of a workflow) will not
+ * happen", and how a client reads it back.
  *
  * The Host's workflow commands (`./host-commands.ts`) throw a
  * {@link WorkflowRunRejectedError}, whose message starts with
@@ -28,6 +28,7 @@ export type WorkflowRunRejectionReason =
   | "run_not_started"
   | "invalid_request"
   | "draft_changed"
+  | "deletion_scope_changed"
   | "upstream_unconfirmed"
   | "publish_blocked"
   | (string & {})
@@ -42,6 +43,29 @@ export class WorkflowRunRejectedError extends Error {
     super(`${WORKFLOW_RUN_REJECTED_SENTINEL} ${reason}: ${detail}`)
     this.name = "WorkflowRunRejectedError"
   }
+}
+
+/** The workflow is not the one the caller saw: somebody else changed it on the Host. */
+export function draftChangedRefusal(workflowId: string): WorkflowRunRejectedError {
+  return new WorkflowRunRejectedError(
+    "draft_changed",
+    `Workflow ${workflowId} on this Host is not the definition the caller has`
+  )
+}
+
+/**
+ * The refusal of a queued change of a workflow because the Host's is not the one
+ * it was made from, read from the error the queue keeps. Sending it again cannot
+ * succeed.
+ */
+export function workflowChangedRefusal(
+  command: string,
+  error: string | undefined
+): "draft_changed" | "deletion_scope_changed" | undefined {
+  if (!error || (command !== "workflow_update" && command !== "workflow_delete")) return undefined
+  const reason = parseWorkflowRunRejection(error)?.reason
+  if (reason === "draft_changed") return "draft_changed"
+  return reason === "deletion_scope_changed" ? "deletion_scope_changed" : undefined
 }
 
 /**

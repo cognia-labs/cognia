@@ -484,6 +484,30 @@ describe("RunDetail", () => {
     expect(screen.getByTestId("run-provenance")).toHaveTextContent("deployment revision 3")
   })
 
+  it("names the environment a run again stays in, and what to check before it", async () => {
+    await seedFinishedRun()
+    await getDb().workflowRuns.update("run1", {
+      status: "failed",
+      error: { message: "gone", nodeId: "n1", code: "step_outcome_unknown" },
+      executionBinding: {
+        environment: "staging",
+        versionId: "version_1",
+        deploymentId: "deployment_1",
+        deploymentRevision: 1,
+        entrypoint: "http",
+        caller: "client:test",
+      },
+    })
+    wrap()
+    expect(await screen.findByTestId("run-detail-rerun-current")).toHaveTextContent(
+      "Run current version in staging"
+    )
+    expect(screen.getByTestId("run-provenance")).toHaveTextContent("staging")
+    expect(screen.getByTestId("run-detail-open-work")).toHaveTextContent(
+      `Check what “${nameOf("n1")}” did`
+    )
+  })
+
   it("renders the export button and the step breakdown table", async () => {
     await getDb().workflowRuns.put({
       id: "run1",

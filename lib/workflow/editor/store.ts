@@ -58,6 +58,7 @@ import { createEdgeValidator, validateConnection } from "./connection-validator"
 import { computeSplitEdges } from "./edge-insert"
 import type { ProposalOp } from "./proposal-types"
 import { workflowEditorRevision } from "./editor-revision"
+import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { subtreeOf } from "@/lib/workflow/definition/graph-scope"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
 import type { PerformanceTier } from "./performance-tier"
@@ -517,19 +518,15 @@ export interface EditorState extends EditorStateSnapshot {
   clearReproSession: () => void
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
-  /**
-   * Replace entire state with a saved workflow, such as its latest version.
-   */
-  loadWorkflow: (wf: VisualWorkflow) => void
   /** Apply a new version of the draft (a merge, an import) as one undoable step. */
   applyWorkflowTransaction: (wf: VisualWorkflow) => boolean
   /**
-   * Apply a historical version restored into the draft WITHOUT clearing the
-   * undo stack (ADV-13): pushes the prior draft onto undo history, adopts the
-   * restored persisted baseline (`dirty: false`, `savedAt`), and lets Ctrl/Cmd+Z
-   * revert right back to the pre-restore draft with `dirty: true`.
+   * Show `wf`, the workflow as it is stored now (its newest save, or a version
+   * just restored into it), in place of what the editor holds. The editor is
+   * saved then, and its next save starts from `wf`. What it held, unsaved edits
+   * included, is one Undo away (ADV-13).
    */
-  applyRestoredDraft: (wf: VisualWorkflow) => void
+  loadWorkflow: (wf: VisualWorkflow) => void
   /** Snapshot back into a `VisualWorkflow` for `replaceWorkflow(wf)`. */
   toWorkflow: () => VisualWorkflow
   /**
@@ -803,26 +800,11 @@ function trackEditRevision(creator: StateCreator<EditorState>): StateCreator<Edi
 }
 
 /**
- * Canonical digest of the editable workflow content (nodes, edges, and draft
- * settings/metadata — excluding persistence timestamps and publication
- * projections). Used to keep `dirty` accurate across zundo undo/redo after
- * saves (ADV-07) without allocating on drag frames.
+ * What a save of the editor would store, for telling whether it is stored
+ * already: what the workflow is, and the tags its settings edit.
  */
 function editableWorkflowContentKey(wf: VisualWorkflow): string {
-  return JSON.stringify({
-    name: wf.name,
-    description: wf.description ?? null,
-    icon: wf.icon ?? null,
-    tags: wf.tags ?? [],
-    nodes: wf.nodes,
-    edges: wf.edges,
-    viewport: wf.viewport,
-    settings: wf.settings,
-    credentials: wf.credentials ?? null,
-    variables: wf.variables ?? null,
-    pinData: wf.pinData ?? null,
-    staticData: wf.staticData ?? null,
-  })
+  return JSON.stringify({ ...workflowContentOf(wf), tags: wf.tags ?? [] })
 }
 
 /** The pins the data views show and a test run uses: the draft's, a repro session's on top. */
@@ -1431,34 +1413,6 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         applyReproSession: (session) => set({ reproSession: structuredClone(session) }),
         clearReproSession: () => set({ reproSession: null }),
 
-        loadWorkflow: (nextWf) => {
-          const c = workflowToReactFlow(nextWf)
-          persistedEnvelope = {
-            schemaVersion: nextWf.schemaVersion,
-            interface: nextWf.interface,
-            published: nextWf.published,
-            updatedAt: nextWf.updatedAt,
-          }
-          savedContentKey = editableWorkflowContentKey(
-            reactFlowToWorkflow(nextWf, c.nodes, c.edges, c.viewport)
-          )
-          set({
-            baseWorkflow: nextWf,
-            nodes: c.nodes,
-            edges: c.edges,
-            validationByStepId: validateAllNodes(c.nodes),
-            viewport: c.viewport,
-            selectedNodeIds: [],
-            selectedEdgeIds: [],
-            dirty: false,
-            savedAt: nextWf.updatedAt > 0 ? nextWf.updatedAt : null,
-            savedWorkflow: nextWf,
-          })
-          // Reset history so the freshly loaded graph doesn't show "undo"
-          // back to a prior workflow.
-          ;(useStore as EditorStore).temporal.getState().clear()
-        },
-
         applyWorkflowTransaction: (wf) => {
           const current = get()
           if (wf.id !== current.baseWorkflow.id) return false
@@ -1476,7 +1430,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           return true
         },
 
-        applyRestoredDraft: (wf) => {
+        loadWorkflow: (wf) => {
           const current = get()
           const nextWorkflow = { ...structuredClone(wf), viewport: current.viewport }
           const c = workflowToReactFlow(nextWorkflow)

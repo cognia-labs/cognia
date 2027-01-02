@@ -1,3 +1,5 @@
+import Dexie from "dexie"
+
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type {
   WorkflowDeployment,
@@ -12,8 +14,69 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { type CogniaDB, getDb } from "./schema"
 
-export async function listWorkflowVersions(workflowId: string): Promise<WorkflowVersion[]> {
-  return getDb().workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence")
+/** A version without the graph it holds, as a list shows it. */
+export type WorkflowVersionSummary = Pick<
+  WorkflowVersion,
+  "id" | "sequence" | "versionName" | "releaseNotes" | "createdBy" | "createdAt"
+>
+
+const versionsBySequence = (workflowId: string, db: CogniaDB) =>
+  db.workflowVersions
+    .where("[workflowId+sequence]")
+    .between([workflowId, Dexie.minKey], [workflowId, Dexie.maxKey])
+
+/**
+ * The number of a workflow's next version. Read from the index, so it costs the
+ * same whatever the history holds. Call it in the transaction that adds the
+ * version, or two publications could take one number.
+ */
+export async function nextVersionSequence(workflowId: string, db = getDb()): Promise<number> {
+  const last = (await versionsBySequence(workflowId, db).lastKey()) as unknown as
+    [string, number] | undefined
+  return (last?.[1] ?? 0) + 1
+}
+
+/**
+ * The newest versions of a workflow, and how many there are in all. Each row
+ * holds a whole graph, so only what fills the page is read, unless `text` has
+ * to be looked for.
+ */
+export async function listWorkflowVersionPage(
+  workflowId: string,
+  { limit, text = "" }: { limit: number; text?: string }
+): Promise<{ versions: WorkflowVersionSummary[]; more: boolean; total: number }> {
+  const db = getDb()
+  const wanted = text.trim().toLocaleLowerCase()
+  const newest = versionsBySequence(workflowId, db).reverse()
+  const matching = wanted
+    ? newest.filter((version) =>
+        [
+          version.id,
+          String(version.sequence),
+          version.versionName,
+          version.releaseNotes,
+          version.createdBy,
+        ].some((value) => value?.toLocaleLowerCase().includes(wanted))
+      )
+    : newest
+  const [rows, total] = await Promise.all([
+    matching.limit(limit + 1).toArray(),
+    versionsBySequence(workflowId, db).count(),
+  ])
+  return {
+    versions: rows
+      .slice(0, limit)
+      .map(({ id, sequence, versionName, releaseNotes, createdBy, createdAt }) => ({
+        id,
+        sequence,
+        versionName,
+        releaseNotes,
+        createdBy,
+        createdAt,
+      })),
+    more: rows.length > limit,
+    total,
+  }
 }
 
 export async function getWorkflowVersion(
@@ -93,6 +156,7 @@ async function hydrateWorkflowDeployment(
     version,
     workflow: version.definition,
     binding: {
+      environment: deployment.environment,
       versionId: version.id,
       deploymentId: deployment.id,
       deploymentRevision: deployment.revision,

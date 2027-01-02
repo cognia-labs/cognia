@@ -23,15 +23,12 @@ jest.mock("@/lib/gateway/runtime-bridge", () => ({
 
 jest.mock("@/lib/db/workflows", () => ({
   createWorkflow: jest.fn(async (draft: Record<string, unknown>) => ({ id: "wf1", ...draft })),
-  updateWorkflow: jest.fn(async (id: string, patch: Record<string, unknown>) =>
-    id === "wf1" ? { id, ...patch } : undefined
-  ),
-  organizeWorkflows: jest.fn(async (ids: string[], placement: Record<string, unknown>) =>
-    ids.filter((id) => id === "wf1").map((id) => ({ row: { id, ...placement }, placement }))
-  ),
-  deleteWorkflow: jest.fn(async () => undefined),
-  WorkflowCleanupError: class extends Error {},
   listWorkflowRuns: jest.fn(async () => [{ id: "run1", workflowId: "wf1" }]),
+  clearTerminalRunsForWorkflow: jest.fn(async () => ({ deletedCount: 3, skippedActiveCount: 1 })),
+  deleteTerminalWorkflowRuns: jest.fn(async (_workflowId: string, runIds: string[]) => ({
+    deletedIds: runIds.slice(1),
+    skippedActiveIds: runIds.slice(0, 1),
+  })),
 }))
 jest.mock("@/lib/db/workflow-folders", () => ({
   saveFolder: jest.fn(async (folder: Record<string, unknown>) => folder),
@@ -39,6 +36,11 @@ jest.mock("@/lib/db/workflow-folders", () => ({
 }))
 jest.mock("@/lib/workflow/remote/host-commands", () => ({
   publishWorkflowDraft: jest.fn(async () => ({ published: { at: 1 }, interface: {} })),
+  updateWorkflowForClient: jest.fn(
+    async ({ id, changes }: { id: string; changes: Record<string, unknown> }) =>
+      id === "wf1" ? { id, ...changes } : undefined
+  ),
+  deleteWorkflowForClient: jest.fn(async () => null),
 }))
 jest.mock("@/lib/credentials/http-credential-store", () => ({
   saveHttpCredential: jest.fn(async () => undefined),
@@ -315,30 +317,30 @@ describe("dispatchCommand: workflow CRUD", () => {
     await expect(dispatchCommand("workflow_create", {})).rejects.toThrow(/draft is required/)
   })
 
-  it("workflow_update patches by id", async () => {
+  it("workflow_update hands over the change and what it was made from", async () => {
     const res = await dispatchCommand("workflow_update", {
       id: "wf1",
       patch: { name: "New", pinData: null },
+      baseDigests: ["wfv1:seen"],
     })
     // A field the editor cleared arrives as null and clears the Host's value.
-    expect(workflows.updateWorkflow).toHaveBeenCalledWith("wf1", {
-      name: "New",
-      pinData: undefined,
+    const changes = { name: "New", pinData: undefined }
+    expect(hostCommands.updateWorkflowForClient).toHaveBeenCalledWith({
+      id: "wf1",
+      changes,
+      baseDigests: ["wfv1:seen"],
     })
     // An object, as the closed `LegacyRecord` output contract requires.
-    expect(res).toEqual({ workflow: { id: "wf1", name: "New", pinData: undefined } })
+    expect(res).toEqual({ workflow: { id: "wf1", ...changes } })
   })
 
-  it("workflow_update files and tags without a definition write, so a read-only row takes it", async () => {
-    const patch = { folderId: "wff_a", tags: ["x"] }
-    await expect(dispatchCommand("workflow_update", { id: "wf1", patch })).resolves.toEqual({
-      workflow: { id: "wf1", ...patch },
+  it("workflow_update from a client that does not say what it saw names nothing", async () => {
+    await dispatchCommand("workflow_update", { id: "wf1", patch: { name: "New" } })
+    expect(hostCommands.updateWorkflowForClient).toHaveBeenCalledWith({
+      id: "wf1",
+      changes: { name: "New" },
+      baseDigests: undefined,
     })
-    expect(workflows.organizeWorkflows).toHaveBeenCalledWith(["wf1"], patch)
-    expect(workflows.updateWorkflow).not.toHaveBeenCalled()
-    await expect(
-      dispatchCommand("workflow_update", { id: "wf_gone", patch: { folderId: "wff_a" } })
-    ).rejects.toThrow(/workflow wf_gone not found/)
   })
 
   it("workflow_publish passes on what names the draft and labels the version", async () => {
@@ -388,23 +390,34 @@ describe("dispatchCommand: workflow CRUD", () => {
     )
   })
 
-  it("workflow_delete deletes by id", async () => {
-    await dispatchCommand("workflow_delete", { id: "wf1" })
-    expect(workflows.deleteWorkflow).toHaveBeenCalledWith("wf1")
+  it("workflow_delete says what the client saw, and passes on what was left behind", async () => {
+    const seen = { id: "wf1", baseDigests: ["wfv1:seen"], environments: ["staging"] }
+    await expect(dispatchCommand("workflow_delete", seen)).resolves.toBeNull()
+    expect(hostCommands.deleteWorkflowForClient).toHaveBeenCalledWith(seen)
+    hostCommands.deleteWorkflowForClient.mockResolvedValueOnce({ uncleared: "daemon" })
+    await expect(dispatchCommand("workflow_delete", { id: "wf1" })).resolves.toEqual({
+      uncleared: "daemon",
+    })
+    await expect(dispatchCommand("workflow_delete", {})).rejects.toThrow("id is required")
   })
 
-  // Refused, the client would report a failed delete and send it again.
-  it("workflow_delete succeeds once the workflow is gone, whatever it left behind", async () => {
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
-    try {
-      workflows.deleteWorkflow.mockRejectedValueOnce(new workflows.WorkflowCleanupError("daemon"))
-      await expect(dispatchCommand("workflow_delete", { id: "wf1" })).resolves.toBeNull()
-      expect(warn).toHaveBeenCalledTimes(1)
-      workflows.deleteWorkflow.mockRejectedValueOnce(new Error("disk full"))
-      await expect(dispatchCommand("workflow_delete", { id: "wf1" })).rejects.toThrow("disk full")
-    } finally {
-      warn.mockRestore()
-    }
+  it("workflow_run_delete deletes the history, or the runs it names, and says how many", async () => {
+    await expect(dispatchCommand("workflow_run_delete", { workflowId: "wf1" })).resolves.toEqual({
+      deletedCount: 3,
+      skippedActiveCount: 1,
+    })
+    await expect(
+      dispatchCommand("workflow_run_delete", { workflowId: "wf1", runIds: ["r1", "r2"] })
+    ).resolves.toEqual({ deletedCount: 1, skippedActiveCount: 1 })
+    expect(workflows.deleteTerminalWorkflowRuns).toHaveBeenCalledWith("wf1", ["r1", "r2"])
+    // An unreadable list must not read as "every run".
+    await expect(
+      dispatchCommand("workflow_run_delete", { workflowId: "wf1", runIds: "r1" })
+    ).rejects.toThrow("runIds must be an array of strings")
+    await expect(dispatchCommand("workflow_run_delete", {})).rejects.toThrow(
+      "workflowId is required"
+    )
+    expect(workflows.clearTerminalRunsForWorkflow).toHaveBeenCalledTimes(1)
   })
 
   it("workflow_credential_set seals the key with its site and answers nothing", async () => {

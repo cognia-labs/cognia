@@ -136247,6 +136247,20 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "baseDigests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Digests of the definitions the person saw when confirming. The Host refuses the delete with `workflow_run_rejected` when its copy is none of them."
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Environments the person was told it is live in. The Host refuses the delete when it is live in another one."
           }
         },
         "additionalProperties": false
@@ -136255,14 +136269,20 @@
       "outputSchema": {
         "type": [
           "object",
-          "array",
-          "string",
-          "number",
-          "boolean",
           "null"
         ],
-        "x-cognia-opaque-reason": "The legacy dispatch seam intentionally carries provider-, plugin-, or bridge-defined JSON. The command remains contract-covered at the JSON value boundary until its owning domain publishes a narrower stable wire type.",
-        "x-cognia-schema-owner": "workflow"
+        "x-cognia-wire-source": "lib/workflow/remote/host-commands.ts deleteWorkflowForClient",
+        "description": "Null when the workflow and everything that served it are gone.",
+        "required": [
+          "uncleared"
+        ],
+        "properties": {
+          "uncleared": {
+            "type": "string",
+            "description": "The workflow is gone, and why something that served it could not be cleared. Send the delete again with a new idempotency key to clear it."
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -137173,7 +137193,8 @@
         "type": "object",
         "required": [
           "workflowId",
-          "mode"
+          "mode",
+          "definitionDigest"
         ],
         "properties": {
           "workflowId": {
@@ -137187,6 +137208,11 @@
               "from-step",
               "single-step"
             ]
+          },
+          "definitionDigest": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The definition the caller has on screen. The Host refuses to run any other."
           },
           "stepId": {
             "type": "string",
@@ -137203,6 +137229,13 @@
             "additionalProperties": {},
             "description": "Step outputs by step id, used in place of running those steps, for this run only.",
             "example": {}
+          },
+          "confirmedUpstream": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Earlier steps the person agreed to run as well. The Host refuses a start that would run others."
           }
         },
         "additionalProperties": false
@@ -137396,6 +137429,62 @@
           },
           "additionalProperties": false
         }
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "workflow_run_delete",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workflow.run",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "workflow_run_delete (workflow.run)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "workflowId"
+        ],
+        "properties": {
+          "workflowId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "runIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ended runs to delete. Without it, every ended run of the workflow."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/companion/desktop-write-source.ts workflowRunDelete",
+        "required": [
+          "deletedCount",
+          "skippedActiveCount"
+        ],
+        "properties": {
+          "deletedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skippedActiveCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Runs that were asked for and kept because they have not ended."
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -137697,6 +137786,11 @@
           "workflowId": {
             "type": "string"
           },
+          "versionId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The published version the caller means. The Host refuses the run when another one is live."
+          },
           "input": {
             "description": "Optional trigger payload (any JSON)."
           }
@@ -137845,6 +137939,13 @@
             "type": "object",
             "additionalProperties": {},
             "example": {}
+          },
+          "baseDigests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Digests of the definitions, or of the changed fields, the change was made from. The Host refuses it with `workflow_run_rejected` when its copy is none of them."
           }
         },
         "additionalProperties": false
@@ -138936,6 +139037,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "d3d72c71700ff02557bf469ef8df353a921d13e3799b3498a00683e02286bc61",
-  "executionHash": "7cbdee1e2f5624d61805190f9f9702de7d76a4b4b2bc2a3b7f13b7243cca7f62"
+  "catalogHash": "da15c016f334bc28ebd0170a1bbe831b1db94e73bf6ade06ca008051a56df260",
+  "executionHash": "719ca3081129557c7948b52a7acbf657fb1b07617bafdf4182c86db272b01dc5"
 }

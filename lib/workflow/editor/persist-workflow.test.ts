@@ -11,7 +11,9 @@ const mockProjection = jest.fn<
   Promise<{ ok: true } | { ok: false; error: string }>,
   [VisualWorkflow]
 >(async () => ({ ok: true }))
+const mockGetWorkflow = jest.fn<Promise<VisualWorkflow | undefined>, [string]>()
 jest.mock("@/lib/db/workflows", () => ({
+  getWorkflow: (id: string) => mockGetWorkflow(id),
   projectPersistedWorkflowTriggers: (workflow: VisualWorkflow) => mockProjection(workflow),
   commitWorkflowDefinition: (...a: unknown[]) => commitWorkflowDefinition(a[0] as VisualWorkflow),
 }))
@@ -30,7 +32,7 @@ jest.mock("@/lib/workflow/remote/host-writes", () => ({
     saveWorkflowThroughHost(...a),
 }))
 
-import { persistEditorWorkflow } from "./persist-workflow"
+import { persistEditorWorkflow, reloadStoredWorkflow } from "./persist-workflow"
 import { createEditorStore } from "./store"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -269,4 +271,36 @@ it("reports the exact saved content as clean after undo and redo during the save
   const saved = await saving
   expect(saved.editedDuringSave).toBe(false)
   expect(store.getState()).toMatchObject({ dirty: false, editRevision: revision })
+})
+
+describe("reloadStoredWorkflow (W34)", () => {
+  it("shows the row as it is now, and Undo brings back edits made while it was read", async () => {
+    const store = createEditorStore(buildWorkflow("trigger.manual"))
+    store.getState().setName("Edited")
+    mockGetWorkflow.mockImplementationOnce(async () => {
+      store.getState().setName("Edited while it was read")
+      return { ...buildWorkflow("trigger.manual"), name: "Newest", updatedAt: 7 }
+    })
+    await expect(reloadStoredWorkflow(store)).resolves.toBe(true)
+    expect(mockGetWorkflow).toHaveBeenCalledWith("wf_persist")
+    expect(store.getState()).toMatchObject({
+      dirty: false,
+      savedAt: 7,
+      baseWorkflow: { name: "Newest" },
+      savedWorkflow: { name: "Newest" },
+    })
+    store.temporal.getState().undo()
+    expect(store.getState()).toMatchObject({
+      dirty: true,
+      baseWorkflow: { name: "Edited while it was read" },
+    })
+  })
+
+  it("leaves the editor alone when the workflow is gone", async () => {
+    const store = createEditorStore(buildWorkflow("trigger.manual"))
+    store.getState().setName("Edited")
+    mockGetWorkflow.mockResolvedValueOnce(undefined)
+    await expect(reloadStoredWorkflow(store)).resolves.toBe(false)
+    expect(store.getState()).toMatchObject({ dirty: true, baseWorkflow: { name: "Edited" } })
+  })
 })

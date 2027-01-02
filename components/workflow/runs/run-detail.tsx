@@ -2,8 +2,10 @@
 
 /**
  * Per-run detail view. Joins the WorkflowRunRow + its WorkflowRunEventRow
- * stream into a Gantt timeline + step inspector. Offers two re-runs:
- *   • "Re-run" — replays the whole workflow from scratch.
+ * stream into a Gantt timeline + step inspector. Offers three re-runs, all in
+ * the environment the run belongs to:
+ *   • the whole workflow in the version that ran;
+ *   • the whole workflow in the version published there now;
  *   • "Re-run from step" — re-executes the selected step and its descendant
  *     subgraph, seeding the skipped ancestor cone with THIS run's completed
  *     outputs (`retryWorkflowRun` → orchestrator `startStepId` + `seedOutputs`)
@@ -16,6 +18,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import {
+  AlertTriangleIcon,
   ArrowLeftIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
@@ -23,16 +26,17 @@ import {
   StepForwardIcon,
   SquareIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 import { Surface } from "@/components/surface/surface"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { getDb } from "@/lib/db/schema"
-import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
 import { buildWorkflowRunReceipt, isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
+import { recordsOpenWork } from "@/lib/workflow/runtime/run-stop"
+import { runEnvironment } from "@/lib/workflow/runs/run-again"
 import type {
   WorkflowRetryMode,
   WorkflowRunEventRow,
@@ -52,6 +56,7 @@ import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/r
 import { RunExportMenu } from "./run-export-menu"
 import { RunLineage } from "./run-lineage"
 import { useRetryRun } from "./use-retry-run"
+import { useRunActions } from "./use-run-actions"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
 import { runWorkKey } from "@/lib/db/run-acknowledgements"
@@ -171,7 +176,6 @@ function RunDetailInner({
   // The page builder is a2ui's (`interactive-page` port); without it the
   // run detail offers no page.
   const interactivePage = usePort("interactive-page")
-  const tToast = useTranslations("workflows.canvasToast")
   const router = useRouter()
   const [reproOpen, setReproOpen] = useState(false)
   const [cancelling, setCancelling] = useState(false)
@@ -191,26 +195,17 @@ function RunDetailInner({
   const receipt = useMemo(() => buildWorkflowRunReceipt(run, invocation), [run, invocation])
   const queued = isQueuedWorkflowRun(run)
 
+  const { cancelRun } = useRunActions()
   const handleCancelQueued = async () => {
-    if (cancelling || onHost || !queued) return
+    if (cancelling || !queued) return
     setCancelling(true)
-    try {
-      await cancelWorkflowRun(run.id, "Cancelled from queue")
-      toast.success(t("receipt.queuedCancelled"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : tToast("runFailed"))
-    } finally {
-      setCancelling(false)
-    }
+    await cancelRun(run.id, "Cancelled from queue")
+    setCancelling(false)
   }
 
-  const retryUnavailableReason = onHost
-    ? t("retryOnHostOnly")
-    : !run.executionBinding
-      ? t("formalRetryUnavailable")
-      : undefined
-
-  const { busyRunId, retry } = useRetryRun("workflow-runs-ui")
+  const { busyRunId, unavailable, retry } = useRetryRun("workflow-runs-ui")
+  const retryUnavailableReason = unavailable(run)
+  const retryDisabled = busyRunId !== null || retryUnavailableReason !== undefined
   const retrying = busyRunId !== null
   // Go to the new run as soon as it exists: an approval it waits for, a failure
   // or its cancellation is looked at there (R02-03).
@@ -265,7 +260,7 @@ function RunDetailInner({
         <div className="hidden sm:block">
           <RunDurationSparkline workflowId={run.workflowId} />
         </div>
-        {queued && !onHost ? (
+        {queued ? (
           <Button
             variant="destructive"
             size="sm"
@@ -314,16 +309,8 @@ function RunDetailInner({
           variant="outline"
           size="sm"
           onClick={() => handleRetry("failed-step")}
-          disabled={retrying || onHost || !selectedStepId || !run.executionBinding}
-          title={
-            onHost
-              ? t("retryOnHostOnly")
-              : !run.executionBinding
-                ? t("formalRetryUnavailable")
-                : selectedStepId
-                  ? undefined
-                  : t("rerunFromStepHint")
-          }
+          disabled={retryDisabled || !selectedStepId}
+          title={retryUnavailableReason ?? (selectedStepId ? undefined : t("rerunFromStepHint"))}
           data-testid="run-detail-rerun-from-step"
         >
           <StepForwardIcon className="size-4 mr-1.5" />
@@ -337,7 +324,7 @@ function RunDetailInner({
           variant="outline"
           size="sm"
           onClick={() => handleRetry("original-version")}
-          disabled={retrying || onHost || !run.executionBinding}
+          disabled={retryDisabled}
           title={retryUnavailableReason}
           data-testid="run-detail-rerun-original"
         >
@@ -348,12 +335,14 @@ function RunDetailInner({
           variant="outline"
           size="sm"
           onClick={() => handleRetry("current-deployment")}
-          disabled={retrying || onHost || !run.executionBinding}
+          disabled={retryDisabled}
           title={retryUnavailableReason}
           data-testid="run-detail-rerun-current"
         >
           <RotateCcwIcon className="size-4 mr-1.5" />
-          {retrying ? t("rerunning") : t("retry.currentDeployment")}
+          {retrying
+            ? t("rerunning")
+            : t("retry.currentDeployment", { environment: runEnvironment(run) })}
         </Button>
         <div
           className="basis-full rounded-md border border-transparent bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
@@ -362,6 +351,7 @@ function RunDetailInner({
           <span>{t("provenance.trigger", { value: run.triggerKind })}</span>
           {run.executionBinding ? (
             <>
+              <span>{` · ${t("provenance.environment", { environment: runEnvironment(run) })}`}</span>
               <span>{` · ${t("provenance.entrypoint", { value: run.executionBinding.entrypoint })}`}</span>
               <span>{` · ${t("provenance.caller", { value: run.executionBinding.caller })}`}</span>
               <span>{` · ${t("provenance.version", { value: run.versionId ?? run.executionBinding.versionId })}`}</span>
@@ -390,6 +380,21 @@ function RunDetailInner({
             <span className="text-destructive">{receipt.refusalReason}</span>
           ) : null}
         </Surface>
+        {recordsOpenWork(run.error) ? (
+          <Alert variant="destructive" className="basis-full" data-testid="run-detail-open-work">
+            <AlertTriangleIcon aria-hidden="true" />
+            <AlertTitle>
+              {t("openWork.title", {
+                step:
+                  run.workflowSnapshot.nodes.find((node) => node.id === run.error?.nodeId)?.data
+                    .label ||
+                  run.error.nodeId ||
+                  run.workflowSnapshot.name,
+              })}
+            </AlertTitle>
+            <AlertDescription>{t("openWork.description")}</AlertDescription>
+          </Alert>
+        ) : null}
         {exportMeta.completeness !== "complete" ? (
           <Surface
             className="basis-full flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"

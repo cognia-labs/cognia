@@ -1146,6 +1146,10 @@
       "reason": "Reads/persists/prunes workflow mirror state or answers an existing webhook HTTP response; execution resumes through separately gated commands (workflow/commands.rs)."
     },
     {
+      "arm": "workflow_run_delete",
+      "reason": "Deletes the history of ended workflow runs; no process is launched and no run resumes."
+    },
+    {
       "arm": "workflow_run_events_list",
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
     },

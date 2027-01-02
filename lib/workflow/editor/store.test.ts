@@ -463,47 +463,6 @@ describe("editor store — toWorkflow round-trip", () => {
   })
 })
 
-describe("editor store — loadWorkflow", () => {
-  it("replaces all state and clears selection + dirty", () => {
-    const useStore = createEditorStore(emptyWorkflow())
-    useStore.getState().addNode("trigger.manual", { x: 0, y: 0 })
-    useStore.getState().setSelectedNodes(["x"])
-    expect(useStore.getState().dirty).toBe(true)
-
-    const fresh = emptyWorkflow()
-    fresh.id = "wf_other"
-    fresh.name = "Other"
-    fresh.nodes = [
-      {
-        id: "n_other",
-        type: "ai.prompt",
-        typeVersion: 2,
-        position: { x: 100, y: 100 },
-        data: { label: "Other", params: {} },
-      },
-    ]
-    useStore.getState().loadWorkflow(fresh)
-
-    expect(useStore.getState().baseWorkflow.id).toBe("wf_other")
-    expect(useStore.getState().nodes).toHaveLength(1)
-    expect(useStore.getState().nodes[0].id).toBe("n_other")
-    expect(useStore.getState().selectedNodeIds).toEqual([])
-    expect(useStore.getState().dirty).toBe(false)
-  })
-
-  it("preserves performanceTier across loadWorkflow (it is a user-level preference)", () => {
-    const useStore = createEditorStore(emptyWorkflow())
-    useStore.getState().setPerformanceTier("reduced")
-    expect(useStore.getState().performanceTier).toBe("reduced")
-
-    const fresh = emptyWorkflow()
-    fresh.id = "wf_other"
-    useStore.getState().loadWorkflow(fresh)
-
-    expect(useStore.getState().performanceTier).toBe("reduced")
-  })
-})
-
 describe("editor store — external workflow transaction", () => {
   it("applies a merged review snapshot as one undoable graph and envelope change", () => {
     const useStore = createEditorStore(emptyWorkflow())
@@ -2200,14 +2159,14 @@ describe("undo/redo dirty tracking (ADV-07) and undoable version restore (ADV-13
     expect(store.getState().baseWorkflow.updatedAt).toBe(5_000)
   })
 
-  it("applyRestoredDraft keeps the prior draft on the undo stack so Ctrl+Z recovers it (ADV-13)", () => {
+  it("adopting the stored workflow keeps the prior draft on the undo stack, so Undo recovers it (ADV-13)", () => {
     const initial = sampleDraft()
     const store = createEditorStore(initial)
     store.getState().setName("Unsaved work")
     expect(store.getState().dirty).toBe(true)
 
     const historical = { ...initial, name: "Version 1", updatedAt: 9_000 }
-    store.getState().applyRestoredDraft(historical)
+    store.getState().loadWorkflow(historical)
     expect(store.getState().baseWorkflow.name).toBe("Version 1")
     expect(store.getState().dirty).toBe(false)
     expect(store.temporal.getState().pastStates.length).toBeGreaterThan(0)
@@ -2217,6 +2176,22 @@ describe("undo/redo dirty tracking (ADV-07) and undoable version restore (ADV-13
     expect(store.getState().baseWorkflow.name).toBe("Unsaved work")
     expect(store.getState().dirty).toBe(true)
     expect(store.getState().baseWorkflow.updatedAt).toBe(9_000)
+  })
+
+  it("sees a redone change of any field a save stores (W37)", () => {
+    const store = createEditorStore({ ...sampleDraft(), complexity: "starter" })
+    const { toWorkflow, applyWorkflowTransaction } = store.getState()
+    applyWorkflowTransaction({ ...toWorkflow(), complexity: "advanced" })
+    store.temporal.getState().undo()
+    expect(store.getState()).toMatchObject({
+      dirty: false,
+      baseWorkflow: { complexity: "starter" },
+    })
+    store.temporal.getState().redo()
+    expect(store.getState()).toMatchObject({
+      dirty: true,
+      baseWorkflow: { complexity: "advanced" },
+    })
   })
 })
 

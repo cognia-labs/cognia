@@ -1,4 +1,15 @@
 {
+  "actions": {
+    "cancelEnded": "没有可取消的内容：运行在此之前已经结束。",
+    "cancelFailed": "无法取消运行：{error}",
+    "cancelRequested": "已请求停止。当前步骤停下后，运行才会结束。",
+    "cancelUnconfirmed": "主机没有确认，运行可能仍在继续。请查看它的状态。",
+    "cancelled": "运行已取消",
+    "deleteUnconfirmed": "主机没有确认，运行记录可能仍然存在。",
+    "needsApproval": "需要先在主机上批准此操作（代码 {code}），然后重试。",
+    "needsApprovalNoCode": "需要先在主机上批准此操作，然后重试。",
+    "onHost": "记录会在主机上删除，所有已配对的设备也会随之删除。"
+  },
   "detail": {
     "backToRuns": "返回运行列表",
     "breakdown": {
@@ -49,22 +60,20 @@
       "revision": "部署修订 {value}",
       "trace": "追踪 {value}",
       "trigger": "触发源 {value}",
-      "version": "版本 {value}"
+      "version": "版本 {value}",
+      "environment": "环境 {environment}"
     },
     "receipt": {
       "cancelQueued": "取消排队",
       "host": "执行主机：{host}",
-      "queuedCancelled": "已从队列移除",
       "state": "受理回执：{state}",
       "version": "版本：{version}"
     },
     "reproduceInEditor": "在编辑器中复现",
-    "rerun": "重跑",
-    "rerunFromStep": "从此步重跑",
     "rerunFromStepHint": "在时间线中选择一个步骤以从该步重跑",
     "rerunning": "正在重跑…",
     "retry": {
-      "currentDeployment": "运行当前生产版本",
+      "currentDeployment": "{environment, select, production {运行当前生产版本} staging {运行当前预发布版本} other {运行 {environment} 的当前版本}}",
       "failedStep": "从此步骤继续",
       "fromStep": "从「{step}」继续",
       "originalVersion": "运行原发布版本"
@@ -75,7 +84,12 @@
       "title": "时长趋势"
     },
     "totalCost": "{cost} 估算",
-    "totalTokens": "{tokens} tok"
+    "totalTokens": "{tokens} tok",
+    "environment": "{environment, select, production {生产} staging {预发布} development {开发} other {{environment}}}",
+    "openWork": {
+      "title": "请核对「{step}」做了什么",
+      "description": "它可能已经执行完，但这次运行没有记录。再次运行工作流，可能会把同样的事做两遍。"
+    }
   },
   "handoff": {
     "cancel": "取消",
@@ -153,8 +167,7 @@
       "open": "打开",
       "prunedBadge": "已裁剪",
       "queuedBadge": "排队中",
-      "queuedCancelled": "已从队列移除",
-      "rerun": "重新运行"
+      "openWorkBadge": "需核对"
     },
     "search": {
       "placeholder": "搜索运行…"
@@ -283,7 +296,9 @@
   "startRefused": {
     "historyGone": "无法从这一步继续，以下步骤的结果已不存在：{steps}。",
     "runAll": "全部重新运行",
-    "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。"
+    "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。",
+    "workOpen": "「{step}」可能已经执行过，但这次运行没有记录。请先核对它做了什么，再决定是否重新运行。",
+    "runAgainAnyway": "已核对，重新运行"
   },
   "export": {
     "button": "导出",

@@ -1,6 +1,10 @@
 {
   "completed": "Workflow completed",
   "exported": "Workflow JSON downloaded",
+  "extractChanged": "This workflow changed while “{name}” was being created, so nothing was replaced here. “{name}” holds the steps as they were. Extract again when you are done editing.",
+  "extractChangedDelete": "Delete it",
+  "extractChangedKept": "“{name}” was not deleted: it has been changed or is in use.",
+  "extractChangedOpen": "Open it",
   "extractRefused": {
     "between": "“{step}” runs between the selected steps. Select it too.",
     "empty": "Select at least one step to extract. Triggers and output steps stay in this workflow.",
@@ -20,7 +24,10 @@
   "layoutUnavailable": "Auto-layout unavailable",
   "openRun": "Open run",
   "publicationInvalidated": "Workflow saved and unpublished because its callable interface changed. Publish it again to expose the new contract.",
+  "reloadFailed": "Couldn't load the latest version",
   "reloadLatest": "Reload latest",
+  "reloadMissing": "This workflow was deleted somewhere else. Your version is still here.",
+  "reloaded": "This is the latest version. Undo brings back what you had.",
   "runCancelled": "Workflow run cancelled",
   "runFailed": "Run failed",
   "runInProgress": "Workflow run is in progress",

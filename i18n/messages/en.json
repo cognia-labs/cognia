@@ -36594,6 +36594,10 @@
         "discard": "Discard",
         "discarded": "Discarded.",
         "empty": "Nothing is queued.",
+        "hostChanged": {
+          "deletion_scope_changed": "The workflow was published to more places after this. Look at it again, then discard this entry.",
+          "draft_changed": "The workflow was changed on the host after this. Open it to compare, then discard this entry."
+        },
         "inOrder": "Part of a conversation, so it sends in order with the rest.",
         "notWithdrawable": "This one can no longer be withdrawn.",
         "retry": "Retry",
@@ -37629,9 +37633,7 @@
       },
       "cancelRun": "Cancel run",
       "cancelRunConfirm": "Cancel run",
-      "cancelRunDescription": "Asks the desktop to stop this run. Steps already completed keep their results.",
-      "cancelRunFailed": "Couldn't cancel — the desktop may be unreachable or the run already finished.",
-      "cancelRunSuccess": "Run cancelled.",
+      "cancelRunDescription": "Asks the run to stop. Steps already completed keep their results.",
       "cancelRunTitle": "Cancel this run?",
       "density": {
         "comfortable": "Comfortable rows",
@@ -37726,16 +37728,6 @@
         "waitingForOthersToast": "Response recorded; waiting for others."
       },
       "landscapeHint": "Rotate for full graph",
-      "libraryRun": {
-        "alreadyQueued": "{name} is already queued — it runs once when your desktop is back.",
-        "failed": "Couldn't start the run: {message}",
-        "handedOff": "{name} was sent to the Host that runs it.",
-        "notPublished": "{name} isn't published yet. Publish it to run it from here, or open it to run a preview.",
-        "openRun": "Open",
-        "queued": "{name} is queued — it runs when your desktop is reachable.",
-        "refused": "{name} didn't run: {detail}",
-        "started": "{name} is running."
-      },
       "noRuns": "No runs yet.",
       "pinned": "Pinned",
       "pinned_added": "Pinned.",
@@ -78327,6 +78319,7 @@
         },
         "noVersions": "No versions match this filter.",
         "notPublished": "Not published. Earlier versions stay available below.",
+        "olderVersions": "Show older versions",
         "preflight": {
           "credentials": "Credentials",
           "eval": "Eval",
@@ -78348,7 +78341,7 @@
           "requireHostReady": "Require target Host ready",
           "title": "Production promotion gates"
         },
-        "promotionStale": "The version, production or the promotion gate changed while it was being checked. Nothing was published. Try again.",
+        "publicationChanged": "The staging version, production or the promotion gate changed meanwhile, so nothing was done. Check what is shown now, then try again.",
         "publish": "Publish",
         "publishStaging": "Publish to staging",
         "publishVersion": "Publish this version",
@@ -78585,6 +78578,10 @@
     "canvasToast": {
       "completed": "Workflow completed",
       "exported": "Workflow JSON downloaded",
+      "extractChanged": "This workflow changed while “{name}” was being created, so nothing was replaced here. “{name}” holds the steps as they were. Extract again when you are done editing.",
+      "extractChangedDelete": "Delete it",
+      "extractChangedKept": "“{name}” was not deleted: it has been changed or is in use.",
+      "extractChangedOpen": "Open it",
       "extractRefused": {
         "between": "“{step}” runs between the selected steps. Select it too.",
         "empty": "Select at least one step to extract. Triggers and output steps stay in this workflow.",
@@ -78604,7 +78601,10 @@
       "layoutUnavailable": "Auto-layout unavailable",
       "openRun": "Open run",
       "publicationInvalidated": "Workflow saved and unpublished because its callable interface changed. Publish it again to expose the new contract.",
+      "reloadFailed": "Couldn't load the latest version",
       "reloadLatest": "Reload latest",
+      "reloadMissing": "This workflow was deleted somewhere else. Your version is still here.",
+      "reloaded": "This is the latest version. Undo brings back what you had.",
       "runCancelled": "Workflow run cancelled",
       "runFailed": "Run failed",
       "runInProgress": "Workflow run is in progress",
@@ -82599,6 +82599,11 @@
         }
       }
     },
+    "hostWrites": {
+      "delete-refused": "“{name}” was not deleted. It was changed or published on the host after you chose to delete it. Look at it again first.",
+      "delete-uncleared": "“{name}” was deleted on the host, but some of what it left behind is still there. The host will be asked to clear it again.",
+      "save-refused": "“{name}” was changed on the host while your change was waiting, so yours was not saved there. Open the workflow to compare: a version you saved is kept with it."
+    },
     "inspector": {
       "bulk": {
         "cancel": "Cancel",
@@ -82671,6 +82676,7 @@
         "cancel": "Cancel",
         "confirm": "Delete",
         "failed": {
+          "changed": "{name} was not deleted: it changed since you looked.",
           "close": "Close",
           "kept": "{name} was not deleted: {error}",
           "none": "Nothing was deleted: {error}",
@@ -82680,7 +82686,10 @@
         },
         "impact": {
           "apps": "Apps that go offline: {names}",
+          "checkAgain": "Check again",
+          "checking": "Checking what still uses it…",
           "environments": "Published to: {names}",
+          "host": "Its apps on the host go offline and runs in progress there are stopped as well.",
           "production": "Production",
           "runs": "{count, plural, one {# run in progress is stopped} other {# runs in progress are stopped}}",
           "staging": "Staging",
@@ -82859,7 +82868,8 @@
         "empty": "No valid workflows found",
         "failed": "Couldn’t import {count, plural, one {# item} other {# items}}",
         "success": "Imported {count} workflow(s)",
-        "unresolvedReferences": "{count} external sub-workflow reference(s) were not found in this workspace."
+        "unresolvedReferences": "{count, plural, one {# workflow that the imported steps name was} other {# workflows that the imported steps name were}} not found here.",
+        "unresolvedVersions": "{count, plural, one {A step is} other {# steps are}} pinned to a version of an imported workflow, which the file does not contain. Pick a version in {steps} before you run {count, plural, one {it} other {them}}."
       },
       "move": {
         "cancel": "Cancel",
@@ -85250,6 +85260,17 @@
       "titleFor": "Start inputs for {name}"
     },
     "runs": {
+      "actions": {
+        "cancelEnded": "Nothing was cancelled: the run had already ended.",
+        "cancelFailed": "The run could not be cancelled: {error}",
+        "cancelRequested": "Asked the run to stop. It ends once its current steps have stopped.",
+        "cancelUnconfirmed": "The host did not confirm, so the run may still be going. Check its status.",
+        "cancelled": "Run cancelled",
+        "deleteUnconfirmed": "The host did not confirm, so the run history may still be there.",
+        "needsApproval": "Someone has to allow this on the host first (code {code}). Then try again.",
+        "needsApprovalNoCode": "Someone has to allow this on the host first. Then try again.",
+        "onHost": "They are deleted on the host, and with that on every paired device."
+      },
       "detail": {
         "backToRuns": "Back to runs",
         "breakdown": {
@@ -85269,6 +85290,7 @@
           "exhausted": "Stopped: budget spent",
           "line": "Budget: {spent} of {limit}"
         },
+        "environment": "{environment, select, production {Production} staging {Staging} development {Development} other {{environment}}}",
         "formalRetryUnavailable": "This draft-era run has no immutable version and can only be replayed in local debug mode.",
         "hostUnreachable": {
           "description": "This run lives on your desktop, which isn't reachable right now. It loads once the connection is back.",
@@ -85293,10 +85315,15 @@
           "description": "This run may have been deleted, or the URL is incorrect.",
           "title": "Run not found"
         },
+        "openWork": {
+          "description": "It may have done its work, but this run has no record of it. Running the workflow again may do the work a second time.",
+          "title": "Check what “{step}” did"
+        },
         "provenance": {
           "caller": "caller {value}",
           "draft": "draft/local debug",
           "entrypoint": "entrypoint {value}",
+          "environment": "environment {environment}",
           "revision": "deployment revision {value}",
           "trace": "trace {value}",
           "trigger": "trigger {value}",
@@ -85305,17 +85332,14 @@
         "receipt": {
           "cancelQueued": "Cancel queued",
           "host": "Host: {host}",
-          "queuedCancelled": "Removed from queue",
           "state": "Receipt: {state}",
           "version": "Version: {version}"
         },
         "reproduceInEditor": "Reproduce in editor",
-        "rerun": "Re-run",
-        "rerunFromStep": "Re-run from step",
         "rerunFromStepHint": "Select a step in the timeline to re-run from it",
         "rerunning": "Re-running…",
         "retry": {
-          "currentDeployment": "Run current production",
+          "currentDeployment": "{environment, select, production {Run current production} staging {Run current staging} other {Run current version in {environment}}}",
           "failedStep": "Continue from step",
           "fromStep": "Continue from “{step}”",
           "originalVersion": "Run original version"
@@ -85430,10 +85454,9 @@
           "deleteDescription": "This permanently deletes the run and its step logs. This cannot be undone.",
           "deleteTitle": "Delete this run?",
           "open": "Open",
+          "openWorkBadge": "Needs a check",
           "prunedBadge": "Pruned",
-          "queuedBadge": "Queued",
-          "queuedCancelled": "Removed from queue",
-          "rerun": "Re-run"
+          "queuedBadge": "Queued"
         },
         "search": {
           "placeholder": "Search runs…"
@@ -85490,8 +85513,10 @@
       },
       "startRefused": {
         "historyGone": "Can't continue from this step. The results of these steps are gone: {steps}.",
+        "runAgainAnyway": "I checked, run again",
         "runAll": "Run it all again",
-        "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead."
+        "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead.",
+        "workOpen": "“{step}” may already have done its work, and this run has no record of it. Check what it did before you run it again."
       },
       "status": {
         "cancelled": "Cancelled",

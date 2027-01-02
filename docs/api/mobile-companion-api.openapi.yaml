@@ -92516,6 +92516,17 @@ paths:
               properties:
                 id:
                   type: string
+                baseDigests:
+                  type: array
+                  items:
+                    type: string
+                  description: Digests of the definitions the person saw when confirming. The Host refuses the delete with
+                    `workflow_run_rejected` when its copy is none of them.
+                environments:
+                  type: array
+                  items:
+                    type: string
+                  description: Environments the person was told it is live in. The Host refuses the delete when it is live in another one.
                 adminLease:
                   type: string
                   minLength: 1
@@ -92539,7 +92550,19 @@ paths:
                     type: string
                     format: uuid
                   result:
-                    $ref: "#/components/schemas/LegacyResult"
+                    type:
+                      - object
+                      - "null"
+                    x-cognia-wire-source: lib/workflow/remote/host-commands.ts deleteWorkflowForClient
+                    description: Null when the workflow and everything that served it are gone.
+                    required:
+                      - uncleared
+                    properties:
+                      uncleared:
+                        type: string
+                        description: The workflow is gone, and why something that served it could not be cleared. Send the delete again with a
+                          new idempotency key to clear it.
+                    additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -92573,7 +92596,6 @@ paths:
       security:
         - dpopAccess: []
       x-cognia-response-schema-source: contract
-      x-cognia-schema-owner: workflow
   /api/_rpc/workflow_folder_delete:
     post:
       operationId: publicRpcWorkflowFolderDelete
@@ -93407,6 +93429,7 @@ paths:
               required:
                 - workflowId
                 - mode
+                - definitionDigest
               properties:
                 workflowId:
                   type: string
@@ -93417,6 +93440,10 @@ paths:
                     - full
                     - from-step
                     - single-step
+                definitionDigest:
+                  type: string
+                  minLength: 1
+                  description: The definition the caller has on screen. The Host refuses to run any other.
                 stepId:
                   type: string
                   minLength: 1
@@ -93430,6 +93457,11 @@ paths:
                   additionalProperties: {}
                   description: Step outputs by step id, used in place of running those steps, for this run only.
                   example: {}
+                confirmedUpstream:
+                  type: array
+                  items:
+                    type: string
+                  description: Earlier steps the person agreed to run as well. The Host refuses a start that would run others.
               additionalProperties: false
       responses:
         "200":
@@ -93581,6 +93613,105 @@ paths:
                       triggerError:
                         type: string
                         description: The version is live, and this is why some of its triggers are not armed.
+                    additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/RpcProblem400"
+        "401":
+          $ref: "#/components/responses/RpcProblem401"
+        "403":
+          $ref: "#/components/responses/RpcProblem403"
+        "404":
+          $ref: "#/components/responses/RpcProblem404"
+        "409":
+          $ref: "#/components/responses/RpcProblem409"
+        "410":
+          $ref: "#/components/responses/RpcProblem410"
+        "415":
+          $ref: "#/components/responses/RpcProblem415"
+        "422":
+          $ref: "#/components/responses/RpcProblem422"
+        "428":
+          $ref: "#/components/responses/RpcProblem428"
+        "429":
+          $ref: "#/components/responses/RpcProblem429"
+        "500":
+          $ref: "#/components/responses/RpcProblem500"
+        "503":
+          $ref: "#/components/responses/RpcProblem503"
+      security:
+        - dpopAccess: []
+      x-cognia-response-schema-source: contract
+  /api/_rpc/workflow_run_delete:
+    post:
+      operationId: publicRpcWorkflowRunDelete
+      tags:
+        - rpc-dispatch
+      summary: workflow_run_delete (workflow.run)
+      description: "Device-reachable write command. Risk: high; approval: interactive."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DpopProof"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - workflowId
+                - adminLease
+              properties:
+                workflowId:
+                  type: string
+                  minLength: 1
+                runIds:
+                  type: array
+                  items:
+                    type: string
+                  description: The ended runs to delete. Without it, every ended run of the workflow.
+                adminLease:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - requestId
+                  - result
+                additionalProperties: false
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  operationId:
+                    type: string
+                    format: uuid
+                  result:
+                    type: object
+                    x-cognia-wire-source: lib/companion/desktop-write-source.ts workflowRunDelete
+                    required:
+                      - deletedCount
+                      - skippedActiveCount
+                    properties:
+                      deletedCount:
+                        type: integer
+                        minimum: 0
+                      skippedActiveCount:
+                        type: integer
+                        minimum: 0
+                        description: Runs that were asked for and kept because they have not ended.
                     additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -94079,6 +94210,10 @@ paths:
               properties:
                 workflowId:
                   type: string
+                versionId:
+                  type: string
+                  minLength: 1
+                  description: The published version the caller means. The Host refuses the run when another one is live.
                 input:
                   description: Optional trigger payload (any JSON).
               additionalProperties: false
@@ -94186,6 +94321,12 @@ paths:
                   type: object
                   additionalProperties: {}
                   example: {}
+                baseDigests:
+                  type: array
+                  items:
+                    type: string
+                  description: Digests of the definitions, or of the changed fields, the change was made from. The Host refuses it with
+                    `workflow_run_rejected` when its copy is none of them.
               additionalProperties: false
       responses:
         "200":
@@ -95914,6 +96055,7 @@ components:
           - workflow_placement_probe
           - workflow_preview_run
           - workflow_publish
+          - workflow_run_delete
           - workflow_run_events_list
           - workflow_run_list
           - workflow_schedule_pause
@@ -96169,6 +96311,10 @@ components:
               type: string
             code:
               type: string
+        historyDeleted:
+          type: boolean
+          const: true
+          description: The run's history was deleted. Its ids, status and times are all that is left of it.
     WhoamiResponse:
       type: object
       required:
@@ -116270,10 +116416,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - scripts/build/companion-route-contracts.mjs
     - scripts/build/companion-request-schema-contracts.mjs
-  publicCommandCount: 912
-  generatedRequestSchemaCount: 912
+  publicCommandCount: 913
+  generatedRequestSchemaCount: 913
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 912
+  contractRequestSchemaCount: 913
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 912
+  generatedResponseSchemaCount: 913
   legacyCompatibility: false

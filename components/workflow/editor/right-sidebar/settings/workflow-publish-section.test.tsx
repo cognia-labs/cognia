@@ -48,7 +48,9 @@ const unpublishWorkflow = jest.fn()
 const rollbackWorkflow = jest.fn()
 const promoteWorkflowVersion = jest.fn()
 const getWorkflowDeployment = jest.fn()
+/** Every version of the workflow, oldest first. */
 const listWorkflowVersions = jest.fn()
+const pages = jest.fn()
 const getWorkflowVersionDetails = jest.fn()
 const restoreWorkflowVersionToDraft = jest.fn()
 const exportWorkflowVersion = jest.fn()
@@ -63,7 +65,20 @@ jest.mock("@/lib/workflow/publish/publish-workflow", () => ({
 }))
 jest.mock("@/lib/db/workflow-deployments", () => ({
   getWorkflowDeployment: (...a: unknown[]) => getWorkflowDeployment(...a),
-  listWorkflowVersions: (...a: unknown[]) => listWorkflowVersions(...a),
+  getWorkflowVersion: async (id: string) =>
+    (await listWorkflowVersions()).find((version: { id: string }) => version.id === id),
+  listWorkflowVersionPage: async (_id: string, page: { limit: number; text?: string }) => {
+    pages(page)
+    const all = [...(await listWorkflowVersions())].reverse()
+    const found = all.filter((version) =>
+      (version.versionName ?? "").toLowerCase().includes((page.text ?? "").toLowerCase())
+    )
+    return {
+      versions: found.slice(0, page.limit),
+      more: found.length > page.limit,
+      total: all.length,
+    }
+  },
 }))
 jest.mock("@/lib/workflow/versioning/version-workbench", () => ({
   getWorkflowVersionDetails: (...a: unknown[]) => getWorkflowVersionDetails(...a),
@@ -82,6 +97,7 @@ jest.mock("@/lib/workflow/remote/write-authority", () => ({
   workflowWriteAuthority: () => writeAuthority,
 }))
 
+import { WorkflowPublicationChangedError } from "@/lib/workflow/publish/publication-lifecycle"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import { WorkflowPublishSection } from "./workflow-publish-section"
 import { WorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
@@ -148,7 +164,9 @@ describe("WorkflowPublishSection", () => {
     wrap(<ControlledPublishSection initialPublished={{ at: 1, toolName: "wf_demo" }} />)
     expect(screen.getByText("wf_demo")).toBeInTheDocument()
     fireEvent.click(screen.getByText("Unpublish"))
-    await waitFor(() => expect(unpublishWorkflow).toHaveBeenCalledWith("wf1"))
+    await waitFor(() =>
+      expect(unpublishWorkflow).toHaveBeenCalledWith("wf1", { productionRevision: 0 })
+    )
     await waitFor(() => expect(screen.getByTestId("workflow-publish-button")).toBeInTheDocument())
   })
 
@@ -257,7 +275,9 @@ describe("WorkflowPublishSection", () => {
     expect(screen.getByTestId("version-targets")).toHaveTextContent("version_2")
     fireEvent.click(screen.getByText("Roll back"))
     await waitFor(() =>
-      expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number))
+      expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number), {
+        productionRevision: 4,
+      })
     )
   })
 
@@ -289,10 +309,46 @@ describe("WorkflowPublishSection", () => {
     await waitFor(() =>
       expect(promoteWorkflowVersion).toHaveBeenCalledWith("wf1", expect.any(Number), {
         versionId: "version_1",
+        productionRevision: 4,
         expectedUpdatedAt: 9,
       })
     )
     expect(rollbackWorkflow).not.toHaveBeenCalled()
+  })
+
+  it("promotes the staging version it shows, and says when that is another one now (W06)", async () => {
+    getWorkflowDeployment.mockImplementation(async (_id: string, environment: string) =>
+      environment === "staging"
+        ? { id: "s", workflowId: "wf1", versionId: "version_2", revision: 1, status: "active" }
+        : undefined
+    )
+    promoteWorkflowVersion.mockRejectedValue(new WorkflowPublicationChangedError("wf1"))
+    wrap(<PublishSection workflowId="wf1" onPublicationChange={() => undefined} />)
+    fireEvent.click(await screen.findByTestId("workflow-promote-staging-button"))
+    expect(await screen.findByText(/changed meanwhile, so nothing was done/)).toBeInTheDocument()
+    expect(promoteWorkflowVersion).toHaveBeenCalledWith("wf1", expect.any(Number), {
+      stagingVersionId: "version_2",
+      productionRevision: 0,
+    })
+  })
+
+  it("reads a long history a page at a time (W44)", async () => {
+    listWorkflowVersions.mockResolvedValue(
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `version_${index + 1}`,
+        workflowId: "wf1",
+        sequence: index + 1,
+        createdAt: 1,
+        versionName: `Release ${index + 1}`,
+      }))
+    )
+    wrap(<PublishSection workflowId="wf1" onPublicationChange={() => undefined} />)
+    expect(await screen.findByText("Release 25")).toBeInTheDocument()
+    expect(screen.queryByText("Release 5")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText("Show older versions"))
+    expect(await screen.findByText("Release 1")).toBeInTheDocument()
+    expect(screen.queryByText("Show older versions")).not.toBeInTheDocument()
+    expect(pages.mock.calls[0]![0]).toMatchObject({ limit: 20 })
   })
 
   it("filters versions, shows immutable details, and restores the selected draft", async () => {
@@ -354,7 +410,7 @@ describe("WorkflowPublishSection", () => {
     fireEvent.change(screen.getByLabelText("Filter versions"), {
       target: { value: "stable" },
     })
-    expect(screen.queryByText("Experiment")).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText("Experiment")).not.toBeInTheDocument())
     fireEvent.click(screen.getByText("Details"))
     expect(await screen.findByTestId("version-details")).toHaveTextContent("Approved")
     fireEvent.click(screen.getByText("Restore to draft"))
@@ -421,7 +477,7 @@ describe("WorkflowPublishSection", () => {
   it("offers the latest version when the workflow was saved somewhere else", async () => {
     const latest = { id: "wf1", name: "Saved elsewhere" } as VisualWorkflow
     publishWorkflow.mockRejectedValue(new WorkflowSaveConflictError("wf1", 7, 8, latest))
-    const onReload = jest.fn()
+    const onReload = jest.fn(async () => undefined)
     wrap(
       <PublishSection
         workflowId="wf1"
@@ -435,8 +491,10 @@ describe("WorkflowPublishSection", () => {
       "nothing was changed"
     )
     fireEvent.click(screen.getByText("Reload latest"))
-    expect(onReload).toHaveBeenCalledWith(latest)
-    expect(screen.queryByTestId("workflow-publish-conflict")).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByTestId("workflow-publish-conflict")).not.toBeInTheDocument()
+    )
+    expect(onReload).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the publication and retries only the triggers that could not be registered", async () => {
@@ -580,7 +638,9 @@ describe("WorkflowPublishSection", () => {
     // Putting it back into production is its own, explicitly named action.
     fireEvent.click(screen.getByText("Publish this version"))
     await waitFor(() =>
-      expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number))
+      expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number), {
+        productionRevision: 5,
+      })
     )
   })
 

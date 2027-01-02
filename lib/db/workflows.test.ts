@@ -4,15 +4,16 @@
 import {
   createWorkflow,
   deleteWorkflow,
-  ActiveWorkflowRunDeleteError,
   clearTerminalRunsForWorkflow,
-  deleteWorkflowRun,
   deleteTerminalWorkflowRuns,
   finishWorkflowDeletion,
   listChildWorkflowRuns,
-  listFilteredWorkflowRuns,
+  getWorkflowRunRows,
+  listFinishedRunEntries,
+  getRunListEntries,
+  listWorkflowRunIds,
+  listWorkflowRunRows,
   queryWorkflowRunListPage,
-  summarizeWorkflowRunHistory,
   WorkflowCleanupError,
   WorkflowSaveConflictError,
   acknowledgeRun,
@@ -43,7 +44,6 @@ import {
   type WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
-import type { RunListFilters } from "@/lib/workflow/runs/run-list-filter"
 import type {
   WorkflowWaitEvent,
   WorkflowWaitpoint,
@@ -544,6 +544,23 @@ describe("deleteWorkflow", () => {
     )
   })
 
+  // A paired client only has the id to ask with.
+  it("finishes the clean-up when a workflow that is gone is deleted again", async () => {
+    const wf = await createWorkflow({ name: "A", nodes: [manualNode("n_manual")] })
+    unsyncWorkflowTriggersMock.mockRejectedValueOnce(new Error("daemon unavailable"))
+    await expect(deleteWorkflow(wf.id)).rejects.toBeInstanceOf(WorkflowCleanupError)
+
+    unsyncWorkflowTriggersMock.mockClear()
+    await deleteWorkflow(wf.id)
+    expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wf.id, nodes: wf.nodes })
+    )
+    // Done: there is nothing left to do a third time.
+    unsyncWorkflowTriggersMock.mockClear()
+    await deleteWorkflow(wf.id)
+    expect(unsyncWorkflowTriggersMock).not.toHaveBeenCalled()
+  })
+
   it("records a tombstone so the deletion mirrors to phones (v61)", async () => {
     const wf = await createWorkflow({ name: "A" })
     await deleteWorkflow(wf.id)
@@ -931,32 +948,6 @@ describe("schemaVersion 2 funnel", () => {
       await getDb().workflowRunEvents.put({ id, runId, ts: 1, type: "step_started", stepId: "s1" })
     }
 
-    it("deleteWorkflowRun removes the run and cascades its events", async () => {
-      await seedRun("r1")
-      await seedEvent("e1", "r1")
-      await seedEvent("e2", "r1")
-      await deleteWorkflowRun("r1")
-      expect(await getDb().workflowRuns.get("r1")).toBeUndefined()
-      expect(await getDb().workflowRunEvents.where("runId").equals("r1").count()).toBe(0)
-    })
-
-    it("deleteWorkflowRun records a workflowRuns sync tombstone for the run", async () => {
-      await getDb().syncTombstones.clear()
-      await seedRun("r1")
-      await seedRun("r2")
-      await deleteWorkflowRun("r1")
-      const tombs = await getDb().syncTombstones.where("table").equals("workflowRuns").toArray()
-      expect(tombs.map((t) => t.id)).toEqual(["r1"])
-      expect(tombs[0]?.deletedAt).toEqual(expect.any(Number))
-    })
-
-    it("deleteWorkflowRun is a no-op for empty/unknown ids", async () => {
-      await seedRun("r1")
-      await expect(deleteWorkflowRun("")).resolves.toBeUndefined()
-      await expect(deleteWorkflowRun("missing")).resolves.toBeUndefined()
-      expect(await getDb().workflowRuns.get("r1")).toBeDefined()
-    })
-
     it("deleteTerminalWorkflowRuns removes many runs and their events and records sync tombstones (R02-04)", async () => {
       await getDb().syncTombstones.clear()
       await seedRun("r1")
@@ -964,11 +955,17 @@ describe("schemaVersion 2 funnel", () => {
       await seedRun("r3")
       await seedEvent("e1", "r1")
       await seedEvent("e2", "r2")
-      expect(await deleteTerminalWorkflowRuns(["r1", "r2", "", "r2"])).toEqual({
+      expect(await deleteTerminalWorkflowRuns("wf_run", ["r1", "r2", "", "r2"])).toEqual({
         deletedIds: ["r1", "r2"],
         skippedActiveIds: [],
       })
       expect((await getDb().workflowRuns.toArray()).map((r) => r.id)).toEqual(["r3"])
+      // What another workflow ran is not this one's to delete.
+      expect(await deleteTerminalWorkflowRuns("wf_other", ["r3"])).toEqual({
+        deletedIds: [],
+        skippedActiveIds: [],
+      })
+      expect(await getDb().workflowRuns.count()).toBe(1)
       expect(await getDb().workflowRunEvents.count()).toBe(0)
       const tombIds = (await getDb().syncTombstones.where("table").equals("workflowRuns").toArray())
         .map((t) => t.id)
@@ -1021,7 +1018,7 @@ describe("schemaVersion 2 funnel", () => {
         event("ev_other", "other"),
       ])
 
-      await deleteWorkflowRun("r1")
+      await deleteTerminalWorkflowRuns("wf_run", ["r1"])
 
       expect(await getDb().workflowWaitpoints.toCollection().primaryKeys()).toEqual(["other"])
       const events = await getDb().workflowWaitEvents.bulkGet(["ev_used", "ev_claimed", "ev_other"])
@@ -1030,7 +1027,7 @@ describe("schemaVersion 2 funnel", () => {
     })
 
     it.each(["pending", "running", "waiting", "paused"] as const)(
-      "refuses to delete active (%s) runs across single, bulk, and clear-history paths (R02-01)",
+      "keeps active (%s) runs when chosen runs or the history are deleted (R02-01)",
       async (activeStatus) => {
         await getDb().syncTombstones.clear()
         await seedRun("r_active", "wf_a", { status: activeStatus })
@@ -1038,15 +1035,8 @@ describe("schemaVersion 2 funnel", () => {
         await seedEvent("e_active", "r_active")
         await seedEvent("e_done", "r_done")
 
-        // Single delete rejects active run without touching row or events.
-        await expect(deleteWorkflowRun("r_active")).rejects.toBeInstanceOf(
-          ActiveWorkflowRunDeleteError
-        )
-        expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
-        expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
-
-        // A bulk delete keeps the active run, names it, and deletes the finished one.
-        expect(await deleteTerminalWorkflowRuns(["r_active", "r_done"])).toEqual({
+        // Chosen runs: the delete keeps the active run, names it, and deletes the finished one.
+        expect(await deleteTerminalWorkflowRuns("wf_a", ["r_active", "r_done"])).toEqual({
           deletedIds: ["r_done"],
           skippedActiveIds: ["r_active"],
         })
@@ -1063,133 +1053,65 @@ describe("schemaVersion 2 funnel", () => {
       }
     )
 
-    const ALL_RUNS = { status: "all", triggerKind: "all", window: "all", query: "" } as const
-
     it("pages the run list newest first and counts every match (R02-06)", async () => {
       for (let i = 0; i < 12; i += 1) {
         await seedRun(`r_${i}`, "wf_page", {
           status: i % 3 === 0 ? "failed" : "succeeded",
-          triggerKind: i % 2 === 0 ? "trigger.cron" : "trigger.manual",
           startedAt: 1_000 + i * 10,
           completedAt: 1_005 + i * 10,
         })
       }
       await seedRun("other", "wf_page_other", { startedAt: 5_000 })
-      const list = async (filters: Partial<RunListFilters>, limit = 2) => {
-        const page = await queryWorkflowRunListPage({
-          workflowId: "wf_page",
-          filters: { ...ALL_RUNS, ...filters },
-          now: 10_000,
-          limit,
-        })
+      const list = async (
+        query: { status?: WorkflowRunRow["status"]; since?: number },
+        limit = 2
+      ) => {
+        const page = await queryWorkflowRunListPage({ workflowId: "wf_page", ...query, limit })
         expect(page.totalForWorkflow).toBe(12)
+        expect(await listWorkflowRunRows({ workflowId: "wf_page", ...query, limit })).toEqual(
+          page.visible
+        )
         return [page.visible.map(({ id }) => id), page.matchedTotal]
       }
       expect(await list({}, 3)).toEqual([["r_11", "r_10", "r_9"], 12])
       expect(await list({ status: "failed" })).toEqual([["r_9", "r_6"], 4])
-      expect(await list({ triggerKind: "trigger.cron" })).toEqual([["r_10", "r_8"], 6])
-      expect(await list({ status: "failed", triggerKind: "trigger.cron" })).toEqual([
-        ["r_6", "r_0"],
-        2,
-      ])
-      expect(await list({ query: "r_1" })).toEqual([["r_11", "r_10"], 3])
       expect(await list({ status: "running" })).toEqual([[], 0])
+      // The start time itself is still in (WF66).
+      expect(await list({ since: 1_110 })).toEqual([["r_11"], 1])
+      expect(await list({ since: 1_061, status: "failed" })).toEqual([["r_9"], 1])
     })
 
-    it("limits the list to a time window (WF66)", async () => {
-      const now = 40 * 24 * 60 * 60 * 1000
-      const hour = 60 * 60 * 1000
-      await seedRun("recent_failed", "wf_window", { status: "failed", startedAt: now - hour })
-      await seedRun("recent", "wf_window", { startedAt: now - 2 * hour })
-      await seedRun("old_failed", "wf_window", { status: "failed", startedAt: now - 100 * hour })
-      const list = async (filters: Partial<RunListFilters>) =>
-        (
-          await queryWorkflowRunListPage({
-            workflowId: "wf_window",
-            filters: { ...ALL_RUNS, ...filters },
-            now,
-            limit: 50,
-          })
-        ).visible.map(({ id }) => id)
-      expect(await list({ window: "24h" })).toEqual(["recent_failed", "recent"])
-      expect(await list({ window: "24h", status: "failed" })).toEqual(["recent_failed"])
-      expect(await list({ window: "7d", status: "failed" })).toEqual([
-        "recent_failed",
-        "old_failed",
-      ])
-    })
-
-    it("summarizes the whole history, not the rows a page shows (WF62)", async () => {
-      await seedRun("slow", "wf_sum", {
-        triggerKind: "trigger.cron",
-        startedAt: 1_000,
-        completedAt: 1_900,
-      })
-      await seedRun("quick", "wf_sum", { startedAt: 2_000, completedAt: 2_100 })
-      await seedRun("lost", "wf_sum", { status: "failed", startedAt: 3_000, completedAt: 3_200 })
-      await seedRun("waiting", "wf_sum", { status: "waiting", startedAt: 4_000 })
-      const summarize = (filters: Partial<RunListFilters>) =>
-        summarizeWorkflowRunHistory({
-          workflowId: "wf_sum",
-          filters: { ...ALL_RUNS, ...filters },
-          now: 10_000,
-        })
-
-      // A run that is not finished counts, but in neither the rate nor the mean (WT-04).
-      expect(await summarize({})).toEqual({
-        summary: { total: 4, succeeded: 2, failed: 1, successRate: 2 / 3, avgDurationMs: 400 },
-        triggerKinds: ["trigger.cron", "trigger.manual"],
-      })
-      // The filter options stay what the history offers.
-      expect(await summarize({ status: "failed" })).toEqual({
-        summary: { total: 1, succeeded: 0, failed: 1, successRate: 0, avgDurationMs: 200 },
-        triggerKinds: ["trigger.cron", "trigger.manual"],
-      })
-      expect(
-        (
-          await summarizeWorkflowRunHistory({
-            workflowId: "wf_none",
-            filters: ALL_RUNS,
-            now: 0,
-          })
-        ).summary.avgDurationMs
-      ).toBeNull()
-    })
-
-    it("reads the rows of unfinished runs only to summarize (WF62, WF66)", async () => {
+    it("reads the whole history without its rows, except for the unfinished runs (WF62, WF66)", async () => {
       await seedRun("done", "wf_keys", { startedAt: 1_000, completedAt: 1_100 })
       await seedRun("busy", "wf_keys", { status: "running", startedAt: 2_000 })
+      await seedRun("other", "wf_keys_other", { startedAt: 1_000, completedAt: 1_100 })
       const read: string[] = []
       const observe = (row: WorkflowRunRow) => {
         read.push(row.id)
         return row
       }
       getDb().workflowRuns.hook("reading", observe)
+      const common = { triggerKind: "trigger.manual" }
       try {
-        await summarizeWorkflowRunHistory({ workflowId: "wf_keys", filters: ALL_RUNS, now: 5_000 })
+        const finished = await listFinishedRunEntries("wf_keys")
+        expect(finished).toEqual([
+          { ...common, id: "done", status: "succeeded", startedAt: 1_000, completedAt: 1_100 },
+        ])
+        expect(read).toEqual([])
+        expect(await listWorkflowRunIds("wf_keys")).toEqual(["busy", "done"])
+        expect(read).toEqual([])
+        expect(await getRunListEntries(["busy"])).toEqual([
+          { ...common, id: "busy", status: "running", startedAt: 2_000, completedAt: undefined },
+        ])
       } finally {
         getDb().workflowRuns.hook("reading").unsubscribe(observe)
       }
       expect(read).toEqual(["busy"])
     })
 
-    it("exports every run the filters match, newest first", async () => {
-      for (const id of ["a", "b", "c"]) {
-        await seedRun(id, "wf_export", {
-          status: id === "b" ? "failed" : "succeeded",
-          startedAt: id.charCodeAt(0),
-        })
-      }
-      const ids = async (filters: Partial<RunListFilters>) =>
-        (
-          await listFilteredWorkflowRuns({
-            workflowId: "wf_export",
-            filters: { ...ALL_RUNS, ...filters },
-            now: 10_000,
-          })
-        ).map(({ id }) => id)
-      expect(await ids({})).toEqual(["c", "b", "a"])
-      expect(await ids({ status: "succeeded" })).toEqual(["c", "a"])
+    it("reads chosen runs in the order asked for, without the ones that are gone", async () => {
+      for (const id of ["a", "b", "c"]) await seedRun(id, "wf_export")
+      expect((await getWorkflowRunRows(["c", "gone", "a"])).map(({ id }) => id)).toEqual(["c", "a"])
     })
 
     it("lists the runs a run started, whenever they ran (R02-08, WF61)", async () => {
@@ -1239,6 +1161,12 @@ describe("schemaVersion 2 funnel", () => {
         skippedActiveCount: 0,
       })
       expect((await getDb().workflowRuns.toArray()).map((r) => r.id)).toEqual(["r3"])
+      // What another workflow ran is not this one's to delete.
+      expect(await deleteTerminalWorkflowRuns("wf_other", ["r3"])).toEqual({
+        deletedIds: [],
+        skippedActiveIds: [],
+      })
+      expect(await getDb().workflowRuns.count()).toBe(1)
       expect((await getDb().workflowRunEvents.toArray()).map((e) => e.id)).toEqual(["e2"])
       const tombs = await getDb().syncTombstones.where("table").equals("workflowRuns").toArray()
       expect(tombs.map((t) => t.id).sort()).toEqual(["r1", "r2"])

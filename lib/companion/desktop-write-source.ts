@@ -114,14 +114,13 @@ import { isTriggerEvent } from "@/lib/workflow/runtime/trigger-event"
 import { isCapabilityId } from "@/lib/platform/capabilities"
 import { recordDeviceCapabilities } from "@/lib/db/paired-devices"
 import {
+  clearTerminalRunsForWorkflow,
   createWorkflow,
-  deleteWorkflow,
+  deleteTerminalWorkflowRuns,
   listWorkflowRuns,
-  organizeWorkflows,
-  updateWorkflow,
-  WorkflowCleanupError,
   type WorkflowDraft,
   type WorkflowPatch,
+  type WorkflowRunClearOutcome,
 } from "@/lib/db/workflows"
 import {
   createWorkflowSource,
@@ -929,6 +928,8 @@ export async function dispatchCommand(
       return workflowRunList(payload)
     case "workflow_cancel_run":
       return workflowCancelRun(payload)
+    case "workflow_run_delete":
+      return workflowRunDelete(payload)
     case "workflow_schedule_pause":
       return workflowScheduleSet(payload, false)
     case "workflow_schedule_resume":
@@ -2822,9 +2823,14 @@ async function workflowTriggerManual(payload: Record<string, unknown>): Promise<
   // `callerDeviceId` is injected by the Rust RPC layer from the verified
   // verified DPoP device context (ADR-0060) — never trusted from the raw client payload.
   const deviceId = payload.callerDeviceId as string | undefined
+  const { versionId } = payload
+  if (versionId !== undefined && (typeof versionId !== "string" || !versionId)) {
+    throw new Error("workflow_trigger_manual.versionId must be a string")
+  }
   const { triggerPublishedWorkflowRun } = await import("@/lib/workflow/remote/host-commands")
   return triggerPublishedWorkflowRun({
     workflowId,
+    ...(versionId ? { versionId } : {}),
     input: payload.input ?? null,
     triggeredBy: { source: "api", ...(deviceId ? { deviceId } : {}) },
   })
@@ -3353,6 +3359,10 @@ async function workflowCreate(payload: Record<string, unknown>): Promise<{ workf
   return { workflow }
 }
 
+function stringsOf(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((item) => typeof item === "string") ? value : undefined
+}
+
 async function workflowUpdate(payload: Record<string, unknown>): Promise<{ workflow: unknown }> {
   const id = payload.id as string | undefined
   const patch = payload.patch as WorkflowPatch | undefined
@@ -3360,29 +3370,28 @@ async function workflowUpdate(payload: Record<string, unknown>): Promise<{ workf
   if (!patch || typeof patch !== "object") {
     throw new Error("workflow_update.patch is required")
   }
-  const changes = withClearedFields(patch)
-  // Filing and tagging also apply to a read-only row, which a definition write refuses.
-  const placementOnly = Object.keys(changes).every((key) => key === "folderId" || key === "tags")
-  const workflow = placementOnly
-    ? (await organizeWorkflows([id], changes))[0]?.row
-    : await updateWorkflow(id, changes)
+  const { updateWorkflowForClient } = await import("@/lib/workflow/remote/host-commands")
+  const workflow = await updateWorkflowForClient({
+    id,
+    changes: withClearedFields(patch),
+    baseDigests: stringsOf(payload.baseDigests),
+  })
   // Throw on a missing row so the device queue does not treat a no-op save as delivered.
   if (!workflow) throw new Error(`workflow_update: workflow ${id} not found`)
   return { workflow }
 }
 
-async function workflowDelete(payload: Record<string, unknown>): Promise<null> {
+async function workflowDelete(
+  payload: Record<string, unknown>
+): Promise<{ uncleared: string } | null> {
   const id = payload.id as string | undefined
   if (!id) throw new Error("workflow_delete.id is required")
-  try {
-    await deleteWorkflow(id)
-  } catch (error) {
-    // The workflow is gone and offline, which is what the client asked for. A
-    // refusal would tell it the delete failed and have it send the same again.
-    if (!(error instanceof WorkflowCleanupError)) throw error
-    console.warn(`workflow_delete: ${id} left something behind:`, error)
-  }
-  return null
+  const { deleteWorkflowForClient } = await import("@/lib/workflow/remote/host-commands")
+  return deleteWorkflowForClient({
+    id,
+    baseDigests: stringsOf(payload.baseDigests),
+    environments: stringsOf(payload.environments),
+  })
 }
 
 async function workflowPublish(payload: Record<string, unknown>): Promise<unknown> {
@@ -3468,6 +3477,21 @@ async function workflowCancelRun(
   // owning executor → soft-cancel with companion fan-out.
   const { cancelWorkflowRun } = await import("@/lib/workflow/runtime/cancel-run")
   return cancelWorkflowRun(runId, "cancelled via Companion API")
+}
+
+/** Delete finished runs of a workflow: these, or every one. Runs in progress stay. */
+async function workflowRunDelete(
+  payload: Record<string, unknown>
+): Promise<WorkflowRunClearOutcome> {
+  const { workflowId } = payload
+  if (typeof workflowId !== "string" || !workflowId) {
+    throw new Error("workflow_run_delete.workflowId is required")
+  }
+  if (payload.runIds === undefined) return clearTerminalRunsForWorkflow(workflowId)
+  const runIds = stringsOf(payload.runIds)
+  if (!runIds) throw new Error("workflow_run_delete.runIds must be an array of strings")
+  const { deletedIds, skippedActiveIds } = await deleteTerminalWorkflowRuns(workflowId, runIds)
+  return { deletedCount: deletedIds.length, skippedActiveCount: skippedActiveIds.length }
 }
 
 async function workflowScheduleSet(

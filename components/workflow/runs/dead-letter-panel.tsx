@@ -39,7 +39,7 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
   const t = useTranslations("workflowEditor.runs.deadLetter")
   const [limit, setLimit] = useState(DEAD_LETTERS_PAGE)
   const page = useLiveQuery(() => listDeadLetters(workflowId, limit), [workflowId, limit])
-  const { busyRunId, retry } = useRetryRun("workflow-dead-letter")
+  const { busyRunId, unavailable, retry } = useRetryRun("workflow-dead-letter")
 
   if (!page || page.total === 0) return null
   const { rows, total } = page
@@ -86,7 +86,8 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
                   size="sm"
                   variant="outline"
                   className="h-6 px-2 text-[11px]"
-                  disabled={busyRunId !== null}
+                  disabled={busyRunId !== null || unavailable(row) !== undefined}
+                  title={unavailable(row)}
                   onClick={() =>
                     void retry(row, { mode: "failed-step", startStepId: row.error!.nodeId! })
                   }
@@ -101,7 +102,8 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
                 size="sm"
                 variant="outline"
                 className="h-6 px-2 text-[11px]"
-                disabled={busyRunId !== null}
+                disabled={busyRunId !== null || unavailable(row) !== undefined}
+                title={unavailable(row)}
                 onClick={() => void retry(row, { mode: "original-version" })}
                 data-testid={`dead-letter-replay-${row.id}`}
               >

@@ -14,8 +14,13 @@ import { RETRIEVAL_CONTENT_PROTOCOL_VERSION } from "@/lib/sync/handlers/base"
 import { syncWorkflows } from "./workflows"
 
 const pendingIds = new Set<string>()
+// What it does about a refused save is pinned in `host-writes.test.ts`.
+const mockReplace = jest.fn(async (rows: unknown[]) => {
+  await getDb().workflows.bulkPut(rows as WorkflowRow[])
+})
 jest.mock("../remote/host-writes", () => ({
   pendingWorkflowHostWriteIds: jest.fn(async () => new Set(pendingIds)),
+  replaceMirroredWorkflows: (rows: unknown[]) => mockReplace(rows),
 }))
 
 const dbFixture = createDbTestFixture()
@@ -77,6 +82,7 @@ describe("syncWorkflows", () => {
     // The edit on screen survives the older delta; the other row lands.
     expect((await getDb().workflows.get("wf_editing"))?.name).toBe("phone edit")
     expect((await getDb().workflows.get("wf_other"))?.name).toBe("unrelated")
+    expect(mockReplace).toHaveBeenCalledWith([expect.objectContaining({ id: "wf_other" })])
     expect(out.result.applied).toBe(1)
     // The next pull hands the deferred row back instead of moving past it.
     expect(out.result.nextSince).toBe(39)

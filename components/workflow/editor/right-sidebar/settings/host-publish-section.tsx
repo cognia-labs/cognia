@@ -13,7 +13,6 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import { getWorkflow } from "@/lib/db/workflows"
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import { publishWorkflowOnHost } from "@/lib/workflow/remote/host-publish"
 import type {
@@ -40,8 +39,8 @@ export interface HostPublishSectionProps {
     published: WorkflowPublication,
     workflowInterface: WorkflowInterface
   ) => void
-  /** Show the saved workflow in place of what the editor holds. */
-  onReload?: (workflow: VisualWorkflow) => void
+  /** Show the latest saved workflow in place of what the editor holds. */
+  onReload?: () => Promise<void>
   /** The publish gate refused the graph; the host shows where. */
   onPublishBlocked?: () => void
 }
@@ -105,12 +104,6 @@ export function HostPublishSection({
     }
   }
 
-  const reload = () =>
-    run(async () => {
-      const latest = await getWorkflow(savedWorkflow.id)
-      if (latest) onReload?.(latest)
-    })
-
   return (
     <div className="space-y-2" data-testid="workflow-publish-on-host">
       <p className="text-[11px] text-muted-foreground">{t("host.hint")}</p>
@@ -139,7 +132,7 @@ export function HostPublishSection({
         <div role="alert" className="space-y-1.5" data-testid="workflow-publish-conflict">
           <p className="text-[11px] text-destructive">{t("host.changed")}</p>
           {onReload ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void reload()}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(onReload)}>
               {t("reloadLatest")}
             </Button>
           ) : null}

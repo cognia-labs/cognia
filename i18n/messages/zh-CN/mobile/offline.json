@@ -17,6 +17,10 @@
     "discard": "丢弃",
     "discarded": "已丢弃。",
     "empty": "没有待发送的操作。",
+    "hostChanged": {
+      "draft_changed": "此后该工作流已在主机上被修改。请打开对照，然后放弃这一项。",
+      "deletion_scope_changed": "此后该工作流又发布到了其他环境。请重新查看，然后放弃这一项。"
+    },
     "inOrder": "属于某个对话，会与其他消息按顺序发送。",
     "notWithdrawable": "这项操作已无法撤回。",
     "retry": "重试",

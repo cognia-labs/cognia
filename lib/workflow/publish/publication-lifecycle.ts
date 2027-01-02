@@ -11,11 +11,16 @@ import type { Skill } from "@cognia/agent-config-types"
 
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { upsertSkillByCanonicalId, workflowSkillBody } from "@/lib/db/skills"
+import { nextVersionSequence } from "@/lib/db/workflow-deployments"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { derivePublishedInterface } from "@/lib/workflow/definition/published-interface"
 import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
+import {
+  assertDeletionSeen,
+  type WorkflowDeletionScope,
+} from "@/lib/workflow/publish/deletion-impact"
 import { assertWorkflowPublishable } from "@/lib/workflow/publish/publish-validation"
 import {
   evaluateWorkflowPromotionPreflight,
@@ -296,9 +301,9 @@ export async function publishWorkflowLifecycle(
       db.workflowVersions,
       db.workflowDeployments,
       async () => {
-        const [stored, versions, production] = await Promise.all([
+        const [stored, sequence, production] = await Promise.all([
           db.workflows.get(workflowId),
-          db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
+          nextVersionSequence(workflowId, db),
           deploymentOf(localAccountId, workflowId, "production"),
         ])
         if (!stored) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
@@ -307,7 +312,7 @@ export async function publishWorkflowLifecycle(
           workflow: stored,
           workflowInterface: derivePublishedInterface(stored),
           accountId: localAccountId,
-          sequence: (versions.at(-1)?.sequence ?? 0) + 1,
+          sequence,
           createdAt: at,
           ...metadata,
         })
@@ -334,7 +339,8 @@ async function deleteGeneratedSkill(skillId: string): Promise<void> {
  * `undefined` when the workflow has no draft row to write that on.
  */
 export async function unpublishWorkflowLifecycle(
-  workflowId: string
+  workflowId: string,
+  seen: SeenPublication = {}
 ): Promise<DraftRevisionStep | undefined> {
   const localAccountId = getActiveAccountId()
   const db = getDb()
@@ -352,6 +358,7 @@ export async function unpublishWorkflowLifecycle(
           .equals([localAccountId, workflowId, "production"])
           .first(),
       ])
+      assertSeenPublication(workflowId, seen, { production: deployment })
       const draft = stored && nextRevision(stored)
       if (draft) {
         await db.workflows.put({
@@ -387,7 +394,33 @@ export interface PublishWorkflowToStagingResult {
   workflowInterface: WorkflowInterface
 }
 
-export interface PromoteWorkflowVersionOptions {
+/**
+ * What the caller has on screen. A change that somebody decided on for one
+ * state is refused ({@link WorkflowPublicationChangedError}) once it is another.
+ */
+export interface SeenPublication {
+  /** Revision of the production deployment, 0 when there is none. */
+  productionRevision?: number
+  /** The version `staging` selects. */
+  stagingVersionId?: string
+}
+
+function assertSeenPublication(
+  workflowId: string,
+  seen: SeenPublication,
+  now: { production?: WorkflowDeployment; staging?: WorkflowDeployment }
+): void {
+  const { productionRevision, stagingVersionId } = seen
+  if (productionRevision !== undefined && productionRevision !== (now.production?.revision ?? 0)) {
+    throw new WorkflowPublicationChangedError(workflowId)
+  }
+  const staged = now.staging?.status === "active" ? now.staging.versionId : undefined
+  if (stagingVersionId !== undefined && stagingVersionId !== staged) {
+    throw new WorkflowPublicationChangedError(workflowId)
+  }
+}
+
+export interface PromoteWorkflowVersionOptions extends SeenPublication {
   /** The version to promote. Absent: the one `staging` selects. */
   versionId?: string
   /** The draft revision whose promotion gate the caller has on screen. */
@@ -399,14 +432,14 @@ export interface PromoteWorkflowVersionResult extends PublishWorkflowResult {
   preflight: WorkflowPromotionPreflightReport
 }
 
-/** What the checks were run on changed before their verdict could be used. */
-export class WorkflowPromotionStaleError extends Error {
+/** What the change was decided on, or checked against, is no longer there. */
+export class WorkflowPublicationChangedError extends Error {
   constructor(readonly workflowId: string) {
     super(
-      `The candidate, the production version or the promotion gate of workflow ${workflowId} ` +
-        "changed while it was being checked. Nothing was published; check again."
+      `The staging version, the production version or the promotion gate of workflow ` +
+        `${workflowId} changed meanwhile. Nothing was done; look again.`
     )
-    this.name = "WorkflowPromotionStaleError"
+    this.name = "WorkflowPublicationChangedError"
   }
 }
 
@@ -428,9 +461,9 @@ export async function publishWorkflowToStagingLifecycle(
       db.workflowVersions,
       db.workflowDeployments,
       async () => {
-        const [existing, versions, existingStaging] = await Promise.all([
+        const [existing, sequence, existingStaging] = await Promise.all([
           db.workflows.get(workflowId),
-          db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
+          nextVersionSequence(workflowId, db),
           db.workflowDeployments
             .where("[accountId+workflowId+environment]")
             .equals([localAccountId, workflowId, "staging"])
@@ -440,7 +473,6 @@ export async function publishWorkflowToStagingLifecycle(
         assertPublishableDraft(existing, expectedUpdatedAt)
 
         const workflowInterface = derivePublishedInterface(existing)
-        const sequence = (versions.at(-1)?.sequence ?? 0) + 1
         const version = createWorkflowVersion({
           workflow: existing,
           workflowInterface,
@@ -481,7 +513,7 @@ export async function publishWorkflowToStagingLifecycle(
 /** The version a promotion is about, and everything its verdict depends on. */
 async function readPromotionCandidate(
   workflowId: string,
-  { versionId, expectedUpdatedAt }: PromoteWorkflowVersionOptions
+  { versionId, expectedUpdatedAt, ...seen }: PromoteWorkflowVersionOptions
 ) {
   const localAccountId = getActiveAccountId()
   const db = getDb()
@@ -495,6 +527,7 @@ async function readPromotionCandidate(
   if (expectedUpdatedAt !== undefined && stored.updatedAt !== expectedUpdatedAt) {
     throw new WorkflowSaveConflictError(workflowId, expectedUpdatedAt, stored.updatedAt, stored)
   }
+  assertSeenPublication(workflowId, seen, { production, staging })
   const candidateId = versionId ?? (staging?.status === "active" ? staging.versionId : undefined)
   if (!candidateId) {
     throw new Error(`promoteWorkflow: workflow ${workflowId} has no active staging deployment`)
@@ -555,7 +588,7 @@ export async function promoteWorkflowVersionLifecycle(
         const { versionId } = options
         const current = await readPromotionCandidate(workflowId, { versionId })
         if (current.checkedState !== candidate.checkedState) {
-          throw new WorkflowPromotionStaleError(workflowId)
+          throw new WorkflowPublicationChangedError(workflowId)
         }
         return selectProductionVersion({ ...current, at })
       }
@@ -574,7 +607,8 @@ export async function promoteWorkflowVersionLifecycle(
 export async function rollbackWorkflowLifecycle(
   workflowId: string,
   versionId: string,
-  at: number
+  at: number,
+  seen: SeenPublication = {}
 ): Promise<PublishWorkflowResult> {
   const localAccountId = getActiveAccountId()
   const db = getDb()
@@ -592,6 +626,7 @@ export async function rollbackWorkflowLifecycle(
         deploymentOf(localAccountId, workflowId, "production"),
       ])
       if (!stored) throw new Error(`rollbackWorkflow: workflow ${workflowId} not found`)
+      assertSeenPublication(workflowId, seen, { production })
       if (!version || version.workflowId !== workflowId || version.accountId !== localAccountId) {
         throw new Error(
           `rollbackWorkflow: version ${versionId} is not owned by workflow ${workflowId}`
@@ -619,6 +654,8 @@ export interface WorkflowMutationOptions {
    * the stored row's `updatedAt` no longer matches this revision.
    */
   expectedUpdatedAt?: number
+  /** Sees the stored row in the write's transaction; throwing refuses the write. */
+  checkStored?: (stored: VisualWorkflow) => void
   /** Guarantee the committed `updatedAt` strictly advances past `existing.updatedAt`. */
   monotonic?: boolean
 }
@@ -650,6 +687,7 @@ export async function updateWorkflowWithPublication(
         existing
       )
     }
+    options?.checkStored?.(existing)
     const {
       id: _ignoredId,
       createdAt: _ignoredCreatedAt,
@@ -714,14 +752,28 @@ export function replaceWorkflowWithPublication(
  * deployment of each environment, and its Apps, which keep their records but
  * offer no release any more. The versions stay, because a release of another
  * workflow's App may have locked one as a sub-workflow.
+ *
+ * With `seen`, throws `WorkflowDeletionChangedError` and deletes nothing
+ * when that would take away more than the decider was shown.
  */
-export async function deleteWorkflowWithPublication(workflowId: string): Promise<void> {
+export async function deleteWorkflowWithPublication(
+  workflowId: string,
+  { seen }: { seen?: WorkflowDeletionScope } = {}
+): Promise<void> {
   const localAccountId = getActiveAccountId()
   const db = getDb()
   await db.transaction(
     "rw",
-    [db.workflows, db.skills, db.workflowDeployments, db.workflowApps, db.syncTombstones],
+    [
+      db.workflows,
+      db.skills,
+      db.workflowDeployments,
+      db.workflowApps,
+      db.workflowRuns,
+      db.syncTombstones,
+    ],
     async () => {
+      if (seen) await assertDeletionSeen(workflowId, seen)
       const at = Date.now()
       const [deployments, apps] = await Promise.all([
         db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),

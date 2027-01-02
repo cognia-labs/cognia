@@ -22,7 +22,6 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { EditorStore, RunsPanelRequest } from "@/lib/workflow/editor/store"
 import { queryWorkflowRunListPage } from "@/lib/db/workflows"
-import { DEFAULT_RUN_FILTERS } from "@/lib/workflow/runs/run-list-filter"
 import { useRunRecord } from "@/hooks/workflow/use-run-record"
 import { RunStatusPill } from "@/components/workflow/runs/run-status-pill"
 import { RunTimeline } from "@/components/workflow/runs/run-timeline"
@@ -129,11 +128,10 @@ function RunListRail({
   onSelectRun: (runId: string) => void
 }) {
   const t = useTranslations("workflowEditor.runs")
-  const [now] = useState(() => Date.now())
   const [limit, setLimit] = useState(RUNS_PAGE)
   const page = useLiveQuery(
-    () => queryWorkflowRunListPage({ workflowId, filters: DEFAULT_RUN_FILTERS, now, limit }),
-    [workflowId, now, limit]
+    () => queryWorkflowRunListPage({ workflowId, limit }),
+    [workflowId, limit]
   )
 
   if (page === undefined) {

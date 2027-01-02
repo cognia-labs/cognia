@@ -2,6 +2,13 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: jest.fn(() => ({ dispatchWorkflowTriggerFired: jest.fn() })),
 }))
 
+const mockUnsync = jest.fn(async () => undefined)
+jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
+  syncWorkflowTriggers: jest.fn(async () => undefined),
+  unsyncWorkflowTriggers: () => mockUnsync(),
+}))
+
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { appendEvents } from "@/lib/workflow/runtime/event-log"
@@ -15,12 +22,14 @@ import {
   parseWorkflowRunRejection,
   unconfirmedUpstreamOf,
 } from "./run-rejection"
-import { workflowDefinitionDigest } from "./definition"
+import { workflowDefinitionDigest, workflowFieldsDigest } from "./definition"
 import {
+  deleteWorkflowForClient,
   listWorkflowRunEventsPage,
   publishWorkflowDraft,
   startWorkflowPreviewRun,
   triggerPublishedWorkflowRun,
+  updateWorkflowForClient,
   type PublishedWorkflowRunDeps,
   type WorkflowPreviewRunDeps,
 } from "./host-commands"
@@ -109,6 +118,15 @@ describe("startWorkflowPreviewRun", () => {
       })
     )
     expect((deps.runWorkflow as jest.Mock).mock.calls[0][0]).not.toHaveProperty("startStepId")
+  })
+
+  it("runs pinned steps for real for a caller that shows no pins", async () => {
+    const deps = previewDeps()
+    await startWorkflowPreviewRun(
+      { workflowId: "wf_preview", mode: "full", ignorePins: true, triggeredBy },
+      deps
+    )
+    expect(deps.runWorkflow).toHaveBeenCalledWith(expect.objectContaining({ honorPinData: false }))
   })
 
   // "Run this step" used to run whatever had no data, without saying so.
@@ -371,6 +389,22 @@ describe("triggerPublishedWorkflowRun", () => {
     )
   })
 
+  it("names the environment and the version the caller saw", async () => {
+    const deps = publishedDeps({
+      dispatchPlaced: jest.fn(async (input) => {
+        input.onAdmitted?.({ kind: "run", runId: "run_local" })
+        return { kind: "local" as const, runId: "run_local" }
+      }),
+    })
+    await triggerPublishedWorkflowRun(
+      { workflowId: "wf_pub", environment: "staging", versionId: "ver_1", triggeredBy },
+      deps
+    )
+    expect(deps.dispatchPlaced).toHaveBeenCalledWith(
+      expect.objectContaining({ environment: "staging", expectedVersionId: "ver_1" })
+    )
+  })
+
   it("reports a handoff to another Host, not a run id it does not have", async () => {
     const deps = publishedDeps({
       dispatchPlaced: jest.fn(async (input) => {
@@ -507,5 +541,121 @@ describe("publishWorkflowDraft", () => {
       reason: "publish_blocked",
       detail: expect.stringContaining("n_gone"),
     })
+  })
+})
+
+// Reconnecting after days away used to overwrite or delete whatever was there.
+describe("a change a paired client made from what it last saw", () => {
+  const SEEN = workflow({ name: "Seen", description: "Old", folderId: "root", tags: [] })
+  const draftChanged = expect.objectContaining({
+    name: "WorkflowRunRejectedError",
+    reason: "draft_changed",
+  })
+  const stored = () => getDb().workflows.get(SEEN.id)
+  const hostEdit = (changes: Partial<VisualWorkflow>) =>
+    getDb().workflows.put({ ...SEEN, ...changes, updatedAt: 50 })
+
+  beforeEach(async () => {
+    mockUnsync.mockReset().mockResolvedValue(undefined)
+    await getDb().workflows.put(SEEN)
+  })
+
+  it("is applied to that definition, whatever clock stamped it", async () => {
+    await getDb().workflows.put({ ...SEEN, updatedAt: 99 })
+    const baseDigests = [workflowDefinitionDigest(SEEN)]
+    await expect(
+      updateWorkflowForClient({ id: SEEN.id, changes: { name: "Mine" }, baseDigests })
+    ).resolves.toMatchObject({ name: "Mine" })
+  })
+
+  it("is refused on another one, which stays as it is", async () => {
+    await hostEdit({ name: "Theirs" })
+    const mine = { ...SEEN, name: "Mine" }
+    await expect(
+      updateWorkflowForClient({
+        id: SEEN.id,
+        changes: mine,
+        baseDigests: [workflowDefinitionDigest(SEEN)],
+      })
+    ).rejects.toEqual(draftChanged)
+    expect(await stored()).toMatchObject({ name: "Theirs", updatedAt: 50 })
+  })
+
+  it("is applied once more when its answer was lost", async () => {
+    const baseDigests = [workflowFieldsDigest(SEEN, ["name"])]
+    const change = { id: SEEN.id, changes: { name: "Mine" }, baseDigests }
+    await updateWorkflowForClient(change)
+    await expect(updateWorkflowForClient(change)).resolves.toMatchObject({ name: "Mine" })
+  })
+
+  it("is held to the fields it changes, for a rename and for filing", async () => {
+    await hostEdit({ description: "Theirs", tags: ["theirs"] })
+    await expect(
+      updateWorkflowForClient({
+        id: SEEN.id,
+        changes: { name: "Mine" },
+        baseDigests: [workflowFieldsDigest(SEEN, ["name"])],
+      })
+    ).resolves.toMatchObject({ name: "Mine", description: "Theirs" })
+    await expect(
+      updateWorkflowForClient({
+        id: SEEN.id,
+        changes: { tags: ["mine"] },
+        baseDigests: [workflowFieldsDigest(SEEN, ["tags"])],
+      })
+    ).rejects.toEqual(draftChanged)
+    expect((await stored())?.tags).toEqual(["theirs"])
+  })
+
+  it("is taken from a client that does not say, and answers undefined for none", async () => {
+    await hostEdit({ name: "Theirs" })
+    const changes = { name: "Mine" }
+    await expect(updateWorkflowForClient({ id: SEEN.id, changes })).resolves.toMatchObject(changes)
+    await expect(updateWorkflowForClient({ id: "wf_gone", changes })).resolves.toBeUndefined()
+  })
+
+  it("does not delete another definition, or one that is live in more places", async () => {
+    const seen = { baseDigests: [workflowDefinitionDigest(SEEN)], environments: [] }
+    await hostEdit({ name: "Theirs" })
+    await expect(deleteWorkflowForClient({ id: SEEN.id, ...seen })).rejects.toEqual(draftChanged)
+
+    await getDb().workflows.put(SEEN)
+    await getDb().workflowDeployments.put({
+      id: "dep",
+      accountId: getActiveAccountId(),
+      workflowId: SEEN.id,
+      environment: "production",
+      status: "active",
+    } as never)
+    await expect(deleteWorkflowForClient({ id: SEEN.id, ...seen })).rejects.toMatchObject({
+      reason: "deletion_scope_changed",
+    })
+    expect(await stored()).toBeDefined()
+
+    await expect(
+      deleteWorkflowForClient({ id: SEEN.id, ...seen, environments: ["production"] })
+    ).resolves.toBeNull()
+    expect(await stored()).toBeUndefined()
+  })
+
+  it("is deleted whatever it was, when the client does not say what it saw", async () => {
+    await hostEdit({ name: "Theirs" })
+    await expect(deleteWorkflowForClient({ id: SEEN.id })).resolves.toBeNull()
+    expect(await stored()).toBeUndefined()
+  })
+
+  it("says what a delete left behind, and asked again only clears that", async () => {
+    mockUnsync.mockRejectedValueOnce(new Error("daemon unavailable"))
+    const request = {
+      id: SEEN.id,
+      baseDigests: [workflowDefinitionDigest(SEEN)],
+      environments: [],
+    }
+    await expect(deleteWorkflowForClient(request)).resolves.toEqual({
+      uncleared: "daemon unavailable",
+    })
+    expect(await stored()).toBeUndefined()
+    await expect(deleteWorkflowForClient(request)).resolves.toBeNull()
+    expect(mockUnsync).toHaveBeenCalledTimes(2)
   })
 })

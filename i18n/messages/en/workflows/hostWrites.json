@@ -1,0 +1,5 @@
+{
+  "delete-refused": "“{name}” was not deleted. It was changed or published on the host after you chose to delete it. Look at it again first.",
+  "delete-uncleared": "“{name}” was deleted on the host, but some of what it left behind is still there. The host will be asked to clear it again.",
+  "save-refused": "“{name}” was changed on the host while your change was waiting, so yours was not saved there. Open the workflow to compare: a version you saved is kept with it."
+}

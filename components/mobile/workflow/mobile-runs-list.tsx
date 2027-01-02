@@ -12,7 +12,6 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
-import { toast } from "sonner"
 import { Trash2Icon } from "lucide-react"
 
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
@@ -28,9 +27,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { cn } from "@/lib/utils"
-import { clearTerminalRunsForWorkflow, queryWorkflowRunListPage } from "@/lib/db/workflows"
-import { transport } from "@/lib/tauri/transport-instance"
-import { DEFAULT_RUN_FILTERS } from "@/lib/workflow/runs/run-list-filter"
+import { useRunActions } from "@/components/workflow/runs/use-run-actions"
+import { queryWorkflowRunListPage } from "@/lib/db/workflows"
+import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { RunVerticalGantt } from "./run-vertical-gantt"
@@ -46,6 +45,7 @@ export function MobileRunsList({ workflowId }: MobileRunsListProps) {
   const t = useTranslations("mobile.workflow")
   const tList = useTranslations("workflows.runs.list")
   const tStatus = useTranslations("workflows.runs.status")
+  const tActions = useTranslations("workflows.runs.actions")
   const [status, setStatus] = useState<RunStatus | "all">("all")
   // Bind destructive confirmations to the workflow that opened them so route
   // prop changes never clear or cancel a different workflow's runs (ADV-08).
@@ -59,8 +59,7 @@ export function MobileRunsList({ workflowId }: MobileRunsListProps) {
     workflowId,
     count: MOBILE_PAGE_SIZE,
   })
-  // Pin "now" at mount so the date-window boundary stays stable across renders.
-  const [now] = useState(() => Date.now())
+  const { cancelRun, deleteRuns } = useRunActions()
 
   const limit = limitState.workflowId === workflowId ? limitState.count : MOBILE_PAGE_SIZE
   const clearDialogOpen = clearTargetWorkflowId === workflowId
@@ -69,59 +68,27 @@ export function MobileRunsList({ workflowId }: MobileRunsListProps) {
   // Scoped to `workflowId` via `[workflowId+startedAt]` instead of reading
   // every run in the account and filtering in JS (ADV-12).
   const page = useLiveQuery(
-    () =>
-      queryWorkflowRunListPage({
-        workflowId,
-        filters: { ...DEFAULT_RUN_FILTERS, status },
-        now,
-        limit,
-      }),
-    [workflowId, status, now, limit]
+    () => queryWorkflowRunListPage({ workflowId, status, limit }),
+    [workflowId, status, limit]
   )
   const runs = page?.visible ?? []
   const totalForWorkflow = page?.totalForWorkflow ?? 0
   const matchedTotal = page?.matchedTotal ?? 0
 
-  // Remote-cancel an in-flight run on the desktop. The run row's status
-  // flips via the normal sync-down of `workflowRuns`, so no local mutation.
+  // The row's status follows the run, wherever it is, so nothing is written here.
   const handleCancelRun = async () => {
     const run = cancelTarget
     setCancelState(null)
     if (!run) return
     setCancelling(true)
-    try {
-      const result = (await transport.call("workflow_cancel_run", { runId: run.id })) as {
-        cancelled?: boolean
-      } | null
-      if (result?.cancelled) {
-        toast.success(t("cancelRunSuccess"))
-      } else {
-        toast.error(t("cancelRunFailed"))
-      }
-    } catch {
-      // Desktop unreachable — the list keeps rendering the last-synced rows.
-      toast.error(t("cancelRunFailed"))
-    } finally {
-      setCancelling(false)
-    }
+    await cancelRun(run.id, "Cancelled from the run list")
+    setCancelling(false)
   }
 
   const handleClear = async () => {
     const targetWorkflowId = clearTargetWorkflowId
     setClearTargetWorkflowId(null)
-    if (!targetWorkflowId || targetWorkflowId !== workflowId) return
-    try {
-      const outcome = await clearTerminalRunsForWorkflow(targetWorkflowId)
-      if (outcome.deletedCount === 0 && outcome.skippedActiveCount > 0) {
-        toast.error(tList("activeRunDeleteBlocked"))
-      } else if (outcome.skippedActiveCount > 0) {
-        toast.success(tList("activeRunsKept", { count: outcome.skippedActiveCount }))
-      } else {
-        toast.success(tList("deleteSuccess"))
-      }
-    } catch {
-      toast.error(tList("deleteFailed"))
-    }
+    if (targetWorkflowId && targetWorkflowId === workflowId) await deleteRuns(targetWorkflowId)
   }
 
   return (
@@ -219,7 +186,10 @@ export function MobileRunsList({ workflowId }: MobileRunsListProps) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{tList("clearHistory.title")}</AlertDialogTitle>
-            <AlertDialogDescription>{tList("clearHistory.description")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {tList("clearHistory.description")}
+              {workflowWriteAuthority() === "host" ? ` ${tActions("onHost")}` : null}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tList("cancel")}</AlertDialogCancel>

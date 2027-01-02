@@ -26,13 +26,13 @@ import {
 } from "./publish-workflow"
 import { WorkflowPromotionBlockedError } from "./promotion-preflight"
 import { WorkflowPublishBlockedError } from "./publish-validation"
-import { getWorkflowDeployment, listWorkflowVersions } from "@/lib/db/workflow-deployments"
+import { getWorkflowDeployment, listWorkflowVersionPage } from "@/lib/db/workflow-deployments"
 import { deleteWorkflowVersion } from "@/lib/workflow/versioning/version-workbench"
 import {
   deleteWorkflowWithPublication,
   reconcileWorkflowPublications,
   unpublishWorkflowLifecycle,
-  WorkflowPromotionStaleError,
+  WorkflowPublicationChangedError,
   WorkflowSaveConflictError,
 } from "./publication-lifecycle"
 import { WorkflowReadOnlyError } from "@/lib/workflow/definition/read-only"
@@ -732,7 +732,7 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
     mockCredentialStatus.mockResolvedValue([])
     const { id } = await gated()
     await expect(publishWorkflow(id, 100)).rejects.toBeInstanceOf(WorkflowPromotionBlockedError)
-    expect(await listWorkflowVersions(id)).toHaveLength(0)
+    expect((await listWorkflowVersionPage(id, { limit: 1 })).total).toBe(0)
 
     credentialReady()
     const { versionId } = await publishWorkflow(id, 200)
@@ -746,7 +746,48 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
       return [{ id: "wfcred_api0000000000000", origin: "https://api.example.com" }]
     })
     await expect(publishWorkflow(id, 100)).rejects.toBeInstanceOf(WorkflowSaveConflictError)
-    expect(await listWorkflowVersions(id)).toHaveLength(0)
+    expect((await listWorkflowVersionPage(id, { limit: 1 })).total).toBe(0)
+  })
+
+  it("changes production only from the state somebody saw (W06)", async () => {
+    credentialReady()
+    const { id } = await gated()
+    const first = await publishWorkflow(id, 100)
+    const second = await publishWorkflow(id, 200)
+    const seen = { productionRevision: first.deploymentRevision }
+    const changed = WorkflowPublicationChangedError
+
+    await expect(rollbackWorkflow(id, first.versionId, 300, seen)).rejects.toBeInstanceOf(changed)
+    await expect(unpublishWorkflow(id, seen)).rejects.toBeInstanceOf(changed)
+    await expect(
+      promoteWorkflowVersion(id, 300, { versionId: first.versionId, ...seen })
+    ).rejects.toBeInstanceOf(changed)
+    expect(await productionVersion(id)).toBe(second.versionId)
+
+    const now = { productionRevision: second.deploymentRevision }
+    await expect(rollbackWorkflow(id, first.versionId, 300, now)).resolves.toMatchObject({
+      versionId: first.versionId,
+    })
+  })
+
+  it("promotes the staging version somebody saw, or nothing (W06)", async () => {
+    credentialReady()
+    const { id } = await gated()
+    const seen = await publishWorkflowToStaging(id, 100)
+    const next = await publishWorkflowToStaging(id, 200)
+    const promote = (stagingVersionId: string) =>
+      promoteWorkflowVersion(id, 300, { stagingVersionId, productionRevision: 0 })
+
+    await expect(promote(seen.versionId)).rejects.toBeInstanceOf(WorkflowPublicationChangedError)
+    expect(await productionVersion(id)).toBeUndefined()
+
+    // Staged again while the checks ran: their verdict is not for that version.
+    mockCredentialStatus.mockImplementationOnce(async () => {
+      await publishWorkflowToStaging(id, 250)
+      return [{ id: "wfcred_api0000000000000", origin: "https://api.example.com" }]
+    })
+    await expect(promote(next.versionId)).rejects.toBeInstanceOf(WorkflowPublicationChangedError)
+    expect(await productionVersion(id)).toBeUndefined()
   })
 
   it("rolls back only to a version that was in production (WF45)", async () => {
@@ -824,7 +865,7 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
     })
 
     await expect(promoteWorkflowVersion(id, 200)).rejects.toBeInstanceOf(
-      WorkflowPromotionStaleError
+      WorkflowPublicationChangedError
     )
     expect(live).toBeDefined()
     expect(await productionVersion(id)).toBe(live)
