@@ -236,11 +236,11 @@ under the synthetic owner `__host:canvas__` (cap 30/sec, refill 30/sec).
 
 ### Theme (3 — all demoted)
 
-| Hook                    | Status      | Notes                                                                                                |
-| ----------------------- | ----------- | ---------------------------------------------------------------------------------------------------- |
-| `onThemeModeChange`     | **demoted** | Host event source `setTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016.             |
-| `onColorPresetChange`   | **demoted** | Host event source `setColorTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016.        |
-| `onCustomThemeActivate` | **demoted** | Host event source `setActiveCustomTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016. |
+| Hook                    | Status      | Notes                                                                                       |
+| ----------------------- | ----------- | ------------------------------------------------------------------------------------------- |
+| `onThemeModeChange`     | **demoted** | Host event source `setTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016.    |
+| `onColorPresetChange`   | **demoted** | Host event source `chooseTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016. |
+| `onCustomThemeActivate` | **demoted** | Host event source `chooseTheme` lives in `stores/settings/settings-store.ts`. See ADR 0016. |
 
 ### Stream / chat request (5)
 

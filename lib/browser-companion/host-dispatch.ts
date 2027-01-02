@@ -43,6 +43,8 @@ import { stopPairedTurnAdmissions } from "@/lib/work-submission/paired-turn-admi
 import type { HostStateAction } from "@cognia/agent-config-types/host-state"
 import { sessionStateChannel } from "@cognia/agent-config-types/host-state"
 
+import { themePointersFor } from "@/lib/appearance/theme-pointers"
+import { getPluginTheme } from "@cognia/plugin-contract/lib/theme/theme-registry"
 import { buildBrowserCompanionAppearance, capabilityRevisionOf } from "./appearance"
 import {
   BROWSER_COMPANION_HOST_DEVICE,
@@ -247,14 +249,26 @@ async function hostAppearance(preferredMode?: "light" | "dark"): Promise<{
 }> {
   const settings = await getSettings()
   const followsSystem = settings.theme !== "light" && settings.theme !== "dark"
+  // Dark is the fallback only when nobody has said anything better: the
+  // panel's override first, then the Host's explicit choice. A Host set to
+  // "follow the system" used to land here and resolve to dark for everyone,
+  // including people whose system is light.
+  const resolvedTheme = (preferredMode ?? settings.theme) === "light" ? "light" : "dark"
+  const pointers = themePointersFor(
+    {
+      colorTheme: settings.colorTheme ?? "default",
+      activeCustomThemeId: settings.activeCustomThemeId ?? null,
+      activePluginThemeId: settings.activePluginThemeId ?? null,
+      darkModeTheme: settings.darkModeTheme,
+    },
+    resolvedTheme
+  )
   const appearance = buildBrowserCompanionAppearance({
-    colorTheme: settings.colorTheme ?? "default",
-    // Dark is the fallback only when nobody has said anything better: the
-    // panel's override first, then the Host's explicit choice. A Host set to
-    // "follow the system" used to land here and resolve to dark for everyone,
-    // including people whose system is light.
-    resolvedTheme: (preferredMode ?? settings.theme) === "light" ? "light" : "dark",
-    activeCustomThemeId: settings.activeCustomThemeId ?? null,
+    ...pointers,
+    resolvedTheme,
+    pluginTheme: pointers.activePluginThemeId
+      ? (getPluginTheme(pointers.activePluginThemeId) ?? null)
+      : null,
     customThemes: settings.customThemes ?? [],
     accentColor: settings.accentColor,
     a11y: settings.a11y,

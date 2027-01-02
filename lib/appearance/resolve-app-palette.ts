@@ -27,9 +27,14 @@ import { targetRatio } from "@/lib/appearance/contrast-audit"
 import { ensureForegroundContrast } from "@/lib/appearance/ensure-contrast"
 import { highContrastOverride } from "@/lib/appearance/high-contrast-presets"
 import { themeKeyToCssVar } from "@/lib/appearance/css-var"
-import { THEME_COLOR_KEYS, normalizeThemeColors } from "@/lib/appearance/theme-token-catalog"
-import { lighten, luminance, parseHex } from "@/lib/appearance/vscode-theme/color-utils"
+import {
+  THEME_COLOR_KEYS,
+  literalThemeColors,
+  normalizeThemeColors,
+} from "@/lib/appearance/theme-token-catalog"
+import { lighten } from "@/lib/appearance/vscode-theme/color-utils"
 import { resolveActiveThemeColors } from "@/lib/themes"
+import { oklchOf, withAccentColor } from "@/lib/themes/palette-recipe"
 import { DEFAULT_A11Y, type A11ySettings } from "@cognia/plugin-contract/types/appearance/index"
 import type {
   ColorThemePreset,
@@ -113,52 +118,47 @@ export function pluginThemeColors(theme: PluginThemeSnapshot): Partial<ThemeColo
 }
 
 /**
- * Resolve the palette the app is currently painted in.
- *
- * Layering order — deliberately identical to `CustomThemeApplier`, which is the
- * consumer whose output the user actually sees:
- *
- *  1. base — a directly-activated plugin theme, else the preset/custom theme
- *     resolved by `resolveActiveThemeColors` (which also applies the standalone
- *     accent override and derives the sidebar slots);
- *  2. high contrast — when enabled it *replaces* the base entirely;
- *  3. colorblind — patches the signal tokens on top of whichever base won;
- *  4. contrast hardening — nudges any foreground that clashes with its surface
- *     to WCAG AA.
- *
- * Step 4 runs unconditionally here, unlike in `CustomThemeApplier` where the
- * default preset short-circuits to the `globals.css` rules and never reaches it.
- * That is not a divergence: the short-circuit is a DOM-write optimisation, and
- * hardening a palette that already passes AA is a no-op. Non-DOM consumers
- * (native shell, Pro IDE) have no stylesheet to defer to and need concrete
- * values for every token, always.
+ * What the page shows for a plugin theme before any accent or accessibility
+ * layer: its own colours, and the stylesheet's for whatever it left out.
  */
-/**
- * Lift dark-mode `card` and `popover` tokens off `background` when a stored
- * custom or imported theme paints them identically (e.g. legacy Night Owl
- * saves where `panel.background === editor.background === #011627`). Dark
- * mode uses borderless cards with `--card-shadow: none`, so a collapsed
- * surface makes every Card disappear into the canvas.
- */
-function ensureDarkSurfaceSeparation(colors: ResolvedThemeColors): ResolvedThemeColors {
-  const bgRgb = parseHex(colors.background)
-  if (!bgRgb) return colors
-  const bgLum = luminance(bgRgb)
-  const collapses = (candidate: string): boolean => {
-    const rgb = parseHex(candidate)
-    if (!rgb) return false
-    return Math.abs(luminance(rgb) - bgLum) < 0.01
-  }
-  const liftCard = collapses(colors.card)
-  const liftPopover = collapses(colors.popover)
-  if (!liftCard && !liftPopover) return colors
-  return {
-    ...colors,
-    ...(liftCard ? { card: lighten(colors.background, 0.045) } : {}),
-    ...(liftPopover ? { popover: lighten(colors.background, 0.06) } : {}),
-  }
+export function pluginThemeBase(
+  theme: PluginThemeSnapshot,
+  variant: "light" | "dark"
+): ThemeColors {
+  return { ...literalThemeColors(variant), ...pluginThemeColors(theme) }
 }
 
+/** Less OKLab lightness than this between two dark surfaces reads as one surface. */
+const MIN_SURFACE_STEP = 0.02
+
+/**
+ * Lift dark-mode `card` and `popover` off `background` when a saved or imported
+ * theme paints them the same (older Night Owl imports have
+ * `panel.background === editor.background`). Dark mode has no card shadow, so
+ * without a step every card disappears into the page.
+ */
+function ensureDarkSurfaceSeparation(colors: ResolvedThemeColors): ResolvedThemeColors {
+  const page = oklchOf(colors.background).l
+  const lift = (surface: string, amount: number) =>
+    Math.abs(oklchOf(surface).l - page) < MIN_SURFACE_STEP
+      ? lighten(colors.background, amount)
+      : surface
+  return { ...colors, card: lift(colors.card, 0.045), popover: lift(colors.popover, 0.06) }
+}
+
+/**
+ * Resolve the palette the app is painted in.
+ *
+ *  1. base: a registered plugin theme over the stylesheet defaults, else the
+ *     saved or shipped theme from `resolveActiveThemeColors`; the accent colour
+ *     goes on top of either;
+ *  2. high contrast, when on, replaces the base;
+ *  3. colorblind patches the signal tokens;
+ *  4. contrast hardening nudges any foreground that clashes with its surface.
+ *
+ * `CustomThemeApplier` writes exactly this to the page, except that it leaves
+ * the untouched default palette to the stylesheet.
+ */
 export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
   const variant: "light" | "dark" = input.resolvedTheme === "light" ? "light" : "dark"
   const highContrast = input.a11y?.highContrast ?? "off"
@@ -172,22 +172,15 @@ export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
     source = "high-contrast"
     colors = hcOverride
   } else {
-    const resolved = resolveActiveThemeColors({
-      colorTheme: input.colorTheme,
-      resolvedTheme: variant,
-      activeCustomThemeId: input.activeCustomThemeId,
-      customThemes: input.customThemes,
-      accentColor: input.accentColor,
-    })
     if (input.pluginTheme) {
-      // A plugin theme out-specifies the preset/custom cascade in the DOM (its
-      // `<style>` block wins and `CustomThemeApplier` stands down), so it wins
-      // here too. Merged over the resolved baseline rather than used alone: a
-      // `cssVariables` theme may declare only a handful of tokens, and the rest
-      // must still resolve to something coherent.
       source = "plugin"
-      colors = { ...resolved.colors, ...pluginThemeColors(input.pluginTheme) }
+      colors = withAccentColor(
+        pluginThemeBase(input.pluginTheme, variant),
+        input.accentColor,
+        variant
+      )
     } else {
+      const resolved = resolveActiveThemeColors({ ...input, resolvedTheme: variant })
       source = resolved.themeSource
       colors = resolved.colors
     }
@@ -204,7 +197,7 @@ export function resolveAppPalette(input: AppPaletteInput): ResolvedAppPalette {
   // high-contrast replacement or a colorblind patch, not the theme underneath.
   const normalizedColors = normalizeThemeColors(colors, variant)
   const resolvedColors =
-    variant === "dark" && !hcOverride
+    variant === "dark" && source === "custom"
       ? ensureDarkSurfaceSeparation(normalizedColors)
       : normalizedColors
   const wcagTarget = input.a11y?.wcagTarget ?? DEFAULT_A11Y.wcagTarget

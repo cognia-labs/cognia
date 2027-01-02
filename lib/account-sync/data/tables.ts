@@ -53,8 +53,9 @@ import type { SyncedTableName } from "./types"
  *    `promptPresets`, `promptOverrides`, `chatTemplates`) and unlocked
  *    `projectId` / `folderId` / `activePresetId` foreign keys + project memories.
  * 5: a preset's `providerId`.
+ * 6: a theme of its own for dark mode (`darkModeTheme`).
  */
-export const SYNC_SCHEMA_VERSION = 5
+export const SYNC_SCHEMA_VERSION = 6
 
 /**
  * The first sync schema whose every build applies the field. A field added
@@ -63,7 +64,7 @@ export const SYNC_SCHEMA_VERSION = 5
  * field once a build with it may be on someone's device: that build would take
  * the op and lose the field.
  */
-export type SyncedSince = 1 | 2 | 3 | 4 | typeof SYNC_SCHEMA_VERSION
+export type SyncedSince = 1 | 2 | 3 | 4 | 5 | typeof SYNC_SCHEMA_VERSION
 
 /**
  * A number: the field syncs, since that schema. `key`: the row id, carried as
@@ -583,6 +584,7 @@ const SETTINGS_SINCE = {
   customThemes: 1,
   activeCustomThemeId: 1,
   activePluginThemeId: 1,
+  darkModeTheme: 6,
   accentColor: 1,
   defaultProvider: 5,
   surfaceSkillsEnabled: 1,

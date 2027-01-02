@@ -12,19 +12,22 @@
  */
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { resolveActiveThemeColors } from "@/lib/themes"
 import { getPluginTheme } from "@/lib/theme/theme-registry"
 import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
 import { createApiGuardedAPI } from "@/lib/plugin/api/api-permission-gate"
 import { readAppliedThemeTokens } from "@/lib/plugin/api/theme-tokens"
+import { resolveAppPalette } from "../resolve-app-palette"
+import { themePointersFor } from "../theme-pointers"
 import { themeColorCssVar } from "./themes-bridge"
-import type {
-  PluginThemeAPI,
-  ThemeMode,
-  ColorThemePreset,
-  ThemeColors,
-  CustomTheme,
-  ThemeState,
+import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
+import {
+  COLOR_THEME_PRESETS,
+  type PluginThemeAPI,
+  type ThemeMode,
+  type ColorThemePreset,
+  type ThemeColors,
+  type CustomTheme,
+  type ThemeState,
 } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /**
@@ -59,80 +62,62 @@ function getResolvedMode(mode: ThemeMode): "light" | "dark" {
   return mode
 }
 
+/** The theme pointers that hold in the mode on screen. */
+function pointersFor(state: ReturnType<typeof useSettingsStore.getState>) {
+  const resolvedMode = getResolvedMode(state.theme)
+  return { resolvedMode, ...themePointersFor(state, resolvedMode) }
+}
+
 function getThemeState(): ThemeState {
   const store = useSettingsStore.getState()
-  const mode = store.theme
-  const resolvedMode = getResolvedMode(mode)
-  const colorPreset = store.colorTheme
-  const customThemeId = store.activeCustomThemeId
-  const activePluginThemeId = store.activePluginThemeId
-  const activeThemePackId = store.settings?.activeThemePackId ?? null
-  const activeCustomTheme = customThemeId
-    ? store.customThemes.find((theme) => theme.id === customThemeId)
-    : null
-  const activeThemeSourcePluginId =
-    activeCustomTheme?.sourcePluginId ?? activeCustomTheme?.ownerPluginId ?? null
-
-  // A directly-activated plugin theme wins — reflect its palette so plugins
-  // reading `getColors()` see what's actually painted.
-  // Motion / density / typography / radius are read off the applied CSS rather
-  // than the settings store: they can be set by a level, a theme pack or a
-  // plugin-contributed density preset, and only the computed value says which
-  // won. Shared by both return paths below.
-  const applied = readAppliedThemeTokens()
-
-  if (activePluginThemeId) {
-    const pluginTheme = getPluginTheme(activePluginThemeId)
-    if (pluginTheme?.colors) {
-      return {
-        mode,
-        resolvedMode,
-        colorPreset,
-        customThemeId: null,
-        activePluginThemeId,
-        activeThemePackId,
-        activeThemeSourcePluginId: pluginTheme.pluginId ?? null,
-        colors: pluginTheme.colors,
-        themeSource: "plugin",
-        ...applied,
-      }
-    }
-  }
-
-  const resolved = resolveActiveThemeColors({
-    colorTheme: colorPreset,
-    resolvedTheme: resolvedMode,
-    activeCustomThemeId: customThemeId,
+  const pointers = pointersFor(store)
+  const customTheme = pointers.activeCustomThemeId
+    ? store.customThemes.find((theme) => theme.id === pointers.activeCustomThemeId)
+    : undefined
+  const pluginTheme = pointers.activePluginThemeId
+    ? getPluginTheme(pointers.activePluginThemeId)
+    : undefined
+  // The same layering the page is painted with, minus accessibility: plugins
+  // ask what the theme is, not what a high-contrast user sees.
+  const palette = resolveAppPalette({
+    ...pointers,
+    resolvedTheme: pointers.resolvedMode,
     customThemes: store.customThemes,
     accentColor: store.accentColor,
+    a11y: { ...DEFAULT_A11Y, wcagTarget: "off" },
+    pluginTheme,
   })
 
   return {
-    mode,
-    resolvedMode,
-    colorPreset,
-    customThemeId,
-    activePluginThemeId: activePluginThemeId ?? null,
-    activeThemePackId,
-    activeThemeSourcePluginId,
-    colors: resolved.colors as ThemeColors,
-    themeSource: resolved.themeSource,
-    ...applied,
+    mode: store.theme,
+    resolvedMode: pointers.resolvedMode,
+    colorPreset: pointers.colorTheme,
+    customThemeId: pointers.activeCustomThemeId,
+    activePluginThemeId: pointers.activePluginThemeId,
+    activeThemePackId: store.settings?.activeThemePackId ?? null,
+    activeThemeSourcePluginId:
+      pluginTheme?.pluginId ?? customTheme?.sourcePluginId ?? customTheme?.ownerPluginId ?? null,
+    colors: palette.colors,
+    themeSource: pluginTheme ? "plugin" : customTheme ? "custom" : "preset",
+    // Motion / density / typography / radius are read off the applied CSS rather
+    // than the settings store: they can be set by a level, a theme pack or a
+    // plugin-contributed density preset, and only the computed value says which
+    // won.
+    ...readAppliedThemeTokens(),
   }
 }
 
 function createThemeChangeKey(state = useSettingsStore.getState()): string {
-  const activeCustomTheme = state.activeCustomThemeId
-    ? state.customThemes.find((theme) => theme.id === state.activeCustomThemeId)
+  const pointers = pointersFor(state)
+  const activeCustomTheme = pointers.activeCustomThemeId
+    ? state.customThemes.find((theme) => theme.id === pointers.activeCustomThemeId)
     : null
   const applied = readAppliedThemeTokens()
 
   return JSON.stringify({
     mode: state.theme,
-    colorTheme: state.colorTheme,
+    ...pointers,
     accentColor: state.accentColor,
-    customThemeId: state.activeCustomThemeId,
-    activePluginThemeId: state.activePluginThemeId,
     activeThemePackId: state.settings?.activeThemePackId ?? null,
     activeCustomTheme,
     density: applied.density,
@@ -164,16 +149,16 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
     },
 
     getColorPreset: () => {
-      return useSettingsStore.getState().colorTheme
+      return pointersFor(useSettingsStore.getState()).colorTheme
     },
 
     setColorPreset: (preset: ColorThemePreset) => {
-      useSettingsStore.getState().setColorTheme(preset)
+      useSettingsStore.getState().chooseTheme({ kind: "preset", id: preset })
       logger.info(`Set color preset: ${preset}`)
     },
 
     getAvailablePresets: (): ColorThemePreset[] => {
-      return ["default", "ocean", "forest", "sunset", "lavender", "rose", "slate", "amber"]
+      return [...COLOR_THEME_PRESETS]
     },
 
     getColors: (): ThemeColors => {
@@ -233,13 +218,15 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
 
     activateCustomTheme: (id: string) => {
       const store = useSettingsStore.getState()
-      store.setActiveCustomTheme(id)
+      store.chooseTheme({ kind: "custom", id })
       logger.info(`Activated custom theme: ${id}`)
     },
 
     activateRegisteredTheme: (themeId: string | null) => {
       const store = useSettingsStore.getState()
-      store.setActivePluginTheme(themeId)
+      store.chooseTheme(
+        themeId ? { kind: "plugin", id: themeId } : { kind: "preset", id: store.colorTheme }
+      )
       logger.info(`Activated registered plugin theme: ${themeId ?? "<none>"}`)
     },
 
@@ -342,8 +329,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
 /**
  * Plugin-disable hook — delete every `CustomTheme` row this plugin created
  * through `ctx.theme.registerCustomTheme`. The store's `deleteCustomTheme`
- * already nulls `activeCustomThemeId` when the deleted row was active, so
- * the UI falls back to the default preset automatically. Idempotent: a
+ * also lets go of the row in whichever mode used it. Idempotent: a
  * second call for the same plugin is a no-op.
  */
 export function clearCustomThemesForPluginContext(pluginId: string): void {
@@ -371,11 +357,13 @@ export function clearCustomThemesForPluginContext(pluginId: string): void {
     scopedColorCleanupsByPlugin.delete(pluginId)
   }
 
-  // If this plugin's directly-activated theme is live, clear it so the UI
-  // falls back to the preset instead of holding a dangling registry id.
-  const active = store.activePluginThemeId
-  if (active && active.startsWith(`${pluginId}.`)) {
-    store.setActivePluginTheme(null)
+  // A theme this plugin contributed may be on in either mode. Drop it so that
+  // mode falls back to a shipped palette instead of holding a dangling id.
+  for (const mode of ["light", "dark"] as const) {
+    const { activePluginThemeId } = themePointersFor(useSettingsStore.getState(), mode)
+    if (activePluginThemeId?.startsWith(`${pluginId}.`)) {
+      store.dropTheme({ kind: "plugin", id: activePluginThemeId })
+    }
   }
 }
 

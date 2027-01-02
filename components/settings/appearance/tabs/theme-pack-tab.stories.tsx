@@ -5,9 +5,7 @@ import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
 
-// Appearance → Theme pack tab: one-click bundles that set wallpaper + theme
-// together. Reads the settings store and drives setActiveWallpaper /
-// setActiveCustomTheme on apply.
+// Bundles that set a wallpaper, a palette and more in one click.
 const meta = {
   title: "Settings/Appearance/Tabs/ThemePackTab",
   component: ThemePackTab,

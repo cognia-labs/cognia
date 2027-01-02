@@ -23,7 +23,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { sanitizeUserCss } from "@/lib/appearance"
 import type { CustomCssScope } from "@cognia/plugin-contract/types/appearance/index"
 import { MonacoLinkCard } from "../components/monaco-link-card"
-import { useAppearanceDirtyGuard } from "../preview-draft-context"
+import { useUnsavedEdits } from "../unsaved-edits"
 
 export function AdvancedTab() {
   const t = useTranslations("settings.appearance.advanced")
@@ -50,7 +50,7 @@ export function AdvancedTab() {
     setDraft(persistedCss)
   }
 
-  useAppearanceDirtyGuard("advanced", draft !== persistedCss)
+  useUnsavedEdits("advanced", draft !== persistedCss)
 
   const handleSave = async () => {
     const sanitized = sanitizeUserCss(draft)

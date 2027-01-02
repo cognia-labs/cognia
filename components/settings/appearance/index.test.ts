@@ -1,17 +1,7 @@
-// Smoke test: the barrel export is the public surface for the appearance
-// section. If any of these names disappear, downstream consumers (settings
-// shell, storybook, tests) break loudly.
+// What the settings shell and the phone page import.
 
 import * as appearance from "./index"
 
-describe("components/settings/appearance barrel", () => {
-  it("re-exports the section + every tab", () => {
-    expect(appearance.AppearanceSection).toBeDefined()
-    expect(appearance.ThemeTab).toBeDefined()
-    expect(appearance.TypographyTab).toBeDefined()
-    expect(appearance.WallpaperTab).toBeDefined()
-    expect(appearance.CustomThemeTab).toBeDefined()
-    expect(appearance.VscodeImportTab).toBeDefined()
-    expect(appearance.AdvancedTab).toBeDefined()
-  })
+it("exports the section and the file menu, and nothing else", () => {
+  expect(Object.keys(appearance).sort()).toEqual(["AppearanceConfigMenu", "AppearanceSection"])
 })

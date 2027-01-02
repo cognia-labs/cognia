@@ -3,8 +3,21 @@ import {
   evaluateReadability,
   isColorParsable,
   rgbRelativeLuminance,
+  shortColorNotation,
   wcagContrast,
 } from "./contrast"
+
+describe("shortColorNotation", () => {
+  it.each([
+    ["oklch(1 0 0)", "#ffffff"],
+    ["#abc", "#aabbcc"],
+    // Hex here has no alpha, and a colour nobody can read is the user's to fix.
+    ["oklch(1 0 0 / 10%)", "oklch(1 0 0 / 10%)"],
+    ["color-mix(in oklab, red, blue)", "color-mix(in oklab, red, blue)"],
+  ])("writes %s as %s", (color, short) => {
+    expect(shortColorNotation(color)).toBe(short)
+  })
+})
 
 describe("rgbRelativeLuminance", () => {
   it("spans 0 for black to 1 for white", () => {

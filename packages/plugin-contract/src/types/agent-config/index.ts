@@ -6131,9 +6131,16 @@ export interface AppSettings {
    */
   activePluginThemeId?: string | null
   /**
-   * Standalone accent color override (hex or oklch). Retints primary / accent
-   * / ring on top of the active preset or custom theme without opening the
-   * full custom-theme editor. Null / undefined uses the theme's own accents.
+   * The theme dark mode uses when it has its own. `colorTheme`,
+   * `activeCustomThemeId` and `activePluginThemeId` then speak for light mode
+   * only; null or absent means they cover both modes.
+   */
+  darkModeTheme?: import("@cognia/plugin-contract/types/plugin/plugin").ThemeChoice | null
+  /**
+   * Standalone accent color (hex or oklch) on top of whichever theme is on.
+   * Recolors buttons, links, focus rings and the first chart series, tuned for
+   * each mode; surfaces and hover fills stay. Null / undefined uses the theme's
+   * own colors.
    */
   accentColor?: string | null
 

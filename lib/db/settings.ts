@@ -694,8 +694,8 @@ function mergeBuiltinTools(stored: BuiltinToolsConfig | undefined): BuiltinTools
 // at the DB layer (getSettings → merge → put), so two concurrent invocations
 // would each `getSettings()` against the same persisted row and the second
 // `put` would clobber the first's patch. That race wiped customThemes in
-// production when createCustomTheme + setActiveCustomTheme fired together —
-// the fire-and-forget setActiveCustomTheme save read stale state and
+// production when createCustomTheme + chooseTheme fired together —
+// the fire-and-forget chooseTheme save read stale state and
 // overwrote the new theme row. Chaining onto a single tail Promise gives
 // us a strict per-process write order without needing a mutex library.
 let saveQueue: Promise<unknown> = Promise.resolve()

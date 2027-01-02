@@ -8,9 +8,9 @@ import { useEffect, useState, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useSettingsStore } from "@/stores/settings"
@@ -99,9 +99,9 @@ export function ThemePackTab() {
         const isActive = activeThemePackId === canonicalPackId || activeThemePackId === pack.id
 
         return (
-          <Card
+          <Surface
             key={`${pack.pluginId}.${pack.id}`}
-            className="flex min-w-0 flex-col overflow-hidden"
+            className="flex min-w-0 flex-col overflow-hidden rounded-lg border"
           >
             {preview && (
               <div className="relative aspect-[16/7] overflow-hidden border-b bg-muted">
@@ -128,9 +128,7 @@ export function ThemePackTab() {
                   )}
                 </div>
                 {pack.pluginName && (
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                    {pack.pluginName}
-                  </p>
+                  <p className="text-[11px] text-muted-foreground">{pack.pluginName}</p>
                 )}
                 {pack.description && (
                   <p className="text-xs text-muted-foreground">{pack.description}</p>
@@ -138,6 +136,7 @@ export function ThemePackTab() {
               </div>
               <Button
                 size="sm"
+                variant="secondary"
                 className="mt-auto self-start"
                 disabled={applying}
                 onClick={() => void onApply(pack)}
@@ -146,7 +145,7 @@ export function ThemePackTab() {
                 {t("apply")}
               </Button>
             </div>
-          </Card>
+          </Surface>
         )
       })}
     </div>
@@ -154,10 +153,7 @@ export function ThemePackTab() {
 
   return (
     <div className="space-y-5">
-      <div className="space-y-1">
-        <Label className="text-sm">{t("title")}</Label>
-        <p className="text-xs text-muted-foreground">{t("description")}</p>
-      </div>
+      <p className="text-xs text-muted-foreground">{t("description")}</p>
 
       {BUILTIN_THEME_PACKS.length > 0 ? (
         <div className="space-y-2">
@@ -169,7 +165,7 @@ export function ThemePackTab() {
       <div className="space-y-2">
         <Label className="text-xs text-muted-foreground">{t("pluginSection")}</Label>
         {packs.length === 0 ? (
-          <p className="text-xs italic text-muted-foreground">{t("empty")}</p>
+          <p className="text-xs text-muted-foreground">{t("empty")}</p>
         ) : (
           renderPackGrid(packs)
         )}

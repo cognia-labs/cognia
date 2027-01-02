@@ -43,7 +43,7 @@ const ROUTES = [
   "/agent-teams",
   "/devices",
   "/source-control",
-  "/settings?section=appearance&appearanceTab=theme",
+  "/settings?section=appearance&appearanceTab=palette",
   "/settings?section=agent-runtime",
   "/settings?section=account",
 ]

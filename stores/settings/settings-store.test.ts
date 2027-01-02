@@ -2538,24 +2538,65 @@ describe("appearance setters", () => {
     })
   })
 
-  it("setActivePluginTheme sets the plugin pointer, nulls the custom one, and emits", () => {
+  it("chooseTheme points at one theme, drops the others and emits what it wrote", () => {
     useSettingsStore.setState({ settings: baseSettings({ activeCustomThemeId: "ct-1" }) })
     dbSettings.saveSettings.mockResolvedValue(baseSettings())
     act(() => {
-      useSettingsStore.getState().setActivePluginTheme("demo.neon")
+      useSettingsStore.getState().chooseTheme({ kind: "plugin", id: "demo.neon" })
     })
-    const s = useSettingsStore.getState()
-    expect(s.settings?.activePluginThemeId).toBe("demo.neon")
-    expect(s.settings?.activeCustomThemeId).toBeNull()
-    // Flat projection kept in sync by the `set` wrapper.
-    expect(s.activePluginThemeId).toBe("demo.neon")
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
+    const patch = {
+      colorTheme: "default",
       activePluginThemeId: "demo.neon",
       activeCustomThemeId: null,
       activeThemePackId: null,
+    }
+    const s = useSettingsStore.getState()
+    expect(s.settings).toMatchObject(patch)
+    // Flat projection kept in sync by the `set` wrapper.
+    expect(s.activePluginThemeId).toBe("demo.neon")
+    expect(dbSettings.saveSettings).toHaveBeenCalledWith(patch)
+    expect(mockedEmit).toHaveBeenCalledWith(messageBus.SystemEvents.THEME_CHANGED, patch)
+  })
+
+  it("chooseTheme for one mode leaves the other as it was", () => {
+    const nord = { kind: "preset", id: "nord" } as const
+    useSettingsStore.setState({ settings: baseSettings({ activeCustomThemeId: "ct-1" }) })
+    dbSettings.saveSettings.mockResolvedValue(baseSettings())
+    act(() => useSettingsStore.getState().chooseTheme(nord, "dark"))
+    expect(useSettingsStore.getState()).toMatchObject({
+      activeCustomThemeId: "ct-1",
+      darkModeTheme: nord,
     })
-    expect(mockedEmit).toHaveBeenCalledWith(messageBus.SystemEvents.THEME_CHANGED, {
-      activePluginThemeId: "demo.neon",
+    act(() => useSettingsStore.getState().chooseTheme({ kind: "preset", id: "ocean" }, "light"))
+    expect(useSettingsStore.getState()).toMatchObject({
+      colorTheme: "ocean",
+      activeCustomThemeId: null,
+      darkModeTheme: nord,
+    })
+    act(() => useSettingsStore.getState().chooseTheme({ kind: "preset", id: "moss" }))
+    expect(useSettingsStore.getState()).toMatchObject({ colorTheme: "moss", darkModeTheme: null })
+  })
+
+  it("dropTheme and deleteCustomTheme clear a theme from whichever mode had it", () => {
+    const mine = { kind: "custom", id: "ct-1" } as const
+    const row = { id: "ct-1", name: "Mine" }
+    const state = () => useSettingsStore.getState()
+    dbSettings.saveSettings.mockResolvedValue(baseSettings())
+
+    useSettingsStore.setState({ settings: baseSettings({ darkModeTheme: mine }) })
+    act(() => state().dropTheme({ kind: "plugin", id: "ct-1" }))
+    expect(state().darkModeTheme).toEqual(mine)
+    expect(dbSettings.saveSettings).not.toHaveBeenCalled()
+    act(() => state().dropTheme(mine))
+    expect(state().darkModeTheme).toEqual({ kind: "preset", id: "default" })
+
+    useSettingsStore.setState({
+      settings: baseSettings({ customThemes: [row], darkModeTheme: mine, colorTheme: "ocean" }),
+    })
+    act(() => state().deleteCustomTheme("ct-1"))
+    expect(state()).toMatchObject({
+      customThemes: [],
+      darkModeTheme: { kind: "preset", id: "ocean" },
     })
   })
 
@@ -2579,17 +2620,6 @@ describe("appearance setters", () => {
       await useSettingsStore.getState().setAccentColor(null)
     })
     expect(useSettingsStore.getState().accentColor).toBeNull()
-  })
-
-  it("setActiveCustomTheme nulls a live plugin theme pointer (mutual exclusion)", () => {
-    useSettingsStore.setState({ settings: baseSettings({ activePluginThemeId: "demo.neon" }) })
-    dbSettings.saveSettings.mockResolvedValue(baseSettings())
-    act(() => {
-      useSettingsStore.getState().setActiveCustomTheme("ct-1")
-    })
-    const s = useSettingsStore.getState()
-    expect(s.settings?.activeCustomThemeId).toBe("ct-1")
-    expect(s.settings?.activePluginThemeId).toBeNull()
   })
 
   it("addWallpaper ignores duplicates by id", async () => {
@@ -3086,15 +3116,6 @@ describe("plugin-facing setters emit on the message bus", () => {
     })
   })
 
-  it("setColorTheme emits THEME_CHANGED with the preset", async () => {
-    await act(async () => {
-      await useSettingsStore.getState().setColorTheme("ocean" as never)
-    })
-    expect(mockedEmit).toHaveBeenCalledWith(messageBus.SystemEvents.THEME_CHANGED, {
-      colorTheme: "ocean",
-    })
-  })
-
   it("setLanguage emits SETTINGS_CHANGED", async () => {
     await act(async () => {
       await useSettingsStore.getState().setLanguage("zh-CN" as never)
@@ -3279,7 +3300,7 @@ describe("flat field reference stability", () => {
         name: "Generated",
         baseVariant: "dark",
       })
-      useSettingsStore.getState().setActiveCustomTheme(id)
+      useSettingsStore.getState().chooseTheme({ kind: "custom", id })
     })
 
     const state = useSettingsStore.getState()

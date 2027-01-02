@@ -296,19 +296,21 @@ describe("pickKnownTokens", () => {
 })
 
 /**
- * `tokenT(key)` and `` t(`groups.${key}`) `` are dynamic lookups, so
+ * `` t(`tokens.${key}`) `` and `` t(`tokenGroups.${key}`) `` are dynamic lookups, so
  * `pnpm lint:i18n` cannot see them: a token with no label renders its raw key
  * and nothing fails. This is the guard. It reads the split sources under
  * `i18n/messages/**` — the actual authoring surface — not the generated bundle.
  */
 describe("i18n coverage", () => {
-  const load = (locale: string) =>
-    JSON.parse(
+  const load = (locale: string) => {
+    const { tokens, tokenGroups: groups } = JSON.parse(
       readFileSync(
         join(__dirname, "..", "..", "i18n", "messages", locale, "settings", "appearance.json"),
         "utf8"
       )
-    ).customTheme as { tokens: Record<string, unknown>; groups: Record<string, unknown> }
+    ).palettes as Record<"tokens" | "tokenGroups", Record<string, unknown>>
+    return { tokens, groups }
+  }
 
   const LOCALES = ["en", "zh-CN"]
 
@@ -326,10 +328,7 @@ describe("i18n coverage", () => {
 
   it.each(LOCALES)("%s carries no label for a token that no longer exists", (locale) => {
     const { tokens, groups } = load(locale)
-    // `aria` is the nested { hex, swatch } sub-object the rows use.
-    const stray = Object.keys(tokens).filter(
-      (key) => key !== "aria" && !THEME_COLOR_KEYS.includes(key as never)
-    )
+    const stray = Object.keys(tokens).filter((key) => !THEME_COLOR_KEYS.includes(key as never))
     expect(stray).toEqual([])
     expect(Object.keys(groups).sort()).toEqual([...THEME_TOKEN_GROUP_KEYS].sort())
   })

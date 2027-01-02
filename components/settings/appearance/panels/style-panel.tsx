@@ -12,7 +12,7 @@ import { RotateCcwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { SegmentedControl } from "@/components/settings/common/segmented-control"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_RADIUS, type RadiusSettings } from "@cognia/plugin-contract/types/appearance/index"
 import {
@@ -45,21 +45,16 @@ export function StylePanel() {
           <Label className="text-sm">{tIcons("label")}</Label>
           <p className="text-[11px] text-muted-foreground">{tIcons("hint")}</p>
         </div>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
+        <SegmentedControl
+          variant="track"
           aria-label={tIcons("label")}
           value={settings?.settingsIconStyle ?? "anime"}
-          onValueChange={(value) => {
-            if (value === "ordinary" || value === "anime") {
-              void save({ settingsIconStyle: value })
-            }
-          }}
-        >
-          <ToggleGroupItem value="ordinary">{tIcons("ordinary")}</ToggleGroupItem>
-          <ToggleGroupItem value="anime">{tIcons("anime")}</ToggleGroupItem>
-        </ToggleGroup>
+          onValueChange={(settingsIconStyle) => void save({ settingsIconStyle })}
+          options={(["ordinary", "anime"] as const).map((value) => ({
+            value,
+            label: tIcons(value),
+          }))}
+        />
       </section>
 
       <section className="space-y-3">

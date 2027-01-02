@@ -22,10 +22,6 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// With the description blurb (tab surface).
-export const WithDescription: Story = {}
-
-// Without the blurb (the dialog surface passes showDescription=false).
-export const NoDescription: Story = {
-  args: { showDescription: false, onComplete: fn() },
+export const Idle: Story = {
+  args: { onComplete: fn() },
 }

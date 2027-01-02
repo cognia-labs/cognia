@@ -42,7 +42,17 @@ import {
 } from "@cognia/agent-config-types"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
-import type { ColorThemePreset, CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  ColorThemePreset,
+  CustomTheme,
+  ThemeChoice,
+} from "@cognia/plugin-contract/types/plugin/plugin"
+import {
+  dropTheme,
+  pickTheme,
+  type ThemePointerPatch,
+  type ThemeSlot,
+} from "@/lib/appearance/theme-pointers"
 import type {
   AutoModeSettings,
   BackgroundSettings,
@@ -331,6 +341,8 @@ interface SettingsState {
   customThemes: CustomTheme[]
   activeCustomThemeId: string | null
   activePluginThemeId: string | null
+  /** The theme dark mode uses when it has its own; the pointers above cover both otherwise. */
+  darkModeTheme: ThemeChoice | null
   accentColor: string | null
   defaultProvider: string
   providerSettings: Record<string, UserProviderSettings>
@@ -339,20 +351,16 @@ interface SettingsState {
   providerOnboardingDismissed: boolean
 
   setTheme: (mode: AppTheme) => Promise<void>
-  setColorTheme: (preset: ColorThemePreset) => Promise<void>
+  /** Use a theme in both modes, or in one of them while the other keeps what it has. */
+  chooseTheme: (choice: ThemeChoice, slot?: ThemeSlot) => void
+  /** Stop using a theme that is gone, in whichever mode had it. */
+  dropTheme: (gone: ThemeChoice) => void
   setLanguage: (language: AppLanguage) => Promise<void>
   refreshSystemLanguage: () => void
 
   createCustomTheme: (theme: Omit<CustomTheme, "id">) => string
   updateCustomTheme: (id: string, updates: Partial<CustomTheme>) => void
   deleteCustomTheme: (id: string) => void
-  setActiveCustomTheme: (id: string | null) => void
-  /**
-   * Activate a registered plugin theme by registry id (or null to clear).
-   * Mutually exclusive with `activeCustomThemeId` — activating one nulls the
-   * other. Applied live by `PluginThemeApplier`.
-   */
-  setActivePluginTheme: (id: string | null) => void
   /** Set (or clear, with null) the standalone accent color override. */
   setAccentColor: (color: string | null) => Promise<void>
 
@@ -664,6 +672,7 @@ interface FlatPluginFields {
   customThemes: CustomTheme[]
   activeCustomThemeId: string | null
   activePluginThemeId: string | null
+  darkModeTheme: ThemeChoice | null
   accentColor: string | null
   defaultProvider: string
   providerSettings: Record<string, UserProviderSettings>
@@ -723,6 +732,7 @@ function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
     customThemes: Array.isArray(s?.customThemes) ? s.customThemes : EMPTY_CUSTOM_THEMES,
     activeCustomThemeId: s?.activeCustomThemeId ?? null,
     activePluginThemeId: s?.activePluginThemeId ?? null,
+    darkModeTheme: s?.darkModeTheme ?? null,
     accentColor: s?.accentColor ?? null,
     defaultProvider: s?.defaultProvider ?? "",
     providerSettings: s?.providerSettings ?? EMPTY_PROVIDER_SETTINGS,
@@ -906,6 +916,12 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         })
       })
       .catch((err) => settingsLog.warn(warnMessage, { error: err }))
+  }
+
+  const applyThemePatch = (patch: ThemePointerPatch): void => {
+    set({ settings: { ...(get().settings ?? DEFAULTS), ...patch } })
+    persistOptimistic(patch, "Persisting the chosen theme failed.")
+    emitSystemBusEvent(SystemEvents.THEME_CHANGED, patch)
   }
 
   const setSelfInvokeTool = async (
@@ -1621,10 +1637,12 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       emitSystemBusEvent(SystemEvents.THEME_CHANGED, { theme: mode })
     },
 
-    setColorTheme: async (preset) => {
-      const next = await saveSettings({ colorTheme: preset, activeThemePackId: null })
-      set({ settings: next })
-      emitSystemBusEvent(SystemEvents.THEME_CHANGED, { colorTheme: preset })
+    chooseTheme: (choice, slot = "both") =>
+      applyThemePatch(pickTheme(deriveFlatPluginFields(get().settings), choice, slot)),
+
+    dropTheme: (gone) => {
+      const patch = dropTheme(deriveFlatPluginFields(get().settings), gone)
+      if (patch) applyThemePatch(patch)
     },
 
     refreshSystemLanguage: () => {
@@ -1670,14 +1688,11 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const list = Array.isArray(cur?.customThemes) ? cur.customThemes : []
       const next = list.filter((t) => t.id !== id)
       if (next.length === list.length) return
-      const deletedActive = cur?.activeCustomThemeId === id
-      const activeCustomThemeId = deletedActive ? null : (cur?.activeCustomThemeId ?? null)
       const imported = Array.isArray(cur?.importedVscodeThemes) ? cur.importedVscodeThemes : []
       const nextImported = imported.filter((r) => r.customThemeId !== id)
       const patch: Partial<Omit<AppSettings, "id">> = {
         customThemes: next,
-        activeCustomThemeId,
-        ...(deletedActive ? { activeThemePackId: null } : {}),
+        ...dropTheme(deriveFlatPluginFields(cur), { kind: "custom", id }),
         ...(nextImported.length !== imported.length ? { importedVscodeThemes: nextImported } : {}),
       }
       set({
@@ -1687,32 +1702,6 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         },
       })
       persistOptimistic(patch, "Persisting custom theme deletion failed.")
-    },
-
-    setActiveCustomTheme: (id) => {
-      const cur = get().settings
-      // Activating a custom theme (or a preset via null) clears any live
-      // plugin theme and theme-pack pointer so active state stays truthful.
-      const patch = {
-        activeCustomThemeId: id,
-        activePluginThemeId: null,
-        activeThemePackId: null,
-      }
-      set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
-      persistOptimistic(patch, "Persisting active custom theme failed.")
-    },
-
-    setActivePluginTheme: (id) => {
-      const cur = get().settings
-      // Mutually exclusive with the custom-theme pointer (see above).
-      const patch = {
-        activePluginThemeId: id,
-        activeCustomThemeId: null,
-        activeThemePackId: null,
-      }
-      set({ settings: { ...(cur ?? DEFAULTS), ...patch } })
-      persistOptimistic(patch, "Persisting active plugin theme failed.")
-      emitSystemBusEvent(SystemEvents.THEME_CHANGED, { activePluginThemeId: id })
     },
 
     setAccentColor: async (color) => {

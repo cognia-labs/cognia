@@ -13,7 +13,12 @@
 
 import type { RegisteredThemePack } from "@/lib/theme/theme-pack-registry"
 import type { PluginTheme } from "@/lib/theme/theme-registry"
-import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import type {
+  ColorThemePreset,
+  CustomTheme,
+  ThemeChoice,
+  ThemeColors,
+} from "@cognia/plugin-contract/types/plugin/plugin"
 import {
   DEFAULT_BACKGROUND_SETTINGS,
   DEFAULT_CURSOR,
@@ -32,8 +37,8 @@ import {
   type SeasonalEffectsSettings,
   type TypographyExtSettings,
 } from "@cognia/plugin-contract/types/appearance/index"
-import { COLOR_PRESETS } from "@/lib/themes"
-import { BUILT_IN_DESIGNED_THEMES } from "@/lib/themes/built-in-themes"
+import { findPalette } from "@/lib/themes/palettes"
+import { pickTheme, type ThemePointerState } from "@/lib/appearance/theme-pointers"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
 import { getDensityPreset } from "@cognia/plugin-contract/lib/appearance/density-preset-registry"
 import { pluginThemeColors } from "@/lib/appearance/resolve-app-palette"
@@ -80,8 +85,46 @@ export function findOppositePluginTheme(
   return matched.length === 1 ? matched[0] : undefined
 }
 
+/**
+ * A plugin theme as a theme of the user's own.
+ *
+ * Declarations the token catalog recognises become tokens the editor can show;
+ * only the plugin's private ones stay in `cssVars`. Copying the whole map would
+ * write those variables again after the tokens, over every later edit.
+ *
+ * The other mode comes from the plugin's own counterpart when it ships one,
+ * else it is derived.
+ */
+export function clonePluginTheme(
+  theme: PluginTheme,
+  pluginThemes: readonly PluginTheme[]
+): Omit<CustomTheme, "id"> {
+  const own: "light" | "dark" = theme.isDark ? "dark" : "light"
+  const other: "light" | "dark" = own === "dark" ? "light" : "dark"
+  const colorsOf = ({ colors, cssVars }: PluginTheme): ThemeColors =>
+    ({ ...colors, ...(cssVars ? pluginThemeColors({ cssVars }) : {}) }) as ThemeColors
+  const ownColors = colorsOf(theme)
+  const counterpart = findOppositePluginTheme(theme, pluginThemes)
+  const privateVars = Object.entries(theme.cssVars ?? {}).filter(
+    ([name]) => !KNOWN_TOKEN_CSS_VARS.has(name)
+  )
+  return {
+    name: theme.name,
+    baseVariant: own,
+    ...(counterpart ? {} : { derivedVariant: other }),
+    tokens: {
+      [own]: ownColors,
+      [other]: counterpart ? colorsOf(counterpart) : deriveOppositeVariant(ownColors, own),
+    } as { light: ThemeColors; dark: ThemeColors },
+    sourcePluginId: theme.pluginId,
+    ...(privateVars.length > 0 ? { cssVars: Object.fromEntries(privateVars) } : {}),
+  }
+}
+
 /** Current appearance settings the applier needs to merge into (not mutate). */
 export interface ThemePackSettingsSnapshot {
+  colorTheme?: ColorThemePreset
+  darkModeTheme?: ThemeChoice | null
   typographyExt?: Partial<TypographyExtSettings>
   radius?: Partial<RadiusSettings>
   motion?: { speed?: MotionSpeed; reduce?: boolean }
@@ -112,58 +155,33 @@ export interface ThemePackApplyResult {
 
 const DENSITY_LEVELS = new Set(["compact", "comfortable", "spacious"])
 
-/**
- * Resolve `applies.themeId`. It may name a host colour preset (default / ocean
- * / …) or a plugin-contributed theme id. Colour presets persist via
- * `save({ colorTheme })`; plugin themes are cloned into a persistent
- * CustomTheme (reusing an existing clone) and activated — exactly the
- * `theme-tab.tsx:handleSelect` flow, so a pack-applied theme survives plugin
- * disable identically to a hand-picked one.
- */
 function resolvePackWallpaperId(pack: RegisteredThemePack, rawId: string): string {
   if (rawId.startsWith("preset-") || rawId.startsWith("plugin-")) return rawId
   return `plugin-${pack.pluginId}-${rawId}`
 }
 
+/**
+ * Resolve `applies.themeId`: a shipped palette, or a theme a plugin
+ * contributed. A plugin theme is copied into the user's own themes (reusing an
+ * earlier copy), so the look the pack gave them survives disabling the plugin.
+ * Either way the pack covers both modes.
+ */
 function applyThemeId(
   themeId: string,
   pack: RegisteredThemePack,
   deps: ThemePackApplyDeps,
   patch: Record<string, unknown>
 ): string {
-  const addClone = (seed: Omit<CustomTheme, "id">) => {
-    const id = `customtheme_${crypto.randomUUID()}`
-    patch.customThemes = [...(deps.settings.customThemes ?? []), { ...seed, id }]
-    return id
+  const current: ThemePointerState = {
+    colorTheme: deps.settings.colorTheme ?? "default",
+    activeCustomThemeId: null,
+    activePluginThemeId: null,
+    darkModeTheme: deps.settings.darkModeTheme,
   }
-  if ((COLOR_PRESETS as readonly string[]).includes(themeId)) {
-    patch.colorTheme = themeId
-    patch.activeCustomThemeId = null
-    patch.activePluginThemeId = null
+  const palette = findPalette(themeId)
+  if (palette) {
+    Object.assign(patch, pickTheme(current, { kind: "preset", id: palette.id }))
     return "theme:preset"
-  }
-  const builtIn = BUILT_IN_DESIGNED_THEMES.find(
-    (t) => t.name === themeId || t.name.toLowerCase() === themeId.toLowerCase()
-  )
-  if (builtIn?.tokens) {
-    const existing = (deps.settings.customThemes ?? []).find(
-      (ct) =>
-        ct.sourceBuiltinName === builtIn.name || (!ct.sourcePluginId && ct.name === builtIn.name)
-    )
-    if (existing) {
-      patch.activeCustomThemeId = existing.id
-      patch.activePluginThemeId = null
-      return "theme:builtin"
-    }
-    const id = addClone({
-      name: builtIn.name,
-      baseVariant: builtIn.baseVariant ?? "dark",
-      tokens: builtIn.tokens,
-      sourceBuiltinName: builtIn.name,
-    })
-    patch.activeCustomThemeId = id
-    patch.activePluginThemeId = null
-    return "theme:builtin"
   }
   const pt = deps.pluginThemes.find(
     (p) =>
@@ -177,40 +195,15 @@ function applyThemeId(
     (ct) => ct.sourcePluginId === pt.pluginId && ct.name === pt.name
   )
   if (existing) {
-    patch.activeCustomThemeId = existing.id
-    patch.activePluginThemeId = null
+    Object.assign(patch, pickTheme(current, { kind: "custom", id: existing.id }))
     return "theme:plugin"
   }
-  const baseVariant: "light" | "dark" = pt.isDark ? "dark" : "light"
-  const opposite: "light" | "dark" = baseVariant === "dark" ? "light" : "dark"
-  const baseStructured = pt.cssVars ? pluginThemeColors({ cssVars: pt.cssVars }) : {}
-  const baseColors: ThemeColors = { ...pt.colors, ...baseStructured }
-  const counterpart = findOppositePluginTheme(pt, deps.pluginThemes)
-  const oppositeColors: ThemeColors = counterpart?.colors
-    ? {
-        ...counterpart.colors,
-        ...(counterpart.cssVars ? pluginThemeColors({ cssVars: counterpart.cssVars }) : {}),
-      }
-    : deriveOppositeVariant(baseColors, baseVariant)
-  const extraCssVars = pt.cssVars
-    ? Object.fromEntries(
-        Object.entries(pt.cssVars).filter(([name]) => !KNOWN_TOKEN_CSS_VARS.has(name))
-      )
-    : undefined
-  const tokens = {
-    [baseVariant]: baseColors,
-    [opposite]: oppositeColors,
-  } as { light: ThemeColors; dark: ThemeColors }
-  const id = addClone({
-    name: pt.name,
-    baseVariant,
-    ...(counterpart ? {} : { derivedVariant: opposite }),
-    tokens,
-    sourcePluginId: pt.pluginId,
-    ...(extraCssVars && Object.keys(extraCssVars).length > 0 ? { cssVars: extraCssVars } : {}),
-  })
-  patch.activeCustomThemeId = id
-  patch.activePluginThemeId = null
+  const id = `customtheme_${crypto.randomUUID()}`
+  patch.customThemes = [
+    ...(deps.settings.customThemes ?? []),
+    { ...clonePluginTheme(pt, deps.pluginThemes), id },
+  ]
+  Object.assign(patch, pickTheme(current, { kind: "custom", id }))
   return "theme:plugin"
 }
 

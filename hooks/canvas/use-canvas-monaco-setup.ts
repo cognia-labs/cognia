@@ -8,9 +8,8 @@
  * separate suggestions panel so this hook is just the editor wiring.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { editor as MonacoEditor } from "monaco-editor"
-import { useTheme } from "next-themes"
 import type { MonacoLike, EditorLike } from "@/hooks/use-monaco-markers"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useKeybindingStore } from "@/stores/canvas/keybinding-store"
@@ -20,11 +19,7 @@ import {
   syncCogniaActiveTheme,
 } from "@/lib/canvas/themes/cognia-active-theme"
 import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
-import {
-  listPluginThemes,
-  subscribeThemeRegistry,
-  type PluginTheme,
-} from "@/lib/theme/theme-registry"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import { registerAllSnippets, registerEmmetSupport } from "@/lib/monaco/snippets"
 import {
   registerCanvasEditorActions,
@@ -38,9 +33,6 @@ import {
 } from "@/lib/editor-workbench/monaco-workbench"
 import { getCanvasPerformanceProfile } from "@/lib/canvas/utils"
 import { loggers } from "@cognia/logging"
-
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 export interface UseCanvasMonacoSetupOptions {
   documentId?: string
@@ -87,27 +79,9 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   const keybindings = useKeybindingStore((s) => s.bindings)
   const themePref = useCanvasSettingsStore((s) => s.settings.theme)
   const highContrast = useCanvasSettingsStore((s) => s.settings.accessibility.highContrast)
-  const { resolvedTheme } = useTheme()
 
   const monacoLink = useSettingsStore((s) => s.monacoLink)
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
-  const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
-  const activePluginTheme = useMemo(
-    () =>
-      appearanceActivePluginThemeId
-        ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
-        : null,
-    [appearanceActivePluginThemeId, pluginThemes]
-  )
+  const activeTheme = useActiveTheme()
 
   const getEditorOptions = useCanvasSettingsStore((s) => s.getEditorOptions)
   const editorSettings = useCanvasSettingsStore((s) => s.settings.editor)
@@ -217,32 +191,15 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   //      so "auto" actually matches the user's chosen colors instead of the
   //      generic VS Code light/dark defaults.
   const resolvedPalette = useMemo(
-    () =>
-      resolveAppPalette({
-        colorTheme: appearanceColorTheme,
-        resolvedTheme: resolvedTheme === "dark" ? "dark" : "light",
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-        accentColor: appearanceAccentColor,
-        a11y: appearanceA11y,
-        pluginTheme: activePluginTheme,
-      }),
-    [
-      appearanceColorTheme,
-      resolvedTheme,
-      appearanceActiveCustomThemeId,
-      appearanceCustomThemes,
-      appearanceAccentColor,
-      appearanceA11y,
-      activePluginTheme,
-    ]
+    () => resolveAppPalette({ ...activeTheme, resolvedTheme: activeTheme.mode ?? "light" }),
+    [activeTheme]
   )
 
   const resolvedThemeId = useMemo(() => {
     if (highContrast || resolvedPalette.highContrast) {
-      if (appearanceA11y?.highContrast === "light") return "hc-light"
-      if (appearanceA11y?.highContrast === "dark") return "hc-black"
-      return resolvedTheme === "dark" ? "hc-black" : "hc-light"
+      if (activeTheme.a11y?.highContrast === "light") return "hc-light"
+      if (activeTheme.a11y?.highContrast === "dark") return "hc-black"
+      return activeTheme.mode === "dark" ? "hc-black" : "hc-light"
     }
     if (monacoLink.lockedThemeId) return monacoLink.lockedThemeId
     if (themePref && themePref !== "auto") return themePref
@@ -251,10 +208,10 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   }, [
     highContrast,
     resolvedPalette.highContrast,
-    appearanceA11y?.highContrast,
+    activeTheme.a11y?.highContrast,
     monacoLink,
     themePref,
-    resolvedTheme,
+    activeTheme.mode,
   ])
 
   // Apply the resolved theme. When the target is cognia-active we (re)build it
@@ -262,11 +219,10 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
   // colorblind, and WCAG hardening) so Canvas matches Pro IDE and the DOM.
   useEffect(() => {
     const monaco = monacoRef.current
-    if (!monaco || !resolvedTheme) return
+    if (!monaco || !activeTheme.mode) return
     if (resolvedThemeId === COGNIA_ACTIVE_THEME_ID) {
-      const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
       try {
-        syncCogniaActiveTheme(monaco, resolvedPalette.colors, variant)
+        syncCogniaActiveTheme(monaco, resolvedPalette.colors, resolvedPalette.variant)
       } catch (err) {
         loggers.canvas.warn("cognia-active monaco theme sync failed", { err: String(err) })
       }
@@ -277,7 +233,7 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
       // Theme not registered yet — registry registers built-ins on mount and
       // the panel's `theme` prop re-applies once it is.
     }
-  }, [diagnostics, resolvedThemeId, resolvedTheme, resolvedPalette])
+  }, [diagnostics, resolvedThemeId, activeTheme.mode, resolvedPalette])
 
   // Tear the workbench down when the editor unmounts OR when the
   // surface identity (documentId/sessionId) changes. The workbench's

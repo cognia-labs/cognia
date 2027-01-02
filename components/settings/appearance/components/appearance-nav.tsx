@@ -1,27 +1,23 @@
 "use client"
 
-// Grouped nav for the Appearance section's master/detail layout, replacing the
-// 11-trigger wrapping tab strip. Markup mirrors `ocr-sidebar.tsx`: an
-// uppercase group header above `role="listitem"` buttons in a scrolling
-// container. Deliberately not `role="tab"` — this is a list that drives a
+// The Appearance section's nav: an icon and a name per panel, a rule between
+// the two groups. Deliberately not `role="tab"`: this is a list that drives a
 // detail pane, not a tablist.
 //
-// Focus is roving: twelve entries would otherwise be twelve tab stops between
-// the section header and the panel you came here to edit. One entry holds the
-// tab stop and the arrow keys move between them, the same shape the wallpaper
-// scope group uses. Activation stays manual (Enter / Space / click) rather than
-// following focus — every selection swaps the whole detail panel and rewrites
-// the URL, which is too much to fire on an arrow key.
+// Focus is roving, so the list is one tab stop on the way to the panel, and the
+// arrow keys move within it. Activation stays manual (Enter / Space / click):
+// every selection swaps the whole panel and rewrites the URL, which is too much
+// to fire on an arrow key.
 
-import { useRef, useState, type ComponentType, type KeyboardEvent } from "react"
+import { Fragment, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { useSettingsPaneDensity } from "@/components/settings/common/settings-master-detail"
 import { cn } from "@/lib/utils"
-import type { AppearanceNavGroup, AppearancePanelId } from "../nav-config"
+import type { AppearanceNavItem, AppearancePanelId } from "../nav-config"
 
 export interface AppearanceNavProps {
-  groups: readonly AppearanceNavGroup[]
+  groups: ReadonlyArray<readonly AppearanceNavItem[]>
   activeId: AppearancePanelId
   onSelect: (id: AppearancePanelId) => void
   /** Panels to omit — the plugins entry is hidden when nothing contributes. */
@@ -57,7 +53,7 @@ export function AppearanceNav({ groups, activeId, onSelect, hiddenIds = [] }: Ap
   // Flattened visible order — arrow keys cross group boundaries, because the
   // groups are a visual grouping and not separate widgets.
   const order = groups.flatMap((group) =>
-    group.items.filter((item) => !hidden.has(item.id)).map((item) => item.id)
+    group.filter((item) => !hidden.has(item.id)).map((item) => item.id)
   )
 
   const handleKeyDown = (event: KeyboardEvent, id: AppearancePanelId) => {
@@ -78,29 +74,20 @@ export function AppearanceNav({ groups, activeId, onSelect, hiddenIds = [] }: Ap
 
   return (
     <div
-      className="flex-1 overflow-x-hidden overflow-y-auto p-1"
+      className="flex-1 overflow-x-hidden overflow-y-auto p-0.5"
       role="list"
       aria-label={t("title")}
     >
-      {groups.map((group) => {
-        const items = group.items.filter((item) => !hidden.has(item.id))
-        if (items.length === 0) return null
-        return (
-          <div key={group.id} data-nav-group-block>
-            <div
-              className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
-              data-nav-group
-              data-testid={`appearance-nav-group-${group.id}`}
-            >
-              {t(`groups.${group.id}`)}
-            </div>
-            {items.map((item) => (
-              <AppearanceNavItem
+      {groups.map((group, index) => (
+        <Fragment key={index}>
+          {index > 0 ? <div role="presentation" className="mx-1.5 my-2 border-t" /> : null}
+          {group
+            .filter((item) => !hidden.has(item.id))
+            .map((item) => (
+              <NavRow
                 key={item.id}
-                id={item.id}
-                icon={item.icon}
-                label={t(`items.${item.id}.label`)}
-                description={t(`items.${item.id}.description`)}
+                item={item}
+                label={t(`items.${item.id}`)}
                 isSelected={item.id === activeId}
                 isRoving={item.id === rovingId}
                 onSelect={onSelect}
@@ -110,28 +97,23 @@ export function AppearanceNav({ groups, activeId, onSelect, hiddenIds = [] }: Ap
                 }}
               />
             ))}
-          </div>
-        )
-      })}
+        </Fragment>
+      ))}
     </div>
   )
 }
 
-function AppearanceNavItem({
-  id,
-  icon: Icon,
+function NavRow({
+  item: { id, icon: Icon },
   label,
-  description,
   isSelected,
   isRoving,
   onSelect,
   onKeyDown,
   registerRef,
 }: {
-  id: AppearancePanelId
-  icon: ComponentType<{ className?: string }>
+  item: AppearanceNavItem
   label: string
-  description: string
   isSelected: boolean
   isRoving: boolean
   onSelect: (id: AppearancePanelId) => void
@@ -157,25 +139,14 @@ function AppearanceNavItem({
         onClick={() => onSelect(id)}
         onKeyDown={(event) => onKeyDown(event, id)}
         className={cn(
-          "group/nav-row h-auto w-full items-start justify-start gap-2 whitespace-normal rounded-md px-2 py-1.5 text-left font-normal",
-          "hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          "data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
+          "h-8 w-full justify-start gap-2.5 px-2.5 text-left font-normal text-muted-foreground pointer-coarse:h-11",
+          "hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "data-[active=true]:bg-accent data-[active=true]:font-medium data-[active=true]:text-accent-foreground"
         )}
       >
-        <Icon className="mt-0.5 size-4 shrink-0" />
-        <span className="min-w-0 flex-1" data-nav-text>
-          <span className="block truncate text-sm font-medium" data-nav-label>
-            {label}
-          </span>
-          {/* On the selected row's solid accent fill, muted ink is the wrong pair
-              (a saturated or pale accent leaves it near 1:1); the description
-              takes the fill's own foreground there. */}
-          <span
-            className="block truncate text-[11px] text-muted-foreground group-data-[active=true]/nav-row:text-accent-foreground"
-            data-nav-desc
-          >
-            {description}
-          </span>
+        <Icon className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate" data-nav-text>
+          {label}
         </span>
       </Button>
     </div>

@@ -42,10 +42,6 @@ jest.mock("@/stores/settings/settings-store", () => ({
         mockTheme = mode
         mockSubscribers.forEach((cb) => cb({ theme: mockTheme }))
       }),
-      setColorTheme: jest.fn((preset) => {
-        mockColorTheme = preset
-        mockSubscribers.forEach((cb) => cb({ colorTheme: mockColorTheme }))
-      }),
       createCustomTheme: jest.fn((theme) => {
         // Monotonic counter so back-to-back registrations don't collide on
         // `Date.now()` and produce duplicate ids in the mock store.
@@ -64,13 +60,16 @@ jest.mock("@/stores/settings/settings-store", () => ({
         const idx = mockCustomThemes.findIndex((t) => t.id === id)
         if (idx >= 0) mockCustomThemes.splice(idx, 1)
       }),
-      setActiveCustomTheme: jest.fn((id) => {
-        mockActiveCustomThemeId = id
-        mockActivePluginThemeId = null
+      chooseTheme: jest.fn((choice) => {
+        if (choice.kind === "preset") mockColorTheme = choice.id
+        mockActiveCustomThemeId = choice.kind === "custom" ? choice.id : null
+        mockActivePluginThemeId = choice.kind === "plugin" ? choice.id : null
+        mockSubscribers.forEach((cb) => cb({ colorTheme: mockColorTheme }))
       }),
-      setActivePluginTheme: jest.fn((id) => {
-        mockActivePluginThemeId = id
-        mockActiveCustomThemeId = null
+      dropTheme: jest.fn((gone) => {
+        if (gone.kind === "plugin" && gone.id === mockActivePluginThemeId) {
+          mockActivePluginThemeId = null
+        }
       }),
     })),
     subscribe: jest.fn((callback) => {

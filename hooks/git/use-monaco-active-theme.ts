@@ -12,13 +12,12 @@
  */
 
 import { useCallback, useEffect, useRef } from "react"
-import { useTheme } from "next-themes"
 import {
   COGNIA_ACTIVE_THEME_ID,
   syncCogniaActiveTheme,
 } from "@/lib/canvas/themes/cognia-active-theme"
-import { resolveActiveThemeColors } from "@/lib/themes"
-import { useSettingsStore } from "@/stores/settings/settings-store"
+import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 
 type MonacoModule = typeof import("monaco-editor")
 
@@ -35,26 +34,19 @@ export interface UseMonacoActiveThemeResult {
 }
 
 export function useMonacoActiveTheme(): UseMonacoActiveThemeResult {
-  const { resolvedTheme } = useTheme()
+  const activeTheme = useActiveTheme()
   const monacoRef = useRef<MonacoModule | null>(null)
-
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
 
   const applyActiveTheme = useCallback(
     (monaco: MonacoModule) => {
-      if (!resolvedTheme) return
-      const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
-      const resolved = resolveActiveThemeColors({
-        colorTheme: appearanceColorTheme,
-        resolvedTheme: variant,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
+      if (!activeTheme.mode) return
+      const { colors, variant } = resolveAppPalette({
+        ...activeTheme,
+        resolvedTheme: activeTheme.mode,
       })
       syncCogniaActiveTheme(
         monaco as unknown as Parameters<typeof syncCogniaActiveTheme>[0],
-        resolved.colors,
+        colors,
         variant
       )
       // Re-apply explicitly so an already-mounted editor follows a light/dark
@@ -63,7 +55,7 @@ export function useMonacoActiveTheme(): UseMonacoActiveThemeResult {
       // before the theme existed).
       monaco.editor.setTheme(COGNIA_ACTIVE_THEME_ID)
     },
-    [resolvedTheme, appearanceColorTheme, appearanceActiveCustomThemeId, appearanceCustomThemes]
+    [activeTheme]
   )
 
   const registerMonaco = useCallback(

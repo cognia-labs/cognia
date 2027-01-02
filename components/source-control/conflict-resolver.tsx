@@ -13,10 +13,9 @@
  * and hand-written text stays available to copy. The Host checks the same.
  */
 
-import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import type { editor as MonacoEditor } from "monaco-editor"
-import { useTheme } from "next-themes"
 import { useTranslations } from "next-intl"
 import { GitCompareIcon, PencilLineIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -25,12 +24,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { useCopy } from "@/hooks/ui/use-copy"
 import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
-import {
-  COGNIA_ACTIVE_THEME_ID,
-  syncCogniaActiveTheme,
-} from "@/lib/canvas/themes/cognia-active-theme"
-import { resolveActiveThemeColors } from "@/lib/themes"
-import { useSettingsStore } from "@/stores"
+import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
 import {
   conflictBlocks,
   conflictId,
@@ -89,14 +83,9 @@ export function ConflictResolver({
   const touch = density === "touch"
   const t = useTranslations("sourceControl")
   const wholeFileLabel = useId()
-  const { resolvedTheme } = useTheme()
+  const { themeId, registerMonaco } = useMonacoActiveTheme()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null)
-  const monacoRef = useRef<typeof import("monaco-editor") | null>(null)
-
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
 
   const isBinary = Boolean(
     conflict.isBinary || conflict.oursState === "binary" || conflict.theirsState === "binary"
@@ -161,34 +150,6 @@ export function ConflictResolver({
     )
     void resolve({ mergedContent: mergedText(merge, both) })
   }
-
-  // Paint the conflict diff with the user's appearance palette (cognia-active),
-  // matching the canvas / skills editors instead of stock VS Code.
-  const applyActiveTheme = useCallback(
-    (monaco: typeof import("monaco-editor")) => {
-      if (!resolvedTheme) return
-      const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
-      const resolved = resolveActiveThemeColors({
-        colorTheme: appearanceColorTheme,
-        resolvedTheme: variant,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-      })
-      syncCogniaActiveTheme(
-        monaco as unknown as Parameters<typeof syncCogniaActiveTheme>[0],
-        resolved.colors,
-        variant
-      )
-      // Re-apply explicitly so an already-mounted editor follows a light/dark
-      // toggle (see DiffViewer for the rationale).
-      monaco.editor.setTheme(COGNIA_ACTIVE_THEME_ID)
-    },
-    [resolvedTheme, appearanceColorTheme, appearanceActiveCustomThemeId, appearanceCustomThemes]
-  )
-
-  useEffect(() => {
-    if (monacoRef.current) applyActiveTheme(monacoRef.current)
-  }, [applyActiveTheme])
 
   useEffect(() => {
     const container = containerRef.current
@@ -416,14 +377,13 @@ export function ConflictResolver({
               original={conflict.ours}
               modified={conflict.theirs}
               language={languageFromPath(conflict.path)}
-              theme={COGNIA_ACTIVE_THEME_ID}
+              theme={themeId}
               options={options}
               loading={<DiffLoading />}
               onMount={(editor, monaco) => {
                 editorRef.current = editor
                 guardDiffEditorModelDisposal(editor)
-                monacoRef.current = monaco
-                applyActiveTheme(monaco)
+                registerMonaco(monaco)
               }}
             />
           </Suspense>

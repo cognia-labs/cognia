@@ -337,6 +337,9 @@ const LEGACY_REMOTE_HOSTS_TAB_PARAM = "remoteHostsTab"
 /** Default landing section when the URL has no (valid) `?section=`. */
 const DEFAULT_SECTION: SettingsSectionId = "ai-connections"
 
+/** Sections that put buttons of their own in the shell's header. */
+const SECTIONS_WITH_HEADER_ACTIONS = new Set<SettingsSectionId>(["ai-connections", "appearance"])
+
 // Sections that own a list+detail layout and manage their own internal scroll.
 // These bypass the outer ScrollArea so the frame stays fixed while inner panes scroll.
 const FILL_HEIGHT_SECTIONS = new Set<SettingsSectionId>([
@@ -560,11 +563,11 @@ function SettingsShellInner({ actions }: Props) {
           back={{ label: t("backToChat"), onSelect: goHome, testId: "settings-back" }}
           // The finder trigger is the shell's search launcher, a glyph like the
           // refresh one rather than a labelled button, and the section reset
-          // and the AI-connections portal are section-owned controls, so all
-          // of them stay free-form.
+          // and a section's own buttons are section-owned controls, so all of
+          // them stay free-form.
           actions={
             <>
-              {activeSection === "ai-connections" && (
+              {SECTIONS_WITH_HEADER_ACTIONS.has(activeSection) && (
                 <div
                   ref={setSectionHeaderActionsTarget}
                   className="contents"
@@ -713,7 +716,7 @@ function SectionContent({
     case "search":
       return <SearchSettings />
     case "appearance":
-      return <AppearanceSection />
+      return <AppearanceSection headerActionsTarget={headerActionsTarget} />
     case "sidebar":
       return <ShellLayoutSection />
     case "discover":

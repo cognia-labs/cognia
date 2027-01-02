@@ -2,10 +2,10 @@
 
 import { useEffect } from "react"
 import { useSyncExternalStore } from "react"
-import { useTheme } from "next-themes"
 
 import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
 import { getShellColors } from "@/lib/appearance/shell-sync"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import { type CodeServerProfile, codeServerClient } from "@/lib/codeserver/client"
 import { setCodeServerPaneBackground } from "@/lib/codeserver/pane-manager"
 import {
@@ -14,8 +14,6 @@ import {
   mergeCodeServerSettings,
 } from "@/lib/codeserver/theme/build-settings"
 import { isTauri } from "@/lib/tauri"
-import { listPluginThemes, subscribeThemeRegistry } from "@/lib/theme/theme-registry"
-import type { PluginTheme } from "@/lib/theme/theme-registry"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useSettingsStore } from "@/stores"
 import {
@@ -68,12 +66,6 @@ function enqueueSettingsWrite(host: object, profile: CodeServerProfile, write: S
   })()
 }
 
-/** Stable empty snapshot for SSR / pre-registration renders. */
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-function getServerPluginThemes(): PluginTheme[] {
-  return EMPTY_PLUGIN_THEMES
-}
-
 /**
  * Keeps the embedded code-server painted and configured like the rest of cognia.
  *
@@ -115,42 +107,21 @@ export function useCodeServerSettingsSync(
     settingsTransport,
     settingsTransport
   )
-  const { resolvedTheme } = useTheme()
-  const colorTheme = useSettingsStore((s) => s.colorTheme)
-  const activeCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const customThemes = useSettingsStore((s) => s.customThemes)
-  const accentColor = useSettingsStore((s) => s.accentColor)
-  const a11y = useSettingsStore((s) => s.settings?.a11y)
+  const activeTheme = useActiveTheme()
   const motion = useSettingsStore((s) => s.settings?.motion)
   const monacoLink = useSettingsStore((s) => s.monacoLink)
   const editor = useCanvasSettingsStore((s) => s.settings.editor)
   const accessibility = useCanvasSettingsStore((s) => s.settings.accessibility)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
 
   useEffect(() => {
-    if (!enabled || !resolvedTheme) return
+    const { mode } = activeTheme
+    if (!enabled || !mode) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let retryDelay = 2_000
     const synchronize = () => {
       if (cancelled || host !== settingsTransport()) return
-      const activePluginTheme = activePluginThemeId
-        ? (pluginThemes.find((t) => t.id === activePluginThemeId) ?? null)
-        : null
-      const palette = resolveAppPalette({
-        colorTheme,
-        resolvedTheme,
-        activeCustomThemeId,
-        customThemes,
-        accentColor,
-        a11y,
-        pluginTheme: activePluginTheme,
-      })
+      const palette = resolveAppPalette({ ...activeTheme, resolvedTheme: mode })
       // Mirrors `use-canvas-monaco-setup`'s resolution order: high contrast is an
       // accessibility need and outranks a pinned theme, which in turn means the
       // user took the editor's colours into their own hands.
@@ -161,19 +132,7 @@ export function useCodeServerSettingsSync(
       // desktop window and the mobile status bar use — so there is one
       // palette-token-to-shell-hex conversion rather than a second one here.
       if (linkTheme && isTauri()) {
-        setCodeServerPaneBackground(
-          getShellColors(
-            {
-              colorTheme,
-              activeCustomThemeId,
-              customThemes,
-              accentColor,
-              a11y,
-              pluginTheme: activePluginTheme,
-            },
-            palette.variant
-          ).backgroundHex
-        )
+        setCodeServerPaneBackground(getShellColors(activeTheme, palette.variant).backgroundHex)
       }
       const managed = buildCodeServerSettings({
         colors: palette.colors,
@@ -208,21 +167,5 @@ export function useCodeServerSettingsSync(
       cancelled = true
       clearTimeout(timer)
     }
-  }, [
-    enabled,
-    profile,
-    host,
-    resolvedTheme,
-    colorTheme,
-    activeCustomThemeId,
-    activePluginThemeId,
-    customThemes,
-    accentColor,
-    a11y,
-    motion,
-    monacoLink,
-    editor,
-    accessibility,
-    pluginThemes,
-  ])
+  }, [enabled, profile, host, activeTheme, motion, monacoLink, editor, accessibility])
 }

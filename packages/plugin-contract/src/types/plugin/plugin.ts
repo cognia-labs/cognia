@@ -4876,11 +4876,54 @@ export interface PluginVectorAPI {
  */
 export type ThemeMode = "light" | "dark" | "system"
 
-/**
- * Color theme preset
- */
-export type ColorThemePreset =
-  "default" | "ocean" | "forest" | "sunset" | "lavender" | "rose" | "slate" | "amber"
+/** The palettes that ship with Cognia, in gallery order. What they look like is `PALETTES` in the host's `lib/themes`. */
+export const COLOR_THEME_PRESETS = [
+  "default",
+  "graphite",
+  "slate",
+  "paper",
+  "pitch",
+  "ocean",
+  "indigo",
+  "lavender",
+  "plum",
+  "rose",
+  "sunset",
+  "copper",
+  "amber",
+  "moss",
+  "forest",
+  "celadon",
+  "nord",
+  "tokyo-night",
+  "catppuccin",
+  "rose-pine",
+  "gruvbox",
+  "everforest",
+  "kanagawa",
+  "solarized",
+  "dracula",
+  "one",
+  "github",
+  "night-owl",
+  "ayu",
+  "flexoki",
+  "sakura",
+  "aozora",
+  "mahou",
+  "matsuri",
+  "neon-idol",
+  "yozora",
+  "glacier",
+] as const
+
+export type ColorThemePreset = (typeof COLOR_THEME_PRESETS)[number]
+
+/** One theme the user can be on: a shipped palette, a saved theme, or a plugin's. */
+export type ThemeChoice =
+  | { kind: "preset"; id: ColorThemePreset }
+  | { kind: "custom"; id: string }
+  | { kind: "plugin"; id: string }
 
 /**
  * Theme colors structure.
@@ -4991,6 +5034,21 @@ export interface ThemeColors {
 export type ResolvedThemeColors = Required<ThemeColors>
 
 /**
+ * Two colours and how strongly each is used: what the palette editor's sliders
+ * set, and enough to generate both modes.
+ */
+export interface CustomThemeRecipe {
+  /** Hue of the main button and links, in degrees. */
+  primaryHue: number
+  /** OKLCH chroma of that colour. 0 gives a black-and-white palette. */
+  primaryChroma: number
+  /** Hue of the page, the sidebar and the hover fills, in degrees. */
+  surfaceHue: number
+  /** How strongly those surfaces carry their hue. 0 is grey, 1 the usual amount. */
+  tint: number
+}
+
+/**
  * Custom theme definition.
  *
  * A saved theme carries both `tokens.light` and `tokens.dark` so the runtime
@@ -5010,6 +5068,12 @@ export interface CustomTheme {
    * the VSCode import path when one variant is filled by deriveOppositeVariant.
    */
   derivedVariant?: "light" | "dark"
+  /**
+   * What the palette was generated from, so the editor can show its sliders
+   * again. Painting reads `tokens` only: a colour there that the recipe would
+   * not produce is one the user changed by hand.
+   */
+  recipe?: CustomThemeRecipe
 
   /**
    * Plugin id this theme was seeded from when the user activated a plugin
@@ -5018,13 +5082,6 @@ export interface CustomTheme {
    * intuition. Useful for badging "originated from <plugin>".
    */
   sourcePluginId?: string
-  /**
-   * Built-in VSCode preset name this theme was cloned from (e.g., "Dracula").
-   * Set when the user activates a built-in preset card so subsequent clicks
-   * on the same card reuse this row instead of spawning N clones. Mutually
-   * exclusive with `sourcePluginId`.
-   */
-  sourceBuiltinName?: string
 
   /**
    * Extra CSS custom properties beyond the 56 standard `ThemeColors` tokens,

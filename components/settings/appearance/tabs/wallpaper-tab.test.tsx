@@ -32,6 +32,7 @@ jest.mock("next-intl", () => ({
   // and reports its last-fetch time as relative text.
   useLocale: () => "en",
   useFormatter: () => ({ relativeTime: () => "just now" }),
+  useNow: () => new Date(0),
 }))
 
 // The daily scheduler must not reach the network from a settings-panel test.

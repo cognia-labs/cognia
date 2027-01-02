@@ -4,11 +4,10 @@
 import { render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-// The route page composes the heavy `<AppearanceSection />` via dynamic
-// imports (six tabs, contrast audit, theme storage). Stub it here so the
-// route's own header + suspense fallback are the unit under test.
+// The section has its own tests; the route's header is the unit under test.
 jest.mock("@/components/settings/appearance", () => ({
   AppearanceSection: () => <div data-testid="stub-appearance-section">section</div>,
+  AppearanceConfigMenu: () => <button>config menu</button>,
 }))
 
 import MobileAppearancePage from "./page"
@@ -36,12 +35,13 @@ describe("MobileAppearancePage", () => {
     expect(screen.getByRole("heading", { level: 1, name: /appearance/i })).toBeInTheDocument()
   })
 
-  it("mounts the section reset control in the mobile header", () => {
+  it("has reset and the import and export menu in its header", () => {
     render(
       <TooltipProvider>
         <MobileAppearancePage />
       </TooltipProvider>
     )
     expect(screen.getByTestId("section-reset-button")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "config menu" })).toBeInTheDocument()
   })
 })

@@ -1,5 +1,5 @@
+import { isPaletteRecipe, oklchOf, recipeSeed, tintedPalette } from "@/lib/themes/palette-recipe"
 import { wcagContrast } from "./contrast"
-import { DEFAULT_FALLBACKS } from "./vscode-theme/token-mapping"
 import {
   analyzeCssColors,
   analyzeWallpaperPixels,
@@ -300,56 +300,49 @@ describe("recommendPosition", () => {
 })
 
 describe("buildWallpaperTheme", () => {
-  it("creates complete light and dark palettes with readable accent text", () => {
+  const hueOf = (color: string | undefined) => oklchOf(color ?? "").h
+
+  it("takes its hue from the wallpaper's first colour and its links from the second", () => {
     const theme = buildWallpaperTheme("Golden Hour", analysis())
-
-    expect(theme.name).toBe("Golden Hour")
-    expect(theme.baseVariant).toBe("light")
-    expect(theme.tokens?.light.primary).toBe("#f7d154")
-    expect(theme.tokens?.dark.primary).toBe("#f7d154")
-    expect(theme).not.toHaveProperty("colors")
-    expect(
-      wcagContrast(theme.tokens!.light.primaryForeground, theme.tokens!.light.primary)
-    ).toBeGreaterThanOrEqual(4.5)
-    expect(
-      wcagContrast(theme.tokens!.dark.primaryForeground, theme.tokens!.dark.primary)
-    ).toBeGreaterThanOrEqual(4.5)
-  })
-
-  it("tints the neutral surfaces toward the wallpaper instead of leaving them gray", () => {
-    const theme = buildWallpaperTheme("Golden Hour", analysis())
-
-    expect(theme.tokens!.light.background).not.toBe(DEFAULT_FALLBACKS.light.background)
-    expect(theme.tokens!.light.border).not.toBe(DEFAULT_FALLBACKS.light.border)
-    expect(theme.tokens!.dark.card).not.toBe(DEFAULT_FALLBACKS.dark.card)
-  })
-
-  it("keeps every tinted surface readable against its own foreground", () => {
-    const theme = buildWallpaperTheme("Golden Hour", analysis({ baseVariant: "dark" }))
-
+    expect(theme).toMatchObject({ name: "Golden Hour", baseVariant: "light" })
     for (const variant of ["light", "dark"] as const) {
-      const tokens = theme.tokens![variant]
-      expect(wcagContrast(tokens.foreground, tokens.background)).toBeGreaterThanOrEqual(4.5)
-      expect(wcagContrast(tokens.cardForeground, tokens.card)).toBeGreaterThanOrEqual(4.5)
-      expect(wcagContrast(tokens.mutedForeground, tokens.muted)).toBeGreaterThanOrEqual(4.5)
+      const colors = theme.tokens![variant]
+      expect(Math.abs(hueOf(colors.primary) - hueOf("#f7d154"))).toBeLessThan(8)
+      expect(Math.abs(hueOf(colors.link) - hueOf("#54a7f7"))).toBeLessThan(12)
+      expect(oklchOf(colors.sidebarAccent).c).toBeGreaterThan(0.01)
     }
   })
 
-  it("leaves the palette alone when the accent cannot be parsed", () => {
-    const theme = buildWallpaperTheme("Broken", analysis({ accent: "nope", secondary: "nope" }))
-
-    expect(theme.tokens!.light.background).toBe(DEFAULT_FALLBACKS.light.background)
+  it("keeps the recipe, so the editor opens it with its sliders", () => {
+    const { recipe, tokens } = buildWallpaperTheme("Golden Hour", analysis())
+    expect(isPaletteRecipe(recipe)).toBe(true)
+    expect(tintedPalette(recipeSeed(recipe!), "light").primary).toBe(tokens!.light.primary)
   })
 
-  // A gray accent has no hue to rotate onto, so there is nothing to tint —
-  // but the accent tokens themselves must still be applied.
-  it("skips the tint for a hueless accent while still applying it", () => {
-    const theme = buildWallpaperTheme(
-      "Concrete",
-      analysis({ accent: "#808080", secondary: "#808080" })
-    )
+  it("reads on every surface in both modes", () => {
+    for (const accent of ["#f7d154", "#101840", "#e8f4ff", "#c0392b"]) {
+      const theme = buildWallpaperTheme("Any", analysis({ accent, baseVariant: "dark" }))
+      for (const variant of ["light", "dark"] as const) {
+        const c = theme.tokens![variant]
+        for (const [ink, surface] of [
+          [c.foreground, c.background],
+          [c.cardForeground, c.card],
+          [c.mutedForeground, c.muted],
+          [c.primaryForeground, c.primary],
+        ]) {
+          expect(wcagContrast(ink, surface)).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
+  })
 
-    expect(theme.tokens!.light.primary).toBe("#808080")
-    expect(theme.tokens!.light.background).toBe(DEFAULT_FALLBACKS.light.background)
+  it.each([
+    ["a grey wallpaper", "#808080"],
+    ["a colour that cannot be read", "nope"],
+  ])("makes a colourless palette from %s", (_label, accent) => {
+    const theme = buildWallpaperTheme("Concrete", analysis({ accent, secondary: accent }))
+    expect(theme.recipe).toMatchObject({ primaryChroma: 0, tint: 0 })
+    expect(oklchOf(theme.tokens!.light.background).c).toBeLessThan(0.002)
+    expect(oklchOf(theme.tokens!.light.primary).c).toBeLessThan(0.002)
   })
 })

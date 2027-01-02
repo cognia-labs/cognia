@@ -3,14 +3,8 @@
 import { useEffect, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import type { OnMount } from "@monaco-editor/react"
-import { useTheme } from "next-themes"
 import { configureMonacoLoader } from "@/lib/canvas/monaco-loader"
-import {
-  COGNIA_ACTIVE_THEME_ID,
-  syncCogniaActiveTheme,
-} from "@/lib/canvas/themes/cognia-active-theme"
-import { useSettingsStore } from "@/stores"
-import { resolveActiveThemeColors } from "@/lib/themes"
+import { useMonacoActiveTheme } from "@/hooks/git/use-monaco-active-theme"
 import {
   mountMonacoWorkbench,
   type IMonacoEditor,
@@ -61,15 +55,10 @@ export function SkillMonacoEditor({
   documentId,
   path,
 }: Props) {
-  const { resolvedTheme } = useTheme()
+  const { themeId, registerMonaco } = useMonacoActiveTheme()
   const handleRef = useRef<MonacoWorkbenchHandle | null>(null)
-  const monacoRef = useRef<MonacoNamespace | null>(null)
   // Captured on mount so the diagnostics bar can read this editor's markers.
   const [diag, setDiag] = useState<{ monaco: MonacoLike; editor: EditorLike } | null>(null)
-
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
 
   // Tear down the workbench when the component unmounts OR when document
   // identity changes. Callers should re-key the editor by `documentId`
@@ -82,48 +71,12 @@ export function SkillMonacoEditor({
     }
   }, [skillId, documentId])
 
-  // Keep the cognia-active Monaco theme in sync with the live appearance
-  // palette so the skill editor paints with the user's chosen colors.
-  useEffect(() => {
-    const monaco = monacoRef.current
-    if (!monaco) return
-    if (!resolvedTheme) return
-    const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
-    const resolved = resolveActiveThemeColors({
-      colorTheme: appearanceColorTheme,
-      resolvedTheme: variant,
-      activeCustomThemeId: appearanceActiveCustomThemeId,
-      customThemes: appearanceCustomThemes,
-    })
-    syncCogniaActiveTheme(
-      monaco as unknown as Parameters<typeof syncCogniaActiveTheme>[0],
-      resolved.colors,
-      variant
-    )
-  }, [resolvedTheme, appearanceColorTheme, appearanceActiveCustomThemeId, appearanceCustomThemes])
-
   const handleMount: OnMount = (editor, monaco) => {
-    monacoRef.current = monaco as unknown as MonacoNamespace
     setDiag({
       monaco: monaco as unknown as MonacoLike,
       editor: editor as unknown as EditorLike,
     })
-    if (!resolvedTheme) {
-      // Defer; the effect above will register once next-themes settles.
-    } else {
-      const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
-      const resolved = resolveActiveThemeColors({
-        colorTheme: appearanceColorTheme,
-        resolvedTheme: variant,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-      })
-      syncCogniaActiveTheme(
-        monaco as unknown as Parameters<typeof syncCogniaActiveTheme>[0],
-        resolved.colors,
-        variant
-      )
-    }
+    registerMonaco(monaco)
     if (!skillId || !documentId) return
     handleRef.current = mountMonacoWorkbench(
       editor as unknown as IMonacoEditor,
@@ -146,7 +99,7 @@ export function SkillMonacoEditor({
         <Editor
           value={value}
           language={language}
-          theme={COGNIA_ACTIVE_THEME_ID}
+          theme={themeId}
           options={{
             readOnly,
             minimap: { enabled: false },

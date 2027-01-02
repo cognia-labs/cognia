@@ -209,12 +209,10 @@ describe("cssVars round-trip", () => {
         ...base,
         cssVars: { "--plugin-private": "#abcabc" },
         sourcePluginId: "p",
-        sourceBuiltinName: "Dracula",
       })
     )
     expect(parsed.cssVars).toEqual({ "--plugin-private": "#abcabc" })
     expect(parsed.sourcePluginId).toBe("p")
-    expect(parsed.sourceBuiltinName).toBe("Dracula")
   })
 
   it.each([
@@ -249,7 +247,6 @@ describe("cssVars round-trip", () => {
     )
     expect(without).not.toHaveProperty("cssVars")
     expect(without).not.toHaveProperty("sourcePluginId")
-    expect(without).not.toHaveProperty("sourceBuiltinName")
   })
 
   it("drops token keys the catalog does not own", () => {

@@ -15,6 +15,7 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { AutoModeSettings } from "@cognia/plugin-contract/types/appearance/index"
 import { isStylePackId } from "@cognia/plugin-contract/types/appearance/style-pack"
+import { isPaletteRecipe } from "@/lib/themes/palette-recipe"
 import { pickKnownTokens } from "./theme-token-catalog"
 
 const SCHEMA_URL = "https://cognia.dev/schemas/appearance-config/v1.json"
@@ -33,6 +34,7 @@ export const APPEARANCE_CONFIG_KEYS = [
   "settingsIconStyle",
   "customThemes",
   "activeCustomThemeId",
+  "darkModeTheme",
   "importedVscodeThemes",
   "fontScale",
   "language",
@@ -87,6 +89,7 @@ export const APPEARANCE_EXPORT_SCOPE_KEYS: Record<
     "accentColor",
     "customThemes",
     "activeCustomThemeId",
+    "darkModeTheme",
     "importedVscodeThemes",
     "activeThemePackId",
     "seasonalEffects",
@@ -171,6 +174,7 @@ const VALID_DISPLAY_MODES = new Set(["simplified", "standard", "detailed"])
 const VALID_TONALITIES = new Set(["default", "solid", "translucent", "glass", "frosted"])
 const VALID_ELEVATIONS = new Set(["default", "0", "1", "2", "3"])
 const VALID_VARIANTS = new Set(["light", "dark"])
+const VALID_THEME_KINDS = new Set(["preset", "custom", "plugin"])
 const HH_MM_RE = /^\d{1,2}:\d{2}$/
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -257,6 +261,10 @@ function validateCustomTheme(
   } else {
     if (!validateTokenMap(value.tokens.light, `${path}.tokens.light`, issues)) ok = false
     if (!validateTokenMap(value.tokens.dark, `${path}.tokens.dark`, issues)) ok = false
+  }
+  if (value.recipe !== undefined && !isPaletteRecipe(value.recipe)) {
+    issues.push({ path: `${path}.recipe`, message: "expected the palette editor's slider values" })
+    ok = false
   }
   if (value.cssVars !== undefined && !isValidCssVarMap(value.cssVars)) {
     issues.push({
@@ -386,6 +394,19 @@ function validateAppearanceKey(
     case "activeThemePackId":
       if (value === null || typeof value === "string") return { ok: true, value }
       issues.push({ path, message: `expected string or null, got ${describeType(value)}` })
+      return { ok: false }
+
+    case "darkModeTheme":
+      if (
+        value === null ||
+        (isPlainObject(value) &&
+          VALID_THEME_KINDS.has(String(value.kind)) &&
+          typeof value.id === "string" &&
+          value.id.length > 0)
+      ) {
+        return { ok: true, value }
+      }
+      issues.push({ path, message: "expected a theme choice or null" })
       return { ok: false }
 
     case "seasonalEffects": {
@@ -781,6 +802,11 @@ export function exportAppearanceConfig(
     if (val === undefined) continue
     if (key === "autoMode" && isPlainObject(val)) {
       picked.autoMode = sanitizeAutoModeForExport(val as AutoModeSettings, includeLocation)
+    } else if (key === "darkModeTheme") {
+      // Like `activePluginThemeId`, a plugin's theme id means nothing where the
+      // plugin is not installed.
+      picked.darkModeTheme =
+        settings.darkModeTheme?.kind === "plugin" ? null : settings.darkModeTheme
     } else {
       picked[key] = val as never
     }
@@ -840,6 +866,12 @@ export function validateAppearanceConfig(text: string): AppearanceConfigParseRes
     if (checked.ok) {
       out[key as AppearanceConfigKey] = checked.value as never
     }
+  }
+
+  // A file that names a theme without one for dark mode means that theme for
+  // both, whatever the reader had paired before.
+  if ((out.colorTheme || out.activeCustomThemeId) && out.darkModeTheme === undefined) {
+    out.darkModeTheme = null
   }
 
   if (issues.length > 0) {

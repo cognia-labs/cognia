@@ -135,6 +135,29 @@ describe("SettingsMasterDetail", () => {
     expect(grid?.className).toContain("@[860px]/settings-pane:grid-cols-[var(--settings-rail-w)")
   })
 
+  it("frames the rail unless the section asks for a plain one", () => {
+    const frame = (plain: boolean) => (
+      <SettingsMasterDetail
+        nav={() => null}
+        navTitle="Sections"
+        mobileTriggerLabel="Open"
+        activeKey="a"
+        plain={plain}
+        mobileActions={<button>Save</button>}
+      >
+        <div />
+      </SettingsMasterDetail>
+    )
+    const { rerender } = render(frame(false))
+    expect(screen.getByTestId("settings-master-rail")).toHaveClass("bg-muted/50")
+    rerender(frame(true))
+    expect(screen.getByTestId("settings-master-rail")).not.toHaveClass("bg-muted/50")
+    // The actions sit in the row of the drawer button, which only the narrow tier shows.
+    expect(screen.getByRole("button", { name: "Save" }).parentElement).toContainElement(
+      screen.getByRole("button", { name: "Open" })
+    )
+  })
+
   it("scopes the tiers to the pane, not the viewport", () => {
     // The whole point of the rewrite: this pane is the window minus the app
     // rail minus the settings sidebar, so a `md:` breakpoint fires ~330px too
@@ -342,6 +365,25 @@ describe("useSettingsListDensity", () => {
 })
 
 describe("useSettingsPaneDensity", () => {
+  it("publishes the frame's density to the detail as well", () => {
+    const Probe = () => <span data-testid="probe">{useSettingsPaneDensity()}</span>
+    const measure = jest
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 400 } as DOMRect)
+    render(
+      <SettingsMasterDetail
+        nav={() => null}
+        navTitle="Sections"
+        mobileTriggerLabel="Open"
+        activeKey="a"
+      >
+        <Probe />
+      </SettingsMasterDetail>
+    )
+    expect(screen.getByTestId("probe")).toHaveTextContent("sheet")
+    measure.mockRestore()
+  })
+
   it("reports the widest tier outside a pane", () => {
     // Panels also render on their own routes (`/me/logs`), where there is no
     // frame to measure and nothing should degrade.

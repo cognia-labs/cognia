@@ -1,10 +1,7 @@
 // Built-in wallpapers shipped with cognia-next. They appear in every user's
-// gallery — `Wallpaper.builtin = true` makes the delete button hide. Twelve
-// total: 4 gradients (universally tasteful), 4 solid colors (matching the
-// 8 color presets), and 4 ready-to-use mesh-style gradient images encoded
-// as data URLs (~3 KB each — the gradient is small enough that base64
-// inlining keeps the bundle bloat negligible while avoiding a network round
-// trip for the most common backgrounds).
+// gallery — `Wallpaper.builtin = true` makes the delete button hide: gradients,
+// solid colours, and mesh-style gradients encoded as data URLs (~3 KB each,
+// which spares a network round trip for the most common backgrounds).
 //
 // Adding a new preset: append to `BUILTIN_WALLPAPERS`. The id MUST start
 // with `preset-` so we can detect "is this a preset" without consulting the

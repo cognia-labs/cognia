@@ -1,6 +1,8 @@
 /**
  * @jest-environment node
  */
+import { formatHex } from "culori"
+import { paletteColors } from "@/lib/themes/palettes"
 import { DEFAULT_A11Y } from "@cognia/plugin-contract/types/appearance/index"
 import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import { HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT } from "./high-contrast-presets"
@@ -25,8 +27,8 @@ describe("getShellColors", () => {
       },
       "light"
     )
-    expect(result.backgroundHex.toLowerCase()).toBe("#ffffff")
-    expect(result.foregroundHex.toLowerCase()).toBe("#0f172a")
+    expect(result.backgroundHex).toBe(formatHex(paletteColors("default", "light").background))
+    expect(result.foregroundHex).toBe(formatHex(paletteColors("default", "light").foreground))
     expect(result.isDark).toBe(false)
   })
 
@@ -39,8 +41,8 @@ describe("getShellColors", () => {
       },
       "dark"
     )
-    expect(result.backgroundHex.toLowerCase()).toBe("#0b1220")
-    expect(result.foregroundHex.toLowerCase()).toBe("#f1f5f9")
+    expect(result.backgroundHex).toBe(formatHex(paletteColors("default", "dark").background))
+    expect(result.foregroundHex).toBe(formatHex(paletteColors("default", "dark").foreground))
     expect(result.isDark).toBe(true)
   })
 

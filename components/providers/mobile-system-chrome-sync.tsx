@@ -1,10 +1,10 @@
 "use client"
 
 import { useEffect, useSyncExternalStore } from "react"
-import { useTheme } from "next-themes"
 
 import { usePlatform } from "@/hooks/use-platform"
 import { getShellColors } from "@/lib/appearance/shell-sync"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import {
   getMobileBootSnapshot,
   getServerMobileBootSnapshot,
@@ -13,15 +13,6 @@ import {
 import { syncWithTheme as syncNavBar } from "@/lib/capacitor/navigation-bar"
 import { registerNativePlugins } from "@/lib/capacitor/register-plugins"
 import { syncWithTheme as syncStatusBar } from "@/lib/capacitor/status-bar"
-import {
-  listPluginThemes,
-  subscribeThemeRegistry,
-  type PluginTheme,
-} from "@/lib/theme/theme-registry"
-import { useSettingsStore } from "@/stores/settings"
-
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Keeps the Capacitor Android/iOS status bar, navigation bar, and Android
@@ -32,41 +23,18 @@ const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
  */
 export function MobileSystemChromeSync(): null {
   const platform = usePlatform()
-  const { resolvedTheme } = useTheme()
   const splashOverlayVisible = useSyncExternalStore(
     subscribeMobileBoot,
     () => getMobileBootSnapshot().overlayVisible,
     () => getServerMobileBootSnapshot().overlayVisible
   )
-  const colorTheme = useSettingsStore((s) => s.colorTheme)
-  const activeCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const accentColor = useSettingsStore((s) => s.accentColor)
-  const customThemes = useSettingsStore((s) => s.customThemes)
-  const a11y = useSettingsStore((s) => s.settings?.a11y)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
-  const activePluginTheme = activePluginThemeId
-    ? (pluginThemes.find((theme) => theme.id === activePluginThemeId) ?? null)
-    : null
+  const activeTheme = useActiveTheme()
 
   useEffect(() => {
+    const { resolvedTheme } = activeTheme
     if (platform !== "mobile" || splashOverlayVisible || !resolvedTheme) return
     let cancelled = false
-    const shellColors = getShellColors(
-      {
-        colorTheme,
-        activeCustomThemeId,
-        customThemes,
-        accentColor,
-        a11y,
-        pluginTheme: activePluginTheme,
-      },
-      resolvedTheme
-    )
+    const shellColors = getShellColors(activeTheme, resolvedTheme)
     void registerNativePlugins()
       .catch(() => undefined)
       .then(() => {
@@ -77,17 +45,7 @@ export function MobileSystemChromeSync(): null {
     return () => {
       cancelled = true
     }
-  }, [
-    platform,
-    splashOverlayVisible,
-    resolvedTheme,
-    colorTheme,
-    activeCustomThemeId,
-    accentColor,
-    customThemes,
-    a11y,
-    activePluginTheme,
-  ])
+  }, [platform, splashOverlayVisible, activeTheme])
 
   return null
 }

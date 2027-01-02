@@ -1088,7 +1088,9 @@
       "api": [
         "lib/theme/theme-pack-registry.ts",
         "lib/theme/theme-registry.ts",
-        "lib/themes/index.ts"
+        "lib/themes/index.ts",
+        "lib/themes/palette-recipe.ts",
+        "lib/themes/palettes.ts"
       ]
     },
     "thread-handoff": {

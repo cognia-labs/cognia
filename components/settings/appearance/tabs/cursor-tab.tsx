@@ -57,10 +57,7 @@ export function CursorTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <Label className="text-sm">{t("title")}</Label>
-        <p className="text-xs text-muted-foreground">{t("description")}</p>
-      </div>
+      <p className="text-xs text-muted-foreground">{t("description")}</p>
 
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-0.5">

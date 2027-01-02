@@ -53,6 +53,14 @@ export function toHexApprox(color: string): string | null {
   return `#${channel(rgb.r)}${channel(rgb.g)}${channel(rgb.b)}`
 }
 
+/**
+ * A colour as short as it can be written in a field: hex, unless that would lose
+ * its alpha or culori cannot read it.
+ */
+export function shortColorNotation(color: string): string {
+  return (parse(color)?.alpha ?? 1) < 1 ? color : (toHexApprox(color) ?? color)
+}
+
 export function wcagContrast(fg: string, bg: string): number {
   const a = relLuminance(fg)
   const b = relLuminance(bg)

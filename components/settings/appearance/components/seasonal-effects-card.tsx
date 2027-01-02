@@ -8,7 +8,7 @@
 
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
-import { Card } from "@/components/ui/card"
+import { Surface } from "@/components/surface/surface"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
@@ -83,7 +83,10 @@ export function SeasonalEffectsCard({ value, onChange }: SeasonalEffectsCardProp
   }
 
   return (
-    <Card className="space-y-4 p-4" data-testid="seasonal-effects-card">
+    <Surface
+      className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
+      data-testid="seasonal-effects-card"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-0.5">
           <Label htmlFor="seasonal-effects-enabled" className="text-sm">
@@ -209,6 +212,6 @@ export function SeasonalEffectsCard({ value, onChange }: SeasonalEffectsCardProp
           </div>
         </div>
       ) : null}
-    </Card>
+    </Surface>
   )
 }

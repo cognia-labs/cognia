@@ -51,7 +51,7 @@ flowchart TB
   Tail[Tailwind v4 utility 类<br/>bg-background、text-foreground……]
   Tail --> Inline["@theme inline\nutility → CSS 变量"]
   Inline --> Vars[":root → 浅色 token<br/>.dark → 暗色 token"]
-  Vars --> Custom["lib/appearance/custom-theme-applier<br/>注入 &lt;style&gt;"]
+  Vars --> Custom["lib/appearance/custom-theme-applier<br/>把配色写到 &lt;html&gt;"]
   Custom --> Render[最终 DOM]
 
   ThemeProvider[next-themes ThemeProvider] --> Toggle[setTheme dark/light/system]
@@ -84,84 +84,50 @@ flowchart TB
 
 每一个 shadcn/ui 组件都从这些 token 取色 —— 换肤 = 改 CSS 变量。详见 [shadcn/ui 接入](./shadcn-ui-setup)。
 
-## 自定义主题（双变体，v16+）
+## 配色
 
-Cognia 支持用户自定义主题 —— 覆盖 CSS 变量的 JSON 块。从 Dexie schema **v16** 开始，每个自定义主题同时携带 **light 与 dark 两套 token**，由 `lib/appearance/derive-variant.ts` 中的 `deriveOppositeVariant(...)` 在 OKLCH 空间自动推导缺失的一面。设计意图：用户在画笔界面只改一种变体，运行时翻 `.dark` class 时另一面也已经准备好。
+一套配色包含完整的浅色和深色两组颜色。配色有三种来源，在「设置 → 外观 → 配色」里排成同一个画廊：
 
-### 当前形态
+| 来源 | 位置                                             |
+| ---- | ------------------------------------------------ |
+| 内置 | `lib/themes/palettes.ts` 的 `PALETTES`           |
+| 我的 | 设置行里的 `customThemes`，类型是 `CustomTheme`  |
+| 插件 | `lib/theme/theme-registry.ts`，由 themes 桥接注册 |
 
-```ts title="packages/plugin-contract/src/types/plugin/plugin.ts"
-export interface CustomTheme {
-  id: string
-  name: string
+默认配色就是样式表里的那套。其余内置配色，要么由两个颜色生成（`tintedPalette`），要么把社区主题公布的色值放到应用的各个角色上（`classicPalette`）。两种做法共用 `lib/themes/palette-recipe.ts` 里的规则：
 
-  /** 用户原始变体意图 —— 激活时决定默认的 light/dark 取向。 */
-  baseVariant?: "light" | "dark"
-  /** 两套变体 palette；`derivedVariant` 标记哪一面是算法生成。 */
-  tokens?: { light: ThemeColors; dark: ThemeColors }
-  derivedVariant?: "light" | "dark"
+- 所有配色都沿用默认配色的明度阶梯，换配色不会改变层次和细线的轻重。
+- `accent`、`muted`、`secondary` 是全应用的悬停和选中底色，始终保持安静。鲜艳的颜色只给 `primary`、链接、焦点和图表的第一个颜色。
+- 实心按钮上的文字固定为白色或近黑色。两者对比不够时，调整的是底色。
 
-  // -- legacy（v15 之前），保留一个发版周期以便回滚 --
-  /** @deprecated 改读 `tokens`。 */
-  colors?: Partial<ThemeColors>
-  /** @deprecated 改读 `baseVariant`。 */
-  isDark?: boolean
+### 浅色和深色各选一套
 
-  sourcePluginId?: string
-  sourceBuiltinName?: string
+`colorTheme`、`activeCustomThemeId`、`activePluginThemeId` 说明当前用的是哪套主题。`darkModeTheme` 可以不设；一旦设置，前三个字段就只管浅色模式。读取时用 `useActiveTheme()` 或 `lib/appearance/theme-pointers.ts` 的 `themePointersFor(state, mode)`，修改时用设置 store 的 `chooseTheme(choice, slot)`。
+
+### 保存的配色
+
+编辑器把滑块的位置存进 `recipe`，保存过的配色可以接着调。渲染只读 `tokens`。如果某个颜色与 `recipe` 算出来的不同，说明它是手动改过的，拖动滑块时会保留。
+
+```jsonc
+{
+  "name": "Dusk",
+  "recipe": { "primaryHue": 262, "primaryChroma": 0.17, "surfaceHue": 262, "tint": 1 },
+  "tokens": {
+    "light": { "background": "#fafbff", "primary": "#3f5fd0" /* … */ },
+    "dark": { "background": "#0d0f16", "primary": "#7e9cf5" /* … */ },
+  },
 }
 ```
 
-新写入的主题永远走双变体；老用户首次打开 v16 库时，[Dexie v16 upgrade hook](../data/storage#版本历史) 自动把每一行的 `{colors, isDark}` 翻译为 `{tokens, baseVariant, derivedVariant}`，并保留旧字段一个版本作回滚安全。
+VS Code 主题只覆盖一种模式，另一种由 `lib/appearance/derive-variant.ts` 在 OKLCH 空间推导。导入的配色文件先经过 `lib/appearance/theme-export.ts` 校验才会加入。
 
-### 推导算法
+### 强调色
 
-`deriveOppositeVariant(source, sourceVariant)` 把任意一套 ThemeColors 翻到对面：
-
-- 解析每个 token 到 OKLCH。
-- 中性色（chroma < 0.04）：翻转 L（`1 - L`）。
-- 强调色：把 L 映射到 `[ACCENT_LIGHTNESS_BASE, +ACCENT_LIGHTNESS_RANGE]` 区间内，按 dark / light 决定方向。
-- 暗模式同时衰减 chroma（0.92），避免在 OLED 上过饱和。
-
-算法实现纯函数，单测在 `lib/appearance/derive-variant.test.ts`。
-
-### 激活逻辑
-
-`lib/themes/index.ts:resolveActiveThemeColors` 是运行时分发：
-
-```ts title="lib/themes/index.ts"
-export function resolveActiveThemeColors(args: ResolveActiveThemeArgs): ResolvedTheme {
-  const { colorTheme, resolvedTheme, activeCustomThemeId, customThemes } = args
-  const presetPair = PRESETS[colorTheme] ?? PRESETS.default
-  const presetColors = presetPair[resolvedTheme]
-
-  if (activeCustomThemeId) {
-    const custom = customThemes.find((t) => t.id === activeCustomThemeId)
-    if (custom) {
-      // 优先走双变体；老行回退到 colors。
-      const customColors =
-        custom.tokens?.[resolvedTheme] ??
-        (custom.isDark === (resolvedTheme === "dark") ? custom.colors : undefined)
-      // baseline：先 baseVariant，再 isDark。
-      const variantHint =
-        custom.baseVariant ?? (custom.isDark === true ? "dark" : custom.isDark === false ? "light" : undefined)
-      const baseline = /* ...选择 presetPair.dark / .light / presetColors... */
-      return { colors: { ...baseline, ...(customColors ?? {}) }, themeSource: "custom" }
-    }
-  }
-  return { colors: presetColors, themeSource: "preset" }
-}
-```
-
-### 内置 preset
-
-`lib/themes/index.ts` 同时导出 8 个内置 color preset：`default · ocean · forest · sunset · lavender · rose · slate · amber`，每个 preset 自带 light / dark 两套。它们和自定义主题走完全相同的解析路径。
+`accentColor` 在当前配色上再叠一个颜色。`withAccentColor` 会按配色和模式调整它，所以同一个选择在哪里都看得清。
 
 ### 应用器
 
-`lib/appearance/custom-theme-applier.tsx` 是 React 组件，在 body 顶部注入一个带活动主题 token 的 `<style>` 标签。换主题 = 重新渲染该 style 标签（变量已经是 CSS reactive，组件不动 DOM 树）。
-
-主题可通过[域传输](../data/backup-and-data#按域传输20-个域)中的 `settingsTheme` / `customThemes` 域导入/导出。
+`lib/appearance/custom-theme-applier.tsx` 把解析好的颜色写成 `<html>` 上的 CSS 变量。换配色不会重新挂载任何组件。
 
 ## 暗色模式开关
 
@@ -278,7 +244,7 @@ t("greeting", { name: "Alice" })
 | ---------------- | ------------------------------------------------------------ |
 | 调默认主题 token | `app/globals.css`                                            |
 | 调推导算法       | `lib/appearance/derive-variant.ts`                           |
-| 加内置 preset    | `lib/themes/index.ts`（`PRESETS` 表 + `COLOR_PRESETS` 数组） |
+| 加内置配色       | `lib/themes/palettes.ts`（步骤写在文件开头）                 |
 | 加翻译           | `i18n/messages/{en,zh-CN}.json`，组件用 `useTranslations`    |
 | 加新 locale      | 新 JSON + 在 `lib/i18n/` 注册 + 设置 UI                      |
 | 加新图表色板     | `app/globals.css`（`--chart-*` token）                       |
@@ -286,10 +252,9 @@ t("greeting", { name: "Alice" })
 ## 测试
 
 - 翻译 key 由 `next-intl` 在构建期校验。
-- `lib/themes/index.test.ts` 覆盖 preset 选择 + 自定义主题双变体 / legacy 回退。
+- `lib/themes/palettes.test.ts` 检查每套内置配色在两种模式下的对比度和底色。
 - `lib/appearance/derive-variant.test.ts` 锁定 OKLCH 推导。
-- `lib/appearance/custom-theme-applier.test.tsx` 验证 `<style>` 注入时序。
-- v16 迁移测试在 `lib/db/schema.test.ts` 与 `seed.test.ts`。
+- `lib/appearance/custom-theme-applier.test.tsx` 验证 CSS 变量的写入时机。
 
 ## 下一篇
 

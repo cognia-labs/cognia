@@ -211,8 +211,8 @@ work. Everything else is one click away in a menu.
 The interface should feel like a capable native productivity tool, not a
 marketing site. It favors a calm default, progressive disclosure, resizable
 workspaces, and clear status feedback. The default palette is intentionally
-monochrome; user-selected themes and accent colors may retint the same semantic
-contract at runtime.
+monochrome; user-selected palettes and accent colors may retint the same
+semantic contract at runtime.
 
 ### The chrome budget
 
@@ -276,9 +276,16 @@ Do not rely on hue alone: pair state color with an icon, label, pattern, or
 position.
 
 The terminal remains a dark console in both modes through
-`--terminal-surface` and `--terminal-foreground`. Runtime theme presets,
+`--terminal-surface` and `--terminal-foreground`. Shipped palettes,
 custom/plugin themes, high-contrast modes, and colorblind transforms may
 replace palette values while preserving these semantic roles.
+
+A palette changes hue and chroma, not depth: it keeps the default palette's
+lightness steps from page to card to hover fill to hairline. `--accent`,
+`--muted`, and `--secondary` stay quiet in every palette, because they fill
+hovered and selected rows; the palette's own hue belongs to `--primary`,
+`--link`, `--ring`, and `--chart-1`. Shipped palettes live in
+`lib/themes/palettes.ts` and are audited by its test.
 
 ## Typography
 

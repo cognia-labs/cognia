@@ -3,6 +3,7 @@ import { getSettings, saveSettings } from "@/lib/db/settings"
 import { DEFAULT_MOTION } from "@cognia/plugin-contract/types/appearance/index"
 import {
   applyThemePack,
+  clonePluginTheme,
   findOppositePluginTheme,
   type ThemePackApplyDeps,
 } from "./theme-pack-applier"
@@ -85,6 +86,17 @@ describe("applyThemePack", () => {
       expect.objectContaining({ activeCustomThemeId: null, activePluginThemeId: null })
     )
     expect(res.applied).toContain("theme:preset")
+  })
+
+  it("covers both modes, so a dark palette of its own goes", async () => {
+    const own = makeDeps({ settings: { darkModeTheme: { kind: "preset", id: "nord" } } })
+    await applyThemePack(makePack({ themeId: "ocean" }), own)
+    expect(own.persist).toHaveBeenCalledWith(expect.objectContaining({ darkModeTheme: null }))
+
+    // Without one the field stays out of the row (older synced devices cannot read it).
+    const none = makeDeps()
+    await applyThemePack(makePack({ themeId: "ocean" }), none)
+    expect(none.persist.mock.calls[0][0]).not.toHaveProperty("darkModeTheme")
   })
 
   it("clones a plugin theme into a CustomTheme and activates it", async () => {
@@ -253,6 +265,30 @@ describe("applyThemePack", () => {
     expect(seed.derivedVariant).toBeUndefined()
   })
 
+  it("turns a CSS variable the editor knows into a colour and keeps only the others as CSS", () => {
+    const clone = clonePluginTheme(
+      {
+        id: "demo.ink",
+        name: "Ink",
+        colors: COLORS,
+        isDark: false,
+        pluginId: "demo",
+        variables: {},
+        cssVars: { "--primary": "#123456", "--ink-wash": "4px" },
+      },
+      []
+    )
+    expect(clone).toMatchObject({
+      name: "Ink",
+      baseVariant: "light",
+      derivedVariant: "dark",
+      sourcePluginId: "demo",
+      tokens: { light: { background: "#ffffff", primary: "#123456" } },
+      cssVars: { "--ink-wash": "4px" },
+    })
+    expect(clone.cssVars).not.toHaveProperty("--primary")
+  })
+
   it("matches multi-world sibling themes by id stem when a plugin ships multiple light/dark pairs", () => {
     const cosmosDark = {
       id: "worlds.finality-cosmos",
@@ -283,12 +319,12 @@ describe("applyThemePack", () => {
     )
   })
 
-  it("applies Glacier Winter built-in pack fields: built-in theme, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", async () => {
+  it("applies Glacier Winter built-in pack fields: palette, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", async () => {
     const deps = makeDeps()
     const res = await applyThemePack(
       makePack(
         {
-          themeId: "Glacier Winter",
+          themeId: "glacier",
           wallpapers: {
             dark: "preset-gradient-glacier-dark",
             light: "preset-gradient-glacier-light",
@@ -309,7 +345,7 @@ describe("applyThemePack", () => {
     expect(res.skipped).toEqual([])
     expect(res.applied).toEqual(
       expect.arrayContaining([
-        "theme:builtin",
+        "theme:preset",
         "wallpapers:paired",
         "componentStyles",
         "seasonalEffects",
@@ -318,9 +354,8 @@ describe("applyThemePack", () => {
         "radius",
       ])
     )
-    expect(deps.persist.mock.calls[0][0].customThemes).toEqual([
-      expect.objectContaining({ name: "Glacier Winter", sourceBuiltinName: "Glacier Winter" }),
-    ])
+    expect(deps.persist.mock.calls[0][0]).toMatchObject({ colorTheme: "glacier" })
+    expect(deps.persist.mock.calls[0][0]).not.toHaveProperty("customThemes")
     expect(deps.persist).toHaveBeenCalledTimes(1)
     expect(deps.persist).toHaveBeenCalledWith(
       expect.objectContaining({

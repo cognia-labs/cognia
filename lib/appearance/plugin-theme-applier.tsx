@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useSyncExternalStore } from "react"
+import { useTheme } from "next-themes"
+import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useSettingsStore } from "@/stores/settings"
 import {
   ensureBootCapability,
@@ -13,6 +15,8 @@ import {
   subscribeThemeRegistry,
   type PluginTheme,
 } from "@/lib/theme/theme-registry"
+import { themeModeFromResolved } from "./active-theme-variant"
+import { themePointersFor } from "./theme-pointers"
 
 /**
  * Applies a directly-activated plugin theme (`settings.activePluginThemeId`)
@@ -66,9 +70,12 @@ export function serializePluginThemeCss(vars: Record<string, string>): string {
 }
 
 export function PluginThemeApplier(): null {
-  const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
+  const { resolvedTheme } = useTheme()
+  const activePluginThemeId = useSettingsStore(
+    (s) => themePointersFor(s, themeModeFromResolved(resolvedTheme)).activePluginThemeId
+  )
   const highContrast = useSettingsStore((s) => s.settings?.a11y?.highContrast ?? "off")
-  const setActivePluginTheme = useSettingsStore((s) => s.setActivePluginTheme)
+  const dropTheme = useSettingsStore((s) => s.dropTheme)
   const pluginThemes = useSyncExternalStore(
     subscribeThemeRegistry,
     listPluginThemes,
@@ -81,7 +88,10 @@ export function PluginThemeApplier(): null {
   )
   const pluginRuntimeReady = isBootCapabilityReady("plugin-runtime")
 
-  useEffect(() => {
+  // A layout effect, like `CustomThemeApplier`'s: that one clears the inline
+  // palette in the same commit, so writing this later would show a frame of the
+  // stylesheet's default whenever a mode switch lands on a plugin theme.
+  useIsomorphicLayoutEffect(() => {
     if (typeof document === "undefined") return
     const existing = document.getElementById(STYLE_ELEMENT_ID)
 
@@ -101,8 +111,8 @@ export function PluginThemeApplier(): null {
         return
       }
       // Plugin runtime is ready and the theme is still missing — owning plugin
-      // was disabled or uninstalled, so reset to the fallback preset/custom theme.
-      setActivePluginTheme(null)
+      // was disabled or uninstalled, so this mode goes back to a shipped palette.
+      dropTheme({ kind: "plugin", id: activePluginThemeId })
       return
     }
 
@@ -127,14 +137,7 @@ export function PluginThemeApplier(): null {
     el.setAttribute("data-plugin-theme", theme.pluginId ?? "")
     el.setAttribute("data-theme-id", theme.id)
     if (el.textContent !== css) el.textContent = css
-  }, [
-    activePluginThemeId,
-    highContrast,
-    pluginThemes,
-    pluginRuntimeReady,
-    bootVersion,
-    setActivePluginTheme,
-  ])
+  }, [activePluginThemeId, highContrast, pluginThemes, pluginRuntimeReady, bootVersion, dropTheme])
 
   // Remove the block on unmount (e.g. app teardown) so a stale theme never
   // outlives the applier.

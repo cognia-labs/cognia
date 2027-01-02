@@ -17,11 +17,8 @@
  * `syncCogniaActiveTheme` overlays the surface tokens the page is ACTUALLY
  * painted with (computed `--background` / `--foreground` / … on `<html>`) on
  * top of the palette its caller resolved, and keeps re-syncing as the DOM
- * changes. The resolved palette alone is not what the user sees: the default
- * preset resolves to the navy `NEUTRAL_DARK` ground while the DOM defers to the
- * neutral `globals.css` rules, and plugin themes paint through a `<style>`
- * block no palette resolver sees — either way the editor sat in a visibly
- * different colour from the dock around it.
+ * changes, so an editor mounted during a theme switch does not keep the old
+ * ground.
  */
 import { parse as parseCulori, formatHex } from "culori"
 import { darken, lighten, parseHex, toHex } from "@/lib/appearance/vscode-theme/color-utils"
@@ -87,7 +84,10 @@ export function buildCogniaActiveEditorTheme(
   const bg = toHexSafe(appearance.background, isDark ? "#0b1220" : "#ffffff")
   const fg = toHexSafe(appearance.foreground, isDark ? "#f1f5f9" : "#0f172a")
   const primary = toHexSafe(appearance.primary, isDark ? "#60a5fa" : "#3b82f6")
-  const accent = toHexSafe(appearance.accent, primary)
+  // `accent` is a quiet hover fill and some palettes have a black or white
+  // `primary`, so neither can mark text. Links and highlights always have a hue.
+  const selection = toHexSafe(appearance.link, primary)
+  const match = toHexSafe(appearance.mark, selection)
   const mutedFg = toHexSafe(appearance.mutedForeground, isDark ? "#94a3b8" : "#64748b")
   const border = toHexSafe(appearance.border, isDark ? "#1e293b" : "#e2e8f0")
 
@@ -101,8 +101,8 @@ export function buildCogniaActiveEditorTheme(
     background: bg,
     foreground: fg,
     cursor: fg,
-    selection: withAlpha(primary, "55"),
-    selectionHighlight: withAlpha(primary, "26"),
+    selection: withAlpha(selection, "55"),
+    selectionHighlight: withAlpha(selection, "26"),
     lineHighlight,
     lineNumber: mutedFg,
     lineNumberActive: fg,
@@ -113,9 +113,9 @@ export function buildCogniaActiveEditorTheme(
     scrollbarSliderActive: withAlpha(fg, "66"),
     editorIndentGuide: indentGuide,
     editorActiveIndentGuide: activeIndentGuide,
-    matchingBracket: withAlpha(primary, "33"),
-    findMatch: withAlpha(accent, "55"),
-    findMatchHighlight: withAlpha(accent, "33"),
+    matchingBracket: withAlpha(selection, "33"),
+    findMatch: withAlpha(match, "55"),
+    findMatchHighlight: withAlpha(match, "33"),
     // The minimap is a <canvas> layered OVER the view lines: with word wrap
     // off, a long line runs on underneath it. Its clear colour must therefore
     // stay opaque, or the code behind bleeds through the minimap. Under a
@@ -145,10 +145,8 @@ interface MonacoNamespace {
 }
 
 /**
- * The surface tokens read back from the live DOM. Only surfaces: the default
- * preset's `--primary` / `--accent` are near-white / near-black neutrals meant
- * for buttons, which would wash out selections and find matches, so the
- * caller's resolved accents stay authoritative for those.
+ * The surface tokens read back from the live DOM. Only surfaces: the colours
+ * that mark text come from the palette the caller resolved.
  */
 const LIVE_SURFACE_TOKENS = {
   background: "--background",

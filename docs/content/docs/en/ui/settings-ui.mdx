@@ -17,7 +17,7 @@ The URL protocol uses `?section=` for sections and `?<sectionTab>=` for internal
 - Routing = `/settings`, a single route; section switching uses `?section=<id>` query without full-page reload.
 - Navigation source of truth: `components/settings/settings-nav-config.ts` — a static `SETTINGS_NAV[]` array; add a section by adding one line here.
 - Each section is an independent component, asynchronously loaded via `dynamic()`, landing in the `<SectionContent>` big switch inside `settings-shell.tsx`.
-- Second-level tabs are maintained by the section itself; the URL key uses `?<sectionName>Tab=` (e.g. `?dataTab=overview`, `?appearanceTab=theme`) for deep-linking.
+- Second-level tabs are maintained by the section itself; the URL key uses `?<sectionName>Tab=` (e.g. `?dataTab=overview`, `?appearanceTab=palette`) for deep-linking.
 - Desktop and mobile reuse the same `SettingsShell`; the mobile shell wraps it in a drawer with tighter spacing.
 - Settings data lives in the Dexie `settings` table (single row with key `"singleton"`), synced from Rust at startup by `SettingsSyncProvider`.
 
@@ -192,7 +192,7 @@ To give a new list+detail section the same experience, add its id to this set.
 
 Most sections contain another tabbed container. Conventions:
 
-- URL key = `?<section>Tab=<tabId>`, e.g. `?dataTab=backup`, `?appearanceTab=theme`, `?wfTab=runs`.
+- URL key = `?<section>Tab=<tabId>`, e.g. `?dataTab=backup`, `?appearanceTab=palette`, `?wfTab=runs`.
 - Tab state lives in the query, **not** in React local state (so it survives refresh).
 - Use shadcn `<Tabs>`, with the TabsList wrapped in `overflow-x-auto` for narrow screens.
 
@@ -239,7 +239,7 @@ When writing a new section, copy this 35-line template directly, changing `DATA_
 | Section           | URL tab key       | tabs                                                           |
 | ----------------- | ----------------- | -------------------------------------------------------------- |
 | `data`            | `?dataTab=`       | overview / backup / domain / maintenance                       |
-| `appearance`      | `?appearanceTab=` | theme / wallpaper / custom / import / typography / advanced    |
+| `appearance`      | `?appearanceTab=` | palette / style / wallpaper / typography / components / cursor / personalization / packs / a11y / advanced / plugins |
 | `workflows`       | `?wfTab=`         | library / runs / templates / defaults / audit                  |
 | `subscription`    | `?subTab=`        | overview / account / usage / settings                          |
 | `connections`     | (inline)          | overview / adapters / conversations / inbox / outbound / audit |
@@ -390,7 +390,7 @@ Verify overall thresholds with `pnpm test:coverage`; CI will fail if a new secti
 | `/settings?section=providers`                       | Jump to Providers section                                 |
 | `/settings?section=data&dataTab=backup`             | Data section's backup tab                                 |
 | `/settings?section=external-bridge`                 | External Bridge section (includes server/scopes subpages) |
-| `/settings?section=appearance&appearanceTab=custom` | Appearance custom theme tab                               |
+| `/settings?section=appearance&palette=new`          | Appearance, a new palette in the editor                   |
 
 Any setting you want to send as a "deep link to a colleague" should use this URL protocol — it preserves both section and tab state.
 

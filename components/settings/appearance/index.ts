@@ -1,15 +1,5 @@
-// Public surface for the appearance section. The settings shell imports
-// the section component, while internal modules can pick individual tabs
-// for tests/storybook.
+// Public surface for the appearance section: the settings shell mounts the
+// section, the phone page also puts the file menu in its own header.
 
 export { AppearanceSection } from "./appearance-section"
-export { ThemeTab } from "./tabs/theme-tab"
-export { TypographyTab } from "./tabs/typography-tab"
-export { WallpaperTab } from "./tabs/wallpaper-tab"
-export { CustomThemeTab } from "./tabs/custom-theme-tab"
-export { VscodeImportTab } from "./tabs/vscode-import-tab"
-export { AdvancedTab } from "./tabs/advanced-tab"
-export { AppearanceLibraryPanel } from "./panels/library-panel"
-export { AppearanceTypographyPanel } from "./panels/typography-panel"
-export { APPEARANCE_NAV_GROUPS, resolveAppearancePanel } from "./nav-config"
-export type { AppearanceNavGroup, AppearancePanelId } from "./nav-config"
+export { AppearanceConfigMenu } from "./components/appearance-config-menu"

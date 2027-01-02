@@ -758,6 +758,18 @@ export function normalizeThemeColors(
 }
 
 /**
+ * The flat defaults only. Derived tokens are left out, so they are computed
+ * from whatever palette these end up under instead of being frozen here.
+ */
+export function literalThemeColors(variant: "light" | "dark"): ThemeColors {
+  const out: Partial<ThemeColors> = {}
+  for (const def of THEME_TOKEN_CATALOG) {
+    if (def.default.kind === "literal") out[def.key] = def.default[variant]
+  }
+  return out as ThemeColors
+}
+
+/**
  * The default palette for a variant — what a brand-new theme starts from, and
  * what `globals.css` paints when no theme is active.
  */

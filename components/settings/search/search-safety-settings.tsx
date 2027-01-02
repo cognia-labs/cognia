@@ -6,7 +6,7 @@ import { SettingsToggle } from "@/components/settings/common/settings-section"
 import { useSettingsStore } from "@/stores/settings"
 import type { SafeSearchLevel } from "@cognia/web-search/types"
 import { createLogger } from "@cognia/logging"
-import { SegmentedControl, type SegmentedOption } from "./_shared/segmented-control"
+import { SegmentedControl, type SegmentedOption } from "../common/segmented-control"
 
 const log = createLogger("settings.search.safety")
 

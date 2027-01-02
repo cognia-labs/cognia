@@ -79,7 +79,7 @@ test.describe("mobile — discover page", () => {
     if (!(await reducedMotion.isChecked())) await reducedMotion.click()
     await expect.poll(settings).toMatchObject({ motion: { reduce: true } })
 
-    await page.goto("/me/appearance?appearanceTab=library")
+    await page.goto("/me/appearance?appearanceTab=packs")
     await waitForTestGlobals(page, 30_000, true)
     const apply = page.getByRole("button", { name: /Quiet Thunder/i })
     await apply.click()

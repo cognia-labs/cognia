@@ -17,7 +17,7 @@ import type { SearchType, SearchDepth, SearchRecency } from "@cognia/web-search/
 import { normalizeSearchDomain } from "@cognia/web-search/search-constants"
 import { createLogger } from "@cognia/logging"
 import { DomainListInput } from "./_shared/domain-list-input"
-import { SegmentedControl, type SegmentedOption } from "./_shared/segmented-control"
+import { SegmentedControl, type SegmentedOption } from "../common/segmented-control"
 
 const log = createLogger("settings.search.defaults")
 

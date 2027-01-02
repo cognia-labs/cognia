@@ -1,7 +1,6 @@
 "use client"
 
-// Dialog wrapper around `VscodeImportForm`. Triggered from the Theme tab
-// header so users don't have to switch tabs to import a single .json file.
+// The VS Code theme importer, opened from the palette page's Import menu.
 
 import { useTranslations } from "next-intl"
 import {
@@ -11,14 +10,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import type { ThemeSlot } from "@/lib/appearance/theme-pointers"
 import { VscodeImportForm } from "./vscode-import-form"
 
 export interface VscodeImportDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Which modes the imported theme is put on. */
+  target?: ThemeSlot
 }
 
-export function VscodeImportDialog({ open, onOpenChange }: VscodeImportDialogProps) {
+export function VscodeImportDialog({ open, onOpenChange, target }: VscodeImportDialogProps) {
   const t = useTranslations("settings.appearance.vscode")
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -27,7 +29,7 @@ export function VscodeImportDialog({ open, onOpenChange }: VscodeImportDialogPro
           <DialogTitle>{t("title")}</DialogTitle>
           <DialogDescription>{t("description")}</DialogDescription>
         </DialogHeader>
-        <VscodeImportForm showDescription={false} onComplete={() => onOpenChange(false)} />
+        <VscodeImportForm target={target} onComplete={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   )

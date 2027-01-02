@@ -20,15 +20,14 @@ describe("resolveAppPalette", () => {
     expect(resolveAppPalette({ ...base, resolvedTheme: "system" }).variant).toBe("dark")
   })
 
-  it("applies the standalone accent override to primary / accent / ring", () => {
-    // The regression this module exists for: `use-code-server-theme-sync` never
-    // passed `accentColor`, so the embedded editor ignored it.
-    const accent = "#ff0088"
-    const resolved = resolveAppPalette({ ...base, resolvedTheme: "dark", accentColor: accent })
-    expect(resolved.colors.primary).toBe(accent)
-    expect(resolved.colors.accent).toBe(accent)
-    expect(resolved.colors.ring).toBe(accent)
+  it("puts the accent colour on buttons and links and leaves hover fills alone", () => {
+    const plain = resolveAppPalette({ ...base, resolvedTheme: "dark" })
+    const resolved = resolveAppPalette({ ...base, resolvedTheme: "dark", accentColor: "#ff0088" })
     expect(resolved.source).toBe("preset")
+    for (const token of ["primary", "ring", "link", "sidebarPrimary"] as const) {
+      expect(resolved.colors[token]).not.toBe(plain.colors[token])
+    }
+    expect(resolved.colors.accent).toBe(plain.colors.accent)
   })
 
   it("treats a blank accent as no override", () => {

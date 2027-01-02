@@ -8,9 +8,8 @@
 // changes. Resolving from the same store inputs the applier itself consumes
 // gives a value that is correct on the first render after a theme switch.
 
-import { useTheme } from "next-themes"
-import { useSettingsStore } from "@/stores/settings"
 import { resolveAppPalette } from "../resolve-app-palette"
+import { useActiveTheme } from "../use-active-theme"
 
 /**
  * The resolved `primary` color of the active theme, or `undefined` while
@@ -18,21 +17,7 @@ import { resolveAppPalette } from "../resolve-app-palette"
  * palette for that one frame rather than flashing a wrong-hue cursor).
  */
 export function useCursorAccentColor(): string | undefined {
-  const activeCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const accentColor = useSettingsStore((s) => s.accentColor)
-  const customThemes = useSettingsStore((s) => s.customThemes)
-  const colorTheme = useSettingsStore((s) => s.colorTheme)
-  const a11y = useSettingsStore((s) => s.settings?.a11y)
-  const { resolvedTheme } = useTheme()
-
-  if (!resolvedTheme) return undefined
-
-  return resolveAppPalette({
-    colorTheme,
-    resolvedTheme: resolvedTheme === "light" ? "light" : "dark",
-    activeCustomThemeId,
-    customThemes,
-    accentColor,
-    a11y,
-  }).colors.primary
+  const theme = useActiveTheme()
+  if (!theme.mode) return undefined
+  return resolveAppPalette({ ...theme, resolvedTheme: theme.mode }).colors.primary
 }

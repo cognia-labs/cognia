@@ -21,6 +21,7 @@ jest.mock("@/lib/tts/keyring", () => ({
   clearProviderKey: jest.fn(),
 }))
 
+import type { AppSettings } from "@cognia/agent-config-types"
 import { useSettingsStore } from "@/stores/settings"
 import {
   __resetBootCapabilitiesForTesting,
@@ -149,7 +150,9 @@ describe("PluginThemeApplier", () => {
 
   it("clears a dangling active id only after plugin-runtime is ready and theme is still missing", async () => {
     markBootCapabilityReady("plugin-runtime")
-    useSettingsStore.setState({ activePluginThemeId: "ghost.theme" })
+    useSettingsStore.setState({
+      settings: { id: "singleton", activePluginThemeId: "ghost.theme" } as AppSettings,
+    })
 
     await act(async () => {
       render(<PluginThemeApplier />)

@@ -57,10 +57,22 @@
     }
   },
   "accent": {
-    "description": "无需编辑完整主题即可为按钮与高亮重新着色。",
-    "label": "强调色",
-    "reset": "重置",
-    "usingTheme": "使用主题强调色"
+    "title": "强调色",
+    "description": "只换主按钮、链接和选中标记，底色不动。",
+    "fromPalette": "跟随配色",
+    "custom": "自选颜色",
+    "customIs": "自选颜色 {color}",
+    "hues": {
+      "blue": "蓝",
+      "indigo": "靛",
+      "violet": "紫",
+      "magenta": "洋红",
+      "red": "红",
+      "orange": "橙",
+      "yellow": "黄",
+      "green": "绿",
+      "teal": "青"
+    }
   },
   "advanced": {
     "description": "向应用注入自定义 CSS。保存时会移除远程 @import / url(http)。错误的 CSS 可能让界面显示异常，请谨慎使用。",
@@ -102,50 +114,6 @@
       "simplified": "简化",
       "standard": "标准"
     }
-  },
-  "auto": {
-    "description": "根据触发条件自动在浅色与深色之间切换。",
-    "enabledHint": "让 Cognia 依据下方触发条件自动选择浅色或深色。",
-    "enabledLabel": "自动浅色/深色",
-    "schedule": {
-      "darkAt": "切换到深色的时间",
-      "lightAt": "切换到浅色的时间"
-    },
-    "snoozeNote": "手动更改主题后，自动切换将暂停 30 分钟。",
-    "sunset": {
-      "currentLocation": "{lat}, {lng}",
-      "hint": "坐标仅保存在本地，不会发送到任何地方。",
-      "latitude": "纬度",
-      "longitude": "经度",
-      "noLocation": "未设置位置",
-      "unavailable": "此环境不支持地理定位——请手动输入坐标。",
-      "useLocation": "使用我的位置"
-    },
-    "trigger": {
-      "hint": "决定浅色/深色阶段的方式。",
-      "label": "触发方式",
-      "schedule": "时间计划",
-      "sunset": "日出与日落",
-      "system": "跟随系统",
-      "wallpaper": "跟随壁纸"
-    },
-    "wallpaper": {
-      "measuring": "正在分析当前壁纸，完成前先跟随系统。",
-      "noWallpaper": "当前没有启用壁纸，暂时跟随系统。",
-      "suitsDark": "当前壁纸适合深色主题。",
-      "suitsLight": "当前壁纸适合浅色主题。"
-    }
-  },
-  "colorPresetLabel": "配色预设",
-  "colorPresets": {
-    "amber": "琥珀",
-    "default": "默认",
-    "forest": "森林",
-    "lavender": "薰衣草",
-    "ocean": "海洋",
-    "rose": "玫瑰",
-    "slate": "石板",
-    "sunset": "日落"
   },
   "componentCustomize": {
     "axis": {
@@ -274,154 +242,8 @@
     "sizeLabel": "大小",
     "systemPack": "系统",
     "systemPackHint": "你的系统指针",
-    "systemSelectedHint": "当前使用系统指针，因此没有可预览的内容。",
-    "title": "光标"
+    "systemSelectedHint": "当前使用系统指针，因此没有可预览的内容。"
   },
-  "customTheme": {
-    "actions": {
-      "export": "导出",
-      "import": "导入主题 JSON"
-    },
-    "activateButton": "应用",
-    "audit": {
-      "allPass": "对比度：全部通过",
-      "autoFix": "自动修复",
-      "autoFixAndSave": "自动修复并保存",
-      "autoFixedToast": "已调整 {count} 个前景色以符合 WCAG {target}",
-      "cancel": "取消",
-      "disabled": "对比度检查已关闭",
-      "failuresBothVariants": "两个变体共 {count} 处未通过 WCAG {target}（共检查 {total} 组）",
-      "lowContrast": "对比度不足",
-      "saveAnyway": "仍然保存",
-      "saveWarningBody": "浅色与深色变体共有 {count} 组配色未通过 WCAG {target} 对比度检查。仍要保存吗？",
-      "saveWarningTitle": "对比度不足的主题"
-    },
-    "deactivateButton": "改用配色预设",
-    "defaultVariant": {
-      "label": "默认变体"
-    },
-    "deleteButton": "删除",
-    "deleteDialog": {
-      "body": "确定删除“{name}”？此操作无法撤销。",
-      "cancel": "取消",
-      "confirm": "删除",
-      "title": "删除主题"
-    },
-    "description": "直接编辑 cognia 颜色 token。激活的自定义主题会覆盖配色预设。",
-    "discardDialog": {
-      "body": "当前草稿有未保存的修改，切换后将会丢失。",
-      "cancel": "继续编辑",
-      "discard": "放弃修改",
-      "title": "放弃未保存的修改？"
-    },
-    "groupFailures": "{count} 项未通过",
-    "groups": {
-      "brand": "品牌与操作",
-      "chart": "图表",
-      "productAccent": "产品强调",
-      "sidebar": "侧边栏",
-      "status": "状态反馈",
-      "surfaceText": "表面与文字",
-      "workflowNode": "工作流节点",
-      "workflowState": "工作流状态"
-    },
-    "import": {
-      "failure": "导入失败：{message}",
-      "success": "主题已导入。"
-    },
-    "namePlaceholder": "主题名称",
-    "newButton": "新建主题",
-    "noSaved": "还没有自定义主题。",
-    "rail": {
-      "activeBadgeAria": "当前应用的主题",
-      "copySuffix": "{name}（副本）",
-      "darkSwatchAria": "深色变体色板",
-      "duplicate": "复制",
-      "lightSwatchAria": "浅色变体色板",
-      "more": "更多操作"
-    },
-    "resetToken": "恢复默认",
-    "saveButton": "保存",
-    "savedLabel": "已保存的主题",
-    "search": {
-      "ariaLabel": "搜索主题色值点位",
-      "noResults": "没有匹配「{query}」的点位。",
-      "placeholder": "搜索色值点位"
-    },
-    "title": "自定义主题",
-    "tokens": {
-      "accent": "强调色",
-      "accentForeground": "强调色文字",
-      "aria": {
-        "hex": "{label} 十六进制值",
-        "swatch": "{label} 色块"
-      },
-      "background": "背景",
-      "border": "边框",
-      "brandAction": "品牌主色",
-      "brandApproval": "品牌辅色",
-      "brandWash": "品牌底色",
-      "card": "卡片",
-      "cardForeground": "卡片文字",
-      "chart1": "图表 1",
-      "chart2": "图表 2",
-      "chart3": "图表 3",
-      "chart4": "图表 4",
-      "chart5": "图表 5",
-      "destructive": "破坏性",
-      "destructiveForeground": "破坏性文字",
-      "effortUltra": "Ultra 强度",
-      "effortUltraMuted": "Ultra 强度（淡色）",
-      "foreground": "前景",
-      "info": "信息",
-      "infoForeground": "信息文字",
-      "input": "输入框",
-      "link": "链接",
-      "mark": "高亮标记",
-      "muted": "弱化色",
-      "mutedForeground": "弱化色文字",
-      "popover": "弹出层",
-      "popoverForeground": "弹出层文字",
-      "primary": "主色",
-      "primaryForeground": "主色文字",
-      "ring": "聚焦环",
-      "secondary": "次要色",
-      "secondaryForeground": "次要色文字",
-      "sidebar": "侧栏",
-      "sidebarAccent": "侧栏强调色",
-      "sidebarAccentForeground": "侧栏强调色文字",
-      "sidebarBorder": "侧栏边框",
-      "sidebarForeground": "侧栏文字",
-      "sidebarPrimary": "侧栏主色",
-      "sidebarPrimaryForeground": "侧栏主色文字",
-      "sidebarRing": "侧栏聚焦环",
-      "success": "成功",
-      "successForeground": "成功文字",
-      "warning": "警告",
-      "warningForeground": "警告文字",
-      "workflowAction": "动作节点",
-      "workflowAi": "AI 节点",
-      "workflowAnnotation": "批注节点",
-      "workflowData": "数据节点",
-      "workflowFlow": "流程节点",
-      "workflowIo": "输入输出节点",
-      "workflowStatusFailed": "已失败",
-      "workflowStatusIdle": "空闲",
-      "workflowStatusRunning": "运行中",
-      "workflowStatusSkipped": "已跳过",
-      "workflowStatusSucceeded": "已成功",
-      "workflowStatusWaiting": "等待中",
-      "workflowTrigger": "触发节点"
-    },
-    "unsavedBadge": "未保存的修改",
-    "updateButton": "更新",
-    "variant": {
-      "dark": "深色",
-      "editingLabel": "正在编辑的变体",
-      "light": "浅色"
-    }
-  },
-  "description": "调整应用的视觉风格，所有改动会立即保存。",
   "fontScaleHint": "整体缩放界面。默认 16px。",
   "fontScaleLabel": "字号",
   "io": {
@@ -435,16 +257,15 @@
       "title": "应用导入的外观？",
       "unchangedCount": "{count, plural, other {# 项无变化}}"
     },
-    "export": "导出",
+    "export": "导出外观…",
     "exportDialogDescription": "选择要包含在导出文件中的外观配置范围。",
     "exportDialogTitle": "导出外观配置",
     "exportDownload": "下载 JSON",
     "exportFailed": "外观导出失败：{message}",
     "exportIncludeLocation": "包含日出日落经纬度坐标",
     "exportIncludeLocationHint": "默认关闭，避免分享配置文件时泄露地理位置。",
-    "exportNoScopes": "请至少选择一个导出分类。",
     "exportSuccess": "外观已导出。",
-    "import": "导入",
+    "import": "导入外观…",
     "importInvalid": "无法读取该文件：{message}",
     "importSuccess": "已应用 {count, plural, other {# 项外观设置}}。",
     "scopes": {
@@ -457,7 +278,8 @@
       "theme": "主题、强调色与自定义主题"
     },
     "undo": "撤销",
-    "undoSuccess": "已撤销本次导入的外观改动。"
+    "undoSuccess": "已撤销本次导入的外观改动。",
+    "menu": "导入或导出外观"
   },
   "languageLabel": "语言",
   "languageSystem": "跟随系统",
@@ -513,10 +335,6 @@
     "usageDisplay": {
       "sectionLabel": "用量展示"
     }
-  },
-  "library": {
-    "importTitle": "从 VSCode 导入",
-    "packsTitle": "主题包"
   },
   "messageDisplay": {
     "actions": {
@@ -719,67 +537,20 @@
     }
   },
   "nav": {
-    "groups": {
-      "advancedGroup": "高级",
-      "interfaceGroup": "界面",
-      "themeGroup": "主题"
-    },
+    "title": "外观",
     "items": {
-      "a11y": {
-        "description": "对比度、动效、色盲模式",
-        "label": "无障碍"
-      },
-      "advanced": {
-        "description": "注入你自己的样式表",
-        "label": "自定义 CSS"
-      },
-      "auto": {
-        "description": "按计划、跟随系统或跟随壁纸切换",
-        "label": "自动明暗"
-      },
-      "components": {
-        "description": "各表面的色调与投影",
-        "label": "组件"
-      },
-      "cursor": {
-        "description": "指针样式包与动态特效",
-        "label": "光标"
-      },
-      "custom": {
-        "description": "直接编辑颜色令牌",
-        "label": "自定义主题"
-      },
-      "library": {
-        "description": "主题包与 VSCode 导入",
-        "label": "主题库"
-      },
-      "personalization": {
-        "description": "你的称呼与欢迎页样式",
-        "label": "个性化"
-      },
-      "plugins": {
-        "description": "插件提供的外观面板",
-        "label": "插件"
-      },
-      "style": {
-        "description": "圆角、胶囊、层级与密度",
-        "label": "风格"
-      },
-      "theme": {
-        "description": "预设配色与明暗模式",
-        "label": "主题与预设"
-      },
-      "typography": {
-        "description": "字体、字号、间距、圆角",
-        "label": "排版与密度"
-      },
-      "wallpaper": {
-        "description": "背景图片、渐变或纯色",
-        "label": "壁纸"
-      }
-    },
-    "mobileTrigger": "分类",
-    "title": "外观"
+      "palette": "配色",
+      "style": "样式",
+      "wallpaper": "壁纸",
+      "typography": "字体与密度",
+      "components": "组件",
+      "cursor": "光标",
+      "personalization": "个性化",
+      "packs": "主题包",
+      "a11y": "无障碍",
+      "advanced": "自定义 CSS",
+      "plugins": "插件"
+    }
   },
   "personalization": {
     "description": "对话欢迎页如何称呼你、展示多少内容。",
@@ -792,43 +563,16 @@
     "styleHint": "精简版只有问候、输入框和起手建议；丰富版加上日期、更大的问候、待处理事项摘要和速览，速览的模块与托盘、手机相同。",
     "styleLabel": "欢迎页布局",
     "styleMinimal": "精简",
-    "styleRich": "丰富",
-    "title": "个性化"
+    "styleRich": "丰富"
   },
   "preview": {
-    "assistant": "这是你的主题预览。",
-    "badge": "示例",
-    "buttons": {
-      "destructive": "删除",
-      "ghost": "幽灵",
-      "outline": "描边",
-      "primary": "主要",
-      "secondary": "次要"
-    },
-    "code": "const theme = \"cognia\"",
-    "hint": "反映当前的主题、密度、间距与字体。",
-    "inputAria": "示例输入框",
-    "inputSample": "示例文本",
-    "switchAria": "示例开关",
-    "table": {
-      "col1": "项目",
-      "col2": "数值",
-      "row1": "消息",
-      "row2": "Token"
-    },
-    "title": "实时预览",
-    "tokensLabel": "其他令牌",
-    "user": "看起来不错！",
-    "windowTitle": "预览"
-  },
-  "reduceMotionHint": "关闭非必要的动画和过渡。",
-  "reduceMotionLabel": "减少动效",
-  "reset": {
-    "body": "将清空所有自定义主题、自定义 CSS、和背景设置。已上传的壁纸图片不会被删除。",
-    "button": "重置外观",
-    "cancel": "取消",
-    "confirm": "重置",
-    "title": "确认重置外观设置？"
+    "label": "用当前外观显示的一小段对话",
+    "question": "报告什么时候能给我？",
+    "answer": "今天下午给你。<link>初稿</link>已经写好，数字来自 <code>sales.csv</code>。",
+    "send": "发送",
+    "copy": "复制",
+    "done": "已完成",
+    "placeholder": "写点什么…"
   },
   "resetToDefault": "将{name}恢复为默认",
   "settingsIcons": {
@@ -872,25 +616,6 @@
     "sectionHint": "决定形状——圆角、胶囊、层级阴影、边框粗细与密度。与配色相互独立，任意风格包都能搭配任意主题。",
     "sectionLabel": "风格包"
   },
-  "tabs": {
-    "a11y": "无障碍",
-    "advanced": "高级",
-    "auto": "自动",
-    "components": "组件",
-    "custom": "自定义主题",
-    "import": "导入",
-    "layout": "布局",
-    "theme": "主题",
-    "themePack": "主题包",
-    "typography": "字体",
-    "wallpaper": "壁纸"
-  },
-  "theme": {
-    "dark": "深色",
-    "light": "浅色",
-    "system": "跟随系统"
-  },
-  "themeLabel": "主题",
   "themePack": {
     "active": "使用中",
     "apply": "应用",
@@ -901,15 +626,13 @@
     "builtinSection": "内置主题包",
     "description": "内置与插件贡献的一键套装——配色、字体、双色壁纸、磨砂材质、季节特效、密度与圆角一起应用。",
     "empty": "暂无插件主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
-    "pluginSection": "插件主题包",
-    "title": "主题包"
+    "pluginSection": "插件主题包"
   },
-  "title": "外观",
   "unsaved": {
-    "body": "当前面板还有未保存的草稿，切换面板将丢弃这些修改。",
+    "title": "放弃未保存的修改？",
+    "body": "这里的修改还没有保存，离开后会丢失。",
     "cancel": "继续编辑",
-    "discard": "放弃并切换",
-    "title": "放弃未保存的改动？"
+    "discard": "放弃"
   },
   "typographyPanel": {
     "fontsTitle": "字体排版",
@@ -929,40 +652,6 @@
     }
   },
   "vscode": {
-    "activateButton": "应用",
-    "activeLabel": "使用中",
-    "activeVariant": {
-      "applied": {
-        "authored": {
-          "dark": "深色模式正在显示 {name} 自带的深色配色。",
-          "light": "浅色模式正在显示 {name} 自带的浅色配色。"
-        },
-        "derived": {
-          "dark": "深色模式正在显示由 {name} 的浅色配色派生出的深色配色。",
-          "light": "浅色模式正在显示由 {name} 的深色配色派生出的浅色配色。"
-        },
-        "dormant": {
-          "dark": "{name} 没有深色配色，因此在深色模式下未生效，当前显示的是基础颜色预设。",
-          "light": "{name} 没有浅色配色，因此在浅色模式下未生效，当前显示的是基础颜色预设。"
-        },
-        "fixed": "{name} 只提供一套配色，浅色和深色模式下显示效果相同。"
-      },
-      "badge": {
-        "authored": {
-          "dark": "使用中 · 深色",
-          "light": "使用中 · 浅色"
-        },
-        "derived": {
-          "dark": "使用中 · 深色（派生）",
-          "light": "使用中 · 浅色（派生）"
-        },
-        "dormant": {
-          "dark": "使用中 · 深色模式下未生效",
-          "light": "使用中 · 浅色模式下未生效"
-        },
-        "fixed": "使用中 · 两种模式相同"
-      }
-    },
     "browse": "浏览文件",
     "cancelButton": "取消",
     "conflict": {
@@ -973,56 +662,15 @@
       "overwrite": "覆盖现有主题",
       "title": "检测到已有导入主题"
     },
-    "deactivateButton": "使用预设",
     "description": "拖入 VSCode 配色 JSON 或 .vsix 包。仅读取颜色 token，扩展代码会被忽略。",
-    "disablePlugin": {
-      "body": "禁用插件「{name}」？该插件提供的主题会从画廊中移除。已经激活并复制到本地的自定义主题会保留。",
-      "cancel": "取消",
-      "confirm": "禁用",
-      "title": "禁用插件？"
-    },
     "drop": "拖入 .json 或 .vsix 文件",
     "errorNoColors": "该文件不包含可映射的 VSCode 主题颜色。",
-    "errorParse": "无法解析主题文件。",
     "errorTitle": "导入失败",
-    "errorVsix": "无法读取 .vsix 包。",
-    "filter": {
-      "all": "全部",
-      "dark": "深色",
-      "light": "浅色"
-    },
-    "history": "历史",
     "importButton": "导入",
-    "importShort": "导入…",
     "imported": "已导入 {count} 个主题。",
-    "legend": "VSCode 风格预设",
-    "manifestTitle": "已从 VSCode 导入",
-    "menu": {
-      "aria": "{name} 操作菜单",
-      "deactivate": "取消应用",
-      "delete": "删除导入",
-      "disablePlugin": "禁用来源插件",
-      "editCopy": "编辑副本",
-      "setActive": "设为活跃"
-    },
-    "noResults": "没有匹配当前筛选的主题。",
-    "noThemes": "包内没有主题。",
-    "removeButton": "移除",
-    "search": {
-      "placeholder": "搜索 VSCode 主题…"
-    },
     "selectThemes": "选择要导入的主题",
-    "source": {
-      "builtin": "内置",
-      "fromPlugin": "来自插件「{name}」",
-      "imported": "已导入"
-    },
     "timeout": "解析超时，可能是文件损坏。请尝试更小的 .vsix 文件。",
-    "title": "导入 VSCode 主题",
-    "variant": {
-      "dark": "深色",
-      "light": "浅色"
-    }
+    "title": "导入 VSCode 主题"
   },
   "wallpaper": {
     "addCustom": "自定义",
@@ -1281,7 +929,6 @@
       "upload": "上传",
       "uploadAria": "上传壁纸图片"
     },
-    "title": "壁纸",
     "tooLarge": "文件过大（不超过 32 MB）。",
     "unavailable": {
       "aria": "{name} — 当前设备无法使用",
@@ -1340,5 +987,268 @@
     "respectMotionHint": "当系统要求减少动态效果时，让锁屏保持静止。",
     "avatarLabel": "显示账户头像",
     "avatarHint": "在共用或公共设备上，头像等于把姓名和面孔展示给任何路过的人。"
+  },
+  "mode": {
+    "title": "明暗",
+    "choices": {
+      "light": "浅色",
+      "dark": "深色",
+      "system": "跟随系统",
+      "auto": "定时切换"
+    },
+    "triggerLabel": "切换依据",
+    "triggers": {
+      "schedule": "按时间",
+      "sunset": "日出日落",
+      "wallpaper": "看壁纸"
+    },
+    "from": {
+      "light": "浅色从",
+      "dark": "深色从"
+    },
+    "useLocation": "使用当前位置",
+    "latitude": "纬度",
+    "longitude": "经度",
+    "locationMissing": "还没有位置，暂时跟随系统。",
+    "locationPrivate": "坐标只保存在这台设备上。",
+    "paused": "手动切换后，自动切换暂停 30 分钟。",
+    "wallpaper": {
+      "none": "当前没有启用壁纸，暂时跟随系统。",
+      "measuring": "正在分析壁纸，完成前先跟随系统。",
+      "suits": {
+        "light": "这张壁纸适合浅色。",
+        "dark": "这张壁纸适合深色。"
+      }
+    }
+  },
+  "palettes": {
+    "heading": "配色",
+    "title": "配色方案",
+    "pair": "浅色和深色分开选",
+    "import": "导入",
+    "importVscode": "VS Code 主题…",
+    "importFile": "主题文件…",
+    "create": "新建配色",
+    "newName": "我的配色",
+    "copyName": "{name} 副本",
+    "cancel": "取消",
+    "imported": "已导入「{name}」。",
+    "importFailed": "导入失败：{message}",
+    "exportFailed": "导出失败：{message}",
+    "slot": {
+      "label": "给哪种明暗选",
+      "light": "浅色用 {name}",
+      "dark": "深色用 {name}"
+    },
+    "groupsLabel": "分类",
+    "groups": {
+      "all": "全部",
+      "neutral": "中性",
+      "color": "彩色",
+      "classic": "经典",
+      "anime": "二次元",
+      "mine": "我的",
+      "plugin": "插件"
+    },
+    "search": "搜索",
+    "searchAria": "搜索配色",
+    "noMatch": "没有叫「{query}」的配色。",
+    "mineEmpty": "还没有自己的配色。",
+    "fresh": "新",
+    "note": {
+      "derived": {
+        "light": "由深色推算",
+        "dark": "由浅色推算"
+      },
+      "fixed": {
+        "light": "只有深色",
+        "dark": "只有浅色"
+      },
+      "dormant": {
+        "light": "没有颜色",
+        "dark": "没有颜色"
+      }
+    },
+    "menu": {
+      "label": "{name} 的更多操作",
+      "edit": "编辑",
+      "copyToEdit": "复制一份来改",
+      "duplicate": "复制",
+      "export": "导出",
+      "delete": "删除",
+      "disablePlugin": "停用插件"
+    },
+    "delete": {
+      "title": "删除这套配色？",
+      "body": "「{name}」删除后无法恢复。如果正在使用，会换回上一次用的内置配色。"
+    },
+    "disablePlugin": {
+      "title": "停用这个插件？",
+      "body": "「{name}」会整个停用，不只是它的配色。之后可以在插件页重新启用。",
+      "failed": "停用失败：{message}"
+    },
+    "editor": {
+      "newTitle": "新建配色",
+      "editTitle": "编辑配色",
+      "back": "返回配色",
+      "cancel": "取消",
+      "save": "保存",
+      "saveAndUse": "保存并使用",
+      "name": "名称",
+      "modes": {
+        "light": "浅色",
+        "dark": "深色"
+      },
+      "sliders": {
+        "primaryHue": "主色",
+        "primaryChroma": "主色浓淡",
+        "surfaceHue": "底色",
+        "tint": "底色浓淡"
+      },
+      "primaryStrength": {
+        "none": "黑白",
+        "soft": "素",
+        "medium": "中",
+        "strong": "浓"
+      },
+      "tintStrength": {
+        "none": "无",
+        "soft": "淡",
+        "medium": "中",
+        "strong": "浓"
+      },
+      "slidersHint": "悬停、分隔线、次要文字和另一种明暗都从这里推出来，不会出现看不清的文字。",
+      "copied": "这些颜色是复制来的，可以逐项改，也可以用主色和底色重新生成。",
+      "regenerate": "重新生成",
+      "contrast": {
+        "off": "对比度检查已关闭。",
+        "pass": "文字都看得清（浅色、深色各 {count} 组）。",
+        "fail": "{count} 组文字看不清。",
+        "fix": "自动修正",
+        "fixed": "已调整 {count} 个文字颜色。",
+        "warnTitle": "有些文字看不清",
+        "warnBody": "有 {count} 组文字和底色没达到「无障碍」里设定的对比度。",
+        "saveAnyway": "仍然保存",
+        "fixAndSave": "修正并保存"
+      },
+      "tokensTitle": "逐项微调",
+      "tokensMode": "改哪一半",
+      "tokensSearch": "搜索颜色",
+      "tokensNoMatch": "没有叫「{query}」的颜色。",
+      "unreadable": "{count} 组看不清",
+      "hardToRead": "看不清",
+      "putBack": "恢复{label}",
+      "pickColor": "选择{label}",
+      "colorValue": "{label}的色值"
+    },
+    "tokenGroups": {
+      "brand": "按钮和链接",
+      "chart": "图表",
+      "productAccent": "产品强调",
+      "sidebar": "侧边栏",
+      "status": "状态",
+      "surfaceText": "底色和文字",
+      "workflowNode": "工作流节点",
+      "workflowState": "工作流状态"
+    },
+    "tokens": {
+      "accent": "悬停底色",
+      "accentForeground": "悬停文字",
+      "background": "页面底色",
+      "border": "分隔线",
+      "brandAction": "品牌主色",
+      "brandApproval": "品牌辅色",
+      "brandWash": "品牌底色",
+      "card": "卡片",
+      "cardForeground": "卡片文字",
+      "chart1": "图表 1",
+      "chart2": "图表 2",
+      "chart3": "图表 3",
+      "chart4": "图表 4",
+      "chart5": "图表 5",
+      "destructive": "危险按钮",
+      "destructiveForeground": "危险按钮文字",
+      "effortUltra": "Ultra 强度",
+      "effortUltraMuted": "Ultra 强度（淡）",
+      "foreground": "文字",
+      "info": "信息",
+      "infoForeground": "信息文字",
+      "input": "输入框边线",
+      "link": "链接",
+      "mark": "高亮",
+      "muted": "填充",
+      "mutedForeground": "次要文字",
+      "popover": "菜单",
+      "popoverForeground": "菜单文字",
+      "primary": "主按钮",
+      "primaryForeground": "主按钮文字",
+      "ring": "焦点框",
+      "secondary": "次按钮",
+      "secondaryForeground": "次按钮文字",
+      "sidebar": "侧边栏底色",
+      "sidebarAccent": "选中行",
+      "sidebarAccentForeground": "选中行文字",
+      "sidebarBorder": "侧边栏分隔线",
+      "sidebarForeground": "侧边栏文字",
+      "sidebarPrimary": "侧边栏标记",
+      "sidebarPrimaryForeground": "侧边栏标记文字",
+      "sidebarRing": "侧边栏焦点框",
+      "success": "成功",
+      "successForeground": "成功文字",
+      "warning": "警告",
+      "warningForeground": "警告文字",
+      "workflowAction": "动作节点",
+      "workflowAi": "AI 节点",
+      "workflowAnnotation": "注释节点",
+      "workflowData": "数据节点",
+      "workflowFlow": "流程节点",
+      "workflowIo": "输入输出节点",
+      "workflowStatusFailed": "失败",
+      "workflowStatusIdle": "空闲",
+      "workflowStatusRunning": "运行中",
+      "workflowStatusSkipped": "已跳过",
+      "workflowStatusSucceeded": "成功",
+      "workflowStatusWaiting": "等待中",
+      "workflowTrigger": "触发节点"
+    },
+    "names": {
+      "default": "默认",
+      "graphite": "石墨",
+      "slate": "石板",
+      "paper": "素纸",
+      "pitch": "纯黑",
+      "ocean": "海洋",
+      "indigo": "靛青",
+      "lavender": "薰衣草",
+      "plum": "梅子",
+      "rose": "玫瑰",
+      "sunset": "日落",
+      "copper": "赤铜",
+      "amber": "琥珀",
+      "moss": "苔原",
+      "forest": "森林",
+      "celadon": "青瓷",
+      "nord": "Nord",
+      "tokyo-night": "Tokyo Night",
+      "catppuccin": "Catppuccin",
+      "rose-pine": "Rosé Pine",
+      "gruvbox": "Gruvbox",
+      "everforest": "Everforest",
+      "kanagawa": "Kanagawa",
+      "solarized": "Solarized",
+      "dracula": "Dracula",
+      "one": "One",
+      "github": "GitHub",
+      "night-owl": "Night Owl",
+      "ayu": "Ayu",
+      "flexoki": "Flexoki",
+      "sakura": "樱",
+      "aozora": "青空",
+      "mahou": "魔法",
+      "matsuri": "夏祭",
+      "neon-idol": "霓虹偶像",
+      "yozora": "夜空",
+      "glacier": "冰川"
+    }
   }
 }

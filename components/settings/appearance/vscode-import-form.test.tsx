@@ -14,7 +14,7 @@ jest.mock("@/stores/settings", () => ({
     selector({
       createCustomTheme: jest.fn(),
       updateCustomTheme: jest.fn(),
-      setActiveCustomTheme: jest.fn(),
+      chooseTheme: jest.fn(),
       addImportedTheme: jest.fn(),
       settings: { importedVscodeThemes: [] },
     }),

@@ -593,7 +593,7 @@ describe("saveSettings", () => {
     // Without serialization, two concurrent saveSettings calls both call
     // getSettings() against the persisted DB row, then each `put` overwrites
     // the other. This is the exact race that wiped customThemes when
-    // createCustomTheme + setActiveCustomTheme fired together — we lock
+    // createCustomTheme + chooseTheme fired together — we lock
     // it down here.
     const [a, b] = await Promise.all([
       saveSettings({ theme: "dark" }),

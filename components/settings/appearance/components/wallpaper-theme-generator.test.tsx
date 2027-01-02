@@ -31,7 +31,7 @@ jest.mock("@/lib/appearance/wallpaper-theme-generator", () => ({
 
 const createCustomTheme = jest.fn().mockReturnValue("theme-generated")
 const updateCustomTheme = jest.fn()
-const setActiveCustomTheme = jest.fn()
+const chooseTheme = jest.fn()
 const storeState: {
   customThemes: Array<{ id: string; name: string }>
   activeCustomThemeId: string | null
@@ -45,7 +45,7 @@ jest.mock("@/stores/settings", () => ({
     selector({
       createCustomTheme,
       updateCustomTheme,
-      setActiveCustomTheme,
+      chooseTheme,
       customThemes: storeState.customThemes,
       activeCustomThemeId: storeState.activeCustomThemeId,
     })
@@ -190,7 +190,7 @@ describe("WallpaperThemeGenerator", () => {
 
     expect(generator.buildWallpaperTheme).toHaveBeenCalledWith("themeName:Sunset", analysis)
     expect(createCustomTheme).toHaveBeenCalledWith(generatedTheme)
-    expect(setActiveCustomTheme).toHaveBeenCalledWith("theme-generated")
+    expect(chooseTheme).toHaveBeenCalledWith({ kind: "custom", id: "theme-generated" })
     // "Generate" is the whole job: the readability suggestion goes on too.
     expect(generator.recommendBackgroundTuning).toHaveBeenCalledWith(analysis, "image")
     expect(onApplyTuning).toHaveBeenCalledWith({ opacity: 0.43, blurPx: 8 })
@@ -235,20 +235,7 @@ describe("WallpaperThemeGenerator", () => {
 
     expect(updateCustomTheme).toHaveBeenCalledWith("theme-existing", generatedTheme)
     expect(createCustomTheme).not.toHaveBeenCalled()
-    expect(setActiveCustomTheme).toHaveBeenCalledWith("theme-existing")
-  })
-
-  it("does not re-activate a generated theme that is already active", async () => {
-    storeState.customThemes = [{ id: "theme-existing", name: "themeName:Sunset" }]
-    storeState.activeCustomThemeId = "theme-existing"
-    await renderGenerator({ wallpaper: imageWallpaper })
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "action" }))
-    })
-
-    expect(updateCustomTheme).toHaveBeenCalledWith("theme-existing", generatedTheme)
-    expect(setActiveCustomTheme).not.toHaveBeenCalled()
+    expect(chooseTheme).toHaveBeenCalledWith({ kind: "custom", id: "theme-existing" })
   })
 
   it("surfaces a localized error when local image analysis fails", async () => {

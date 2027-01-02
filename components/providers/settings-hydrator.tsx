@@ -1,7 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useSyncExternalStore } from "react"
-import { useTheme } from "next-themes"
+import { useEffect, useRef } from "react"
 import { useSettingsStore } from "@/stores/settings"
 import { followStoredSettings } from "@/stores/settings/follow-stored-settings"
 import {
@@ -12,11 +11,7 @@ import {
 import { getShellColors } from "@/lib/appearance/shell-sync"
 import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
 import { THEME_TOKEN_CATALOG } from "@/lib/appearance/theme-token-catalog"
-import {
-  listPluginThemes,
-  subscribeThemeRegistry,
-  type PluginTheme,
-} from "@/lib/theme/theme-registry"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import { resolveRadiusVar, stylePackRadiusBase } from "@/lib/appearance/radius-applier"
 import { stylePackDensity } from "@/lib/appearance/density-applier"
 import { resolveStylePackDom } from "@/lib/appearance/style-pack-applier"
@@ -27,9 +22,6 @@ import {
   saveBehaviorTelemetrySettings,
 } from "@/lib/telemetry/events/settings"
 import { setUsagePricingSettingsSource } from "@/lib/usage/usage-ledger"
-
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Mounts at the root layout and triggers `useSettingsStore.load()` exactly
@@ -51,27 +43,13 @@ const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
  * touch, so it stays out of the mirror.)
  */
 export function SettingsHydrator(): null {
-  const { resolvedTheme } = useTheme()
+  const activeTheme = useActiveTheme()
   const loaded = useSettingsStore((s) => s.loaded)
-  const colorTheme = useSettingsStore((s) => s.colorTheme)
-  const activeCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const accentColor = useSettingsStore((s) => s.accentColor)
-  const customThemes = useSettingsStore((s) => s.customThemes)
-  const a11y = useSettingsStore((s) => s.settings?.a11y)
   const radius = useSettingsStore((s) => s.settings?.radius)
   const typography = useSettingsStore((s) => s.settings?.typographyExt)
   const density = useSettingsStore((s) => s.settings?.density)
   const stylePack = useSettingsStore((s) => s.settings?.stylePack)
   const behaviorTelemetry = useSettingsStore((s) => s.settings?.behaviorTelemetry)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
-  const activePluginTheme = activePluginThemeId
-    ? (pluginThemes.find((t) => t.id === activePluginThemeId) ?? null)
-    : null
 
   useEffect(() => {
     void useSettingsStore.getState().load()
@@ -116,9 +94,9 @@ export function SettingsHydrator(): null {
   // snapshot stays in lockstep with what the appliers are painting right now.
   useEffect(() => {
     if (typeof window === "undefined") return
-    if (!loaded || !resolvedTheme) return
+    const variant = activeTheme.mode
+    if (!loaded || !variant) return
 
-    const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
     const payload: BootMirrorPayload = {}
     const vars: Record<string, string> = {}
     const attrs: Record<string, string> = {}
@@ -134,31 +112,16 @@ export function SettingsHydrator(): null {
     // (a11y layers included), because the screens that read the mirrored
     // palette — the lock screen and the other account-gate screens — render
     // before that applier mounts and must look like the app it guards.
-    const palette = resolveAppPalette({
-      colorTheme,
-      resolvedTheme: variant,
-      activeCustomThemeId,
-      customThemes,
-      accentColor,
-      a11y,
-      pluginTheme: activePluginTheme,
-    })
-    const usesA11yPalette = palette.highContrast || (a11y?.colorblindMode ?? "off") !== "off"
+    const palette = resolveAppPalette({ ...activeTheme, resolvedTheme: variant })
+    const usesA11yPalette = palette.highContrast || palette.colorblind !== "off"
     const skipColors =
-      (activePluginThemeId != null && !palette.highContrast) ||
-      (colorTheme === "default" && !activeCustomThemeId && !accentColor && !usesA11yPalette)
+      (activeTheme.activePluginThemeId != null && !palette.highContrast) ||
+      (activeTheme.colorTheme === "default" &&
+        !activeTheme.activeCustomThemeId &&
+        !activeTheme.accentColor &&
+        !usesA11yPalette)
     if (!skipColors) {
-      const shellColors = getShellColors(
-        {
-          colorTheme,
-          activeCustomThemeId,
-          customThemes,
-          accentColor,
-          a11y,
-          pluginTheme: activePluginTheme,
-        },
-        variant
-      )
+      const shellColors = getShellColors(activeTheme, variant)
       payload.colorScheme = variant
       payload["--background"] = shellColors.backgroundHex
       payload["--foreground"] = shellColors.foregroundHex
@@ -216,21 +179,7 @@ export function SettingsHydrator(): null {
       return
     }
     writeBootMirror(payload)
-  }, [
-    loaded,
-    resolvedTheme,
-    colorTheme,
-    activeCustomThemeId,
-    activePluginThemeId,
-    accentColor,
-    customThemes,
-    a11y,
-    radius,
-    typography,
-    density,
-    stylePack,
-    activePluginTheme,
-  ])
+  }, [loaded, activeTheme, radius, typography, density, stylePack])
 
   return null
 }

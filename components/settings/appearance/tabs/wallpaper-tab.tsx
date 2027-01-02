@@ -441,13 +441,9 @@ export function WallpaperTab() {
 
   return (
     <div className="space-y-4">
-      {/* 1. Header — the master switch belongs with the title, not stacked
-             above the controls it gates. */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <Label className="text-sm">{t("title")}</Label>
-          <p className="text-xs text-muted-foreground">{t("description")}</p>
-        </div>
+      {/* 1. The master switch */}
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-xs text-muted-foreground">{t("description")}</p>
         <Switch
           checked={background.enabled}
           onCheckedChange={(checked) => {

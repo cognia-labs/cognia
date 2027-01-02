@@ -2631,6 +2631,7 @@
               "customCssEnabled": {},
               "customCssScope": {},
               "customThemes": {},
+              "darkModeTheme": {},
               "debugMode": {},
               "deepgramVoice": {},
               "defaultMaxThinkingTokens": {},
@@ -138935,6 +138936,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "07a3083806e5489ebe13fb310b3d2218a90d2cbf249e04c48be61dcfdb30e02e",
-  "executionHash": "87b13bd236390139905e0ebc7e4a3ef4e1a822f2896f13a0f9554f20bd2c783f"
+  "catalogHash": "d3d72c71700ff02557bf469ef8df353a921d13e3799b3498a00683e02286bc61",
+  "executionHash": "7cbdee1e2f5624d61805190f9f9702de7d76a4b4b2bc2a3b7f13b7243cca7f62"
 }

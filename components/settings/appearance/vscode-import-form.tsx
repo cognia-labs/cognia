@@ -1,10 +1,7 @@
 "use client"
 
-// Reusable VSCode color theme import form. Same drop-zone / file-picker /
-// vsix-picker flow that lives inline in `vscode-import-tab.tsx`, but
-// extracted so the Theme tab header can also trigger it (rendered inside
-// a dialog by `vscode-import-dialog.tsx`). The history list stays in
-// `vscode-import-tab.tsx` — that's tab-specific.
+// Drop a VS Code theme (.json or .vsix) here: pick which ones from a package,
+// settle a clash with an earlier import, and put the last one on.
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -22,6 +19,7 @@ import {
   type VsixManifest,
 } from "@/lib/appearance"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
+import type { ThemeSlot } from "@/lib/appearance/theme-pointers"
 import { useSettingsStore } from "@/stores/settings"
 import {
   importedThemeSourceKey,
@@ -78,16 +76,14 @@ export function fingerprintThemeContent(theme: {
 
 export interface VscodeImportFormProps {
   /**
-   * Optional callback fired after a successful import. Used by the dialog
-   * surface to auto-close. The tab surface omits this so the form stays
-   * open and the user can keep importing.
+   * Fired after a successful import. The dialog closes on it.
    */
   onComplete?: (importedCount: number) => void
-  /** Whether to show the description blurb. Defaults to true. */
-  showDescription?: boolean
+  /** Which modes the imported theme is put on. */
+  target?: ThemeSlot
 }
 
-export function VscodeImportForm({ onComplete, showDescription = true }: VscodeImportFormProps) {
+export function VscodeImportForm({ onComplete, target = "both" }: VscodeImportFormProps) {
   const t = useTranslations("settings.appearance.vscode")
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [stage, setStage] = useState<Stage>({ kind: "idle" })
@@ -102,7 +98,7 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
 
   const createCustomTheme = useSettingsStore((s) => s.createCustomTheme)
   const updateCustomTheme = useSettingsStore((s) => s.updateCustomTheme)
-  const setActive = useSettingsStore((s) => s.setActiveCustomTheme)
+  const chooseTheme = useSettingsStore((s) => s.chooseTheme)
   const addImportedTheme = useSettingsStore((s) => s.addImportedTheme)
   const importedRecords = useSettingsStore((s) => s.settings?.importedVscodeThemes)
   const customThemes = useSettingsStore((s) => s.settings?.customThemes)
@@ -211,7 +207,7 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
       imported += 1
     }
 
-    if (latestId) await setActive(latestId)
+    if (latestId) chooseTheme({ kind: "custom", id: latestId }, target)
     setStage({ kind: "done", importedCount: imported })
     onComplete?.(imported)
   }
@@ -296,8 +292,6 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
 
   return (
     <div className="space-y-4">
-      {showDescription && <p className="text-xs text-muted-foreground">{t("description")}</p>}
-
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{t("errorTitle")}</AlertTitle>

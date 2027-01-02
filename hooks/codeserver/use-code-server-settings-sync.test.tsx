@@ -46,13 +46,17 @@ const settingsState = {
   colorTheme: "default",
   activeCustomThemeId: null as string | null,
   activePluginThemeId: null as string | null,
+  darkModeTheme: null,
   customThemes: [] as unknown[],
   accentColor: null as string | null,
   monacoLink: { enabled: true } as { enabled: boolean; lockedThemeId?: string },
   settings: { a11y: DEFAULT_A11Y, motion: { speed: 1, reduce: false } } as Record<string, unknown>,
 }
-jest.mock("@/stores", () => ({
-  useSettingsStore: (selector: (s: typeof settingsState) => unknown) => selector(settingsState),
+const mockUseSettingsStore = (selector: (s: typeof settingsState) => unknown) =>
+  selector(settingsState)
+jest.mock("@/stores", () => ({ useSettingsStore: (s: never) => mockUseSettingsStore(s) }))
+jest.mock("@/stores/settings/settings-store", () => ({
+  useSettingsStore: (s: never) => mockUseSettingsStore(s),
 }))
 
 const canvasState = { settings: DEFAULT_CANVAS_SETTINGS }
@@ -60,10 +64,21 @@ jest.mock("@/stores/canvas/canvas-settings-store", () => ({
   useCanvasSettingsStore: (selector: (s: typeof canvasState) => unknown) => selector(canvasState),
 }))
 
+import { resolveAppPalette } from "@/lib/appearance/resolve-app-palette"
 import { codeServerClient } from "@/lib/codeserver/client"
 import { useCodeServerSettingsSync } from "./use-code-server-settings-sync"
 
 const client = codeServerClient as jest.Mocked<typeof codeServerClient>
+
+/** The default palette's button colour in dark mode with an accent colour on it. */
+const primaryWith = (accentColor: string) =>
+  resolveAppPalette({
+    colorTheme: "default",
+    activeCustomThemeId: null,
+    customThemes: [],
+    resolvedTheme: "dark",
+    accentColor,
+  }).colors.primary
 
 const written = () => JSON.parse(client.writeUserSettings.mock.calls.at(-1)![0] as string)
 
@@ -106,7 +121,9 @@ it("propagates the standalone accent override", async () => {
   renderHook(() => useCodeServerSettingsSync(true))
 
   await waitFor(() => expect(client.writeUserSettings).toHaveBeenCalled())
-  expect(written()["workbench.colorCustomizations"]["button.background"]).toBe("#ff0088")
+  expect(written()["workbench.colorCustomizations"]["button.background"]).toBe(
+    primaryWith("#ff0088")
+  )
 })
 
 it("follows a light/dark flip", async () => {
@@ -458,7 +475,9 @@ it("coalesces a burst while a write is pending", async () => {
     finish()
   })
   expect(client.writeUserSettings).toHaveBeenCalledTimes(2)
-  expect(written()["workbench.colorCustomizations"]["button.background"]).toBe("#334455")
+  expect(written()["workbench.colorCustomizations"]["button.background"]).toBe(
+    primaryWith("#334455")
+  )
 })
 
 it("does not restart synchronization when an unmounted read fails later", async () => {

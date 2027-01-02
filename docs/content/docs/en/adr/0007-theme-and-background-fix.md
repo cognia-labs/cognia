@@ -226,3 +226,24 @@ four real theme JSONs, two real `.vsix` bundles, one truncated
 ## Current-state amendment (2026-08-13)
 
 The scope applier and theme/background settings are mounted in the production layout. The original `Proposed` label is therefore stale for that delivered scope. Slideshows, per-conversation themes, Monaco CSS rewriting, and `tokenColors` remain explicit non-goals; this amendment does not broaden the decision.
+
+## Palette amendment (2027-01-02)
+
+Decision 10's inlined VS Code themes, the nine hand-authored themes and the
+accent-only presets are replaced by one list of 37 shipped palettes,
+`lib/themes/palettes.ts`. Each is complete in light and dark.
+
+- **Quiet fills.** `accent` and its siblings are the hover and selection fills
+  of the whole app. The old themes put their brand hue there, so a menu row or
+  a selected chat turned into a block of colour. `primary` carries the hue now.
+- **One lightness ladder.** Palettes change hue and chroma, never the steps
+  between page, card, hover and hairline. The community themes keep their
+  published hexes for the roles they define.
+- **One palette per mode.** `darkModeTheme` gives dark mode a theme of its own.
+  The three existing pointers were not turned into a light and dark pair: most
+  people use one theme, and a saved settings row, a synced one and an exported
+  file from before stay valid as they are.
+- **The editor starts from a recipe.** Two hues and two strengths generate both
+  modes with readable contrast. The full token list is still there for changes
+  by hand. `CustomTheme.recipe` stores the sliders; painting reads `tokens`.
+- **The default stays black and white**, as `DESIGN.md` says.

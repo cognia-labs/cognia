@@ -2783,6 +2783,7 @@ paths:
                     customCssEnabled: {}
                     customCssScope: {}
                     customThemes: {}
+                    darkModeTheme: {}
                     debugMode: {}
                     deepgramVoice: {}
                     defaultMaxThinkingTokens: {}

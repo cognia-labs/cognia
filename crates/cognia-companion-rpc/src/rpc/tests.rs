@@ -5777,9 +5777,11 @@ fn mobile_allowlist_includes_appearance_keys() {
         "messageDisplay",
         "typographyExt",
         "a11y",
-        // Theme system enhancement — accent override + plugin theme pointer.
+        // Theme system enhancement — accent override, plugin theme pointer and
+        // the theme dark mode uses when it has its own.
         "accentColor",
         "activePluginThemeId",
+        "darkModeTheme",
         // `wallpapers` is deliberately NOT here: the mobile appearance route
         // renders the wallpaper tab, but every image it can save is an
         // `indexeddb` blobKey that only this handset can resolve. It is

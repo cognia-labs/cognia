@@ -8,13 +8,13 @@ jest.mock("next-intl", () => ({
 }))
 
 import { AppearanceNav } from "./appearance-nav"
-import { APPEARANCE_NAV_GROUPS, type AppearancePanelId } from "../nav-config"
+import { APPEARANCE_NAV, type AppearancePanelId } from "../nav-config"
 
 function renderNav(overrides: Partial<React.ComponentProps<typeof AppearanceNav>> = {}) {
   const onSelect = jest.fn()
   const props = {
-    groups: APPEARANCE_NAV_GROUPS,
-    activeId: "theme" as AppearancePanelId,
+    groups: APPEARANCE_NAV,
+    activeId: "palette" as AppearancePanelId,
     onSelect,
     ...overrides,
   }
@@ -28,16 +28,10 @@ function renderNav(overrides: Partial<React.ComponentProps<typeof AppearanceNav>
 }
 
 describe("AppearanceNav", () => {
-  it("renders every group header", () => {
+  it("renders one entry per panel, with a rule between the two groups", () => {
     renderNav()
-    expect(screen.getByTestId("appearance-nav-group-themeGroup")).toBeInTheDocument()
-    expect(screen.getByTestId("appearance-nav-group-interfaceGroup")).toBeInTheDocument()
-    expect(screen.getByTestId("appearance-nav-group-advancedGroup")).toBeInTheDocument()
-  })
-
-  it("renders one entry per panel", () => {
-    renderNav()
-    expect(screen.getAllByRole("listitem")).toHaveLength(13)
+    expect(screen.getAllByRole("listitem")).toHaveLength(11)
+    expect(screen.getByRole("list").querySelectorAll(".border-t")).toHaveLength(1)
   })
 
   it("marks the active entry for assistive tech, not just visually", () => {
@@ -46,17 +40,7 @@ describe("AppearanceNav", () => {
       "aria-current",
       "true"
     )
-    expect(screen.getByTestId("appearance-nav-item-theme")).not.toHaveAttribute("aria-current")
-  })
-
-  it("pairs the selected row's description with the accent fill's own ink", () => {
-    renderNav({ activeId: "wallpaper" })
-    const row = screen.getByTestId("appearance-nav-item-wallpaper")
-    expect(row).toHaveClass("group/nav-row")
-    // Muted ink on a saturated or pale accent fill drops to ~1:1.
-    expect(row.querySelector("[data-nav-desc]")).toHaveClass(
-      "group-data-[active=true]/nav-row:text-accent-foreground"
-    )
+    expect(screen.getByTestId("appearance-nav-item-palette")).not.toHaveAttribute("aria-current")
   })
 
   it("reports the clicked panel", () => {
@@ -68,49 +52,40 @@ describe("AppearanceNav", () => {
   it("omits hidden entries", () => {
     renderNav({ hiddenIds: ["plugins"] })
     expect(screen.queryByTestId("appearance-nav-item-plugins")).not.toBeInTheDocument()
-    expect(screen.getAllByRole("listitem")).toHaveLength(12)
+    expect(screen.getAllByRole("listitem")).toHaveLength(10)
   })
 
-  // Hiding the only member of a group must not leave a dangling header.
-  it("drops a group whose every entry is hidden", () => {
-    renderNav({ hiddenIds: ["a11y", "advanced", "plugins"] })
-    expect(screen.queryByTestId("appearance-nav-group-advancedGroup")).not.toBeInTheDocument()
-    expect(screen.getByTestId("appearance-nav-group-themeGroup")).toBeInTheDocument()
-  })
-
-  // Twelve entries would otherwise be twelve tab stops between the section
+  // Eleven entries would otherwise be eleven tab stops between the section
   // header and the panel the user came here to edit.
   describe("roving focus", () => {
     it("gives the tab stop to the active entry alone", () => {
       renderNav({ activeId: "cursor" })
       expect(screen.getByTestId("appearance-nav-item-cursor")).toHaveAttribute("tabindex", "0")
-      for (const id of ["theme", "auto", "advanced"]) {
+      for (const id of ["palette", "style", "advanced"]) {
         expect(screen.getByTestId(`appearance-nav-item-${id}`)).toHaveAttribute("tabindex", "-1")
       }
     })
 
     it("moves focus to the next entry on ArrowDown", () => {
       renderNav()
-      const theme = screen.getByTestId("appearance-nav-item-theme")
-      theme.focus()
-      fireEvent.keyDown(theme, { key: "ArrowDown" })
-      expect(screen.getByTestId("appearance-nav-item-auto")).toHaveFocus()
+      const first = screen.getByTestId("appearance-nav-item-palette")
+      first.focus()
+      fireEvent.keyDown(first, { key: "ArrowDown" })
+      expect(screen.getByTestId("appearance-nav-item-style")).toHaveFocus()
     })
 
     // The groups are a visual grouping, not separate widgets.
     it("crosses a group boundary", () => {
       renderNav()
-      const library = screen.getByTestId("appearance-nav-item-library")
-      library.focus()
-      fireEvent.keyDown(library, { key: "ArrowDown" })
-      expect(screen.getByTestId("appearance-nav-item-wallpaper")).toHaveFocus()
+      const last = screen.getByTestId("appearance-nav-item-personalization")
+      last.focus()
+      fireEvent.keyDown(last, { key: "ArrowDown" })
+      expect(screen.getByTestId("appearance-nav-item-packs")).toHaveFocus()
     })
 
     it("wraps from the first entry to the last on ArrowUp", () => {
       renderNav()
-      // `style` leads the theme group (ADR-0148) and is therefore the first
-      // entry the roving order wraps from.
-      const first = screen.getByTestId("appearance-nav-item-style")
+      const first = screen.getByTestId("appearance-nav-item-palette")
       first.focus()
       fireEvent.keyDown(first, { key: "ArrowUp" })
       expect(screen.getByTestId("appearance-nav-item-plugins")).toHaveFocus()
@@ -118,7 +93,7 @@ describe("AppearanceNav", () => {
 
     it("skips hidden entries when wrapping", () => {
       renderNav({ hiddenIds: ["plugins"] })
-      const first = screen.getByTestId("appearance-nav-item-style")
+      const first = screen.getByTestId("appearance-nav-item-palette")
       first.focus()
       fireEvent.keyDown(first, { key: "ArrowUp" })
       expect(screen.getByTestId("appearance-nav-item-advanced")).toHaveFocus()
@@ -131,36 +106,36 @@ describe("AppearanceNav", () => {
       fireEvent.keyDown(wallpaper, { key: "End" })
       expect(screen.getByTestId("appearance-nav-item-plugins")).toHaveFocus()
       fireEvent.keyDown(screen.getByTestId("appearance-nav-item-plugins"), { key: "Home" })
-      expect(screen.getByTestId("appearance-nav-item-style")).toHaveFocus()
+      expect(screen.getByTestId("appearance-nav-item-palette")).toHaveFocus()
     })
 
     // Activation is manual: each selection swaps the whole detail panel and
     // rewrites the URL, which is too much to fire on an arrow key.
     it("does not select the entry focus lands on", () => {
       const { onSelect } = renderNav()
-      const theme = screen.getByTestId("appearance-nav-item-theme")
-      theme.focus()
-      fireEvent.keyDown(theme, { key: "ArrowDown" })
+      const first = screen.getByTestId("appearance-nav-item-palette")
+      first.focus()
+      fireEvent.keyDown(first, { key: "ArrowDown" })
       expect(onSelect).not.toHaveBeenCalled()
     })
 
     it("hands the tab stop back to the active entry once selection moves", () => {
       const { rerender } = renderNav()
-      const theme = screen.getByTestId("appearance-nav-item-theme")
-      theme.focus()
-      fireEvent.keyDown(theme, { key: "ArrowDown" })
-      expect(screen.getByTestId("appearance-nav-item-auto")).toHaveAttribute("tabindex", "0")
+      const first = screen.getByTestId("appearance-nav-item-palette")
+      first.focus()
+      fireEvent.keyDown(first, { key: "ArrowDown" })
+      expect(screen.getByTestId("appearance-nav-item-style")).toHaveAttribute("tabindex", "0")
       rerender("cursor")
       expect(screen.getByTestId("appearance-nav-item-cursor")).toHaveAttribute("tabindex", "0")
-      expect(screen.getByTestId("appearance-nav-item-auto")).toHaveAttribute("tabindex", "-1")
+      expect(screen.getByTestId("appearance-nav-item-style")).toHaveAttribute("tabindex", "-1")
     })
 
     it("ignores keys it does not own", () => {
       renderNav()
-      const theme = screen.getByTestId("appearance-nav-item-theme")
-      theme.focus()
-      fireEvent.keyDown(theme, { key: "a" })
-      expect(theme).toHaveFocus()
+      const first = screen.getByTestId("appearance-nav-item-palette")
+      first.focus()
+      fireEvent.keyDown(first, { key: "a" })
+      expect(first).toHaveFocus()
     })
   })
 })

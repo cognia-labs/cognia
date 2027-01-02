@@ -56,7 +56,7 @@ flowchart TB
   Tail[Tailwind v4 utility classes<br/>bg-background, text-foreground, ...]
   Tail --> Inline["@theme inline\nmaps utilities → CSS vars"]
   Inline --> Vars[":root  → light tokens<br/>.dark → dark tokens"]
-  Vars --> Custom["lib/theme/<br/>custom-theme injected as &lt;style&gt;"]
+  Vars --> Custom["lib/appearance/custom-theme-applier<br/>palette written onto &lt;html&gt;"]
   Custom --> Render[rendered DOM]
 
   ThemeProvider[next-themes ThemeProvider] --> Toggle[setTheme dark/light/system]
@@ -89,32 +89,46 @@ The full token set in `globals.css` covers:
 
 Every shadcn/ui component reads from these tokens; restyling Cognia is a matter of editing the CSS variables.
 
-## Custom themes
+## Palettes
 
-Cognia supports user-supplied custom themes — JSON blobs that override the CSS variables. They live in `lib/themes/` (system + user) and `lib/theme/` (theming runtime).
+A palette is a full set of light and dark colours. There are three kinds, and Settings → Appearance → Palette shows them as one gallery:
 
-A custom theme JSON:
+| Kind    | Where it lives                                                       |
+| ------- | -------------------------------------------------------------------- |
+| Shipped | `PALETTES` in `lib/themes/palettes.ts`                               |
+| Saved   | `customThemes` in the settings row, as `CustomTheme`                 |
+| Plugin  | `lib/theme/theme-registry.ts`, contributed through the themes bridge |
+
+The default palette is the stylesheet's own. Every other shipped one is either generated from two colours (`tintedPalette`) or maps a community theme's published hexes onto the app's roles (`classicPalette`). Both share the rules in `lib/themes/palette-recipe.ts`:
+
+- All palettes use the default palette's lightness steps, so depth and hairlines stay the same whichever one is on.
+- `accent`, `muted` and `secondary` are hover and selection fills across the app and stay quiet. The vivid hue belongs to `primary`, links, focus and the first chart colour.
+- Text on a filled button is white or near-black. When the pair reads badly, the fill moves.
+
+### One palette per mode
+
+`colorTheme`, `activeCustomThemeId` and `activePluginThemeId` name the theme that is on. `darkModeTheme` is optional: while it is set, those three speak for light mode only. Read the state through `useActiveTheme()` or `themePointersFor(state, mode)` in `lib/appearance/theme-pointers.ts`, and change it with the settings store's `chooseTheme(choice, slot)`.
+
+### Saved palettes
+
+The editor keeps what the sliders were set to in `recipe`, so a saved palette can be picked up again. Painting reads `tokens` only. A colour there that the recipe would not give is one that was changed by hand, and it stays when a slider moves.
 
 ```jsonc
 {
-  "id": "ocean",
-  "name": "Ocean",
+  "name": "Dusk",
+  "recipe": { "primaryHue": 262, "primaryChroma": 0.17, "surfaceHue": 262, "tint": 1 },
   "tokens": {
-    "light": {
-      "--background": "oklch(0.98 0.02 220)",
-      "--foreground": "oklch(0.18 0.04 250)",
-      // ...
-    },
-    "dark": {
-      // ...
-    },
+    "light": { "background": "#fafbff", "primary": "#3f5fd0" /* … */ },
+    "dark": { "background": "#0d0f16", "primary": "#7e9cf5" /* … */ },
   },
 }
 ```
 
-The theming runtime (`lib/theme/`) injects a `<style>` tag with the active theme's tokens at the top of the body. Switching themes is a re-render of that style tag.
+A VS Code theme covers one mode; `lib/appearance/derive-variant.ts` works out the other. A palette file is checked by `lib/appearance/theme-export.ts` before it is added.
 
-Themes are exportable / importable via the [Domain transfer](../data/backup-and-data#per-domain-transfers) UI.
+### Accent colour
+
+`accentColor` lays one colour over whichever palette is on. `withAccentColor` fits it to the palette and mode, so the same choice stays readable in all of them.
 
 ## Dark mode toggle
 
@@ -231,7 +245,7 @@ This is documented in case you need to do it; today, it's a follow-up.
 | Goal                        | Files                                                  |
 | --------------------------- | ------------------------------------------------------ |
 | Tweak default theme tokens  | `app/globals.css`                                      |
-| Add a built-in custom theme | `lib/themes/`                                          |
+| Add a shipped palette       | `lib/themes/palettes.ts` (its header lists the steps)  |
 | Add a translation           | `i18n/messages/{en,zh-CN}.json`, use `useTranslations` |
 | Add a new locale            | New JSON file + register in `lib/i18n/` + settings UI  |
 | Add a new chart palette     | `app/globals.css` (`--chart-*` tokens)                 |
@@ -239,7 +253,7 @@ This is documented in case you need to do it; today, it's a follow-up.
 ## Tests
 
 - Translation keys are validated at build time by `next-intl`.
-- `lib/themes/` has unit tests for theme parsing + injection.
+- `lib/themes/palettes.test.ts` checks the contrast and the fills of every shipped palette in both modes.
 
 ## Next
 

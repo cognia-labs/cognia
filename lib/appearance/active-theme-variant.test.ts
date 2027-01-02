@@ -5,7 +5,6 @@ import {
   customThemeBaseVariant,
   customThemeVariantIn,
   pluginThemeVariantIn,
-  resolveActiveThemeSummary,
   themeModeFromResolved,
   type ThemeMode,
 } from "./active-theme-variant"
@@ -20,7 +19,6 @@ const dualDerived: CustomTheme = {
   baseVariant: "dark",
   derivedVariant: "light",
   tokens: { dark: palette(DARK_BG), light: palette(LIGHT_BG) },
-  sourceBuiltinName: "Dracula",
 }
 
 const dualAuthored: CustomTheme = {
@@ -68,7 +66,7 @@ describe("themeModeFromResolved", () => {
 })
 
 describe("customThemeVariantIn", () => {
-  it("a built-in preset clone paints its own palette in its mode and a derived one in the other", () => {
+  it("an imported single-mode theme paints its own palette in its mode and a derived one in the other", () => {
     expect(customThemeVariantIn(dualDerived, "dark")).toEqual({
       kind: "authored",
       mode: "dark",
@@ -172,61 +170,6 @@ describe("pluginThemeVariantIn", () => {
       kind: "fixed",
       mode: "light",
       themeVariant: null,
-    })
-  })
-})
-
-describe("resolveActiveThemeSummary", () => {
-  const plugin = { id: "p.one", name: "Plugin One", isDark: true }
-  const base = {
-    mode: "light" as const,
-    activePluginThemeId: null,
-    pluginThemes: [plugin],
-    activeCustomThemeId: null,
-    customThemes: [dualDerived, tokenless],
-  }
-
-  it("reports nothing when no theme is active", () => {
-    expect(resolveActiveThemeSummary(base)).toEqual({ status: null, name: null })
-  })
-
-  it("reports the active custom theme in the current mode", () => {
-    expect(resolveActiveThemeSummary({ ...base, activeCustomThemeId: "dracula" })).toEqual({
-      status: { kind: "derived", mode: "light", themeVariant: "dark" },
-      name: "Dracula",
-    })
-    expect(
-      resolveActiveThemeSummary({ ...base, activeCustomThemeId: "tokenless" }).status?.kind
-    ).toBe("dormant")
-  })
-
-  it("gives a directly activated plugin theme precedence, as the appliers do", () => {
-    expect(
-      resolveActiveThemeSummary({
-        ...base,
-        activePluginThemeId: "p.one",
-        activeCustomThemeId: "dracula",
-      })
-    ).toEqual({
-      status: { kind: "fixed", mode: "light", themeVariant: "dark" },
-      name: "Plugin One",
-    })
-  })
-
-  it("keeps the name but no status before a mode has resolved", () => {
-    expect(
-      resolveActiveThemeSummary({ ...base, mode: null, activeCustomThemeId: "dracula" })
-    ).toEqual({ status: null, name: "Dracula" })
-  })
-
-  it("reports nothing for a pointer to a theme that no longer exists", () => {
-    expect(resolveActiveThemeSummary({ ...base, activeCustomThemeId: "gone" })).toEqual({
-      status: null,
-      name: null,
-    })
-    expect(resolveActiveThemeSummary({ ...base, activePluginThemeId: "gone" })).toEqual({
-      status: null,
-      name: null,
     })
   })
 })

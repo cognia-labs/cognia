@@ -4,9 +4,8 @@ import { fn } from "storybook/test"
 
 import { ColorTokenRow } from "./color-token-row"
 
-// Pure presentational row: label + native color swatch + hex text input. Owns
-// no state; an invalid hex marks the input destructive and the swatch falls
-// back to gray. The stories keep local state so the swatch + hex stay in sync.
+// Swatch, name and value of one colour. The row holds no state, so the stories
+// do: a value that is not a colour turns red and the swatch goes grey.
 function Harness({ initial }: { initial: string }) {
   const [value, setValue] = useState(initial)
   return (
@@ -16,9 +15,8 @@ function Harness({ initial }: { initial: string }) {
   )
 }
 
-// Multi-column layout here sizes off `@container/appearance-pane`, which
-// `appearance-section.tsx` owns in the real app — the decorator stands in for
-// it so this story previews the same layout the settings pane shows.
+// The decorator stands in for the panel frame, which owns the container these
+// controls size off.
 const meta = {
   title: "Settings/Appearance/ColorTokenRow",
   component: ColorTokenRow,
@@ -36,17 +34,15 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Valid hex → swatch matches the value.
 export const Valid: Story = {
   render: () => <Harness initial="#7c4dff" />,
 }
 
-// Invalid hex → destructive input, gray swatch fallback.
 export const Invalid: Story = {
   render: () => <Harness initial="not-a-color" />,
 }
 
-// With a helper hint and disabled inputs.
-export const DisabledWithHint: Story = {
-  args: { value: "#1e293b", disabled: true, hint: "Locked by the active theme pack." },
+// One half of a text and background pair that is hard to read.
+export const Flagged: Story = {
+  args: { value: "#9ca3af", flagged: true },
 }

@@ -25,6 +25,7 @@
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import { SETTINGS_SYNC } from "@cognia/agent-config-types/settings-sync"
+import { COLOR_THEME_PRESETS } from "@cognia/plugin-contract/types/plugin/plugin"
 import { stripProviderCollectionSecrets } from "@cognia/provider-types/provider-secrets"
 import { DEFAULTS } from "@/lib/db/settings"
 import { locales } from "@/lib/i18n/config"
@@ -117,7 +118,7 @@ const CLOSED_SETS = {
   fontScale: ["xs", "sm", "md", "lg", "xl"],
   language: locales,
   languageMode: ["system", "manual"],
-  colorTheme: ["default", "ocean", "forest", "sunset", "lavender", "rose", "slate", "amber"],
+  colorTheme: COLOR_THEME_PRESETS,
   permissionMode: PERMISSION_MODES,
 } as const satisfies { [K in keyof AppSettings]?: readonly NonNullable<AppSettings[K]>[] }
 

@@ -29,8 +29,8 @@ describe("PersonalizationCard", () => {
     render(<PersonalizationCard />)
     expect(screen.getByText("personalization.nameLabel")).toBeInTheDocument()
     expect(screen.getByText("personalization.styleLabel")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "personalization.styleRich" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "personalization.styleMinimal" })).toBeInTheDocument()
+    expect(screen.getByRole("radio", { name: "personalization.styleRich" })).toBeInTheDocument()
+    expect(screen.getByRole("radio", { name: "personalization.styleMinimal" })).toBeInTheDocument()
   })
 
   it("commits the name on blur", async () => {
@@ -79,10 +79,10 @@ describe("PersonalizationCard", () => {
   it("starts on minimal, listed first, and switches the welcome style on click", async () => {
     const user = userEvent.setup()
     render(<PersonalizationCard />)
-    const minimal = screen.getByRole("button", { name: "personalization.styleMinimal" })
-    const rich = screen.getByRole("button", { name: "personalization.styleRich" })
+    const minimal = screen.getByRole("radio", { name: "personalization.styleMinimal" })
+    const rich = screen.getByRole("radio", { name: "personalization.styleRich" })
     // ADR-0270 §6: minimal is the default, and reads first like the welcome's switch.
-    expect(minimal).toHaveAttribute("aria-pressed", "true")
+    expect(minimal).toBeChecked()
     expect(minimal.compareDocumentPosition(rich) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     await user.click(minimal)
     expect(save).not.toHaveBeenCalled()

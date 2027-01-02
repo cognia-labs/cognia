@@ -46,6 +46,7 @@ describe("account sync table policies", () => {
       3: 1,
       4: 63,
       5: 4,
+      6: 1,
     })
     expect(fields.get(2)).toEqual([
       "sessions.programmaticCreator",
@@ -53,6 +54,7 @@ describe("account sync table policies", () => {
       "settings.mobileGlanceLayout",
     ])
     expect(fields.get(3)).toEqual(["settings.profile"])
+    expect(fields.get(6)).toEqual(["settings.darkModeTheme"])
     const newTables = SYNCED_TABLES.filter((table) => tableSchemaVersion(table) === 4)
     expect(newTables).toEqual([
       "projects",

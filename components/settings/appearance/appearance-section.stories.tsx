@@ -5,11 +5,8 @@ import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { makeAppSettings } from "@/lib/storybook/fixtures/settings-system"
 
-// Master/detail shell for the Appearance section: a grouped nav (theme / auto
-// / custom / library — wallpaper / typography / components / personalization —
-// a11y / advanced / plugins) beside one panel. The active panel is URL-driven;
-// App Router mocks default it to "theme". Reads the settings store, so it is
-// seeded with a loaded snapshot.
+// The Appearance section: a nav beside one panel, which the URL names. Reads
+// the settings store, so it is seeded with a loaded snapshot.
 //
 // The section is a member of the settings shell's `FILL_HEIGHT_SECTIONS` and
 // sizes to its frame, so the decorator supplies the height that the real shell
@@ -34,5 +31,12 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Default → the theme panel.
-export const Default: Story = {}
+export const Palettes: Story = {}
+
+export const Style: Story = {
+  parameters: { nextjs: { navigation: { query: { appearanceTab: "style" } } } },
+}
+
+export const PaletteEditor: Story = {
+  parameters: { nextjs: { navigation: { query: { palette: "new" } } } },
+}

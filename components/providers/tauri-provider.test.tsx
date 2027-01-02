@@ -101,6 +101,10 @@ jest.mock("@/stores/settings", () => ({
     }
   ),
 }))
+jest.mock("@/stores/settings/settings-store", () => ({
+  useSettingsStore: <T,>(selector: (s: typeof mockSettingsSlice) => T): T =>
+    selector(mockSettingsSlice),
+}))
 jest.mock("@/stores/ui", () => ({
   useUIStore: Object.assign(<T,>(selector: (s: unknown) => T): T => selector({}), {
     getState: () => ({

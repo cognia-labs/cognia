@@ -1,307 +1,122 @@
-// Unit tests for `resolveActiveThemeColors` over the dual-variant
-// `tokens.{light, dark}` shape.
-
-import { resolveActiveThemeColors } from "./index"
+import { literalThemeColors } from "@/lib/appearance/theme-token-catalog"
 import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import { resolveActiveThemeColors, type ResolveActiveThemeArgs } from "./index"
+import { withAccentColor } from "./palette-recipe"
+import { paletteColors } from "./palettes"
 
-// 27-key fixture builder, mirroring `lib/appearance/derive-variant.test.ts`.
-function buildTokens(overrides: Partial<ThemeColors> = {}): ThemeColors {
-  return {
-    background: "#ffffff",
-    foreground: "#0f172a",
-    primary: "#3b82f6",
-    primaryForeground: "#ffffff",
-    secondary: "#64748b",
-    secondaryForeground: "#ffffff",
-    accent: "#3b82f6",
-    accentForeground: "#ffffff",
-    muted: "#f1f5f9",
-    mutedForeground: "#64748b",
-    card: "#ffffff",
-    cardForeground: "#0f172a",
-    popover: "#ffffff",
-    popoverForeground: "#0f172a",
-    input: "#e2e8f0",
-    border: "#e2e8f0",
-    ring: "#3b82f6",
-    destructive: "#ef4444",
-    destructiveForeground: "#ffffff",
-    sidebar: "#f8fafc",
-    sidebarForeground: "#0f172a",
-    sidebarPrimary: "#3b82f6",
-    sidebarPrimaryForeground: "#ffffff",
-    sidebarAccent: "#f1f5f9",
-    sidebarAccentForeground: "#0f172a",
-    sidebarBorder: "#e2e8f0",
-    sidebarRing: "#3b82f6",
-    ...overrides,
-  } as ThemeColors
-}
+const MODES = ["light", "dark"] as const
 
-describe("resolveActiveThemeColors — preset path", () => {
-  it("returns the preset's light palette when no custom theme is active", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "light",
-      activeCustomThemeId: null,
-      customThemes: [],
-    })
-    expect(result.themeSource).toBe("preset")
-    expect(result.colors.background).toBe("#ffffff")
+const resolve = (args: Partial<ResolveActiveThemeArgs> = {}) =>
+  resolveActiveThemeColors({
+    colorTheme: "default",
+    resolvedTheme: "light",
+    activeCustomThemeId: null,
+    customThemes: [],
+    ...args,
   })
 
-  it("returns the preset's dark palette when resolvedTheme=dark", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: null,
-      customThemes: [],
+const saved = (
+  light: Partial<ThemeColors>,
+  dark: Partial<ThemeColors> = light
+): Partial<ResolveActiveThemeArgs> => ({
+  activeCustomThemeId: "t1",
+  customThemes: [
+    { id: "t1", name: "X", tokens: { light, dark } as CustomTheme["tokens"] } satisfies CustomTheme,
+  ],
+})
+
+describe("resolveActiveThemeColors", () => {
+  it.each(MODES)("paints the shipped palette in %s mode when nothing is saved", (mode) => {
+    expect(resolve({ resolvedTheme: mode })).toEqual({
+      themeSource: "preset",
+      colors: literalThemeColors(mode),
     })
-    expect(result.themeSource).toBe("preset")
-    expect(result.colors.background).toBe("#0b1220")
+    expect(resolve({ resolvedTheme: mode, colorTheme: "nord" }).colors).toEqual(
+      paletteColors("nord", mode)
+    )
   })
 
-  it("falls through to the default preset for an unknown colorTheme", () => {
-    const result = resolveActiveThemeColors({
-      // Force-cast: simulating a stale persisted value the runtime
-      // doesn't recognise. The function should still resolve.
-      colorTheme: "unknown" as never,
-      resolvedTheme: "light",
-      activeCustomThemeId: null,
-      customThemes: [],
+  it("falls back to the shipped palette for an id nobody knows", () => {
+    expect(resolve({ colorTheme: "unknown" as never }).colors).toEqual(literalThemeColors("light"))
+    expect(resolve({ colorTheme: "nord", activeCustomThemeId: "gone" })).toEqual({
+      themeSource: "preset",
+      colors: paletteColors("nord", "light"),
     })
-    expect(result.themeSource).toBe("preset")
-    expect(result.colors.background).toBe("#ffffff")
   })
 
-  it("falls through to preset when activeCustomThemeId points to a missing row", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "light",
-      activeCustomThemeId: "ghost",
-      customThemes: [],
+  it("reads each mode of a saved theme from its own set", () => {
+    const theme = saved({ primary: "#aaaaaa" }, { primary: "#ff00ff" })
+    expect(resolve(theme)).toMatchObject({ themeSource: "custom", colors: { primary: "#aaaaaa" } })
+    expect(resolve({ ...theme, resolvedTheme: "dark" }).colors.primary).toBe("#ff00ff")
+  })
+
+  it("fills a colour a saved theme left out from the mode it is missing in", () => {
+    const { colors } = resolve({ ...saved({ primary: "#abcdef" }), resolvedTheme: "dark" })
+    expect(colors.background).toBe(literalThemeColors("dark").background)
+  })
+
+  it("leaves the shipped palette showing under a row without colours of its own", () => {
+    const row = { id: "t1", name: "X", colors: { primary: "#abcdef" } } as unknown as CustomTheme
+    const result = resolve({
+      colorTheme: "nord",
+      activeCustomThemeId: "t1",
+      customThemes: [row],
     })
-    expect(result.themeSource).toBe("preset")
-    expect(result.colors.background).toBe("#ffffff")
+    expect(result).toEqual({ themeSource: "custom", colors: paletteColors("nord", "light") })
   })
 })
 
-describe("resolveActiveThemeColors — dual-variant tokens (Phase 2 shape)", () => {
-  it("reads tokens.dark when resolvedTheme=dark and dual-shape present", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        {
-          id: "t1",
-          name: "X",
-          baseVariant: "dark",
-          tokens: {
-            light: buildTokens({ primary: "#aaaaaa" }),
-            dark: buildTokens({ primary: "#ff00ff" }),
-          },
-        } as CustomTheme,
-      ],
-    })
-    expect(result.themeSource).toBe("custom")
-    expect(result.colors.primary).toBe("#ff00ff")
-  })
+describe("the sidebar of a saved theme", () => {
+  const untouched = literalThemeColors("dark")
 
-  it("reads tokens.light when resolvedTheme=light and dual-shape present", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "light",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        {
-          id: "t1",
-          name: "X",
-          baseVariant: "dark",
-          tokens: {
-            light: buildTokens({ primary: "#aaaaaa" }),
-            dark: buildTokens({ primary: "#ff00ff" }),
-          },
-        } as CustomTheme,
-      ],
-    })
-    expect(result.themeSource).toBe("custom")
-    expect(result.colors.primary).toBe("#aaaaaa")
-  })
-
-  it("baseVariant=light makes the light preset the baseline for unspecified keys", () => {
-    // tokens.dark only overrides `primary`; everything else should come
-    // from the preset's light palette (because baseVariant === "light").
-    const partial = { primary: "#abcdef" } as ThemeColors
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        {
-          id: "t1",
-          name: "X",
-          baseVariant: "light",
-          tokens: { light: partial, dark: partial },
-        } as CustomTheme,
-      ],
-    })
-    expect(result.colors.primary).toBe("#abcdef")
-    // Background not overridden by `partial` → comes from light preset.
-    expect(result.colors.background).toBe("#ffffff")
-  })
-})
-
-describe("resolveActiveThemeColors — a row without tokens", () => {
-  it("adds no overrides for a stored row that carries only a single colors set", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        {
-          id: "t1",
-          name: "X",
-          isDark: true,
-          colors: buildTokens({ primary: "#abcdef" }),
-        } as unknown as CustomTheme,
-      ],
-    })
-    expect(result.themeSource).toBe("custom")
-    expect(result.colors.primary).not.toBe("#abcdef")
-    expect(result.colors.background).toBe("#0b1220")
-  })
-})
-
-describe("resolveActiveThemeColors — sidebar derives from core tokens", () => {
-  // Dark-variant neutral sidebar slots, mirroring NEUTRAL_DARK in index.ts.
-  // A theme that leaves these untouched should have them follow the core
-  // palette instead of staying on the fixed neutral values.
-  const DARK_SIDEBAR_FALLBACK: Partial<ThemeColors> = {
-    sidebar: "#0f172a",
-    sidebarForeground: "#f1f5f9",
-    sidebarPrimary: "#60a5fa",
-    sidebarPrimaryForeground: "#0b1220",
-    sidebarAccent: "#1e293b",
-    sidebarAccentForeground: "#f1f5f9",
-    sidebarBorder: "#1e293b",
-    sidebarRing: "#60a5fa",
-  }
-
-  it("preset dark: untouched sidebar slots follow the core palette", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: null,
-      customThemes: [],
-    })
-    // background drives --sidebar; the fixed neutral #0f172a is gone.
-    expect(result.colors.sidebar).toBe(result.colors.background)
-    expect(result.colors.sidebar).toBe("#0b1220")
-    expect(result.colors.sidebarForeground).toBe(result.colors.foreground)
-    expect(result.colors.sidebarAccent).toBe(result.colors.accent)
-    expect(result.colors.sidebarBorder).toBe(result.colors.border)
-    expect(result.colors.sidebarRing).toBe(result.colors.ring)
-  })
-
-  it("custom theme editing only core tokens: sidebar tracks the new background", () => {
-    // The reported bug: user changed `background` but the sidebar kept the
-    // fixed neutral colour. With derivation, the sidebar follows the theme.
-    const dark = buildTokens({
-      ...DARK_SIDEBAR_FALLBACK,
-      background: "#102030",
-      foreground: "#e0e0e0",
-      accent: "#33aaff",
-      border: "#223344",
-    })
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        { id: "t1", name: "X", baseVariant: "dark", tokens: { light: dark, dark } } as CustomTheme,
-      ],
-    })
-    expect(result.colors.sidebar).toBe("#102030")
-    expect(result.colors.sidebarForeground).toBe("#e0e0e0")
-    expect(result.colors.sidebarAccent).toBe("#33aaff")
-    expect(result.colors.sidebarBorder).toBe("#223344")
-  })
-
-  it("explicitly customised sidebar slots are preserved (override wins)", () => {
-    const dark = buildTokens({
-      ...DARK_SIDEBAR_FALLBACK,
-      background: "#102030",
-      // User deliberately set a distinct sidebar surface.
-      sidebar: "#abcdef",
-    })
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "dark",
-      activeCustomThemeId: "t1",
-      customThemes: [
-        { id: "t1", name: "X", baseVariant: "dark", tokens: { light: dark, dark } } as CustomTheme,
-      ],
-    })
-    // The explicit value is kept...
-    expect(result.colors.sidebar).toBe("#abcdef")
-    // ...while an untouched slot still derives from core.
-    expect(result.colors.sidebarForeground).toBe(result.colors.foreground)
-  })
-})
-
-describe("resolveActiveThemeColors — accent override", () => {
-  it("retints primary/accent/ring on the preset path when accentColor is set", () => {
-    const result = resolveActiveThemeColors({
-      colorTheme: "ocean",
-      resolvedTheme: "light",
-      activeCustomThemeId: null,
-      customThemes: [],
-      accentColor: "#ff0000",
-    })
-    expect(result.colors.primary).toBe("#ff0000")
-    expect(result.colors.accent).toBe("#ff0000")
-    expect(result.colors.ring).toBe("#ff0000")
-    // Sidebar accents derive from the retinted core tokens.
-    expect(result.colors.sidebarPrimary).toBe("#ff0000")
-    expect(result.colors.sidebarRing).toBe("#ff0000")
-    // Non-accent tokens are untouched.
-    expect(result.colors.background).toBe("#ffffff")
-  })
-
-  it("retints on top of an active custom theme too", () => {
-    const custom: CustomTheme = {
-      id: "c1",
-      name: "C",
-      baseVariant: "light",
-      tokens: { light: buildTokens({ primary: "#111111" }), dark: buildTokens() },
-    }
-    const result = resolveActiveThemeColors({
-      colorTheme: "default",
-      resolvedTheme: "light",
-      activeCustomThemeId: "c1",
-      customThemes: [custom],
-      accentColor: "#00ff00",
-    })
-    expect(result.colors.primary).toBe("#00ff00")
-  })
-
-  it("is a no-op for empty or null accentColor", () => {
-    const base = resolveActiveThemeColors({
-      colorTheme: "forest",
-      resolvedTheme: "dark",
-      activeCustomThemeId: null,
-      customThemes: [],
-    })
-    for (const accent of [null, undefined, ""]) {
-      const result = resolveActiveThemeColors({
-        colorTheme: "forest",
+  it("follows the page when the theme never touched it", () => {
+    for (const sidebar of [{}, { sidebar: untouched.sidebar }]) {
+      const { colors } = resolve({
+        ...saved({ background: "#102030", foreground: "#e0e0e0", accent: "#33aaff", ...sidebar }),
         resolvedTheme: "dark",
-        activeCustomThemeId: null,
-        customThemes: [],
-        accentColor: accent,
       })
-      expect(result.colors.primary).toBe(base.colors.primary)
+      expect(colors).toMatchObject({
+        sidebar: "#102030",
+        sidebarForeground: "#e0e0e0",
+        sidebarAccent: "#33aaff",
+      })
+    }
+  })
+
+  it("keeps a colour that was set for it", () => {
+    const { colors } = resolve({
+      ...saved({ background: "#102030", foreground: "#e0e0e0", sidebar: "#abcdef" }),
+      resolvedTheme: "dark",
+    })
+    expect(colors).toMatchObject({ sidebar: "#abcdef", sidebarForeground: "#e0e0e0" })
+  })
+
+  it("keeps its default next to a page that is at its default too", () => {
+    const { colors } = resolve({ ...saved({ primary: "#ff00ff" }), resolvedTheme: "dark" })
+    expect(colors.sidebar).toBe(untouched.sidebar)
+    expect(colors.sidebarPrimary).toBe("#ff00ff")
+  })
+})
+
+describe("an accent colour", () => {
+  it.each(MODES)("goes over a shipped and a saved palette alike in %s mode", (mode) => {
+    const accentColor = "#e11d48"
+    const shipped = resolve({ colorTheme: "ocean", resolvedTheme: mode, accentColor })
+    expect(shipped.colors).toEqual(withAccentColor(paletteColors("ocean", mode), accentColor, mode))
+    // The hover fill stays the palette's own.
+    expect(shipped.colors.accent).toBe(paletteColors("ocean", mode).accent)
+
+    const own = saved({ primary: "#111111", background: "#fffdf5" })
+    const { colors } = resolve({ ...own, resolvedTheme: mode, accentColor })
+    expect(colors.primary).not.toBe("#111111")
+    expect(colors.background).toBe("#fffdf5")
+  })
+
+  it("changes nothing when there is none", () => {
+    for (const accentColor of [null, undefined, ""]) {
+      expect(resolve({ colorTheme: "forest", accentColor }).colors).toEqual(
+        paletteColors("forest", "light")
+      )
     }
   })
 })

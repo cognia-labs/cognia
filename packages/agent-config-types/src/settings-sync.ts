@@ -347,6 +347,7 @@ export const SETTINGS_SYNC = {
   customThemes: { category: "shared" },
   activeCustomThemeId: { category: "shared" },
   activePluginThemeId: { category: "shared" },
+  darkModeTheme: { category: "shared" },
   accentColor: { category: "shared" },
   // Paired with `defaultModel` (`shared`): syncing only `defaultModel` without
   // `defaultProvider` tears the pair across devices and sends one provider's

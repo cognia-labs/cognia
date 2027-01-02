@@ -7,69 +7,54 @@ import { defaultThemeColors } from "@/lib/appearance"
 import { auditThemeContrast } from "@/lib/appearance/contrast-audit"
 import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 
-// A collapsible cluster of `ColorTokenRow`s for one role group (Surface & text,
-// Brand, …). Drives a live contrast audit; flagged rows get a chip and the
-// group header shows a failure badge. The stories keep local edits in state.
-const SURFACE_GROUP = TOKEN_GROUPS[0]
-// The resolved light palette — the same thing the editor hands the rows, so a
-// token the story never overrides still shows the colour it will paint.
+// One cluster of colours in the palette editor. An unreadable pair shows on the
+// group and on its rows; a colour set by hand can be put back.
+const GROUP = TOKEN_GROUPS[0]
 const LIGHT = defaultThemeColors("light")
 
-function Harness({ overrides }: { overrides: Partial<ThemeColors> }) {
-  const [values, setValues] = useState<Partial<ThemeColors>>(overrides)
-  const fallback = LIGHT
-  const merged = { ...fallback, ...values }
-  const audit = auditThemeContrast(merged)
+function Harness({ initial }: { initial: Partial<ThemeColors> }) {
+  const [changed, setChanged] = useState(initial)
+  const [open, setOpen] = useState(true)
+  const colors = { ...LIGHT, ...changed }
   return (
-    <div className="max-w-xl">
-      <TokenGroup
-        groupKey={SURFACE_GROUP.key}
-        label={SURFACE_GROUP.key}
-        tokens={SURFACE_GROUP.tokens}
-        defaultOpen
-        values={values}
-        fallback={fallback}
-        audit={audit}
-        tokenLabel={(k) => String(k)}
-        swatchAriaLabel={(k) => `${String(k)} swatch`}
-        hexAriaLabel={(k) => `${String(k)} hex`}
-        auditChipLabel="Low contrast"
-        failureBadgeLabel={(n) => `${n} issue${n === 1 ? "" : "s"}`}
-        onChange={(key, next) => setValues((prev) => ({ ...prev, [key]: next }))}
-      />
-    </div>
+    <TokenGroup
+      groupKey={GROUP.key}
+      label="Surfaces and text"
+      tokens={GROUP.tokens}
+      open={open}
+      onOpenChange={setOpen}
+      changed={changed}
+      colors={colors}
+      audit={auditThemeContrast(colors)}
+      tokenLabel={(key) => key}
+      onChange={(key, next) => setChanged((prev) => ({ ...prev, [key]: next }))}
+    />
   )
 }
 
-// Multi-column layout here sizes off `@container/appearance-pane`, which
-// `appearance-section.tsx` owns in the real app — the decorator stands in for
-// it so this story previews the same layout the settings pane shows.
+// The decorator stands in for the panel frame, which owns the container these
+// controls size off.
 const meta = {
   title: "Settings/Appearance/TokenGroup",
   component: TokenGroup,
   parameters: { layout: "padded" },
   decorators: [
     (Story) => (
-      <div className="@container/appearance-pane">
+      <div className="@container/appearance-pane max-w-2xl">
         <Story />
       </div>
     ),
   ],
-  // Full required-args set so the render-based stories below type-check; the
-  // Harness supplies its own live values, so these defaults are placeholders.
   args: {
-    groupKey: SURFACE_GROUP.key,
-    label: SURFACE_GROUP.key,
-    tokens: SURFACE_GROUP.tokens,
-    defaultOpen: true,
-    values: {},
-    fallback: LIGHT,
+    groupKey: GROUP.key,
+    label: "Surfaces and text",
+    tokens: GROUP.tokens,
+    open: true,
+    onOpenChange: fn(),
+    changed: {},
+    colors: LIGHT,
     audit: auditThemeContrast(LIGHT),
-    tokenLabel: (k) => String(k),
-    swatchAriaLabel: (k) => `${String(k)} swatch`,
-    hexAriaLabel: (k) => `${String(k)} hex`,
-    auditChipLabel: "Low contrast",
-    failureBadgeLabel: (n) => `${n} issues`,
+    tokenLabel: (key) => key,
     onChange: fn(),
   },
 } satisfies Meta<typeof TokenGroup>
@@ -77,12 +62,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Healthy palette — no contrast flags.
-export const Healthy: Story = {
-  render: () => <Harness overrides={{}} />,
+export const Readable: Story = {
+  render: () => <Harness initial={{}} />,
 }
 
-// A deliberately low-contrast foreground/background pair raises audit flags.
-export const WithContrastFailures: Story = {
-  render: () => <Harness overrides={{ background: "#fefefe", foreground: "#f5f5f5" }} />,
+export const Unreadable: Story = {
+  render: () => <Harness initial={{ background: "#fefefe", foreground: "#f5f5f5" }} />,
 }

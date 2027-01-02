@@ -7,7 +7,7 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["appearance", "browser", "canvas", "data", "editor", "issues", "theme"],
+  dependsOn: ["appearance", "browser", "canvas", "data", "editor", "issues"],
   // The pane manager, hooks and web embed the editor's Pro IDE panes mount,
   // the project opener the diff pane and issue panel use, the root resolver
   // the workflow editor node reads, the remote relay the runtime environment

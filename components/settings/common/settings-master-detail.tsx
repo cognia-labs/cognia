@@ -22,7 +22,7 @@
  * | pane width | rail                                   | detail  |
  * | ---------- | -------------------------------------- | ------- |
  * | >= 860px   | full — icon + label + description      | rest    |
- * | >= 620px   | compact 200px — icon + label           | rest    |
+ * | >= 620px   | compact 200px or less — icon + label   | rest    |
  * | >= 440px   | icon 52px — glyph only, label in title | rest    |
  * | <  440px   | none — a Sheet behind a trigger row    | all     |
  *
@@ -82,7 +82,7 @@ export const SETTINGS_PANE_TIERS = { icon: 440, compact: 620, full: 860 } as con
 /** Rail width for the icon tier. Matches the `grid-cols` value below. */
 export const SETTINGS_RAIL_ICON_WIDTH = 52
 
-/** Rail width for the compact tier. Matches the `grid-cols` value below. */
+/** Rail width for the compact tier, unless the section names a narrower one. */
 export const SETTINGS_RAIL_COMPACT_WIDTH = 200
 
 /** Full-tier rail width when a section does not name its own. */
@@ -154,7 +154,7 @@ const GRID_CLASSES = cn(
   "grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4",
   "@[440px]/settings-pane:grid-rows-1",
   "@[440px]/settings-pane:grid-cols-[52px_minmax(0,1fr)]",
-  "@[620px]/settings-pane:grid-cols-[200px_minmax(0,1fr)]",
+  "@[620px]/settings-pane:grid-cols-[min(200px,var(--settings-rail-w))_minmax(0,1fr)]",
   "@[860px]/settings-pane:grid-cols-[var(--settings-rail-w)_minmax(0,1fr)]"
 )
 
@@ -185,8 +185,12 @@ export interface SettingsMasterDetailProps {
   activeKey: string
   /** Name of the open panel, shown beside the trigger at the narrowest tier. */
   activeLabel?: string
+  /** Right-hand side of the row that holds the drawer button. */
+  mobileActions?: ReactNode
   /** Full-tier rail width in px. */
   navWidth?: number
+  /** No box around the rail, for a section whose detail pane is not framed either. */
+  plain?: boolean
   /** Preserved so a section's existing tests keep addressing the trigger. */
   triggerTestId?: string
   className?: string
@@ -202,12 +206,15 @@ export function SettingsMasterDetail({
   mobileTriggerLabel,
   activeKey,
   activeLabel,
+  mobileActions,
   navWidth = DEFAULT_NAV_WIDTH,
+  plain = false,
   triggerTestId,
   className,
   "data-testid": testId,
   children,
 }: SettingsMasterDetailProps) {
+  const Rail = plain ? "div" : Surface
   const paneRef = useRef<HTMLDivElement>(null)
   const density = densityForWidth(useElementWidth(paneRef))
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -233,9 +240,10 @@ export function SettingsMasterDetail({
         className={GRID_CLASSES}
         style={{ "--settings-rail-w": `${navWidth}px` } as React.CSSProperties}
       >
-        <Surface
+        <Rail
           className={cn(
-            "hidden min-h-0 rounded-lg border border-transparent bg-muted/50",
+            "hidden min-h-0",
+            !plain && "rounded-lg border border-transparent bg-muted/50",
             "@[440px]/settings-pane:flex @[440px]/settings-pane:flex-col @[440px]/settings-pane:overflow-hidden",
             RAIL_DENSITY_CLASSES
           )}
@@ -245,7 +253,7 @@ export function SettingsMasterDetail({
           <LayoutGroup id="settings-nav-rail">
             <DensityContext.Provider value={density}>{nav("rail")}</DensityContext.Provider>
           </LayoutGroup>
-        </Surface>
+        </Rail>
 
         {/* The Sheet's own subtree is portalled to the body, so none of the
             rail's container queries reach it — the drawer always renders the
@@ -273,9 +281,10 @@ export function SettingsMasterDetail({
           {activeLabel ? (
             <p className="min-w-0 flex-1 truncate text-sm font-medium">{activeLabel}</p>
           ) : null}
+          {mobileActions}
         </div>
 
-        {children}
+        <DensityContext.Provider value={density}>{children}</DensityContext.Provider>
       </div>
     </div>
   )

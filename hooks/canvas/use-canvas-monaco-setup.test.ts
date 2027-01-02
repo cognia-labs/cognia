@@ -19,6 +19,7 @@ const appSettingsRef = {
   colorTheme: "default" as string,
   activeCustomThemeId: null as string | null,
   activePluginThemeId: null as string | null,
+  darkModeTheme: null,
   accentColor: null as string | null,
   customThemes: [] as unknown[],
   monacoLink: { enabled: true } as { enabled: boolean; lockedThemeId?: string },
@@ -26,6 +27,9 @@ const appSettingsRef = {
 }
 
 jest.mock("@/stores", () => ({
+  useSettingsStore: <T>(selector: (s: typeof appSettingsRef) => T): T => selector(appSettingsRef),
+}))
+jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: <T>(selector: (s: typeof appSettingsRef) => T): T => selector(appSettingsRef),
 }))
 

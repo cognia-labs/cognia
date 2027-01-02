@@ -176,7 +176,7 @@ const FILL_HEIGHT_SECTIONS = new Set<SettingsSectionId>(["providers"])
 
 绝大多数 section 内部又是一个 tabbed 容器。约定：
 
-- URL key = `?<section>Tab=<tabId>`，例如 `?dataTab=backup`、`?appearanceTab=theme`、`?wfTab=runs`。
+- URL key = `?<section>Tab=<tabId>`，例如 `?dataTab=backup`、`?appearanceTab=palette`、`?wfTab=runs`。
 - tab 状态走 query，**不**走 React local state（否则刷新丢）。
 - 用 shadcn `<Tabs>`，TabsList 外包 `overflow-x-auto` 处理窄屏。
 
@@ -223,7 +223,7 @@ export function DataSection() {
 | Section           | URL tab key       | tabs                                                           |
 | ----------------- | ----------------- | -------------------------------------------------------------- |
 | `data`            | `?dataTab=`       | overview / backup / domain / maintenance                       |
-| `appearance`      | `?appearanceTab=` | theme / wallpaper / custom / import / typography / advanced    |
+| `appearance`      | `?appearanceTab=` | palette / style / wallpaper / typography / components / cursor / personalization / packs / a11y / advanced / plugins |
 | `workflows`       | `?wfTab=`         | library / runs / templates / defaults / audit                  |
 | `subscription`    | `?subTab=`        | overview / account / usage / settings                          |
 | `connections`     | （内嵌）          | overview / adapters / conversations / inbox / outbound / audit |
@@ -361,7 +361,7 @@ const MySection = dynamic(() => import("./my-area/my-section").then((m) => m.MyS
 | `/settings?section=providers`                       | 跳到 Providers section                           |
 | `/settings?section=data&dataTab=backup`             | Data section 的 backup tab                       |
 | `/settings?section=external-bridge`                 | External Bridge section（含 server/scopes 子页） |
-| `/settings?section=appearance&appearanceTab=custom` | Appearance 的 custom theme tab                   |
+| `/settings?section=appearance&palette=new`          | 外观里的新建配色                                 |
 
 凡是想发"深链给同事"的设置，都用这套 URL —— 它们会保留 section 与 tab 两层状态。
 

@@ -70,7 +70,7 @@ export const BUILTIN_GLACIER_WINTER_PACK: RegisteredThemePack = {
     light: GLACIER_PREVIEW_LIGHT,
   },
   applies: {
-    themeId: "Glacier Winter",
+    themeId: "glacier",
     wallpapers: {
       dark: "preset-gradient-glacier-dark",
       light: "preset-gradient-glacier-light",

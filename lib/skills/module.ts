@@ -17,7 +17,6 @@ export default defineHostModule({
     "plugin",
     "skill-marketplace",
     "skill-recorder",
-    "theme",
     "vscode-compat",
   ],
   // The UI other modules embed: plugin skills, the effective skills of a

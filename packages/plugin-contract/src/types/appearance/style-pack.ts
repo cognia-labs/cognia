@@ -1,8 +1,7 @@
 // Style packs (ADR-0148) — the "shape" half of the appearance system.
 //
-// The colour half already exists and is mature: 8 accent presets
-// (`lib/themes/preset-meta.ts`), 9 hand-authored themes, VSCode import, OKLCH
-// variant derivation. What was missing is any notion of a *look*: radius,
+// The colour half is the palettes (`lib/themes/palettes.ts`) and the user's own
+// themes. What was missing is any notion of a *look*: radius,
 // pill shape, elevation, density, and micro-label treatment were each an
 // independent knob spread across the Appearance settings, so "make it look
 // hard-edged" meant hand-tuning a dozen sliders and still failing on the 491

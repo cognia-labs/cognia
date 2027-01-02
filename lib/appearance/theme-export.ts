@@ -1,5 +1,6 @@
+import { isPaletteRecipe } from "@/lib/themes/palette-recipe"
 import { pickKnownTokens } from "./theme-token-catalog"
-import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { CustomTheme, CustomThemeRecipe } from "@cognia/plugin-contract/types/plugin/plugin"
 
 const SCHEMA_URL = "https://cognia.dev/schemas/custom-theme/v1.json"
 const FORMAT_VERSION = "v1"
@@ -11,6 +12,8 @@ interface ThemeJsonV1 {
   baseVariant: "light" | "dark"
   derivedVariant?: "light" | "dark"
   tokens: { light: Record<string, string>; dark: Record<string, string> }
+  /** The editor's sliders, for a palette made with them. */
+  recipe?: CustomThemeRecipe
   /**
    * Extra custom properties a CSS-var plugin theme contributed that no token
    * covers. Dropped on the floor before — so exporting a plugin-derived theme
@@ -19,7 +22,6 @@ interface ThemeJsonV1 {
   cssVars?: Record<string, string>
   /** Where the theme came from. Metadata only; badging, not behaviour. */
   sourcePluginId?: string
-  sourceBuiltinName?: string
   exportedAt: string // ISO 8601
 }
 
@@ -46,9 +48,9 @@ export function exportThemeToJson(theme: CustomTheme): string {
       light: theme.tokens.light as unknown as Record<string, string>,
       dark: theme.tokens.dark as unknown as Record<string, string>,
     },
+    ...(theme.recipe ? { recipe: theme.recipe } : {}),
     ...(theme.cssVars && Object.keys(theme.cssVars).length > 0 ? { cssVars: theme.cssVars } : {}),
     ...(theme.sourcePluginId ? { sourcePluginId: theme.sourcePluginId } : {}),
-    ...(theme.sourceBuiltinName ? { sourceBuiltinName: theme.sourceBuiltinName } : {}),
     exportedAt: new Date().toISOString(),
   }
   return JSON.stringify(payload, null, 2)
@@ -108,9 +110,9 @@ export function importThemeFromJson(text: string): Omit<CustomTheme, "id"> {
       light,
       dark,
     } as never,
+    ...(isPaletteRecipe(o.recipe) ? { recipe: o.recipe } : {}),
     ...(isCssVarMap(o.cssVars) ? { cssVars: o.cssVars } : {}),
     ...(typeof o.sourcePluginId === "string" ? { sourcePluginId: o.sourcePluginId } : {}),
-    ...(typeof o.sourceBuiltinName === "string" ? { sourceBuiltinName: o.sourceBuiltinName } : {}),
   }
 }
 

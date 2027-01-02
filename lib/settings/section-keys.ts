@@ -129,6 +129,7 @@ const BUILTIN_SECTION_OWNED_KEYS: Partial<Record<SettingsSectionId, (keyof AppSe
     "customThemes",
     "activeCustomThemeId",
     "activePluginThemeId",
+    "darkModeTheme",
     "fontScale",
     "reduceMotion",
     "density",

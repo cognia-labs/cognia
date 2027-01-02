@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import { cn } from "@/lib/utils"
+import { SegmentedControl } from "@/components/settings/common/segmented-control"
 import { useSettingsStore } from "@/stores/settings"
 import type { WelcomeStyle } from "@/components/chat/empty-state"
 
@@ -69,10 +69,7 @@ export function PersonalizationCard() {
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1">
-        <Label className="text-sm">{t("personalization.title")}</Label>
-        <p className="text-xs text-muted-foreground">{t("personalization.description")}</p>
-      </div>
+      <p className="text-xs text-muted-foreground">{t("personalization.description")}</p>
 
       <div className="space-y-2">
         <Label htmlFor="settings-user-name" className="text-xs">
@@ -93,25 +90,14 @@ export function PersonalizationCard() {
 
       <div className="space-y-2">
         <Label className="text-xs">{t("personalization.styleLabel")}</Label>
-        <div className="inline-flex rounded-md border p-1">
-          {STYLES.map((opt) => (
-            <Button
-              key={opt.value}
-              type="button"
-              size="sm"
-              variant={welcomeStyle === opt.value ? "default" : "ghost"}
-              className={cn(
-                "h-7 px-3 text-xs",
-                welcomeStyle !== opt.value && "text-muted-foreground"
-              )}
-              aria-pressed={welcomeStyle === opt.value}
-              onClick={() => {
-                if (welcomeStyle !== opt.value) void save({ welcomeStyle: opt.value })
-              }}
-            >
-              {t(opt.labelKey)}
-            </Button>
-          ))}
+        <div>
+          <SegmentedControl
+            variant="track"
+            aria-label={t("personalization.styleLabel")}
+            value={welcomeStyle}
+            onValueChange={(next) => void save({ welcomeStyle: next })}
+            options={STYLES.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+          />
         </div>
         <p className="text-[11px] text-muted-foreground">{t("personalization.styleHint")}</p>
       </div>

@@ -7,14 +7,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
 }))
 
-import {
-  TokenGroup,
-  TOKEN_GROUPS,
-  DEFAULT_GROUP_OPEN,
-  countGroupFailures,
-  partitionInvariant,
-  flattenedGroupTokens,
-} from "./token-group"
+import { TokenGroup, TOKEN_GROUPS, DEFAULT_GROUP_OPEN, countGroupFailures } from "./token-group"
 import type { ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { ContrastAudit } from "@/lib/appearance/contrast-audit"
 import { THEME_COLOR_KEYS, defaultThemeColors } from "@/lib/appearance"
@@ -26,14 +19,9 @@ function failure(fg: keyof ThemeColors, bg: keyof ThemeColors): ContrastAudit["f
 }
 
 describe("TOKEN_GROUPS partition", () => {
-  it("covers every key in THEME_COLOR_KEYS exactly once", () => {
-    const { missing, duplicates } = partitionInvariant()
-    expect(missing).toEqual([])
-    expect(duplicates).toEqual([])
-  })
-
-  it("flattened list length equals THEME_COLOR_KEYS length", () => {
-    expect(flattenedGroupTokens()).toHaveLength(THEME_COLOR_KEYS.length)
+  it("covers every colour exactly once", () => {
+    const grouped = TOKEN_GROUPS.flatMap((group) => group.tokens)
+    expect([...grouped].sort()).toEqual([...THEME_COLOR_KEYS].sort())
   })
 
   it("DEFAULT_GROUP_OPEN expands the first three groups and collapses the rest", () => {
@@ -90,81 +78,67 @@ describe("countGroupFailures", () => {
 })
 
 describe("<TokenGroup />", () => {
-  const fallback = defaultThemeColors("light")
+  const unreadable: ContrastAudit = {
+    ...baseAudit,
+    failures: [failure("foreground", "background")],
+    failureCount: 1,
+  }
 
   function setup(overrides: Partial<React.ComponentProps<typeof TokenGroup>> = {}) {
     const props: React.ComponentProps<typeof TokenGroup> = {
       groupKey: "surfaceText",
       label: "Surface & text",
       tokens: ["background", "card"],
-      defaultOpen: true,
-      values: { background: "#fefefe" },
-      fallback,
+      open: true,
+      onOpenChange: jest.fn(),
+      changed: {},
+      colors: defaultThemeColors("light"),
       audit: baseAudit,
-      tokenLabel: (k) => k,
-      swatchAriaLabel: (k) => `${k} swatch`,
-      hexAriaLabel: (k) => `${k} hex`,
-      auditChipLabel: "Low",
-      failureBadgeLabel: (n) => `${n} fail`,
+      tokenLabel: (key) => key,
       onChange: jest.fn(),
       ...overrides,
     }
-    const utils = render(<TokenGroup {...props} />)
-    return { ...utils, props }
+    render(<TokenGroup {...props} />)
+    return props
   }
 
-  it("renders header label, token count and is open by default when defaultOpen=true", () => {
+  it("shows its name, how many colours it has, and a row for each", () => {
     setup()
     expect(screen.getByText("Surface & text")).toBeInTheDocument()
     expect(screen.getByText("2")).toBeInTheDocument()
-    expect(screen.getByTestId("token-group-surfaceText-content")).toBeInTheDocument()
-    expect(screen.getByTestId("color-token-background-swatch")).toBeInTheDocument()
+    // The stylesheet writes it as `oklch()`, which a row has no room for.
+    expect(screen.getByTestId("color-token-background-hex")).toHaveValue("#fcfcfb")
     expect(screen.getByTestId("color-token-card-swatch")).toBeInTheDocument()
   })
 
-  it("hides the failure badge when audit has no failures", () => {
-    setup()
-    expect(screen.queryByTestId("token-group-surfaceText-failures")).not.toBeInTheDocument()
+  it("leaves opening and closing to its parent", () => {
+    const { onOpenChange } = setup({ open: false })
+    const trigger = screen.getByTestId("token-group-surfaceText-trigger")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(trigger)
+    expect(onOpenChange).toHaveBeenCalledWith(true)
   })
 
-  it("renders the failure badge with localised text when audit has failures", () => {
-    setup({
-      audit: {
-        ...baseAudit,
-        failures: [failure("foreground", "background")],
-        failureCount: 1,
-      },
-    })
-    const badge = screen.getByTestId("token-group-surfaceText-failures")
-    expect(badge).toHaveTextContent("1 fail")
-  })
-
-  it("renders the per-row audit chip when a row is flagged", () => {
-    setup({
-      audit: {
-        ...baseAudit,
-        failures: [failure("foreground", "background")],
-        failureCount: 1,
-      },
-    })
+  it("counts unreadable pairs on the group and marks their rows", () => {
+    setup({ audit: unreadable })
+    expect(screen.getByTestId("token-group-surfaceText-failures")).toBeInTheDocument()
     expect(screen.getByTestId("audit-chip-background")).toBeInTheDocument()
     expect(screen.queryByTestId("audit-chip-card")).not.toBeInTheDocument()
   })
 
-  it("invokes onChange with the right token key when a row changes", () => {
-    const onChange = jest.fn()
-    setup({ onChange })
+  it("reports an edit under the colour's key", () => {
+    const { onChange } = setup()
     fireEvent.change(screen.getByTestId("color-token-background-hex"), {
       target: { value: "#123456" },
     })
     expect(onChange).toHaveBeenCalledWith("background", "#123456")
   })
 
-  it("collapses when defaultOpen=false (content not visible)", () => {
-    setup({ defaultOpen: false })
-    // Radix mounts CollapsibleContent but marks data-state=closed and hides it.
-    // The trigger keeps a stable test id we can assert on.
-    const trigger = screen.getByTestId("token-group-surfaceText-trigger")
-    expect(trigger.getAttribute("data-state")).toBe("closed")
+  it("offers to put back only the colours that were set by hand", () => {
+    const { onChange } = setup({ changed: { card: "hsl(0 0% 99%)" } })
+    expect(screen.getByTestId("color-token-card-hex")).toHaveValue("hsl(0 0% 99%)")
+    expect(screen.queryByTestId("token-reset-background")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("token-reset-card"))
+    expect(onChange).toHaveBeenCalledWith("card", undefined)
   })
 })

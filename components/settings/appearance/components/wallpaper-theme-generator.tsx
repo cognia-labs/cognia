@@ -63,9 +63,8 @@ export function WallpaperThemeGenerator({
   const t = useTranslations("settings.appearance.wallpaper.generator")
   const createCustomTheme = useSettingsStore((state) => state.createCustomTheme)
   const updateCustomTheme = useSettingsStore((state) => state.updateCustomTheme)
-  const setActiveCustomTheme = useSettingsStore((state) => state.setActiveCustomTheme)
+  const chooseTheme = useSettingsStore((state) => state.chooseTheme)
   const customThemes = useSettingsStore((state) => state.customThemes)
-  const activeCustomThemeId = useSettingsStore((state) => state.activeCustomThemeId)
   const [busy, setBusy] = useState(false)
   const [analysis, setAnalysis] = useState<WallpaperThemeAnalysis | null>(null)
   // null = nothing generated yet; otherwise whether the suggested
@@ -142,16 +141,13 @@ export function WallpaperThemeGenerator({
           derivedVariant: undefined,
           cssVars: undefined,
           sourcePluginId: undefined,
-          sourceBuiltinName: undefined,
         })
         themeId = existing.id
       } else {
         themeId = createCustomTheme(theme)
       }
-      // Re-activating the same theme would only rewrite the row unchanged.
-      if (activeCustomThemeId !== themeId) {
-        setActiveCustomTheme(themeId)
-      }
+      // Both modes: a wallpaper sits behind light and dark alike.
+      chooseTheme({ kind: "custom", id: themeId })
       setAnalysis(nextAnalysis)
       onAnalyzedRef.current?.(nextAnalysis)
       // One click completes the adaptation: the suggested readability values
@@ -176,10 +172,9 @@ export function WallpaperThemeGenerator({
     wallpaper,
     t,
     customThemes,
-    activeCustomThemeId,
     createCustomTheme,
     updateCustomTheme,
-    setActiveCustomTheme,
+    chooseTheme,
     onApplyTuning,
     currentTuning,
     applySuggestedTuning,

@@ -148,6 +148,7 @@ pub const APP_SETTINGS_MOBILE_ALLOWED_KEYS: &[&str] = &[
     "customCssEnabled",
     "customCssScope",
     "customThemes",
+    "darkModeTheme",
     "debugMode",
     "deepgramVoice",
     "defaultMaxThinkingTokens",

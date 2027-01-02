@@ -83,12 +83,18 @@ import { SettingsHydrator } from "@/components/providers/settings-hydrator"
 import { CustomThemeApplier } from "@/lib/appearance/custom-theme-applier"
 import { BackgroundApplier } from "@/lib/appearance"
 import { CSS_VAR_KEYS } from "@/lib/appearance/css-var"
-import { BUILT_IN_VSCODE_THEMES } from "@/lib/appearance/built-in-vscode-themes"
+import { paletteColors } from "@/lib/themes/palettes"
 import { importVscodeThemeJson } from "@/lib/appearance/vscode-theme/parse-json"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
 import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
+import type { CustomTheme } from "@cognia/plugin-contract/types/plugin/plugin"
 import fs from "node:fs"
 import path from "node:path"
+
+const NORD: Omit<CustomTheme, "id"> = {
+  name: "Nord",
+  tokens: { light: paletteColors("nord", "light"), dark: paletteColors("nord", "dark") },
+}
 
 function renderApp(children: ReactNode = null) {
   return render(
@@ -178,14 +184,14 @@ describe("appearance integration: 8-step manual checklist", () => {
   // 2 — activating a custom theme writes the full CSS-variable set onto
   //     <html> via CustomThemeApplier.
   // ────────────────────────────────────────────────────────────────────
-  it("activating a built-in custom theme writes the canonical 27 CSS variables onto <html>", async () => {
+  it("activating a saved palette writes every CSS variable onto <html>", async () => {
     renderApp()
     await waitForLoaded()
 
     let id = ""
     await act(async () => {
-      id = useSettingsStore.getState().createCustomTheme(BUILT_IN_VSCODE_THEMES[0] as never)
-      useSettingsStore.getState().setActiveCustomTheme(id)
+      id = useSettingsStore.getState().createCustomTheme(NORD)
+      useSettingsStore.getState().chooseTheme({ kind: "custom", id })
     })
 
     // The applier mounts an effect; wait for the first non-empty var.
@@ -198,9 +204,6 @@ describe("appearance integration: 8-step manual checklist", () => {
     for (const cssVar of CSS_VAR_KEYS) {
       if (html.style.getPropertyValue(cssVar) !== "") written++
     }
-    // Every key in the canonical list should be filled — the parser
-    // pipeline + OKLCH derivation guarantees no missing slots for the
-    // first preset.
     expect(written).toBe(CSS_VAR_KEYS.length)
 
     // Sanity-check a few specific keys to catch a stale CSS-var name.
@@ -246,7 +249,7 @@ describe("appearance integration: 8-step manual checklist", () => {
         isDark: parsed.theme.isDark,
         colors: parsed.theme.colors,
       } as never)
-      useSettingsStore.getState().setActiveCustomTheme(id)
+      useSettingsStore.getState().chooseTheme({ kind: "custom", id })
     })
 
     // Both variants are populated — that's the load-bearing claim of
@@ -326,13 +329,13 @@ describe("appearance integration: 8-step manual checklist", () => {
     const first = renderApp()
     await waitForLoaded()
 
-    // `createCustomTheme` and `setActiveCustomTheme` fire-and-forget the
+    // `createCustomTheme` and `chooseTheme` fire-and-forget the
     // Dexie write. Round-trip through `save({ ... })` so we can `await`
     // the persistence and avoid racing the remount.
     let id = ""
     await act(async () => {
-      id = useSettingsStore.getState().createCustomTheme(BUILT_IN_VSCODE_THEMES[1] as never)
-      useSettingsStore.getState().setActiveCustomTheme(id)
+      id = useSettingsStore.getState().createCustomTheme(NORD)
+      useSettingsStore.getState().chooseTheme({ kind: "custom", id })
       await useSettingsStore.getState().save({
         customThemes: useSettingsStore.getState().customThemes,
         activeCustomThemeId: id,
@@ -367,10 +370,10 @@ describe("appearance integration: 8-step manual checklist", () => {
     // fire-and-forget contract of `createCustomTheme` would otherwise
     // race with `addWallpaper`'s read-modify-write of the singleton row
     // and clobber the customThemes update in-memory.
-    const draftTheme = { ...(BUILT_IN_VSCODE_THEMES[0] as never as object), id: "ct_keeper_check" }
+    const draftTheme = { ...NORD, id: "ct_keeper_check" }
     await act(async () => {
       await useSettingsStore.getState().save({
-        customThemes: [draftTheme as never],
+        customThemes: [draftTheme],
         wallpapers: [
           {
             id: "wkeep",
@@ -406,37 +409,29 @@ describe("appearance integration: 8-step manual checklist", () => {
   })
 
   // ────────────────────────────────────────────────────────────────────
-  // 8 — dual-variant theme: the applier picks one of the two token sets
-  //     based on the resolved theme. We can't drive next-themes through
-  //     a real provider here, so we assert the applied --background
-  //     matches one of the two variant backgrounds (the dark one, given
-  //     the test default).
+  // 8 — dual-variant theme: the applier picks the token set of the mode
+  //     that is on, and dark mode can have a theme of its own.
   // ────────────────────────────────────────────────────────────────────
-  it("active dual-variant theme writes a variant-matching --background onto <html>", async () => {
-    renderApp()
+  it("writes the colours of the mode that is on, and of dark mode's own palette", async () => {
+    const appliedBackground = () =>
+      document.documentElement.style.getPropertyValue("--background").trim()
+    const app = renderApp()
     await waitForLoaded()
 
-    const preset = BUILT_IN_VSCODE_THEMES[0]
-    let id = ""
     await act(async () => {
-      id = useSettingsStore.getState().createCustomTheme(preset as never)
-      useSettingsStore.getState().setActiveCustomTheme(id)
+      const id = useSettingsStore.getState().createCustomTheme(NORD)
+      useSettingsStore.getState().chooseTheme({ kind: "custom", id })
     })
+    await waitFor(() => expect(appliedBackground()).toBe(NORD.tokens!.dark.background))
 
-    await waitFor(() =>
-      expect(document.documentElement.style.getPropertyValue("--background")).not.toBe("")
-    )
+    act(() => useSettingsStore.getState().chooseTheme({ kind: "preset", id: "ocean" }, "dark"))
+    await waitFor(() => expect(appliedBackground()).toBe(paletteColors("ocean", "dark").background))
 
-    const applied = document.documentElement.style.getPropertyValue("--background").trim()
-    const darkBg = String(preset.tokens?.dark.background ?? "").trim()
-    const lightBg = String(preset.tokens?.light.background ?? "").trim()
-    // The default ThemeProvider here resolves to "dark" (see themeRef
-    // initialisation above). The applier should pick the dark variant —
-    // but we accept either to remain robust against a future shift in
-    // the seed direction. The hard claim is "this is one of the two".
-    expect([darkBg, lightBg]).toContain(applied)
-    // And it must be non-empty — both backgrounds are populated for any
-    // built-in preset.
-    expect(applied.length).toBeGreaterThan(0)
+    // Light mode keeps the saved palette.
+    app.unmount()
+    themeRef.current = "light"
+    applyThemeClass("light")
+    renderApp()
+    await waitFor(() => expect(appliedBackground()).toBe(NORD.tokens!.light.background))
   })
 })

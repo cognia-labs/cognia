@@ -3,19 +3,13 @@
 import { usePathname, useRouter } from "next/navigation"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { useTheme } from "next-themes"
 import { toast } from "sonner"
 
 import { dismissTopmostOverlayOnBack } from "@/hooks/ui/use-back-dismiss"
 import { usePlatform } from "@/hooks/use-platform"
-import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
 import { getShellColors } from "@/lib/appearance/shell-sync"
-import {
-  listPluginThemes,
-  subscribeThemeRegistry,
-  type PluginTheme,
-} from "@/lib/theme/theme-registry"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import { minimizeApp, subscribeAppStateChange, subscribeBackButton } from "@/lib/capacitor/app"
 import {
   getDeviceInfo,
@@ -150,8 +144,6 @@ import { openThreadHandoffReceiver } from "@/lib/thread-handoff/receiver"
 import { runApprovalTapHref } from "@/lib/execution/run-approval-tap"
 
 const ONBOARDING_PREFIXES = ["/onboarding", "/pair", "/oauth"]
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 const log = loggers.shell
 
@@ -256,7 +248,6 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
   const platform = usePlatform()
   const router = useRouter()
   const pathname = usePathname()
-  const { resolvedTheme } = useTheme()
   const t = useTranslations("mobile.companion")
   // The boot effect below must run exactly once per mobile session. Keeping
   // `pathname` / `router` / `t` in its dep array made the FIRST in-app
@@ -297,22 +288,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     reportPushLanguageRef.current()
   }, [locale])
 
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
-  // High contrast replaces the whole palette; without it the status / nav bars
-  // stayed on the normal palette while the app itself repainted.
-  const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
-  const activePluginTheme = appearanceActivePluginThemeId
-    ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
-    : null
+  const activeTheme = useActiveTheme()
 
   // Status bar + Android nav bar track the resolved theme on every change.
   // Decoupled from the boot effect because theme can flip after boot
@@ -324,31 +300,11 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
   // plugin themes, accent, and a11y overrides, not just light/dark.
   useEffect(() => {
     if (platform !== "mobile" || !pluginsReady || splashOverlayVisible) return
-    const shellColors = getShellColors(
-      {
-        colorTheme: appearanceColorTheme,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-        accentColor: appearanceAccentColor,
-        a11y: appearanceA11y,
-        pluginTheme: activePluginTheme,
-      },
-      resolvedTheme
-    )
+    const { resolvedTheme } = activeTheme
+    const shellColors = getShellColors(activeTheme, resolvedTheme)
     void syncStatusBar(resolvedTheme, shellColors.backgroundHex)
     void syncNavBar(resolvedTheme, shellColors.backgroundHex)
-  }, [
-    platform,
-    pluginsReady,
-    splashOverlayVisible,
-    resolvedTheme,
-    appearanceColorTheme,
-    appearanceActiveCustomThemeId,
-    appearanceAccentColor,
-    appearanceCustomThemes,
-    appearanceA11y,
-    activePluginTheme,
-  ])
+  }, [platform, pluginsReady, splashOverlayVisible, activeTheme])
 
   useEffect(() => {
     if (platform !== "mobile") return

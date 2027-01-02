@@ -1,325 +1,160 @@
-/**
- * @jest-environment jsdom
- */
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { AppearanceSection } from "./appearance-section"
 
-const replace = jest.fn()
-let searchString = ""
-let hasPluginExtensions = false
-
+jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
+const mockReplace = jest.fn()
+let mockQuery = ""
 jest.mock("next/navigation", () => ({
-  useRouter: () => ({ replace }),
-  useSearchParams: () => new URLSearchParams(searchString),
+  useRouter: () => ({ replace: mockReplace }),
+  useSearchParams: () => new URLSearchParams(mockQuery),
 }))
-jest.mock("next-intl", () => ({
-  useTranslations: () => (k: string) => k,
+let mockHasExtensions = false
+jest.mock("@/components/plugins/plugin-extension-slot", () => ({
+  PluginExtensionSlot: () => <p>plugin slot</p>,
+  usePluginSlotHasExtensions: () => mockHasExtensions,
 }))
-
-// Stub out every panel — we only need to assert the right one is rendered.
-jest.mock("./tabs/theme-tab", () => ({ ThemeTab: () => <div data-testid="tab-theme" /> }))
-jest.mock("./tabs/auto-mode-tab", () => ({ AutoModeTab: () => <div data-testid="tab-auto" /> }))
-jest.mock("./tabs/wallpaper-tab", () => ({
-  WallpaperTab: () => <div data-testid="tab-wallpaper" />,
-}))
-let mockCustomDirty = false
-jest.mock("./tabs/custom-theme-tab", () => {
-  const { useAppearanceDirtyGuard } = jest.requireActual("./preview-draft-context") as {
-    useAppearanceDirtyGuard: (panelId: string, dirty: boolean) => void
-  }
+let mockDirty = false
+jest.mock("./panels/palette-panel", () => {
+  const { useUnsavedEdits } = jest.requireActual("./unsaved-edits")
+  const { PanelFrame } = jest.requireActual("./components/panel-frame")
   return {
-    CustomThemeTab: () => {
-      useAppearanceDirtyGuard("custom", mockCustomDirty)
-      return <div data-testid="tab-custom" />
+    PalettePanel: () => {
+      useUnsavedEdits("palette", mockDirty)
+      return <PanelFrame title="palette title">palette panel</PanelFrame>
     },
   }
 })
-jest.mock("./tabs/components-tab", () => ({
-  ComponentsTab: () => <div data-testid="tab-components" />,
-}))
-jest.mock("./tabs/a11y-tab", () => ({ A11yTab: () => <div data-testid="tab-a11y" /> }))
-jest.mock("./tabs/advanced-tab", () => ({ AdvancedTab: () => <div data-testid="tab-advanced" /> }))
-// The two merged panels stub at the panel boundary, not at the tabs they wrap.
-jest.mock("./panels/library-panel", () => ({
-  AppearanceLibraryPanel: () => <div data-testid="panel-library" />,
-}))
+jest.mock("./panels/style-panel", () => ({ StylePanel: () => <p>style panel</p> }))
 jest.mock("./panels/typography-panel", () => ({
-  AppearanceTypographyPanel: () => <div data-testid="panel-typography" />,
+  AppearanceTypographyPanel: () => <p>typography panel</p>,
 }))
-jest.mock("../personalization-card", () => ({
-  PersonalizationCard: () => <div data-testid="personalization-card-stub" />,
+jest.mock("./panels/personalization-panel", () => ({
+  PersonalizationPanel: () => <p>personalization panel</p>,
 }))
+jest.mock("./tabs/wallpaper-tab", () => ({ WallpaperTab: () => <p>wallpaper panel</p> }))
+jest.mock("./tabs/components-tab", () => ({ ComponentsTab: () => <p>components panel</p> }))
+jest.mock("./tabs/cursor-tab", () => ({ CursorTab: () => <p>cursor panel</p> }))
+jest.mock("./tabs/theme-pack-tab", () => ({ ThemePackTab: () => <p>packs panel</p> }))
+jest.mock("./tabs/a11y-tab", () => ({ A11yTab: () => <p>a11y panel</p> }))
+jest.mock("./tabs/advanced-tab", () => ({ AdvancedTab: () => <p>advanced panel</p> }))
 jest.mock("./components/appearance-preview", () => ({
-  AppearancePreview: () => <div data-testid="appearance-preview-stub" />,
+  AppearancePreview: () => <p>preview</p>,
 }))
-jest.mock("./components/appearance-config-toolbar", () => ({
-  AppearanceConfigToolbar: () => <div data-testid="io-toolbar-stub" />,
-}))
-// jsdom measures every box at 0, which the section reads as "not measured yet"
-// and treats as wide. Driving the width from here is what lets the narrow case
-// be asserted at all.
-let detailWidth = 0
-jest.mock("@/hooks/use-element-width", () => ({
-  useElementWidth: () => detailWidth,
-}))
-// `usePluginSlotHasExtensions` lives in the same module as the slot, so the
-// factory has to provide both or the section crashes calling undefined.
-jest.mock("@/components/plugins/plugin-extension-slot", () => ({
-  PluginExtensionSlot: () => <div data-testid="plugin-slot" />,
-  usePluginSlotHasExtensions: () => hasPluginExtensions,
+jest.mock("./components/appearance-config-menu", () => ({
+  AppearanceConfigMenu: () => <p>config menu</p>,
 }))
 
-import { AppearanceSection } from "./appearance-section"
+const show = (query = "", props: Parameters<typeof AppearanceSection>[0] = {}) => {
+  mockQuery = query
+  return render(<AppearanceSection {...props} />)
+}
+const title = () => screen.getByTestId("appearance-panel-title")
+const nav = (id: string) => screen.getAllByTestId(`appearance-nav-item-${id}`)[0]
 
 beforeEach(() => {
-  replace.mockClear()
-  detailWidth = 0
-  searchString = ""
-  hasPluginExtensions = false
-  mockCustomDirty = false
+  mockReplace.mockClear()
+  mockHasExtensions = false
+  mockDirty = false
 })
 
-describe("AppearanceSection", () => {
-  describe("panel resolution", () => {
-    it("defaults to the theme panel when the URL has no appearanceTab", () => {
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("tab-theme")).toBeInTheDocument()
-    })
+describe("the panel", () => {
+  it("is the palette page without an address, which frames itself", () => {
+    show()
+    expect(screen.getByText("palette panel")).toBeInTheDocument()
+    expect(title()).toHaveTextContent("palette title")
+  })
 
-    it("respects the appearanceTab URL param", () => {
-      searchString = "?appearanceTab=wallpaper"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("tab-wallpaper")).toBeInTheDocument()
-    })
+  it.each([
+    "style",
+    "wallpaper",
+    "typography",
+    "components",
+    "cursor",
+    "personalization",
+    "packs",
+    "a11y",
+    "advanced",
+  ])("is %s when the address says so", (id) => {
+    show(`appearanceTab=${id}`)
+    expect(screen.getByText(`${id} panel`)).toBeInTheDocument()
+    expect(title()).toHaveTextContent(`nav.items.${id}`)
+  })
 
-    it.each([
-      ["auto", "tab-auto"],
-      ["custom", "tab-custom"],
-      ["components", "tab-components"],
-      ["a11y", "tab-a11y"],
-      ["advanced", "tab-advanced"],
-      ["library", "panel-library"],
-      ["typography", "panel-typography"],
-    ])("renders the %s panel when selected", (panel, testId) => {
-      searchString = `?appearanceTab=${panel}`
-      render(<AppearanceSection />)
-      expect(screen.getByTestId(testId)).toBeInTheDocument()
-    })
+  it("is the one an old address was merged into", () => {
+    show("appearanceTab=themePack")
+    expect(screen.getByText("packs panel")).toBeInTheDocument()
+  })
 
-    it("falls back to the theme panel on an unknown id", () => {
-      searchString = "?appearanceTab=garbage"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("tab-theme")).toBeInTheDocument()
-    })
+  it("is the plugins one only while a plugin has something in it", () => {
+    const { unmount } = show("appearanceTab=plugins")
+    expect(screen.getByText("palette panel")).toBeInTheDocument()
+    expect(screen.queryByTestId("appearance-nav-item-plugins")).not.toBeInTheDocument()
+    unmount()
+    mockHasExtensions = true
+    show("appearanceTab=plugins")
+    expect(screen.getByText("plugin slot")).toBeInTheDocument()
+    expect(nav("plugins")).toBeInTheDocument()
+  })
+})
 
-    // Personalization used to hang off the section bottom with no nav entry;
-    // it is a panel now, so it is no longer always mounted.
-    it("renders personalization on its own panel", () => {
-      searchString = "?appearanceTab=personalization"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("personalization-card-stub")).toBeInTheDocument()
-    })
+describe("the preview", () => {
+  it("is on the panels whose changes do not show on themselves", () => {
+    for (const [id, previewed] of [
+      ["style", true],
+      ["typography", true],
+      ["components", true],
+      ["palette", false],
+      ["wallpaper", false],
+      ["a11y", false],
+    ] as const) {
+      const { unmount } = show(`appearanceTab=${id}`)
+      expect(screen.queryAllByText("preview")).toHaveLength(previewed ? 1 : 0)
+      unmount()
+    }
+  })
+})
 
-    it("no longer mounts personalization under every panel", () => {
-      render(<AppearanceSection />)
-      expect(screen.queryByTestId("personalization-card-stub")).not.toBeInTheDocument()
+describe("going to another panel", () => {
+  it("changes the address and keeps the rest of it", async () => {
+    show("section=appearance")
+    await userEvent.click(nav("packs"))
+    expect(mockReplace).toHaveBeenCalledWith("?section=appearance&appearanceTab=packs", {
+      scroll: false,
     })
   })
 
-  // Links minted before the 11-tab strip was merged down to 10 entries.
-  describe("legacy deep links", () => {
-    it.each([
-      ["themePack", "panel-library"],
-      ["import", "panel-library"],
-      ["layout", "panel-typography"],
-    ])("resolves ?appearanceTab=%s to the merged panel", (raw, testId) => {
-      searchString = `?appearanceTab=${raw}`
-      render(<AppearanceSection />)
-      expect(screen.getByTestId(testId)).toBeInTheDocument()
-    })
+  it("does nothing for the one that is open", async () => {
+    show("appearanceTab=palette&palette=new")
+    await userEvent.click(nav("palette"))
+    expect(mockReplace).not.toHaveBeenCalled()
   })
 
-  describe("navigation", () => {
-    it("renders the three group headers", () => {
-      render(<AppearanceSection />)
-      expect(screen.getAllByTestId("appearance-nav-group-themeGroup")).not.toHaveLength(0)
-      expect(screen.getAllByTestId("appearance-nav-group-interfaceGroup")).not.toHaveLength(0)
-      expect(screen.getAllByTestId("appearance-nav-group-advancedGroup")).not.toHaveLength(0)
-    })
-
-    it("updates the URL when a nav entry is clicked", async () => {
-      const user = userEvent.setup()
-      render(<AppearanceSection />)
-      // The nav renders twice (desktop rail + mobile sheet); either drives it.
-      await user.click(screen.getAllByTestId("appearance-nav-item-library")[0])
-      expect(replace).toHaveBeenCalledWith("?appearanceTab=library", { scroll: false })
-    })
-
-    it("offers a sheet trigger for narrow viewports", () => {
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("appearance-mobile-nav-trigger")).toBeInTheDocument()
-    })
-
-    it("prompts before leaving a panel with unsaved draft edits (首轮 6)", async () => {
-      const user = userEvent.setup()
-      searchString = "?appearanceTab=custom"
-      mockCustomDirty = true
-      render(<AppearanceSection />)
-
-      await user.click(screen.getAllByTestId("appearance-nav-item-theme")[0])
-      expect(replace).not.toHaveBeenCalled()
-      expect(await screen.findByText("unsaved.title")).toBeInTheDocument()
-
-      await user.click(screen.getByRole("button", { name: "unsaved.cancel" }))
-      expect(replace).not.toHaveBeenCalled()
-
-      await user.click(screen.getAllByTestId("appearance-nav-item-theme")[0])
-      await user.click(await screen.findByRole("button", { name: "unsaved.discard" }))
-      expect(replace).toHaveBeenCalledWith("?appearanceTab=theme", { scroll: false })
-    })
+  it("asks before dropping unsaved edits", async () => {
+    mockDirty = true
+    show()
+    await userEvent.click(nav("style"))
+    await userEvent.click(await screen.findByRole("button", { name: "cancel" }))
+    expect(mockReplace).not.toHaveBeenCalled()
+    await userEvent.click(nav("style"))
+    await userEvent.click(await screen.findByRole("button", { name: "discard" }))
+    expect(mockReplace).toHaveBeenCalledWith("?appearanceTab=style", { scroll: false })
   })
+})
 
-  describe("plugins entry", () => {
-    it("is hidden while nothing contributes to the slot", () => {
-      render(<AppearanceSection />)
-      expect(screen.queryByTestId("appearance-nav-item-plugins")).not.toBeInTheDocument()
-    })
+it("puts the import and export menu where the settings header wants it", () => {
+  const target = document.body.appendChild(document.createElement("div"))
+  const { rerender } = show()
+  expect(screen.queryByText("config menu")).not.toBeInTheDocument()
+  rerender(<AppearanceSection headerActionsTarget={target} />)
+  expect(target).toHaveTextContent("config menu")
+  target.remove()
+})
 
-    it("appears once a plugin contributes", () => {
-      hasPluginExtensions = true
-      render(<AppearanceSection />)
-      expect(screen.getAllByTestId("appearance-nav-item-plugins")).not.toHaveLength(0)
-    })
-
-    it("renders the slot on its own panel", () => {
-      hasPluginExtensions = true
-      searchString = "?appearanceTab=plugins"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("plugin-slot")).toBeInTheDocument()
-    })
-
-    // A stale link must not land on an empty panel.
-    it("falls back to theme when linked to with no contributions", () => {
-      searchString = "?appearanceTab=plugins"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("tab-theme")).toBeInTheDocument()
-    })
-  })
-
-  // The whole point of the refactor: the custom-theme editor no longer ships
-  // a second preview beside this one.
-  describe("preview", () => {
-    it.each(["theme", "custom", "wallpaper", "a11y"])(
-      "mounts exactly one preview on the %s panel",
-      (panel) => {
-        searchString = `?appearanceTab=${panel}`
-        render(<AppearanceSection />)
-        expect(screen.getAllByTestId("appearance-preview-stub")).toHaveLength(1)
-      }
-    )
-
-    it("starts collapsed once the detail column is too narrow to spare the height", () => {
-      // In a ~400px column the preview is a ~300px-tall card sitting between
-      // the user and the controls they opened the panel to change.
-      detailWidth = 400
-      render(<AppearanceSection />)
-      expect(screen.queryByTestId("appearance-preview-stub")).not.toBeInTheDocument()
-      expect(screen.getByTestId("appearance-panel-title")).toBeInTheDocument()
-    })
-
-    it("starts open in a wide detail column", () => {
-      detailWidth = 700
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("appearance-preview-stub")).toBeInTheDocument()
-    })
-
-    it("lets an explicit toggle override the narrow default", async () => {
-      detailWidth = 400
-      const user = userEvent.setup()
-      render(<AppearanceSection />)
-      expect(screen.queryByTestId("appearance-preview-stub")).not.toBeInTheDocument()
-
-      await user.click(screen.getByTestId("appearance-preview-toggle"))
-      expect(screen.getByTestId("appearance-preview-stub")).toBeInTheDocument()
-    })
-
-    it("collapses the preview without taking the panel identity with it", async () => {
-      const user = userEvent.setup()
-      render(<AppearanceSection />)
-      await user.click(screen.getByTestId("appearance-preview-toggle"))
-      expect(screen.queryByTestId("appearance-preview-stub")).not.toBeInTheDocument()
-      expect(screen.getByTestId("appearance-panel-title")).toBeInTheDocument()
-    })
-  })
-
-  // Before this, the pane opened with a bare "Live preview" strip and the only
-  // thing naming the current panel on desktop was the highlight in the nav.
-  describe("detail header", () => {
-    it("names the active panel", () => {
-      searchString = "?appearanceTab=cursor"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("appearance-panel-title")).toHaveTextContent(
-        "nav.items.cursor.label"
-      )
-    })
-
-    it("follows a legacy deep link to the panel it resolves to", () => {
-      searchString = "?appearanceTab=themePack"
-      render(<AppearanceSection />)
-      expect(screen.getByTestId("appearance-panel-title")).toHaveTextContent(
-        "nav.items.library.label"
-      )
-    })
-
-    // The scroll container outlives the panel it holds, so without an explicit
-    // reset you land halfway down a panel you have never scrolled.
-    it("scrolls the panel body back to the top when the panel changes", () => {
-      const setScrollTop = jest.fn()
-      const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")
-      Object.defineProperty(Element.prototype, "scrollTop", {
-        configurable: true,
-        get: () => 0,
-        set: setScrollTop,
-      })
-      try {
-        const { rerender } = render(<AppearanceSection />)
-        setScrollTop.mockClear()
-        searchString = "?appearanceTab=a11y"
-        rerender(<AppearanceSection />)
-        expect(setScrollTop).toHaveBeenCalledWith(0)
-      } finally {
-        if (original) Object.defineProperty(Element.prototype, "scrollTop", original)
-      }
-    })
-
-    it("does not reset the scroll on an unrelated re-render", () => {
-      const setScrollTop = jest.fn()
-      const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")
-      Object.defineProperty(Element.prototype, "scrollTop", {
-        configurable: true,
-        get: () => 0,
-        set: setScrollTop,
-      })
-      try {
-        const { rerender } = render(<AppearanceSection />)
-        setScrollTop.mockClear()
-        rerender(<AppearanceSection />)
-        expect(setScrollTop).not.toHaveBeenCalled()
-      } finally {
-        if (original) Object.defineProperty(Element.prototype, "scrollTop", original)
-      }
-    })
-  })
-
-  it("does not render an inline reset button (the shell owns section reset)", () => {
-    render(<AppearanceSection />)
-    expect(screen.queryByRole("button", { name: "reset.button" })).not.toBeInTheDocument()
-  })
-
-  it("drops the duplicate heading and nested scroll trap when embedded in a mobile sub-page", () => {
-    render(<AppearanceSection embeddedInMobileSubPage />)
-    expect(screen.getByTestId("appearance-mobile-io-bar")).toBeInTheDocument()
-    expect(screen.queryByText("description")).not.toBeInTheDocument()
-    expect(screen.getByTestId("appearance-panel-body").className).not.toContain("overflow-y-auto")
-  })
+it("scrolls with the page on the phone, and by itself elsewhere", () => {
+  const { unmount } = show()
+  expect(screen.getByTestId("appearance-panel-body")).toHaveClass("overflow-y-auto")
+  unmount()
+  show("", { embeddedInMobileSubPage: true })
+  expect(screen.getByTestId("appearance-panel-body")).not.toHaveClass("overflow-y-auto")
 })

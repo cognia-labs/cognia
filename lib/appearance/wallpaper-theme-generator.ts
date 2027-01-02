@@ -1,14 +1,13 @@
 "use client"
 
 import { converter, formatHex, parse } from "culori"
-import type { CustomTheme, ThemeColors } from "@cognia/plugin-contract/types/plugin/plugin"
+import { oklchOf, recipeSeed, tintedPalette, type PaletteSeed } from "@/lib/themes/palette-recipe"
+import type { CustomTheme, CustomThemeRecipe } from "@cognia/plugin-contract/types/plugin/plugin"
 import type {
   WallpaperPosition,
   WallpaperSource,
 } from "@cognia/plugin-contract/types/appearance/index"
 import { rgbRelativeLuminance } from "./contrast"
-import { ensureForegroundContrast } from "./ensure-contrast"
-import { DEFAULT_FALLBACKS } from "./vscode-theme/token-mapping"
 import { disposeUrl, resolveSourceToCss } from "./wallpaper-storage"
 
 const SAMPLE_WIDTH = 48
@@ -416,88 +415,42 @@ export function recommendPosition(width: number, height: number): WallpaperPosit
   return ratio > 2.4 || ratio < 0.75 ? "contain" : "cover"
 }
 
-/** Build a persistent dual-variant Cognia theme from a wallpaper analysis. */
+/** Chroma cap for a wallpaper's hue on buttons: vivid enough to recognise, not neon. */
+const WALLPAPER_PRIMARY_CHROMA = 0.13
+/** Below this a colour has no hue to borrow, as in a black-and-white photo. */
+const HUELESS = 0.03
+
+/**
+ * A palette that belongs with a wallpaper: its main hue tints the surfaces and
+ * colours the buttons, its second one the links. Made by the same recipe as the
+ * palette editor's sliders, so the result opens there ready to adjust.
+ */
 export function buildWallpaperTheme(
   name: string,
   analysis: WallpaperThemeAnalysis
 ): Omit<CustomTheme, "id"> {
-  const light = ensureForegroundContrast(deriveVariantTokens(DEFAULT_FALLBACKS.light, analysis))
-  const dark = ensureForegroundContrast(deriveVariantTokens(DEFAULT_FALLBACKS.dark, analysis))
+  const accent = oklchOf(analysis.accent)
+  const second = oklchOf(analysis.secondary)
+  const hueless = accent.c < HUELESS
+  const hue = Math.round(accent.h)
+  const recipe: CustomThemeRecipe = {
+    primaryHue: hue,
+    primaryChroma: hueless ? 0 : round2(Math.min(accent.c, WALLPAPER_PRIMARY_CHROMA)),
+    surfaceHue: hue,
+    tint: hueless ? 0 : 1,
+  }
+  const seed: PaletteSeed = {
+    ...recipeSeed(recipe),
+    ...(hueless || second.c < HUELESS
+      ? {}
+      : { link: { hue: second.h, chroma: Math.min(second.c, WALLPAPER_PRIMARY_CHROMA) } }),
+  }
   return {
     name,
     baseVariant: analysis.baseVariant,
-    tokens: { light, dark },
+    tokens: { light: tintedPalette(seed, "light"), dark: tintedPalette(seed, "dark") },
+    recipe,
   }
-}
-
-/**
- * Surfaces the accent hue reaches, and how much chroma each may absorb.
- *
- * Kept deliberately small: the point is that the chrome feels like it belongs
- * with the wallpaper, not that it competes with it. Page-level surfaces get
- * the faintest wash; the muted/secondary family carries the second hue so a
- * two-tone wallpaper reads as two tones rather than one.
- */
-const ACCENT_TINTED: ReadonlyArray<readonly [keyof ThemeColors, number]> = [
-  ["background", 0.008],
-  ["card", 0.008],
-  ["popover", 0.008],
-  ["border", 0.018],
-  ["input", 0.018],
-  ["sidebarBorder", 0.018],
-]
-const SECONDARY_TINTED: ReadonlyArray<readonly [keyof ThemeColors, number]> = [
-  ["muted", 0.016],
-  ["secondary", 0.02],
-  ["sidebar", 0.01],
-  ["sidebarAccent", 0.016],
-]
-
-function deriveVariantTokens(base: ThemeColors, analysis: WallpaperThemeAnalysis): ThemeColors {
-  const accentHue = hueOfCss(analysis.accent)
-  const secondaryHue = hueOfCss(analysis.secondary) ?? accentHue
-  const next: ThemeColors = {
-    ...base,
-    primary: analysis.accent,
-    accent: analysis.accent,
-    ring: analysis.accent,
-    sidebarPrimary: analysis.accent,
-    sidebarRing: analysis.accent,
-  }
-  const tintAll = (
-    entries: ReadonlyArray<readonly [keyof ThemeColors, number]>,
-    hue: number
-  ): void => {
-    for (const [key, chroma] of entries) {
-      const current = next[key]
-      if (typeof current !== "string") continue
-      next[key] = tintTowardHue(current, hue, chroma)
-    }
-  }
-  if (accentHue !== null) tintAll(ACCENT_TINTED, accentHue)
-  if (secondaryHue !== null) tintAll(SECONDARY_TINTED, secondaryHue)
-  return next
-}
-
-/**
- * Rotate a token's hue onto the wallpaper's and set its chroma, preserving
- * lightness. Lightness is what carries contrast, so leaving it alone means
- * `ensureForegroundContrast` rarely has to intervene. Every tinted token is a
- * near-neutral from {@link DEFAULT_FALLBACKS}, so replacing chroma outright
- * (rather than raising it) keeps the wash even across the palette.
- */
-function tintTowardHue(value: string, hue: number, chroma: number): string {
-  const oklch = toOklch(parse(value))
-  // Unparsable is only reachable via a hand-edited fallback table; leave the
-  // token exactly as it was rather than dropping it.
-  if (!oklch) return value
-  return formatHex({ ...oklch, h: hue, c: chroma }) ?? value
-}
-
-function hueOfCss(value: string): number | null {
-  const oklch = toOklch(parse(value))
-  if (!oklch) return null
-  return oklch.h ?? null
 }
 
 function clamp255(channel: number): number {

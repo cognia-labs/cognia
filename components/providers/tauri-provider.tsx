@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useSyncExternalStore } from "react"
+import { useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import { useLocale } from "next-intl"
@@ -12,11 +12,7 @@ import { getLaunchDeepLink } from "@/lib/tauri/deep-link"
 import { getCloseBehavior, pushCloseBehaviorToRust } from "@/lib/tauri/close-behavior"
 import { setWindowBackgroundColor } from "@/lib/tauri/shell-window"
 import { getShellColors } from "@/lib/appearance/shell-sync"
-import {
-  listPluginThemes,
-  subscribeThemeRegistry,
-  type PluginTheme,
-} from "@/lib/theme/theme-registry"
+import { useActiveTheme } from "@/lib/appearance/use-active-theme"
 import { isTauri } from "@/lib/tauri"
 import { startNewSession } from "@/lib/chat/start-session"
 import { useSettingsStore } from "@/stores/settings"
@@ -29,9 +25,6 @@ import { pushCrashContext } from "@/lib/native/crash-context"
 import { installNotificationBridges } from "@/lib/notifications/install"
 import { ensureDesktopReadinessGuard } from "@/lib/updates/desktop-readiness"
 import { isMainAppWindow } from "@/lib/platform/window-role"
-
-const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
-const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 /**
  * Single mount point for desktop-runtime concerns:
@@ -64,24 +57,9 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
   useSyncTrayToRust()
   useSyncShortcutsToRust()
 
-  const { theme, resolvedTheme } = useTheme()
+  const { theme } = useTheme()
   const locale = useLocale()
-  const appearanceColorTheme = useSettingsStore((s) => s.colorTheme)
-  const appearanceActiveCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
-  const appearanceActivePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
-  const appearanceAccentColor = useSettingsStore((s) => s.accentColor)
-  const appearanceCustomThemes = useSettingsStore((s) => s.customThemes)
-  // High contrast replaces the whole palette, so without this the window
-  // background stayed on the normal palette while the app repainted.
-  const appearanceA11y = useSettingsStore((s) => s.settings?.a11y)
-  const pluginThemes = useSyncExternalStore(
-    subscribeThemeRegistry,
-    listPluginThemes,
-    getServerPluginThemes
-  )
-  const activePluginTheme = appearanceActivePluginThemeId
-    ? (pluginThemes.find((t) => t.id === appearanceActivePluginThemeId) ?? null)
-    : null
+  const activeTheme = useActiveTheme()
 
   // Feed the crash-report subsystem a redacted config snapshot so a later Rust
   // panic / native crash report reflects the current app state. Change-driven
@@ -91,12 +69,12 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
     if (!isTauri() || !isMainAppWindow()) return
     void pushCrashContext({
       runtime: "tauri",
-      colorTheme: appearanceColorTheme,
-      activeCustomThemeId: appearanceActiveCustomThemeId,
-      resolvedTheme,
+      colorTheme: activeTheme.colorTheme,
+      activeCustomThemeId: activeTheme.activeCustomThemeId,
+      resolvedTheme: activeTheme.resolvedTheme,
       locale,
     })
-  }, [appearanceColorTheme, appearanceActiveCustomThemeId, resolvedTheme, locale])
+  }, [activeTheme.colorTheme, activeTheme.activeCustomThemeId, activeTheme.resolvedTheme, locale])
 
   // Push the appearance background colour into the native Tauri window so
   // the custom titlebar (decorations=false on Windows) repaints in lockstep
@@ -104,32 +82,13 @@ export function TauriProvider({ children }: { children: React.ReactNode }) {
   // short-circuits when not running under Tauri.
   useEffect(() => {
     if (!isTauri() || !isMainAppWindow()) return
-    if (!resolvedTheme) return
-    const shellColors = getShellColors(
-      {
-        colorTheme: appearanceColorTheme,
-        activeCustomThemeId: appearanceActiveCustomThemeId,
-        customThemes: appearanceCustomThemes,
-        accentColor: appearanceAccentColor,
-        a11y: appearanceA11y,
-        pluginTheme: activePluginTheme,
-      },
-      resolvedTheme
-    )
+    if (!activeTheme.mode) return
+    const shellColors = getShellColors(activeTheme, activeTheme.mode)
     void setWindowBackgroundColor(shellColors.backgroundHex, {
-      scheme: resolvedTheme === "dark" ? "dark" : "light",
+      scheme: activeTheme.mode,
       followsSystem: theme === "system",
     })
-  }, [
-    theme,
-    resolvedTheme,
-    appearanceColorTheme,
-    appearanceActiveCustomThemeId,
-    appearanceAccentColor,
-    appearanceCustomThemes,
-    appearanceA11y,
-    activePluginTheme,
-  ])
+  }, [theme, activeTheme])
 
   useEffect(() => {
     // The transparent pet overlay/popup windows load this same root layout but
