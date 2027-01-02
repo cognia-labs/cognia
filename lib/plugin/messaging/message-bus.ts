@@ -73,6 +73,16 @@ export class BusPayloadTooLargeError extends Error {
   }
 }
 
+/** A `g` or `y` expression remembers where it last matched; each type is matched from its start. */
+function typeMatcher(eventType: string | RegExp): (type: string) => boolean {
+  if (typeof eventType === "string") return (type) => type === eventType
+  const pattern = new RegExp(eventType)
+  return (type) => {
+    pattern.lastIndex = 0
+    return pattern.test(type)
+  }
+}
+
 /** Serialized byte length of a payload (mirrors IPC `validateMessage`). */
 function byteLengthOf(payload: unknown): number {
   const serialized = JSON.stringify(payload) ?? ""
@@ -125,7 +135,10 @@ export class MessageBus {
   private exactSubscriptionsByType: Map<string, Set<EventSubscription>> = new Map()
   private eventHistory: BusEvent[] = []
   private wildcardSubscriptions: EventSubscription[] = []
-  private patternSubscriptions: Array<{ pattern: RegExp; subscription: EventSubscription }> = []
+  private patternSubscriptions: Array<{
+    matches: (eventType: string) => boolean
+    subscription: EventSubscription
+  }> = []
 
   constructor(config: Partial<MessageBusConfig> = {}) {
     this.config = {
@@ -256,7 +269,7 @@ export class MessageBus {
       })
     }
 
-    return () => this.removeSubscription(subscription.id)
+    return () => void this.removeSubscription(subscription.id)
   }
 
   off(subscriptionId: string): void {
@@ -324,30 +337,31 @@ export class MessageBus {
         bucket.add(subscription)
       }
     } else {
-      this.patternSubscriptions.push({ pattern: subscription.eventType, subscription })
+      this.patternSubscriptions.push({ matches: typeMatcher(subscription.eventType), subscription })
       this.patternSubscriptions.sort((a, b) => b.subscription.priority - a.subscription.priority)
     }
   }
 
-  private removeSubscription(subscriptionId: string): void {
+  /** Whether it was still subscribed. */
+  private removeSubscription(subscriptionId: string): boolean {
     const direct = this.subscriptions.get(subscriptionId)
     if (direct) {
       this.removeExactSubscription(direct)
-      return
+      return true
     }
 
     const wildcardIndex = this.wildcardSubscriptions.findIndex((s) => s.id === subscriptionId)
     if (wildcardIndex !== -1) {
       this.wildcardSubscriptions.splice(wildcardIndex, 1)
-      return
+      return true
     }
 
     const patternIndex = this.patternSubscriptions.findIndex(
       ({ subscription }) => subscription.id === subscriptionId
     )
-    if (patternIndex !== -1) {
-      this.patternSubscriptions.splice(patternIndex, 1)
-    }
+    if (patternIndex === -1) return false
+    this.patternSubscriptions.splice(patternIndex, 1)
+    return true
   }
 
   // ===========================================================================
@@ -390,8 +404,8 @@ export class MessageBus {
     }
 
     // Check pattern matches
-    for (const { pattern, subscription } of this.patternSubscriptions) {
-      if (pattern.test(event.type) && this.matchesFilter(event, subscription.filter)) {
+    for (const { matches, subscription } of this.patternSubscriptions) {
+      if (matches(event.type) && this.matchesFilter(event, subscription.filter)) {
         matchingSubscriptions.push(subscription)
       }
     }
@@ -406,22 +420,13 @@ export class MessageBus {
     // Sort by priority and deliver
     matchingSubscriptions.sort((a, b) => b.priority - a.priority)
 
-    const heardOnce = matchingSubscriptions.filter(
-      (subscription) => this.callHandler(subscription, event) && subscription.once
-    )
-    for (const { id } of heardOnce) {
-      this.removeSubscription(id)
-    }
+    for (const subscription of matchingSubscriptions) this.deliverTo(subscription, event)
   }
 
   private deliverTo(subscription: EventSubscription, event: BusEvent): void {
-    if (this.callHandler(subscription, event) && subscription.once) {
-      this.removeSubscription(subscription.id)
-    }
-  }
-
-  /** `false` when the handler threw. */
-  private callHandler(subscription: EventSubscription, event: BusEvent): boolean {
+    // Off the list before it is called: a handler may emit the same event, or an
+    // earlier one may have, and then it was heard already.
+    if (subscription.once && !this.removeSubscription(subscription.id)) return
     try {
       if (subscription.source.type === "plugin")
         withPluginExecutionContext(
@@ -430,10 +435,8 @@ export class MessageBus {
           () => subscription.handler(event)
         )
       else subscription.handler(event)
-      return true
     } catch (error) {
       loggers.manager.error(`[MessageBus] Handler error for ${event.type}:`, error)
-      return false
     }
   }
 
@@ -473,18 +476,14 @@ export class MessageBus {
   ): number {
     if (!this.config.enableReplay) return 0
 
+    const matches = typeMatcher(eventType)
     const since = options.since || Date.now() - this.config.replayWindow
     const limit = options.limit || this.eventHistory.length
 
     let count = 0
     const recentEvents = this.eventHistory
       .filter((e) => e.timestamp >= since)
-      .filter((e) => {
-        if (typeof eventType === "string") {
-          return e.type === eventType
-        }
-        return eventType.test(e.type)
-      })
+      .filter((e) => matches(e.type))
       .slice(-limit)
 
     for (const event of recentEvents) {
@@ -527,11 +526,8 @@ export class MessageBus {
     let events = [...this.eventHistory]
 
     if (options?.eventType) {
-      if (typeof options.eventType === "string") {
-        events = events.filter((e) => e.type === options.eventType)
-      } else {
-        events = events.filter((e) => (options.eventType as RegExp).test(e.type))
-      }
+      const matches = typeMatcher(options.eventType)
+      events = events.filter((e) => matches(e.type))
     }
 
     if (options?.sourceId) {

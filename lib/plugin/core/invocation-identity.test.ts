@@ -209,6 +209,50 @@ it("fences constructors and callbacks registered on asynchronous Host handles", 
   expect(pluginExecutionContext("p")).toBeUndefined()
 })
 
+it("lets a consumer extend an exported class, with its members inside the plugin's identity (I07)", () => {
+  const seen: unknown[] = []
+  class Root {
+    #root = 1
+    root() {
+      seen.push(pluginExecutionContext("p"))
+      return this.#root
+    }
+    get doubled() {
+      seen.push(pluginExecutionContext("p"))
+      return this.#root * 2
+    }
+  }
+  class Base extends Root {
+    static kind = "base"
+    static describe() {
+      return this.kind
+    }
+    inc(by: number) {
+      return by + this.root()
+    }
+  }
+  // Library exports are bound twice: as the factory's result and for the consumer.
+  const library = bindPluginCallbacks("p", bindPluginCallbacks("p", { Base }))
+  class Sub extends library.Base {
+    static kind = "sub"
+    #own = 10
+    inc(by: number) {
+      return super.inc(by) + this.#own
+    }
+  }
+  const sub = new Sub()
+  expect(sub.inc(2)).toBe(13)
+  expect(sub.root()).toBe(1)
+  expect(sub.doubled).toBe(2)
+  expect(seen).toEqual([HOST_BACKGROUND, HOST_BACKGROUND, HOST_BACKGROUND])
+  expect(sub).toBeInstanceOf(Sub)
+  expect(sub).toBeInstanceOf(library.Base)
+  expect(Sub.describe()).toBe("sub")
+  expect(library.Base.describe()).toBe("base")
+  expect(new library.Base().inc(1)).toBe(2)
+  expect(pluginExecutionContext("p")).toBeUndefined()
+})
+
 it("preserves constructors exported through asynchronous context handles", async () => {
   class Counter {
     #value = 1

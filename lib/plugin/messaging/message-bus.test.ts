@@ -153,6 +153,21 @@ describe("MessageBus", () => {
       expect(handler).toHaveBeenCalledTimes(1)
     })
 
+    it.each(["again", /again/, "*"])("hears a %s event once, whatever it does with it", (type) => {
+      const heard: unknown[] = []
+      const emit = (n: number) => bus.emit("again", n, { type: "system", id: "test" })
+      // Hears the first event before the once listener and sends the second.
+      bus.on("again", ({ payload }) => payload === 1 && emit(2), { priority: 1 })
+      bus.once(type, ({ payload }) => {
+        heard.push(payload)
+        emit(3)
+        throw new Error("handler bug")
+      })
+      emit(1)
+      emit(4)
+      expect(heard).toEqual([2])
+    })
+
     it("should unsubscribe correctly", () => {
       const handler = jest.fn()
       const unsubscribe = bus.on("event", handler)
@@ -201,6 +216,16 @@ describe("MessageBus", () => {
       bus.emit("system:ready", {}, { type: "system", id: "test" })
 
       expect(handler).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([/topic/, /topic/g, /topic/y, /topic/gy])("matches %s anew each time", (pattern) => {
+      const handler = jest.fn()
+      bus.on(pattern, handler)
+      for (let n = 0; n < 4; n += 1) bus.emit("topic", n, { type: "system", id: "test" })
+      expect(handler).toHaveBeenCalledTimes(4)
+      expect(bus.getHistory({ eventType: pattern })).toHaveLength(4)
+      expect(bus.replay(pattern, jest.fn())).toBe(4)
+      expect(pattern.lastIndex).toBe(0)
     })
 
     it("should match wildcard subscriptions", () => {

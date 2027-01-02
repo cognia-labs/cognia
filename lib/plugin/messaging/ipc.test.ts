@@ -386,6 +386,41 @@ describe("PluginIPC", () => {
       expect(mockResumePlugin).toHaveBeenCalledWith("plugin-a", "ipc-call")
     })
 
+    it.each(["timeout", "abort"])(
+      "ends with a target that is still waking, and does not run the method (%s, I03)",
+      async (how) => {
+        mockPluginRecords.value = { "plugin-a": { status: "suspended" } }
+        const greet = jest.fn(() => "late")
+        let wake!: () => void
+        mockResumePlugin.mockImplementation(
+          () =>
+            new Promise<void>((resolve) => {
+              wake = () => {
+                ipc.expose("plugin-a", { greet })
+                resolve()
+              }
+            })
+        )
+        const controller = new AbortController()
+        const call = ipc.call(
+          "plugin-b",
+          "plugin-a",
+          "greet",
+          [],
+          how === "timeout" ? { timeoutMs: 20 } : { signal: controller.signal }
+        )
+        setTimeout(() => how === "abort" && controller.abort(), 20)
+        await expect(call).rejects.toMatchObject({
+          name: how === "timeout" ? "TimeoutError" : "AbortError",
+        })
+        wake()
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(greet).not.toHaveBeenCalled()
+        // The method was never reached, so it is not to blame.
+        expect(ipc.getBreakerState("plugin-a", "greet")).toBeNull()
+      }
+    )
+
     it("does not resume when the target is not suspended and throws normally", async () => {
       mockPluginRecords.value = { "plugin-a": { status: "enabled" } }
       await expect(ipc.call("plugin-b", "plugin-a", "greet")).rejects.toThrow(
@@ -1157,8 +1192,7 @@ describe("declarative library RPC", () => {
         })
     )
     const pending = ipc.call("consumer", "library", "increment", [{ x: 1 }])
-    await Promise.resolve()
-    await Promise.resolve()
+    while (!handler.mock.calls.length) await Promise.resolve()
     ipc.unexpose("library")
     resolve({ x: 2 })
     await expect(pending).rejects.toThrow("unavailable")
@@ -1287,6 +1321,32 @@ describe("IPC call context forwarding and streaming RPC (G04)", () => {
     await iter.next()
     await expect(iter.return?.()).rejects.toBeInstanceOf(TimeoutError)
   }, 1000)
+
+  it.each(["timeout", "abort"])(
+    "closes, once, a stream that is opened after its caller left (%s, I04)",
+    async (how) => {
+      const ipc = new PluginIPC()
+      const close = jest.fn(async () => ({ done: true as const, value: undefined }))
+      const next = jest.fn(async () => ({ done: false as const, value: 1 }))
+      ipc.exposeStream("provider", {
+        slow: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 40))
+          return { [Symbol.asyncIterator]: () => ({ next, return: close }) }
+        },
+      })
+      const controller = new AbortController()
+      const options = how === "timeout" ? { timeoutMs: 10 } : { signal: controller.signal }
+      const stream = ipc.callStream("caller", "provider", "slow", [], options)
+      setTimeout(() => how === "abort" && controller.abort(), 10)
+      await expect(stream[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+        name: how === "timeout" ? "TimeoutError" : "AbortError",
+      })
+      expect(close).not.toHaveBeenCalled()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(next).not.toHaveBeenCalled()
+    }
+  )
 
   it("exposes callerId and AbortSignal via getCurrentIpcCallContext during call()", async () => {
     const ipc = new PluginIPC()

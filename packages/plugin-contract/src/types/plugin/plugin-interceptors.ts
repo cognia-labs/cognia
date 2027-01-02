@@ -325,7 +325,10 @@ export interface PluginInterceptorContribution {
   after?: readonly string[]
   /** Tiebreak only, where before/after leaves the order open. */
   priority?: number
-  /** Requested deadline. Clamped down by the point's ceiling, never up. */
+  /**
+   * Requested deadline. Clamped down by the point's ceiling, never up. An
+   * `around` handler's deadline does not run while it waits for `next()`.
+   */
   timeoutMs?: number
   /** Strictness narrowing. The host refuses anything looser than the point. */
   failurePolicy?: InterceptorFailurePolicy

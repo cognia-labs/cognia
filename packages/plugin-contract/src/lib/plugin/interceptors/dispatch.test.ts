@@ -124,19 +124,21 @@ describe("dispatchAround — the downstream operation runs exactly once", () => 
     expect(result).toBe("downstream")
   })
 
-  it("does NOT re-run the terminal when the handler times out mid-delegation", async () => {
+  it("does NOT re-run the terminal when the handler times out after delegating", async () => {
     const terminal = jest.fn(
-      () => new Promise<string>((resolve) => setTimeout(() => resolve("downstream"), 40))
+      () => new Promise<string>((resolve) => setTimeout(() => resolve("downstream"), 20))
     )
     const chain = [
       registration({
         timeoutMs: 10,
-        handler: (async (input: string, next: (value?: string) => Promise<string>) =>
-          next(input)) as never,
+        handler: (async (input: string, next: (value?: string) => Promise<string>) => {
+          await next(input)
+          await new Promise(() => {})
+        }) as never,
       }),
     ]
 
-    const { result } = await dispatchAround<string, string>(
+    const { result, report } = await dispatchAround<string, string>(
       "model.request.invoke",
       "in",
       terminal,
@@ -144,7 +146,111 @@ describe("dispatchAround — the downstream operation runs exactly once", () => 
     )
 
     expect(terminal).toHaveBeenCalledTimes(1)
+    expect(report.failed[0]?.kind).toBe("timeout")
     expect(result).toBe("downstream")
+  })
+
+  it("charges no wrapper for a slow operation, a failed one or a wrapped failure (I02)", async () => {
+    const recordFailure = jest.fn()
+    const recordSuccess = jest.fn()
+    const sink = { shouldSkip: () => false, recordSuccess, recordFailure }
+    type Next = (value?: string) => Promise<string>
+    const chain = [
+      registration({
+        registrationId: "renames",
+        timeoutMs: 10,
+        handler: (async (input: string, next: Next) => {
+          try {
+            return await next(input)
+          } catch (cause) {
+            throw new Error("the model failed", { cause })
+          }
+        }) as never,
+      }),
+      registration({
+        registrationId: "forwards",
+        timeoutMs: 10,
+        handler: (async (input: string, next: Next) => next(input)) as never,
+      }),
+    ]
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    const slow = await dispatchAround<string, string>(
+      "model.request.invoke",
+      "in",
+      async () => {
+        await wait(40)
+        return "slow"
+      },
+      { ...context, chain, sink }
+    )
+    expect(slow.result).toBe("slow")
+    expect(slow.report.failed).toEqual([])
+    expect(recordSuccess).toHaveBeenCalledTimes(2)
+
+    const overloaded = new Error("overloaded")
+    await expect(
+      dispatchAround<string, string>(
+        "model.request.invoke",
+        "in",
+        async () => {
+          await wait(1)
+          throw overloaded
+        },
+        { ...context, chain, sink }
+      )
+    ).rejects.toBe(overloaded)
+    expect(recordFailure).not.toHaveBeenCalled()
+    expect(recordSuccess).toHaveBeenCalledTimes(2)
+  })
+
+  it("still charges a handler for its own error after a downstream one (I02)", async () => {
+    const recordFailure = jest.fn()
+    const overloaded = new Error("overloaded")
+    const chain = [
+      registration({
+        handler: (async (input: string, next: (value?: string) => Promise<string>) => {
+          await next(input).catch(() => undefined)
+          throw new Error("own bug")
+        }) as never,
+      }),
+    ]
+    await expect(
+      dispatchAround<string, string>(
+        "model.request.invoke",
+        "in",
+        () => Promise.reject(overloaded),
+        {
+          ...context,
+          chain,
+          sink: { shouldSkip: () => false, recordSuccess: jest.fn(), recordFailure },
+        }
+      )
+    ).rejects.toBe(overloaded)
+    expect(recordFailure).toHaveBeenCalledTimes(1)
+    expect(recordFailure).toHaveBeenCalledWith(chain[0], "own bug")
+  })
+
+  it("refuses a next() kept past a short-circuited answer (I01)", async () => {
+    const terminal = jest.fn(async () => "downstream")
+    let kept!: (value?: string) => Promise<string>
+    const chain = [
+      registration({
+        handler: (async (_input: string, next: (value?: string) => Promise<string>) => {
+          kept = next
+          return "cached"
+        }) as never,
+      }),
+    ]
+    const { result } = await dispatchAround<string, string>(
+      "model.request.invoke",
+      "in",
+      terminal,
+      { ...context, chain }
+    )
+    expect(result).toBe("cached")
+    await expect(kept()).rejects.toMatchObject({ name: "InterceptorRevokedError" })
+    expect(terminal).not.toHaveBeenCalled()
   })
 
   it("rejects a second next() and does not re-run the terminal", async () => {

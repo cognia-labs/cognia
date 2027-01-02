@@ -84,6 +84,10 @@ export type IpcExposedStreamMethods = Record<string, IpcStreamHandler | IpcExpos
 /** Cancellation is cooperative. A positive deadline aborts the handler signal. */
 export interface PluginIPCCallOptions {
   signal?: AbortSignal
+  /**
+   * For the whole call, 30 s by default: starting a suspended target counts,
+   * waiting for the person to answer a permission prompt does not.
+   */
   timeoutMs?: number
 }
 

@@ -357,6 +357,35 @@ describe("consumer-owned library modules", () => {
     expect(load).toHaveBeenCalledTimes(1)
   })
 
+  it("gives an optional import nothing while the provider is away, and real errors as they are (I08)", async () => {
+    const attempt = () => modules.tryImportModule("a", "lib", "utils", context)
+    provider.status = "suspended"
+    await expect(attempt()).resolves.toBeUndefined()
+
+    provider.status = "enabled"
+    load.mockRejectedValueOnce(new Error("syntax error in utils.cjs"))
+    await expect(attempt()).rejects.toThrow("syntax error")
+
+    // Stopped while the module loads.
+    load.mockImplementationOnce(async () => {
+      await scopes.get("lib")!.dispose()
+      return { default: () => ({ exports: {} }) }
+    })
+    await expect(attempt()).resolves.toBeUndefined()
+
+    scopes.set("lib", new PluginDisposableScope("lib", 2))
+    await expect(attempt()).resolves.toMatchObject({ next: expect.any(Function) })
+
+    // The caller's own end is no missing provider.
+    load.mockImplementationOnce(async () => {
+      await scopes.get("b")!.dispose()
+      return { default: () => ({ exports: {} }) }
+    })
+    await expect(modules.tryImportModule("b", "lib", "utils", context)).rejects.toThrow(
+      "activation has ended"
+    )
+  })
+
   it("does not cache failed factories and rejects undeclared modules and Python imports", async () => {
     load.mockRejectedValueOnce(new Error("bundle failed"))
     await expect(modules.importModule("a", "lib", "utils", context)).rejects.toThrow(
@@ -455,7 +484,15 @@ describe("library modules shared scope and optional tryImportModule", () => {
           evalCount += 1
           let counter = 0
           return {
-            exports: { inc: () => ++counter },
+            exports: {
+              inc: () => ++counter,
+              Counter: class {
+                #count = 10
+                next() {
+                  return ++this.#count
+                }
+              },
+            },
             dispose,
           }
         },
@@ -479,8 +516,18 @@ describe("library modules shared scope and optional tryImportModule", () => {
     expect(first.inc()).toBe(1)
     expect(second.inc()).toBe(2)
 
+    type CounterClass = new () => { next(): number }
+    class Labelled extends (first as unknown as { Counter: CounterClass }).Counter {
+      #label = "n"
+      text() {
+        return `${this.#label}${this.next()}`
+      }
+    }
+    expect(new Labelled().text()).toBe("n11")
+
     await scopeA.dispose()
     expect(() => first.inc()).toThrow("activation has ended")
+    expect(() => new Labelled()).toThrow("activation has ended")
     expect(second.inc()).toBe(3)
     expect(dispose).not.toHaveBeenCalled()
 

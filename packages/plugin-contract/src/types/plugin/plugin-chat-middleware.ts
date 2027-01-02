@@ -65,7 +65,8 @@ export interface PluginChatMiddlewareDef {
   priority?: number
   /**
    * Per-middleware timeout in ms. Default 5000. Capped at 60000 by the
-   * runner; manifest values above the cap are clamped + warned.
+   * runner; manifest values above the cap are clamped + warned. It counts the
+   * middleware's own time: waiting for `next()` is not part of it.
    */
   timeoutMs?: number
 }

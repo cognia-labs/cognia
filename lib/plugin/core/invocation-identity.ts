@@ -451,6 +451,30 @@ export function markPluginSynchronousRenderer<T extends object>(
   return bindPluginCallbacks(pluginId, render, execution) as unknown as T
 }
 
+/** What a subclass of a plugin's class inherits: its members, run inside the plugin's identity. */
+function fencePrototype(
+  pluginId: string,
+  prototype: object,
+  execution: () => PersonalCredentialContext
+): object {
+  const fenced = Object.create(prototype)
+  const bind = <F>(member: F): F => bindPluginCallbacks(pluginId, member, execution)
+  for (
+    let level: object | null = prototype;
+    level && level !== Object.prototype;
+    level = Object.getPrototypeOf(level)
+  ) {
+    for (const key of Reflect.ownKeys(level)) {
+      if (key === "constructor" || Object.hasOwn(fenced, key)) continue
+      const { value, get, set, enumerable } = Object.getOwnPropertyDescriptor(level, key)!
+      const member = get || set ? { get: bind(get), set: bind(set) } : { value: bind(value) }
+      if (get || set || typeof value === "function")
+        Object.defineProperty(fenced, key, { ...member, enumerable, configurable: true })
+    }
+  }
+  return fenced
+}
+
 /**
  * Fence callbacks contributed to Host registries, including factory results.
  * Plain data stays cloneable; class receivers and ordinary synchronous contracts
@@ -471,8 +495,17 @@ export function bindPluginCallbacks<T>(
     // A callable facade can guard frozen callback properties too; a Proxy of
     // the original function cannot replace its non-configurable members.
     const facade = function () {}
+    let prototypeExposed = false
+    // Built when it is asked for: most callbacks are never extended.
+    const exposePrototype = (key: PropertyKey) => {
+      if (key !== "prototype" || prototypeExposed) return
+      prototypeExposed = true
+      const { prototype } = value as unknown as { prototype?: object }
+      facade.prototype = prototype && fencePrototype(pluginId, prototype, execution)
+    }
     const bound: typeof facade = new Proxy(facade, {
       get(target, key) {
+        exposePrototype(key)
         if (["prototype", "caller", "arguments", "name", "length"].includes(String(key)))
           return Reflect.get(target, key, target)
         return bindPluginCallbacks(pluginId, Reflect.get(value, key, value), execution, seen)
@@ -481,6 +514,7 @@ export function bindPluginCallbacks<T>(
         return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(value)])]
       },
       getOwnPropertyDescriptor(target, key) {
+        exposePrototype(key)
         const own = Reflect.getOwnPropertyDescriptor(target, key)
         if (own && !own.configurable) return own
         const descriptor = Reflect.getOwnPropertyDescriptor(value, key)
@@ -540,13 +574,13 @@ export function bindPluginCallbacks<T>(
         return deliver()
       },
       construct(_target, args, newTarget): object {
-        return bindPluginCallbacks(
-          pluginId,
-          withPluginExecutionContext(pluginId, execution(), () =>
-            Reflect.construct(value, args, newTarget === bound ? value : newTarget)
-          ),
-          execution
+        const extended = newTarget !== bound
+        const instance = withPluginExecutionContext(pluginId, execution(), () =>
+          Reflect.construct(value, args, extended ? newTarget : value)
         )
+        // A subclass puts its own private fields on what `super()` returns, and
+        // finds the plugin's methods, fenced, on its prototype.
+        return extended ? instance : bindPluginCallbacks(pluginId, instance, execution)
       },
     })
     callbackReceivers.set(bound, object)

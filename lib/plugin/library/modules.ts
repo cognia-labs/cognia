@@ -88,10 +88,13 @@ function fenceContext<T extends object>(context: T, check: () => void): T {
         : Array.isArray(value)
           ? new Array(value.length)
           : Object.create(Object.getPrototypeOf(value))
-    const proxy = new Proxy(target, {
+    const proxy: object = new Proxy(target, {
       get: (_target, key) => {
         check()
-        return wrap(Reflect.get(value as object, key, value), value as object, key)
+        const member = Reflect.get(value as object, key, value)
+        // A subclass inherits from it, so its methods need their own receiver.
+        if (key === "prototype" && typeof value === "function") return member
+        return wrap(member, value as object, key)
       },
       apply: (_target, receiver, args) => {
         check()
@@ -104,11 +107,11 @@ function fenceContext<T extends object>(context: T, check: () => void): T {
           )
         )
       },
-      construct: (_target, args) => {
+      construct: (_target, args, newTarget): object => {
         check()
-        return wrap(
-          Reflect.construct(value as new (...args: unknown[]) => object, args.map(argument))
-        ) as object
+        const create = (as: typeof newTarget) =>
+          Reflect.construct(value as Callable, args.map(argument), as) as object
+        return newTarget === proxy ? (wrap(create(value as Callable)) as object) : create(newTarget)
       },
       ownKeys: () => {
         check()
@@ -182,15 +185,22 @@ export class PluginLibraryModules {
     context: PluginContext,
     options: LibraryAccessOptions = { allowOptional: true }
   ): Promise<T | undefined> {
+    const consumer = this.host.peekPluginDisposableScope(consumerId)
+    const provider = this.host.peekPluginDisposableScope(providerId)
     try {
       return await this.importModule<T>(consumerId, providerId, moduleName, context, {
         ...options,
         allowOptional: options.serviceId ? options.allowOptional : true,
       })
     } catch (error) {
-      if (error instanceof PluginLibraryError && error.code === "unavailable") {
-        return undefined
-      }
+      const unavailable = error instanceof PluginLibraryError && error.code === "unavailable"
+      // The provider stopped while its module was loading; the caller is still there.
+      const providerLeft =
+        error instanceof LibraryModuleError &&
+        error.code === "disposed" &&
+        !!provider?.signal.aborted &&
+        !consumer?.signal.aborted
+      if (unavailable || providerLeft) return undefined
       throw error
     }
   }
@@ -211,7 +221,7 @@ export class PluginLibraryModules {
       const { caller, provider } = assertLibraryAccess(consumerId, providerId, options)
       version = provider.manifest.version
       if (provider.status === "suspended") {
-        throw new LibraryModuleError("disposed", "Library module provider is suspended")
+        throw new PluginLibraryError("unavailable", "Library module provider is suspended")
       }
       for (const plugin of [caller, provider]) {
         if (

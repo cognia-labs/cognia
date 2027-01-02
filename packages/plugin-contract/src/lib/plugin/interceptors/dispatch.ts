@@ -16,12 +16,14 @@
  *  4. Once delegation starts, failure means waiting on THAT operation (or
  *     surfacing its error) — never starting another one.
  *  5. A post-processing failure never re-issues the model or tool call.
- *  6. Downstream time and downstream errors are attributed downstream. Charging
- *     a slow model call to every enclosing interceptor is how three healthy
- *     plugins all trip their breakers at once.
- *  7. A timeout is not a successful cancellation. The capability is revoked so
- *     a late submission is refused, and the host does not pretend it rolled
- *     back work that already committed elsewhere.
+ *  6. Downstream time and downstream errors are attributed downstream: a
+ *     handler's deadline stands still while it waits for its delegation, and an
+ *     error it only passes on is not its failure. Charging a slow or failed
+ *     model call to every enclosing interceptor is how three healthy plugins all
+ *     trip their breakers at once.
+ *  7. `next` belongs to the invocation it was given to. It is revoked when the
+ *     handler returns, fails or times out, so a late call is refused; the host
+ *     does not pretend it rolled back work that already committed elsewhere.
  *  8. Transforms run serially unless a point declares its values disjoint.
  *  9. Re-entry is detected on the call graph, per operation.
  * 10. The point's failure policy decides; a registration may narrow it, never
@@ -35,7 +37,7 @@
  */
 
 import { nanoid } from "nanoid"
-import { withTimeout } from "@cognia/primitives"
+import { TimeoutError, withTimeout } from "@cognia/primitives"
 import { recordPluginHookError, recordPluginHookEvent } from "../messaging/hook-telemetry"
 import { requireInterceptorPoint } from "./points"
 import { resolveInterceptorChain } from "./registry"
@@ -702,7 +704,63 @@ export async function requireGuardPass<TPayload>(
 interface AroundState<TOut> {
   nextCalls: number
   delegation?: Promise<TOut>
+  /** Set when the delegation rejected. */
+  downstream?: { error: unknown }
   revoked: boolean
+}
+
+/** The time a handler may spend itself. Stands still between `pause` and `resume`. */
+function ownTimeDeadline(timeoutMs: number, label: string) {
+  let expire!: (error: Error) => void
+  const expired = new Promise<never>((_, reject) => {
+    expire = reject
+  })
+  expired.catch(() => {})
+  const startedAt = now()
+  let pausedAt: number | undefined
+  let pausedMs = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const ownMs = () =>
+    Math.max(0, now() - startedAt - pausedMs - (pausedAt === undefined ? 0 : now() - pausedAt))
+  const arm = () => {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
+    timer = setTimeout(
+      () => expire(new TimeoutError(label, timeoutMs)),
+      Math.max(0, timeoutMs - ownMs())
+    )
+  }
+  arm()
+  return {
+    expired,
+    ownMs,
+    pause() {
+      clearTimeout(timer)
+      pausedAt = now()
+    },
+    resume() {
+      if (pausedAt === undefined) return
+      pausedMs += now() - pausedAt
+      pausedAt = undefined
+      arm()
+    },
+    stop() {
+      clearTimeout(timer)
+      if (pausedAt !== undefined) pausedMs += now() - pausedAt
+      pausedAt = undefined
+    },
+  }
+}
+
+/** Whether `error` is the downstream failure, as it came or wrapped as a `cause`. */
+function passesOn(error: unknown, downstream: { error: unknown } | undefined): boolean {
+  if (!downstream) return false
+  const seen = new Set<unknown>()
+  for (let at = error; !seen.has(at); at = (at as { cause?: unknown }).cause) {
+    if (at === downstream.error) return true
+    if (typeof at !== "object" || at === null) return false
+    seen.add(at)
+  }
+  return false
 }
 
 /**
@@ -825,11 +883,18 @@ async function runAroundEntry<TIn, TOut>(
   const depth = enterInvocation(key)
   const state: AroundState<TOut> = { nextCalls: 0, revoked: false }
   const wallClock = Date.now()
-  const started = now()
+  const deadline = ownTimeDeadline(
+    effectiveTimeout(point, registration, context),
+    `interceptor:${pointId}:${registration.registrationId}`
+  )
+  const exited = (): void => {
+    state.revoked = true
+    deadline.stop()
+  }
 
   const nextFn: InterceptorNext<TIn, TOut> = (forwarded) => {
-    // Rule 7: a deadline that expired revokes the capability. The downstream
-    // work may already have committed; refusing the late call is the honest
+    // Rule 7: a late call may find the operation reported as finished. The
+    // downstream work may already have committed; refusing it is the honest
     // answer, not a claim that anything was undone.
     if (state.revoked) {
       return Promise.reject(new InterceptorRevokedError(pointId, registration.registrationId))
@@ -839,7 +904,21 @@ async function runAroundEntry<TIn, TOut>(
     if (state.nextCalls > 1) {
       return Promise.reject(new InterceptorNextReentryError(pointId, registration.registrationId))
     }
-    const delegation = next((forwarded ?? value) as TIn)
+    deadline.pause()
+    const settled = () => {
+      if (!state.revoked) deadline.resume()
+    }
+    const delegation = next((forwarded ?? value) as TIn).then(
+      (result) => {
+        settled()
+        return result
+      },
+      (error: unknown) => {
+        state.downstream = { error }
+        settled()
+        throw error
+      }
+    )
     state.delegation = delegation
     // A handler that abandons its own delegation must not surface as an
     // unhandled rejection; the value is still awaited on the failure path.
@@ -852,35 +931,37 @@ async function runAroundEntry<TIn, TOut>(
       throw new InterceptorReentrancyError(pointId, registration.registrationId, depth)
     }
     const meta = mintMetadata(registration, context)
-    const produced = await runHandler(
-      () => invokeHandler(registration, context, () => handler(value, nextFn, meta)),
-      effectiveTimeout(point, registration, context),
-      `interceptor:${pointId}:${registration.registrationId}`
-    )
+    const produced = await Promise.race([
+      // Rule 2: a synchronous throw arrives here as a rejection.
+      Promise.resolve().then(() =>
+        invokeHandler(registration, context, () => handler(value, nextFn, meta))
+      ),
+      deadline.expired,
+    ])
+    exited()
     if (state.nextCalls === 0 && !point.allowShortCircuit) {
       throw new InterceptorShortCircuitError(pointId, registration.registrationId)
     }
-    const ownMs = Math.max(0, now() - started - report.downstreamDurationMs)
+    const ownMs = deadline.ownMs()
     noteSuccess(report, registration, ownMs, context)
     emitSpan(registration, context, wallClock, ownMs)
     return produced
   } catch (error) {
-    state.revoked = true
+    exited()
+    if (passesOn(error, state.downstream)) {
+      emitSpan(registration, context, wallClock, deadline.ownMs())
+      throw state.downstream!.error
+    }
     const kind = noteFailure(report, registration, error, context)
-    const ownMs = Math.max(0, now() - started - report.downstreamDurationMs)
-    emitSpan(registration, context, wallClock, ownMs, error)
+    emitSpan(registration, context, wallClock, deadline.ownMs(), error)
     const policy = effectivePolicy(point, registration)
 
     if (state.delegation) {
       // Rules 4 + 5: delegation already started. Wait on THAT operation —
       // never start another — and let a fail-closed point block the output
       // without pretending the downstream work did not happen.
-      if (policy === "fail-open") return state.delegation
-      const downstream = await state.delegation.then(
-        () => undefined,
-        (downstreamError: unknown) => downstreamError
-      )
-      if (downstream !== undefined) throw downstream
+      const result = await state.delegation
+      if (policy === "fail-open") return result
       throw new InterceptorFailClosedError(pointId, registration.registrationId, messageOf(error))
     }
 

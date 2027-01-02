@@ -107,19 +107,39 @@ export class IPCAbortError extends Error {
   }
 }
 
-/** A single deadline covers handler execution, pulls and stream cleanup. */
+/**
+ * One deadline for a whole call: waking the target, preparing, the handler, and
+ * a stream's pulls and cleanup. Only the time a person takes to answer a
+ * permission prompt does not count.
+ */
 function rpcDeadline(parent: AbortSignal | undefined, timeoutMs: number, label: string) {
   const controller = new AbortController()
   const { signal } = controller
   const cancel = () => controller.abort(new IPCAbortError())
   if (parent?.aborted) cancel()
   else parent?.addEventListener("abort", cancel, { once: true })
-  const timer =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? setTimeout(() => controller.abort(new TimeoutError(label, timeoutMs)), timeoutMs)
-      : undefined
+  const limited = Number.isFinite(timeoutMs) && timeoutMs > 0
+  let remainingMs = timeoutMs
+  let armedAt = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    if (!limited || signal.aborted) return
+    armedAt = Date.now()
+    timer = setTimeout(() => controller.abort(new TimeoutError(label, timeoutMs)), remainingMs)
+  }
+  arm()
   return {
     signal,
+    /** Wait for an answer from the person with the clock stopped. Still ends with the caller. */
+    async waitForPerson<T>(work: () => Promise<T>): Promise<T> {
+      clearTimeout(timer)
+      remainingMs = Math.max(0, remainingMs - (Date.now() - armedAt))
+      try {
+        return await this.wait(work())
+      } finally {
+        arm()
+      }
+    },
     wait<T>(work: Promise<T>): Promise<T> {
       // Observe both settlements even when an uncooperative handler outlives its caller.
       return new Promise<T>((resolve, reject) => {
@@ -139,11 +159,13 @@ function rpcDeadline(parent: AbortSignal | undefined, timeoutMs: number, label: 
       })
     },
     dispose() {
-      if (timer !== undefined) clearTimeout(timer)
+      clearTimeout(timer)
       parent?.removeEventListener("abort", cancel)
     },
   }
 }
+
+type RpcDeadline = ReturnType<typeof rpcDeadline>
 
 /**
  * Thrown when a `call()` argument list doesn't satisfy the target method's
@@ -679,6 +701,11 @@ export class PluginIPC {
     const contract = this.libraryContracts.get(targetPluginId)
     const library = contract?.validators.has(methodName) ? contract : undefined
     const started = Date.now()
+    const deadline = rpcDeadline(
+      options.signal,
+      options.timeoutMs ?? this.config.defaultTimeout,
+      "Stream RPC"
+    )
     let outcome: LibraryCallAudit["outcome"] = "failure"
     try {
       const prepared = library
@@ -688,7 +715,7 @@ export class PluginIPC {
             targetPluginId,
             methodName,
             args,
-            options,
+            deadline,
             accessOptions,
             true
           )
@@ -698,7 +725,7 @@ export class PluginIPC {
         !this.exposedStreams.get(targetPluginId)?.has(methodName) &&
         this.mayForceWake(callerId)
       ) {
-        await this.tryResumeSuspendedTarget(targetPluginId)
+        await deadline.wait(this.tryResumeSuspendedTarget(targetPluginId))
       }
       const entry = this.exposedStreams.get(targetPluginId)?.get(methodName)
       if (!entry)
@@ -719,19 +746,21 @@ export class PluginIPC {
       const breakerName = `stream:${methodName}`
       const breaker = this.getBreaker(targetPluginId, breakerName)
       if (!breaker.canPass()) throw new CircuitOpenError(targetPluginId, methodName)
-      const deadline = rpcDeadline(
-        options.signal,
-        options.timeoutMs ?? this.config.defaultTimeout,
-        "Stream RPC"
-      )
       const callCtx = { callerId, signal: deadline.signal }
       const invoke = <R>(fn: () => R) =>
         withPluginExecutionContext(targetPluginId, execution, () => withIpcCallContext(callCtx, fn))
       try {
         deadline.signal.throwIfAborted()
-        const iterable = await deadline.wait(
-          Promise.resolve(invoke(() => entry.handler(prepared?.input ?? args, callCtx)))
+        const opening = Promise.resolve(
+          invoke(() => entry.handler(prepared?.input ?? args, callCtx))
         )
+        const iterable = await deadline.wait(opening).catch((error) => {
+          // A stream that arrives now has no reader, and nobody else to close it.
+          void opening
+            .then((late) => invoke(() => late[Symbol.asyncIterator]().return?.()))
+            .catch(() => undefined)
+          throw error
+        })
         const iterator = iterable[Symbol.asyncIterator]()
         try {
           while (true) {
@@ -765,13 +794,13 @@ export class PluginIPC {
         }
         throw error
       } finally {
-        deadline.dispose()
         if (outcome === "success") {
           breaker.recordSuccess()
           this.maybeRecordBreakerTransition(targetPluginId, breakerName, breaker)
         }
       }
     } finally {
+      deadline.dispose()
       if (library)
         this.recordLibraryCall(
           library,
@@ -791,8 +820,10 @@ export class PluginIPC {
    *
    * Behaviour:
    *  - `options.timeoutMs` defaults to `config.defaultTimeout` (30s).
-   *    Pass `0` or negative to disable. On expiry the call rejects
-   *    with `TimeoutError` and aborts the cooperative handler signal.
+   *    Pass `0` or negative to disable. It covers waking a suspended
+   *    target and preparing the call, not the time a permission prompt
+   *    waits for the person. On expiry the call rejects with
+   *    `TimeoutError` and aborts the cooperative handler signal.
    *  - `options.signal`, when aborted, rejects with `IPCAbortError`
    *    (name `"AbortError"`). The breaker is NOT charged a failure
    *    for aborts — the caller chose to bail.
@@ -812,14 +843,19 @@ export class PluginIPC {
     accessOptions: LibraryAccessOptions = {}
   ): Promise<T> {
     const execution = pluginExecutionContext(callerId) ?? HOST_BACKGROUND
-    return withPluginExecutionContext(targetPluginId, execution, () => {
+    const deadline = rpcDeadline(
+      options.signal,
+      options.timeoutMs ?? this.config.defaultTimeout,
+      `ipc.call:${targetPluginId}.${methodName}`
+    )
+    return withPluginExecutionContext(targetPluginId, execution, async () => {
       if (Object.hasOwn(this.libraryContracts.get(targetPluginId)?.methods ?? {}, methodName)) {
         return this.callLibrary<T>(
           callerId,
           targetPluginId,
           methodName,
           args,
-          options,
+          deadline,
           execution,
           accessOptions
         )
@@ -840,12 +876,12 @@ export class PluginIPC {
         targetPluginId,
         methodName,
         args,
-        options,
+        deadline,
         execution,
         undefined,
         accessOptions
       )
-    })
+    }).finally(deadline.dispose)
   }
 
   private async callLibrary<T>(
@@ -853,7 +889,7 @@ export class PluginIPC {
     targetPluginId: string,
     methodName: string,
     args: unknown[],
-    options: PluginIPCCallOptions,
+    deadline: RpcDeadline,
     execution: PersonalCredentialContext,
     accessOptions: LibraryAccessOptions = {}
   ): Promise<T> {
@@ -867,7 +903,7 @@ export class PluginIPC {
         targetPluginId,
         methodName,
         args,
-        options,
+        deadline,
         accessOptions,
         false
       )
@@ -877,7 +913,7 @@ export class PluginIPC {
         targetPluginId,
         methodName,
         prepared.input,
-        options,
+        deadline,
         execution,
         (value) => {
           prepared.checkLifetime()
@@ -907,11 +943,11 @@ export class PluginIPC {
     targetPluginId: string,
     methodName: string,
     args: unknown[],
-    options: PluginIPCCallOptions,
+    deadline: RpcDeadline,
     accessOptions: LibraryAccessOptions,
     streaming: boolean
   ) {
-    if (options.signal?.aborted) throw new IPCAbortError()
+    deadline.signal.throwIfAborted()
     const declaration = declaredContract.methods[methodName]
     const validators = declaredContract.validators.get(methodName)!
     const initial = assertLibraryAccess(callerId, targetPluginId, accessOptions)
@@ -934,7 +970,7 @@ export class PluginIPC {
       initial.provider.status === "suspended" &&
       !endpoints.get(targetPluginId)?.has(methodName)
     ) {
-      await this.tryResumeSuspendedTarget(targetPluginId)
+      await deadline.wait(this.tryResumeSuspendedTarget(targetPluginId))
       const current = assertLibraryAccess(callerId, targetPluginId, accessOptions)
       const resumed = this.libraryContracts.get(targetPluginId)
       // A suspended provider may hydrate a fresh manifest. Only its original
@@ -949,20 +985,21 @@ export class PluginIPC {
       }
       contract = resumed
     }
-    if (options.signal?.aborted) throw new IPCAbortError()
     const method = endpoints.get(targetPluginId)?.get(methodName)
     if (!method || !contract.ready) {
       throw new PluginLibraryError("unavailable", `Library ${targetPluginId} is unavailable`)
     }
-    const recheck = await authorizeLibraryAccess(
-      callerId,
-      targetPluginId,
-      declaration.requiredPermissions,
-      `${streaming ? "stream" : "rpc"}:${methodName}`,
-      accessOptions
+    const recheck = await deadline.waitForPerson(() =>
+      authorizeLibraryAccess(
+        callerId,
+        targetPluginId,
+        declaration.requiredPermissions,
+        `${streaming ? "stream" : "rpc"}:${methodName}`,
+        accessOptions
+      )
     )
     const checkLifetime = () => {
-      if (options.signal?.aborted) throw new IPCAbortError()
+      deadline.signal.throwIfAborted()
       recheck()
       getPermissionGuard().require(targetPluginId, "ipc:expose", `library:${methodName}`)
       if (
@@ -1022,7 +1059,7 @@ export class PluginIPC {
     targetPluginId: string,
     methodName: string,
     args: unknown[],
-    options: PluginIPCCallOptions,
+    deadline: RpcDeadline,
     execution: PersonalCredentialContext,
     validateResult?: (value: unknown) => T,
     accessOptions: LibraryAccessOptions = {}
@@ -1037,7 +1074,10 @@ export class PluginIPC {
     // first cross-plugin RPC after the idle window throws "no exposed methods"
     // instead of waking the provider plugin.
     if (!methodMap || !method) {
-      if (this.mayForceWake(callerId) && (await this.tryResumeSuspendedTarget(targetPluginId))) {
+      if (
+        this.mayForceWake(callerId) &&
+        (await deadline.wait(this.tryResumeSuspendedTarget(targetPluginId)))
+      ) {
         methodMap = this.exposedMethods.get(targetPluginId)
         method = methodMap?.get(methodName)
       }
@@ -1077,22 +1117,13 @@ export class PluginIPC {
 
     // Pre-flight abort check — saves a handler invocation if the
     // caller already gave up before the call landed.
-    if (options.signal?.aborted) {
-      throw new IPCAbortError("aborted before dispatch")
-    }
+    deadline.signal.throwIfAborted()
 
     this.log(
       "call",
       method.library
         ? { callerId, targetPluginId, methodName }
         : { callerId, targetPluginId, methodName, args }
-    )
-
-    const timeoutMs = options.timeoutMs ?? this.config.defaultTimeout
-    const deadline = rpcDeadline(
-      options.signal,
-      timeoutMs,
-      `ipc.call:${targetPluginId}.${methodName}`
     )
 
     const handlerPromise = (async () => {
@@ -1126,8 +1157,6 @@ export class PluginIPC {
       breaker.recordFailure()
       this.maybeRecordBreakerTransition(targetPluginId, methodName, breaker)
       throw error
-    } finally {
-      deadline.dispose()
     }
   }
 
