@@ -78,6 +78,7 @@ jest.mock("@/lib/pwa/cross-origin-requests", () => ({
   deleteStoredCrossOriginAnswers: jest.fn(async () => {}),
 }))
 
+import { PageNetworkFirst } from "@/lib/pwa/page-documents"
 import { ScriptCacheFirst } from "@/lib/pwa/script-cache-first"
 
 function routeFor(pathname: string) {
@@ -157,6 +158,7 @@ describe("pages and the model catalog", () => {
 
   it("keeps pages in a cache no other file can push them out of", () => {
     const owner = sameOriginRouteFor("/workflows/approvals?id=a", "document")
+    expect(owner).toBeInstanceOf(PageNetworkFirst)
     expect(owner).toMatchObject({ strategy: "NetworkFirst", cacheName: "page-documents" })
     expect(routes.filter((route) => route.handler.cacheName === "page-documents")).toHaveLength(1)
   })

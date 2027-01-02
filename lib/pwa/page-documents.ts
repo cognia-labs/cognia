@@ -1,4 +1,14 @@
-import type { SerwistPlugin } from "serwist"
+import { NetworkFirst, type SerwistPlugin, type StrategyHandler } from "serwist"
+
+export class PageNetworkFirst extends NetworkFirst {
+  override async _handle(request: Request, handler: StrategyHandler): Promise<Response> {
+    const response = await super._handle(request, handler)
+    // Firefox can resolve an offline navigation preload with Response.error().
+    // NetworkFirst only consults the cache when the fetch rejects or returns nothing.
+    if (response.type === "error") return (await handler.cacheMatch(request)) ?? response
+    return response
+  }
+}
 
 /**
  * The HTML of the app's own pages, which the service worker keeps apart from

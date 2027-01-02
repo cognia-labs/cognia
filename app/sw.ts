@@ -44,7 +44,12 @@ import {
   deleteStoredCrossOriginAnswers,
   isUncachedCrossOriginRequest,
 } from "../lib/pwa/cross-origin-requests"
-import { isModelCatalogShard, isPageDocument, pageDocumentPlugin } from "../lib/pwa/page-documents"
+import {
+  isModelCatalogShard,
+  isPageDocument,
+  pageDocumentPlugin,
+  PageNetworkFirst,
+} from "../lib/pwa/page-documents"
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
 import { ExpirationPlugin, NetworkFirst, NetworkOnly, Serwist, StaleWhileRevalidate } from "serwist"
@@ -166,7 +171,7 @@ const serwist = new Serwist({
     },
     {
       matcher: isPageDocument,
-      handler: new NetworkFirst({
+      handler: new PageNetworkFirst({
         cacheName: "page-documents",
         plugins: [
           pageDocumentPlugin,

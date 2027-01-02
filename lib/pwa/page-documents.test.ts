@@ -1,10 +1,57 @@
 /**
  * Which rule wins is covered in `app/sw.test.ts`, and opening a page offline in
- * `tests/e2e/web/pwa-install.spec.ts`.
+ * `tests/e2e/web/pwa-offline.spec.ts`.
  */
-import { isModelCatalogShard, isPageDocument, pageDocumentPlugin } from "./page-documents"
+import type { StrategyHandler } from "serwist"
+import {
+  isModelCatalogShard,
+  isPageDocument,
+  pageDocumentPlugin,
+  PageNetworkFirst,
+} from "./page-documents"
 
-const at = (path: string) => new URL(path, "https://app.example")
+const networkFirst = jest.fn<Promise<Response>, [Request, StrategyHandler]>()
+jest.mock("serwist", () => ({
+  NetworkFirst: class {
+    _handle(request: Request, handler: StrategyHandler) {
+      return networkFirst(request, handler)
+    }
+  },
+}))
+
+describe("PageNetworkFirst", () => {
+  const request = { url: at("/workflows/approvals?from=bookmark").href } as Request
+  const cached = { type: "basic", status: 200 } as Response
+  const failed = { type: "error", status: 0 } as Response
+
+  it.each([cached, undefined])(
+    "rechecks the route cache on a failed navigation preload (%p)",
+    async (hit) => {
+      networkFirst.mockResolvedValueOnce(failed)
+      const cacheMatch = jest.fn().mockResolvedValue(hit)
+      const handler = { cacheMatch } as unknown as StrategyHandler
+      await expect(new PageNetworkFirst()._handle(request, handler)).resolves.toBe(hit ?? failed)
+      expect(cacheMatch).toHaveBeenCalledWith(request)
+    }
+  )
+
+  it.each([
+    ["basic", 200],
+    ["basic", 404],
+    ["opaqueredirect", 0],
+  ] as const)("keeps a %s response with status %i", async (type, status) => {
+    const response = { type, status } as Response
+    networkFirst.mockResolvedValueOnce(response)
+    const cacheMatch = jest.fn()
+    const handler = { cacheMatch } as unknown as StrategyHandler
+    await expect(new PageNetworkFirst()._handle(request, handler)).resolves.toBe(response)
+    expect(cacheMatch).not.toHaveBeenCalled()
+  })
+})
+
+function at(path: string) {
+  return new URL(path, "https://app.example")
+}
 
 describe("isPageDocument", () => {
   const ask = (path: string, destination: RequestDestination, sameOrigin = true) =>
