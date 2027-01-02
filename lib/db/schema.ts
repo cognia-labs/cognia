@@ -3,8 +3,8 @@
 //
 // Historical schemas are collapsed into the immutable v240 baseline below.
 // Subsequent migrations append only their deltas to that baseline. Dexie parses
-// index specs eagerly and `Version.stores()` re-walks every version declared so far, so a
-// 200-block chain cost ~4.7s of pure index parsing per fresh connection.
+// the index specs of every declared version per connection, so a 200-block
+// chain cost ~4.7s (`lib/db/declare-versions.ts`).
 //
 // HARD RULE: a database whose `storageLayout` marker does not match is NOT
 // upgraded in place — `lib/db/boot.ts` refuses it and routes the user to an
@@ -20,6 +20,7 @@
 import { botDeliveryResourceKeys, type BotEventDeliveryRow } from "./bot-types"
 import Dexie, { type DBCore, type Middleware, type Table, type Transaction } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
+import { declareVersions } from "./declare-versions"
 import { keepUndeclaredStores } from "./undeclared-stores"
 import { upgradeEnvironmentOwnership } from "./environment-ownership-upgrade"
 import { upgradeRunTargets } from "./run-target-upgrade"
@@ -2127,21 +2128,25 @@ export class CogniaDB extends Dexie {
     })
     this.on("blocked", () => this.logConnectionEvent("blocked"))
 
-    this.version(240).stores(SCHEMA_V240).upgrade(backfillMessageSyncRevision)
-    this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
-    this.version(242).stores({}).upgrade(backfillSessionList)
-    // A step with an upgrade ends by deleting every store it does not declare,
-    // so it declares them all, not only its own.
-    this.version(298).stores(CURRENT_SCHEMA).upgrade(upgradeEnvironmentOwnership)
+    declareVersions(this, () => {
+      this.version(240).stores(SCHEMA_V240).upgrade(backfillMessageSyncRevision)
+      this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
+      this.version(242).stores({}).upgrade(backfillSessionList)
+      // A step with an upgrade ends by deleting every store it does not declare,
+      // so it declares them all, not only its own.
+      this.version(298).stores(CURRENT_SCHEMA).upgrade(upgradeEnvironmentOwnership)
+      if (name.startsWith(ACCOUNT_DB_PREFIX)) {
+        this.version(301).stores(CURRENT_SCHEMA).upgrade(scheduledRunIndex.upgrade)
+      }
+      this.version(304)
+        .stores(CURRENT_SCHEMA)
+        .upgrade((tx) => upgradeRunTargets(tx, isHeadlessHost()))
+      this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
+    })
     if (name.startsWith(ACCOUNT_DB_PREFIX)) {
-      this.version(301).stores(CURRENT_SCHEMA).upgrade(scheduledRunIndex.upgrade)
       this.on("populate", scheduledRunIndex.markReady)
       this.on("ready", scheduledRunIndex.ready)
     }
-    this.version(304)
-      .stores(CURRENT_SCHEMA)
-      .upgrade((tx) => upgradeRunTargets(tx, isHeadlessHost()))
-    this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
     this.on("ready", async (db) => {
       if (!db.backendDB().objectStoreNames.contains("evalExperiments")) return
       if ((await db.table("evalExperiments").count()) > 0) await promptEvidenceIndex.ready(db)
