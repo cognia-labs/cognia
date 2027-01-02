@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react"
 import { OcrSectionPersisted } from "./ocr-section-persisted"
 import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
+import { probeOcrProvider } from "@/lib/ocr/probe"
 
 // --- mocks ---------------------------------------------------------------
 
@@ -22,6 +23,7 @@ jest.mock("@/lib/db/ocr-results", () => ({
 }))
 
 const buildOcrDeps = jest.fn<unknown, [unknown?]>(() => ({ marker: "deps" }))
+jest.mock("@/lib/ocr/probe", () => ({ probeOcrProvider: jest.fn() }))
 jest.mock("@/lib/ocr/deps", () => ({
   buildOcrDeps: (o: unknown) => buildOcrDeps(o),
 }))
@@ -43,6 +45,7 @@ jest.mock("./ocr-section", () => ({
     credentials: Record<string, Record<string, string>>
     onCredentialChange: (p: string, k: string, v: string) => void
     ocrDepsFactory: () => unknown
+    onProbeProvider?: (providerId: string) => Promise<unknown>
   }) => (
     <div>
       <div data-testid="creds">{JSON.stringify(props.credentials)}</div>
@@ -50,6 +53,9 @@ jest.mock("./ocr-section", () => ({
         set
       </button>
       <button onClick={() => void props.ocrDepsFactory()}>deps</button>
+      {props.onProbeProvider && (
+        <button onClick={() => void props.onProbeProvider!("mistral-ocr")}>Probe connection</button>
+      )}
     </div>
   ),
 }))
@@ -94,6 +100,19 @@ describe("OcrSectionPersisted", () => {
     await waitFor(() => screen.getByText("deps"))
     fireEvent.click(screen.getByText("deps"))
     expect(buildOcrDeps).toHaveBeenCalledWith({ settings: DEFAULT_OCR_SETTINGS })
+  })
+
+  it("probes the selected provider with the current settings only on request", async () => {
+    liveSettings = { ...DEFAULT_OCR_SETTINGS, defaultLanguages: ["zh"] }
+    jest.mocked(probeOcrProvider).mockResolvedValue({ ok: true, durationMs: 4 })
+    render(<OcrSectionPersisted />)
+    const probe = await screen.findByRole("button", { name: "Probe connection" })
+    expect(probeOcrProvider).not.toHaveBeenCalled()
+    buildOcrDeps.mockClear()
+    fireEvent.click(probe)
+    expect(buildOcrDeps).toHaveBeenCalledWith({ settings: liveSettings })
+    expect(probeOcrProvider).toHaveBeenCalledWith("mistral-ocr", { marker: "deps" })
+    expect(probeOcrProvider).toHaveBeenCalledTimes(1)
   })
 
   it("never moves a key still stored in settings into the OCR keyring", async () => {

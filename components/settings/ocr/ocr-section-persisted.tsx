@@ -26,6 +26,7 @@ import { OcrSection, OCR_PROVIDER_REGISTRY } from "./ocr-section"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { clearOcrCache, clearOcrCacheForProvider } from "@/lib/db/ocr-results"
 import { buildOcrDeps } from "@/lib/ocr/deps"
+import { probeOcrProvider } from "@/lib/ocr/probe"
 import { getOcrSecret, setOcrSecret } from "@/lib/ocr/credentials"
 import { DEFAULT_OCR_SETTINGS, type UserOcrSettings } from "@cognia/plugin-contract/types/ocr/index"
 import type { OcrRuntimeStatus } from "@cognia/ocr/runtime-status"
@@ -172,6 +173,7 @@ export function OcrSectionPersisted(): React.ReactElement | null {
       onCredentialChange={handleCredentialChange}
       onClearCache={handleClearCache}
       onClearProviderCache={handleClearProviderCache}
+      onProbeProvider={(providerId) => probeOcrProvider(providerId, ocrDepsFactory())}
       ocrDepsFactory={ocrDepsFactory}
       runtimeStatuses={runtimeStatuses}
     />

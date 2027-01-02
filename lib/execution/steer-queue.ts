@@ -182,6 +182,7 @@ export interface SteerDrainReferences {
   promptPreamble?: PromptPreambleSummary
   /** The team room members the drained follow-up was addressed to. */
   targetMemberIds?: readonly string[]
+  ephemeralSkillIds?: readonly string[]
   /** Set when the drained turn is a derived brief: it is not the person's instruction. */
   automatedTurn?: AutomatedTurnProducer
 }

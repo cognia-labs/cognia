@@ -18,6 +18,7 @@ jest.mock("@/lib/db/execution-runs", () => ({
 
 const executeRunControlCommand = jest.fn()
 jest.mock("@/lib/execution/run-control", () => ({
+  ...jest.requireActual("@/lib/execution/run-control"),
   executeRunControlCommand: (...args: unknown[]) => executeRunControlCommand(...args),
 }))
 

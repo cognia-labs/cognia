@@ -7,6 +7,10 @@ import {
   type RunControlDispatch,
 } from "./run-control-dispatch"
 import { LOCAL_CONSOLE_ACTOR_ID } from "@/lib/execution/local-operator"
+import {
+  __resetExecutionControlPlaneForTesting,
+  isExecutionControlPlaneInstalled,
+} from "./install-execution-control"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 
@@ -21,6 +25,11 @@ jest.mock("@/lib/db/execution-runs", () => ({
 const executeRunControlCommand = jest.fn()
 jest.mock("@/lib/execution/run-control", () => ({
   executeRunControlCommand: (...args: unknown[]) => executeRunControlCommand(...args),
+}))
+const disposeHandlers = jest.fn()
+const installHandlers = jest.fn(() => ({ dispose: disposeHandlers }))
+jest.mock("./control-handlers", () => ({
+  installExecutionRunControlHandlers: () => installHandlers(),
 }))
 const giveTeamTask = jest.fn()
 jest.mock("@/lib/companion/agent-team-write-handlers", () => ({
@@ -91,6 +100,9 @@ const press = (over: Partial<RunControlDispatch> = {}): RunControlDispatch => ({
 
 beforeEach(() => {
   __resetRoutingForTests()
+  __resetExecutionControlPlaneForTesting()
+  installHandlers.mockClear()
+  disposeHandlers.mockClear()
   configGeneration = 0
   localCall.mockReset()
   routedTransport = new RoutingTransport({ call: localCall, subscribe: () => () => {} })
@@ -103,6 +115,35 @@ beforeEach(() => {
 afterEach(() => __resetRoutingForTests())
 
 describe("dispatchRunControl", () => {
+  it("holds local controls for a cold deep link until the command settles", async () => {
+    getExecutionRun.mockResolvedValue(storedRun(["stop"]))
+    executeRunControlCommand.mockImplementationOnce(async () => {
+      await Promise.resolve()
+      return { accepted: isExecutionControlPlaneInstalled() }
+    })
+    await expect(dispatchRunControl(press({ action: "stop" }))).resolves.toMatchObject({
+      accepted: true,
+    })
+    expect(disposeHandlers).toHaveBeenCalledTimes(1)
+    expect(isExecutionControlPlaneInstalled()).toBe(false)
+  })
+
+  it("releases the local control reference on failure and on a Host change during startup", async () => {
+    getExecutionRun.mockResolvedValue(storedRun(["stop"]))
+    executeRunControlCommand.mockRejectedValueOnce(new Error("local runtime unavailable"))
+    const stop = () => dispatchRunControl(press({ action: "stop" }))
+    await expect(stop()).resolves.toEqual({ accepted: false, reason: "control_failed" })
+    expect(disposeHandlers).toHaveBeenCalledTimes(1)
+    installHandlers.mockImplementationOnce(() => {
+      setActiveRemoteTransport(remoteTransport)
+      return { dispose: disposeHandlers }
+    })
+    await expect(stop()).resolves.toEqual({ accepted: false, reason: "control_failed" })
+    expect(disposeHandlers).toHaveBeenCalledTimes(2)
+    expect(executeRunControlCommand).toHaveBeenCalledTimes(1)
+    expect(transportCall).not.toHaveBeenCalled()
+  })
+
   it("decides the approval the surface named, keyed by surface and fresh revision", async () => {
     getExecutionRun.mockResolvedValue(storedRun(["approve", "deny", "stop"], "opaque-1a2b"))
     await expect(
@@ -226,6 +267,7 @@ describe("dispatchRunControl", () => {
       "execution_run_control",
       expect.objectContaining({ adminLease: "lease", action: "stop" })
     )
+    expect(installHandlers).not.toHaveBeenCalled()
     expect(executeRunControlCommand).not.toHaveBeenCalled()
   })
 

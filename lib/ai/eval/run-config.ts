@@ -19,6 +19,11 @@ import type {
 import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { EvalRunConfig, TargetSpec, CaseSubset } from "@cognia/eval-core/domain/run-config"
 import type { SaveCaseResultInput } from "@/lib/db/eval-run-cases"
+import {
+  resolveOperationAvailability,
+  type OperationAvailability,
+  type RuntimeSnapshot,
+} from "@/lib/runtime/operation-availability"
 import { runDatasetEval } from "./index"
 import { gateTextForModel } from "@cognia/redact"
 import {
@@ -58,6 +63,23 @@ export interface RunConfiguredDeps {
 
 /** Fallback when a caller supplies no `maxStoredOutputChars`. */
 export const DEFAULT_STORED_OUTPUT_CHARS = 4096
+
+export class EvalTargetUnavailableError extends Error {
+  constructor(readonly availability: OperationAvailability) {
+    super(availability.reason)
+    this.name = "EvalTargetUnavailableError"
+  }
+}
+
+/** Chat and Twin evaluations share the Host capture path, including on a standalone chat client. */
+export function evalTargetBlocker(
+  targets: readonly Pick<TargetSpec, "kind">[],
+  snapshot: RuntimeSnapshot
+) {
+  if (!targets.some(({ kind }) => kind === "chat" || kind === "twin")) return
+  const availability = resolveOperationAvailability({ snapshot, command: "agent_send" })
+  return availability.state === "available" ? undefined : availability
+}
 
 /** Apply a case subset (AND-combined). Undefined subset → all cases. */
 export function filterCases(cases: EvalCase[], subset?: CaseSubset): EvalCase[] {

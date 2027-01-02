@@ -432,11 +432,8 @@ export function createChatTarget(config: ChatTargetConfig, deps: ChatTargetDeps)
 }
 
 /**
- * Wire the real desktop deps: drive `runAndCaptureAssistantReply` in a
- * dedicated session, captures its `agentTraces`, then deletes the transient
- * chat so evaluation traffic never pollutes normal history. On a non-Tauri host the
- * run still works but degrades to text-only (no tool spans), which
- * {@link createChatTarget} flags via `degraded`.
+ * Capture a Host turn and its traces in a transient session, then remove the
+ * session from history. Even a text-only turn needs the Host's agent_send.
  */
 export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetDeps {
   const cleanupSession = async (sessionId: string): Promise<void> => {

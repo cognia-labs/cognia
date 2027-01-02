@@ -218,10 +218,19 @@ async function sendRunControl(
       if (remote && "accepted" in remote) return outcomeFrom(remote)
       return { accepted: false, reason: "invalid_command" }
     }
-    const result = await executeRunControlCommand(command, {
-      operatorIds: [...localConsoleOperatorIds()],
-    })
-    return outcomeFrom(result)
+    // A deep link can render the controls before the deferred initializer
+    // mounts. Hold a reference until this local command has settled.
+    const { installExecutionControlPlane } = await import("./install-execution-control")
+    const release = installExecutionControlPlane()
+    try {
+      if (!sameHost()) return { accepted: false, reason: "control_failed" }
+      const result = await executeRunControlCommand(command, {
+        operatorIds: [...localConsoleOperatorIds()],
+      })
+      return outcomeFrom(result)
+    } finally {
+      release()
+    }
   } catch (error) {
     if (error instanceof HostConsentRequiredError) {
       return {

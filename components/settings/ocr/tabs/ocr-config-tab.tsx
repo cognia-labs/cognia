@@ -23,8 +23,18 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { ProbeOutcome } from "@/lib/ocr/probe"
-import type { OcrProviderShellSupport } from "@cognia/plugin-contract/types/ocr/index"
+import type { OcrErrorCode, OcrProviderShellSupport } from "@cognia/plugin-contract/types/ocr/index"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
+
+const PROBE_HINTS = {
+  missing_credentials: "ocr.errors.missingCredentials",
+  unsupported_shell: "ocr.errors.unsupportedShell",
+  unsupported_language: "ocr.errors.unsupportedLanguage",
+  rate_limited: "ocr.errors.rateLimited",
+  invalid_input: "ocr.errors.invalidInput",
+  aborted: "ocr.errors.aborted",
+  provider_failed: null,
+} as const satisfies Record<OcrErrorCode, string | null>
 
 interface OcrConfigTabProps {
   providerId: string
@@ -58,6 +68,7 @@ export function OcrConfigTab({
   const showCredentials = credentialKeys.length > 0
   const showShellPills = !showCredentials && !reusesMainProviderKey
   const probeable = (credentialKeys.length > 0 || reusesMainProviderKey === true) && !!onProbe
+  const hint = probeOutcome?.error && PROBE_HINTS[probeOutcome.error.code]
 
   return (
     <div className="space-y-5" data-testid="ocr-config-tab">
@@ -68,7 +79,9 @@ export function OcrConfigTab({
             {probeOutcome.ok
               ? t("ocr.probe.successWithLatency", { ms: Math.round(probeOutcome.durationMs) })
               : t("ocr.probe.failure", {
-                  message: probeOutcome.error?.message ?? probeOutcome.error?.code ?? "",
+                  message: hint
+                    ? t(hint)
+                    : probeOutcome.error?.message || t("ocr.health.connectionFailed"),
                 })}
           </AlertTitle>
         </Alert>

@@ -53,6 +53,15 @@ jest.mock("@/lib/ai/agent/execution/run-and-capture", () => {
     },
   }
 })
+const createProviderModelHook = jest.fn<unknown, []>(() => null)
+jest.mock("@/lib/ai/provider-consumption", () => {
+  const actual = jest.requireActual("@/lib/ai/provider-consumption")
+  return {
+    ...actual,
+    createFeatureProviderModel: (...args: unknown[]) =>
+      createProviderModelHook() ?? actual.createFeatureProviderModel(...args),
+  }
+})
 jest.mock("@/lib/git/commands", () => ({
   ...jest.requireActual("@/lib/git/commands"),
   gitStackSetParent: jest.fn(async () => undefined),
@@ -1554,10 +1563,68 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     }
   })
 
+  it("ends cancelled at the first stop when the provider call of a text member is cut off", async () => {
+    const { controlSquadRun } = await import("./durable/durable-control")
+    const { abortableStreamModel } = await import("@/lib/ai/webview-stream-fixtures")
+    const { runCompletionRail } = jest.requireActual<
+      typeof import("@/lib/ai/agent/agent-executor")
+    >("@/lib/ai/agent/agent-executor")
+    createProviderModelHook.mockReturnValue(abortableStreamModel())
+    const runId = "stop-a-text-member"
+    await createSquadRunRecords({
+      runId,
+      teamId: baseTeam.id,
+      objective: baseTeam.task,
+      origin: "chat",
+      startedAt: Date.now(),
+    })
+    let entered!: () => void
+    const answering = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    ;(executeAgent as jest.Mock).mockImplementationOnce(
+      (prompt: string, config: Parameters<typeof runCompletionRail>[1]) =>
+        runCompletionRail(prompt, {
+          ...config,
+          provider: "openai",
+          model: "gpt-4o",
+          providerSettings: {
+            openai: { providerId: "openai", apiKey: "sk-x", enabled: true, defaultModel: "gpt-4o" },
+          } as never,
+          onDelta: entered,
+        })
+    )
+    try {
+      const lifecycle = runTeamLifecycle(baseTeam.id, {
+        ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+        runId,
+      })
+      await Promise.race([
+        answering,
+        lifecycle.then((result) => {
+          throw new Error(`The member never answered: ${JSON.stringify(result)}`)
+        }),
+      ])
+      await expect(controlSquadRun({ runId }, "stop")).resolves.toEqual({
+        ok: true,
+        status: "cancelled",
+      })
+      await expect(lifecycle).resolves.toMatchObject({ status: "cancelled" })
+      expect(await getDb().agentTeamRuns.get(runId)).toMatchObject({
+        status: "cancelled",
+        stop: { state: "confirmed" },
+      })
+    } finally {
+      createProviderModelHook.mockReset().mockReturnValue(null)
+    }
+  })
+
   it("does not reopen an operator-cancelled run when the aborted retry gate resumes", async () => {
     const { getDurableTeamCoordinator } = await import("./durable/durable-runtime")
     const { controlSquadRun } = await import("./durable/durable-control")
     const { findLiveSquadRun } = await import("./squad/squad-run-records")
+    const { __setStopConfirmGraceMsForTesting } =
+      await import("@/lib/workflow/runtime/step-executor")
     const runId = "cancel-during-retry-gate"
     const coordinator = getDurableTeamCoordinator()
     await createSquadRunRecords({
@@ -1593,8 +1660,8 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
       resumeGate = resolve
     })
     const listChildren = coordinator.store.listChildren.bind(coordinator.store)
-    // Hold the real recovery assessment after abortTeam has entered the workflow
-    // catch. The stop path must be free to commit before that assessment returns.
+    // Hold the retry gate inside its recovery assessment, after it read a run
+    // that nobody had stopped yet.
     const read = jest
       .spyOn(coordinator.store, "listChildren")
       .mockImplementationOnce(async (id) => {
@@ -1603,27 +1670,23 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
         await gate
         return children
       })
+    // An aborted step waits this long for its executor before it enters the gate.
+    __setStopConfirmGraceMsForTesting(20)
     try {
-      const stopping = controlSquadRun({ runId }, "stop")
+      // The run's own deadline records no stop, so the gate assesses the run. An
+      // operator's stop that comes first is recorded, and the gate ends there.
+      abortTeam(baseTeam.id, new Error("AgentTeam run deadline exceeded"), runId)
       await checking
+      expect((await getDb().agentTeamRuns.get(runId))?.stop).toBeUndefined()
+      // The stop must be free to settle the run before that assessment returns.
+      const stopping = controlSquadRun({ runId }, "stop")
       finishExecutor()
-      const deadline = Date.now() + 4_000
-      while (
-        (await getDb().agentTeamChildRuns.where("runId").equals(runId).toArray()).some(
-          (child) => child.settledEpoch !== child.dispatchEpoch
-        )
-      ) {
-        if (Date.now() > deadline) throw new Error("Executor did not settle during stop")
-        await new Promise((resolve) => setTimeout(resolve, 5))
-      }
-      // A stop can initially report unconfirmed while the executor drains.
-      if (!(await stopping).ok)
-        await expect(controlSquadRun({ runId }, "stop")).resolves.toMatchObject({ ok: true })
+      await expect(stopping).resolves.toEqual({ ok: true, status: "cancelled" })
       expect(await getDb().executionRuns.get(`execution:team:${runId}`)).toMatchObject({
         status: "cancelled",
       })
       resumeGate()
-      await lifecycle
+      await expect(lifecycle).resolves.toMatchObject({ status: "cancelled" })
       expect(await getDb().agentTeamRuns.get(runId)).toMatchObject({
         status: "cancelled",
         stop: { state: "confirmed" },
@@ -1639,6 +1702,7 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
         })
       ).resolves.toMatchObject({ created: true })
     } finally {
+      __setStopConfirmGraceMsForTesting(null)
       finishExecutor()
       resumeGate()
       await lifecycle

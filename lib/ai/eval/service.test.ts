@@ -11,6 +11,7 @@ import type { RunConfiguredDeps } from "./run-config"
 import type { EvalCase, EvalDataset, Scorer } from "@cognia/plugin-contract/types/eval/eval"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import { getServerRuntimeSnapshot, setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import {
   startToolExecutionRun,
   finishToolExecutionRun,
@@ -119,6 +120,41 @@ function makeDeps(): RunConfiguredDeps {
 }
 
 describe("runEvalService", () => {
+  it("refuses an unsupported default chat matrix before spending or saving, without blocking injected targets", async () => {
+    const deps = makeDeps()
+    const save = jest.spyOn(deps, "saveRun")
+    const build = jest.spyOn(deps, "buildTarget")
+    buildConfiguredRunDeps.mockReturnValue({ deps, deterministicOnly: true })
+    const input = {
+      datasetId: "d1",
+      appSettings: null,
+      config: {
+        targets: [
+          { kind: "workflow" as const, label: "flow", workflowId: "wf" },
+          { kind: "chat" as const, label: "chat", model: "m" },
+        ],
+        scorerIds: [],
+        k: 1,
+      },
+    }
+    setRuntimeSnapshot({
+      target: { kind: "standalone", platform: "web", id: "web-standalone" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    try {
+      await expect(runEvalService(input)).rejects.toMatchObject({
+        name: "EvalTargetUnavailableError",
+        availability: { state: "unsupported", reason: "requires-companion" },
+      })
+      expect(build).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+      expect((await runEvalService({ ...input, deps })).reports).toHaveLength(2)
+    } finally {
+      setRuntimeSnapshot(getServerRuntimeSnapshot())
+    }
+  })
+
   it("rejects an empty subset before approval or execution", async () => {
     const deps = makeDeps()
     const reviewPlan = jest.fn()

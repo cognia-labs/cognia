@@ -11,7 +11,10 @@ import type { EvalCase, EvalDataset, EvalReport } from "@cognia/plugin-contract/
 import type { EvalRunConfig } from "@cognia/eval-core/domain/run-config"
 import type { GateResult } from "@cognia/eval-core/domain/gate"
 import { evaluateGate } from "@cognia/eval-core"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import {
+  EvalTargetUnavailableError,
+  evalTargetBlocker,
   loadRunDataset,
   filterCases,
   runConfiguredEval,
@@ -159,6 +162,8 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
   let deterministicOnly = false
   let deps = input.deps
   if (!deps) {
+    const blocked = evalTargetBlocker(input.config.targets, getRuntimeSnapshot())
+    if (blocked) throw new EvalTargetUnavailableError(blocked)
     const wired = buildConfiguredRunDeps({
       appSettings: input.appSettings,
       ...(input.judgeModel ? { judgeModel: input.judgeModel } : {}),

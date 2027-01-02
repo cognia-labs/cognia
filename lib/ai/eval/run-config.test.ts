@@ -1,4 +1,10 @@
-import { runConfiguredEval, filterCases, type RunConfiguredDeps } from "./run-config"
+import {
+  evalTargetBlocker,
+  runConfiguredEval,
+  filterCases,
+  type RunConfiguredDeps,
+} from "./run-config"
+import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import type {
   EvalCase,
   EvalDataset,
@@ -10,6 +16,41 @@ import type { EvalDatasetVersion } from "@cognia/eval-core/domain/version"
 import type { SaveCaseResultInput } from "@/lib/db/eval-run-cases"
 import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import type { EvalTarget } from "@cognia/eval-core"
+
+describe("evalTargetBlocker", () => {
+  const companion: RuntimeSnapshot = {
+    target: { kind: "companion", id: "host", hostKind: "desktop", platform: "mobile" },
+    vaultState: "unlocked",
+    connectionState: "online",
+    host: { compatible: true, operations: ["agent_send"], grants: ["agent.run"] },
+  }
+
+  it.each(["chat", "twin"] as const)("accepts native and eligible paired %s targets", (kind) => {
+    expect(evalTargetBlocker([{ kind }], companion)).toBeUndefined()
+    expect(
+      evalTargetBlocker([{ kind }], {
+        target: null,
+        vaultState: "unavailable",
+        connectionState: "offline",
+      })
+    ).toBeUndefined()
+  })
+
+  it("respects host grants and availability for mixed matrices without blocking local targets", () => {
+    const targets = [{ kind: "workflow" }, { kind: "twin" }] as const
+    const offline = { ...companion, connectionState: "offline" as const }
+    expect(evalTargetBlocker(targets, offline)?.state).toBe("offline")
+    expect(
+      evalTargetBlocker(targets, {
+        ...companion,
+        host: { compatible: true, operations: ["agent_send"], grants: ["host.observe"] },
+      })?.state
+    ).toBe("requires-grant")
+    expect(
+      evalTargetBlocker([{ kind: "workflow" }, { kind: "team" }, { kind: "prompt-slot" }], offline)
+    ).toBeUndefined()
+  })
+})
 
 function caseRow(over: Partial<EvalCase>): EvalCase {
   return {

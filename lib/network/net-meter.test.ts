@@ -108,7 +108,7 @@ describe("resolveLatencyTarget", () => {
         provider: { kind: "unresolved" } as unknown as ProviderResolution,
         signalingUrl: SIGNALING,
       })
-    ).toEqual({ kind: "relay", url: "https://signal.example.com/healthz" })
+    ).toEqual({ kind: "relay", url: "https://signal.example.com/signaling/healthz" })
   })
 
   it("falls back to the rendezvous when the provider has no HTTP base (an SDK default)", () => {
@@ -117,7 +117,7 @@ describe("resolveLatencyTarget", () => {
         provider: resolved({ protocol: "bedrock", baseURL: undefined }),
         signalingUrl: SIGNALING,
       })
-    ).toEqual({ kind: "relay", url: "https://signal.example.com/healthz" })
+    ).toEqual({ kind: "relay", url: "https://signal.example.com/signaling/healthz" })
   })
 
   it("returns null when there is nothing to measure against", () => {

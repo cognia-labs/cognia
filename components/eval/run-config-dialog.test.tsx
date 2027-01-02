@@ -2,7 +2,9 @@
  * @jest-environment jsdom
  */
 import { selectOption } from "@/lib/testing/select-option"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { EvalTargetUnavailableError } from "@/lib/ai/eval/run-config"
+import { getServerRuntimeSnapshot, setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vals?: Record<string, unknown>) =>
@@ -87,6 +89,7 @@ import enEval from "@/i18n/messages/en/eval.json"
 import zhEval from "@/i18n/messages/zh-CN/eval.json"
 
 afterEach(() => useEvalRunStore.setState({ active: null, controller: null }))
+afterEach(() => setRuntimeSnapshot(getServerRuntimeSnapshot()))
 
 beforeEach(() => {
   buildConfiguredRunDeps.mockClear()
@@ -96,6 +99,60 @@ beforeEach(() => {
 })
 
 describe("RunConfigDialog", () => {
+  it("blocks standalone Chat and Twin evaluations and recovers when switched to Workflow", async () => {
+    setRuntimeSnapshot({
+      target: { kind: "standalone", platform: "web", id: "web-standalone" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    renderDialog({
+      datasetId: "d",
+      appSettings: { ...withDefault, defaultProvider: "openai", defaultModel: "gpt-4o" },
+      options: { twins: [{ id: "twin", name: "Twin" }], workflows: [{ id: "wf", name: "Flow" }] },
+      onClose: jest.fn(),
+    })
+    const run = screen.getByRole("button", { name: "runConfig.run" })
+    expect(screen.getByLabelText("runConfig.model")).toHaveTextContent("openai/gpt-4o")
+    expect(run).toBeDisabled()
+    expect(screen.getByText("standaloneClaudeRequiresHost")).toBeVisible()
+    await selectOption(screen.getByLabelText("runConfig.targetKind"), "twin")
+    await selectOption(screen.getByLabelText("runConfig.targetRef"), "twin")
+    expect(screen.getByLabelText("runConfig.twinModel")).toHaveTextContent("openai/gpt-4o")
+    expect(run).toBeDisabled()
+    fireEvent.click(run)
+    expect(runEvalService).not.toHaveBeenCalled()
+    await selectOption(screen.getByLabelText("runConfig.targetKind"), "workflow")
+    await selectOption(screen.getByLabelText("runConfig.targetRef"), "wf")
+    expect(screen.queryByText("standaloneClaudeRequiresHost")).not.toBeInTheDocument()
+    expect(run).toBeEnabled()
+    fireEvent.click(run)
+    await waitFor(() => expect(runEvalService).toHaveBeenCalledTimes(1))
+    expect(runEvalService.mock.calls[0][0].config.targets).toMatchObject([
+      { kind: "workflow", workflowId: "wf" },
+    ])
+  })
+
+  it("keeps a paired run disabled until its Host grants chat and reconnects", () => {
+    const paired = {
+      target: { kind: "companion", id: "phone-host", hostKind: "desktop", platform: "mobile" },
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: ["agent_send"], grants: ["agent.run"] },
+    } as const
+    setRuntimeSnapshot({ ...paired, host: { ...paired.host, grants: ["host.observe"] } })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
+    const run = screen.getByRole("button", { name: "runConfig.run" })
+    expect(screen.getByRole("alert")).toHaveTextContent("states.requiresGrant")
+    expect(run).toBeDisabled()
+    act(() => setRuntimeSnapshot({ ...paired, connectionState: "offline" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("states.offline")
+    expect(run).toBeDisabled()
+    act(() => setRuntimeSnapshot(paired))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(run).toBeEnabled()
+    expect(runEvalService).not.toHaveBeenCalled()
+  })
+
   it("holds the run, and says why, while the dataset has no cases", () => {
     evalCases.mockReturnValue([])
     renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
@@ -280,6 +337,50 @@ describe("RunConfigDialog", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument())
   })
 
+  it("localizes a launch refusal once and clears it when switching to a valid workflow", async () => {
+    runEvalService.mockRejectedValueOnce(
+      new EvalTargetUnavailableError({ state: "requires-grant", reason: "missing-grant" })
+    )
+    const onClose = jest.fn()
+    renderDialog({
+      datasetId: "d",
+      appSettings: withDefault,
+      options: { workflows: [{ id: "wf", name: "Flow" }] },
+      onClose,
+    })
+    fireEvent.click(screen.getByText("runConfig.run"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^states\.requiresGrant$/)
+    expect(onClose).not.toHaveBeenCalled()
+    await selectOption(screen.getByLabelText("runConfig.targetKind"), "workflow")
+    await selectOption(screen.getByLabelText("runConfig.targetRef"), "wf")
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText("runConfig.run"))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(runEvalService.mock.calls[1][0].config.targets).toMatchObject([
+      { kind: "workflow", workflowId: "wf" },
+    ])
+  })
+
+  it("uses the current host notice if a host disappears during dispatch, then recovers", async () => {
+    runEvalService.mockImplementationOnce(async () => {
+      setRuntimeSnapshot({
+        target: { kind: "standalone", platform: "web", id: "web-standalone" },
+        vaultState: "unlocked",
+        connectionState: "online",
+      })
+      throw new EvalTargetUnavailableError({ state: "unsupported", reason: "requires-companion" })
+    })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
+    const run = screen.getByRole("button", { name: "runConfig.run" })
+    fireEvent.click(run)
+    await waitFor(() => expect(useEvalRunStore.getState().active).toBeNull())
+    expect(screen.getByRole("alert")).toHaveTextContent(/^standaloneClaudeRequiresHost$/)
+    expect(run).toBeDisabled()
+    act(() => setRuntimeSnapshot(getServerRuntimeSnapshot()))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(run).toBeEnabled()
+  })
+
   it("offers cancel from the first moment, before any progress tick", async () => {
     // The button used to be gated on `progress`, which only exists after case 1
     // completes — on a real target that is minutes with no way out.
@@ -348,6 +449,7 @@ describe("RunConfigDialog", () => {
     fireEvent.click(screen.getByText("runConfig.cancelRun"))
     expect(capturedSignal?.aborted).toBe(true)
     release()
+    await waitFor(() => expect(useEvalRunStore.getState().active).toBeNull())
   })
 
   it("removes an added target row", () => {

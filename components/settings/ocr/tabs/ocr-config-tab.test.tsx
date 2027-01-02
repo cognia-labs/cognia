@@ -179,11 +179,19 @@ describe("OcrConfigTab", () => {
     expect(alert).toHaveTextContent(/124/) // rounded
   })
 
-  it("renders a failure probe alert with the error message", () => {
+  it.each([
+    ["missing_credentials", "Add credentials for this OCR provider in Settings → OCR."],
+    ["rate_limited", "OCR provider rate limit hit. Try again later."],
+    ["unsupported_shell", "This OCR provider is not available in the current app shell."],
+    ["unsupported_language", "Language not supported by this OCR provider."],
+    ["invalid_input", "OCR input is not a supported image or PDF."],
+    ["aborted", "OCR cancelled."],
+    ["provider_failed", "no key"],
+  ] as const)("explains %s in the probe alert", (code, expected) => {
     const outcome: ProbeOutcome = {
       ok: false,
       durationMs: 50,
-      error: { code: "missing_credentials", message: "no key" },
+      error: { code, message: "no key" },
     }
     render(
       <OcrConfigTab
@@ -196,8 +204,7 @@ describe("OcrConfigTab", () => {
         probeOutcome={outcome}
       />
     )
-    const alert = screen.getByTestId("ocr-probe-alert")
-    expect(alert).toHaveTextContent(/no key/i)
+    expect(screen.getByRole("alert")).toHaveTextContent(`Probe failed: ${expected}`)
   })
 
   it("disables the probe button when isProbing is true", () => {

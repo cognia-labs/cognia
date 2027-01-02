@@ -27,6 +27,13 @@ import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ModelField } from "@/components/shared/model-field"
+import {
+  runtimeAvailabilityMessageKey,
+  type OperationAvailability,
+  type RuntimeSnapshot,
+} from "@/lib/runtime/operation-availability"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { EvalTargetUnavailableError, evalTargetBlocker } from "@/lib/ai/eval/run-config"
 import { useEvalRunConfiguration, type RunConfigOptions } from "@/hooks/eval/use-run-config-options"
 import { useEvalRuns, useEvalCases } from "@/hooks/eval/use-eval-data"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
@@ -98,6 +105,9 @@ export function RunConfigDialog({
   onComplete,
 }: RunConfigDialogProps) {
   const t = useTranslations("eval")
+  const agentRuntime = useTranslations("agentRuntime")
+  const chatRuntime = useTranslations("desktop.chatRuntime")
+  const runtime = useRuntimeSnapshot()
   const router = useRouter()
   const {
     evalSettings,
@@ -134,7 +144,11 @@ export function RunConfigDialog({
   const [collectOnly, setCollectOnly] = useState(false)
   const [split, setSplit] = useState(pinnedWorkflow?.split ?? "")
   const [capabilities, setCapabilities] = useState("")
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<
+    | string
+    | { availability: OperationAvailability; targets: TargetDraft[]; runtime: RuntimeSnapshot }
+    | null
+  >(null)
   // Run state lives in the store, not here: closing this dialog used to drop
   // the AbortController while the promise kept running and writing to Dexie.
   const startRun = useEvalRunStore((st) => st.start)
@@ -191,7 +205,14 @@ export function RunConfigDialog({
         Math.max(1, lastRun.caseCount * lastRun.k)
       : null
 
-  const targetCount = Math.max(1, targets.filter(isComplete).length)
+  const completeTargets = targets.filter(isComplete)
+  const blocked = evalTargetBlocker(completeTargets.length ? completeTargets : targets, runtime)
+  const launchRefusal =
+    error && typeof error !== "string" && error.targets === targets && error.runtime === runtime
+      ? error.availability
+      : undefined
+  const notice = blocked ?? launchRefusal
+  const targetCount = Math.max(1, completeTargets.length)
   const estimatedCost =
     costPerUnit != null
       ? costPerUnit * Math.max(1, cases.length) * Math.max(1, k) * targetCount
@@ -280,7 +301,11 @@ export function RunConfigDialog({
       onComplete?.(reports.length)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (err instanceof EvalTargetUnavailableError) {
+        setError({ availability: err.availability, targets, runtime })
+      } else {
+        setError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
       finishRun()
     }
@@ -289,6 +314,7 @@ export function RunConfigDialog({
     costAck,
     configKey,
     targets,
+    runtime,
     selectableScorerIds,
     collectOnly,
     k,
@@ -415,6 +441,14 @@ export function RunConfigDialog({
         )}
       </div>
 
+      {notice && !running && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          {notice.reason === "requires-companion" || notice.state === "requires-pairing"
+            ? agentRuntime("standaloneClaudeRequiresHost")
+            : chatRuntime(`states.${runtimeAvailabilityMessageKey(notice.state)}`)}
+        </p>
+      )}
+
       {targets.some((target) => target.kind === "team") ? (
         <Alert>
           <ScaleIcon />
@@ -525,7 +559,7 @@ export function RunConfigDialog({
 
       {/* The first click over budget confirms rather than launches, so it needs
           feedback of its own — a label change alone reads as a dead button. */}
-      {overBudget && costAck && !running && (
+      {overBudget && costAck && !running && !notice && (
         <p className="text-destructive text-xs" role="alert" data-testid="cost-confirm">
           {t("cost.confirm")}
         </p>
@@ -560,7 +594,7 @@ export function RunConfigDialog({
           </Button>
         </div>
       )}
-      {error && (
+      {typeof error === "string" && !notice && (
         <p className="text-destructive text-sm" role="alert">
           {t("runConfig.failed", { error })}
         </p>
@@ -579,7 +613,12 @@ export function RunConfigDialog({
       ) : null}
       <Button
         onClick={() => void handleRun()}
-        disabled={running || cases.length === 0 || (!collectOnly && !selectableScorerIds.length)}
+        disabled={
+          running ||
+          !!blocked ||
+          cases.length === 0 ||
+          (!collectOnly && !selectableScorerIds.length)
+        }
         variant={overBudget && costAck ? "destructive" : "default"}
       >
         {running ? (
