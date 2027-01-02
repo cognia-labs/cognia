@@ -1,5 +1,6 @@
-// What the engine offers outside its own directory. A packaged host stages this
-// entry as `code-index/index.mjs` for the processes that search in-process.
+// What this service offers to the processes that search in-process. A packaged host
+// stages this entry as `code-index/index.mjs`. The index itself is a package of its
+// own, `packages/code-index` (ADR-0282).
 
 export {
   closeCodeSearchIndexes,
@@ -8,7 +9,5 @@ export {
   type CodeSearchRequest,
   type CodeSearchResult,
 } from "./code-search.ts"
-export type { Coverage } from "./coverage.ts"
 export { holdIndex, reportFileChanges, type IndexHold } from "./index-registry.ts"
-export type { CodeIndex, IndexService, IndexStatus } from "./index-service.ts"
-export type { SearchFilter } from "./store.ts"
+export type { CodeIndex, Coverage, IndexStatus, SearchFilter } from "@cognia/code-index"

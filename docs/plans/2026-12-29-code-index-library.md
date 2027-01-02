@@ -54,40 +54,56 @@
 
 ## 4. 库的接口
 
-下面是方向，名称在 WP2 里定稿。
+名称已在 WP2 定稿，完整类型见 `packages/code-index/src/api.ts`。
 
 ```ts
 interface OpenIndexOptions {
   root: string
-  /** 库不猜测位置，由宿主指定。Cognia 仍传 <仓库>/.cognia */
-  cacheDir: string
-  /** 可序列化，枚举、读取和返回片段都用同一份 */
-  files: { include?: readonly string[]; exclude?: readonly string[]; maxBytes?: number }
+  /** SQLite 文件，位置由宿主指定。Cognia 仍用 <仓库>/.cognia/codegraph.db */
+  database: string
+  /** .gitignore 写法，仓库自己的规则不能把它们加回来 */
+  exclude?: readonly string[]
   watch?: boolean
+  /** 宿主合并打包时，说明线程入口和语法文件放在哪里 */
+  resources?: { worker?: string | URL; grammars?: string; treeSitter?: string }
 }
 
 interface CodeIndex {
   reportChanges(paths: readonly string[]): void
-  search(query: string, options?: SearchOptions): Promise<Answer<SearchHit>>
-  inspect(id: string): Promise<SymbolDetail | null>
-  traverse(id: string, options: TraverseOptions): Promise<Answer<Relation>>
-  status(): IndexStatus
+  search(query: string, options?: SearchOptions): Promise<Answer & { hits: SearchHit[] }>
+  inspect(
+    target: string,
+    options?: InspectOptions
+  ): Promise<Answer & Lookup & { source: Excerpt | null }>
+  traverse(
+    target: string,
+    options: TraverseOptions
+  ): Promise<Answer & Lookup & { traversal: Traversal | null }>
+  files(options: FilesOptions): Promise<Answer & { files: IndexedFile[]; next: string | null }>
+  status(): Promise<IndexStatus>
+  statistics(): Promise<IndexStatistics>
+  refresh(options?: QueryOptions): Promise<void>
   close(): Promise<void>
 }
 
-interface Answer<T> {
+interface Answer {
   revision: number
-  results: readonly T[]
-  /** 无法确定的关系：总数和少量候选 */
-  uncertain: { total: number; candidates: readonly T[] }
-  /** 已知有改动、但还没更新的文件 */
-  stale: readonly string[]
   coverage: {
     building: boolean
-    skipped: number
-    failed: number
-    partialLanguages: readonly string[]
+    unchecked: boolean
+    /** 已知有改动、但还没更新的文件 */
+    stale: string[]
+    files: { indexed: number; pending: number; skipped: number; incomplete: number }
+    failure: string | null
   }
+}
+
+interface Traversal {
+  /** 只有代码本身能确定的关系 */
+  reached: Reached[]
+  incomplete: boolean
+  /** 无法确定的关系：总数、少量样本和原因 */
+  uncertain: { total: number; atLeast: boolean; samples: Uncertain[] }
 }
 ```
 
@@ -106,8 +122,8 @@ interface Answer<T> {
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | WP1                             | 已完成：`ddde8d462d`                                                                                                            |
 | WP3、WP4、WP5，及 CI32          | 已在原位置完成，结果见 [`docs/evidence/2026-12-29-code-index-corrections.md`](../evidence/2026-12-29-code-index-corrections.md) |
-| WP2：换成 `node:sqlite`         | sidecar 和构建脚本已完成。`cli/package.json` 和根工作区配置里还各留一行 `better-sqlite3`，要和根锁文件一起删                    |
-| WP2：搬到 `packages/code-index` | 未开始。要改根目录的 `package.json`、锁文件和工作区配置，这几个文件当时有别的改动在进行，所以调到 WP3–WP5 之后                  |
+| WP2：换成 `node:sqlite`         | 已完成：`a2bfb635d6`。`cli/package.json`、根工作区配置和根锁文件里剩下的 `better-sqlite3` 随搬迁删除                            |
+| WP2：搬到 `packages/code-index` | 已完成，在 WP3–WP5 之后做的，因为根目录的几个文件当时有别的改动在进行                                                           |
 | WP6–WP10                        | 未开始                                                                                                                          |
 
 ### WP1　先修成品里的三个问题

@@ -62,7 +62,7 @@ function patchFor({ name, a, b, context }: DiffInput) {
   })
 }
 
-// The current module is also the worker entry, as in CodeGraph extraction.
+// The current module is also the worker entry.
 if (!isMainThread && workerData?.role === ROLE && parentPort) {
   parentPort.postMessage(headTruncate(patchFor(workerData), MAX_PATCH_CHARS))
 }

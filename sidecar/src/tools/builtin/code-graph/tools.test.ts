@@ -6,11 +6,12 @@ import assert from "node:assert/strict"
 import fsp from "node:fs/promises"
 import path from "node:path"
 
+import { openIndex } from "@cognia/code-index"
+
 import { createCodeGraphTools, CODE_GRAPH_TOOL_NAMES, MAX_ROWS, MAX_SOURCE_CHARS } from "./tools.ts"
-import { tmpRepo, type Files } from "../../../../test-support/code-index.ts"
+import { tmpRepo, type Files } from "../../../../test-support/tmp-repo.ts"
 import { findTool, firstJson, firstText } from "../../../../test-support/tool-result.ts"
-import { createIndexService } from "../../../services/code-graph/index-service.ts"
-import type { CodeIndex } from "../../../services/code-graph/index-service.ts"
+import type { SessionCodeIndex } from "../../../services/code-graph/lazy-resolver.ts"
 import { onFileUnlocked, withFileLock } from "../../state/file-lock.ts"
 
 interface Row {
@@ -44,11 +45,12 @@ interface Output {
   next?: string
   state: string
   languages?: Record<string, number>
+  symbols?: number
 }
 
 type Ask = (tool: string, args?: object, extra?: object) => Promise<Output>
 
-function asking(index: CodeIndex, options?: { waitMs?: number }) {
+function asking(index: SessionCodeIndex, options?: { waitMs?: number }) {
   const tools = createCodeGraphTools(index, options)
   const raw = (tool: string, args: object = {}, extra?: object) =>
     findTool(tools, `codegraph_${tool}`).handler(
@@ -66,8 +68,8 @@ function asking(index: CodeIndex, options?: { waitMs?: number }) {
 
 async function over(t: TestContext, files: Files) {
   const root = await tmpRepo(t, files)
-  const index = createIndexService({ root, dbPath: ":memory:" })
-  t.after(() => index.dispose())
+  const index = openIndex({ root, database: ":memory:" })
+  t.after(() => index.close())
   return { root, index, ...asking(index) }
 }
 
@@ -80,7 +82,7 @@ const REPO: Files = {
 }
 
 test("the tools are exactly the named ones; finding code is retrieval_search's job", () => {
-  const names = createCodeGraphTools({} as CodeIndex).map((tool) => tool.name)
+  const names = createCodeGraphTools({} as SessionCodeIndex).map((tool) => tool.name)
   assert.deepEqual(names, [...CODE_GRAPH_TOOL_NAMES])
   for (const gone of ["codegraph_search", "codegraph_context", "codegraph_explore"])
     assert.equal(names.includes(gone), false, gone)
@@ -242,7 +244,10 @@ test("status does not wait; its details do the counting", async (t) => {
   assert.equal(now.state, "current")
   assert.equal(now.files.indexed, 4)
   assert.equal(now.languages, undefined)
-  assert.equal((await ask("status", { details: true })).languages!.typescript, 3)
+  const detailed = await ask("status", { details: true })
+  assert.equal(detailed.languages!.typescript, 3)
+  assert.equal(detailed.symbols, 6)
+  assert.equal(detailed.files.indexed, 4, "the counts by state stay")
 })
 
 test("what an answer may be missing comes with it", async () => {
@@ -255,8 +260,8 @@ test("what an answer may be missing comes with it", async () => {
   }
   const { ask, raw } = asking({
     files: async () => ({ revision: 1, coverage, files: [], next: null }),
-    inspect: async () => ({ revision: 1, coverage, node: null, candidates: [], source: null }),
-  } as unknown as CodeIndex)
+    inspect: async () => ({ revision: 1, coverage, symbol: null, candidates: [], source: null }),
+  } as unknown as SessionCodeIndex)
   const { notes } = await ask("files")
   assert.match(notes![0]!, /still being built \(1,234 of 6,234 files so far\)/)
   assert.match(notes![1]!, /Changed and not indexed yet.*a\.ts/)
@@ -275,7 +280,7 @@ test("the wait and the call's signal reach the index, and a failure is an error 
         seen.push(options)
         throw new Error("EIO while reading")
       },
-    } as unknown as CodeIndex,
+    } as unknown as SessionCodeIndex,
     { waitMs: 5 }
   )
   const { signal } = new AbortController()

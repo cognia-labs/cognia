@@ -4,7 +4,7 @@ import path from "node:path"
 
 import { prepareSidecarBuildInputs, WEBCLONE_RUNNER } from "./sidecar-build-inputs.mjs"
 
-test("a clean checkout gets the web-clone engine and the grammars before the bundle", () => {
+test("a clean checkout gets the web-clone engine before the bundle", () => {
   const built = new Set()
   const ran = []
   prepareSidecarBuildInputs({
@@ -15,10 +15,7 @@ test("a clean checkout gets the web-clone engine and the grammars before the bun
       if (script.endsWith("build-webclone-sidecar.mjs")) built.add(path.join("/repo", WEBCLONE_RUNNER))
     },
   })
-  assert.deepEqual(ran, [
-    "scripts/build/build-webclone-sidecar.mjs",
-    "scripts/build/copy-codegraph-grammars.mjs",
-  ])
+  assert.deepEqual(ran, ["scripts/build/build-webclone-sidecar.mjs"])
 })
 
 test("a build that may produce nothing names the missing file and the command", () => {

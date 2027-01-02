@@ -133,7 +133,7 @@ Each migration batch appends its moves here (old → new).
 | `dispatch/lsp-resolver-factory.mjs`                                      | `src/services/lsp/lazy-resolver.ts`                                | 6a          |
 | `lsp/detect.mjs` (dead code)                                             | deleted                                                            | 6a          |
 | Root-relative lookups (`../vscode-ext-host`, …)                          | `src/platform/sidecar-paths.ts`                                    | 6a          |
-| `builtin-tools/code/*` (engine, `schema.sql`, `grammars/`, `languages/`) | `src/services/code-graph/*`                                        | 6b          |
+| `builtin-tools/code/*` (engine, `schema.sql`, `grammars/`, `languages/`) | `src/services/code-graph/*`, then `packages/code-index` (ADR-0282) | 6b          |
 | `dispatch/codegraph-resolver-factory.mjs`                                | `src/services/code-graph/lazy-resolver.ts`                         | 6b          |
 | `dispatch/ai-sdk-tools.mjs` (`assertModelSafeToolOutput`)                | `src/policy/pii/tool-output.ts`                                    | 7a          |
 | `builtin-tools/tool-args.mjs`                                            | `src/tools/kernel/args.ts`                                         | 7b          |

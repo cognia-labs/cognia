@@ -17,15 +17,21 @@
 // cover right now. While a repository is indexed for the first time, answers come
 // from what is there and say so.
 
+import {
+  PARTIAL_LANGUAGES,
+  type Answer,
+  type CodeSymbol,
+  type Lookup,
+  type Reached,
+  type Traversal,
+  type Uncertain,
+} from "@cognia/code-index"
 import { z } from "zod"
 
 import { tool, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
-import { coverageNotes, gapsNote } from "../../../services/code-graph/coverage.ts"
-import type { Reached, Traversal, Uncertain } from "../../../services/code-graph/graph.ts"
-import type { CodeIndex, Lookup, Answer } from "../../../services/code-graph/index-service.ts"
-import { PARTIAL_LANGUAGES } from "../../../services/code-graph/languages/index.ts"
-import type { GraphNode } from "../../../services/code-graph/store.ts"
+import type { SessionCodeIndex } from "../../../services/code-graph/lazy-resolver.ts"
+import { coverageNotes, gapsNote } from "../../../services/code-graph/notes.ts"
 
 // Output bounds, so that a widely used symbol or a huge function never dumps
 // unbounded tokens into the model's context.
@@ -36,21 +42,21 @@ const MAX_UNCERTAIN = 8
 
 type Direction = "callers" | "callees" | "impact"
 
-const lines = (node: GraphNode) =>
-  node.end_line > node.start_line ? `${node.start_line}-${node.end_line}` : `${node.start_line}`
+const lines = ({ startLine, endLine }: CodeSymbol) =>
+  endLine > startLine ? `${startLine}-${endLine}` : `${startLine}`
 
 /** A symbol in a list: its id holds the file and the qualified name. */
-const row = (node: GraphNode) => ({ id: node.id, kind: node.kind, lines: lines(node) })
+const row = (symbol: CodeSymbol) => ({ id: symbol.id, kind: symbol.kind, lines: lines(symbol) })
 
 /**
  * One relation: the symbol it led to, and where in the code it is. The place is
  * in the calling symbol's file: the listed one's when looking for callers, that of
  * the symbol it was reached through when looking for callees.
  */
-function relationRow({ node, distance, by, through }: Reached, direction: Direction) {
-  const inFile = (direction === "callees" ? through : node).file_path
+function relationRow({ symbol, distance, by, through }: Reached, direction: Direction) {
+  const inFile = (direction === "callees" ? through : symbol).file
   return {
-    ...row(node),
+    ...row(symbol),
     distance,
     relation: by.kind,
     at: `${inFile}:${by.line}`,
@@ -71,10 +77,10 @@ function uncertainPart({ total, atLeast, samples }: Traversal["uncertain"]) {
       count: total,
       ...(atLeast ? { countIsAtLeast: true } : {}),
       note: "Not in the list: code that may relate to the target by name, where nothing in it settles that. Check these before relying on the list being complete.",
-      samples: samples.map(({ node, site, name, why, candidates }) => ({
+      samples: samples.map(({ symbol, site, name, why, candidates }) => ({
         name,
-        at: `${node.file_path}:${site.line}`,
-        in: node.id,
+        at: `${symbol.file}:${site.line}`,
+        in: symbol.id,
         why: WHY[why],
         ...(candidates.length > 0 ? { candidates: candidates.map((it) => it.id) } : {}),
       })),
@@ -88,7 +94,7 @@ function notesPart(answer: Answer, extra: (string | null)[] = []) {
   return notes.length > 0 ? { notes } : {}
 }
 
-const partialNote = ({ language }: GraphNode): string | null =>
+const partialNote = ({ language }: CodeSymbol): string | null =>
   PARTIAL_LANGUAGES.has(language)
     ? `${language === "rust" ? "Rust" : "Python"} is only partly understood: relations between files are listed where an import settles them, and an empty list is no evidence that there are none.`
     : null
@@ -130,7 +136,10 @@ const TARGET = z
   )
 
 /** Build the code-graph tool set bound to a session's index. */
-export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: number } = {}) {
+export function createCodeGraphTools(
+  index: SessionCodeIndex,
+  { waitMs }: { waitMs?: number } = {}
+) {
   const query = (extra: ToolHandlerExtra | undefined) => ({
     ...(waitMs !== undefined ? { waitMs } : {}),
     ...(extra?.signal ? { signal: extra.signal } : {}),
@@ -149,13 +158,13 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
       depth,
       samples: MAX_UNCERTAIN,
     })
-    const { node, traversal } = answer
-    if (!node || !traversal) return unresolved(target, answer, name)
+    const { symbol, traversal } = answer
+    if (!symbol || !traversal) return unresolved(target, answer, name)
     const { reached, incomplete, uncertain } = traversal
     const shown = reached.slice(0, MAX_ROWS)
     const isCut = incomplete || shown.length < reached.length
     return toolText({
-      target: node.id,
+      target: symbol.id,
       depth,
       count: reached.length,
       ...(incomplete ? { countIsAtLeast: true } : {}),
@@ -170,7 +179,7 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
       ),
       ...uncertainPart(uncertain),
       ...notesPart(answer, [
-        partialNote(node),
+        partialNote(symbol),
         ...(reached.length === 0 ? [gapsNote(answer.coverage)] : []),
       ]),
     })
@@ -198,6 +207,7 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
       async (args) =>
         run("codegraph_status", async () => {
           const { coverage, root, revision, ...status } = await index.status()
+          const counts = args.details ? await index.statistics() : null
           return toolText({
             root,
             state: status.unavailable
@@ -209,7 +219,11 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
                   : "current",
             files: coverage.files,
             ...status,
-            ...(args.details ? await index.statistics() : {}),
+            ...(counts && {
+              symbols: counts.symbols,
+              relations: counts.relations,
+              languages: counts.languages,
+            }),
             ...notesPart({ revision, coverage }, [gapsNote(coverage)]),
           })
         })
@@ -224,18 +238,18 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
             ...query(extra),
             maxChars: MAX_SOURCE_CHARS,
           })
-          const { node, source } = answer
-          if (!node) return unresolved(args.target, answer, "codegraph_node")
+          const { symbol, source } = answer
+          if (!symbol) return unresolved(args.target, answer, "codegraph_node")
           return toolText({
-            ...row(node),
-            name: node.name,
-            qualified_name: node.qualified_name,
-            file: node.file_path,
-            signature: node.signature,
-            docstring: node.docstring,
-            ...(node.visibility ? { visibility: node.visibility } : {}),
-            is_exported: node.is_exported === 1,
-            is_async: node.is_async === 1,
+            ...row(symbol),
+            name: symbol.name,
+            qualified_name: symbol.qualifiedName,
+            file: symbol.file,
+            signature: symbol.signature,
+            docstring: symbol.documentation,
+            ...(symbol.visibility ? { visibility: symbol.visibility } : {}),
+            is_exported: symbol.isExported,
+            is_async: symbol.isAsync,
             ...(source
               ? {
                   source: source.text,
@@ -296,12 +310,10 @@ export function createCodeGraphTools(index: CodeIndex, { waitMs }: { waitMs?: nu
             files: answer.files.map((file) => ({
               path: file.path,
               language: file.language,
-              ...(file.first_node !== null && file.last_node !== null
-                ? { symbols: file.last_node - file.first_node }
-                : {}),
-              ...(file.skipped ? { left_out: file.skipped } : {}),
-              ...(file.errors ? { not_read: JSON.parse(file.errors) as string[] } : {}),
-              ...(file.content_hash === null && !file.skipped ? { not_indexed_yet: true } : {}),
+              ...(file.symbols !== null ? { symbols: file.symbols } : {}),
+              ...(file.leftOut ? { left_out: file.leftOut } : {}),
+              ...(file.unread.length > 0 ? { not_read: file.unread } : {}),
+              ...(file.symbols === null && !file.leftOut ? { not_indexed_yet: true } : {}),
             })),
             ...(answer.next ? { next: answer.next } : {}),
             ...notesPart(answer, [args.only_incomplete ? null : gapsNote(answer.coverage)]),

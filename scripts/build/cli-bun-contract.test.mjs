@@ -74,7 +74,6 @@ test("default Bun release scripts prepare every generated runtime dependency", (
   )
   assert.equal(manifest.scripts["cli:build:binary"], "bun scripts/build/build-cli-bun.mjs")
   assert.match(manifest.scripts["cli:release:prepare"], /sidecar:webclone:build/)
-  assert.match(manifest.scripts["cli:release:prepare"], /copy-codegraph-grammars/)
   assert.match(manifest.scripts["cli:release:prepare"], /sidecar:vscode:build/)
   assert.match(manifest.scripts["cli:release:prepare"], /cli:native-hosts:build/)
   assert.equal(manifest.scripts["precli:build:binary"], "pnpm run cli:release:prepare")
@@ -152,13 +151,10 @@ test("each worker entrypoint exists and names itself by the path the executable 
   const root = path.resolve(import.meta.dirname, "../..")
   assert.ok(CLI_WORKER_ENTRYPOINTS.length > 0)
   for (const file of CLI_WORKER_ENTRYPOINTS) {
-    // The module itself, or the resource lookup beside it, names the path.
+    // The module itself names the path, or this host does for the package it is from.
     const own = path.join(root, file)
-    const resources = path.join(path.dirname(own), "resources.ts")
-    const source = [own, resources]
-      .filter((candidate) => fs.existsSync(candidate))
-      .map((candidate) => fs.readFileSync(candidate, "utf8"))
-      .join("\n")
+    const host = path.join(root, "sidecar/src/services/code-graph/resources.ts")
+    const source = [own, host].map((candidate) => fs.readFileSync(candidate, "utf8")).join("\n")
     assert.match(
       source,
       new RegExp(`COMPILED_WORKER_ENTRY = "\\./${file.replaceAll(".", "\\.")}"`),

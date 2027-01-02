@@ -3,26 +3,26 @@
 - Status: verified on macOS arm64; Linux and Windows open
 - Lane: deep
 - Created: 2026-12-29
-- Updated: 2026-12-29
+- Updated: 2027-01-02
 - Related: ADR-0282 (`docs/content/docs/en/adr/0282-the-code-index-becomes-a-library-others-can-embed.md`), plan `docs/plans/2026-12-29-code-index-library.md` (WP3, WP4, WP5 and CI32). WP1 (CI01–CI03) landed before, in ddde8d462d.
 
 ## Original request
 
 > 开始完整实现，注意先完成不影响其他正在修改文件的修改
 
-The engine was corrected where it is, in `sidecar/src/services/code-graph`. The move to `packages/code-index` (WP2) touches the root manifest, the root lockfile and the workspace file, which other work was changing at the time.
+The engine was corrected where it was, in `sidecar/src/services/code-graph`, and moved to `packages/code-index` afterwards: the move touches the root manifest, the root lockfile and the workspace file, which other work was changing at the time.
 
 ## What changed
 
 - **Targets.** A file's rows describe that file alone. A relation that leaves it is stored as a module, an export name and a path of members, and is followed when a question asks (`graph.ts`). Nothing is chosen by name any more. A relation that cannot be followed is reported apart, with the reason.
 - **Updates.** A question waits only for paths a tool reported or the watcher named. Everything else is compared in the background.
-- **Thread.** The whole index runs in its own thread (`index-worker.ts`): building, committing and answering. Before, only writing did, and a read from a cold disk could hold the session thread for up to 6 s.
+- **Thread.** The whole index runs in its own thread (`threaded-index.ts`): building, committing and answering. Before, only writing did, and a read from a cold disk could hold the session thread for up to 6 s.
 - **Module resolution.** `get-tsconfig` reads the configuration and `enhanced-resolve` finds the file. The plan named `oxc-resolver`; its native file broke the packaged builds and would have had to ship for each platform in four distributions.
 - **Retrieval.** Code hits keep the index's order. Notes say what an answer may be missing. `retrieval_search` takes a `code` filter.
 
 ## Accuracy
 
-`node scripts/eval/benchmarks/code-index-accuracy.mjs`, 3,073 TypeScript files of this repository at `017d1fff4f`, checked against the TypeScript compiler.
+`node packages/code-index/bench/accuracy.mjs`, 3,073 TypeScript files of this repository at `017d1fff4f`, checked against the TypeScript compiler.
 
 | Calls                         |  Total |  Right | Wrong target | Not linked |
 | ----------------------------- | -----: | -----: | -----------: | ---------: |
@@ -39,7 +39,7 @@ The engine was corrected where it is, in `sidecar/src/services/code-graph`. The 
 
 ## Time and memory
 
-`node scripts/eval/benchmarks/code-index-workers.mjs <directory>`, 272 files, median of 3 rounds after one warm-up. Apple M4 Pro, load average about 17. "Held up" is the longest delay of a 5 ms timer in the thread that asks.
+`node packages/code-index/bench/cost.mjs <directory>`, 272 files, median of 3 rounds after one warm-up. Apple M4 Pro, load average about 17. "Held up" is the longest delay of a 5 ms timer in the thread that asks.
 
 | Runtime | Extraction threads | First question | Same question | After a reported edit of 26 files | After an edit only the watcher saw | Held up | Peak memory |
 | ------- | -----------------: | -------------: | ------------: | --------------------------------: | ---------------------------------: | ------: | ----------: |
@@ -60,28 +60,39 @@ The engine was corrected where it is, in `sidecar/src/services/code-graph`. The 
 - **Cost.** Both bindings built the index of the 272 files in turn, 8 rounds each: 1,179 ms of CPU time with `better-sqlite3`, 1,204 ms with `node:sqlite`. A lookup by key went from about 2 to 3.4 µs.
 - **A trap.** `run()` in `node:sqlite` also reads the last inserted row's number and throws when a JavaScript number cannot hold it. Deleting from an FTS5 table leaves such a number, so indexing a changed file again failed. Statements that write now read numbers as `BigInt`. `store.test.ts` fails without that.
 - **Compiled executable.** A Bun 1.4.5 executable of the same engine and worker entries, run outside the repository with an empty environment, built an index in its own thread and answered from an edit.
-- **Left.** `cli/package.json` still declares `better-sqlite3` as an optional dependency, and the root workspace file still allows its build. Nothing loads it. Both go with the root lockfile.
+- **Gone.** The dependency left the CLI, the workspace file and both lockfiles with the move below.
+
+## The package
+
+The engine is `packages/code-index`. What is Cognia's stayed in `sidecar/src/services/code-graph`: which directory is the root, the sandbox, protected paths, one index per repository and process, and the wording of notes.
+
+- **Accuracy.** Same result for every row of the table above.
+- **Protected paths.** The engine no longer knows them. The host turns its list into ignore rules and passes them as `exclude`. A test has git apply these rules to the same files as `isSecretPath` and compares. A root that is itself protected is now refused; before, it gave an empty index.
+- **Letter case.** Ignore rules compare names as the file system does. Before, they ignored case on Linux too.
+- **Defects found by running the built package.** The bundler had cut `node:sqlite` to `sqlite`, which does not exist. And a process that awaited `close()` and had nothing else to do ended before it settled, with exit code 13. Both are fixed; the second has a test.
+- **First build on Bun.** Measured again after the move, a first build of the 272 files took 5 to 12 s on Bun and 1.2 s on Node, with the same CPU time and with the engine before the move as well. The process was waiting for files to open: security software on this machine looks at each one, and `realpathSync`, which Bun implements by opening the file, was called for every file. Links are now found with `lstat`, and up to 8 files are read ahead of the one being parsed. In alternating runs Bun went from 6.4, 6.7 and 5.1 s to 3.6, 2.2 and 2.2 s; Node stayed at 1.1 to 1.2 s.
+- **Compiled executable.** A Bun 1.4.5 executable of the sidecar's probe and the package's worker entry, run outside the repository, answered in its own thread. Without the grammars beside it, it names the missing file. The release check asks the same probe, which used to check only the parser.
 
 ## Audit items
 
 | Items            | Result                                                                                                                                                     | Shown by                                                          |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | CI04–CI08, CI26  | Fixed. Imports, aliases, re-exports, scopes and types decide the target; calls, renders, references, types, bases, imports and exports are kept apart      | `graph.test.ts`, `extract-typescript.test.ts`, accuracy benchmark |
-| CI09, CI11, CI30 | Fixed. Uncertain relations, files not up to date, files left out and files read in part are part of every answer                                           | `tools.test.ts`, `coverage.test.ts`, `code-search.test.ts`        |
+| CI09, CI11, CI30 | Fixed. Uncertain relations, files not up to date, files left out and files read in part are part of every answer                                           | `tools.test.ts`, `notes.test.ts`, `code-search.test.ts`           |
 | CI10             | Fixed. The index's order is kept; other domains are fused by rank                                                                                          | `code-domain.test.ts`, `search.test.ts`                           |
 | CI12             | Fixed. A grammar that does not load is not recorded as a result                                                                                            | `index-writer.test.ts`                                            |
 | CI13, CI14, CI16 | Fixed. With nothing reported, a question reads no file and lists no directory; a new file changes no other file's rows                                     | `index-service.test.ts`, `index-writer.test.ts`                   |
 | CI15             | Fixed. A build under way answers from what is there and says so                                                                                            | `index-service.test.ts`                                           |
 | CI17             | Fixed. Status counts files only; the file list has pages                                                                                                   | `tools.test.ts`, `store.test.ts`                                  |
-| CI18             | Fixed. Candidates and snippets are made in the index's thread, and candidates are looked up as they are needed                                             | `index-worker.test.ts`, `search.test.ts`                          |
+| CI18             | Fixed. Candidates and snippets are made in the index's thread, and candidates are looked up as they are needed                                             | `threaded-index.test.ts`, `search.test.ts`                        |
 | CI19, CI20       | Fixed. A replaced index file is noticed on both sides; one question sees one state                                                                         | `index-service.test.ts`, `store.test.ts`                          |
 | CI21             | Fixed. A watcher that ends makes the next question compare again                                                                                           | `index-service.test.ts`, `watcher.test.ts`                        |
 | CI22–CI24        | Fixed. Recovered syntax marks the file, arrow functions keep their documentation and modifiers, places have columns                                        | `extractor.test.ts`, `extract-typescript.test.ts`                 |
 | CI27             | Fixed. Ignore files count as git counts them; links and credentials are never read                                                                         | `source-files.test.ts`                                            |
 | CI28, CI29, CI31 | Fixed. Words inside Chinese text and identifiers are found, a long section answers with the part that matched, an error of the full-text index is an error | `search-text.test.ts`, `code-search.test.ts`                      |
-| CI32             | Fixed. The benchmark takes its files from git and measures the index as a host uses it, with thread and watcher                                            | `code-index-workers.test.mjs`                                     |
+| CI32             | Fixed. The benchmark takes its files from git and measures the index as a host uses it, with thread and watcher                                            | `bench/cost.test.mjs`                                             |
 | CI33             | Fixed. Default, on, off, no directory and each host are tested; the default stays off                                                                      | `code-domain.test.ts`                                             |
-| CI34             | Fixed. A cancelled search stops waiting and working; a shared build goes on                                                                                | `index-worker.test.ts`, `code-search-backend.test.ts`             |
+| CI34             | Fixed. A cancelled search stops waiting and working; a shared build goes on                                                                                | `threaded-index.test.ts`, `code-search-backend.test.ts`           |
 | CI35             | Fixed. Two first builds run at a time; indexes over the limit close when their work ends                                                                   | `code-search.test.ts`                                             |
 | CI37             | Fixed. `retrieval_search` limits code by path, language, kind and tests before hits are chosen                                                             | `agent-tools.test.ts`, `store.test.ts`                            |
 | CI25             | Out of scope. Python and Rust are marked as partly followed, and an empty relation list in them says so                                                    | `tools.test.ts`                                                   |

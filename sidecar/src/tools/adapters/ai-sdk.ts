@@ -69,7 +69,7 @@ import type { PermissionSendOptions } from "../../policy/permission/ladder.ts"
 import type { DoomLoopGuard } from "../../policy/doom-loop.ts"
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
 import type { LazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
-import type { CodeIndex } from "../../services/code-graph/index-service.ts"
+import type { SessionCodeIndex } from "../../services/code-graph/lazy-resolver.ts"
 import type { VerificationBudget } from "../../shared/verification-budget.ts"
 import type { WorkerToolAdmission } from "../../policy/fence/admission.ts"
 
@@ -632,7 +632,7 @@ export function buildAiSdkTools({
   pendingApprovals?: Map<string, PendingApproval> | undefined
   pendingPluginToolCalls?: PendingPluginToolCalls | undefined
   lspResolver?: LazyLspResolver | null | undefined
-  codeGraphResolver?: CodeIndex | null | undefined
+  codeGraphResolver?: SessionCodeIndex | null | undefined
   readTracker?: ReadTracker | null | undefined
   bgShells?: SessionBgShellRegistry | null | undefined
   hostRpc?: HostRpcCaller | null | undefined

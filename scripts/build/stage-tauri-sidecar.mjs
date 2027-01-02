@@ -18,7 +18,7 @@
  *      `mcp-oauth-helper.mjs`, `mcp-stdio-relay.mjs`) with esbuild, keeping only
  *      native/dynamic-require externals in `node_modules/`.
  *   2. Copies only the minimal runtime closure + target-platform Claude SDK
- *      runtime + `ast-grep` binary + pre-copied code-graph `.wasm` grammars.
+ *      runtime + `ast-grep` binary + the code index with its `.wasm` grammars.
  *   3. Copies only runtime dependencies for `vscode-ext-host` and `webclone`
  *      (zero `typescript` / `@types` devDependencies).
  *   4. Strips sourcemaps, `.d.ts`, debug symbols, C sources, wrong-OS prebuilds,

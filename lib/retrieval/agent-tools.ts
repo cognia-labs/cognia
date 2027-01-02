@@ -126,7 +126,7 @@ const range = {
   charEnd: integer,
 }
 
-/** What the code index knows code as (`sidecar/src/services/code-graph/languages/`). */
+/** What the code index knows code as (`packages/code-index/src/languages/`). */
 export const CODE_LANGUAGES = ["typescript", "javascript", "python", "rust", "markdown"] as const
 export const CODE_KINDS = [
   "function",

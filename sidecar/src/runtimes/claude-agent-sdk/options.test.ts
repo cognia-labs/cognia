@@ -4,13 +4,13 @@ import { captureClaudeRuntime } from "../../../test-support/claude-runtime.ts"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { CodeIndex } from "@cognia/code-index"
 import { buildAnthropicOptions, enforceNativeRunAuthority } from "./options.ts"
 import { dispatchAnthropic } from "./index.ts"
 import { buildToolSurface } from "./tool-surface.ts"
 import type { ToolPresentationOptions } from "../../tools/middleware/presentation.ts"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 import { holdIndex, setIndexOpener } from "../../services/code-graph/index-registry.ts"
-import type { IndexService } from "../../services/code-graph/index-service.ts"
 import { makeLazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
 import { createLspResolver } from "../../services/lsp/resolver.ts"
 import { withProcessSandbox } from "../../platform/process/exec.ts"
@@ -1204,9 +1204,9 @@ test("an edit by Claude's own tools reaches the open code indexes, while Code Gr
       ({
         root,
         watch() {},
-        dispose() {},
+        close: async () => undefined,
         reportChanges: (paths: readonly string[]) => void reported.push(...paths),
-      }) as unknown as IndexService
+      }) as unknown as CodeIndex
   )
   const hold = holdIndex(cwd)
   try {

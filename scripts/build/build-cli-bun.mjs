@@ -1,4 +1,5 @@
 import { listPackagedFiles } from "./verify-agent-host-package.mjs"
+import { stageGrammars } from "./lib/bundle-sidecar.mjs"
 import { stageAstGrep } from "./lib/stage-ast-grep.mjs"
 import { createWebcloneBundlePlugin } from "./lib/webclone-bundle-plugin.mjs"
 // Build the standalone Cognia CLI release executable with Bun 1.4.
@@ -391,11 +392,7 @@ for (const variant of variants) {
     path.join(root, "sidecar/node_modules/web-tree-sitter/tree-sitter.wasm"),
     path.join(layoutRoot, "tree-sitter.wasm")
   )
-  fs.cpSync(
-    path.join(root, "sidecar/src/services/code-graph/grammars"),
-    path.join(layoutRoot, "grammars"),
-    { recursive: true }
-  )
+  stageGrammars(path.join(layoutRoot, "grammars"))
 
   const nativeArtifacts = nativeHosts.map((helper) => path.join(layoutRoot, helper.name))
   let packagedClaude

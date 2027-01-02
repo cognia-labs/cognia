@@ -1054,7 +1054,7 @@ test("browser builds use one plugin lease and reserve native producers for deskt
     assert.doesNotMatch(pre, /sidecar|native-agent|codegraph|stage-browser|stage-plugin|ensure-cognia-cli/)
     assert.match(pre, /monaco.*artifact-runtime.*ocr/)
     assert.match(scripts[mode], /with-plugin-artifacts/)
-    assert.match(scripts["desktop:prepare:" + mode], /build-native-agent-bridges.*copy-codegraph.*sidecar.*stage-browser/)
+    assert.match(scripts["desktop:prepare:" + mode], /build-native-agent-bridges.*sidecar.*stage-browser/)
   }
   assert.equal(scripts["dev:webpack"], "pnpm run dev --webpack")
   // The analyzer plugin cannot read the stats of Rspack.

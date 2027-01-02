@@ -1,0 +1,35 @@
+{
+  "name": "@cognia/code-index",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An embeddable index of a repository's code: search over symbols and Markdown sections, and callers, callees and impact followed by import, scope and written-down type. Runs in a thread of its own, keeps itself current, and says what an answer may be missing (ADR-0282).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "cognia-source": "./src/index.ts",
+      "types": "./src/index.ts",
+      "node": "./dist/index.js",
+      "default": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "enhanced-resolve": "5.26.1",
+    "get-tsconfig": "4.14.3",
+    "ignore": "7.0.14",
+    "mdast-util-from-markdown": "2.1.0",
+    "web-tree-sitter": "0.25.10"
+  },
+  "devDependencies": {
+    "tree-sitter-wasms": "0.1.13"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "node --test \"src/**/*.test.ts\" \"bench/**/*.test.mjs\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

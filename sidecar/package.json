@@ -37,6 +37,7 @@
     "@cognia/content-safety": "link:../packages/content-safety",
     "@cognia/redact": "link:../packages/redact",
     "@cognia/hooks-kernel": "link:../packages/hooks-kernel",
+    "@cognia/code-index": "link:../packages/code-index",
     "@langfuse/core": "5.14.0",
     "@langfuse/otel": "5.11.1",
     "@langfuse/vercel-ai-sdk": "5.11.1",
@@ -50,11 +51,7 @@
     "@opentelemetry/sdk-trace-base": "^2.11.0",
     "ai": "7.1.7",
     "diff": "^9.0.0",
-    "enhanced-resolve": "5.26.1",
     "fast-glob": "^3.3.3",
-    "get-tsconfig": "4.14.3",
-    "ignore": "7.0.5",
-    "mdast-util-from-markdown": "2.1.0",
     "pdfjs-dist": "^6.5.438",
     "unbash": "4.0.11",
     "undici": "^8.11.2",
@@ -63,7 +60,6 @@
   "optionalDependencies": {
     "@ast-grep/cli": "^0.45.3",
     "node-pty": "^1.1.0",
-    "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "^0.25.10"
   },
   "devDependencies": {

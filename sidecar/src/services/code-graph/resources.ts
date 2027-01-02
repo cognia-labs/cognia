@@ -1,7 +1,7 @@
-// Where the index finds what it cannot import: its thread's entry and
-// the grammar files.
+// Where this host put what the index opens by path: its thread's entry and the
+// grammar files.
 //
-// Run from source, both sit beside this module. A bundle moves this code into
+// Run from source, the index finds both by itself. A bundle moves its code into
 // another file, where `import.meta.url` names the whole host, so the build that
 // bundles it also stages a resource directory and names it here through
 // `__COGNIA_CODE_INDEX_DIR__` (scripts/build/lib/bundle-sidecar.mjs). A compiled
@@ -11,11 +11,13 @@
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import type { ResourceLocations } from "@cognia/code-index"
+
 /** The staged directory, relative to the bundle that holds this module. */
 declare const __COGNIA_CODE_INDEX_DIR__: string | undefined
 
 /** Where a compiled executable embeds the index's thread: its path from the repository root. */
-export const COMPILED_WORKER_ENTRY = "./sidecar/src/services/code-graph/index-worker.ts"
+export const COMPILED_WORKER_ENTRY = "./packages/code-index/src/worker.ts"
 
 /** The thread's file name in a staged resource directory. */
 export const STAGED_WORKER_FILE = "worker.mjs"
@@ -48,15 +50,22 @@ export function stagedResourceDir(
   return relative === undefined ? null : fileURLToPath(new URL(relative, moduleUrl))
 }
 
-/** What `new Worker` is given to start the index's thread; `sourceModule` is its own URL from source. */
-export function indexWorkerEntry(
-  sourceModule: string,
-  {
-    standalone = standaloneResourceDir(),
-    staged = stagedResourceDir(),
-  }: { standalone?: string | null; staged?: string | null } = {}
-): string | URL {
-  if (standalone) return COMPILED_WORKER_ENTRY
-  if (staged) return path.join(staged, STAGED_WORKER_FILE)
-  return new URL(sourceModule)
+/** What the index is told; nothing when it finds its files itself. */
+export function hostResources({
+  standalone = standaloneResourceDir(),
+  staged = stagedResourceDir(),
+}: { standalone?: string | null; staged?: string | null } = {}): ResourceLocations {
+  if (standalone)
+    return {
+      worker: COMPILED_WORKER_ENTRY,
+      grammars: path.join(standalone, "grammars"),
+      treeSitter: path.join(standalone, "tree-sitter.wasm"),
+    }
+  // web-tree-sitter is installed beside a staged host and finds its own runtime.
+  if (staged)
+    return {
+      worker: path.join(staged, STAGED_WORKER_FILE),
+      grammars: path.join(staged, "grammars"),
+    }
+  return {}
 }

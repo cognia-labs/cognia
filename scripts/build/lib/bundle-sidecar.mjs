@@ -8,7 +8,8 @@ import path from "node:path"
 
 import * as esbuild from "esbuild"
 
-import { grammarAssets } from "../../../sidecar/src/services/code-graph/languages/index.ts"
+import { GRAMMAR_KEYS, grammarFile } from "../../../packages/code-index/src/languages/index.ts"
+import { grammarsDirectory } from "../../../packages/code-index/src/resources.ts"
 import { sidecarVersionDefines } from "./sidecar-version-info.mjs"
 import { createWebcloneBundlePlugin } from "./webclone-bundle-plugin.mjs"
 
@@ -28,7 +29,7 @@ const ASSET_LOADERS = {
 /**
  * Tells bundled code where `stageCodeIndex` put the index's worker and
  * grammars, relative to the bundle (`src/services/code-graph/resources.ts`).
- * Without it a bundle would start its writer from its own file, the whole host.
+ * Without it a bundle would look for both beside itself, where they are not.
  */
 export const CODE_INDEX_DEFINE = { __COGNIA_CODE_INDEX_DIR__: JSON.stringify("./code-index/") }
 
@@ -107,17 +108,12 @@ export async function stageWebcloneRunner({ root, outDir }) {
   })
 }
 
-/** The grammars the index loads: what `copy-codegraph-grammars.mjs` staged, else the installed package. */
-function grammarFiles(root) {
-  const dirs = [
-    path.join(root, "sidecar/src/services/code-graph/grammars"),
-    path.join(root, "sidecar/node_modules/tree-sitter-wasms/out"),
-  ]
-  return grammarAssets().map((file) => {
-    const found = dirs.map((dir) => path.join(dir, file)).find((candidate) => fs.existsSync(candidate))
-    if (!found) throw new Error(`missing grammar ${file}, run node scripts/build/copy-codegraph-grammars.mjs`)
-    return found
-  })
+/** Copy the grammars the index loads, 5.8 MB of the 49 MB package they come in, into `outDir`. */
+export function stageGrammars(outDir) {
+  fs.mkdirSync(outDir, { recursive: true })
+  for (const file of GRAMMAR_KEYS.map(grammarFile)) {
+    fs.copyFileSync(path.join(grammarsDirectory(), file), path.join(outDir, file))
+  }
 }
 
 /**
@@ -128,24 +124,20 @@ function grammarFiles(root) {
  * `web-tree-sitter` stays an import, so `outDir` needs it in its node_modules.
  */
 export async function stageCodeIndex({ root, outDir, external }) {
-  const source = path.join(root, "sidecar/src/services/code-graph")
   const target = path.join(outDir, "code-index")
   fs.rmSync(target, { recursive: true, force: true })
-  fs.mkdirSync(path.join(target, "grammars"), { recursive: true })
   await esbuild.build({
     ...bundleOptions({ root, external }),
     define: { ...sidecarVersionDefines(root), __COGNIA_CODE_INDEX_DIR__: JSON.stringify("./") },
     entryPoints: {
-      index: path.join(source, "index.ts"),
-      worker: path.join(source, "index-worker.ts"),
+      index: path.join(root, "sidecar/src/services/code-graph/index.ts"),
+      worker: path.join(root, "packages/code-index/src/worker.ts"),
     },
     outdir: target,
     outExtension: { ".js": ".mjs" },
     // Both entries hold the index; the shared code lands in a chunk beside them.
     splitting: true,
   })
-  for (const file of grammarFiles(root)) {
-    fs.copyFileSync(file, path.join(target, "grammars", path.basename(file)))
-  }
+  stageGrammars(path.join(target, "grammars"))
   return target
 }

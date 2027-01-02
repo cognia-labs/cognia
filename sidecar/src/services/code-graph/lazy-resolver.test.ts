@@ -214,3 +214,19 @@ test("resolveCodeGraphIndexRoot: repo root unsandboxed, the session directory un
     await fsp.rm(parent, { recursive: true, force: true })
   }
 })
+
+test("a root that is itself a protected credential path is refused", async () => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-secret-root-"))
+  const cwd = path.join(home, ".aws", "scripts")
+  await fsp.mkdir(cwd, { recursive: true })
+  await fsp.writeFile(path.join(cwd, "package.json"), "{}")
+  try {
+    assert.throws(() => resolveCodeGraphIndexRoot(cwd), /protected credential directory/)
+    assert.throws(
+      () => resolveCodeGraphIndexRoot(cwd, { writableRoots: [cwd] }),
+      /protected credential directory/
+    )
+  } finally {
+    await fsp.rm(home, { recursive: true, force: true })
+  }
+})

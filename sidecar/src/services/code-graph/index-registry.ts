@@ -1,40 +1,49 @@
-// One index service per repository per process.
+// One index per repository per process.
 //
 // Code search (`code-search.ts`) and every agent session's `codegraph_*` tools
 // (`lazy-resolver.ts`) ask for a repository's index here, so a process builds
 // and watches each repository once however many sessions use it: concurrent
 // updates share the service's one update in flight. The service stays open while
-// anyone holds it and is disposed when the last holder lets go. Across
-// processes, the writer's lease keeps it to one build (`index-writer.ts`).
+// anyone holds it and is closed when the last holder lets go. Across processes,
+// the index sees to it that one of them writes at a time.
 
 import fs from "node:fs"
 import path from "node:path"
 
-import type { IndexService } from "./index-service.ts"
-import { createThreadedIndex } from "./index-worker.ts"
+import { openIndex, type CodeIndex } from "@cognia/code-index"
+
+import { secretPathPatterns } from "../../platform/fs/secret-paths.ts"
+import { hostResources } from "./resources.ts"
+
+/** Where a repository keeps its index. */
+export const databaseOf = (root: string): string => path.join(root, ".cognia", "codegraph.db")
 
 /** A claim on a repository's index; `release` once, when done with it. */
 export interface IndexHold {
-  readonly service: IndexService
+  readonly service: CodeIndex
   release(): void
 }
 
 interface Entry {
-  service: IndexService
+  service: CodeIndex
   holders: number
 }
 
 const entries = new Map<string, Entry>()
 
 /** How a repository's index is opened; tests swap it. */
-let openIndex = (root: string): IndexService => createThreadedIndex({ root })
+let openFor = (root: string): CodeIndex =>
+  openIndex({
+    root,
+    database: databaseOf(root),
+    exclude: secretPathPatterns(root),
+    resources: hostResources(),
+  })
 
 /** Replace how indexes are opened (tests only); returns the previous opener. */
-export function setIndexOpener(
-  opener: (root: string) => IndexService
-): (root: string) => IndexService {
-  const previous = openIndex
-  openIndex = opener
+export function setIndexOpener(opener: (root: string) => CodeIndex): (root: string) => CodeIndex {
+  const previous = openFor
+  openFor = opener
   return previous
 }
 
@@ -54,7 +63,7 @@ export function holdIndex(root: string, { watch = true }: { watch?: boolean } = 
   let entry = entries.get(key)
   if (!entry) {
     // The first holder's spelling names the index (its root, its file).
-    entry = { service: openIndex(path.resolve(root)), holders: 0 }
+    entry = { service: openFor(path.resolve(root)), holders: 0 }
     entries.set(key, entry)
   }
   entry.holders += 1
@@ -70,11 +79,8 @@ export function holdIndex(root: string, { watch = true }: { watch?: boolean } = 
       held.holders -= 1
       if (held.holders > 0 || entries.get(key) !== held) return
       entries.delete(key)
-      try {
-        held.service.dispose()
-      } catch {
-        /* a failed close leaves nothing to retry */
-      }
+      // A failed close leaves nothing to retry.
+      held.service.close().catch(() => undefined)
     },
   }
 }

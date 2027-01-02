@@ -24,14 +24,18 @@ for (const file of [
   "sidecar/src/tools/builtin/webclone/f.test.ts",
   "sidecar/node_modules/pkg/g.test.mjs",
   "sidecar/builtin-tools/node_modules/h.test.mjs",
+  "packages/code-index/src/i.test.ts",
+  "packages/code-index/node_modules/pkg/j.test.mjs",
+  "packages/other/k.test.ts",
   "lib/outside.test.mjs",
 ]) {
   mkdirSync(join(root, dirname(file)), { recursive: true })
   writeFileSync(join(root, file), "")
 }
 
-test("discovers the sidecar's own unit suites, .mjs and .ts, sorted", () => {
+test("discovers the unit suites of the sidecar and its code index, .mjs and .ts, sorted", () => {
   assert.deepEqual(discoverSidecarSuites({ root }), [
+    "packages/code-index/src/i.test.ts",
     "sidecar/a.test.mjs",
     "sidecar/src/tools/builtin/webclone/f.test.ts",
     "sidecar/x/b.test.ts",

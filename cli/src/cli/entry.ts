@@ -63,12 +63,10 @@ async function boot(): Promise<number> {
     return probe.status ?? 1
   }
   if (role === "codegraph-probe") {
-    const { getParser } = await import("../../../sidecar/src/services/code-graph/parser.ts")
-    const parser = await getParser("typescript")
-    const tree = parser.parse("const answer: number = 42")
-    const ok = Boolean(tree.rootNode?.namedChildren?.length)
-    process.stdout.write(`${JSON.stringify({ ok })}\n`)
-    return ok ? 0 : 1
+    const { probeCodeIndex } = await import("../../../sidecar/src/services/code-graph/probe.ts")
+    const problem = await probeCodeIndex()
+    process.stdout.write(`${JSON.stringify({ ok: !problem, ...(problem ? { problem } : {}) })}\n`)
+    return problem ? 1 : 0
   }
 
   // Public CLI only: `run … | head` closes stdout mid-stream, and an unhandled

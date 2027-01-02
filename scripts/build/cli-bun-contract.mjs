@@ -37,7 +37,7 @@ const TARGETS = Object.freeze({
  * that path. The code that starts it names the path (`COMPILED_WORKER_ENTRY`).
  */
 export const CLI_WORKER_ENTRYPOINTS = Object.freeze([
-  "sidecar/src/services/code-graph/index-worker.ts",
+  "packages/code-index/src/worker.ts",
   "sidecar/src/tools/builtin/file-extras/file-diff.ts",
 ])
 

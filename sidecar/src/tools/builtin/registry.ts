@@ -38,7 +38,7 @@ import type { BackgroundDelivery } from "../state/background-shells.ts"
 import type { BashSpillStore } from "../state/bash-spill.ts"
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
 import type { LazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
-import type { CodeIndex } from "../../services/code-graph/index-service.ts"
+import type { SessionCodeIndex } from "../../services/code-graph/lazy-resolver.ts"
 import type { VerificationBudget } from "../../shared/verification-budget.ts"
 
 /** What `collectCogniaToolDefs` assembles a session's built-in surface from. */
@@ -50,7 +50,7 @@ export interface CollectToolDefsOptions extends ToolPresentationOptions {
   /** Category toggles by id (`git`, `coreFiles`, …). */
   enabled?: Readonly<Record<string, boolean | undefined>> | null | undefined
   lspResolver?: LazyLspResolver | null | undefined
-  codeGraphResolver?: CodeIndex | null | undefined
+  codeGraphResolver?: SessionCodeIndex | null | undefined
   readTracker?: ReadTracker | null | undefined
   taskStore?: SessionTaskStore | undefined
   cwd?: string | undefined

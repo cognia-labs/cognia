@@ -519,8 +519,8 @@ jobs:
         run: xcrun notarytool store-credentials cognia-host --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
       - name: Prepare built-in plugins before compiling the host
         run: node scripts/build/stage-plugin-artifacts.mjs
-      # webclone, the code-graph grammars, the VS Code extension host and the
-      # native helpers the brain layout copies in.
+      # webclone, the VS Code extension host and the native helpers the brain
+      # layout copies in.
       - run: pnpm cli:release:prepare
       - name: Require signed update catalog trust root for host archive
         env:

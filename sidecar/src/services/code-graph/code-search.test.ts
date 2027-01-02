@@ -4,7 +4,9 @@ import fs from "node:fs"
 import fsp from "node:fs/promises"
 import path from "node:path"
 
-import { tmpRepo as emptyRepo, type Files } from "../../../test-support/code-index.ts"
+import type { CodeIndex } from "@cognia/code-index"
+
+import { tmpRepo as emptyRepo, type Files } from "../../../test-support/tmp-repo.ts"
 import {
   CODE_SEARCH_MAX_LIMIT,
   CODE_SNIPPET_MAX_CHARS,
@@ -16,7 +18,6 @@ import {
   type CodeSearchRequest,
 } from "./code-search.ts"
 import { heldIndexes, holdIndex, setIndexOpener } from "./index-registry.ts"
-import type { IndexService } from "./index-service.ts"
 
 after(() => closeCodeSearchIndexes())
 
@@ -231,9 +232,9 @@ test("a nested sandboxed session indexes only its own directory", async (t) => {
 // ---- which indexes stay open ----
 
 interface Fake {
-  service: IndexService
+  service: CodeIndex
   busy: boolean
-  disposed: number
+  closed: number
   signals: (AbortSignal | undefined)[]
 }
 
@@ -246,12 +247,12 @@ const CURRENT = {
 }
 
 /** Open fakes instead of indexes until the test ends. */
-function fakes(t: TestContext, over: Partial<IndexService> = {}): Map<string, Fake> {
+function fakes(t: TestContext, over: Partial<CodeIndex> = {}): Map<string, Fake> {
   const opened = new Map<string, Fake>()
   const previous = setIndexOpener((root) => {
     const fake: Fake = {
       busy: false,
-      disposed: 0,
+      closed: 0,
       signals: [],
       service: {
         root,
@@ -262,9 +263,9 @@ function fakes(t: TestContext, over: Partial<IndexService> = {}): Map<string, Fa
         },
         isBusy: () => fake.busy,
         watch: () => undefined,
-        dispose: () => void (fake.disposed += 1),
+        close: async () => void (fake.closed += 1),
         ...over,
-      } as unknown as IndexService,
+      } as unknown as CodeIndex,
     }
     opened.set(root, fake)
     return fake.service
@@ -286,13 +287,13 @@ test("an index that fails answers with a fixed reason, never the fault's own tex
     status: "unavailable",
     reason: INDEX_BUILD_FAILED,
   })
-  assert.equal([...building.values()][0]!.disposed, 1, "the next search opens it again")
+  assert.equal([...building.values()][0]!.closed, 1, "the next search opens it again")
   const searching = fakes(t, { search: fault })
   assert.deepEqual(await searchCode({ cwd: root, query: "a" }), {
     status: "unavailable",
     reason: INDEX_SEARCH_FAILED,
   })
-  assert.equal([...searching.values()][0]!.disposed, 0)
+  assert.equal([...searching.values()][0]!.closed, 0)
 })
 
 test("a search that is called off throws, and passes the signal on", async (t) => {
@@ -306,7 +307,7 @@ test("a search that is called off throws, and passes the signal on", async (t) =
   })
   await assert.rejects(searchCode({ cwd: root, query: "a" }, abort.signal), /called off/)
   await assert.rejects(searchCode({ cwd: root, query: "a" }, abort.signal), /called off/)
-  assert.equal([...opened.values()][0]!.disposed, 0, "others may be using it")
+  assert.equal([...opened.values()][0]!.closed, 0, "others may be using it")
 })
 
 test("a search waits for its index as long as it is told to", async (t) => {
@@ -328,15 +329,15 @@ test("the oldest indexes over the limit go, but none that is at work", async (t)
   await search({ cwd: roots[0]!, query: "a" })
   opened.get(roots[0]!)!.busy = true
   for (const root of roots.slice(1)) await search({ cwd: root, query: "a" })
-  const disposed = () => roots.map((root) => opened.get(root)!.disposed)
-  assert.deepEqual(disposed(), [0, 1, 1, 0, 0, 0], "the first is still being built")
+  const closed = () => roots.map((root) => opened.get(root)!.closed)
+  assert.deepEqual(closed(), [0, 1, 1, 0, 0, 0], "the first is still being built")
 
   // Ten minutes pass while it still builds, then ten more once it is built.
   mock.timers.tick(10 * 60_000)
-  assert.deepEqual(disposed(), [0, 1, 1, 1, 1, 1])
+  assert.deepEqual(closed(), [0, 1, 1, 1, 1, 1])
   opened.get(roots[0]!)!.busy = false
   mock.timers.tick(10 * 60_000)
-  assert.deepEqual(disposed(), [1, 1, 1, 1, 1, 1])
+  assert.deepEqual(closed(), [1, 1, 1, 1, 1, 1])
 })
 
 test("an index that kept the number over the limit goes soon after its work is done", async (t) => {
@@ -348,11 +349,11 @@ test("an index that kept the number over the limit goes soon after its work is d
     await search({ cwd: root, query: "a" })
     opened.get(root)!.busy = true
   }
-  const disposed = () => [...opened.values()].reduce((sum, fake) => sum + fake.disposed, 0)
-  assert.equal(disposed(), 0)
+  const closed = () => [...opened.values()].reduce((sum, fake) => sum + fake.closed, 0)
+  assert.equal(closed(), 0)
   for (const fake of opened.values()) fake.busy = false
   mock.timers.tick(5_000)
-  assert.equal(disposed(), 1)
+  assert.equal(closed(), 1)
 })
 
 test("a search shares the index a session already holds, and leaves it open for the session", async (t) => {
@@ -362,9 +363,9 @@ test("a search shares the index a session already holds, and leaves it open for 
   await search({ cwd: root, query: "a" })
   assert.equal(opened.size, 1)
   closeCodeSearchIndexes()
-  assert.equal(opened.get(root)!.disposed, 0, "the session still holds it")
+  assert.equal(opened.get(root)!.closed, 0, "the session still holds it")
   assert.deepEqual([...heldIndexes().values()], [1])
   session.release()
-  assert.equal(opened.get(root)!.disposed, 1)
+  assert.equal(opened.get(root)!.closed, 1)
   assert.equal(heldIndexes().size, 0)
 })

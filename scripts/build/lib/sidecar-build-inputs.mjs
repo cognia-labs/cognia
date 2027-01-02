@@ -3,14 +3,14 @@ import fs from "node:fs"
 import path from "node:path"
 
 /**
- * Generated sidecar files the CLI bundle is made from. None is committed, so a
- * clean checkout has to produce them before esbuild can resolve the entry.
+ * The generated sidecar file the CLI bundle is made from. It is not committed, so a
+ * clean checkout has to produce it before esbuild can resolve the entry.
  */
 export const WEBCLONE_RUNNER = "sidecar/webclone/dist/runner.js"
-const PRODUCERS = ["scripts/build/build-webclone-sidecar.mjs", "scripts/build/copy-codegraph-grammars.mjs"]
+const PRODUCER = "scripts/build/build-webclone-sidecar.mjs"
 
 /**
- * Produce them, or with `buildNothing` only say which one is missing: a build
+ * Produce it, or with `buildNothing` only say that it is missing: a build
  * on a stale leftover must not hide that a clean checkout would fail.
  */
 export function prepareSidecarBuildInputs({
@@ -19,7 +19,7 @@ export function prepareSidecarBuildInputs({
   exists = fs.existsSync,
   run = (script) => execFileSync(process.execPath, [script], { cwd: root, stdio: "inherit" }),
 }) {
-  if (!buildNothing) for (const script of PRODUCERS) run(path.join(root, script))
+  if (!buildNothing) run(path.join(root, PRODUCER))
   if (!exists(path.join(root, WEBCLONE_RUNNER))) {
     throw new Error(`build-cli: missing ${WEBCLONE_RUNNER}, run pnpm sidecar:webclone:build`)
   }

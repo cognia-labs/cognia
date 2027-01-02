@@ -60,6 +60,26 @@ const SECRET_SEGMENT_PAIRS: readonly (readonly [string, string])[] = [
 ]
 
 /**
+ * The protected paths below `root` as `.gitignore` patterns, for readers that walk a
+ * tree by such rules. What `root` itself is, its caller checks with {@link isSecretPath}.
+ */
+export function secretPathPatterns(root: string): string[] {
+  const pairs = [
+    ...[...SECRET_DIR_SEGMENTS].filter((name) => name.includes("/")).map((name) => name.split("/")),
+    ...SECRET_SEGMENT_PAIRS,
+  ]
+  const last = segmentsOf(root).at(-1)
+  return [
+    // Files only: a directory may have such a name.
+    ...[...SECRET_FILE_NAMES].flatMap((name) => [name, `!${name}/`]),
+    ...[...SECRET_DIR_SEGMENTS].filter((name) => !name.includes("/")),
+    ...pairs.map((names) => `**/${names.join("/")}`),
+    // A pair can begin with the root's own name.
+    ...pairs.filter(([first]) => first === last).map(([, second]) => `/${second}`),
+  ]
+}
+
+/**
  * Case-fold on the platforms with case-insensitive filesystems. macOS was
  * missing, so a first write to `~/.AWS/credentials` on a machine with no
  * existing `~/.aws` slipped past (an existing path is normally saved by

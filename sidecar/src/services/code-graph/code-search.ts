@@ -20,12 +20,17 @@
 // missing (a first build under way, files changed a moment ago, files the parser
 // could not read) comes as `notes`, so that no hits is not taken for no such code.
 
-import { coverageNotes, gapsNote, type Coverage } from "./coverage.ts"
+import {
+  IndexUnavailableError,
+  type Coverage,
+  type MatchKind,
+  type SearchFilter,
+  type SearchHit,
+} from "@cognia/code-index"
+
 import { holdIndex, type IndexHold } from "./index-registry.ts"
-import type { SearchHit } from "./index-service.ts"
 import { resolveCodeGraphIndexRoot, type CodeGraphSandboxScope } from "./lazy-resolver.ts"
-import type { MatchKind } from "./search.ts"
-import { CodeGraphUnavailableError, type SearchFilter } from "./store.ts"
+import { coverageNotes, gapsNote } from "./notes.ts"
 
 /** The most hits one search returns. */
 export const CODE_SEARCH_MAX_LIMIT = 50
@@ -179,18 +184,18 @@ const NO_WORDS: Coverage = {
   failure: null,
 }
 
-function hitOf({ node, match, hash, source }: SearchHit): CodeSearchHit {
+function hitOf({ symbol, match, contentHash, source }: SearchHit): CodeSearchHit {
   return {
-    id: node.id,
-    kind: node.kind,
-    name: node.name,
-    qualifiedName: node.qualified_name,
-    file: node.file_path,
-    language: node.language,
-    startLine: node.start_line,
-    endLine: node.end_line,
-    signature: node.signature,
-    docstring: node.docstring,
+    id: symbol.id,
+    kind: symbol.kind,
+    name: symbol.name,
+    qualifiedName: symbol.qualifiedName,
+    file: symbol.file,
+    language: symbol.language,
+    startLine: symbol.startLine,
+    endLine: symbol.endLine,
+    signature: symbol.signature,
+    docstring: symbol.documentation,
     match,
     snippet: source.text,
     snippetStartLine: source.startLine,
@@ -198,7 +203,7 @@ function hitOf({ node, match, hash, source }: SearchHit): CodeSearchHit {
     startOffset: source.startOffset,
     endOffset: source.endOffset,
     isCut: source.isCut,
-    contentHash: hash,
+    contentHash,
   }
 }
 
@@ -266,7 +271,7 @@ export async function searchCode(
     if (otherwise === INDEX_BUILD_FAILED) close(root, entry)
     return {
       status: "unavailable",
-      reason: error instanceof CodeGraphUnavailableError ? error.message : otherwise,
+      reason: error instanceof IndexUnavailableError ? error.message : otherwise,
     }
   } finally {
     entry.searches -= 1

@@ -7,23 +7,25 @@ import fsp from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
+import type { CodeIndex } from "@cognia/code-index"
+
 import { heldIndexes, holdIndex, reportFileChanges, setIndexOpener } from "./index-registry.ts"
-import type { IndexService } from "./index-service.ts"
 
 /** A service that only counts what the registry does with it. */
 function fake(root: string) {
-  const counts = { watch: 0, dispose: 0 }
+  const counts = { watch: 0, close: 0 }
   const reported: string[] = []
   const service = {
     root,
     watch: () => {
       counts.watch += 1
     },
-    dispose: () => {
-      counts.dispose += 1
+    close: async () => {
+      counts.close += 1
+      throw new Error("a failed close is nobody's concern")
     },
     reportChanges: (paths: readonly string[]) => void reported.push(...paths),
-  } as unknown as IndexService
+  } as unknown as CodeIndex
   return { service, counts, reported }
 }
 
@@ -56,9 +58,9 @@ test(
 
       first.release()
       first.release()
-      assert.equal(opened[0]!.counts.dispose, 0, "a second release of one hold changes nothing")
+      assert.equal(opened[0]!.counts.close, 0, "a second release of one hold changes nothing")
       second.release()
-      assert.equal(opened[0]!.counts.dispose, 1)
+      assert.equal(opened[0]!.counts.close, 1)
       assert.equal(heldIndexes().size, 0)
 
       const again = holdIndex(root)
@@ -104,7 +106,7 @@ test(
       assert.notEqual(ha.service, hb.service)
       assert.equal(opened.length, 2)
       ha.release()
-      assert.equal(opened[1]!.counts.dispose, 0)
+      assert.equal(opened[1]!.counts.close, 0)
       hb.release()
     } finally {
       await fsp.rm(a, { recursive: true, force: true })
@@ -135,3 +137,25 @@ test(
     }
   })
 )
+
+test("the index of a repository is kept in it, and holds no credentials", async () => {
+  const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), "cg-registry-")))
+  await fsp.mkdir(path.join(root, "credentials"))
+  await fsp.writeFile(path.join(root, "credentials/a.ts"), "export const shown = 1\n")
+  await fsp.mkdir(path.join(root, "share/cognia"), { recursive: true })
+  await fsp.writeFile(path.join(root, "share/cognia/b.ts"), "export const hidden = 1\n")
+  const hold = holdIndex(root, { watch: false })
+  try {
+    const { files } = await hold.service.files({ limit: 10 })
+    assert.deepEqual(
+      files.map((file) => file.path),
+      ["credentials/a.ts"]
+    )
+    const { sharesThread, notKept } = await hold.service.status()
+    assert.deepEqual([sharesThread, notKept], [undefined, undefined])
+    assert.ok(fs.existsSync(path.join(root, ".cognia/codegraph.db")))
+  } finally {
+    hold.release()
+    await fsp.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
