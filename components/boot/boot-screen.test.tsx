@@ -8,6 +8,7 @@ import {
   __resetBootCapabilitiesForTesting,
   ensureBootCapability,
   markBootCapabilityReady,
+  requestEveryBootCapability,
 } from "@/lib/boot/capabilities"
 import {
   __resetBootProgressForTesting,
@@ -193,6 +194,7 @@ describe("BootScreen", () => {
   describe("runtime capabilities", () => {
     it("lists requested runtimes under the live workspace step with their readiness", () => {
       __resetBootCapabilitiesForTesting("eager")
+      requestEveryBootCapability()
       markBootCapabilityReady("plugin-runtime")
       render(<BootScreen milestone="workspace" />)
 
@@ -225,6 +227,7 @@ describe("BootScreen", () => {
 
     it("does not decorate the other steps with runtimes", () => {
       __resetBootCapabilitiesForTesting("eager")
+      requestEveryBootCapability()
       render(<BootScreen milestone="accounts" />)
       expect(document.querySelectorAll('[data-slot="boot-capability"]')).toHaveLength(0)
       expect(screen.getByText(`${T}milestones.accounts.detail`)).toBeInTheDocument()

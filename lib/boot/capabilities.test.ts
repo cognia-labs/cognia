@@ -9,7 +9,9 @@ import {
   isBootCapabilityRequested,
   markBootCapabilityFailed,
   markBootCapabilityReady,
+  requestEveryBootCapability,
   resolveBootProfile,
+  subscribeBootCapabilities,
 } from "./capabilities"
 
 it("retires readiness on target change while retaining demand and settling old waiters", async () => {
@@ -55,10 +57,29 @@ describe("boot capability coordination", () => {
     })
   })
 
-  it("requests every capability initially in the eager profile", () => {
+  it("starts the eager profile with the chat alone too, and the rest when told", () => {
     __resetBootCapabilitiesForTesting("eager")
+    expect(BOOT_CAPABILITIES.filter(isBootCapabilityRequested)).toEqual(["core-chat"])
+
+    const changed = jest.fn()
+    const unsubscribe = subscribeBootCapabilities(changed)
+    requestEveryBootCapability()
+    requestEveryBootCapability()
+    unsubscribe()
 
     expect(BOOT_CAPABILITIES.every(isBootCapabilityRequested)).toBe(true)
+    // One change for all of them: each one would render every initializer again.
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(getBootDiagnosticsSnapshot().pending).toEqual([])
+  })
+
+  it("keeps a capability somebody already waits for when the rest is requested", async () => {
+    __resetBootCapabilitiesForTesting("eager")
+    const waiter = ensureBootCapability("plugin-runtime")
+    requestEveryBootCapability()
+    expect(getBootDiagnosticsSnapshot().pending).toEqual(["plugin-runtime"])
+    markBootCapabilityReady("plugin-runtime")
+    await expect(waiter).resolves.toBeUndefined()
   })
 
   it("deduplicates concurrent requests and resolves only when the capability is ready", async () => {

@@ -110,7 +110,7 @@ pnpm dev:cached   # 启用 Webpack 持久化缓存
 
 Web 模式下，`invoke()` 调用都被 `isTauri()`（`lib/tauri.ts`）守护，在浏览器中变 no-op。Twin 设置中的原生向量库选项也会被隐藏（仅保留云端后端）。
 
-`main` 仅在开发环境生效。生产静态导出始终使用完整 `eager` profile，并继续输出全部可选动态 chunk。Web 与桌面开发默认使用实验性的 Next.js Rspack 集成，编译器缓存保留在内存中。运行 `pnpm dev:webpack` 或在启动桌面应用前设置 `COGNIA_DEV_BUNDLER=webpack` 可切回 Webpack。`:cached` 命令启用 Webpack 磁盘缓存。运行 `pnpm dev:analyze` 查看磁盘占用。
+`main` 仅在开发环境生效。生产静态导出始终使用 `eager` profile，在首屏显示内容后加载全部可选能力，并继续输出全部可选动态 chunk。Web 与桌面开发默认使用实验性的 Next.js Rspack 集成，编译器缓存保留在内存中。运行 `pnpm dev:webpack` 或在启动桌面应用前设置 `COGNIA_DEV_BUNDLER=webpack` 可切回 Webpack。`:cached` 命令启用 Webpack 磁盘缓存。运行 `pnpm dev:analyze` 查看磁盘占用。
 
 ## 在桌面模式下运行
 

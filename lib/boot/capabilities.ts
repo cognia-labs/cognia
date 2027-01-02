@@ -45,7 +45,12 @@ let bootProfile = resolveBootProfile(
   process.env.NODE_ENV,
   process.env.NEXT_PUBLIC_COGNIA_BOOT_PROFILE
 )
-let requested = initialRequests(bootProfile)
+/**
+ * Every start asks for the chat alone. `eager` asks for the rest by itself once
+ * the first screen shows what it was opened for ({@link requestEveryBootCapability});
+ * `main` leaves them to the routes and features that need them.
+ */
+let requested = initialRequests()
 const ready = new Set<BootCapability>()
 const pending = new Map<BootCapability, PendingCapability>()
 const listeners = new Set<() => void>()
@@ -61,6 +66,13 @@ export function isBootCapabilityRequested(capability: BootCapability): boolean {
 
 export function isBootCapabilityReady(capability: BootCapability): boolean {
   return ready.has(capability)
+}
+
+/** Bring up everything that is not up yet. Nobody waits for it, so nothing turns pending. */
+export function requestEveryBootCapability(): void {
+  const before = requested.size
+  for (const capability of BOOT_CAPABILITIES) requested.add(capability)
+  if (requested.size !== before) emitChange()
 }
 
 /**
@@ -167,8 +179,8 @@ export function getBootDiagnosticsSnapshot(): BootDiagnosticsSnapshot {
   }
 }
 
-function initialRequests(profile: BootProfile): Set<BootCapability> {
-  return new Set(profile === "eager" ? BOOT_CAPABILITIES : ["core-chat"])
+function initialRequests(): Set<BootCapability> {
+  return new Set(["core-chat"])
 }
 
 function emitChange(): void {
@@ -193,7 +205,7 @@ export function __resetBootCapabilitiesForTesting(profile: BootProfile): void {
   pending.clear()
   ready.clear()
   bootProfile = profile
-  requested = initialRequests(profile)
+  requested = initialRequests()
   emitChange()
 }
 

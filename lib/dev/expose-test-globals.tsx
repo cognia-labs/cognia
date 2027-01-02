@@ -428,13 +428,14 @@ export function ExposeTestGlobals(): null {
 
         // Plugin discovery can add dynamic Dexie tables. Wait for AccountStore
         // to settle first, and if an unlocked account sits on a route that
-        // activates `plugin-runtime`, wait until `PluginRuntimeInitializer`
-        // finishes its dynamic schema upgrade before opening `getDb()` here.
-        // Otherwise two same-page connections can collide across versions N and
-        // N+1 and abort Squad hydration with `DatabaseClosedError`.
+        // activates `plugin-runtime`, or the profile brings it up by itself,
+        // wait until `PluginRuntimeInitializer` finishes its dynamic schema
+        // upgrade before opening `getDb()` here. Otherwise two same-page
+        // connections can collide across versions N and N+1 and abort Squad
+        // hydration with `DatabaseClosedError`.
         const [
           { useAccountStore },
-          { isBootCapabilityRequested },
+          { getBootProfile, isBootCapabilityRequested },
           { resolveRouteBootCapabilities },
         ] = await Promise.all([
           import("@/stores/account/account-store"),
@@ -457,7 +458,9 @@ export function ExposeTestGlobals(): null {
           window.location.search
         )
         const routeNeedsPluginRuntime =
-          isBootCapabilityRequested("plugin-runtime") || routeCaps.length > 0
+          getBootProfile() === "eager" ||
+          isBootCapabilityRequested("plugin-runtime") ||
+          routeCaps.length > 0
         if (useAccountStore.getState().unlockedAccountId && routeNeedsPluginRuntime) {
           const pluginDeadline = Date.now() + 20_000
           while (

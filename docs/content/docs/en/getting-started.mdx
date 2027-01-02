@@ -119,7 +119,7 @@ These paths perform no action in the browser.
 Twin settings hide the native vector store option and offer only cloud backends.
 
 `main` is for development only.
-Production static exports always use the complete `eager` profile and emit every optional dynamic chunk.
+Production static exports always use the `eager` profile, which loads the optional capabilities once the first screen shows its content, and emit every optional dynamic chunk.
 Web and desktop development use the experimental Next.js Rspack integration with an in-memory cache.
 Use `pnpm dev:webpack` or set `COGNIA_DEV_BUNDLER=webpack` before starting the desktop app to switch back to Webpack.
 The `:cached` commands enable Webpack’s disk cache. Run `pnpm dev:analyze` to check disk usage.
