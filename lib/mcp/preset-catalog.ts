@@ -19,7 +19,11 @@ function managedServiceOf(
     const provider = definition.providers.find(
       (entry) => entry.kind === "mcp" && entry.contributionId === presetId
     )
-    if (provider) return { vendorPending: provider.availability === "vendor-pending" }
+    if (provider)
+      return {
+        serviceId: definition.id,
+        vendorPending: provider.availability === "vendor-pending",
+      }
   }
   return undefined
 }

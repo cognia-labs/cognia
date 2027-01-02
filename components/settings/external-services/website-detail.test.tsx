@@ -1,6 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { NextIntlClientProvider } from "next-intl"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 
 const mockCheck = jest.fn()
 jest.mock("@/lib/browser/site-session", () => {
@@ -18,8 +17,12 @@ jest.mock("./website-window", () => ({
   ),
 }))
 jest.mock("@/components/ui/dropdown-menu")
+let mockLocal: unknown
+jest.mock("@/hooks/browser/use-local-browser", () => ({ useLocalBrowser: () => mockLocal }))
+jest.mock("@/components/browser/local-chromium-install", () => ({
+  LocalChromiumInstall: () => <button>install chromium</button>,
+}))
 
-import en from "@/i18n/messages/en/settings/externalServices.json"
 import { closeSiteSession } from "@/lib/browser/site-session"
 import { grantBrowserDomain } from "@/lib/db/browser-profiles"
 import {
@@ -31,14 +34,17 @@ import {
 } from "@/lib/db/browser-sites"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { selectOption } from "@/lib/testing/select-option"
+import type { ServiceEntryTone } from "@/hooks/external-services/use-service-entries"
 import type { Website } from "@/hooks/external-services/use-websites"
 import { useProjectStore } from "@/stores/project/project-store"
-import { WebsiteCard } from "./website-card"
+import { renderPage } from "./openapi/test-support"
+import { WebsiteDetail } from "./website-detail"
 
 const restore = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.clearAllMocks()
   await restore()
+  mockLocal = { supported: false, status: null }
   useProjectStore.setState({
     projects: [
       { id: "p1", name: "Shop work" },
@@ -58,22 +64,34 @@ const connect = (name = "Shop", projectId?: string) =>
     projectId,
   })
 
-const show = (site: BrowserSite, state: Website["state"], uses: Website["uses"] = []) =>
-  render(
-    <NextIntlClientProvider
-      locale="en"
-      timeZone="UTC"
-      messages={{ settings: { externalServices: en } }}
-    >
-      <WebsiteCard website={{ site, state, uses }} />
-    </NextIntlClientProvider>
+const show = (
+  site: BrowserSite,
+  state: Website["state"],
+  uses: Website["uses"] = [],
+  tone: ServiceEntryTone = "attention"
+) =>
+  renderPage(
+    <WebsiteDetail
+      entry={{
+        id: `website:${site.id}`,
+        kind: "website",
+        group: "websites",
+        name: site.accountLabel!,
+        detail: "shop.test",
+        tone,
+        status: `state ${state}`,
+        website: { site, state, uses },
+      }}
+    />
   )
+const toggle = (name: string) => screen.getByRole("switch", { name: `Use ${name}` })
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
 
 it("leads a new website to signing in, and to a workspace", async () => {
   const site = await connect()
   show(site, "needs-auth")
-  expect(screen.getByText("Sign-in needed")).toBeInTheDocument()
+  expect(screen.getByText("state needs-auth")).toBeInTheDocument()
+  expect(screen.getByText(/Open it and sign in\./)).toBeInTheDocument()
   expect(screen.getByText(/Choose a workspace so that/)).toBeInTheDocument()
   press("Sign in")
   fireEvent.click(screen.getByText("website window"))
@@ -103,11 +121,10 @@ it("does not call a stored sign-in ready, and checks it on request", async () =>
       checkedAt: "2027-01-02T08:30:00.000Z",
     },
   })
-  show(site, "unchecked", ["workflow"])
-  expect(screen.queryByText("Ready")).not.toBeInTheDocument()
-  expect(screen.getByText("Signed in earlier")).toBeInTheDocument()
+  show(site, "unchecked", ["workflow"], "idle")
+  expect(screen.getByText(/It is checked again before it is used\./)).toBeInTheDocument()
   expect(screen.getByText(/Last confirmed .*2027.* in the cloud browser/)).toBeInTheDocument()
-  expect(screen.getByRole("status")).toHaveTextContent("A workflow is using it.")
+  expect(screen.getByText("A workflow is using it.")).toBeInTheDocument()
   mockCheck.mockRejectedValueOnce(new BrowserSiteError("unreachable", "x", "timed out"))
   press("Check")
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be opened: timed out")
@@ -118,8 +135,9 @@ it("pauses a website and names the workspaces that can still open its domain", a
   const site = await connect("Shop", "p1")
   await grantBrowserDomain("p2", "www.shop.test")
   const { unmount } = show(site, "ready")
-  expect(screen.getByText("Ready")).toBeInTheDocument()
-  press("Pause")
+  expect(toggle("Shop")).toBeChecked()
+  expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  fireEvent.click(toggle("Shop"))
   await waitFor(async () => expect((await getBrowserSite(site.id))!.status).toBe("suspended"))
   expect(closeSiteSession).toHaveBeenCalledWith(site.id)
   unmount()
@@ -128,7 +146,8 @@ it("pauses a website and names the workspaces that can still open its domain", a
   expect(await screen.findByText(/allowed for them separately: Notes\./)).toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Open" })).not.toBeInTheDocument()
   expect(screen.queryByRole("button", { name: "Check" })).not.toBeInTheDocument()
-  press("Resume")
+  expect(toggle("Shop")).not.toBeChecked()
+  fireEvent.click(toggle("Shop"))
   await waitFor(async () => expect((await getBrowserSite(site.id))!.status).toBe("needs-auth"))
 })
 
@@ -139,4 +158,17 @@ it("opens the edit form and the removal choice", async () => {
   press("Cancel")
   fireEvent.click(screen.getByText("Remove"))
   expect(await screen.findByText("Remove Shop?")).toBeInTheDocument()
+})
+
+it("shows what was agreed on, and that nothing was checked yet", async () => {
+  show(await connect(), "needs-auth")
+  expect(screen.getByText("https://shop.test/login")).toBeInTheDocument()
+  expect(screen.getByText("Not allowed")).toBeInTheDocument()
+  expect(screen.getByText("Never")).toBeInTheDocument()
+})
+
+it("offers Chromium where chats on this computer need it", async () => {
+  mockLocal = { supported: true, status: { installed: false } }
+  show(await connect(), "ready", [], "ready")
+  expect(screen.getByText("install chromium")).toBeInTheDocument()
 })

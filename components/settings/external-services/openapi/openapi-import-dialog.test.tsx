@@ -129,7 +129,8 @@ describe("importing an API", () => {
   })
 
   it("reads a file and can leave the sign-in for later", async () => {
-    renderPage(<OpenApiImportDialog onClose={onClose} />)
+    const onConnected = jest.fn()
+    renderPage(<OpenApiImportDialog onClose={onClose} onConnected={onConnected} />)
     chooseFile(TICKETS_DOCUMENT)
     await reviewing()
     expect(mockFetch).not.toHaveBeenCalled()
@@ -137,7 +138,9 @@ describe("importing an API", () => {
     press("Connect without signing in")
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(toast.success).toHaveBeenCalledWith("Tickets was added. Enter its sign-in to use it.")
-    expect((await getDb().serviceConnections.toArray())[0].status).toBe("needs-auth")
+    const [connection] = await getDb().serviceConnections.toArray()
+    expect(connection.status).toBe("needs-auth")
+    expect(onConnected).toHaveBeenCalledWith(connection.id)
   })
 
   it("says what is wrong with a document and lets the person choose another", async () => {

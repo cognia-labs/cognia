@@ -43,24 +43,29 @@ function stateOf(service: OpenApiService | BrokenOpenApiService): ImportedOpenAp
 }
 
 /** The imported APIs, and the ones running plugins offer that nobody set up yet. */
-export function useOpenApiServices(): { apis: ImportedOpenApi[]; offers: OfferedOpenApi[] } {
+export function useOpenApiServices(): {
+  apis: ImportedOpenApi[]
+  offers: OfferedOpenApi[]
+  loading: boolean
+} {
   const plugins = usePluginStore((state) => state.plugins)
   const revision = useSyncExternalStore(
     subscribeExternalServiceCatalog,
     getExternalServiceCatalogRevision,
     getExternalServiceCatalogRevision
   )
-  const stored =
-    useLiveQuery(
-      async () =>
-        Promise.all(
-          (await listOpenApiServices()).map(async (service) => ({
-            service,
-            workflowAccess: await getOpenApiWorkflowAccess(service.connection.id),
-          }))
-        ),
-      []
-    ) ?? NONE
+  const rows = useLiveQuery(
+    async () =>
+      Promise.all(
+        (await listOpenApiServices()).map(async (service) => ({
+          service,
+          workflowAccess: await getOpenApiWorkflowAccess(service.connection.id),
+        }))
+      ),
+    []
+  )
+  const loading = rows === undefined
+  const stored = rows ?? NONE
   return useMemo(() => {
     // Read through the catalog below: a plugin that stops takes its APIs along.
     void revision
@@ -74,6 +79,7 @@ export function useOpenApiServices(): { apis: ImportedOpenApi[]; offers: Offered
       offers: offers.filter(
         (offer) => !stored.some(({ service }) => isImportOf(offer, service.row))
       ),
+      loading,
     }
-  }, [stored, plugins, revision])
+  }, [stored, loading, plugins, revision])
 }

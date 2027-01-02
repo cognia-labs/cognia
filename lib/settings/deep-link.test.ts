@@ -1,5 +1,6 @@
 import {
   connectionsHref,
+  externalServicesHref,
   mcpHref,
   isProviderDeepLinkWorkspace,
   PROVIDER_WORKSPACE_PARAM,
@@ -123,6 +124,13 @@ describe("mcpHref", () => {
   it("opens one configured server's detail pane", () => {
     // How a managed external service points at the MCP row it provisioned.
     expect(mcpHref({ server: "srv-1" })).toBe("/settings?section=mcp&server=srv-1")
+  })
+})
+
+describe("externalServicesHref", () => {
+  it("points at the section, or at one service in it", () => {
+    expect(externalServicesHref()).toBe("/settings?section=services")
+    expect(externalServicesHref("figma")).toBe("/settings?section=services&service=figma")
   })
 })
 

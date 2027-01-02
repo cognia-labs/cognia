@@ -349,7 +349,7 @@ describe("McpPresetGrid — official registry search", () => {
       const card = within(screen.getByTestId("mcp-preset-managed-design"))
       expect(card.getByRole("link", { name: "openService" })).toHaveAttribute(
         "href",
-        "/settings?section=services"
+        "/settings?section=services&service=design"
       )
 
       fireEvent.click(card.getByRole("button", { name: "addCopy" }))

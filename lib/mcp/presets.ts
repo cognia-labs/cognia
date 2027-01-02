@@ -31,6 +31,7 @@ export interface McpPreset {
    * the preset makes a second server the plugin does not know about.
    */
   managedService?: {
+    serviceId: string
     /** The vendor does not admit Cognia yet, to a copy no more than to the service. */
     vendorPending: boolean
   }

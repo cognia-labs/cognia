@@ -923,7 +923,10 @@ describe("<DiscoverInspector />", () => {
   it("leads to the service when a plugin already runs the preset (M06)", () => {
     const item: DiscoverItem = {
       ...mcpPresetItem,
-      data: { ...(mcpPresetItem.data as object), managedService: { vendorPending: false } },
+      data: {
+        ...(mcpPresetItem.data as object),
+        managedService: { serviceId: "design", vendorPending: false },
+      },
     } as DiscoverItem
     render(
       <DiscoverInspector
@@ -935,7 +938,7 @@ describe("<DiscoverInspector />", () => {
     )
     expect(screen.getByTestId("discover-inspector-add-mcp-preset")).toHaveAttribute(
       "href",
-      "/settings?section=services"
+      "/settings?section=services&service=design"
     )
   })
 
@@ -1145,7 +1148,7 @@ describe("DiscoverInspector — connection planes", () => {
     expect(rows).toHaveTextContent("status.pending")
     expect(screen.getByTestId("discover-inspector-open-service")).toHaveAttribute(
       "href",
-      "/settings?section=services"
+      "/settings?section=services&service=figma"
     )
   })
 

@@ -2,22 +2,13 @@
   "actions": {
     "cancel": "Cancel",
     "connecting": "Creating…",
-    "create": "Create connection",
-    "pause": "Pause",
-    "resume": "Resume"
+    "create": "Create connection"
   },
   "availability": {
     "preview": "Preview",
-    "supported": "Supported",
-    "vendor-pending": "Vendor pending"
-  },
-  "available": {
-    "title": "Available services"
+    "vendor-pending": "Not available yet"
   },
   "connections": {
-    "empty": "No accounts are signed in yet.",
-    "provider": "Provider: {provider}",
-    "title": "Connections",
     "signIn": "Sign in to {provider}",
     "reconnect": "Reconnect",
     "manage": "Manage on the Integrations page",
@@ -25,18 +16,15 @@
     "disconnectConfirm": "Disconnect and revoke",
     "disconnectTitle": "Disconnect {account}?",
     "disconnectDescription": "Online access stops and derived data such as search indexes and cached metadata is removed. Copies you chose to keep, including attachments, snapshots and history, stay saved.",
-    "issuer": "Issuer:",
-    "tenant": "Organization:",
-    "principal": "Principal:",
-    "scopes": "Scopes:",
+    "issuer": "Issuer",
+    "tenant": "Organization",
+    "principal": "Account type",
+    "scopes": "Permissions",
     "none": "None",
-    "revision": "Connection revision: {revision}",
     "consumers": "Plugins with access",
     "noConsumers": "No plugins have been granted access.",
     "revoke": "Revoke access",
     "revokeConsumer": "Revoke access for {plugin}",
-    "grantedRevision": "Granted revision: {revision}",
-    "unknownRevision": "Granted revision: unknown",
     "needsReapproval": "Needs re-approval",
     "readOperations": "Read operations",
     "writeOperations": "Write operations",
@@ -50,7 +38,6 @@
       "plugins": "Plugin names could not be read."
     },
     "retry": "Try again",
-    "loading": "Loading connections…",
     "status": {
       "connected": "Connected",
       "needs-reauth": "Sign in again",
@@ -62,31 +49,22 @@
       "user": "User",
       "bot": "Bot",
       "service": "Service"
+    },
+    "operations": "{read} read and {write} write operations",
+    "hint": {
+      "needs-reauth": "Plugins cannot use this account until you sign in again.",
+      "provider-unavailable": "Nothing here can sign in to this account. Turn on the plugin that brings its sign-in, or open Cognia on the computer where you signed in."
     }
   },
-  "description": "Install provider definitions separately from external accounts, then review capabilities, risk, scope, and surfaces before enabling them.",
-  "flow": {
-    "ariaLabel": "External service lifecycle",
-    "connect": "Connect",
-    "discover": "Discover",
-    "enable": "Enable",
-    "install": "Install",
-    "manage": "Manage",
-    "validate": "Validate"
-  },
+  "description": "Accounts, APIs, websites and plugin services that your chats and workflows can use.",
   "openapi": {
-    "section": "Imported APIs",
-    "sectionHint": "Each one is described by an OpenAPI document. Chats and workflows call only the operations you reviewed, at the addresses you approved.",
-    "more": "More actions for {name}",
     "action": {
-      "signIn": "Sign-in",
+      "signIn": "Sign in",
       "workflows": "Workflow access",
       "update": "Update the document",
-      "remove": "Remove"
-    },
-    "card": {
-      "operations": "Operations: {read} read, {write} write, {destructive} destructive.",
-      "workflows": "{count, plural, =0 {Workflows can only read from it.} one {Workflows may also make # change.} other {Workflows may also make # changes.}}"
+      "remove": "Remove",
+      "changeSignIn": "Change sign-in",
+      "changeWorkflows": "Change"
     },
     "state": {
       "connected": "Connected",
@@ -113,12 +91,11 @@
       "destructive": "Deletes or cannot be undone"
     },
     "offers": {
-      "title": "Offered by your plugins",
       "from": "Offered by {plugin}",
-      "setUp": "Review and connect"
+      "setUp": "Review and connect",
+      "hint": "Nothing is connected until you have reviewed what it may do."
     },
     "import": {
-      "button": "Import API",
       "title": "Import an API",
       "updateTitle": "Update {name}",
       "offerTitle": "Connect {name}",
@@ -216,7 +193,8 @@
     "workflows": {
       "title": "What workflows may change in {name}",
       "description": "Nobody is asked while a workflow runs, so it makes only the changes you choose here. Reading is always possible, whoever or whatever starts the workflow.",
-      "save": "Save"
+      "save": "Save",
+      "summary": "{count, plural, =0 {Workflows can only read from it.} one {Workflows may also make # change.} other {Workflows may also make # changes.}}"
     },
     "remove": {
       "title": "Remove {name}?",
@@ -259,19 +237,37 @@
         "colon-in-user-name": "The user name cannot contain a colon."
       },
       "unknown": "That did not work: {detail}"
+    },
+    "fact": {
+      "operations": "Operations",
+      "showAll": "Show all {count}",
+      "showLess": "Show fewer",
+      "addresses": "Addresses",
+      "signIn": "Sign-in",
+      "noSignIn": "Not needed",
+      "document": "Document",
+      "source": "Source",
+      "file": "A file from this device",
+      "reviewed": "Last changed",
+      "scheme": {
+        "basic": "User name and password",
+        "bearer": "Access token",
+        "key": "Key"
+      },
+      "count": {
+        "read": "{count} read",
+        "write": "{count} write",
+        "destructive": "{count} destructive"
+      }
     }
   },
   "orphans": {
-    "description": "Rows left behind by a plugin that was removed.",
-    "title": "Other connections"
+    "description": "Rows left behind by a plugin that was removed."
   },
   "services": {
     "action": {
       "test": "Test connection",
-      "blockedUpstream": "Not available",
       "manage": "Manage server",
-      "none": "Nothing to do here",
-      "resume": "Resume",
       "review": "Review and enable",
       "provision": "Set up"
     },
@@ -283,13 +279,7 @@
       "empty": "The server returned no available capabilities. Check its tools and permissions.",
       "verified": "Connection tested. Discovered {count} capabilities after tool restrictions. Access still depends on permissions."
     },
-    "gateway": {
-      "local": "Local MCP gateway available.",
-      "paired": "Paired gateway. Server tests require the desktop app.",
-      "missing": "No MCP gateway available."
-    },
     "blockedUpstreamHint": "Cognia is not admitted to this vendor's catalog yet, so this method cannot be connected.",
-    "empty": "No service definitions are installed. Enabling a plugin that ships one adds it here.",
     "providerKind": {
       "browser": "Website",
       "integration": "Integration",
@@ -302,17 +292,17 @@
     "state": {
       "not-connected": "Not set up"
     },
-    "title": "Services",
     "provisionHint": "Its MCP server was removed. Set it up again to get a new one, off until you review it.",
-    "pausedHint": "Paused everywhere: chats and workflows skip it, and the entries Cognia wrote to other apps’ configs are removed. Resuming writes them back."
+    "pausedHint": "Paused everywhere: chats and workflows skip it, and the entries Cognia wrote to other apps’ configs are removed. Resuming writes them back.",
+    "surfaces": "On in {surfaces}"
   },
   "status": {
     "blocked": "Blocked",
     "connected": "Connected",
     "degraded": "Degraded",
-    "needs-auth": "Needs authentication",
+    "needs-auth": "Sign-in needed",
     "pending": "Pending review",
-    "suspended": "Suspended"
+    "suspended": "Paused"
   },
   "surface": {
     "chat": "Chat",
@@ -321,7 +311,6 @@
   },
   "title": "External services",
   "website": {
-    "connect": "Connect website",
     "connected": "Website added. Sign in to it to finish.",
     "connectedOpen": "Website added. Check it once to finish.",
     "description": "Cognia opens the website in a browser profile of its own. You sign in there yourself, and Cognia never handles your password.",
@@ -337,17 +326,12 @@
     "editTitle": "Edit {name}",
     "uploads": "Allow uploads",
     "uploadsHint": "Chats and workflows may attach workspace files on this website. In Cognia’s own Chromium you always choose the files yourself.",
-    "uploadsOn": "Uploads are allowed.",
-    "uploadsOff": "Uploads are not allowed.",
     "workspace": "Workspace",
     "workspaceHint": "Chats and workflows of this workspace open these domains with your sign-in.",
     "workspaceNone": "None",
     "workspaceMissing": "Choose a workspace so that its chats and workflows can use this website.",
     "workspaceGone": "A workspace that no longer exists",
-    "section": "Websites",
-    "sectionHint": "Each website opens in a browser profile of its own, with the sign-in you made there.",
     "needsChromium": "Without Cognia’s own Chromium, websites open in the cloud browser, and chats on this computer do not use your sign-in.",
-    "more": "More actions for {name}",
     "checkedAt": "Last confirmed {when} in {browser}.",
     "independent": "These workspaces may still open the domain without this sign-in, because it was allowed for them separately: {workspaces}.",
     "state": {
@@ -406,7 +390,7 @@
       "erase": "Delete its browser data",
       "eraseHint": "The cookies and site storage that hold your sign-in are deleted.",
       "keep": "Keep its browser data",
-      "keepHint": "You can use it again for a website that you connect later, or delete it below.",
+      "keepHint": "You can use it again for a website that you connect later, or delete it under “Kept browser data”.",
       "confirm": "Remove",
       "done": "{name} removed"
     },
@@ -417,7 +401,8 @@
       "deleted": "Browser data of {name} deleted",
       "field": "Browser data",
       "none": "Start fresh",
-      "option": "Continue with the data of {name}"
+      "option": "Continue with the data of {name}",
+      "count": "{count, plural, one {# website} other {# websites}}"
     },
     "error": {
       "browser": {
@@ -451,6 +436,53 @@
     "readInstead": {
       "question": "The {service} API cannot answer right now. Read {url} on one of your signed-in websites instead? Cognia only opens the page and reads it.",
       "option": "{name} ({domains})"
+    },
+    "access": "Access",
+    "noLogin": "No sign-in needed",
+    "lastCheck": "Last check",
+    "uploadsFact": "Uploads"
+  },
+  "connectedCount": "{count} connected",
+  "loading": "Loading services…",
+  "empty": {
+    "title": "Nothing is connected yet",
+    "description": "Connect an account, an API or a website to use it in chats and workflows."
+  },
+  "connect": {
+    "button": "Connect",
+    "title": "Connect a service",
+    "description": "Choose what your chats and workflows should be able to use.",
+    "accounts": "Accounts",
+    "own": "Your own",
+    "api": "Import an API",
+    "apiHint": "Any service with an OpenAPI document",
+    "website": "Connect a website",
+    "websiteHint": "Sign in once in a browser of its own",
+    "plugins": "More services come with plugins.",
+    "browsePlugins": "Browse plugins"
+  },
+  "list": {
+    "label": "Services",
+    "search": "Search services",
+    "filter": "Services to show",
+    "all": "All {count}",
+    "attention": "Needs attention {count}",
+    "none": "No service matches.",
+    "back": "All services",
+    "group": {
+      "accounts": "Accounts",
+      "services": "Plugin services",
+      "apis": "APIs",
+      "websites": "Websites",
+      "others": "Other connections"
     }
+  },
+  "detail": {
+    "use": "Use {name}",
+    "more": "More actions for {name}",
+    "facts": "Details",
+    "allowed": "Allowed",
+    "notAllowed": "Not allowed",
+    "never": "Never"
   }
 }

@@ -76,8 +76,8 @@ describe("MCP preset catalog", () => {
       ])
     )
     expect(marks).toMatchObject({
-      remote: { vendorPending: true },
-      desktop: { vendorPending: false },
+      remote: { serviceId: "design", vendorPending: true },
+      desktop: { serviceId: "design", vendorPending: false },
     })
     // A preset without a service, and one another plugin contributes.
     expect(marks.tool).toBeUndefined()

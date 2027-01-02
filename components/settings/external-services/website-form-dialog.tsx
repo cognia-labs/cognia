@@ -2,7 +2,6 @@
 
 import { useId, useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
-import { PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Surface } from "@/components/surface/surface"
@@ -25,23 +24,17 @@ import type { BrowserSite } from "@/lib/db/browser-sites"
 import { connectBrowserSite, editBrowserSite } from "@/lib/external-services/providers/browser"
 import { useProjectStore } from "@/stores/project/project-store"
 
-/** The button that connects a website, with its form. */
-export function ConnectWebsiteButton() {
-  const t = useTranslations("settings.externalServices")
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <Button onClick={() => setOpen(true)}>
-        <PlusIcon className="mr-2 size-4" />
-        {t("website.connect")}
-      </Button>
-      {open && <WebsiteFormDialog onClose={() => setOpen(false)} />}
-    </>
-  )
-}
-
 /** What a person enters about a website: for a new one, or to change `site`. */
-export function WebsiteFormDialog({ site, onClose }: { site?: BrowserSite; onClose: () => void }) {
+export function WebsiteFormDialog({
+  site,
+  onClose,
+  onConnected,
+}: {
+  site?: BrowserSite
+  onClose: () => void
+  /** A new website is stored, before the form closes. */
+  onConnected?: (siteId: string) => void
+}) {
   const t = useTranslations("settings.externalServices")
   const describe = useWebsiteError()
   const id = useId()
@@ -66,13 +59,14 @@ export function WebsiteFormDialog({ site, onClose }: { site?: BrowserSite; onClo
       if (site) {
         await editBrowserSite(site.id, details)
       } else {
-        await connectBrowserSite({
+        const connected = await connectBrowserSite({
           ...details,
           runtimeTargetId: "local",
           projectId: projectId || undefined,
           keptProfileId: keptProfileId || undefined,
         })
         toast.success(t(loginStartUrl.trim() ? "website.connected" : "website.connectedOpen"))
+        onConnected?.(connected.id)
       }
       onClose()
     } catch (cause) {

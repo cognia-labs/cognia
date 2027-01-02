@@ -39,9 +39,17 @@ async function openDesktop(page: Page): Promise<void> {
   await expect(page).not.toHaveURL(/\/onboarding/)
 }
 
-async function openWebsites(page: Page) {
+async function openServices(page: Page) {
   await page.goto("/settings?section=services", { waitUntil: "domcontentloaded" })
-  await expect(page.getByRole("button", { name: "Connect website" })).toBeVisible()
+  await expect(page.getByTestId("external-services-connect")).toBeVisible()
+}
+
+async function openWebsite(page: Page) {
+  await openServices(page)
+  await page
+    .getByRole("navigation", { name: "Services" })
+    .getByRole("button", { name: NAME })
+    .click()
 }
 
 async function runWorkflow(page: Page, id: string, status: "succeeded" | "failed") {
@@ -81,24 +89,27 @@ test("connects a website, reads it signed in, pauses, survives a browser runtime
   try {
     await desktop.install(page)
     await openDesktop(page)
-    await openWebsites(page)
-    const websites = page.getByRole("region", { name: "Websites" })
+    await openServices(page)
+    const website = page.getByTestId(/^website-browser:/)
+    const inUse = website.getByRole("switch", { name: `Use ${NAME}` })
 
     await test.step("connect", async () => {
-      await page.getByRole("button", { name: "Connect website" }).click()
+      await page.getByTestId("external-services-connect").click()
+      const chooser = page.getByRole("dialog", { name: "Connect a service" })
+      await chooser.getByRole("button", { name: "Connect a website" }).click()
       const form = page.getByRole("dialog", { name: "Connect a website" })
       await form.getByLabel("Name").fill(NAME)
       await form.getByLabel("Allowed domains").fill("fixture.example")
       await form.getByLabel("Sign-in address").fill(`${SITE}/`)
       await expect(form.getByLabel("Workspace")).not.toHaveText("No workspace")
       await form.getByRole("button", { name: "Create connection" }).click()
-      await expect(websites.getByText("Sign-in needed")).toBeVisible()
+      await expect(website.getByText("Sign-in needed")).toBeVisible()
     })
 
     const window = page.getByRole("dialog", { name: NAME })
     const confirm = window.getByRole("button", { name: "I’m signed in" })
     await test.step("do not take the person's word for the sign-in", async () => {
-      await websites.getByRole("button", { name: "Sign in" }).click()
+      await website.getByRole("button", { name: "Sign in" }).click()
       await expect(window.getByRole("application", { name: "Website page" })).toBeVisible()
       await confirm.click()
       await expect(window.getByRole("alert")).toContainText("still asks to sign in")
@@ -132,7 +143,7 @@ test("connects a website, reads it signed in, pauses, survives a browser runtime
       await expect(site).toHaveURL(`${SITE}/dashboard`)
       await confirm.click()
       await expect(window).toBeHidden()
-      await expect(websites.getByText("Ready", { exact: true })).toBeVisible()
+      await expect(website.getByText("Ready", { exact: true })).toBeVisible()
       expect(desktop.events).toContain("pages.changed")
       expect(desktop.events).not.toContain("credential.submitted")
     })
@@ -147,34 +158,34 @@ test("connects a website, reads it signed in, pauses, survives a browser runtime
     })
 
     await test.step("a paused website stays paused through a browser runtime restart", async () => {
-      await openWebsites(page)
-      await websites.getByRole("button", { name: "Pause" }).click()
-      await expect(websites.getByText("Paused", { exact: true })).toBeVisible()
+      await openWebsite(page)
+      await inUse.click()
+      await expect(website.getByText("Paused", { exact: true })).toBeVisible()
       await desktop.restart(page)
-      await page.reload({ waitUntil: "domcontentloaded" })
-      await expect(websites.getByText("Paused", { exact: true })).toBeVisible()
+      await openWebsite(page)
+      await expect(website.getByText("Paused", { exact: true })).toBeVisible()
       const id = await seedRead(page)
       await runWorkflow(page, id, "failed")
       expect(JSON.stringify((await readLatestRun(page, id))?.error)).toContain("is paused")
     })
 
     await test.step("resumed, it is checked before it is called ready", async () => {
-      await openWebsites(page)
-      await websites.getByRole("button", { name: "Resume" }).click()
-      await expect(websites.getByText("Signed in earlier")).toBeVisible()
-      await websites.getByRole("button", { name: "Check" }).click()
-      await expect(websites.getByText("Ready", { exact: true })).toBeVisible()
+      await openWebsite(page)
+      await inUse.click()
+      await expect(website.getByText("Signed in earlier")).toBeVisible()
+      await website.getByRole("button", { name: "Check", exact: true }).click()
+      await expect(website.getByText("Ready", { exact: true })).toBeVisible()
     })
 
     await test.step("remove it with its browser data", async () => {
-      await websites.getByRole("button", { name: `More actions for ${NAME}` }).click()
+      await website.getByRole("button", { name: `More actions for ${NAME}` }).click()
       await page.getByRole("menuitem", { name: "Remove" }).click()
       const dialog = page.getByRole("alertdialog")
       await expect(dialog.getByRole("radio", { name: "Delete its browser data" })).toBeChecked()
       await dialog.getByRole("button", { name: "Remove" }).click()
       // The page behind an open dialog is hidden too.
       await expect(dialog).toBeHidden()
-      await expect(websites).toBeHidden()
+      await expect(website).toBeHidden()
       await expect.poll(desktop.profiles).toEqual([])
       expect(desktop.events).not.toContain("credential.submitted")
     })

@@ -136,6 +136,11 @@ export function mcpHref(link: McpDeepLink = {}): string {
   return settingsHref("mcp", { params: { preset: link.preset, server: link.server } })
 }
 
+/** Deep-link into External services, optionally opening one plugin service (`?service=`). */
+export function externalServicesHref(serviceId?: string): string {
+  return settingsHref("services", { params: { service: serviceId } })
+}
+
 /** The provider-selection param `provider-settings.tsx` consumes. */
 export const PROVIDER_SETTINGS_PARAM = "provider"
 

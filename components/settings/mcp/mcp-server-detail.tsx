@@ -56,7 +56,7 @@ import { mcpOAuthAuthenticate } from "@/lib/mcp/oauth-tauri"
 import { useMcpPanelStore, type McpDetailSubTab } from "@/stores/mcp/mcp-panel-store"
 import { mcpPromptSlashCommand, mcpResourceMention } from "@/lib/mcp/server-definition"
 import { resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
-import { settingsHref } from "@/lib/settings/deep-link"
+import { externalServicesHref } from "@/lib/settings/deep-link"
 import {
   buildMcpInstallCommand,
   buildMcpTransferJson,
@@ -670,7 +670,9 @@ export function McpServerDetail({
                 <p className="text-[11px] text-muted-foreground">{tHold(`reason.${hold}`)}</p>
               </div>
               <Button asChild size="sm" variant="outline" className="h-7 shrink-0 text-xs">
-                <Link href={settingsHref("services")}>{tHold("openServices")}</Link>
+                <Link href={externalServicesHref(server.managedBy?.serviceId)}>
+                  {tHold("openServices")}
+                </Link>
               </Button>
             </div>
           )}

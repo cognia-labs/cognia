@@ -68,10 +68,13 @@ export function OpenApiImportDialog({
   offer,
   replaces,
   onClose,
+  onConnected,
 }: {
   offer?: OfferedOpenApi
   replaces?: OpenApiService | BrokenOpenApiService
   onClose: () => void
+  /** The API is stored, before the dialog closes. */
+  onConnected?: (connectionId: string) => void
 }) {
   const t = useTranslations("settings.externalServices.openapi")
   const tActions = useTranslations("settings.externalServices.actions")
@@ -204,6 +207,7 @@ export function OpenApiImportDialog({
           { name: row.label }
         )
       )
+      onConnected?.(connection.id)
       onClose()
     } catch (cause) {
       setError(cause)

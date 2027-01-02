@@ -372,12 +372,24 @@ describe("McpServerDetail", () => {
 
   describe("a server whose service is off", () => {
     it("says why, leads to the service and is not tested", () => {
-      renderDetail({ hold: "paused" })
+      renderDetail({
+        server: server({
+          managedBy: {
+            pluginId: "p",
+            serviceId: "design",
+            providerId: "m",
+            contributionId: "c",
+            sourceVersion: "1",
+            specFingerprint: "fp",
+          },
+        }),
+        hold: "paused",
+      })
       const banner = screen.getByTestId("mcp-detail-hold-banner")
       expect(banner).toHaveTextContent("reason.paused")
       expect(screen.getByRole("link", { name: "openServices" })).toHaveAttribute(
         "href",
-        "/settings?section=services"
+        "/settings?section=services&service=design"
       )
       const button = screen.getByText("test").closest("button")
       expect(button).toBeDisabled()

@@ -91,7 +91,12 @@ import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { setSkillStatus } from "@/lib/db/skills"
-import { connectionsHref, mcpHref, settingsHref } from "@/lib/settings/deep-link"
+import {
+  connectionsHref,
+  externalServicesHref,
+  mcpHref,
+  settingsHref,
+} from "@/lib/settings/deep-link"
 import { characterChatTitle } from "@/lib/chat/character-chat-title"
 import { openCharacterChat, startGuildConversation } from "@/lib/shell/start-guild-conversation"
 import { cn } from "@/lib/utils"
@@ -946,7 +951,7 @@ function ExternalServiceInspector({ service }: { service: ServiceView }) {
         className="self-start"
         data-testid="discover-inspector-open-service"
       >
-        <Link href={settingsHref("services")}>
+        <Link href={externalServicesHref(service.serviceId)}>
           <ExternalLinkIcon className="size-4" />
           {t("inspector.openFull")}
         </Link>
@@ -1150,7 +1155,11 @@ function McpPresetInspector({ preset }: { preset: McpPreset }) {
           data-testid="discover-inspector-add-mcp-preset"
         >
           <Link
-            href={preset.managedService ? settingsHref("services") : mcpHref({ preset: preset.id })}
+            href={
+              preset.managedService
+                ? externalServicesHref(preset.managedService.serviceId)
+                : mcpHref({ preset: preset.id })
+            }
           >
             <ExternalLinkIcon className="size-4" />
             {preset.managedService ? tGallery("openService") : t("inspector.addMcpServer")}

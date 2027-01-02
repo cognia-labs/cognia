@@ -17,7 +17,7 @@ import { createBrowserSite, listBrowserSites, removeBrowserSiteRows } from "@/li
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { selectOption } from "@/lib/testing/select-option"
 import { useProjectStore } from "@/stores/project/project-store"
-import { ConnectWebsiteButton, WebsiteFormDialog } from "./website-form-dialog"
+import { WebsiteFormDialog } from "./website-form-dialog"
 
 const restore = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
@@ -43,8 +43,9 @@ const type = (label: string, value: string) =>
 const submit = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
 
 it("connects a website for the workspace in use, and keeps it open on a mistake", async () => {
-  show(<ConnectWebsiteButton />)
-  submit("Connect website")
+  const onClose = jest.fn()
+  const onConnected = jest.fn()
+  show(<WebsiteFormDialog onClose={onClose} onConnected={onConnected} />)
   expect(screen.getByRole("button", { name: "Create connection" })).toBeDisabled()
   type("Name", "Shop")
   type("Allowed domains", "shop.test, localhost")
@@ -52,11 +53,13 @@ it("connects a website for the workspace in use, and keeps it open on a mistake"
   submit("Create connection")
   expect(await screen.findByRole("alert")).toHaveTextContent("“localhost” is not a public domain.")
   expect(await listBrowserSites()).toEqual([])
+  expect(onConnected).not.toHaveBeenCalled()
 
   type("Allowed domains", "shop.test, sso.test")
   submit("Create connection")
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  await waitFor(() => expect(onClose).toHaveBeenCalled())
   const [site] = await listBrowserSites()
+  expect(onConnected).toHaveBeenCalledWith(site.id)
   expect(site).toMatchObject({
     accountLabel: "Shop",
     status: "needs-auth",

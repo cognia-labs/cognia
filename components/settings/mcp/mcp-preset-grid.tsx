@@ -28,7 +28,7 @@ import {
 } from "@/lib/external-services/catalog"
 import { listMcpPresetCatalog } from "@/lib/mcp/preset-catalog"
 import { searchRegistry } from "@/lib/mcp/registry/client"
-import { settingsHref } from "@/lib/settings/deep-link"
+import { externalServicesHref } from "@/lib/settings/deep-link"
 import { useChatStore } from "@/stores/chat"
 import type { McpTransport } from "@cognia/agent-config-types"
 
@@ -577,7 +577,7 @@ function PresetCard({
             ) : null}
             {managed && (
               <Button asChild variant="outline" size="sm" className="h-6 px-2 text-[11px]">
-                <Link href={settingsHref("services")}>{t("openService")}</Link>
+                <Link href={externalServicesHref(managed.serviceId)}>{t("openService")}</Link>
               </Button>
             )}
           </div>

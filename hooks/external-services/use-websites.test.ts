@@ -34,7 +34,9 @@ const connect = (name: string) =>
 it("calls a stored sign-in unchecked until it is seen to work after a start", async () => {
   const site = await connect("A")
   const { result } = renderHook(useWebsites)
+  expect(result.current.loading).toBe(true)
   await waitFor(() => expect(result.current.websites[0]?.state).toBe("needs-auth"))
+  expect(result.current.loading).toBe(false)
   await act(() =>
     recordBrowserSiteCheck(site.id, {
       state: "ready",

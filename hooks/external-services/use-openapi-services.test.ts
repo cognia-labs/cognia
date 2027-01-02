@@ -47,9 +47,10 @@ async function install(owner?: { pluginId: string; serviceId: string; providerId
 
 it("follows an import, its pause and what workflows may do", async () => {
   const { result } = renderHook(useOpenApiServices)
-  expect(result.current.apis).toEqual([])
+  expect(result.current).toMatchObject({ apis: [], loading: true })
   const service = await act(() => install())
   await waitFor(() => expect(result.current.apis[0]?.state).toBe("connected"))
+  expect(result.current.loading).toBe(false)
   await act(() => setOpenApiWorkflowAccess(service, ["add"]))
   await waitFor(() => expect(result.current.apis[0].workflowAccess).toEqual(["add"]))
   await act(() => setOpenApiServicePaused(service.connection.id, true))

@@ -374,6 +374,8 @@ const FILL_HEIGHT_SECTIONS = new Set<SettingsSectionId>([
   // its own scroll, so the capped-width ScrollArea branch would waste the
   // window and stack a second scrollbar on it.
   "mcp",
+  // Accounts, services, APIs and websites in one list, with one of them open.
+  "services",
   "logs",
   // Chat templates is a list+detail pane too (template rail + preview/editor
   // detail) — same reason as above.

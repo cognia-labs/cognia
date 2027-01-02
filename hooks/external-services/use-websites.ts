@@ -1,5 +1,6 @@
 "use client"
 
+import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useStore } from "zustand"
 
@@ -35,11 +36,13 @@ function stateOf(site: BrowserSite, confirmed: boolean): WebsiteState {
 }
 
 const NO_USES: readonly SiteUse[] = []
+const NO_PROFILES: BrowserProfileRow[] = []
 
 /** The websites a person connected, and browser data that no website uses any more. */
 export function useWebsites(): {
   websites: Website[]
   kept: BrowserProfileRow[]
+  loading: boolean
 } {
   const rows = useLiveQuery(async () => {
     const [sites, kept] = await Promise.all([listBrowserSites(), listKeptBrowserProfiles()])
@@ -47,12 +50,15 @@ export function useWebsites(): {
   }, [])
   const uses = useStore(siteSessionsStore, (state) => state.uses)
   const confirmed = useStore(siteSessionsStore, (state) => state.confirmed)
-  return {
-    websites: (rows?.sites ?? []).map((site) => ({
-      site,
-      state: stateOf(site, confirmed[site.id] === true),
-      uses: uses[site.id] ?? NO_USES,
-    })),
-    kept: rows?.kept ?? [],
-  }
+  const sites = rows?.sites
+  const websites = useMemo(
+    () =>
+      (sites ?? []).map((site) => ({
+        site,
+        state: stateOf(site, confirmed[site.id] === true),
+        uses: uses[site.id] ?? NO_USES,
+      })),
+    [sites, uses, confirmed]
+  )
+  return { websites, kept: rows?.kept ?? NO_PROFILES, loading: rows === undefined }
 }

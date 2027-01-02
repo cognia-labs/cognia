@@ -2,6 +2,8 @@ import { render } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactElement } from "react"
 
+import mcp from "@/i18n/messages/en/mcp.json"
+import auth from "@/i18n/messages/en/plugins/auth.json"
 import en from "@/i18n/messages/en/settings/externalServices.json"
 import {
   inspectOpenApiDocument,
@@ -68,7 +70,11 @@ export const renderPage = (page: ReactElement) =>
     <NextIntlClientProvider
       locale="en"
       timeZone="UTC"
-      messages={{ settings: { externalServices: en } }}
+      messages={{
+        settings: { externalServices: en },
+        plugins: { auth },
+        mcp: { hold: mcp.hold },
+      }}
       onError={(error) => {
         throw error
       }}

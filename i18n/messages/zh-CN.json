@@ -63144,48 +63144,56 @@
       "actions": {
         "cancel": "取消",
         "connecting": "正在创建…",
-        "create": "创建连接",
-        "pause": "暂停",
-        "resume": "恢复"
+        "create": "创建连接"
       },
       "availability": {
         "preview": "预览",
-        "supported": "支持",
-        "vendor-pending": "等待厂商批准"
+        "vendor-pending": "暂不可用"
       },
-      "available": {
-        "title": "可用服务"
+      "connect": {
+        "accounts": "账号",
+        "api": "导入 API",
+        "apiHint": "任何带有 OpenAPI 文档的服务",
+        "browsePlugins": "浏览插件",
+        "button": "连接",
+        "description": "选择要让对话和工作流使用的内容。",
+        "own": "自己添加",
+        "plugins": "更多服务由插件提供。",
+        "title": "连接服务",
+        "website": "连接网站",
+        "websiteHint": "在独立的浏览器里登录一次"
       },
+      "connectedCount": "已连接 {count} 项",
       "connections": {
         "consumers": "已获授权的插件",
         "disconnect": "断开连接",
         "disconnectConfirm": "断开连接并撤销授权",
         "disconnectDescription": "在线访问将停止，搜索索引、缓存元数据等派生数据将被移除。你选择保留的附件、快照和历史记录等副本会继续保存。",
         "disconnectTitle": "断开 {account} 的连接？",
-        "empty": "还没有登录任何账号。",
         "failed": "无法更新连接，请重试。",
-        "grantedRevision": "授权修订版本：{revision}",
+        "hint": {
+          "needs-reauth": "重新登录之前，插件无法使用此账号。",
+          "provider-unavailable": "这里无法登录此账号。请启用提供该登录方式的插件，或在当初登录的电脑上打开 Cognia。"
+        },
         "identityConflict": "此账号已通过其他登录提供方连接。请使用已有连接。",
-        "issuer": "签发方：",
-        "loading": "正在加载连接…",
+        "issuer": "签发方",
         "manage": "在集成页管理",
         "needsReapproval": "需要重新批准",
         "noConsumers": "尚未向插件授予访问权限。",
         "none": "无",
-        "principal": "身份类型：",
+        "operations": "{read} 项读取操作，{write} 项写入操作",
+        "principal": "账号类型",
         "principalKind": {
           "bot": "机器人",
           "service": "服务",
           "user": "用户"
         },
-        "provider": "Provider：{provider}",
         "readOperations": "读取操作",
         "reconnect": "重新连接",
         "retry": "重试",
-        "revision": "连接修订版本：{revision}",
         "revoke": "撤销访问权限",
         "revokeConsumer": "撤销 {plugin} 的访问权限",
-        "scopes": "权限范围：",
+        "scopes": "权限范围",
         "signIn": "登录 {provider}",
         "status": {
           "connected": "已连接",
@@ -63194,9 +63202,7 @@
           "revoked": "已撤销",
           "tombstoned": "已断开"
         },
-        "tenant": "组织：",
-        "title": "连接",
-        "unknownRevision": "授权修订版本：未知",
+        "tenant": "组织",
         "unread": {
           "access": "无法读取哪些插件可以使用这些账号。",
           "accounts": "无法读取已连接的账号。",
@@ -63206,26 +63212,44 @@
         },
         "writeOperations": "写入操作"
       },
-      "description": "将 provider 定义与外部账户分开安装，并在启用前审阅能力、风险、范围和可见入口。",
-      "flow": {
-        "ariaLabel": "外部服务生命周期",
-        "connect": "连接",
-        "discover": "发现",
-        "enable": "启用",
-        "install": "安装",
-        "manage": "管理",
-        "validate": "校验"
+      "description": "对话和工作流可以使用的账号、API、网站和插件服务。",
+      "detail": {
+        "allowed": "允许",
+        "facts": "详细信息",
+        "more": "{name} 的更多操作",
+        "never": "从未",
+        "notAllowed": "不允许",
+        "use": "使用 {name}"
       },
+      "empty": {
+        "description": "连接账号、API 或网站，就能在对话和工作流里使用。",
+        "title": "还没有连接任何服务"
+      },
+      "list": {
+        "all": "全部 {count}",
+        "attention": "需要处理 {count}",
+        "back": "全部服务",
+        "filter": "要显示的服务",
+        "group": {
+          "accounts": "账号",
+          "apis": "API",
+          "others": "其他连接",
+          "services": "插件服务",
+          "websites": "网站"
+        },
+        "label": "服务",
+        "none": "没有匹配的服务。",
+        "search": "搜索服务"
+      },
+      "loading": "正在加载服务…",
       "openapi": {
         "action": {
+          "changeSignIn": "更改登录信息",
+          "changeWorkflows": "更改",
           "remove": "移除",
-          "signIn": "登录信息",
+          "signIn": "登录",
           "update": "更新文档",
           "workflows": "工作流权限"
-        },
-        "card": {
-          "operations": "操作：{read} 项读取，{write} 项更改，{destructive} 项删除或不可撤销。",
-          "workflows": "{count, plural, =0 {工作流只能从中读取。} other {工作流还可以执行 # 项更改。}}"
         },
         "error": {
           "document": {
@@ -63262,6 +63286,28 @@
           },
           "unknown": "操作未成功：{detail}"
         },
+        "fact": {
+          "addresses": "地址",
+          "count": {
+            "destructive": "{count} 项删除",
+            "read": "{count} 项读取",
+            "write": "{count} 项更改"
+          },
+          "document": "文档",
+          "file": "本设备上的文件",
+          "noSignIn": "不需要",
+          "operations": "操作",
+          "reviewed": "上次更改",
+          "scheme": {
+            "basic": "用户名和密码",
+            "bearer": "访问令牌",
+            "key": "密钥"
+          },
+          "showAll": "显示全部 {count} 项",
+          "showLess": "收起",
+          "signIn": "登录方式",
+          "source": "来源"
+        },
         "hint": {
           "blocked": "它不能使用。",
           "degraded": "上次使用时它没有正常工作。",
@@ -63274,7 +63320,6 @@
         "import": {
           "allow": "允许并继续",
           "back": "返回",
-          "button": "导入 API",
           "connect": "连接",
           "connectLater": "暂不登录，直接连接",
           "connected": "{name} 已连接。",
@@ -63309,11 +63354,10 @@
           "unsupported-parameter": "Cognia 无法发送该参数：{detail}",
           "unsupported-request-body": "Cognia 无法发送该请求体：{detail}"
         },
-        "more": "{name} 的更多操作",
         "offers": {
           "from": "由 {plugin} 提供",
-          "setUp": "审核并连接",
-          "title": "由你的插件提供"
+          "hint": "审核它可以执行的操作之前，不会建立任何连接。",
+          "setUp": "审核并连接"
         },
         "operations": {
           "changed": "有变化",
@@ -63367,8 +63411,6 @@
           "read": "读取",
           "write": "更改"
         },
-        "section": "已导入的 API",
-        "sectionHint": "每个 API 由一份 OpenAPI 文档描述。对话和工作流只会调用你审核过的操作，并且只发往你批准的地址。",
         "signIn": {
           "description": "密钥会保存到本设备的密钥存储中。留空则保留已保存的内容。",
           "dialogTitle": "{name} 的登录信息",
@@ -63400,20 +63442,17 @@
         "workflows": {
           "description": "工作流运行时不会询问任何人，因此只执行你在此选择的更改。无论由谁或由什么触发，工作流都可以读取。",
           "save": "保存",
+          "summary": "{count, plural, =0 {工作流只能从中读取。} other {工作流还可以执行 # 项更改。}}",
           "title": "工作流可以在 {name} 中更改什么"
         }
       },
       "orphans": {
-        "description": "已移除的插件留下的连接。",
-        "title": "其他连接"
+        "description": "已移除的插件留下的连接。"
       },
       "services": {
         "action": {
-          "blockedUpstream": "暂不可用",
           "manage": "管理服务器",
-          "none": "此处无需操作",
           "provision": "设置",
-          "resume": "恢复",
           "review": "审阅并启用",
           "test": "测试连接"
         },
@@ -63425,12 +63464,6 @@
           "failed": "连接测试失败。请检查服务器是否运行，核对服务器设置后重试。",
           "untested": "尚未测试",
           "verified": "连接测试通过。应用工具限制后发现 {count} 项能力，使用时仍需相应权限。"
-        },
-        "empty": "尚未安装任何服务定义。启用附带服务的插件后会出现在这里。",
-        "gateway": {
-          "local": "本机 MCP 网关可用。",
-          "missing": "没有可用的 MCP 网关。",
-          "paired": "已配对网关。测试服务器需要使用桌面端。"
         },
         "pausedHint": "已全面暂停：对话和工作流不会使用它，Cognia 写入其他应用配置的条目也已移除。恢复后会重新写回。",
         "providerKind": {
@@ -63446,23 +63479,24 @@
         "state": {
           "not-connected": "尚未配置"
         },
-        "title": "服务"
+        "surfaces": "可用于{surfaces}"
       },
       "status": {
         "blocked": "已阻止",
         "connected": "已连接",
         "degraded": "已降级",
-        "needs-auth": "需要认证",
+        "needs-auth": "需要登录",
         "pending": "等待审阅",
         "suspended": "已暂停"
       },
       "surface": {
-        "chat": "Chat",
-        "inbox": "Inbox",
-        "workflow": "Workflow"
+        "chat": "对话",
+        "inbox": "收件箱",
+        "workflow": "工作流"
       },
       "title": "外部服务",
       "website": {
+        "access": "使用范围",
         "action": {
           "check": "检查",
           "edit": "编辑",
@@ -63472,7 +63506,6 @@
           "signIn": "登录"
         },
         "checkedAt": "上次确认：{when}（{browser}）。",
-        "connect": "连接网站",
         "connected": "网站已添加，登录后即可使用。",
         "connectedOpen": "网站已添加，检查一次后即可使用。",
         "description": "Cognia 会用单独的浏览器配置打开该网站。由你本人登录，Cognia 不经手密码。",
@@ -63518,6 +63551,7 @@
         },
         "independent": "以下工作区另外获得过该域名的许可，仍可在没有此登录的情况下打开它：{workspaces}。",
         "kept": {
+          "count": "{count} 个网站",
           "delete": "删除 {name} 的浏览器数据",
           "deleted": "已删除 {name} 的浏览器数据",
           "field": "浏览器数据",
@@ -63526,13 +63560,14 @@
           "option": "继续使用 {name} 的数据",
           "title": "保留的浏览器数据"
         },
+        "lastCheck": "上次检查",
         "loginUrl": "登录地址",
         "loginUrlHint": "网站无需登录时请留空。",
         "loginUrlPlaceholder": "https://example.com/login",
-        "more": "{name} 的更多操作",
         "name": "名称",
         "namePlaceholder": "示例管理后台",
         "needsChromium": "未安装 Cognia 自带的 Chromium 时，网站会在云端浏览器中打开，本机的对话不会使用你的登录。",
+        "noLogin": "无需登录",
         "readInstead": {
           "option": "{name}（{domains}）",
           "question": "{service} 的 API 暂时无法返回结果。是否改用你已登录的网站读取 {url}？Cognia 只会打开并读取这个页面。"
@@ -63545,11 +63580,9 @@
           "erase": "删除浏览器数据",
           "eraseHint": "删除保存登录状态的 Cookie 和网站存储。",
           "keep": "保留浏览器数据",
-          "keepHint": "以后连接网站时可以继续使用，也可以在下方删除。",
+          "keepHint": "以后连接网站时可以继续使用，也可以在“保留的浏览器数据”中删除。",
           "title": "移除 {name}？"
         },
-        "section": "网站",
-        "sectionHint": "每个网站都在单独的浏览器配置中打开，使用你在其中的登录。",
         "state": {
           "degraded": "页面已变动",
           "needs-auth": "需要登录",
@@ -63560,9 +63593,8 @@
         },
         "title": "连接网站",
         "uploads": "允许上传",
+        "uploadsFact": "上传",
         "uploadsHint": "对话和工作流可以在该网站上传工作区文件。在 Cognia 自带的 Chromium 中，文件始终由你本人选择。",
-        "uploadsOff": "不允许上传。",
-        "uploadsOn": "允许上传。",
         "use": {
           "chat": "有对话正在使用它。",
           "check": "正在检查登录状态…",
