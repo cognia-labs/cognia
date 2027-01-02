@@ -629,6 +629,38 @@ describe("<CompanionBootProvider /> — cold-start deeplink replay", () => {
     raw: "cognia://share?text=hello",
   }
 
+  it.each(["launch", "live"])(
+    "lets a %s pairing link reach the form before an unpaired redirect can replace it",
+    async (source) => {
+      setMobile()
+      hydrateMock.mockResolvedValue(null)
+      getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "paired" })
+      const link = { kind: "pair_qr", payload: "fixture", raw: "cognia://pair?payload=fixture" }
+      getLaunchRouteMock.mockImplementationOnce(async () => {
+        if (source === "launch") return link
+        const receive = deeplinkSubscribeMock.mock.calls[0]![0] as (route: unknown) => void
+        receive(link)
+        return null
+      })
+
+      render(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+
+      await waitFor(() => expect(getMobileBootSnapshot().settled).toBe(true))
+      expect(pushMock).toHaveBeenCalledTimes(1)
+      expect(pushMock).toHaveBeenCalledWith("/pair?payload=fixture")
+      expect(replaceMock).not.toHaveBeenCalled()
+
+      const { restartMobileHostBindings } =
+        await import("@/lib/companion/mobile-host-binding-lifecycle")
+      await act(async () => restartMobileHostBindings())
+      expect(replaceMock).toHaveBeenCalledWith("/pair")
+    }
+  )
+
   it("replays the launch deeplink when the app was cold-started by a URL", async () => {
     setMobile()
     hydrateMock.mockResolvedValueOnce(null)

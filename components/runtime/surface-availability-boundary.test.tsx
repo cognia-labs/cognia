@@ -2,6 +2,11 @@ import { useEffect, useState } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import {
+  __resetMobileBootForTesting,
+  endMobileBootStage,
+  markMobileBootSettled,
+} from "@/lib/boot/mobile-boot-stages"
+import {
   claimConnectionNotice,
   isConnectionNoticeClaimed,
 } from "@/lib/runtime/connection-notice-claim"
@@ -28,8 +33,9 @@ jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: { getState: () => ({ lock: lockAccountMock }) },
 }))
 
+let platform = "web"
 jest.mock("@/hooks/use-platform", () => ({
-  usePlatform: () => "web",
+  usePlatform: () => platform,
 }))
 
 jest.mock("next-intl", () => ({
@@ -37,6 +43,7 @@ jest.mock("next-intl", () => ({
 }))
 
 beforeEach(() => {
+  platform = "web"
   compact = false
   pathname = "/remote-sessions"
   snapshot = {
@@ -216,7 +223,7 @@ it("leaves the read-only report to a route notice that claims the connection", (
     expect(screen.queryByRole("status")).not.toBeInTheDocument()
     expect(screen.getByText("cached runs")).toBeInTheDocument()
   } finally {
-    release()
+    act(release)
   }
 })
 
@@ -392,6 +399,88 @@ const offlineCompanion = (connectionState: "offline" | "connecting" = "offline")
   target: { id: "companion-studio", kind: "companion", hostKind: "desktop", platform: "mobile" },
   vaultState: "unlocked",
   connectionState,
+})
+
+describe("while the phone selects a target", () => {
+  beforeEach(() => {
+    __resetMobileBootForTesting()
+    platform = "mobile"
+    compact = true
+    snapshot = { target: null, vaultState: "unavailable", connectionState: "offline" }
+  })
+
+  it("offers pairing if the phone is unpaired", () => {
+    render(<SurfaceAvailabilityBoundary>Session list</SurfaceAvailabilityBoundary>)
+    expect(screen.queryByRole("link", { name: "pairHost" })).not.toBeInTheDocument()
+    act(() => {
+      endMobileBootStage("companion", { detail: "unpaired" })
+      markMobileBootSettled()
+    })
+    expect(screen.getByRole("link", { name: "pairHost" })).toHaveAttribute("href", "/pair")
+    expect(screen.queryByText("Session list")).not.toBeInTheDocument()
+  })
+
+  it("offers a reload if target selection failed before checking the pairing", () => {
+    pathname = "/files"
+    endMobileBootStage("companion", { status: "failed", detail: "unavailable" })
+    markMobileBootSettled()
+    render(<SurfaceAvailabilityBoundary>Files</SurfaceAvailabilityBoundary>)
+    expect(screen.getByRole("alert")).toHaveTextContent("title")
+    expect(screen.getByRole("button", { name: "reload" })).toBeEnabled()
+    expect(screen.queryByRole("link", { name: "pairHost" })).not.toBeInTheDocument()
+    expect(screen.queryByText("Files")).not.toBeInTheDocument()
+  })
+
+  it("mounts remote controls for the first time when the Host can answer", () => {
+    const mounted = jest.fn()
+    function Sessions() {
+      useEffect(() => {
+        mounted()
+      }, [])
+      return <button>Open session</button>
+    }
+    const route = () => (
+      <SurfaceAvailabilityBoundary>
+        <Sessions />
+      </SurfaceAvailabilityBoundary>
+    )
+    const { rerender } = render(route())
+    expect(mounted).not.toHaveBeenCalled()
+    snapshot = offlineCompanion("connecting")
+    rerender(route())
+    expect(screen.getByText("states.connecting")).toBeVisible()
+    expect(mounted).not.toHaveBeenCalled()
+    snapshot = { ...offlineCompanion(), connectionState: "online" }
+    rerender(route())
+    expect(screen.getByRole("button", { name: "Open session" })).toBeVisible()
+    expect(mounted).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for the Files target but needs no Host for standalone files", () => {
+    pathname = "/files"
+    const route = () => (
+      <SurfaceAvailabilityBoundary>
+        <div>Files</div>
+      </SurfaceAvailabilityBoundary>
+    )
+    const { rerender } = render(route())
+    expect(screen.queryByText("Files")).not.toBeInTheDocument()
+    snapshot.target = { id: "mobile-standalone", kind: "standalone", platform: "mobile" }
+    rerender(route())
+    expect(screen.getByText("Files")).toBeVisible()
+  })
+
+  it.each(["/pair", "/me", "/workflows"])("keeps %s reachable", (route) => {
+    pathname = route
+    render(<SurfaceAvailabilityBoundary>Page content</SurfaceAvailabilityBoundary>)
+    expect(screen.getByText("Page content")).toBeVisible()
+  })
+
+  it.each(["web", "tauri"])("keeps the %s shell independent of mobile boot", (shell) => {
+    platform = shell
+    render(<SurfaceAvailabilityBoundary>Session list</SurfaceAvailabilityBoundary>)
+    expect(screen.getByText("Session list")).toBeVisible()
+  })
 })
 
 it("says it is reconnecting, not that the Host is gone, while the link re-dials", () => {

@@ -57,6 +57,9 @@ import {
   DEV_LOCAL_ACCOUNT_DISPLAY_NAME,
   DEV_LOCAL_ACCOUNT_ID,
   DEV_LOCAL_ACCOUNT_PASSWORD,
+  E2E_ACCOUNT_ID,
+  E2E_COMPLETED_ONBOARDING,
+  E2E_ONBOARDING_KEY,
   isDevAutoUnlockEnabled,
   isDevLocalAccountEnabled,
 } from "@/lib/accounts/dev-auto-unlock"
@@ -656,6 +659,23 @@ export function createAccountStore(
         await prepareSelectedDatabase(localAccountId, target?.id)
         assertCurrent?.()
         setActiveRuntimeTargetContext(localAccountId, target?.id ?? LOCAL_HOST_TARGET_ID)
+        if (
+          process.env.NEXT_PUBLIC_E2E === "1" &&
+          localAccountId === E2E_ACCOUNT_ID &&
+          target?.kind === "standalone" &&
+          isDevAutoUnlockEnabled() &&
+          !isTauri() &&
+          window.sessionStorage.getItem(E2E_ONBOARDING_KEY) === "1"
+        ) {
+          window.sessionStorage.removeItem(E2E_ONBOARDING_KEY)
+          const current = await withDbReadRetry(() => getDb().settings.get("singleton"))
+          if (!current?.onboardingProgress) {
+            const { saveSettings } = await import("@/lib/db/settings")
+            assertCurrent?.()
+            await saveSettings(E2E_COMPLETED_ONBOARDING, { mirrorToHost: false })
+          }
+          assertCurrent?.()
+        }
       }
       publishUnlockStage(localAccountId, "activating")
       await dependencies.activateAccountLocalState(localAccountId)
@@ -2404,10 +2424,8 @@ function resolveE2EAutoUnlockTarget(
   activeAccountId: string | null
 ): string | null {
   if (isTauri() || !isDevAutoUnlockEnabled()) return null
-  if (activeAccountId && accounts.some((account) => account.id === activeAccountId)) {
-    return activeAccountId
-  }
-  return accounts[0]?.id ?? null
+  if (activeAccountId !== E2E_ACCOUNT_ID) return null
+  return accounts.some((account) => account.id === activeAccountId) ? activeAccountId : null
 }
 
 /**

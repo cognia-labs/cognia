@@ -330,7 +330,7 @@ describe("account selection", () => {
   it("makes the name the switcher, listing every account with the current one checked", () => {
     renderScreen({ accounts: [ALPHA, BETA] })
     const trigger = screen.getByTestId("account-lock-screen-picker")
-    expect(screen.getByTestId("account-lock-screen-name")).toContainElement(trigger)
+    expect(screen.getByRole("heading", { name: "unlockTitle:Alpha" })).toContainElement(trigger)
     expect(trigger).toHaveAccessibleName("switchAccountTrigger:Alpha")
     // No separate labelled select below the heading any more.
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
@@ -352,6 +352,7 @@ describe("account selection", () => {
     renderScreen({ accounts: [ALPHA, BETA], onSelectAccount })
     pickAccount("Beta")
     expect(onSelectAccount).toHaveBeenCalledWith(BETA.id)
+    expect(screen.getByRole("heading", { name: "unlockTitle:Beta" })).toBeVisible()
     expect(screen.getByTestId("account-lock-screen-picker")).toHaveAccessibleName(
       "switchAccountTrigger:Beta"
     )

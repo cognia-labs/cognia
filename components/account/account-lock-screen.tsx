@@ -222,6 +222,7 @@ export function AccountLockScreen({
   // The password, a recovery key and a new password are typed here (phone
   // app only: no screenshots, covered in the app switcher).
   useSensitiveScreen()
+  const titleId = useId()
   const passwordId = useId()
   const recoveryKeyId = useId()
   const newPasswordId = useId()
@@ -504,9 +505,12 @@ export function AccountLockScreen({
           <h1
             className="w-full text-2xl font-semibold tracking-tight"
             title={displayName}
+            aria-labelledby={titleId}
             data-testid="account-lock-screen-name"
           >
-            <span className="sr-only">{t("unlockTitle", { name: displayName })}</span>
+            <span id={titleId} className="sr-only">
+              {t("unlockTitle", { name: displayName })}
+            </span>
             {accounts.length > 1 ? (
               <DropdownMenu>
                 <DropdownMenuTrigger

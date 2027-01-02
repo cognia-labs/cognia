@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { defaultLocale, type Locale } from "@/i18n/config"
 import {
+  BOOT_LOCALE_STORAGE_KEY,
   readBootLocalePreference,
   readStoredLocalePreference,
   resolveLocalePreference,
@@ -34,8 +35,17 @@ export function usePublicDocumentLocale(): { locale: Locale; ready: boolean } {
           readStoredLocalePreference() ??
           (previous ? resolveLocalePreference(previous) : readBootLocalePreference())
       )
+    const followMainWindow = (event: StorageEvent) => {
+      if (event.key === BOOT_LOCALE_STORAGE_KEY || event.key === null)
+        setPreference(readBootLocalePreference())
+    }
     update()
-    return subscribeSystemLocale(update)
+    const unsubscribe = subscribeSystemLocale(update)
+    window.addEventListener("storage", followMainWindow)
+    return () => {
+      unsubscribe()
+      window.removeEventListener("storage", followMainWindow)
+    }
   }, [])
   const locale = preference?.language ?? defaultLocale
   useEffect(() => {

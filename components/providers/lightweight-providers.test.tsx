@@ -2,6 +2,14 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { RuntimeThemeProvider } from "@/components/runtime/lightweight-route-shell"
 import { LightweightProviders } from "./lightweight-providers"
 
+let mockPathname = "/island"
+jest.mock("next/navigation", () => ({ usePathname: () => mockPathname }))
+jest.mock("@/components/providers/public-document-locale-gate", () => ({
+  PublicDocumentLocaleGate: ({ children }: { children: React.ReactNode }) => (
+    <div className="boot-locale">{children}</div>
+  ),
+}))
+
 jest.mock("next-themes", () => ({
   ThemeProvider: ({ children, ...props }: { children: React.ReactNode }) => {
     expect(props).toEqual({
@@ -76,3 +84,18 @@ it("keeps error capture and settings hydration active while the overlay is trans
 it("renders the route, settings failure banner and toasts under the tooltip provider once ready", () => {
   expect(renderWindow(false)).toContain('<div class="tips"><main>overlay</main>bannertoasts</div>')
 })
+
+it.each(["/pet-overlay", "/pet-overlay.html", "/pet-card", "/pet-card/"])(
+  "renders %s from its presentation bridge without opening the settings database",
+  (path) => {
+    mockPathname = path
+    try {
+      expect(renderWindow(true)).toContain('<div class="boot-locale">capture</div>')
+      expect(renderWindow(false)).toContain(
+        '<div class="boot-locale">capture<div class="tips"><main>overlay</main>toasts</div></div>'
+      )
+    } finally {
+      mockPathname = "/island"
+    }
+  }
+)

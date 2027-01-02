@@ -7,6 +7,7 @@ export type PendingAccountWriteFlusher = (signal: AbortSignal) => Promise<void>
 export const ACCOUNT_WRITE_FLUSH_TIMEOUT_MS = 1_500
 
 const flushers = new Set<PendingAccountWriteFlusher>()
+const writes = new Set<Promise<void>>()
 
 /** Register while the owner is attached to its account database. */
 export function registerPendingAccountWriteFlusher(
@@ -27,15 +28,15 @@ export function holdAccountSwitchUntil<T>(write: Promise<T>): Promise<T> {
     () => undefined,
     () => undefined
   )
-  const unregister = registerPendingAccountWriteFlusher(() => settled)
-  void settled.then(unregister)
+  writes.add(settled)
+  void settled.then(() => writes.delete(settled))
   return write
 }
 
 /** No owners means revocation can retain its synchronous fast path. */
 export function flushPendingAccountWrites(): Promise<void> | undefined {
   const pending = [...flushers]
-  if (!pending.length) return undefined
+  if (!pending.length && !writes.size) return undefined
 
   const controller = new AbortController()
   const failures: unknown[] = []
@@ -65,7 +66,10 @@ export function flushPendingAccountWrites(): Promise<void> | undefined {
         failures.push(error)
       }
     })
-  ).then(reportFailure)
+  ).then(async () => {
+    while (writes.size && !controller.signal.aborted) await Promise.all(writes)
+    reportFailure()
+  })
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }
 

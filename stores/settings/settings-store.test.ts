@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act } from "@testing-library/react"
+import { clearAccountStorageLifecycles } from "@/lib/accounts/account-storage-registry"
 import {
   DEFAULT_UPDATE_CENTER_SETTINGS,
   DEFAULT_UPDATE_SETTINGS,
@@ -386,6 +387,82 @@ async function waitForSaveStart() {
 // ---- load ----
 
 describe("load", () => {
+  it("drops the previous profile and reads an equally dated row after an account lock", async () => {
+    const stamp = 42
+    storedRowIs(
+      baseSettings({
+        updatedAt: stamp,
+        accentColor: "#143252",
+        profile: { displayName: "Morning" },
+      })
+    )
+    await useSettingsStore.getState().load()
+    expect(useSettingsStore.getState()).toMatchObject({ loaded: true, accentColor: "#143252" })
+
+    clearAccountStorageLifecycles()
+    expect(useSettingsStore.getState()).toMatchObject({
+      settings: null,
+      accentColor: null,
+      loaded: false,
+      loadFailed: false,
+      loadError: null,
+    })
+
+    storedRowIs(baseSettings({ updatedAt: stamp, profile: { displayName: "Evening" } }))
+    await useSettingsStore.getState().load()
+    expect(useSettingsStore.getState().settings?.profile?.displayName).toBe("Evening")
+    expect(dbSettings.getSettings).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(["read", "failure"] as const)(
+    "discards a pending settings %s after a lock even when another account has loaded",
+    async (step) => {
+      let release!: () => void
+      const pending = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      dbSettings.getSettings.mockImplementationOnce(async () => {
+        await pending
+        if (step === "failure") throw new Error("closed")
+        return baseSettings({ accentColor: "#143252" })
+      })
+      const first = useSettingsStore.getState().load()
+      clearAccountStorageLifecycles()
+      storedRowIs(baseSettings({ accentColor: "#ffcc88" }))
+      await useSettingsStore.getState().load()
+      const next = useSettingsStore.getState().settings
+      expect(next?.accentColor).toBe("#ffcc88")
+      release()
+      await first
+      expect(useSettingsStore.getState().settings).toBe(next)
+      expect(useSettingsStore.getState().loadFailed).toBe(false)
+    }
+  )
+
+  it("stops loading native preferences when locking during the provider update", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    storedRowIs(baseSettings())
+    ipc.setProviderEnv.mockImplementationOnce(async () => {
+      clearAccountStorageLifecycles()
+    })
+    await useSettingsStore.getState().load()
+    expect(ipc.setProviderEnv).toHaveBeenCalledTimes(1)
+    expect(applyProxyToRustMock).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().loaded).toBe(false)
+  })
+
+  it("does not launch proxy detection for a profile locked before native acknowledgement", async () => {
+    storedRowIs(baseSettings())
+    applyProxyToRustMock.mockImplementationOnce(async () => {
+      clearAccountStorageLifecycles()
+      throw new Error("previous account")
+    })
+    await useSettingsStore.getState().load()
+    expect(applyProxyToRustMock).toHaveBeenCalledTimes(1)
+    expect(maybeAutoDetectProxyMock).not.toHaveBeenCalled()
+    expect(dispatchDiagnosticMock).not.toHaveBeenCalled()
+  })
+
   it("loads overlay presentation settings without controlling the host", async () => {
     jest.mocked(getWindowRole).mockReturnValue("overlay")
     tauri.isTauri.mockReturnValue(true)
@@ -1392,6 +1469,56 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
     jest.advanceTimersByTime(800)
 
     expect(ipc.restartSidecar).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["config", "default"])(
+    "does not restart the sidecar when locking during the %s provider update",
+    async (operation) => {
+      tauri.isTauri.mockReturnValue(true)
+      ipc.setProviderEnv.mockImplementationOnce(async () => {
+        clearAccountStorageLifecycles()
+      })
+      ipc.restartSidecar.mockResolvedValue(undefined)
+      const previous = baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() })
+      useSettingsStore.setState({ settings: previous })
+      dbSettings.saveSettings.mockResolvedValue({
+        ...previous,
+        providerSettings: keyed({ baseURL: "https://locked.example.com" }),
+      })
+
+      if (operation === "config") {
+        await useSettingsStore
+          .getState()
+          .setProviderConfig("anthropic", { baseURL: "https://locked.example.com" })
+      } else {
+        await useSettingsStore.getState().setDefaultProvider("anthropic")
+      }
+      expect(ipc.setProviderEnv).toHaveBeenCalledTimes(1)
+      jest.advanceTimersByTime(800)
+      expect(ipc.restartSidecar).not.toHaveBeenCalled()
+      expect(useSettingsStore.getState().settings).toBeNull()
+    }
+  )
+
+  it("cancels a scheduled provider restart when its account locks", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    ipc.setProviderEnv.mockResolvedValue(undefined)
+    ipc.restartSidecar.mockResolvedValue(undefined)
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
+    dbSettings.saveSettings.mockImplementation(async (patch) =>
+      baseSettings({ defaultProvider: "anthropic", ...patch })
+    )
+
+    await useSettingsStore
+      .getState()
+      .setProviderConfig("anthropic", { baseURL: "https://locked.example.com" })
+    expect(ipc.setProviderEnv).toHaveBeenCalledTimes(1)
+    expect(jest.getTimerCount()).toBeGreaterThan(0)
+    clearAccountStorageLifecycles()
+    jest.advanceTimersByTime(800)
+    expect(ipc.restartSidecar).not.toHaveBeenCalled()
   })
 
   it("coalesces rapid successive edits into a single restart", async () => {
@@ -2966,6 +3093,24 @@ describe("routing actions", () => {
     expect(saved).toHaveLength(1)
     expect(saved[0].alias).toBe("fast")
     expect(saved[0].updatedAt).toBeGreaterThan(1)
+  })
+
+  it("skips a queued tier refresh when the stored row already has the right mappings", async () => {
+    const stored = baseSettings({ modelMappings: [mapping("custom", "review")] })
+    storedRowIs(stored)
+    useSettingsStore.setState({
+      loaded: true,
+      settings: baseSettings({
+        providerSettings: {
+          openai: { enabled: true },
+        } as unknown as AppSettings["providerSettings"],
+      }),
+    })
+
+    await useSettingsStore.getState().refreshTierMappings()
+
+    expect(dbSettings.saveSettings).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().settings).toEqual(stored)
   })
 
   it("upsertModelMapping replaces an existing mapping by id", async () => {

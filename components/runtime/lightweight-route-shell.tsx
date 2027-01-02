@@ -46,6 +46,12 @@ export function isLightweightRoute(pathname: string | null | undefined): boolean
   return lightweightRoutePrefixes().some((prefix) => matchesPrefix(pathname, prefix))
 }
 
+export function isPetWindowRoute(pathname: string | null | undefined): boolean {
+  return (
+    !!pathname && (matchesPrefix(pathname, "/pet-overlay") || matchesPrefix(pathname, "/pet-card"))
+  )
+}
+
 /** Keep the same theme script on the main and secondary window entries. */
 export function RuntimeThemeProvider({ children }: { children: React.ReactNode }) {
   return (

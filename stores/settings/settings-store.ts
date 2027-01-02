@@ -97,6 +97,7 @@ import {
   getDb,
   type CogniaDB,
 } from "@/lib/db/schema"
+import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
 import { holdAccountSwitchUntil } from "@/lib/accounts/pending-write-flush"
 import {
   resolveSkillPanelPrefs,
@@ -785,6 +786,7 @@ class SettingsDatabaseChangedError extends Error {
   }
 }
 
+let settingsGeneration = 0
 let providerMutationQueue: Promise<unknown> = Promise.resolve()
 
 /** Optional account-bound persistence for native-only connection references. */
@@ -801,9 +803,11 @@ type CustomProviderMutationScope = NonNullable<
  */
 function enqueueProviderMutation(
   save: (assertActive: () => void) => Promise<AppSettings>,
-  follow: (saved: AppSettings) => void | Promise<void>
+  follow: (saved: AppSettings, current: () => boolean) => void | Promise<void>
 ): Promise<void> {
-  const { assertActive } = captureDatabaseScope()
+  const { assertActive, isActive } = captureDatabaseScope()
+  const generation = settingsGeneration
+  const current = () => generation === settingsGeneration && isActive()
   const saved = holdAccountSwitchUntil(
     providerMutationQueue.then(async () => {
       assertActive()
@@ -812,7 +816,9 @@ function enqueueProviderMutation(
       return settings
     })
   )
-  const next = saved.then(follow)
+  const next = saved.then((settings) => {
+    if (current()) return follow(settings, current)
+  })
   providerMutationQueue = next.catch(() => undefined)
   return next
 }
@@ -862,10 +868,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         if (partial === state) return state
         if (partial && Object.prototype.hasOwnProperty.call(partial, "settings")) {
           const settings = shareUnchanged(state.settings, partial.settings ?? null)
-          currentFlat = shareUnchanged(
-            currentFlat,
-            deriveFlatPluginFields(settings ?? state.settings)
-          )
+          currentFlat = shareUnchanged(currentFlat, deriveFlatPluginFields(settings))
           // The derived fields first: a flat field the same update names itself
           // (a test or story seeding a specific state) keeps the value it was given.
           return { ...currentFlat, ...partial, settings } as Partial<SettingsState>
@@ -965,7 +968,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         if (lost) await clearRetrievalModels(lost, assertActive)
         return next
       },
-      async (next) => {
+      async (next, current) => {
         set({ settings: next })
 
         const connection = anthropicHostConnection(next)
@@ -973,6 +976,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         const keyWithdrawn = !!connectionBefore && connection?.apiKey !== connectionBefore.apiKey
         try {
           await pushAnthropicConnection(connection)
+          if (!current()) return
           // A process started with a key the user took back must not outlive it.
           if (next.defaultProvider === "anthropic" || keyWithdrawn) {
             scheduleAnthropicSidecarRestart()
@@ -993,12 +997,15 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
 
     load: async () => {
       if (get().loaded) return
+      const generation = settingsGeneration
+      const current = () => generation === settingsGeneration
       try {
         // An account can be switched while this runs; the profiles derived
         // from this row belong to the database it was read from.
         const db = getDb()
         const { assertActive } = captureDatabaseScope()
         const raw = await getSettings()
+        if (!current()) return
         assertActive()
         // Repairs, not edits: the user never asked for them, so a paired client
         // must not replay them onto its host (dropping an orphaned imported
@@ -1008,6 +1015,8 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         // `updatedAt` included, or the row follower would read it back as
         // someone else's change.
         const s = repairsOf(raw) ? await saveSettings(repairsOf, { mirrorToHost: false }) : raw
+        if (!current()) return
+        assertActive()
         const controlsNativeHost = !isSecondaryOverlayRole(getWindowRole())
         set({ settings: s, loaded: true, loadFailed: false, loadError: null })
         // The derived Provider Profile Store is per database and is otherwise
@@ -1018,6 +1027,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           try {
             const { syncProviderProfilesFromSettings } =
               await import("@/lib/settings/provider-profile-sync")
+            if (!current()) return
             await syncProviderProfilesFromSettings(s, db)
           } catch (err) {
             // A re-derivable projection; the next provider save retries it.
@@ -1026,6 +1036,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         }
         // Give the Rust process this account's Anthropic connection, or none, so
         // what an account opened before left there does not serve this one.
+        if (!current()) return
         if (controlsNativeHost && isTauri()) {
           try {
             await pushAnthropicConnection(anthropicHostConnection(s))
@@ -1037,9 +1048,10 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         // `proxy_config::current()` slot so reqwest clients honour it from
         // the very first outbound request. Lazy-import so the network-proxy
         // store doesn't cycle through this file.
-        if (!controlsNativeHost) return
+        if (!controlsNativeHost || !current()) return
         try {
           const { applyProxyToRust, maybeAutoDetectProxy } = await import("@/stores/network-proxy")
+          if (!current()) return
           // An absent row is still an explicit Off policy. Native outbound
           // traffic stays Uninitialized until this acknowledgement arrives,
           // preventing boot-time requests from racing ahead as direct calls.
@@ -1047,22 +1059,25 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
             () => null,
             (error: unknown) => ({ error })
           )
+          if (!current()) return
           // Fire-and-forget: when mode is `auto`, re-probe local proxies and
           // adopt the current port without blocking boot. That also repairs an
           // automatic endpoint the native side has just refused.
           void maybeAutoDetectProxy().then((adopted) => {
             // Outgoing requests are now blocked rather than silently bypassing
             // the policy. Surface the failure so the user can repair settings.
-            if (refusal && !adopted) reportProxyFailure(refusal.error)
+            if (current() && refusal && !adopted) reportProxyFailure(refusal.error)
           })
           if (refusal) {
             settingsLog.warn("Applying network proxy settings to Rust host failed.", refusal)
           }
         } catch (err) {
+          if (!current()) return
           settingsLog.warn("Applying network proxy settings to Rust host failed.", { error: err })
           reportProxyFailure(err)
         }
       } catch (err) {
+        if (!current()) return
         // The row belongs to an account that is no longer open. Read the one
         // that is.
         if (err instanceof DatabaseScopeChangedError) return get().load()
@@ -1748,7 +1763,10 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const stored = get().settings
       if (!stored || currentTierMappings(stored) === stored.modelMappings) return
       const next = await saveSettings(
-        (current) => ({ modelMappings: currentTierMappings(current) }),
+        (current) => {
+          const modelMappings = currentTierMappings(current)
+          return modelMappings === current.modelMappings ? null : { modelMappings }
+        },
         { mirrorToHost: false }
       )
       set({ settings: next })
@@ -1824,7 +1842,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           assertActive()
           return saveSettings((current) => chooseDefaultProvider(current, providerId))
         },
-        async (next) => {
+        async (next, current) => {
           set({ settings: next })
           // `ApiKeyState` (Rust) is an Anthropic-only env slot — only push to it,
           // and only restart the sidecar, when switching TO the Anthropic
@@ -1834,8 +1852,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           if (isTauri() && providerId === "anthropic") {
             try {
               await pushAnthropicConnection(anthropicHostConnection(next))
+              if (!current()) return
               await restartSidecar()
-              cancelAnthropicSidecarRestart()
+              if (current()) cancelAnthropicSidecarRestart()
             } catch (err) {
               settingsLog.warn("Updating provider environment or restarting sidecar failed.", {
                 error: err,
@@ -2141,4 +2160,13 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       set({ settings: next })
     },
   }
+})
+
+registerAccountStorageLifecycle({
+  id: "settings-store",
+  clear() {
+    settingsGeneration += 1
+    cancelAnthropicSidecarRestart()
+    useSettingsStore.setState({ settings: null, loaded: false, loadFailed: false, loadError: null })
+  },
 })

@@ -64,3 +64,25 @@ it("does not load the settings store", () => {
   jest.dontMock("@/stores/settings")
   expect(storeLoaded).toBe(false)
 })
+
+it("follows a main window locale change and its removal while visible", () => {
+  browserLanguages(["en-US"])
+  const { result } = renderHook(() => usePublicDocumentLocale())
+  act(() => {
+    localStorage.setItem(
+      BOOT_LOCALE_STORAGE_KEY,
+      JSON.stringify({ language: "zh-CN", languageMode: "manual" })
+    )
+    window.dispatchEvent(new StorageEvent("storage", { key: "other" }))
+  })
+  expect(result.current.locale).toBe("en")
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", { key: BOOT_LOCALE_STORAGE_KEY }))
+  })
+  expect(result.current.locale).toBe("zh-CN")
+  act(() => {
+    localStorage.removeItem(BOOT_LOCALE_STORAGE_KEY)
+    window.dispatchEvent(new StorageEvent("storage", { key: BOOT_LOCALE_STORAGE_KEY }))
+  })
+  expect(result.current.locale).toBe("en")
+})

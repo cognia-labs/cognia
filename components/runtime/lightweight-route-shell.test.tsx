@@ -9,7 +9,19 @@ jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }))
 
-import { isLightweightRoute, LightweightRouteShell } from "./lightweight-route-shell"
+import {
+  isLightweightRoute,
+  isPetWindowRoute,
+  LightweightRouteShell,
+} from "./lightweight-route-shell"
+
+it.each(["/pet-card", "/pet-overlay"])("matches only the presentation window at %s", (route) => {
+  expect(isPetWindowRoute(route)).toBe(true)
+  expect(isPetWindowRoute(`${route}.html`)).toBe(true)
+  expect(isPetWindowRoute(`${route}/`)).toBe(true)
+  expect(isPetWindowRoute(`${route}-settings`)).toBe(false)
+  expect(isPetWindowRoute("/island")).toBe(false)
+})
 
 describe("isLightweightRoute", () => {
   it("matches the secondary window routes", () => {

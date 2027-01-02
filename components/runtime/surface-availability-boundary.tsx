@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, LoaderIcon, LockKeyholeIcon, WifiOffIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { PageLoading } from "@/components/ui/loading-states"
 import {
   Empty,
   EmptyContent,
@@ -18,6 +19,11 @@ import { RUNTIME_BAND_ACTION, RuntimeStatusBand } from "@/components/runtime/run
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { usePlatform } from "@/hooks/use-platform"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+import {
+  getMobileBootSnapshot,
+  getServerMobileBootSnapshot,
+  subscribeMobileBoot,
+} from "@/lib/boot/mobile-boot-stages"
 import { pickActiveTabId, tabHref } from "@/components/mobile/shell/mobile-tab-bar"
 import type { Platform } from "@/lib/platform/detect"
 import type { OperationAvailability, RuntimeSnapshot } from "@/lib/runtime/operation-availability"
@@ -55,14 +61,16 @@ export function SurfaceAvailabilityBoundary({ children }: { children: React.Reac
   const availability: OperationAvailability =
     contract && snapshot.target
       ? resolveSurfaceAvailability(contract, snapshot)
-      : { state: "available", reason: "local-host" }
+      : platform === "mobile" && contract?.offline === "blocked"
+        ? { state: "requires-pairing", reason: "companion-not-paired" }
+        : { state: "available", reason: "local-host" }
   const usable = availability.state === "available" || availability.state === "queued"
   const build = useRouteBuild(pathname, usable ? (snapshot.target?.id ?? "") : null)
 
   if (!contract || isInternalRouteExempt(pathname)) return <>{children}</>
   const readOnly = availability.state === "read-only"
   if (!usable && !readOnly) {
-    return (
+    const recovery = (
       <SurfaceUnavailable
         contract={contract}
         availability={availability}
@@ -72,6 +80,7 @@ export function SurfaceAvailabilityBoundary({ children }: { children: React.Reac
         platform={platform}
       />
     )
+    return snapshot.target ? recovery : <MobileTargetFallback>{recovery}</MobileTargetFallback>
   }
 
   // On the compact shell the `OfflineBanner` is the one connection report,
@@ -111,6 +120,25 @@ export function SurfaceAvailabilityBoundary({ children }: { children: React.Reac
         <Fragment key={build}>{children}</Fragment>
       </div>
     </div>
+  )
+}
+
+function MobileTargetFallback({ children }: { children: React.ReactNode }) {
+  const t = useTranslations("loading.startupRecovery")
+  const boot = useSyncExternalStore(
+    subscribeMobileBoot,
+    getMobileBootSnapshot,
+    getServerMobileBootSnapshot
+  )
+  if (!boot.settled) return <PageLoading variant="workspace" allowReload />
+  if (boot.stages.companion.detail === "unpaired") return children
+  return (
+    <Empty role="alert">
+      <EmptyHeader>
+        <h1 className="text-lg font-semibold">{t("title")}</h1>
+      </EmptyHeader>
+      <Button onClick={() => window.location.reload()}>{t("reload")}</Button>
+    </Empty>
   )
 }
 

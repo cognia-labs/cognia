@@ -3698,6 +3698,90 @@ describe("device-managed mobile workspace", () => {
       expect(store.getState()).toMatchObject({ unlockedAccountId: saved.id, locked: false })
     })
 
+    it.each([true, false])(
+      "keeps a user-created account locked when its vault exists=%s",
+      async (hasVault) => {
+        mockIsCapacitor = false
+        mockDesktopLocalEnabled = false
+        const selected = account("acct_browser_user", "Browser pairing")
+        const fixture = account("acct_e2e_seed_account", "E2E")
+        mockListAccounts.mockResolvedValue([fixture, selected])
+        mockGetState.mockResolvedValue({ activeAccountId: selected.id })
+        mockBrowserVaultExists.mockResolvedValue(hasVault)
+        const store = makeStore()
+        await store.getState().load()
+        expect(mockUnlockBrowserVault).not.toHaveBeenCalled()
+        expect(mockProvisionBrowserVault).not.toHaveBeenCalled()
+        expect(store.getState()).toMatchObject({
+          accounts: [fixture, selected],
+          activeAccountId: selected.id,
+          unlockedAccountId: null,
+          loaded: true,
+          locked: true,
+        })
+      }
+    )
+
+    it("does not open an unselected seed when the registry has no active account", async () => {
+      mockIsCapacitor = false
+      mockDesktopLocalEnabled = false
+      const fixture = account("acct_e2e_seed_account", "E2E")
+      mockListAccounts.mockResolvedValue([fixture])
+      mockGetState.mockResolvedValue({ activeAccountId: null })
+      const store = makeStore()
+      await store.getState().load()
+      expect(mockUnlockBrowserVault).not.toHaveBeenCalled()
+      expect(store.getState().unlockedAccountId).toBeNull()
+    })
+
+    it("does not recreate a deleted seed from a stale active ID", async () => {
+      mockIsCapacitor = false
+      mockDesktopLocalEnabled = false
+      const remaining = account("acct_browser_user", "Browser pairing")
+      mockListAccounts.mockResolvedValue([remaining])
+      mockGetState.mockResolvedValue({ activeAccountId: "acct_e2e_seed_account" })
+      mockBrowserVaultExists.mockResolvedValue(false)
+      const store = makeStore()
+      await store.getState().load()
+      expect(mockProvisionBrowserVault).not.toHaveBeenCalled()
+      expect(mockUnlockBrowserVault).not.toHaveBeenCalled()
+      expect(store.getState().unlockedAccountId).toBeNull()
+    })
+
+    it.each(["completed", "fresh", "existing", "remote", "phone"])(
+      "only seeds the requested local browser fixture before settings hydrate (%s)",
+      async (scenario) => {
+        const fixture = account("acct_e2e_seed_account", "E2E")
+        mockIsCapacitor = scenario === "phone"
+        mockDesktopLocalEnabled = false
+        mockListAccounts.mockResolvedValue([fixture])
+        mockGetState.mockResolvedValue({ activeAccountId: fixture.id })
+        if (scenario !== "fresh")
+          window.sessionStorage.setItem("cognia-e2e-complete-onboarding", "1")
+        if (scenario === "remote")
+          mockPrepareRuntimeTarget.mockResolvedValue({ kind: "companion", id: "remote" })
+        if (scenario === "existing")
+          mockReadMobileSettings.mockResolvedValue({ onboardingProgress: { path: "manual" } })
+        const store = makeStore()
+        await store.getState().load()
+        expect(store.getState().unlockedAccountId).toBe(fixture.id)
+        if (scenario !== "completed") {
+          expect(mockSaveSettings).not.toHaveBeenCalled()
+          return
+        }
+        expect(mockSaveSettings).toHaveBeenCalledWith(
+          {
+            onboardingProgress: { version: 2, path: "completed", completedAt: expect.any(String) },
+          },
+          { mirrorToHost: false }
+        )
+        expect(mockSaveSettings.mock.invocationCallOrder[0]).toBeLessThan(
+          mockActivateAccountLocalState.mock.invocationCallOrder[0]
+        )
+        expect(window.sessionStorage.getItem("cognia-e2e-complete-onboarding")).toBeNull()
+      }
+    )
+
     it("still opens the browser fixture that a spec made the active account", async () => {
       const device = { ...account("local_acct_a", "Local"), protection: "device" as const }
       const fixture = account("acct_e2e_seed_account", "E2E")

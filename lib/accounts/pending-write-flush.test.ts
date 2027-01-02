@@ -106,6 +106,37 @@ describe("pending account writes", () => {
     expect(flushPendingAccountWrites()).toBeUndefined()
   })
 
+  it("drains writes added while another writer is settling without restarting the budget", async () => {
+    const first = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    unregister.push(registerPendingAccountWriteFlusher(() => first.promise))
+    let finished = false
+    const flushing = flushPendingAccountWrites()!.finally(() => {
+      finished = true
+    })
+    try {
+      await jest.advanceTimersByTimeAsync(ACCOUNT_WRITE_FLUSH_TIMEOUT_MS - 10)
+      holdAccountSwitchUntil(late.promise)
+      first.resolve()
+      await jest.advanceTimersByTimeAsync(1)
+      expect(finished).toBe(false)
+      holdAccountSwitchUntil(last.promise)
+      late.resolve()
+      await jest.advanceTimersByTimeAsync(8)
+      expect(finished).toBe(false)
+      const failed = expect(flushing).rejects.toThrow("timed out")
+      await jest.advanceTimersByTimeAsync(1)
+      await failed
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      first.resolve()
+      late.resolve()
+      last.resolve()
+      await flushing.catch(() => undefined)
+    }
+  })
+
   it("settles a failed flush for switch paths without throwing", async () => {
     unregister.push(
       registerPendingAccountWriteFlusher(async () => {

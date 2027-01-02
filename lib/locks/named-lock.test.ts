@@ -47,6 +47,36 @@ it("does not enter a replacement document's lock queue from retiring plugin clea
   }
 })
 
+it.each([{}, { shared: true }, { ifAvailable: true }] as const)(
+  "delivers immediate failures to the caller without rejecting the Web Locks callback %j",
+  async (options) => {
+    const failure = new Error("The caller no longer owns this database")
+    const callbackErrors: unknown[] = []
+    const request = jest.fn(async (_name, optionsOrRun, callback?) => {
+      const run = callback ?? optionsOrRun
+      try {
+        return await run({ name: "catalog" })
+      } catch (error) {
+        callbackErrors.push(error)
+        throw error
+      }
+    })
+    await expect(
+      withNamedLock(
+        "catalog",
+        async () => {
+          throw failure
+        },
+        { ...options, locks: { request } }
+      )
+    ).rejects.toBe(failure)
+    expect(callbackErrors).toEqual([])
+    await expect(
+      withNamedLock("catalog", async () => 42, { ...options, locks: { request } })
+    ).resolves.toBe(42)
+  }
+)
+
 it("uses navigator locks and invalidates retained guards", async () => {
   const request = jest.fn(async (_name, run) => run())
   let guard!: () => void

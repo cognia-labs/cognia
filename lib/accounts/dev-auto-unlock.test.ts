@@ -5,6 +5,7 @@
 import {
   DEV_LOCAL_ACCOUNT_ID,
   DEV_LOCAL_ACCOUNT_PASSWORD,
+  E2E_ACCOUNT_ID,
   FORCE_ACCOUNT_GATE_ENV,
   isAccountGateForced,
   isDevAutoUnlockEnabled,
@@ -160,6 +161,7 @@ describe("dev local account", () => {
   it("recognises only the fixed development account id", () => {
     setNodeEnv("development")
     expect(isDevLocalAccount(DEV_LOCAL_ACCOUNT_ID)).toBe(true)
+    expect(isDevLocalAccount(E2E_ACCOUNT_ID)).toBe(false)
     expect(isDevLocalAccount("acct_someone_else")).toBe(false)
     expect(isDevLocalAccount(null)).toBe(false)
     expect(isDevLocalAccount(undefined)).toBe(false)

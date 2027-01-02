@@ -313,6 +313,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     const nativeCleanup: Array<() => void | Promise<void>> = []
     const hostCleanup: Array<() => void | Promise<void>> = []
     let hostGeneration = 0
+    let openingPairLink = false
     let pushBridgeReady: Promise<void> | undefined
     let reportPushForActiveHost: (() => Promise<void>) | undefined
 
@@ -445,7 +446,9 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         // A paired phone that lost its config needs re-pairing, not onboarding.
         // An unset mode means the fork was never answered — that is the
         // first-run flow's welcome step now.
-        if (!onOnboarding) routerRef.current.replace(mode === "paired" ? "/pair" : ONBOARDING_ROUTE)
+        if (!onOnboarding && !(mode === "paired" && openingPairLink)) {
+          routerRef.current.replace(mode === "paired" ? "/pair" : ONBOARDING_ROUTE)
+        }
         return
       }
 
@@ -1170,6 +1173,14 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // (lib/capacitor/share-intent.ts) it must not open the share screen again.
       const dispatchUnlessFinishedShare = (route: DeeplinkRoute) => {
         if (route.kind === "share_target" && isShareFinished(route.shareId)) return
+        // The unpaired fallback can run before the router commits the link.
+        // Only suppress it for this boot, never for a later disconnection.
+        if (route.kind === "pair_qr") {
+          openingPairLink = true
+          void bootSettled.then(() => {
+            openingPairLink = false
+          })
+        }
         navigation++
         dispatchRoute(route, navigators)
       }

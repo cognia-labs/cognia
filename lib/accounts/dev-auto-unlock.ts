@@ -17,9 +17,8 @@
  *    Shipped desktop/mobile builds do not set that flag.
  *  - Disabled server-side; the gate only exists inside a webview.
  *  - `NEXT_PUBLIC_ACCOUNT_GATE=1` forces the real unlock flow in that artifact.
- *  - Only unlocks an account that ALREADY exists. First-run account creation
- *    still asks for a password: the account id scopes the Dexie database
- *    (`cognia-account-<id>`), so it must stay a deliberate choice.
+ *  - Only the active seeded fixture uses the E2E password. Profiles created
+ *    through the UI keep their own password on reload.
  *  - The caller provisions/unlocks a disposable Browser Vault before reporting
  *    the account unlocked. It never runs in Tauri, where native reauthentication
  *    is part of the security boundary.
@@ -29,6 +28,15 @@
 
 /** Env var that forces the real password gate back on in a dev build. */
 export const FORCE_ACCOUNT_GATE_ENV = "NEXT_PUBLIC_ACCOUNT_GATE"
+export const E2E_ACCOUNT_ID = "acct_e2e_seed_account"
+export const E2E_ONBOARDING_KEY = "cognia-e2e-complete-onboarding"
+export const E2E_COMPLETED_ONBOARDING = {
+  onboardingProgress: {
+    version: 2,
+    path: "completed",
+    completedAt: "2026-09-28T00:00:00.000Z",
+  },
+} as const
 
 /**
  * True when `NEXT_PUBLIC_ACCOUNT_GATE=1` forces the real password gate back

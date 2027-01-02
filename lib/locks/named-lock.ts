@@ -76,18 +76,27 @@ export async function withNamedLock<T>(
   if (options.mode === "in-process") return inProcessLock(name, task, options)
   const locks = options.locks === undefined ? globalThis.navigator?.locks : options.locks
   if (locks && options.mode !== "indexeddb") {
-    if (options.ifAvailable)
-      return locks.request(
-        name,
-        { ifAvailable: true, ...(options.shared && { mode: "shared" as const }) },
-        (lock) => {
-          if (!lock) throw new NamedLockUnavailable()
-          return guardedTask(task, options)
-        }
-      ) as Promise<T>
-    if (options.shared)
-      return locks.request(name, { mode: "shared" }, () => guardedTask(task, options)) as Promise<T>
-    return locks.request(name, () => guardedTask(task, options)) as Promise<T>
+    const granted = async (lock: Lock | null) => {
+      try {
+        if (options.ifAvailable && !lock) throw new NamedLockUnavailable()
+        return { value: await guardedTask(task, options) }
+      } catch (error) {
+        return { error }
+      }
+    }
+    const result =
+      options.shared || options.ifAvailable
+        ? await locks.request(
+            name,
+            {
+              ...(options.ifAvailable && { ifAvailable: true }),
+              ...(options.shared && { mode: "shared" }),
+            },
+            granted
+          )
+        : await locks.request(name, granted)
+    if ("error" in result) throw result.error
+    return result.value
   }
   if (typeof indexedDB === "undefined") {
     if (options.allowInProcess)
