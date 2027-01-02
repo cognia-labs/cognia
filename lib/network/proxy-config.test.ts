@@ -1,8 +1,10 @@
+import bypassCases from "@/protocol/fixtures/proxy-bypass-cases.json"
 import { DEFAULT_NETWORK_PROXY_SETTINGS, type NetworkProxySettings } from "@/types/network/proxy"
 import {
   isProxyActive,
   importBypassEntries,
   redactProxyUrl,
+  shouldBypass,
   validateProxyHost,
   validateProxyPort,
 } from "./proxy-config"
@@ -10,6 +12,14 @@ import {
 const make = (overrides: Partial<NetworkProxySettings> = {}): NetworkProxySettings => ({
   ...DEFAULT_NETWORK_PROXY_SETTINGS,
   ...overrides,
+})
+
+describe("shouldBypass", () => {
+  // The package that holds the rule is part of the plugin SDK, so it cannot read a
+  // fixture of this repository. This runs the same code against it.
+  it.each(bypassCases.cases)("routes $url like the Host and the sidecar", ({ url, direct }) => {
+    expect(shouldBypass(url, bypassCases.bypass)).toBe(direct)
+  })
 })
 
 describe("isProxyActive", () => {
