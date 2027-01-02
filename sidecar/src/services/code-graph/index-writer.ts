@@ -19,13 +19,11 @@ import path from "node:path"
 import crypto from "node:crypto"
 import { randomUUID } from "node:crypto"
 
-import type { ExtractionPool } from "./extraction-pool.ts"
 import { extractFile } from "./extractor.ts"
 import { languageFor } from "./languages/index.ts"
 import { fileNode, lineCount, type ExtractedFile } from "./model.ts"
 import { createModuleResolver, type ModuleResolver } from "./module-resolver.ts"
 import { ParserUnavailableError } from "./parser.ts"
-import { stagedResourceDir, standaloneResourceDir } from "./resources.ts"
 import { createSourceFiles, isTestFile, resolveSourcePath } from "./source-files.ts"
 import { fileTails } from "./specifiers.ts"
 import { createStore, isSqliteBusy } from "./store.ts"
@@ -72,9 +70,6 @@ export function isBunHashRuntime(
   return typeof candidate?.file === "function" && typeof candidate?.CryptoHasher === "function"
 }
 
-/** How a sequence of indexing events looks to a controlled experiment; content-free. */
-export type ExtractionEvent = "worker" | "serial" | "fallback"
-
 export interface IndexWriterOptions {
   root: string
   /** The index file, already checked safe by the caller, or ":memory:". */
@@ -82,9 +77,6 @@ export interface IndexWriterOptions {
   now?: () => number
   /** Omitted: `globalThis.Bun`. Null: always node:fs/crypto. */
   bunRuntime?: Partial<BunHashRuntime> | null
-  /** Experimental: two process-wide extraction threads; omitted defaults to serial. */
-  extractionWorkers?: 0 | 2
-  onExtraction?: (event: ExtractionEvent) => void
   /** The store to write, when the caller already opened it (an in-memory index). */
   store?: IndexStore
   /** Waits between lease checks; tests shorten it. */
@@ -131,20 +123,10 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
       : opts.bunRuntime
   const bunRuntime = isBunHashRuntime(runtimeCandidate) ? runtimeCandidate : null
   const owner = randomUUID()
-  const workersEnabled =
-    (opts.extractionWorkers ?? (process.env.COGNIA_CODE_INDEX_WORKERS === "2" ? 2 : 0)) === 2 &&
-    // In a bundle or a compiled executable the pool's module URL names the
-    // whole program, not a worker entry.
-    !standaloneResourceDir() &&
-    !stagedResourceDir()
-
   let store: IndexStore | null = opts.store ?? null
   /** Which file `store` is open on: the path may come to name another one. */
   let storeIno: number | null = null
   let disposed = false
-  let pool: ExtractionPool | null = null
-  let workerFailed = false
-  let serialTail: Promise<unknown> = Promise.resolve()
   let holdsLease = false
   let renewedAt = 0
   /** Files a sync could not read for a reason that is not theirs. */
@@ -200,50 +182,6 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
       }
       await new Promise((resolve) => setTimeout(resolve, OPEN_RETRY_MS))
     }
-  }
-
-  function observeExtraction(event: ExtractionEvent): void {
-    try {
-      opts.onExtraction?.(event)
-    } catch {
-      /* Diagnostics cannot affect indexing. */
-    }
-  }
-
-  async function extract(rel: string, source: string): Promise<ExtractedFile> {
-    assertActive()
-    if (workersEnabled && !workerFailed) {
-      try {
-        if (!pool) {
-          const { acquireExtractionPool } = await import("./extraction-pool.ts")
-          assertActive()
-          pool ??= acquireExtractionPool()
-        }
-        const result = await pool.extract(rel, source)
-        assertActive()
-        observeExtraction("worker")
-        return result
-      } catch {
-        assertActive()
-        // Only pure extraction is replayed. Stores and resolution never run
-        // in extraction threads, and a failed pool stays off for this writer.
-        workerFailed = true
-        observeExtraction("fallback")
-        pool?.dispose()
-        pool = null
-      }
-    }
-    if (!workerFailed) {
-      observeExtraction("serial")
-      return extractFile(rel, source)
-    }
-    const result = serialTail.then(() => {
-      assertActive()
-      observeExtraction("serial")
-      return extractFile(rel, source)
-    })
-    serialTail = result.catch(() => undefined)
-    return result
   }
 
   // ---- the write lease ----
@@ -409,7 +347,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
     const source = new TextDecoder().decode(read.buf)
     let extracted: ExtractedFile
     try {
-      extracted = await extract(rel, source)
+      extracted = await extractFile(rel, source)
     } catch (error) {
       assertActive()
       const failure = error instanceof Error ? error.message : String(error)
@@ -486,24 +424,19 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
         return visible
       })
     }
-    const width = workersEnabled && !workerFailed ? 2 : 1
-    for (let at = 0; at < paths.length; at += width) {
+    for (const rel of paths) {
       assertActive()
-      const group = paths.slice(at, at + width)
-      const prepared = await Promise.all(group.map((rel) => prepareFile(rel, isCovered(rel))))
+      const file = await prepareFile(rel, isCovered(rel))
       assertActive()
-      // Committed in path order, whichever extraction finished first.
-      prepared.forEach((file, index) => {
-        const rel = group[index]!
-        if (file.failure === undefined) retry.delete(rel)
-        else {
-          retry.add(rel)
-          outcome.failure ??= file.failure
-        }
-        if (!file.commit) return
+      if (file.failure === undefined) retry.delete(rel)
+      else {
+        retry.add(rel)
+        outcome.failure ??= file.failure
+      }
+      if (file.commit) {
         batch.push(file.commit)
         bytes += file.bytes
-      })
+      }
       if (batch.length >= BATCH_FILES || bytes >= BATCH_BYTES) {
         flush()
         // Let a dispose or a thread message in between two batches.
@@ -691,8 +624,6 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
       if (disposed) return
       disposed = true
       releaseLease()
-      pool?.dispose()
-      pool = null
       // A store the caller opened is the caller's to close.
       if (!opts.store) {
         try {

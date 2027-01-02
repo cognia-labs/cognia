@@ -37,9 +37,8 @@ async function fixture() {
 test("invalid index contracts fail before processes or fixtures are created", async () => {
   for (const options of [
     {},
-    { output: "unused", workers: [] },
-    { output: "unused", workers: [1] },
     { output: "unused", iterations: 0 },
+    { output: "unused", warmups: -1 },
   ]) {
     await assert.rejects(codeIndexBenchmark(options), /invalid.*contract/)
   }
@@ -80,30 +79,27 @@ const digestOf = async (sample, name) =>
 test("a trial measures every phase in a copy of the files", { timeout: 60_000 }, async (t) => {
   const { base, directory, manifest } = await fixture()
   t.after(() => fs.rm(base, { recursive: true, force: true }))
-  const trial = (workers) =>
+  const trial = () =>
     runIndexTrial({
       executable: process.execPath,
       runtime: "node",
-      workers,
       directory: base,
       fixture: directory,
     })
-  const [serial, threaded] = await Promise.all([trial(0), trial(2)])
+  const [first, second] = await Promise.all([trial(), trial()])
   assert.deepEqual(
-    serial.phases.map((phase) => phase.name),
+    first.phases.map((phase) => phase.name),
     ["cold", "unchanged", "reported", "watched"]
   )
-  const hashes = serial.phases.map((phase) => phase.signature.hash)
+  const hashes = first.phases.map((phase) => phase.signature.hash)
   assert.equal(new Set(hashes).size, 3, "each change shows, and asking again changes nothing")
   assert.equal(hashes[0], hashes[1])
-  assert.equal(await digestOf(serial, "reported"), hashes[2])
+  assert.equal(await digestOf(first, "reported"), hashes[2])
   assert.deepEqual(
-    threaded.phases.map((phase) => phase.signature.hash),
+    second.phases.map((phase) => phase.signature.hash),
     hashes
   )
-  assert.equal(serial.extraction.worker, 0)
-  assert.equal(threaded.extraction.serial, 0)
-  assert.ok(serial.peakRssMiB > 0)
+  assert.ok(first.peakRssMiB > 0)
   await validateFixture(directory, manifest)
 })
 
@@ -122,16 +118,14 @@ test(
     })
     assert.deepEqual(report.failures, [])
     assert.equal(report.sourceUnchanged, true)
-    assert.equal(report.samples.length, 4)
-    // One copy of the files and its index stand for all four.
+    assert.equal(report.samples.length, 2)
+    // One copy of the files and its index stand for both.
     assert.equal((await fs.readdir(path.join(base, "run"))).length, 2)
     assert.deepEqual(
-      report.summary.map((row) => [row.runtime, row.workers, row.successful]),
+      report.summary.map((row) => [row.runtime, row.successful]),
       [
-        ["node", 0, 1],
-        ["node", 2, 1],
-        ["bun", 0, 1],
-        ["bun", 2, 1],
+        ["node", 1],
+        ["bun", 1],
       ]
     )
   }

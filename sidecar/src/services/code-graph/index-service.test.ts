@@ -418,19 +418,20 @@ test("the index outlives its service, and an unchanged file is not read again", 
   const root = await tmpRepo(t, CALLS)
   for (const rel of Object.keys(CALLS))
     await fsp.utimes(path.join(root, rel), new Date(1e12), new Date(1e12))
-  const extracted: string[] = []
-  const options = {
-    root,
-    dbPath: path.join(root, ".cognia/codegraph.db"),
-    onExtraction: () => void extracted.push("file"),
+  const dbPath = path.join(root, ".cognia/codegraph.db")
+  const lookedAt = () => {
+    const store = createStore({ dbPath, reader: true })
+    const times = store.allFiles().map((file) => file.indexed_at)
+    store.close()
+    return times
   }
-  const first = await open(t, {}, options)
+  const first = await open(t, {}, { root, dbPath, now: () => 2e12 })
   await first.service.refresh()
   first.service.dispose()
-  assert.equal(extracted.length, 2)
-  const second = await open(t, {}, options)
+  assert.deepEqual(lookedAt(), [2e12, 2e12])
+  const second = await open(t, {}, { root, dbPath, now: () => 3e12 })
   assert.deepEqual(await names(second.service, "target"), ["target"])
-  assert.equal(extracted.length, 2)
+  assert.deepEqual(lookedAt(), [2e12, 2e12])
 })
 
 test("a corrupt index file is deleted and built again once (D17)", async (t) => {

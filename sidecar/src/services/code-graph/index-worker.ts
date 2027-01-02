@@ -22,15 +22,12 @@ import { CodeGraphUnavailableError } from "./store.ts"
 const ROLE = "cognia-code-index"
 
 /** What can cross to the thread. */
-type ThreadOptions = Pick<
-  IndexServiceOptions,
-  "root" | "dbPath" | "watch" | "extractionWorkers" | "onExtraction"
->
+type ThreadOptions = Pick<IndexServiceOptions, "root" | "dbPath" | "watch">
 
 /** What an index's thread is started with. */
 export interface IndexWorkerData {
   role: typeof ROLE
-  options: Omit<ThreadOptions, "onExtraction">
+  options: ThreadOptions
 }
 
 /** The questions, as `IndexService` answers them. */
@@ -56,7 +53,6 @@ type Reply =
   | { type: "answer"; id: number; value: unknown }
   | { type: "failed"; id: number; error: WireError }
   | { type: "busy"; isBusy: boolean }
-  | { type: "extraction"; event: Parameters<NonNullable<ThreadOptions["onExtraction"]>>[0] }
 
 const toWire = (error: unknown): WireError => ({
   message: error instanceof Error ? error.message : String(error),
@@ -76,7 +72,6 @@ if (!isMainThread && parentPort && (workerData as IndexWorkerData | null)?.role 
   const service = createIndexService({
     ...(workerData as IndexWorkerData).options,
     onBusy: (isBusy) => send({ type: "busy", isBusy }),
-    onExtraction: (event) => send({ type: "extraction", event }),
   })
   const asked = new Map<number, AbortController>()
   const answer = async ({ id, method, args, options }: Request & { type: "ask" }) => {
@@ -139,9 +134,8 @@ interface Thread {
 
 /** Start the thread. Rejects when it cannot run, so that the caller can do without. */
 function startThread(options: ThreadOptions): Promise<Thread> {
-  const { onExtraction, ...crossing } = options
   return new Promise((resolveStart, rejectStart) => {
-    const worker = workerFactory({ role: ROLE, options: crossing })
+    const worker = workerFactory({ role: ROLE, options })
     let isReady = false
     let isBusy = false
     let dead: Error | null = null
@@ -175,13 +169,6 @@ function startThread(options: ThreadOptions): Promise<Thread> {
         case "busy":
           isBusy = reply.isBusy
           settle()
-          return
-        case "extraction":
-          try {
-            onExtraction?.(reply.event)
-          } catch {
-            /* Diagnostics cannot affect indexing. */
-          }
           return
         default: {
           const question = waiting.get(reply.id)

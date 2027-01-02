@@ -49,7 +49,7 @@ The engine was corrected where it is, in `sidecar/src/services/code-graph`. The 
 | Bun     |                  2 |       1,108 ms |        4.8 ms |                            141 ms |                              18 ms |  3.2 ms |      648 MB |
 
 - Memory is that of the whole process with the benchmark in it.
-- Extraction threads stay off. On the 3,073 files a build took 12.5 and 16.3 s without them and 13.5 and 10.0 s with them, which is within the noise, for about 170 MB more.
+- Extraction threads were removed afterwards. They were an experiment, off by default, and no packaged build could start them. On the 3,073 files a build took 12.5 and 16.3 s without them and 13.5 and 10.0 s with them, which is within the noise, for about 170 MB more.
 - The whole repository (37,696 files, once): build 200 s, 535 MB on disk, questions 0.3–92 ms, held up 2 ms at most. Comparing everything after a restart took 11–16 s on a busy disk, in the background.
 
 ## Built-in SQLite

@@ -22,7 +22,7 @@ import { canonicalisePartial } from "../../platform/fs/paths.ts"
 import type { Coverage } from "./coverage.ts"
 import { createGraph, type Graph, type Traversal, type TraversalOptions } from "./graph.ts"
 import { createIndexWriter, MAX_FILE_BYTES } from "./index-writer.ts"
-import type { ExtractionEvent, IndexWriter } from "./index-writer.ts"
+import type { IndexWriter } from "./index-writer.ts"
 import { candidates, type MatchKind } from "./search.ts"
 import { queryWords } from "./search-text.ts"
 import { createSourceFiles, type SourceFiles } from "./source-files.ts"
@@ -71,10 +71,6 @@ export interface IndexServiceOptions {
   dbPath?: string
   watch?: boolean
   now?: () => number
-  /** Experimental: two process-wide extraction threads; omitted defaults to serial. */
-  extractionWorkers?: 0 | 2
-  /** Bounded, content-free diagnostics for controlled extraction experiments. */
-  onExtraction?: (event: ExtractionEvent) => void
   /** Whether an update is running, whenever that changes. */
   onBusy?: (isBusy: boolean) => void
   /** Hears of changes; tests stand in for the file system's own. */
@@ -254,10 +250,6 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
       dbPath: target,
       now,
       ...(memory ? { store: memory } : {}),
-      ...(opts.extractionWorkers !== undefined
-        ? { extractionWorkers: opts.extractionWorkers }
-        : {}),
-      ...(opts.onExtraction ? { onExtraction: opts.onExtraction } : {}),
     })
     return writer
   }

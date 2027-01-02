@@ -35,17 +35,14 @@ function snapshotOf(dbPath: string): { snapshot: string; hash: string; files: st
   }
 }
 
-async function main(workspace: string, extractionWorkers: 0 | 2): Promise<void> {
+async function main(workspace: string): Promise<void> {
   const root = await fs.realpath(workspace)
   const dbPath = path.join(root, ".cognia/codegraph.db")
   const report = (frame: object) => process.stdout.write(`${JSON.stringify(frame)}\n`)
-  const extraction = { worker: 0, serial: 0, fallback: 0 }
   const threads: string[] = []
   const index = createThreadedIndex({
     root,
     watch: true,
-    extractionWorkers,
-    onExtraction: (event) => void (extraction[event] += 1),
     onThread: (placement) => void threads.push(placement),
   })
 
@@ -124,12 +121,11 @@ async function main(workspace: string, extractionWorkers: 0 | 2): Promise<void> 
       }
     })
 
-    // Idle memory is sampled when the extraction threads have ended.
-    await pause(1_300)
+    // Idle memory is sampled once the garbage of the last answer is gone.
+    await pause(300)
     report({
       type: "result",
       phases,
-      extraction,
       threads,
       identity: {
         node: process.versions.node,
@@ -146,8 +142,7 @@ async function main(workspace: string, extractionWorkers: 0 | 2): Promise<void> 
 }
 
 if (import.meta.main) {
-  const [workspace, workers] = process.argv.slice(2)
-  if (!workspace)
-    throw new Error("usage: code-index-worker.ts <workspace> [extraction workers: 0|2]")
-  await main(workspace, workers === "2" ? 2 : 0)
+  const workspace = process.argv[2]
+  if (!workspace) throw new Error("usage: code-index-worker.ts <workspace>")
+  await main(workspace)
 }

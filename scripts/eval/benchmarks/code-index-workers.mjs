@@ -1,6 +1,6 @@
 // What the code index costs a host: how long the first question, the next one and
 // one after an edit take, how long the host's thread is held up meanwhile, and how
-// much memory it all needs, on Node and Bun, with and without extraction threads.
+// much memory it all needs, on Node and Bun.
 //
 //   node scripts/eval/benchmarks/code-index-workers.mjs <output directory>
 //
@@ -117,8 +117,8 @@ export async function validateFixture(fixture, manifest) {
   }
 }
 
-export async function runIndexTrial({ executable, runtime, workers, directory, fixture }) {
-  const home = await fs.mkdtemp(path.join(directory, `${runtime}-${workers}-`))
+export async function runIndexTrial({ executable, runtime, directory, fixture }) {
+  const home = await fs.mkdtemp(path.join(directory, `${runtime}-`))
   const workspace = path.join(home, "repo")
   const copyStarted = performance.now()
   let fixtureCopyMode = "node-copy"
@@ -133,7 +133,7 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
   const fixtureCopyMs = performance.now() - copyStarted
   const child = spawn(
     executable,
-    [...(runtime === "bun" ? ["--no-env-file"] : []), indexWorker, workspace, String(workers)],
+    [...(runtime === "bun" ? ["--no-env-file"] : []), indexWorker, workspace],
     {
       cwd: root,
       detached: process.platform !== "win32",
@@ -234,17 +234,12 @@ export async function runIndexTrial({ executable, runtime, workers, directory, f
       throw new Error("index runtime identity mismatch")
     if (result.threads.join() !== "worker")
       throw new Error(`the index did not run in one thread of its own: ${result.threads}`)
-    const { worker, serial, fallback } = result.extraction
-    if (fallback > 0 || (workers === 2 ? serial : worker) > 0)
-      throw new Error(`files were not extracted as asked: ${JSON.stringify(result.extraction)}`)
     const phases = result.phases.map((p) => {
       const samples = rss.filter((s) => s.phase === p.name).map((s) => s.value)
       return { ...p, peakRssMiB: samples.length ? Math.max(...samples) : null }
     })
     return {
       runtime,
-      workers,
-      extraction: result.extraction,
       identity: result.identity,
       home,
       fixtureCopyMode,
@@ -286,7 +281,6 @@ export async function codeIndexBenchmark({
   fixture = path.join(root, ".cache/code-index-workers/fixture"),
   iterations = 10,
   warmups = 1,
-  workers = [0, 2],
   node = process.execPath,
   bun = "bun",
 } = {}) {
@@ -295,10 +289,7 @@ export async function codeIndexBenchmark({
     !Number.isInteger(iterations) ||
     iterations < 1 ||
     !Number.isInteger(warmups) ||
-    warmups < 0 ||
-    !workers.length ||
-    new Set(workers).size !== workers.length ||
-    workers.some((n) => n !== 0 && n !== 2)
+    warmups < 0
   )
     throw new Error("invalid code-index benchmark contract")
   await fs.mkdir(output, { recursive: true })
@@ -314,7 +305,6 @@ export async function codeIndexBenchmark({
     bun,
     iterations,
     warmups,
-    workers,
     samples: [],
     failures: [],
     summary: [],
@@ -323,55 +313,51 @@ export async function codeIndexBenchmark({
   // each result is kept, to look into a difference; so are runs that failed.
   const kept = new Set()
   for (let round = -warmups; round < iterations; round++) {
-    for (const runtime of Math.abs(round) % 2 ? ["bun", "node"] : ["node", "bun"])
-      for (const count of Math.abs(round) % 2 ? [...workers].reverse() : workers) {
-        try {
-          const sample = await runIndexTrial({
-            executable: runtime === "bun" ? bun : node,
-            runtime,
-            workers: count,
-            directory: output,
-            fixture,
-          })
-          process.stdout.write(
-            `${runtime}/${count} ${round}: ${sample.phases.map((p) => `${p.name}=${p.elapsedMs.toFixed(1)}ms lag=${p.maxTimerLagMs.toFixed(1)}ms`).join(", ")}; RSS=${sample.peakRssMiB.toFixed(1)}MiB\n`
-          )
-          if (round >= 0) report.samples.push({ ...sample, round })
-          const made = sample.phases.map((phase) => phase.signature.hash).join()
-          if (kept.has(made)) await fs.rm(sample.home, { recursive: true, force: true })
-          else kept.add(made)
-        } catch (error) {
-          report.failures.push({ runtime, workers: count, round, error: String(error) })
-          process.stderr.write(`${error}\n`)
-        }
-        await fs.writeFile(path.join(output, "results.json"), JSON.stringify(report, null, 2))
+    for (const runtime of Math.abs(round) % 2 ? ["bun", "node"] : ["node", "bun"]) {
+      try {
+        const sample = await runIndexTrial({
+          executable: runtime === "bun" ? bun : node,
+          runtime,
+          directory: output,
+          fixture,
+        })
+        process.stdout.write(
+          `${runtime} ${round}: ${sample.phases.map((p) => `${p.name}=${p.elapsedMs.toFixed(1)}ms lag=${p.maxTimerLagMs.toFixed(1)}ms`).join(", ")}; RSS=${sample.peakRssMiB.toFixed(1)}MiB\n`
+        )
+        if (round >= 0) report.samples.push({ ...sample, round })
+        const made = sample.phases.map((phase) => phase.signature.hash).join()
+        if (kept.has(made)) await fs.rm(sample.home, { recursive: true, force: true })
+        else kept.add(made)
+      } catch (error) {
+        report.failures.push({ runtime, round, error: String(error) })
+        process.stderr.write(`${error}\n`)
       }
+      await fs.writeFile(path.join(output, "results.json"), JSON.stringify(report, null, 2))
+    }
   }
-  for (const runtime of ["node", "bun"])
-    for (const count of workers) {
-      const samples = report.samples.filter((s) => s.runtime === runtime && s.workers === count)
-      if (!samples.length) continue
-      report.summary.push({
-        runtime,
-        workers: count,
-        successful: samples.length,
+  for (const runtime of ["node", "bun"]) {
+    const samples = report.samples.filter((s) => s.runtime === runtime)
+    if (!samples.length) continue
+    report.summary.push({
+      runtime,
+      successful: samples.length,
+      ...Object.fromEntries(
+        ["peakRssMiB", "idleRssMiB", "idleFootprintMiB"].map((k) => [
+          k,
+          summarize(samples.map((s) => s[k])),
+        ])
+      ),
+      phases: samples[0].phases.map((p) => ({
+        name: p.name,
         ...Object.fromEntries(
-          ["peakRssMiB", "idleRssMiB", "idleFootprintMiB"].map((k) => [
+          ["elapsedMs", "maxTimerLagMs", "over16Ms"].map((k) => [
             k,
-            summarize(samples.map((s) => s[k])),
+            summarize(samples.map((s) => s.phases.find((x) => x.name === p.name)[k])),
           ])
         ),
-        phases: samples[0].phases.map((p) => ({
-          name: p.name,
-          ...Object.fromEntries(
-            ["elapsedMs", "maxTimerLagMs", "over16Ms"].map((k) => [
-              k,
-              summarize(samples.map((s) => s.phases.find((x) => x.name === p.name)[k])),
-            ])
-          ),
-        })),
-      })
-    }
+      })),
+    })
+  }
   // The same files make the same index, whatever wrote it.
   for (const [at, { name }] of (report.samples[0]?.phases ?? []).entries())
     if (new Set(report.samples.map((s) => s.phases[at].signature.hash)).size > 1)
