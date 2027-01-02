@@ -232,6 +232,7 @@ it("maps tagged errors but never maps a Node-target message-only error", async (
     errorCode: "rate-limited",
   })
   expect((await row())?.backoffUntil).toBeGreaterThan(Date.now() + 50_000)
+  await getDb().externalSyncCursors.update((await row())!.key, { backoffUntil: Date.now() - 1 })
   await sync.reset("calendar:a:b")
   d.fetchPage.mockImplementationOnce(async () => {
     throw Object.assign(new Error("ExternalSyncCursorInvalid: private remote body"), {
@@ -474,6 +475,46 @@ it("requires a current consumer grant, binds a lease and purges on revocation", 
   await purgeDerivedData({ kind: "consumer", ref: "ref" as never, consumerPluginId: "sync-test" })
   expect(await row()).toBeUndefined()
   expect(() => sync.request("calendar:a:b", { reason: "poll" })).toThrow(/registered/)
+})
+
+it("runs again once a connection that was unavailable at registration is back", async () => {
+  const sync = api()
+  const connected = jest.fn<Promise<unknown>, []>().mockResolvedValue(undefined)
+  jest.mocked(connectionAccess).mockReturnValue({
+    connected,
+    checked: (read: () => unknown) => read(),
+  } as unknown as ReturnType<typeof connectionAccess>)
+  sync.register("calendar:a:b", driver(), { connectionRef: "ref" as never })
+  await expect(sync.run("calendar:a:b")).rejects.toThrow("Sync connection unavailable")
+  await getDb().authConnections.put({ id: "ref", status: "connected" } as never)
+  connected.mockResolvedValue({ id: "ref", status: "connected", ownerPluginId: "sync-test" })
+  expect(await sync.run("calendar:a:b")).toMatchObject({ status: "completed" })
+})
+
+it("keeps the service's own wait through a reset, and no wait of the Host's", async () => {
+  const sync = api()
+  const d = driver()
+  sync.register("calendar:a:b", d)
+  const backoffUntil = Date.now() + 60_000
+  const stored = { key: "plugin:sync-test/calendar:a:b", owner: "plugin:sync-test" as const }
+  await getDb().externalSyncCursors.put({
+    ...stored,
+    failures: 1,
+    backoffUntil,
+    lastErrorCode: "rate-limited",
+  })
+  await sync.reset("calendar:a:b")
+  const held = await sync.run("calendar:a:b", { full: true })
+  expect(held).toMatchObject({ status: "backoff", errorCode: "rate-limited" })
+  expect(held).not.toHaveProperty("retryAt")
+  await getDb().externalSyncCursors.put({
+    ...stored,
+    failures: 1,
+    backoffUntil,
+    lastErrorCode: "sync-failed",
+  })
+  await sync.reset("calendar:a:b")
+  expect(await sync.run("calendar:a:b")).toMatchObject({ status: "completed" })
 })
 
 it("does not expose provider errors while resolving a connection binding", async () => {

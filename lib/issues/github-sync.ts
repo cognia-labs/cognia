@@ -14,6 +14,7 @@ import {
   upsertGithubIssues,
 } from "@/lib/db/github-issue-mirror"
 import Dexie from "dexie"
+import { listExternalSyncPages } from "@/lib/db/external-sync"
 import { getDb } from "@/lib/db/schema"
 import type { GithubIssueMirrorRow } from "@/lib/db/github-issue-mirror-types"
 import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"
@@ -233,7 +234,9 @@ export async function prepareGithubMirrorSync(
       const generation = (await table.get(target.key))?.generation
       signal.throwIfAborted()
       // Durable tokens include earlier runs, including a retry of terminal finalization.
-      if (generation?.pageTokens?.some(githubIssuePageUsedOffset)) return []
+      const pages = generation ? await listExternalSyncPages(target.key, generation.id) : []
+      signal.throwIfAborted()
+      if (pages.some(githubIssuePageUsedOffset)) return []
       return (
         await listGithubIssues({
           repoFullName: input.repoFullName,

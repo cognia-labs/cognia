@@ -5,8 +5,8 @@
  * superseded triggers cleanly, and recovers deferred targets on browser reconnect.
  */
 
-import { listDeferredExternalSyncs } from "@/lib/db/external-sync"
-import { abortExternalSyncRuns, runExternalSync } from "./core"
+import { getExternalSyncCursor, listDeferredExternalSyncs } from "@/lib/db/external-sync"
+import { abortExternalSyncRuns, externalSyncBackoff, runExternalSync } from "./core"
 import type { ExternalSyncDriver, ExternalSyncTarget } from "./types"
 
 type PreparedDriver<Item> =
@@ -17,6 +17,10 @@ interface Registration {
   resolvedTarget?: ExternalSyncTarget
   factory: () => PreparedDriver<unknown> | Promise<PreparedDriver<unknown>>
   timer?: ReturnType<typeof setTimeout>
+  /** Goes on with work an earlier run left, when no other request comes first. */
+  wake?: ReturnType<typeof setTimeout>
+  /** Runs in a row that failed before the engine could record a delay of its own. */
+  unstarted: number
   controller?: AbortController
   running?: Promise<void>
   rerun: boolean
@@ -51,9 +55,11 @@ export function registerExternalSync<Item>(
     factory: driverFactory as Registration["factory"],
     rerun: false,
     full: false,
+    unstarted: 0,
     ...options,
   }
   registrations.set(target.key, entry)
+  void resumeStoredWork(entry)
   return () => {
     if (registrations.get(target.key) === entry) unregisterExternalSync(target.key)
   }
@@ -65,6 +71,7 @@ export function unregisterExternalSync(key: string): void {
   if (entry) {
     registrations.delete(key)
     clearTimeout(entry.timer)
+    clearTimeout(entry.wake)
     entry.controller?.abort()
     entry.onUnregister?.()
   }
@@ -81,9 +88,39 @@ export function unregisterExternalSyncTargets(
   }
 }
 
+/** Ask for a run at `at`, unless something asks for one sooner. */
+function wakeAt(entry: Registration, at: number): void {
+  if (registrations.get(entry.target.key) !== entry) return
+  clearTimeout(entry.wake)
+  entry.wake = setTimeout(
+    () => {
+      entry.wake = undefined
+      requestExternalSync(entry.target.key, "poll")
+    },
+    Math.max(0, at - Date.now())
+  )
+}
+
+/**
+ * Work that an earlier process left: a run that was cut off, failed, or waited
+ * for the network. The target may have no poll of its own to pick it up.
+ */
+async function resumeStoredWork(entry: Registration): Promise<void> {
+  try {
+    const row = await getExternalSyncCursor(entry.target.key)
+    if (!row || entry.timer || entry.running || entry.wake) return
+    if (row.deferredOffline || row.generation || row.backoffUntil !== undefined)
+      wakeAt(entry, row.backoffUntil ?? 0)
+  } catch {
+    console.warn("External sync stored work could not be read")
+  }
+}
+
 function start(entry: Registration): void {
   if (registrations.get(entry.target.key) !== entry) return
   entry.timer = undefined
+  clearTimeout(entry.wake)
+  entry.wake = undefined
   const full = entry.full
   entry.full = false
   entry.rerun = false
@@ -104,20 +141,26 @@ function start(entry: Registration): void {
         // Host factories resolve credential identity asynchronously. Keep their
         // per-run snapshot separate from the registered binding (plugins use it as-is).
         entry.resolvedTarget = Object.freeze({ ...target })
-        await runExternalSync(entry.resolvedTarget, driver, {
+        const { retryAt } = await runExternalSync(entry.resolvedTarget, driver, {
           mode: full ? "full" : "auto",
           signal: entry.signal
             ? AbortSignal.any([controller.signal, entry.signal])
             : controller.signal,
         })
+        entry.unstarted = 0
+        if (retryAt !== undefined) wakeAt(entry, retryAt)
       }
     })
     .catch((error: unknown) => {
       if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError"))
         return
-      // Factories and storage can fail before a run can return an outcome.
+      // Factories and storage can fail before a run can return an outcome, and
+      // then nothing stored says that a run, or a full one, is still owed.
       // Never log provider errors, which may contain remote content.
       console.warn("External sync runtime failed")
+      entry.full ||= full
+      entry.unstarted += 1
+      wakeAt(entry, Date.now() + externalSyncBackoff(entry.unstarted))
     })
     .finally(() => {
       entry.running = undefined

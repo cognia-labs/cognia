@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { listExternalSyncPages } from "@/lib/db/external-sync"
 import { getDb } from "@/lib/db/schema"
 import { fenceConnectionSyncLeases } from "../sync-lease"
 import { isExternalSyncRunning, runExternalSync } from "./core"
@@ -120,7 +121,16 @@ it("resumes page 3 of 5 with durable seen ids and tombstones known minus seen", 
   d.tombstone = jest.fn(async () => {})
   expect((await runExternalSync(target, d, { ...options, mode: "full" })).status).toBe("failed")
   expect(await row()).toMatchObject({ cursor: "old", generation: { page: "3", pages: 2 } })
-  expect(await getDb().externalSyncSeen.count()).toBe(2)
+  const scan = (await row())!.generation!
+  expect(
+    await getDb()
+      .externalSyncSeen.where("[key+generation]")
+      .equals([target.key, scan.id])
+      .primaryKeys()
+  ).toHaveLength(2)
+  expect(await listExternalSyncPages(target.key, scan.id)).toEqual(["2", "3"])
+  // The checkpoint is written once per page, so it must not grow with them.
+  expect(scan).not.toHaveProperty("pageTokens")
   fail = false
   expect(await runExternalSync(target, d, { ...options, mode: "full" })).toMatchObject({
     status: "completed",
@@ -192,7 +202,7 @@ it("restarts an invalid cursor once as full and fails a second invalidation", as
 it.each([
   [0, 1000],
   [9_000_000, 3_600_000],
-])("clamps retryAfter %s and manual full bypasses backoff", async (retry, delay) => {
+])("clamps retryAfter %s and holds even a full scan until then", async (retry, delay) => {
   const d = driver()
   d.fetchPage = jest.fn(async () => {
     throw new ExternalSyncRateLimited(retry)
@@ -203,10 +213,92 @@ it.each([
     backoffUntil: 1000 + delay,
     lastErrorCode: "rate-limited",
   })
-  await runExternalSync(target, d, options)
+  const held = { status: "backoff", errorCode: "rate-limited", retryAt: 1000 + delay }
+  expect(await runExternalSync(target, d, options)).toMatchObject(held)
+  expect(await runExternalSync(target, d, { ...options, mode: "full" })).toMatchObject(held)
   expect(d.fetchPage).toHaveBeenCalledTimes(1)
+})
+
+it("runs one full scan once the service's wait is over, when one was asked for during it", async () => {
+  await getDb().externalSyncCursors.put({
+    ...target,
+    cursor: "old",
+    failures: 1,
+    lastErrorCode: "rate-limited",
+    backoffUntil: 60_000,
+  })
+  const d = driver()
   await runExternalSync(target, d, { ...options, mode: "full" })
+  await runExternalSync(target, d, { ...options, mode: "full" })
+  expect(d.fetchPage).not.toHaveBeenCalled()
+  const later = { ...options, now: () => 60_000 }
+  expect(await runExternalSync(target, d, later)).toMatchObject({
+    status: "completed",
+    mode: "full",
+  })
+  expect(await runExternalSync(target, d, later)).toMatchObject({ mode: "incremental" })
   expect(d.fetchPage).toHaveBeenCalledTimes(2)
+})
+
+it("keeps a full scan owed when it is asked for offline or while another run holds the target", async () => {
+  await getDb().externalSyncCursors.put({ ...target, cursor: "old", failures: 0 })
+  const d = driver()
+  await runExternalSync(target, d, { ...options, mode: "full", isOffline: () => true })
+  expect(await runExternalSync(target, d, options)).toMatchObject({ mode: "full" })
+
+  let release!: () => void
+  const reached = new Promise<void>((resolve) => {
+    d.fetchPage = jest.fn(async () => {
+      resolve()
+      await new Promise<void>((done) => (release = done))
+      return { items: [], cursor: "newer" }
+    })
+  })
+  const incremental = runExternalSync(target, d, options)
+  await reached
+  expect(await runExternalSync(target, driver(), { ...options, mode: "full" })).toMatchObject({
+    status: "busy",
+    retryAt: 31_000,
+  })
+  release()
+  // The incremental run ends and says at once that the full one is still due.
+  expect(await incremental).toMatchObject({ mode: "incremental", retryAt: 1000 })
+  const next = driver()
+  expect(await runExternalSync(target, next, options)).toMatchObject({ mode: "full" })
+  expect(await row()).not.toHaveProperty("invalidated")
+})
+
+it("repeats only the end of a scan after it failed, under the same generation", async () => {
+  await getDb().externalSyncCursors.put({ ...target, cursor: "old", failures: 0 })
+  const d = driver()
+  d.listKnownIds = jest.fn(async () => ["a", "gone"])
+  d.tombstone = jest.fn(async () => {})
+  d.complete = jest.fn(async () => {})
+  jest.mocked(d.complete).mockRejectedValueOnce(new Error("push failed"))
+  expect((await runExternalSync(target, d, { ...options, mode: "full" })).status).toBe("failed")
+  expect((await runExternalSync(target, d, { ...options, mode: "full" })).status).toBe("completed")
+  expect(d.fetchPage).toHaveBeenCalledTimes(1)
+  const [first, second] = jest.mocked(d.complete).mock.calls.map(([context]) => context.generation)
+  expect(first).toEqual(expect.any(String))
+  expect(second).toBe(first)
+  expect(jest.mocked(d.tombstone).mock.calls.map(([, context]) => context.generation)).toEqual([
+    first,
+    first,
+  ])
+})
+
+it("scans again from the start when a checkpoint still lists its page tokens itself", async () => {
+  const generation = { id: "earlier", mode: "full" as const, startedAt: 1, pages: 1, applied: 1 }
+  await getDb().externalSyncCursors.put({
+    ...target,
+    failures: 0,
+    generation: { ...generation, page: "second", pageTokens: ["second"] } as typeof generation,
+  })
+  await getDb().externalSyncSeen.put({ key: target.key, generation: "earlier", itemId: "x" })
+  const d = driver()
+  expect((await runExternalSync(target, d, options)).status).toBe("completed")
+  expect(d.fetchPage).toHaveBeenCalledWith(expect.objectContaining({ page: undefined }))
+  expect(await getDb().externalSyncSeen.count()).toBe(0)
 })
 
 it("grows generic backoff within jitter bounds without retaining error text", async () => {

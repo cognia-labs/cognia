@@ -34,10 +34,20 @@ export interface PluginSyncDriver<Item> {
     context: { mode: ExternalSyncMode; generation: string; signal: AbortSignal }
   ): Promise<void>
   listKnownIds?(signal: AbortSignal): Promise<string[]>
-  /** Keep the item, mark its source removed; never delete user-kept data. */
+  /**
+   * Keep the item, mark its source removed; never delete user-kept data.
+   * Idempotent: see {@link PluginSyncDriver.complete} for when it repeats.
+   */
   tombstone?(ids: string[], context: { generation: string; signal: AbortSignal }): Promise<void>
-  /** Last authorization/revision check, before the Host commits its cursor. */
-  complete?(context: { signal: AbortSignal }): Promise<void>
+  /**
+   * Last authorization/revision check, before the Host commits its cursor.
+   *
+   * Runs at least once per scan. When it fails, or the process dies before the
+   * cursor is committed, the next run repeats `listKnownIds`, `tombstone` and
+   * `complete` without fetching the pages again, and `generation` is the same.
+   * Store it with anything that must happen once, such as a notification.
+   */
+  complete?(context: { generation: string; signal: AbortSignal }): Promise<void>
 }
 export interface PluginSyncStatus {
   lastSuccessAt?: number

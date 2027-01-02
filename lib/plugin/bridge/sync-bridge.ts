@@ -159,6 +159,7 @@ export function bridgeSyncDriver<Item>(
             invoke(context.signal, (signal) => driver.tombstone!(removed, { ...context, signal })),
         }
       : {}),
-    complete: (context) => invoke(context.signal, (signal) => driver.complete?.({ signal })),
+    complete: (context) =>
+      invoke(context.signal, (signal) => driver.complete?.({ ...context, signal })),
   }
 }

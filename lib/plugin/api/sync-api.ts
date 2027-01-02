@@ -20,6 +20,8 @@ import { bridgeSyncDriver } from "@/lib/plugin/bridge/sync-bridge"
 import {
   abortExternalSyncRuns,
   isExternalSyncRunning,
+  isRateLimited,
+  nextExternalSyncMode,
   runExternalSync,
 } from "@/lib/external-services/sync/core"
 import {
@@ -41,7 +43,6 @@ interface Registration {
   signal: AbortSignal
   driver: ExternalSyncDriver<unknown>
   driverFor(execution: PersonalCredentialContext): ExternalSyncDriver<unknown>
-  ready: Promise<void>
   dispose(): void
 }
 export function clearSyncForPlugin(pluginId: string): void {
@@ -218,7 +219,6 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
         driver,
         driverFor,
         signal: lifetime.signal,
-        ready: Promise.resolve(),
         dispose() {
           if (entries.get(namespaced) !== entry) return
           lifetime.abort()
@@ -231,8 +231,6 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
         unregister = registerExternalSync(
           target,
           async () => {
-            await entry.ready
-            checkLive(entry)
             await verify()
             checkLive(entry)
             return driver
@@ -246,10 +244,10 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
           }
         )
         subscribePermissions()
-        // Keep register synchronous for activation replay. Start authorization now,
-        // and observe its rejection even if the plugin never requests a run.
-        entry.ready = verify()
-        void entry.ready.catch(() => {})
+        // Keep register synchronous for activation replay. Authorization starts now
+        // so that a refusal is known early; every run checks again for itself, since
+        // a connection that was unavailable then may have come back.
+        void verify().catch(() => {})
       } catch (error) {
         entry.dispose()
         throw error
@@ -263,7 +261,6 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
       const entry = get(key)
       const signal = options.signal ? AbortSignal.any([entry.signal, options.signal]) : entry.signal
       try {
-        await entry.ready
         checkLive(entry)
         signal.throwIfAborted()
         const previous = await getDb().externalSyncCursors.get(entry.target.key)
@@ -285,7 +282,8 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
         await verifyConnection(entry)
         checkLive(entry)
         signal.throwIfAborted()
-        const result = await runExternalSync(
+        // `retryAt` is for the Host's own runtime; a plugin reads `status().backoffUntil`.
+        const { retryAt: _retryAt, ...result } = await runExternalSync(
           Object.freeze({ ...entry.target }),
           entry.driverFor(execution),
           {
@@ -317,9 +315,7 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
         failures: row?.failures ?? 0,
         backoffUntil: row?.backoffUntil,
         lastErrorCode: row?.lastErrorCode,
-        mode:
-          row?.generation?.mode ??
-          (row ? (row.invalidated || !row.cursor ? "full" : "incremental") : undefined),
+        mode: row ? nextExternalSyncMode(row) : undefined,
         inProgress: isExternalSyncRunning(entry.target.key),
       }
     },
@@ -334,10 +330,13 @@ export function createSyncAPI(pluginId: string, runtime: PluginSyncRuntime = {})
           .between([entry.target.key, Dexie.minKey], [entry.target.key, Dexie.maxKey])
           .delete()
         checkLive(entry)
+        const row = await db.externalSyncCursors.get(entry.target.key)
+        checkLive(entry)
         await db.externalSyncCursors.update(entry.target.key, {
           invalidated: true,
           generation: undefined,
-          backoffUntil: undefined,
+          // A wait the service asked for outlives the data it was asked about.
+          ...(row && isRateLimited(row, Date.now()) ? {} : { backoffUntil: undefined }),
         })
         checkLive(entry)
       })

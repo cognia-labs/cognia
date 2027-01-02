@@ -283,7 +283,11 @@ registration.dispose()
 令牌最多 16 KiB。Host 校验页面和回调；超时或迟到结果不会提交游标。
 同 realm 内取消双向传播。`applyPage` 必须在相同 generation 内幂等。
 可选的 `listKnownIds`/`tombstone` 用于全量对账：保留内容，将其来源标记为已移除。
-`complete` 在游标提交前做最终授权和 revision 检查。
+`complete` 在游标提交前做最终授权和 revision 检查。扫描的收尾至少执行一次：提交前失败或
+崩溃后，`listKnownIds`、`tombstone` 和 `complete` 会以相同的 `generation` 再次执行。
+只能发生一次的操作（例如发送通知）需要把 `generation` 一并保存，用来识别重复。
+服务端通过 `syncRateLimited` 要求的等待同样约束全量运行，`reset` 也不会取消它；
+等待结束后再执行全量扫描。
 `fullScanOnly` 每轮全量扫描，但仍遵守退避。结果区分完成、离线延迟、退避、
 占用、取消和失败。错误辅助函数只携带安全标签，不应附加远端响应内容。
 

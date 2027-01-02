@@ -82,3 +82,20 @@ it("resolves revived asynchronous item ids before handing a page to the synchron
   const page = await driver.fetchPage({ mode: "full", signal })
   expect(driver.itemId(page.items[0])).toBe("one")
 })
+
+it("tells a plugin which scan it finishes, so that a repeated end can be recognised", async () => {
+  const complete = jest.fn(async () => {})
+  const driver = bridgeSyncDriver(
+    {
+      itemId: String,
+      fetchPage: async () => ({ items: [], cursor: "end" }),
+      applyPage: async () => {},
+      complete,
+    },
+    { signal: new AbortController().signal, check: () => {} }
+  )
+  await driver.complete?.({ generation: "scan-1", signal: new AbortController().signal })
+  expect(complete).toHaveBeenCalledWith(
+    expect.objectContaining({ generation: "scan-1", signal: expect.any(AbortSignal) })
+  )
+})

@@ -293,6 +293,11 @@ cursor. Callback cancellation propagates both ways in-realm. Apply operations
 must be idempotent within the supplied generation. Optional `listKnownIds` and
 `tombstone` reconcile full scans: keep the item and mark its source removed.
 `complete` runs the final authorization/revision check before cursor commit.
+The end of a scan runs at least once: after a failure or a crash before the
+commit, `listKnownIds`, `tombstone` and `complete` run again with the same
+`generation`. Store it with anything that must happen once, such as a
+notification. A wait the service asks for with `syncRateLimited` also holds back
+a full run and survives `reset`; the full scan runs when the wait is over.
 `fullScanOnly` opts out of incremental mode without bypassing retry backoff.
 Outcomes distinguish completed, offline-deferred, backoff, busy, cancelled and
 failed. Error helpers contain only safe tags; never attach remote responses.

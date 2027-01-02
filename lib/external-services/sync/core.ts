@@ -9,8 +9,10 @@
 import type { Table } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import {
+  addExternalSyncPage,
   deleteExternalSyncSeen,
-  getExternalSyncSeen,
+  hasExternalSyncPage,
+  listUnseenExternalIds,
   type ExternalSyncCursorRow,
   type ExternalSyncGeneration,
 } from "@/lib/db/external-sync"
@@ -53,6 +55,30 @@ export function externalSyncBackoff(failures: number, random: () => number = Mat
   )
 }
 
+const RATE_LIMITED = "rate-limited"
+/** As long as a sync lease lives: by then its holder has finished, or has lost it. */
+const BUSY_RETRY_MS = 30_000
+/** A run that used up its page budget leaves the service alone this long before it goes on. */
+const BUDGET_PAUSE_MS = 60_000
+
+/** The service itself asked for the wait, so that not even a person's request shortens it. */
+export function isRateLimited(
+  row: Pick<ExternalSyncCursorRow, "backoffUntil" | "lastErrorCode">,
+  now: number
+): boolean {
+  return (
+    row.lastErrorCode === RATE_LIMITED && row.backoffUntil !== undefined && now < row.backoffUntil
+  )
+}
+
+/** What the next run of a target does unless it is told otherwise. */
+export function nextExternalSyncMode(
+  row?: Pick<ExternalSyncCursorRow, "invalidated" | "generation" | "cursor">
+): ExternalSyncMode {
+  if (!row || row.invalidated) return "full"
+  return row.generation?.mode ?? (row.cursor ? "incremental" : "full")
+}
+
 /** Execute a full or incremental external sync run for `target` using `driver`. */
 export async function runExternalSync<Item>(
   target: ExternalSyncTarget,
@@ -66,7 +92,8 @@ export async function runExternalSync<Item>(
   let tombstoned = 0
   const outcome = (
     status: ExternalSyncOutcome["status"],
-    errorCode?: string
+    errorCode?: string,
+    retryAt?: number
   ): ExternalSyncOutcome => ({
     status,
     mode,
@@ -74,6 +101,7 @@ export async function runExternalSync<Item>(
     applied: generation?.applied ?? 0,
     tombstoned,
     ...(errorCode ? { errorCode } : {}),
+    ...(retryAt !== undefined ? { retryAt } : {}),
   })
   const initial = await db.externalSyncCursors.get(target.key)
   const matchesTarget = (row: ExternalSyncCursorRow) =>
@@ -83,9 +111,9 @@ export async function runExternalSync<Item>(
       throw new ExternalSyncTargetRemoved()
   }
   const selectMode = (row?: ExternalSyncCursorRow): ExternalSyncMode =>
-    options.mode === "full" || driver.fullScanOnly
-      ? "full"
-      : (row?.generation?.mode ?? (!row?.cursor || row.invalidated ? "full" : "incremental"))
+    options.mode === "full" || driver.fullScanOnly ? "full" : nextExternalSyncMode(row)
+  /** A full scan that cannot run now is still owed, whoever runs next. */
+  const owed = options.mode === "full" ? { invalidated: true } : {}
   mode = selectMode(initial)
   if (options.signal?.aborted) return outcome("cancelled")
   if (initial && !matchesTarget(initial)) return outcome("failed", "target-mismatch")
@@ -101,7 +129,7 @@ export async function runExternalSync<Item>(
         )
           throw new ExternalSyncTargetRemoved()
         options.signal?.throwIfAborted()
-        if (row) await updateCursor({ deferredOffline: true })
+        if (row) await updateCursor({ deferredOffline: true, ...owed })
         else await db.externalSyncCursors.add({ ...target, failures: 0, deferredOffline: true })
         options.signal?.throwIfAborted()
       })
@@ -180,12 +208,20 @@ export async function runExternalSync<Item>(
       expectedGeneration = row.generation?.id
       mode = selectMode(row)
       generation = row.generation
-      if (options.mode !== "full" && row.backoffUntil !== undefined && now() < row.backoffUntil)
-        return outcome("backoff", row.lastErrorCode)
+      if (
+        row.backoffUntil !== undefined &&
+        now() < row.backoffUntil &&
+        (options.mode !== "full" || isRateLimited(row, now()))
+      ) {
+        if (options.mode === "full") await commit(() => updateCursor(owed))
+        return outcome("backoff", row.lastErrorCode, row.backoffUntil)
+      }
       let invalidations = 0
       let fetchedPages = 0
       while (true) {
-        if (!generation || generation.mode !== mode) {
+        // A checkpoint that lists its page tokens itself was written before they had
+        // rows of their own. Nothing reads that list now, so its scan starts again.
+        if (!generation || generation.mode !== mode || "pageTokens" in generation) {
           const previous = generation
           generation = { id: crypto.randomUUID(), mode, startedAt: now(), pages: 0, applied: 0 }
           const next = generation
@@ -200,7 +236,6 @@ export async function runExternalSync<Item>(
           expectedGeneration = next.id
         }
         const pending = generation
-        const pageTokens = new Set(pending.pageTokens ?? (pending.page ? [pending.page] : []))
         while (pending.terminalCursor === undefined) {
           await assertTarget()
           let page
@@ -229,7 +264,10 @@ export async function runExternalSync<Item>(
             break
           }
           await assertTarget()
-          if (page.nextPage !== undefined && pageTokens.has(page.nextPage))
+          if (
+            page.nextPage !== undefined &&
+            (await hasExternalSyncPage(target.key, pending.id, page.nextPage))
+          )
             throw new SyncProtocolError("page-cursor-repeated")
           if (page.nextPage === undefined && !page.cursor)
             throw new SyncProtocolError("terminal-cursor-missing")
@@ -244,7 +282,6 @@ export async function runExternalSync<Item>(
             page: page.nextPage,
             pages: pending.pages + 1,
             applied: pending.applied + items.length,
-            pageTokens: [...pageTokens, ...(page.nextPage !== undefined ? [page.nextPage] : [])],
             ...(page.nextPage === undefined ? { terminalCursor: page.cursor } : {}),
           }
           await commit(async () => {
@@ -256,27 +293,30 @@ export async function runExternalSync<Item>(
                   itemId: driver.itemId(item),
                 }))
               )
+            if (page.nextPage !== undefined)
+              await addExternalSyncPage(target.key, pending.id, page.nextPage)
             await updateCursor({ generation: checkpoint })
           })
           Object.assign(pending, checkpoint)
-          if (page.nextPage !== undefined) pageTokens.add(page.nextPage)
           fetchedPages += 1
           if (page.nextPage !== undefined && fetchedPages >= (driver.pageBudget ?? Infinity))
-            return { ...outcome("completed"), truncated: true }
+            return {
+              ...outcome("completed", undefined, now() + BUDGET_PAUSE_MS),
+              truncated: true,
+            }
         }
         if (!generation) continue
         await assertTarget()
         if (mode === "full" && driver.listKnownIds && driver.tombstone) {
-          const known = await driver.listKnownIds(signal)
+          const known = [...new Set(await driver.listKnownIds(signal))]
           check()
-          const seen = await getExternalSyncSeen(target.key, pending.id)
+          const unseen = await listUnseenExternalIds(target.key, pending.id, known)
           await assertTarget()
-          const unseen = [...new Set(known)].filter((id) => !seen.has(id))
           if (unseen.length) await driver.tombstone(unseen, { generation: pending.id, signal })
           check()
           tombstoned = unseen.length
         }
-        await driver.complete?.({ signal })
+        await driver.complete?.({ generation: pending.id, signal })
         await assertTarget()
         await commit(async () => {
           await updateCursor({
@@ -284,7 +324,8 @@ export async function runExternalSync<Item>(
             committedAt: now(),
             lastSuccessAt: now(),
             generation: undefined,
-            invalidated: undefined,
+            // A full scan asked for while this run was incremental is still owed.
+            ...(mode === "full" ? { invalidated: undefined } : {}),
             failures: 0,
             backoffUntil: undefined,
             lastErrorCode: undefined,
@@ -292,7 +333,8 @@ export async function runExternalSync<Item>(
           })
           await deleteExternalSyncSeen(target.key, pending.id)
         })
-        return outcome("completed")
+        const settled = await db.externalSyncCursors.get(target.key)
+        return outcome("completed", undefined, settled?.invalidated ? now() : undefined)
       }
     } catch (error) {
       if (
@@ -304,10 +346,11 @@ export async function runExternalSync<Item>(
         return outcome("cancelled")
       const code =
         error instanceof ExternalSyncRateLimited
-          ? "rate-limited"
+          ? RATE_LIMITED
           : error instanceof SyncProtocolError
             ? error.code
             : "sync-failed"
+      let retryAt: number | undefined
       try {
         await commit(async () => {
           const current = await db.externalSyncCursors.get(target.key)
@@ -323,11 +366,9 @@ export async function runExternalSync<Item>(
                   )
                 )
               : externalSyncBackoff(failures, options.random)
-          await updateCursor({
-            failures,
-            backoffUntil: now() + retry,
-            lastErrorCode: code,
-          })
+          const backoffUntil = now() + retry
+          await updateCursor({ failures, backoffUntil, lastErrorCode: code })
+          retryAt = backoffUntil
         })
       } catch (commitError) {
         if (
@@ -337,8 +378,9 @@ export async function runExternalSync<Item>(
         )
           return outcome("cancelled")
         // Storage failure cannot authorize advancing the cursor.
+        retryAt = now() + externalSyncBackoff(1, options.random)
       }
-      return outcome(error instanceof ExternalSyncRateLimited ? "backoff" : "failed", code)
+      return outcome(error instanceof ExternalSyncRateLimited ? "backoff" : "failed", code, retryAt)
     } finally {
       clearInterval(timer)
       controllers.delete(controller)
@@ -348,9 +390,18 @@ export async function runExternalSync<Item>(
     }
   }
 
+  const busy = async (): Promise<ExternalSyncOutcome> => {
+    if (options.mode === "full")
+      await db.externalSyncCursors
+        .where("key")
+        .equals(target.key)
+        .and(matchesTarget)
+        .modify((row) => void Object.assign(row, owed))
+    return outcome("busy", undefined, now() + BUSY_RETRY_MS)
+  }
   if (target.connectionRef) {
     const lease = await acquireSyncLease(target.connectionRef, `sync:${target.key}`)
-    if (!lease) return outcome("busy")
+    if (!lease) return busy()
     try {
       return await run(lease)
     } finally {
@@ -367,7 +418,7 @@ export async function runExternalSync<Item>(
       }
     )
   } catch (error) {
-    if (error instanceof NamedLockUnavailable) return outcome("busy")
+    if (error instanceof NamedLockUnavailable) return busy()
     throw error
   }
 }

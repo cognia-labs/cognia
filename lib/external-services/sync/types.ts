@@ -39,8 +39,12 @@ export interface ExternalSyncDriver<Item> {
   listKnownIds?(signal: AbortSignal): Promise<string[]>
   /** Idempotent: a crash before committing the terminal cursor repeats tombstones. */
   tombstone?(ids: string[], ctx: { generation: string; signal: AbortSignal }): Promise<void>
-  /** Finalize under the same exclusion, after tombstones and before committing the cursor. */
-  complete?(ctx: { signal: AbortSignal }): Promise<void>
+  /**
+   * Finalize under the same exclusion, after tombstones and before committing the
+   * cursor. Runs at least once: a failure or a crash before the commit repeats it,
+   * and the tombstones, with the same `generation`.
+   */
+  complete?(ctx: { generation: string; signal: AbortSignal }): Promise<void>
 }
 
 /** Error thrown by a sync driver when an upstream service requests rate-limit backoff. */
@@ -70,6 +74,8 @@ export interface ExternalSyncOutcome {
   tombstoned: number
   errorCode?: string
   truncated?: boolean
+  /** Work is still owed, and this is the earliest time to go on with it. */
+  retryAt?: number
 }
 
 /** Runtime overrides and cancellation hooks passed to `runExternalSync`. */
