@@ -25,6 +25,8 @@ export interface TriggerInstanceHandle extends PluginTriggerHandle {
   triggerId: string
   /** Stable authored-param signature used to avoid unnecessary restarts. */
   paramsSignature: string
+  /** Every caller gets the same stop, which gives the source ten seconds. */
+  stop(): Promise<void>
 }
 
 export interface TriggerRegistration {
@@ -57,6 +59,27 @@ const registry = new Map<string, TriggerRegistration>()
 const listeners = new Set<TriggerRegistryListener>()
 
 const instanceStartGenerations = new Map<string, number>()
+
+/** Sources that were told to stop and have not finished. Never rejects. */
+const stoppingInstances = new Map<string, Promise<void>>()
+
+/** How long a source may take to stop. Past it nobody waits for it any more. */
+export const PLUGIN_TRIGGER_STOP_TIMEOUT_MS = 10_000
+
+async function stopInTime(handle: PluginTriggerHandle): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`stop() took longer than ${PLUGIN_TRIGGER_STOP_TIMEOUT_MS / 1000} s`)),
+      PLUGIN_TRIGGER_STOP_TIMEOUT_MS
+    )
+  })
+  try {
+    await Promise.race([(async () => handle.stop())(), late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 function emit(event: TriggerRegistryEvent): void {
   queueMicrotask(() => {
@@ -136,9 +159,11 @@ export function listPluginTriggers(): TriggerRegistration[] {
 }
 
 /**
- * Spin up an instance of a plugin trigger for the given workflow. The
- * instance handle is tracked on the registration so a later
- * `unregisterPluginTrigger` can stop it.
+ * Spin up an instance of a plugin trigger for the given workflow, once the one
+ * it replaces has stopped. The instance handle is tracked on the registration
+ * so a later `unregisterPluginTrigger` can stop it. `undefined` when the start
+ * was overtaken: called off through `ctx.signal`, or by a newer start, or by
+ * another definition of the trigger.
  */
 export async function startPluginTriggerInstance(
   kind: string,
@@ -151,40 +176,59 @@ export async function startPluginTriggerInstance(
   const startKey = `${kind}@${typeVersion}::${key}`
   const generation = (instanceStartGenerations.get(startKey) ?? 0) + 1
   instanceStartGenerations.set(startKey, generation)
-  await reg.instances.get(key)?.stop()
-  const handle = await reg.def.start(ctx)
-  if (
+  const overtaken = () =>
+    ctx.signal.aborted ||
     instanceStartGenerations.get(startKey) !== generation ||
     getPluginTrigger(kind, typeVersion) !== reg
-  ) {
-    await handle.stop()
+  // How it ends is for whoever stops it to report; a new source starts anyway.
+  reg.instances
+    .get(key)
+    ?.stop()
+    .catch(() => undefined)
+  await stoppingInstances.get(startKey)
+  if (overtaken()) return undefined
+  const handle = await reg.def.start(ctx)
+  if (overtaken()) {
+    await stopInTime(handle).catch((err) =>
+      console.warn(`Plugin trigger ${kind} stop() failed:`, err)
+    )
     return undefined
   }
-  let stopped = false
+  let stopping: Promise<void> | undefined
   const wrapped: TriggerInstanceHandle = {
     kind: reg.kind,
     workflowId: ctx.workflowId,
     triggerId: ctx.triggerId,
     paramsSignature: stableParamsSignature(ctx.params),
-    stop: async () => {
-      if (stopped) return
-      stopped = true
-      try {
-        await handle.stop()
-      } finally {
-        if (reg.instances.get(key) === wrapped) {
-          reg.instances.delete(key)
-          emit({
-            type: "instances",
-            kind: reg.kind,
-            typeVersion: reg.typeVersion,
-            pluginId: reg.pluginId,
-          })
-        }
+    stop: () => {
+      if (stopping) return stopping
+      // Off the list first: a source that takes its time to stop must not pass
+      // for the live one.
+      if (reg.instances.get(key) === wrapped) {
+        reg.instances.delete(key)
+        emit({
+          type: "instances",
+          kind: reg.kind,
+          typeVersion: reg.typeVersion,
+          pluginId: reg.pluginId,
+        })
       }
+      stopping = stopInTime(handle)
+      const settled = stopping
+        .catch(() => undefined)
+        .then(() => {
+          if (stoppingInstances.get(startKey) === settled) stoppingInstances.delete(startKey)
+        })
+      stoppingInstances.set(startKey, settled)
+      return stopping
     },
   }
   reg.instances.set(key, wrapped)
+  // Whoever calls the source off after it was started, and before it is known
+  // to have been, still ends it.
+  ctx.signal.addEventListener("abort", () => void wrapped.stop().catch(() => undefined), {
+    once: true,
+  })
   emit({
     type: "instances",
     kind: reg.kind,
@@ -326,4 +370,5 @@ export function __resetTriggerRegistryForTesting(): void {
   registry.clear()
   listeners.clear()
   instanceStartGenerations.clear()
+  stoppingInstances.clear()
 }

@@ -9,7 +9,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createWorkflow } from "@/lib/db/workflows"
+import { clearTerminalRunsForWorkflow, createWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { assertWorkflowAppAdmissionQuota } from "@/lib/workflow/apps/quota-service"
 import type { WorkflowAppHandoffCreateRequest } from "@/lib/workflow/runtime/app-run-handoff"
@@ -109,6 +109,28 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
         initiator: { authenticated: false, externalSubjectKey: "visitor" },
       },
     })
+  })
+
+  // The answer to the first attempt got lost (W22, W23).
+  it("answers a repeated job after the workflow was unpublished and its history deleted", async () => {
+    const request = await publishedApp()
+    const handoff = { localAccountId: getActiveAccountId(), callerDeviceId: "dev-a", request }
+    await createWorkflowAppRunHandoff(handoff)
+    await settled(request.runId)
+    await getDb().workflowDeployments.update(request.deploymentId, { status: "disabled" })
+    const accepted = { outcome: "accepted", runId: request.runId, status: "succeeded" }
+    await expect(createWorkflowAppRunHandoff(handoff)).resolves.toEqual(accepted)
+
+    await clearTerminalRunsForWorkflow(request.workflowId)
+    await expect(createWorkflowAppRunHandoff(handoff)).resolves.toEqual(accepted)
+    const read = { ...handoff, request: { runId: request.runId } }
+    await expect(getHandoffRun(read)).resolves.toMatchObject({
+      run: { runId: request.runId, status: "succeeded", historyDeleted: true },
+    })
+    await expect(getHandoffRun({ ...read, callerDeviceId: "dev-b" })).resolves.toEqual({
+      run: null,
+    })
+    expect(await getDb().workflowInvocations.count()).toBe(1)
   })
 
   it("never counts the App's quota a second time on the target", async () => {

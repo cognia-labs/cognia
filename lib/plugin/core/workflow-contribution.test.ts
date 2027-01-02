@@ -31,7 +31,10 @@ import {
   registerPendingApproval,
   respondToApproval,
 } from "@/lib/workflow/runtime/approval-registry"
-import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
+import {
+  executeDeployedWorkflow,
+  retryWorkflowRun,
+} from "@/lib/workflow/runtime/execution-authority"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { targetApprovalId } from "@/lib/workflow/runtime/target-authorization"
 import {
@@ -401,6 +404,80 @@ describe("a plugin's step in its run", () => {
       )
       getPermissionGuard().revoke(PLUGIN, "filesystem:read")
       expect(await why({}, { projectId: "A" })).toMatch(/requires filesystem:read/)
+    })
+  })
+
+  describe("the work it does", () => {
+    /** A service that does the request of a known key once, and loses its first answer. */
+    const sent: string[] = []
+    let answers = true
+    beforeEach(() => {
+      sent.length = 0
+      answers = false
+      createWorkflowAPI(PLUGIN).registerNode(
+        labelNode({
+          execute: async (ctx) => {
+            sent.push(ctx.operationId!)
+            if (!answers) throw new Error("connection lost")
+            return { output: "labelled" }
+          },
+        })
+      )
+    })
+
+    async function publish(nodes: WorkflowNode[], edges: ReturnType<typeof graph>["edges"]) {
+      const saved = await createWorkflow({ name: "Labels", nodes, edges })
+      await publishWorkflow(saved.id, saved.updatedAt)
+      return saved.id
+    }
+    const start = (workflowId: string) =>
+      executeDeployedWorkflow({
+        workflowId,
+        entrypoint: "desktop",
+        caller: "local-ui",
+        triggerKind: "trigger.manual",
+        payload: {},
+        triggeredBy: { source: "ui" },
+      })
+    const again = async (runId: string, mode: "failed-step" | "original-version") => {
+      answers = true
+      return retryWorkflowRun({ runId, mode, operatedBy: "local-ui" })
+    }
+
+    it("keeps its id in the run that goes on from it, and gets another in a new run", async () => {
+      const { nodes, edges } = graph()
+      const first = await start(await publish(nodes, edges))
+      expect(first.result.status).toBe("failed")
+      await expect(again(first.runId, "failed-step")).resolves.toMatchObject({
+        result: { status: "succeeded" },
+      })
+      await expect(again(first.runId, "original-version")).resolves.toMatchObject({
+        result: { status: "succeeded" },
+      })
+      expect(sent).toHaveLength(3)
+      expect(sent[1]).toBe(sent[0])
+      expect(sent[2]).not.toBe(sent[0])
+    })
+
+    it("keeps its id in a workflow that the step calls again", async () => {
+      const { nodes, edges } = graph()
+      const child = await publish(nodes, edges)
+      const call = (id: string) => node(id, "flow.subworkflow", { workflowId: child, input: {} })
+      const parent = await publish(
+        [nodes[0]!, call("one"), call("two")],
+        [
+          { id: "a", source: nodes[0]!.id, target: "one" },
+          { id: "b", source: "one", target: "two" },
+        ]
+      )
+      const first = await start(parent)
+      expect(first.result.status).toBe("failed")
+      await expect(again(first.runId, "failed-step")).resolves.toMatchObject({
+        result: { status: "succeeded" },
+      })
+      expect(sent).toHaveLength(3)
+      expect(sent[1]).toBe(sent[0])
+      expect(sent[2]).not.toBe(sent[0])
     })
   })
 

@@ -10,7 +10,7 @@ import {
   createRunLogger,
   enqueueRunEvent,
   listRunEvents,
-  readStepOutputs,
+  readStepResults,
 } from "./event-log"
 import { listUsageForSession } from "@/lib/db/session-usage"
 import { getDb } from "@/lib/db/schema"
@@ -259,9 +259,9 @@ describe("reading one type of event", () => {
     expect(await listRunEvents("run_t")).toHaveLength(6)
   })
 
-  it("readStepOutputs keeps the last output of each completed step", async () => {
-    expect(await readStepOutputs("run_t")).toEqual({ a: 2 })
-    expect(await readStepOutputs("run_absent")).toEqual({})
+  it("readStepResults keeps the last result of each completed step", async () => {
+    expect(await readStepResults("run_t")).toMatchObject({ a: { output: 2 } })
+    expect(await readStepResults("run_absent")).toEqual({})
   })
 })
 

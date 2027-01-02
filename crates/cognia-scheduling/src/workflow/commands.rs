@@ -84,7 +84,7 @@ pub fn workflow_register_trigger_for_state(
                 response_timeout_ms: input.webhook_response_timeout_ms.unwrap_or(0),
                 delivery_id_header: input.webhook_delivery_id_header.clone(),
             };
-            state.webhook.upsert(entry)?;
+            state.webhook.upsert(entry, &input.webhook_routes)?;
             Ok(())
         }
         "trigger.file.watch" => state.file_watch.upsert(&input),

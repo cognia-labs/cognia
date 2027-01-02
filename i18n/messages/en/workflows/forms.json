@@ -1573,9 +1573,8 @@
       "label": "Parallel iterations"
     },
     "maxIterations": {
-      "hint": "Hard cap; guards against runaway loops.",
-      "label": "Max iterations",
-      "placeholder": "1000"
+      "hint": "The loop stops after this many rounds, and its output says so: endedBy is then max-iterations.",
+      "label": "Max iterations"
     },
     "mode": {
       "forEach": "For each item",

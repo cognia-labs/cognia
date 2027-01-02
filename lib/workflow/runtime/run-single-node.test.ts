@@ -13,9 +13,9 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 
 import { ancestorsOf, planSingleNode, runSingleNode } from "./run-single-node"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { listRunEvents } from "./event-log"
+import { createRunLogger, listRunEvents } from "./event-log"
 import { getDb } from "@/lib/db/schema"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
 
@@ -94,7 +94,10 @@ describe("planSingleNode", () => {
       seedOutputs: { n_a: { value: "pinned" } },
     })
     await expect(
-      planSingleNode(wf, "n_c", { n_a: { value: "old" }, n_b: { value: "last" } })
+      planSingleNode(wf, "n_c", {
+        n_a: { output: { value: "old" } },
+        n_b: { output: { value: "last" } },
+      })
     ).resolves.toMatchObject({
       runs: [],
       pinned: ["n_a"],
@@ -132,17 +135,48 @@ describe("planSingleNode", () => {
     expect((await planSingleNode(wf, "n_end", {})).runs).toEqual(["n_if", "n_yes", "n_no"])
     // The branch chose `true` last time, so `n_no` is skipped again.
     const taken = { branch: "true", decision: "true", condition: true, value: true }
-    expect((await planSingleNode(wf, "n_end", { n_if: taken })).runs).toEqual(["n_yes"])
+    expect((await planSingleNode(wf, "n_end", { n_if: { output: taken } })).runs).toEqual(["n_yes"])
   })
 })
 
 describe("runSingleNode", () => {
+  it("runs the step that handles a failure on the failure the last run recorded", async () => {
+    const wf = chainWorkflow()
+    wf.nodes[0] = {
+      ...wf.nodes[0],
+      type: "data.template",
+      data: { label: "n_a", params: { template: "A" }, errorHandling: { onError: "errorBranch" } },
+    }
+    wf.nodes[2] = setNode("n_c", "{{ $node['n_a'].error.message }}")
+    wf.edges = [
+      { id: "ok", source: "n_a", target: "n_b" },
+      { id: "failed", source: "n_a", sourceHandle: "error", target: "n_c" },
+    ]
+    const log = createRunLogger("run_last")
+    await getDb().workflowRuns.put({
+      id: "run_last",
+      workflowId: wf.id,
+      status: "succeeded",
+      startedAt: 1,
+    } as WorkflowRunRow)
+    await log.stepCompleted("n_a", { error: { message: "refused" } }, undefined, { route: "error" })
+
+    const plan = await planSingleNode(wf, "n_c")
+    expect(plan).toMatchObject({
+      runs: [],
+      reused: ["n_a"],
+      seedRouting: { n_a: { route: "error" } },
+    })
+    const r = await runSingleNode({ workflow: wf, nodeId: "n_c", plan })
+    expect(r).toMatchObject({ status: "succeeded", output: { value: "refused" } })
+  })
+
   it("executes only the target, seeding ancestors from latest-run outputs", async () => {
     const wf = chainWorkflow()
     const r = await runSingleNode({
       workflow: wf,
       nodeId: "n_c",
-      latestOutputs: { n_a: { value: "A1" }, n_b: { value: "B1" } },
+      latestResults: { n_a: { output: { value: "A1" } }, n_b: { output: { value: "B1" } } },
     })
     expect(r.status).toBe("succeeded")
     // n_c consumed the seeded n_b value.
@@ -160,7 +194,7 @@ describe("runSingleNode", () => {
 
   it("executes ancestors that have no seed data", async () => {
     const wf = chainWorkflow()
-    const r = await runSingleNode({ workflow: wf, nodeId: "n_c", latestOutputs: {} })
+    const r = await runSingleNode({ workflow: wf, nodeId: "n_c", latestResults: {} })
     expect(r.status).toBe("succeeded")
     // With no seed data, the whole ancestor chain runs and the value propagates.
     expect((r.output as { value?: string }).value).toBe("A")
@@ -175,7 +209,7 @@ describe("runSingleNode", () => {
   })
 
   it("falls back to reading latest-run outputs from the event log", async () => {
-    // No `latestOutputs` override → exercises the getLatestRunOutputs path.
+    // No `latestResults` override → exercises the getLatestRunResults path.
     const r = await runSingleNode({ workflow: chainWorkflow(), nodeId: "n_a" })
     expect(r.status).toBe("succeeded")
     // n_a is not a terminal node, so the run output is empty; assert the node
@@ -190,7 +224,7 @@ describe("runSingleNode", () => {
     const r = await runSingleNode({
       workflow: chainWorkflow(),
       nodeId: "n_b",
-      latestOutputs: { n_a: { value: "A1" } },
+      latestResults: { n_a: { output: { value: "A1" } } },
       runId: "run_preminted",
       triggeredBy: { source: "ui", deviceId: "dev_phone" },
       onPersisted: (runId) => persisted.push(runId),
@@ -207,7 +241,7 @@ describe("runSingleNode", () => {
     const result = await runSingleNode({
       workflow,
       nodeId: "n_c",
-      latestOutputs: { n_a: { value: "A" }, n_b: { value: "A" } },
+      latestResults: { n_a: { output: { value: "A" } }, n_b: { output: { value: "A" } } },
       inputs: { query: "V" },
     })
     expect(result.output).toMatchObject({ value: "V" })
@@ -218,7 +252,7 @@ describe("runSingleNode", () => {
     const r = await runSingleNode({
       workflow: wf,
       nodeId: "n_c",
-      latestOutputs: { n_b: { value: "FROM_RUN" } },
+      latestResults: { n_b: { output: { value: "FROM_RUN" } } },
     })
     expect(r.status).toBe("succeeded")
     expect((r.output as { value?: string }).value).toBe("PINNED")

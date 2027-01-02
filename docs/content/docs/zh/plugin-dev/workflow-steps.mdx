@@ -22,6 +22,7 @@ description: 插件的工作流节点能从所属运行得到什么：运行的�
 | `step.origin.attended` | 是否有人可以回答。定时、触发以及由它们启动的运行为 `false`。 |
 | `step.projectId` | 运行所属的项目。 |
 | `step.invocationId` | 本次调用的标识。传给需要知道调用位置的 API。 |
+| `step.operationId` | 该步骤所做工作的标识。为同一项工作再次执行时保持不变。 |
 | `step.acquireRunWorkspace()` | 以 `ctx.workspace` 句柄的形式返回运行的目录。需要 `filesystem:read`。 |
 
 运行在本机没有目录时，`acquireRunWorkspace` 会拒绝。
@@ -90,6 +91,60 @@ ctx.workflow.registerNode({
 - 在 30 秒内返回。
 - 步骤不涉及需要许可的对象时，返回 `null`。
 - 在 `execute` 中操作 `step.target`，并确认它仍是同一个对象。
+
+## 可能已经完成工作的步骤
+
+一次尝试可能没有答复就结束了：连接断开、步骤超时，或应用重启。
+用 `retryable` 说明这时 `execute` 能否再执行一次。
+
+| `retryable` | 含义 |
+| --- | --- |
+| `true` | 不会留下两份结果。步骤只读取内容，或每次结束时状态相同，或把 `step.operationId` 发给会对重复请求只处理一次的服务。 |
+| `false` | 每次执行都会再做一遍，例如发送消息。 |
+| 未设置 | 按 `false` 处理，但工作流作者在该步骤上设置的重试仍然生效。 |
+
+`step.operationId` 是这项工作的 UUID，不是某次尝试的 UUID。
+尝试失败后、重启后，以及从该步骤继续失败运行时，它都保持不变。
+重新运行工作流，或进入循环的另一轮，会得到不同的 ID。
+
+如果步骤能查询自己做过什么，请添加 `findOutcome`。
+Host 会先询问它，再决定是否放弃，也会在重做失败运行的工作之前询问它。
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.createOrder",
+  typeVersion: 1,
+  category: "action",
+  label: "Create order",
+  description: "Creates an order in the shop",
+  iconName: "ShoppingCart",
+  paramsSchema: { type: "object" },
+  retryable: false,
+  async execute(step) {
+    const order = await shop.create({ ...step.params, reference: step.operationId })
+    return { output: { orderId: order.id } }
+  },
+  async findOutcome(step) {
+    const order = await shop.findByReference(step.operationId)
+    return order ? { state: "done", result: { output: { orderId: order.id } } } : { state: "not-done" }
+  },
+})
+```
+
+| 回答 | 结果 |
+| --- | --- |
+| `done` | 步骤以 `result` 完成。 |
+| `not-done` | 步骤再次执行，次数受其重试设置限制。 |
+| `unknown`、报错，或 30 秒内没有回答 | 运行结束，并提示需要有人检查该步骤做了什么。 |
+
+只有当这项工作之后也不会再发生时，才回答 `not-done`。
+`execute` 抛出带 `retryable: true` 的错误，表示这次尝试什么都没做。Host 会直接重试，不再询问。
+
+## 引用其他工作流的步骤
+
+参数保存工作流 id 时，设置 `workflowRef`：`workflowRef: { id: "workflowId" }`。
+一次导入多个工作流时，该参数会指向导入后的副本，而不是原工作流。
+保存版本的参数写在 `version` 中。参数只在某些情况下表示工作流时使用 `when`：`when: { param: "targetKind", is: "workflow" }`。
 
 ## 启动运行
 

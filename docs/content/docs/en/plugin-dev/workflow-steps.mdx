@@ -22,6 +22,7 @@ Read it from the step's context, and do not use the folder on screen.
 | `step.origin.attended` | Whether a person is there to answer. `false` for schedules and triggers, and for runs they start. |
 | `step.projectId` | The run's project. |
 | `step.invocationId` | Identity of this call. Pass it to APIs that ask where a call works. |
+| `step.operationId` | Identity of the work this step does. It stays the same when the step runs again for that work. |
 | `step.acquireRunWorkspace()` | The run's directory as a handle for `ctx.workspace`. Needs `filesystem:read`. |
 
 `acquireRunWorkspace` rejects when the run has no directory on this machine.
@@ -90,6 +91,60 @@ Rules for `target`:
 - Answer within 30 seconds.
 - Return `null` when this step touches nothing that needs an answer.
 - In `execute`, act on `step.target` and check that it is still the same thing.
+
+## A step whose work may already be done
+
+An attempt can end without an answer: the connection was lost, the step ran out of time, or the app was restarted.
+Say with `retryable` whether `execute` may run again then.
+
+| `retryable` | Meaning |
+| --- | --- |
+| `true` | Nothing is left twice. The step only reads, ends in the same state each time, or sends `step.operationId` to a service that does a repeated request once. |
+| `false` | Every run does something again, such as sending a message. |
+| not set | Taken as `false`, except that a retry which the workflow's author sets on the step is followed. |
+
+`step.operationId` is a UUID for the work, not for the attempt.
+It stays the same after a failed attempt, after a restart, and in a run that continues a failed run from this step.
+A new run of the workflow and another round of a loop have other ids.
+
+Add `findOutcome` when the step can look up what it did.
+The Host asks it instead of giving up, and before it does the work of a failed run again.
+
+```ts title="src/index.ts"
+ctx.workflow.registerNode({
+  kind: "action.createOrder",
+  typeVersion: 1,
+  category: "action",
+  label: "Create order",
+  description: "Creates an order in the shop",
+  iconName: "ShoppingCart",
+  paramsSchema: { type: "object" },
+  retryable: false,
+  async execute(step) {
+    const order = await shop.create({ ...step.params, reference: step.operationId })
+    return { output: { orderId: order.id } }
+  },
+  async findOutcome(step) {
+    const order = await shop.findByReference(step.operationId)
+    return order ? { state: "done", result: { output: { orderId: order.id } } } : { state: "not-done" }
+  },
+})
+```
+
+| Answer | What happens |
+| --- | --- |
+| `done` | The step is complete with `result`. |
+| `not-done` | The step runs again, as often as its retries allow. |
+| `unknown`, an error, or no answer in 30 seconds | The run ends and says that somebody has to check what the step did. |
+
+Answer `not-done` only when the work cannot happen any more either.
+An error that `execute` throws with `retryable: true` says that this attempt did nothing. It is tried again without a question.
+
+## A step that names another workflow
+
+Set `workflowRef` when a param holds the id of a workflow: `workflowRef: { id: "workflowId" }`.
+An import of several workflows then points the param at the imported copy, and not at the original.
+Name a param that holds a version in `version`, and use `when` for a param that means a workflow only sometimes: `when: { param: "targetKind", is: "workflow" }`.
 
 ## Starting a run
 

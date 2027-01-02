@@ -15,6 +15,7 @@
  */
 
 import { getDb } from "@/lib/db/schema"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const ISSUE_ACTOR_PREFIX = "workflow:"
 const EXECUTION_RUN_PREFIX = "execution:workflow:"
@@ -38,6 +39,8 @@ export interface WorkflowCause {
   runId: string
   /** How many triggered runs led to this one. */
   chainDepth: number
+  /** The run is part of a test made from a draft. */
+  preview: boolean
 }
 
 /**
@@ -62,7 +65,8 @@ export async function workflowBehind(ref: {
         return {
           workflowId: run.workflowId,
           runId: run.id,
-          chainDepth: chainDepthOfPayload(run.triggerPayload),
+          chainDepth: chainDepthOfRun(run),
+          preview: run.lineage?.preview === true,
         }
       }
     }
@@ -71,10 +75,20 @@ export async function workflowBehind(ref: {
   return undefined
 }
 
-/** The chain depth a trigger stamped on the payload it started a run with. */
-export function chainDepthOfPayload(payload: unknown): number {
-  const depth = (payload as { chainDepth?: unknown } | null | undefined)?.chainDepth
-  return typeof depth === "number" && Number.isFinite(depth) && depth > 0 ? Math.floor(depth) : 0
+/**
+ * How many triggered runs led to a run: what the trigger that started it says,
+ * or what the run that called it handed on. A manual start is never part of a
+ * chain of its own; its payload holds the caller's inputs.
+ */
+export function chainDepthOfRun(
+  run: Pick<WorkflowRunRow, "triggerKind" | "triggerPayload" | "lineage">
+): number {
+  const { chainDepth } = (run.triggerPayload ?? {}) as { chainDepth?: unknown }
+  const stamped =
+    run.triggerKind !== "trigger.manual" && typeof chainDepth === "number" && chainDepth > 0
+      ? Math.floor(chainDepth)
+      : 0
+  return Math.max(Number.isFinite(stamped) ? stamped : 0, run.lineage?.chainDepth ?? 0)
 }
 
 /**

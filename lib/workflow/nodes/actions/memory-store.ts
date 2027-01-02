@@ -22,7 +22,7 @@ import type {
   MemoryScope,
   MemoryType,
 } from "@cognia/plugin-contract/types/memory/memory"
-import { chainDepthOfPayload } from "@/lib/workflow/runtime/event-cause"
+import { chainDepthOfRun } from "@/lib/workflow/runtime/event-cause"
 
 export interface MemoryStoreParams {
   text?: string
@@ -97,7 +97,11 @@ export async function runMemoryStore(ctx: StepExecutionContext): Promise<StepExe
       writeOrigin: {
         workflowId: ctx.workflowId,
         runId: ctx.runId,
-        chainDepth: chainDepthOfPayload(ctx.trigger.payload),
+        chainDepth: chainDepthOfRun({
+          triggerKind: ctx.trigger.kind,
+          triggerPayload: ctx.trigger.payload,
+          lineage: ctx.lineage,
+        }),
       },
     })
   } catch (err) {

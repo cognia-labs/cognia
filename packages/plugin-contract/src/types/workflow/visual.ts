@@ -745,8 +745,6 @@ export interface VisualWorkflow {
    * valid identifiers so they resolve through the expression tokenizer.
    */
   variables?: Record<string, string>
-  /** Reusable Knowledge Bases queried when this workflow runs. */
-  knowledgeBaseIds?: string[]
   /** UI-only test data pinned per node so the inspector can replay outputs. */
   pinData?: Record<string, unknown>
   /** Cross-run mutable state. Persisted on the workflow row, not snapshots. */
@@ -1214,6 +1212,31 @@ export interface WorkflowRunLineage {
   parentStepId?: string
   retryOfRunId?: string
   retryMode?: WorkflowRetryMode
+  /**
+   * How many triggered runs led to the run that called this one. A call hands
+   * its caller's depth on, so that a loop over calls and triggers still ends.
+   */
+  chainDepth?: number
+  /**
+   * The run is part of a test someone made from a draft, as the draft's own run
+   * or as one it called. Its end starts nothing.
+   */
+  preview?: true
+  /**
+   * The environment the workflows it calls come from, for a run that has no
+   * deployment of its own: the handler of a published run that failed.
+   */
+  environment?: import("./deployment").WorkflowEnvironment
+  /**
+   * The work this run's steps belong to, when it began outside the run: in the
+   * run it continues from a failed step, or in the step that called it. A step
+   * keeps its operation id for as long as the scope and its own key stay.
+   */
+  operation?: {
+    scope: string
+    /** An earlier run may have done part of this work. */
+    continues?: true
+  }
 }
 
 /** Security provenance that must survive subflows and crash recovery. */
@@ -1388,6 +1411,14 @@ export interface WorkflowRunRow {
   replayedByRunIds?: string[]
 }
 
+/** Which of its connections a finished step followed. */
+export interface WorkflowStepRouting {
+  /** Branch/switch decision (handle ids or labels the step selected). */
+  decision?: string | string[]
+  /** A handled failure: `"error"` follows only the error edges, `"halt"` none. */
+  route?: "error" | "halt"
+}
+
 /** See {@link WorkflowRunRow.draftScope}. */
 export interface WorkflowRunDraftScope {
   startStepId?: string
@@ -1395,6 +1426,8 @@ export interface WorkflowRunDraftScope {
   honorPinData?: boolean
   /** Upstream outputs the run was seeded with; they never re-execute. */
   seedOutputs?: Record<string, unknown>
+  /** How each seeded step led on when it ran. */
+  seedRouting?: Record<string, WorkflowStepRouting>
   /** A catch sub-run: its own failure must not run catch handlers again. */
   suppressCatch?: boolean
 }
@@ -1602,6 +1635,15 @@ export interface StepExecutionContext<TParams = Record<string, unknown>> {
   reportUsage?: (usage: StepUsage) => void
 }
 
+/** What a step's provider found out about an attempt that left no result. */
+export type WorkflowStepFinding =
+  /** The work is done. The step takes `result` as its own and does not run again. */
+  | { state: "done"; result: StepExecutionResult }
+  /** Nothing was done and nothing is under way. The step may run again. */
+  | { state: "not-done" }
+  /** It cannot be told. Somebody has to look. */
+  | { state: "unknown" }
+
 /**
  * Result returned by a NodeExecutor. `decision` is set by branch/switch nodes
  * so the orchestrator knows which downstream edge to follow.
@@ -1669,6 +1711,11 @@ export interface RegisterTriggerInput {
   /** IANA timezone used by the Rust cron daemon; absent means host local. */
   timezone?: string
   webhookPath?: string
+  /**
+   * The path of every webhook of the workflow, by trigger id. One that holds
+   * this trigger's path and belongs elsewhere moves there in the same step.
+   */
+  webhookRoutes?: Readonly<Record<string, string>>
   /** HTTP method the receiver allows. Defaults to POST. */
   webhookMethod?: string
   /** Optional HMAC secret for X-Signature-256 verification. */

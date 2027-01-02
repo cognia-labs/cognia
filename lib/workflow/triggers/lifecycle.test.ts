@@ -138,7 +138,9 @@ it("starts one exact-root instance and routes its emitted payload with triggerId
     triggerId: "root-1",
     payload: { event: 1 },
     eventId: "delivery-1",
+    signal: ctx.signal,
   })
+  expect(ctx.signal.aborted).toBe(false)
 })
 
 it("keeps unchanged instances, but stops and restarts when authored params change", async () => {
@@ -155,6 +157,126 @@ it("keeps unchanged instances, but stops and restarts when authored params chang
   expect(stop).toHaveBeenCalledTimes(1)
   expect(start).toHaveBeenCalledTimes(2)
   expect([...reg.instances.values()][0].paramsSignature).toContain("beta")
+})
+
+/** A source whose start and stop each wait until the test says so. */
+function controlledSource() {
+  const starts: Array<{ ctx: PluginTriggerStartContext; finish: () => void; stop: jest.Mock }> = []
+  const start = jest.fn((ctx: PluginTriggerStartContext) => {
+    const stop = jest.fn(async () => undefined)
+    return new Promise<{ stop: jest.Mock }>((resolve) => {
+      starts.push({ ctx, stop, finish: () => resolve({ stop }) })
+    })
+  })
+  return { start: start as unknown as jest.Mock, starts }
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+it("takes the right to emit from a source before it stops (W27)", async () => {
+  const signals: boolean[] = []
+  const start = jest.fn(async (ctx: PluginTriggerStartContext) => ({
+    stop: async () => void signals.push(ctx.signal.aborted),
+  }))
+  registerPluginTrigger(registration(start as unknown as jest.Mock))
+  await syncPluginTriggerInstances(workflow())
+  await syncPluginTriggerInstances(workflow({ channel: "beta" }))
+
+  const [old, live] = start.mock.calls.map(([ctx]) => ctx)
+  expect(signals).toEqual([true])
+  void old.emit({ from: "old" })
+  void live.emit({ from: "live" })
+  const sent = dispatchPluginTrigger.mock.calls.map(
+    ([input]) => input as { payload: unknown; signal: AbortSignal }
+  )
+  // The dispatcher refuses what comes with an aborted signal.
+  expect(sent.map(({ payload, signal }) => [payload, signal.aborted])).toEqual([
+    [{ from: "old" }, true],
+    [{ from: "live" }, false],
+  ])
+})
+
+it("serves the new definition when one is replaced while its source starts (W28)", async () => {
+  const wf = workflow()
+  listWorkflows.mockResolvedValue([wf])
+  resolveWorkflowDeployment.mockResolvedValue({ workflow: wf })
+  const before = controlledSource()
+  const after = controlledSource()
+  // Publishing starts the source; nothing else would look at the workflow again.
+  const first = registration(before.start)
+  registerPluginTrigger(first)
+  await tick()
+  const second = registration(after.start)
+  registerPluginTrigger(second)
+  await tick()
+
+  expect(before.starts[0].ctx.signal.aborted).toBe(true)
+  expect(after.starts).toHaveLength(1)
+  after.starts[0].finish()
+  await _waitForPluginTriggerReconciliationForTest()
+  before.starts[0].finish()
+  await tick()
+  expect(before.starts[0].stop).toHaveBeenCalledTimes(1)
+  expect(after.starts[0].stop).not.toHaveBeenCalled()
+  expect([...second.instances.keys()]).toEqual(["wf-1::root-1"])
+  expect(health("root-1")).toEqual({ status: "registered" })
+  void before.starts[0].ctx.emit({})
+  expect(dispatchPluginTrigger).toHaveBeenLastCalledWith(
+    expect.objectContaining({ signal: before.starts[0].ctx.signal })
+  )
+})
+
+it("serves the other workflows while one source hangs as it starts and one as it stops (W29)", async () => {
+  const quickRoot = { ...workflow().nodes[0], type: "trigger.bar.watch" as never }
+  const all = [
+    { ...workflow(), id: "hangs" },
+    { ...workflow(), id: "stuck", nodes: [] },
+    { ...workflow(), id: "quick", nodes: [quickRoot] },
+  ]
+  const start = jest.fn(async (ctx: PluginTriggerStartContext) => {
+    if (ctx.workflowId === "hangs") return new Promise<never>(() => undefined)
+    return { stop: () => new Promise<void>(() => undefined) }
+  })
+  registerPluginTrigger(registration(start as unknown as jest.Mock))
+  // Was served before, and its root is gone from the version published now.
+  await syncPluginTriggerInstances({ ...workflow(), id: "stuck" })
+  listWorkflows.mockResolvedValue(all)
+  resolveWorkflowDeployment.mockImplementation(async (id: string) => ({
+    workflow: all.find((candidate) => candidate.id === id),
+  }))
+
+  const quick = { ...registration(), kind: "trigger.bar.watch", pluginId: "bar" }
+  registerPluginTrigger(quick)
+  await tick()
+  await tick()
+  expect([...quick.instances.keys()]).toEqual(["quick::root-1"])
+
+  // What is registered later does not wait for them either.
+  const later = { ...quick, typeVersion: 4, instances: new Map() }
+  all[2] = { ...all[2], nodes: [{ ...quickRoot, typeVersion: 4 }] }
+  registerPluginTrigger(later)
+  await tick()
+  await tick()
+  expect([...later.instances.keys()]).toEqual(["quick::root-1"])
+})
+
+it("starts a plugin's sources a few at a time, each once", async () => {
+  const { start, starts } = controlledSource()
+  const reg = registration(start)
+  registerPluginTrigger(reg)
+  const base = workflow()
+  const nodes = Array.from({ length: 11 }, (_, index) => ({
+    ...base.nodes[0],
+    id: `root-${index}`,
+  }))
+  const syncing = syncPluginTriggerInstances({ ...base, nodes })
+  await tick()
+  expect(starts).toHaveLength(8)
+  while (reg.instances.size < 11) {
+    starts.forEach(({ finish }) => finish())
+    await tick()
+  }
+  await expect(syncing).resolves.toEqual([])
+  expect(starts).toHaveLength(11)
 })
 
 it("continues reconciliation when a plugin source throws during stop", async () => {

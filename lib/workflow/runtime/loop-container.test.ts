@@ -334,6 +334,80 @@ describe("times / while modes", () => {
     expect((result.output as { count: number }).count).toBe(1)
   })
 
+  describe("says why it ran no more rounds", () => {
+    const body = (params: Record<string, unknown> = {}) =>
+      node("body", "flow.set", { variable: "v", value: "x", ...params }, "loop1")
+    const endOf = async (
+      params: Record<string, unknown>,
+      children = [body()],
+      edges: WorkflowEdge[] = []
+    ) => {
+      const { workflow, loopNode } = loopWorkflow(params, children, edges)
+      return (await run(workflow, loopNode)).output
+    }
+    const each = { mode: "forEach", source: "{{ $trigger.payload.items }}" }
+
+    it("when the source was used up, or cut short by the limit", async () => {
+      expect(await endOf(each)).toMatchObject({ count: 3, endedBy: "completed", total: 3 })
+      expect(await endOf({ ...each, maxIterations: 3 })).toMatchObject({ endedBy: "completed" })
+      expect(await endOf({ ...each, maxIterations: 2 })).toMatchObject({
+        count: 2,
+        endedBy: "max-iterations",
+        total: 3,
+      })
+      expect(await endOf({ mode: "times", times: 4, maxIterations: 1 })).toMatchObject({
+        count: 1,
+        endedBy: "max-iterations",
+        total: 4,
+      })
+      const logs = await listRunEvents("run_loop_test", "run_log")
+      expect(logs.map((event) => (event.payload as { message: string }).message)).toContain(
+        "Loop loop1 stopped at its limit of 2 rounds"
+      )
+    })
+
+    it.each(["pre", "post"])(
+      "when a condition (%s) turned false exactly at the limit",
+      async (t) => {
+        const until = (value: string) =>
+          endOf(
+            {
+              mode: "while",
+              whileExpression: "{{ $static.go }}",
+              conditionTiming: t,
+              maxIterations: 1,
+            },
+            [node("first", "flow.set", { variable: "go", value }, "loop1")]
+          )
+        if (t === "post") {
+          expect(await until("")).toMatchObject({ count: 1, endedBy: "completed" })
+          expect(await until("yes")).toMatchObject({ count: 1, endedBy: "max-iterations" })
+        } else {
+          expect(await until("yes")).toMatchObject({ count: 0, endedBy: "completed" })
+        }
+      }
+    )
+
+    it("when a step broke out or a failed item did", async () => {
+      registerNodeExecutor({
+        kind: "action.test.loop-end-fails" as never,
+        typeVersion: 1,
+        execute: async () => {
+          throw Object.assign(new Error("no"), { retryable: false })
+        },
+      })
+      expect(await endOf(each, [node("out", "flow.break", {}, "loop1")])).toMatchObject({
+        endedBy: "break",
+      })
+      const fails = node("body", "action.test.loop-end-fails" as never, {}, "loop1")
+      for (const iterationConcurrency of [1, 3]) {
+        expect(
+          await endOf({ ...each, onItemError: "break", iterationConcurrency }, [fails])
+        ).toMatchObject({ endedBy: "item-error" })
+      }
+    })
+  })
+
   it("while mode honors maxIterations as a hard stop", async () => {
     const { workflow, loopNode } = loopWorkflow(
       { mode: "while", whileExpression: "always", maxIterations: 5 },

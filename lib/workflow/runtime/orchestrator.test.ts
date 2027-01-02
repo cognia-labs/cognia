@@ -70,10 +70,16 @@ jest.mock("@/lib/governance/producers/workflow", () => ({
     mockRecordWorkflowBranchGovernance(...args),
 }))
 
-/** Flush the orchestrator's fire-and-forget fanout (dynamic import + then). */
+/** Wait until every end that is owed has been told. */
 async function flushFanout(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 0))
-  await new Promise((r) => setTimeout(r, 0))
+  for (let i = 0; i < 100; i += 1) {
+    await new Promise((r) => setTimeout(r, 2))
+    const open = await getDb()
+      .hostDispatchQueue.where("status")
+      .anyOf("pending", "inflight")
+      .count()
+    if (open === 0) return
+  }
 }
 
 import { INVALID_WORKFLOW_CODE, runWorkflow } from "./orchestrator"
@@ -178,7 +184,8 @@ describe("runWorkflow — end-to-end happy paths", () => {
     const row = await getDb().workflowRuns.get(result.runId)
 
     expect(row?.traceId).toMatch(/^[0-9a-f]{32}$/)
-    expect(row?.lineage).toEqual({ rootRunId: result.runId })
+    // Without a deployment behind it, it is a test.
+    expect(row?.lineage).toEqual({ rootRunId: result.runId, preview: true })
   })
 
   it("preserves an inherited trace and parent lineage", async () => {
@@ -2564,7 +2571,10 @@ describe("runWorkflow — workflow-completed chain fanout (ADR-0081)", () => {
       botProvenance
     )
     expect(mockEmitCompletionFanout).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: result.runId, botProvenance })
+      expect.objectContaining({
+        id: result.runId,
+        securityContext: expect.objectContaining({ botProvenance }),
+      })
     )
   })
 
@@ -2577,11 +2587,12 @@ describe("runWorkflow — workflow-completed chain fanout (ADR-0081)", () => {
     expect(mockEmitCompletionFanout).toHaveBeenCalledTimes(1)
     expect(mockEmitCompletionFanout).toHaveBeenCalledWith(
       expect.objectContaining({
-        workflow: { id: "wf_x", name: "Test workflow" },
-        runId: r.runId,
+        id: r.runId,
+        workflowId: "wf_x",
         status: "succeeded",
         output: r.output,
-        trigger,
+        triggerKind: trigger.kind,
+        triggerPayload: trigger.payload,
       })
     )
   })
@@ -2621,8 +2632,24 @@ describe("runWorkflow — workflow-completed chain fanout (ADR-0081)", () => {
   it("announces a validation failure as a failed completion", async () => {
     const wf = buildWorkflow([setNode("n_a", "v")])
     wf.edges = [{ id: "e_ghost", source: "n_a", target: "n_missing" }]
+    // Admission records the run before the orchestrator sees it.
+    await getDb().workflowRuns.add({
+      id: "run_invalid",
+      workflowId: wf.id,
+      status: "pending",
+      triggerKind: trigger.kind,
+      triggerPayload: trigger.payload,
+      startedAt: 1,
+      workflowSnapshot: wf,
+      executionBinding: formalBinding,
+    })
 
-    const r = await runWorkflow({ workflow: wf, trigger, executionBinding: formalBinding })
+    const r = await runWorkflow({
+      runId: "run_invalid",
+      workflow: wf,
+      trigger,
+      executionBinding: formalBinding,
+    })
     expect(r.status).toBe("failed")
 
     await flushFanout()
@@ -2653,12 +2680,13 @@ describe("runWorkflow — workflow-completed chain fanout (ADR-0081)", () => {
     })
     expect(first.status).toBe("succeeded")
     await getDb().workflowRuns.update("run_formal_reentry", { status: "running" })
+    await getDb().hostDispatchQueue.clear()
     mockEmitCompletionFanout.mockClear()
 
     await runWorkflow({ workflow: wf, trigger, runId: "run_formal_reentry" })
     await flushFanout()
     expect(mockEmitCompletionFanout).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: "run_formal_reentry", status: "succeeded" })
+      expect.objectContaining({ id: "run_formal_reentry", status: "succeeded" })
     )
     expect((await getDb().workflowRuns.get("run_formal_reentry"))?.executionBinding).toEqual(
       formalBinding

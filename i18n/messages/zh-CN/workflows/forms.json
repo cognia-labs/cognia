@@ -1573,9 +1573,8 @@
       "label": "并行迭代数"
     },
     "maxIterations": {
-      "hint": "硬上限，防止循环失控。",
-      "label": "最大迭代数",
-      "placeholder": "1000"
+      "hint": "达到该轮数后循环停止，并在输出中说明：endedBy 为 max-iterations。",
+      "label": "最大迭代数"
     },
     "mode": {
       "forEach": "遍历数组",

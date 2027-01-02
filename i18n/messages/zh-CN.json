@@ -78809,7 +78809,6 @@
       "formKeyMissing": "此表单要填入的密钥尚未填写（{slots}）。请在字段下方填写。",
       "graphCycle": "处于环路中（{nodes}）。回边不会重复执行——请把需要循环的节点放进 Loop 容器内。",
       "httpKeyMissing": "此 HTTP 请求需要身份验证，但没有密钥。请在“身份验证”中填写。",
-      "joinPolicyInLoop": "循环体内的 Join 策略「{policy}」会被忽略——循环子图始终等待所有分支。需要 any/race 语义请把 Join 移到顶层。",
       "kindReplaced": "该节点（{kind}）已在 {removedIn} 中移除，无法再运行。请用 {replacedBy} 改写这一步。",
       "kindRetired": "该节点（{kind}）已在 {removedIn} 中移除，无法再运行。{hasCompatPlugin, select, yes {请改写这一步，或安装提供它的兼容插件。} other {请改写这一步。}}",
       "missingParent": "所属容器（{parentId}）已不存在。",
@@ -80799,9 +80798,8 @@
           "label": "并行迭代数"
         },
         "maxIterations": {
-          "hint": "硬上限，防止循环失控。",
-          "label": "最大迭代数",
-          "placeholder": "1000"
+          "hint": "达到该轮数后循环停止，并在输出中说明：endedBy 为 max-iterations。",
+          "label": "最大迭代数"
         },
         "mode": {
           "forEach": "遍历数组",

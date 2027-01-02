@@ -3,14 +3,16 @@
  * linkage `flow.subworkflow` can't express (that node embeds the child INSIDE
  * the parent run; this fanout decouples the two graphs entirely).
  *
- * The orchestrator calls {@link emitWorkflowCompletedFanout} (fire-and-forget)
- * on every terminal run state. Matching `trigger.workflow.completed` nodes are
- * resolved through the in-memory trigger index and dispatched through the
- * canonical trigger bridge, so a chained run is indistinguishable from any
- * other triggered run (event log, plugin hooks, IM fan-out all behave).
+ * `workflow-completion-delivery` calls {@link emitWorkflowCompletedFanout} for
+ * every run of a published workflow that ended. Matching
+ * `trigger.workflow.completed` nodes are resolved through the trigger index and
+ * dispatched through the canonical trigger bridge, so a chained run is
+ * indistinguishable from any other triggered run (event log, plugin hooks, IM
+ * fan-out all behave).
  *
  * Loop / storm protection, mirroring `flow.subworkflow`'s depth guard:
- *  - `chainDepth` rides the trigger payload; a chain longer than
+ *  - the chain depth rides the trigger payload, and a workflow that is called
+ *    takes over its caller's; a chain longer than
  *    {@link MAX_WORKFLOW_CHAIN_DEPTH} stops fanning out (logged, not thrown).
  *  - A workflow never triggers ITSELF (A completed → A would re-run forever;
  *    rejected per match, even when the node's filter is unscoped).
@@ -18,34 +20,26 @@
  * A scheduled task that listens for `workflow:completed` hears of the same end,
  * and of a cancelled run too, through {@link tellWorkflowRunEnded}.
  *
- * All workflow-runtime imports are lazy — the emitter is called from the
- * orchestrator, and the trigger bridge imports the orchestrator back, so a
- * static import would be a cycle.
+ * All workflow-runtime imports are lazy — the trigger bridge imports the
+ * orchestrator, which imports the delivery, so a static import would be a cycle.
  */
 
 import type {
   RunStatus,
-  TriggerEvent,
   WorkflowRunError,
+  WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { loggers } from "@cognia/logging"
 import { loadPort } from "@/lib/modules/ports"
-import { chainDepthOfPayload } from "./event-cause"
+import { chainDepthOfRun } from "./event-cause"
+import { appendEvent } from "./event-log"
+import type { SubscribedTrigger } from "./trigger-subscriptions"
 import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
 
 const log = loggers.scheduler
 
 /** Hard ceiling on chained-trigger depth (A → B → C → …). */
 export const MAX_WORKFLOW_CHAIN_DEPTH = 10
-
-/**
- * Chain depth already consumed by the run that just finished: 0 for organic
- * runs, N for a run that was itself started by a workflow-completed trigger
- * (the emitter stamped `chainDepth: N` onto that trigger's payload).
- */
-export function chainDepthOf(trigger: TriggerEvent): number {
-  return trigger.kind === "trigger.workflow.completed" ? chainDepthOfPayload(trigger.payload) : 0
-}
 
 /** Payload delivered to the chained workflow as `$trigger.payload`. */
 export interface WorkflowCompletedPayload {
@@ -60,18 +54,6 @@ export interface WorkflowCompletedPayload {
   error?: WorkflowRunError
   /** Depth of THIS link in the trigger chain (1 = first chained hop). */
   chainDepth: number
-  botProvenance?: BotEventProvenanceV1
-  securityContext?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunSecurityContext
-}
-
-export interface EmitWorkflowCompletedInput {
-  workflow: { id: string; name: string }
-  runId: string
-  status: Extract<RunStatus, "succeeded" | "failed">
-  output?: unknown
-  error?: WorkflowRunError
-  /** The finished run's own trigger — source of the inherited chain depth. */
-  trigger: TriggerEvent
   botProvenance?: BotEventProvenanceV1
   securityContext?: import("@cognia/plugin-contract/types/workflow/visual").WorkflowRunSecurityContext
 }
@@ -109,117 +91,153 @@ export async function tellWorkflowRunEnded(
 }
 
 /**
- * Fan a terminal run state out to every matching `trigger.workflow.completed`
- * subscription. Best-effort by contract: the caller fires-and-forgets, and a
- * bad target workflow must never affect the finished run (per-match isolation)
- * or its siblings.
+ * Fan the end of a run out to every matching `trigger.workflow.completed`
+ * subscription, and tell the Bots and the scheduled tasks. Resolves once every
+ * listening workflow has answered: it was started, or it refused for a reason
+ * that the finished run's log then names. Rejects when one could not be asked,
+ * after the others have been; asking them again finds the runs they started.
  */
-export async function emitWorkflowCompletedFanout(
-  input: EmitWorkflowCompletedInput
-): Promise<void> {
-  void tellWorkflowRunEnded(
-    input.runId,
-    input.status === "succeeded" ? "success" : "failure"
-  ).catch((err) =>
+export async function emitWorkflowCompletedFanout(run: WorkflowRunRow): Promise<void> {
+  const { id: runId, workflowId, error } = run
+  const status = run.status as WorkflowCompletedPayload["status"]
+  void tellWorkflowRunEnded(runId, status === "succeeded" ? "success" : "failure").catch((err) =>
     log.warn?.("workflow-completion-fanout: scheduled tasks were not told", {
-      runId: input.runId,
+      runId,
       error: err instanceof Error ? err.message : String(err),
     })
   )
-  try {
-    // Ordinary workflow chains carry the same host-produced lineage as their
-    // Bot-started ancestor; only the known completion payload is a carrier.
-    const inherited =
-      input.trigger.kind === "trigger.workflow.completed"
-        ? (input.trigger.payload as Partial<WorkflowCompletedPayload> | undefined)?.botProvenance
-        : undefined
-    const botProvenance = input.botProvenance ?? inherited
-    const securityContext =
-      input.securityContext ??
-      (input.trigger.kind === "trigger.workflow.completed"
-        ? (input.trigger.payload as Partial<WorkflowCompletedPayload> | undefined)?.securityContext
-        : undefined)
-    const depth = chainDepthOf(input.trigger) + 1
-    if (depth > MAX_WORKFLOW_CHAIN_DEPTH) {
-      log.warn?.("workflow-completion-fanout: chain depth cap reached; not fanning out", {
-        workflowId: input.workflow.id,
-        runId: input.runId,
-        depth,
-        cap: MAX_WORKFLOW_CHAIN_DEPTH,
-      })
-      return
-    }
-
-    // Bots are a second consumer of the same terminal state (`bot-dispatch`),
-    // and the weakest of the two: routed best-effort, never able to fail the
-    // run that finished or the workflow fan-out beside it.
-    void (async () => {
-      const bots = await loadPort("bot-dispatch")
-      await bots?.workflowCompleted({
-        workflowId: input.workflow.id,
-        workflowName: input.workflow.name,
-        runId: input.runId,
-        status: input.status,
-        ...(input.output !== undefined ? { output: input.output } : {}),
-        ...(botProvenance ? { provenance: botProvenance } : {}),
-      })
-    })().catch(() => undefined)
-
-    const [{ findMatchingWorkflows }, { dispatchTrigger }] = await Promise.all([
-      import("./trigger-subscriptions"),
-      import("./trigger-bridge"),
-    ])
-
-    const matches = findMatchingWorkflows("trigger.workflow.completed", {
-      sourceWorkflowId: input.workflow.id,
-      status: input.status,
+  // Ordinary workflow chains carry the same host-produced lineage as their
+  // Bot-started ancestor.
+  const { securityContext } = run
+  const botProvenance = securityContext?.botProvenance
+  const depth = chainDepthOfRun(run) + 1
+  if (depth > MAX_WORKFLOW_CHAIN_DEPTH) {
+    log.warn?.("workflow-completion-fanout: chain depth cap reached; not fanning out", {
+      workflowId,
+      runId,
+      depth,
+      cap: MAX_WORKFLOW_CHAIN_DEPTH,
     })
-    if (matches.length === 0) return
+    return
+  }
 
-    const payload: WorkflowCompletedPayload = {
-      workflowId: input.workflow.id,
-      workflowName: input.workflow.name,
-      runId: input.runId,
-      status: input.status,
-      ...(input.output !== undefined ? { output: input.output } : {}),
-      ...(input.error ? { error: input.error } : {}),
-      chainDepth: depth,
-      ...(botProvenance ? { botProvenance } : {}),
-      ...(securityContext ? { securityContext } : {}),
-    }
+  const ended = {
+    workflowId,
+    workflowName: run.workflowSnapshot.name,
+    runId,
+    status,
+    ...(run.output !== undefined ? { output: run.output } : {}),
+  }
+  // Bots are a second consumer of the same terminal state (`bot-dispatch`),
+  // and the weakest of the two: routed best-effort, never able to hold up the
+  // workflow fan-out beside it.
+  void (async () => {
+    const bots = await loadPort("bot-dispatch")
+    await bots?.workflowCompleted({
+      ...ended,
+      ...(botProvenance ? { provenance: botProvenance } : {}),
+    })
+  })().catch(() => undefined)
 
-    const originAt = Date.now()
-    await Promise.all(
-      matches.map((match) => {
-        // Self-trigger protection: a workflow listening for its own completion
-        // is an unconditional infinite loop — reject the match outright.
-        if (match.workflowId === input.workflow.id) {
-          log.warn?.("workflow-completion-fanout: self-trigger rejected", {
-            workflowId: input.workflow.id,
-            nodeId: match.nodeId,
-          })
-          return Promise.resolve()
+  const { ensureTriggerSubscriptions, findMatchingWorkflows } =
+    await import("./trigger-subscriptions")
+  await ensureTriggerSubscriptions()
+  const matches = findMatchingWorkflows("trigger.workflow.completed", {
+    sourceWorkflowId: workflowId,
+    status,
+  })
+  if (matches.length === 0) return
+
+  const payload: WorkflowCompletedPayload = {
+    ...ended,
+    ...(error
+      ? {
+          error: {
+            message: error.message,
+            ...(error.nodeId ? { nodeId: error.nodeId } : {}),
+            ...(error.code ? { code: error.code } : {}),
+          },
         }
-        return dispatchTrigger({
+      : {}),
+    chainDepth: depth,
+    ...(botProvenance ? { botProvenance } : {}),
+    ...(securityContext ? { securityContext } : {}),
+  }
+  const originAt = run.completedAt ?? Date.now()
+  const asked = await Promise.allSettled(
+    matches.map((match) => startListener(run, match, payload, originAt))
+  )
+  const unasked = asked.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))
+  if (unasked.length > 0)
+    throw new AggregateError(
+      unasked,
+      `${unasked.length} workflow(s) could not be told that run ${runId} ended: ` +
+        unasked.map((reason) => (reason instanceof Error ? reason.message : reason)).join("; ")
+    )
+}
+
+/** Start one listening workflow. Settles when it was admitted, not when it ends. */
+async function startListener(
+  run: WorkflowRunRow,
+  match: SubscribedTrigger,
+  payload: WorkflowCompletedPayload,
+  originAt: number
+): Promise<void> {
+  // Self-trigger protection: a workflow listening for its own completion is an
+  // unconditional infinite loop — reject the match outright.
+  if (match.workflowId === run.workflowId) {
+    log.warn?.("workflow-completion-fanout: self-trigger rejected", {
+      workflowId: run.workflowId,
+      nodeId: match.nodeId,
+    })
+    return
+  }
+  const [{ dispatchTrigger }, { WorkflowAdmissionError }] = await Promise.all([
+    import("./trigger-bridge"),
+    import("./execution-authority"),
+  ])
+  try {
+    const refusal = await new Promise<string | undefined>((resolve, reject) => {
+      void dispatchTrigger(
+        {
           workflowId: match.workflowId,
           kind: "trigger.workflow.completed",
           triggerId: match.nodeId,
           payload,
           originAt,
-        }).catch((err) => {
-          // Per-match isolation — one bad chained workflow can't block others.
-          log.warn?.("workflow-completion-fanout: chained dispatch failed", {
-            sourceWorkflowId: input.workflow.id,
-            targetWorkflowId: match.workflowId,
-            error: err instanceof Error ? err.message : String(err),
-          })
-        })
-      })
-    )
-  } catch (err) {
-    // Workflow runtime unavailable (e.g. stripped web build) — best-effort.
-    log.warn?.("workflow-completion-fanout: fanout skipped", {
-      error: err instanceof Error ? err.message : String(err),
+          occurrenceKey: run.id,
+        },
+        { onAdmitted: () => resolve(undefined) }
+      ).then((outcome) => resolve(outcome.kind === "ignored" ? outcome.reason : undefined), reject)
     })
+    if (refusal) await recordRefusal(run, match, refusal)
+  } catch (err) {
+    if (!(err instanceof WorkflowAdmissionError)) throw err
+    // It was told before, ran, and its own history is gone since.
+    if (err.code === "invocation-history-deleted") return
+    await recordRefusal(run, match, err.code, err.message)
   }
+}
+
+/** A listener that said no is final; the finished run's log is where to look for it. */
+async function recordRefusal(
+  run: WorkflowRunRow,
+  match: SubscribedTrigger,
+  code: string,
+  detail = code
+): Promise<void> {
+  const data = { workflowId: match.workflowId, triggerId: match.nodeId, code }
+  log.warn?.("workflow-completion-fanout: a listening workflow was not started", {
+    sourceRunId: run.id,
+    ...data,
+  })
+  await appendEvent({
+    runId: run.id,
+    type: "run_log",
+    level: "warn",
+    payload: {
+      message: `Workflow ${match.workflowId}, which waits for this one, was not started: ${detail}`,
+      data,
+    },
+  })
 }

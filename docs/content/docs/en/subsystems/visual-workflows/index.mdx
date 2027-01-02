@@ -173,5 +173,5 @@ See [Triggers & Rust backend](./triggers-rust) for the full plumbing.
 - **`flow.loop` ceiling**: per-instance `maxIterations` plus a global `LOOP_HARD_CAP = 100_000` (`built-ins.ts:415`) covering `forEach` / `times` / `while`.
 - **Web-mode degradation**: cron only fires while the webview is alive; webhook is desktop-only (banner shown); the crash-recovery SQLite mirror is Tauri-only, so web relies on the Dexie event log + boot replay alone.
 - **`io.webhook.respond`** is a deferred passthrough (`deliveryDeferred: true`) — there is no synchronous "hold the HTTP response open until the node runs" channel yet.
-- **Run snapshots are immutable**: re-running from history uses `WorkflowRunRow.workflowSnapshot`, frozen at run start; later edits never affect historical runs (intentional).
+- **Run snapshots are immutable**: `WorkflowRunRow.workflowSnapshot` is frozen at run start, and later edits never change a past run. Running it again uses its published version or the one its environment runs now.
 - **The settings shell** (`components/settings/workflows/workflows-section.tsx`) still hard-codes English strings — a known deviation from the project i18n rule.

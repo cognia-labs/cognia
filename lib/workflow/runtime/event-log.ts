@@ -221,18 +221,18 @@ export function stepResultOf(
   return event.type === "step_completed" && payload && "output" in payload ? payload : undefined
 }
 
-/** What each step of a run returned or reused; the last completion wins. */
-export async function readStepOutputs(runId: string): Promise<Record<string, unknown>> {
+/** What each step of a run returned or reused and how it led on; the last completion wins. */
+export async function readStepResults(runId: string): Promise<Record<string, ReusedStepResult>> {
   const [completed, skipped] = await Promise.all([
     listRunEvents(runId, "step_completed"),
     listRunEvents(runId, "step_skipped"),
   ])
-  const outputs: Record<string, unknown> = {}
+  const results: Record<string, ReusedStepResult> = {}
   for (const event of [...skipped, ...completed]) {
     const result = stepResultOf(event)
-    if (event.stepId && result) outputs[event.stepId] = result.output
+    if (event.stepId && result) results[event.stepId] = result
   }
-  return outputs
+  return results
 }
 
 /**
@@ -291,7 +291,13 @@ export interface StepStartDetail {
 /** What a `step_failed` records besides the execution identity. */
 export interface StepFailureDetail extends Partial<StepErrorDetail> {
   message: string
+  code?: string
   retryable?: boolean
+  /**
+   * The step must not do its work again. A resumed run takes this failure over
+   * instead of running the step once more.
+   */
+  final?: true
 }
 
 /**
@@ -304,13 +310,22 @@ export function workflowRunSamplingKey(runId: string): string {
 }
 
 /**
- * Only formally deployed runs (not editor drafts, previews, catch sub-runs, or
- * partial draft runs) emit `workflow.run.*` product telemetry (WT-02, WT-08).
+ * Whether a run is the published workflow at work: admitted against its
+ * production deployment, and not on behalf of a test. Only such a run emits
+ * `workflow.run.*` product telemetry (WT-02, WT-08) and tells others that the
+ * workflow ended. Editor drafts, previews and what they call, staging runs,
+ * catch sub-runs and partial draft runs do neither.
  */
 export function isFormalProductionWorkflowRun(
-  run: Pick<WorkflowRunRow, "executionBinding" | "draftScope">
+  run: Pick<WorkflowRunRow, "executionBinding" | "draftScope" | "lineage">
 ): boolean {
-  return run.executionBinding !== undefined && !run.draftScope
+  const { executionBinding: binding } = run
+  return (
+    binding !== undefined &&
+    (binding.environment ?? "production") === "production" &&
+    !run.draftScope &&
+    !run.lineage?.preview
+  )
 }
 
 export interface RunLoggerOptions {

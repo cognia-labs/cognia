@@ -6,6 +6,7 @@
  */
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { listWorkflows } from "@/lib/db/workflows"
+import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { syncWorkflowTriggers, unsyncWorkflowTriggers } from "./webhook-bridge"
 import { recordTriggerRegistration, retryTriggerListener } from "./trigger-registration-health"
@@ -82,16 +83,21 @@ export async function projectWorkflowTriggerRegistrations(
   }
 }
 
+/** Workflows registered at once. A plugin source may take half a minute to start. */
+const WORKFLOWS_AT_ONCE = 8
+
 export async function reconcileWorkflowTriggerRegistrations(options: ReconcileOptions = {}) {
-  const results: Array<WorkflowTriggerProjectionResult & { workflowId: string }> = []
-  if (options.signal?.aborted) return results
-  const workflows = await listWorkflows()
-  for (const workflow of workflows) {
-    if (options.signal?.aborted) break
-    if (workflow.isTemplate || workflow.isBuiltIn) continue
-    const result = await projectWorkflowTriggerRegistrations(workflow, options)
-    if (result) results.push({ workflowId: workflow.id, ...result })
-  }
+  if (options.signal?.aborted) return []
+  const workflows = (await listWorkflows()).filter((it) => !it.isTemplate && !it.isBuiltIn)
+  const outcomes: Array<WorkflowTriggerProjectionResult | undefined> = []
+  await runWithConcurrency(workflows, WORKFLOWS_AT_ONCE, async (workflow, index) => {
+    if (options.signal?.aborted) return
+    outcomes[index] = await projectWorkflowTriggerRegistrations(workflow, options)
+  })
+  const results = workflows.flatMap(({ id: workflowId }, index) => {
+    const outcome = outcomes[index]
+    return outcome ? [{ workflowId, ...outcome }] : []
+  })
   if (!options.signal?.aborted) {
     const failedIds = results.filter((result) => !result.ok).map((result) => result.workflowId)
     const message = `workflow trigger reconciliation: ${results.length} workflows, ${failedIds.length} failed; failed workflow ids: ${failedIds.join(", ") || "none"}`

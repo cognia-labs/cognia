@@ -10,6 +10,7 @@
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { createGraphScope, reachableFrom } from "@/lib/workflow/definition/graph-scope"
 import { listRunEvents, stepResultOf } from "./event-log"
+import type { StepRouting } from "@/lib/durable/idempotency"
 
 export const SEED_HISTORY_INCOMPLETE_CODE = "seed_history_incomplete"
 
@@ -38,31 +39,48 @@ export interface SeedHistoryInput {
   runId?: string
 }
 
+/** What a run takes over, as `RunWorkflowInput` wants it. */
+export interface SeedHistory {
+  seedOutputs: Record<string, unknown>
+  /** The way each of those steps led on, so that the run does not go where the earlier one did not. */
+  seedRouting: Record<string, StepRouting>
+}
+
 /**
- * The outputs `seedRunId` left for a run starting at `startStepId`. Throws
+ * The results `seedRunId` left for a run starting at `startStepId`. Throws
  * {@link SeedHistoryIncompleteError} when a step that feeds the part being run
  * has neither a result nor a record of having been skipped.
  */
-export async function readSeedOutputs(input: SeedHistoryInput): Promise<Record<string, unknown>> {
+export async function readSeedHistory(input: SeedHistoryInput): Promise<SeedHistory> {
   const { workflow, startStepId, seedRunId } = input
-  const outputs: Record<string, unknown> = {}
+  const seedOutputs: SeedHistory["seedOutputs"] = {}
+  const seedRouting: SeedHistory["seedRouting"] = {}
   const settled = new Set<string>()
   for (const runId of [seedRunId, ...(input.runId ? [input.runId] : [])]) {
     const [completed, skipped] = await Promise.all([
       listRunEvents(runId, "step_completed"),
       listRunEvents(runId, "step_skipped"),
     ])
+    const leftOut = new Set(skipped.filter((event) => !stepResultOf(event)).map((it) => it.stepId))
     for (const event of [...skipped, ...completed]) {
-      if (!event.stepId) continue
-      settled.add(event.stepId)
+      const { stepId } = event
+      if (!stepId) continue
+      settled.add(stepId)
       const result = stepResultOf(event)
-      if (result) outputs[event.stepId] = result.output
+      if (!result) continue
+      const { output, decision, route } = result
+      seedOutputs[stepId] = output
+      // A step that finished although its run had already left it out, such as
+      // the loser of a race, led nowhere.
+      seedRouting[stepId] = leftOut.has(stepId)
+        ? { route: "halt" }
+        : { ...(decision !== undefined ? { decision } : {}), ...(route ? { route } : {}) }
     }
   }
 
   const missing = missingSources(workflow, startStepId, settled)
   if (missing.length > 0) throw new SeedHistoryIncompleteError(seedRunId, missing)
-  return outputs
+  return { seedOutputs, seedRouting }
 }
 
 /** Labels of the steps that feed the part being run and never settled. */

@@ -84,12 +84,6 @@ export async function prepareWorkflowTargetCheck(db: ReturnType<typeof getDb>, a
 /** Statuses of a run that does nothing until a slot opens or a person acts. */
 const STANDING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(["pending", "waiting", "paused"])
 
-/** Refusals that say the workflow is full now, not that it cannot run. */
-const FULL_WORKFLOW_CODES: ReadonlySet<string> = new Set([
-  "workflow-concurrency-limit",
-  "workflow-queue-full",
-])
-
 /** Error codes of a run that ended before its first step: there is nothing to repeat. */
 const UNSTARTED_RUN_CODES: ReadonlySet<string> = new Set([
   "workflow_dispatch_failed",
@@ -169,11 +163,13 @@ export async function executeWorkflowTask(
     { scheduledOccurrenceIdempotencyKey },
     { isRunSettled, waitForRunEnd },
     { workflowTaskReadiness },
+    { isWorkflowFullCode },
   ] = await Promise.all([
     import("@/lib/workflow/runtime/execution-authority"),
     import("@/lib/workflow/runtime/trigger-idempotency"),
     import("@/lib/workflow/runtime/await-run"),
     import("@/lib/workflow/runtime/local-host-ref"),
+    import("@/lib/workflow/runtime/run-admission"),
   ])
 
   const startedAt = execution.startedAt.getTime()
@@ -322,7 +318,7 @@ export async function executeWorkflowTask(
         success: false,
         output,
         error: `${err.code}: ${err.message}`,
-        retryable: FULL_WORKFLOW_CODES.has(err.code),
+        retryable: isWorkflowFullCode(err.code),
       }
     }
     const message = err instanceof Error ? err.message : String(err)

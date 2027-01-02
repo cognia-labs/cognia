@@ -172,5 +172,5 @@ flowchart TB
 - **`flow.loop` 上限**：每实例的 `maxIterations` 加上全局 `LOOP_HARD_CAP = 100_000`（`built-ins.ts:415`），覆盖 `forEach` / `times` / `while`。
 - **Web 模式降级**：cron 仅在 webview 存活时触发；webhook 仅桌面（显示横幅）；崩溃恢复用的 SQLite 镜像仅 Tauri，因此 Web 仅依赖 Dexie 事件日志 + 启动重放。
 - **`io.webhook.respond`** 是延迟透传（`deliveryDeferred: true`）—— 目前还没有"挂起 HTTP 响应直到该节点运行"的同步通道。
-- **运行快照不可变**：从历史重跑使用 `WorkflowRunRow.workflowSnapshot`，在运行开始时冻结；之后的编辑不会影响历史运行（有意为之）。
+- **运行快照不可变**：`WorkflowRunRow.workflowSnapshot` 在运行开始时冻结，之后的编辑不会改变历史运行。重新运行使用该运行当时的发布版本，或其环境当前运行的版本。
 - **设置外壳**（`components/settings/workflows/workflows-section.tsx`）仍硬编码英文字符串 —— 这是已知的、违反项目 i18n 规则之处。

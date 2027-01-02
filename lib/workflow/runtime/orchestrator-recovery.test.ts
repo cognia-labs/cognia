@@ -14,7 +14,7 @@ jest.mock("./workflow-completion-fanout", () => ({
 
 import { RUN_EXECUTOR_ERROR_CODE, START_STEP_INVALID_CODE, runWorkflow } from "./orchestrator"
 import { cancelWorkflowRun } from "./cancel-run"
-import { listRunEvents, readStepOutputs } from "./event-log"
+import { listRunEvents, readStepResults } from "./event-log"
 import { isRunLive } from "./run-cancel-registry"
 import { heldRunIds } from "./run-lease"
 import { runSingleNode } from "./run-single-node"
@@ -355,7 +355,7 @@ describe("resuming a run that waited for a person", () => {
     const result = await runWorkflow(input)
     expect(result.status).toBe("succeeded")
     expect(ran).toEqual(["X", "Y", "Y"])
-    const output = (await readStepOutputs("run_items")).loop as { items: unknown[] }
+    const output = (await readStepResults("run_items")).loop.output as { items: unknown[] }
     expect(output.items).toEqual([null, "Y"])
     expect(JSON.stringify(output)).toContain("X is broken")
   })
@@ -396,7 +396,7 @@ describe("branches and loops", () => {
       trigger,
     })
     expect(await completedSteps(runId)).toEqual(["start", "fast", "join"])
-    expect((await readStepOutputs(runId)).join).toMatchObject({
+    expect((await readStepResults(runId)).join.output).toMatchObject({
       gathered: { fast: "fast" },
       upstreamCount: 1,
     })
@@ -588,11 +588,11 @@ describe("running part of a workflow", () => {
     })
     expect(ran).toEqual(["second", "third"])
     // The log of the new run answers for what it took over.
-    expect(await readStepOutputs(runId)).toEqual({
-      start: {},
-      first: "old first",
-      second: "new second",
-      third: "new third",
+    expect(await readStepResults(runId)).toMatchObject({
+      start: { output: {} },
+      first: { output: "old first" },
+      second: { output: "new second" },
+      third: { output: "new third" },
     })
   })
 
@@ -606,7 +606,11 @@ describe("running part of a workflow", () => {
         ["start>branch", "branch>yes:true", "branch>no:false", "yes>target", "no>target"]
       ),
       nodeId: "target",
-      latestOutputs: { start: {}, branch: { decision: "true" }, yes: "kept" },
+      latestResults: {
+        start: { output: {} },
+        branch: { output: { decision: "true" } },
+        yes: { output: "kept" },
+      },
     })
     expect(await completedSteps(runId)).toEqual(["target"])
   })

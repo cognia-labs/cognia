@@ -9,6 +9,7 @@ import type {
   WorkflowRunLineage,
   WorkflowRunOrigin,
   WorkflowRunSecurityContext,
+  WorkflowStepRouting,
   WorkflowTriggeredFrom,
 } from "../../../types/workflow/visual"
 import type { SecretResolver } from "./secret-resolver"
@@ -71,6 +72,11 @@ export interface RunWorkflowInput {
    * `runSingleNode` to reuse pinned / last-run upstream data.
    */
   seedOutputs?: Record<string, unknown>
+  /**
+   * How each seeded node led on when it ran. A seed without one leads on as its
+   * output says, which for a handled failure is not the way it went.
+   */
+  seedRouting?: Record<string, WorkflowStepRouting>
   /**
    * Bound the run to exactly these step ids — every other node is marked
    * skipped before the loop. Used by `runSingleNode` to execute one node plus

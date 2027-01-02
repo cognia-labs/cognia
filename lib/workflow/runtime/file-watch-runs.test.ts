@@ -130,7 +130,8 @@ describe("file watch runs", () => {
 
     const third = { ...event, occurrenceKey: "o3" }
     const busy = new WorkflowAdmissionError("workflow-concurrency-limit", "later")
-    for (const error of [busy, new Error("database closed")]) {
+    const queueFull = new WorkflowAdmissionError("workflow-queue-full", "later")
+    for (const error of [busy, queueFull, new Error("database closed")]) {
       await expect(runs.take(third, () => Promise.reject(error))).rejects.toBe(error)
     }
     expect(answers()).toHaveLength(2)

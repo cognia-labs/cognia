@@ -271,7 +271,22 @@ Defined in `packages/plugin-contract/src/types/workflow/visual.ts:WorkflowSettin
 
 - `timeoutMs > 0` — wall-clock timeout for the entire run (`AbortController` armed)
 - `retry: { mode: "exponential" | "fixed", maxAttempts, baseDelayMs }`
-- `maxIterations` (default 10 000, global hard ceiling 100 000)
+- `maxIterations` of a `flow.loop` (at most 100 000; a `while` loop that sets none stops after 1 000 rounds). A loop that reaches its limit says so in its output (`endedBy: "max-iterations"`)
+
+### What runs again, and what is announced
+
+An attempt can end without an answer: the connection was lost, the step ran out of time, or the app was restarted. The engine then says so instead of guessing.
+
+- **A step that leaves something behind runs once.** The retries a step inherits from its workflow apply to steps that read, or that end in the same state each time. An HTTP request with another method than GET, HEAD, OPTIONS, TRACE, PUT or DELETE is sent again only when it carries an idempotency key or its step sets its own retry (`lib/workflow/runtime/step-repeat.ts`).
+- **An unknown outcome is not a failure to route around.** `onError`, default values and an error branch handle a step that failed. When nobody knows whether the work took effect, the run ends and names the step to check. A scheduled task does not start such a run again.
+- **Every outcome of parallel steps counts.** An unknown outcome wins over a failure, and both win over a wait for a person or for budget, so a resumed run never does finished work twice.
+- **A run belongs to an environment.** Subworkflows, completion events and "Run again" stay in it. A preview of a draft marks everything it starts as a preview, and only production runs announce their end.
+- **The end of a run is owed, not just sent.** It is written to the dispatch queue in the transaction that ends the run, and delivered again after a restart (`lib/workflow/runtime/workflow-completion-delivery.ts`).
+- **Chain depth counts both ways a workflow starts another.** `lineage.chainDepth` is carried through subworkflows and triggers alike, so a mixed cycle stops at the same limit.
+
+### Changes from a paired device
+
+A paired device queues its saves, deletes, publications and runs. Each names what the person had on screen: the digest of the definition, the version, the environments. The Host refuses one made from something else, and a refused save is kept as unsaved edits on the device. Cancelling a run and clearing the history happen on the device that owns the runs (`lib/workflow/remote/host-runs.ts`).
 
 ### Expression syntax
 
@@ -358,9 +373,9 @@ Permission gate: `extension:workflow`. Auditing via `auditPluginPointContracts`.
 ## Known Limitations
 
 - **Subworkflow recursion** hard-capped at depth 10; exceeding throws. Hardened in Phase 5.
-- **`flow.loop` ceiling**: per-instance `maxIterations` (default 10000) + global hard ceiling of 100000 (covers `forEach` / `times` / `while`).
+- **`flow.loop` ceiling**: 100 000 rounds for `forEach` / `times` / `while`; `while` stops after 1 000 when it sets no `maxIterations` (`lib/workflow/nodes/shared/loop-limits.ts`).
 - **Web mode degradation**: cron triggers only fire while the webview is alive; webhook shows "desktop only" banner; the other four triggers work unchanged.
 - **`io.webhook.respond`**: Phase 5a stores responses asynchronously; Phase 5b plans a "hold the response open until io.webhook.respond runs" reverse channel.
 - **`action.character.send`** does not force a chat UI refresh — it writes a message directly into the session; the UI must refresh independently.
 - **`workflow_persist_run_state`** mirror is Tauri-only; web mode relies on Dexie + startup replay, so crash recovery is weaker.
-- **Run snapshots are immutable**: re-running from history uses the snapshot; subsequent workflow edits do not retroactively affect historical runs — this is intentional, but users should be aware.
+- **Run snapshots are immutable**: later edits never change a past run. Running it again uses the version it ran, or the one its environment runs now, whichever the person picks.

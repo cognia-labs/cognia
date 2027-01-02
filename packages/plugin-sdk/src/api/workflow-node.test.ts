@@ -6,6 +6,8 @@ import type {
   NodeRegistryListener,
   PluginNodeDef,
   PluginNodeExecuteFn,
+  PluginNodeFindOutcomeFn,
+  WorkflowStepFinding,
 } from "./workflow-node"
 
 describe("plugin-sdk api/workflow-node", () => {
@@ -23,6 +25,8 @@ describe("plugin-sdk api/workflow-node", () => {
       _T extends
         | PluginNodeDef
         | PluginNodeExecuteFn
+        | PluginNodeFindOutcomeFn
+        | WorkflowStepFinding
         | NodeExecuteFn
         | NodeExecutorRegistration
         | NodeRegistryEvent

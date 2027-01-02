@@ -141,6 +141,7 @@ import {
 import { pluginParamsSchemaProblems } from "@/lib/workflow/nodes/plugin-params"
 import { runTriggerPassthrough } from "@/lib/workflow/nodes/triggers/passthrough"
 import { runFolder } from "@/lib/workflow/nodes/files/root"
+import { stepOperationId } from "@/lib/workflow/runtime/step-repeat"
 import {
   isWorkflowNodeKind,
   type StepExecutionContext,
@@ -4574,6 +4575,7 @@ async function callPluginNode<T>(
 ): Promise<T> {
   const invocationId = nanoid()
   const executionRunId = `execution:workflow:${ctx.runId}`
+  const operationId = await stepOperationId(ctx)
   const close = openInvocationRoot(
     invocationId,
     captureInvocationRoot({ workspaceRoot: ctx.origin?.workspaceRoot ?? null }),
@@ -4585,6 +4587,7 @@ async function callPluginNode<T>(
       call({
         ...ctx,
         invocationId,
+        operationId,
         acquireRunWorkspace: () =>
           acquireRunWorkspace(pluginId, ctx, () => runFolder(ctx, "workflow")),
       })
@@ -4599,7 +4602,7 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
     ...createWorkflowAuthorAPI(pluginId),
     registerNode(def: PluginNodeDef): () => void {
       const kind = contributedKind(pluginId, def.kind)
-      const { target } = def
+      const { target, findOutcome } = def
       const executor: NodeExecutorRegistration = {
         kind,
         typeVersion: def.typeVersion,
@@ -4608,6 +4611,12 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
           ? { target: (ctx) => callPluginNode(pluginId, ctx, (call) => target.call(def, call)) }
           : {}),
         retryable: def.retryable,
+        ...(findOutcome
+          ? {
+              findOutcome: (ctx) =>
+                callPluginNode(pluginId, ctx, (call) => findOutcome.call(def, call)),
+            }
+          : {}),
         timeoutMs: def.timeoutMs,
         // Tag the owner so the registry's first-wins-cross-plugin policy can
         // protect built-ins and reject a second plugin claiming the same kind.
@@ -4635,6 +4644,7 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
         // instead of falling back to a raw-JSON editor.
         paramsSchema: def.paramsSchema,
         defaultParams: def.defaultParams,
+        workflowRef: def.workflowRef,
       })
       return trackWorkflowRegistration(pluginId, `node:${kind}@${def.typeVersion}`, async () => {
         unregisterNodeExecutor(kind, def.typeVersion)
@@ -4683,6 +4693,7 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
         pluginId,
         paramsSchema: def.paramsSchema,
         defaultParams: def.defaultParams,
+        workflowRef: def.workflowRef,
       })
       return trackWorkflowRegistration(pluginId, `trigger:${kind}@${def.typeVersion}`, async () => {
         unregisterNodeExecutor(kind, def.typeVersion)

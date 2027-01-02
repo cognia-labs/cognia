@@ -51,6 +51,7 @@ const DOMAIN_LABEL: Record<HostDispatchDomain, string> = {
   "remote-step": "Worker step",
   "schedule-handoff": "Workflow handoff",
   "thread-handoff": "Thread handoff",
+  "workflow-completion": "Workflow completion event",
 }
 
 function failureDedupeKey(kind: HostDispatchTerminalKind, dispatchId: string): string {

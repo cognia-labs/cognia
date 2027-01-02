@@ -175,6 +175,13 @@ async function syncNativeTriggers(
   )
   if (options.signal?.aborted) return failures
 
+  // Where each webhook belongs now, so that two of them can trade paths.
+  const webhookRoutes = Object.fromEntries(
+    triggers.flatMap((node) => {
+      const { path } = (node.data.params ?? {}) as WebhookParams
+      return node.type === "trigger.webhook" && path ? [[node.id, path]] : []
+    })
+  )
   // One that could not be taken down is still armed on its old terms. It stays
   // recorded as failed instead of being armed a second time on the new ones.
   const stuck = new Set(staleIds.filter((triggerId) => previous.has(triggerId)))
@@ -185,7 +192,7 @@ async function syncNativeTriggers(
         .map(async (node) => {
           try {
             const status = desired.has(node.id)
-              ? await syncOneTrigger(workflow, node, !paused.has(node.id))
+              ? await syncOneTrigger(workflow, node, !paused.has(node.id), webhookRoutes)
               : "skipped"
             if (status === "registered") previous.set(node.id, node.type)
             if (options.signal?.aborted) return
@@ -280,7 +287,8 @@ async function checkWebhookAddress(workflowId: string, triggerId: string): Promi
 async function syncOneTrigger(
   workflow: VisualWorkflow,
   node: WorkflowNode,
-  enabled: boolean
+  enabled: boolean,
+  webhookRoutes: Readonly<Record<string, string>>
 ): Promise<TriggerRegistrar | "skipped"> {
   validateTriggerForSync(node)
   const baseInput = {
@@ -305,6 +313,7 @@ async function syncOneTrigger(
       const registrar = await registerTrigger({
         ...baseInput,
         webhookPath: webhookParams.path,
+        webhookRoutes,
         webhookMethod: webhookParams.method,
         webhookHmacSecret: webhookParams.hmacSecret,
         webhookResponseStatus: webhookParams.responseStatus,

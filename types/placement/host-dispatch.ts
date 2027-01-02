@@ -31,6 +31,8 @@ export type HostDispatchDomain =
   | "schedule-handoff"
   /** ADR-0103 cross-host thread ownership transfer. */
   | "thread-handoff"
+  /** The end of a run, owed to whatever waits for it on this Host. */
+  | "workflow-completion"
 
 export type HostDispatchStatus =
   | "pending"

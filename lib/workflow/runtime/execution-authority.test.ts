@@ -1055,6 +1055,46 @@ describe("ExecutionAuthority", () => {
     expect(execution.executionBinding.dependencyLock?.workflows).toEqual({})
   })
 
+  it("runs the version somebody saw, or nothing (W04, W07)", async () => {
+    const workflow = await createWorkflow({ name: "Seen", nodes: [], edges: [] })
+    const seen = await publishWorkflow(workflow.id, 10)
+    const db = getDb()
+    const request = {
+      workflowId: workflow.id,
+      expectedVersionId: seen.versionId,
+      entrypoint: "trigger" as const,
+      caller: "test",
+      triggerKind: "trigger.manual" as const,
+      payload: {},
+    }
+    const publishNext = async (name: string) => {
+      await updateWorkflow(workflow.id, { description: name })
+      return publishWorkflow(workflow.id, Date.now())
+    }
+    let latest: string | undefined
+
+    // Published between the lookup and the admission of a run.
+    const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+    const race = jest.spyOn(db, "transaction").mockImplementationOnce(((...args: unknown[]) => {
+      race.mockRestore()
+      return publishNext("second").then(({ versionId }) => {
+        latest = versionId
+        return transaction(...args)
+      })
+    }) as never)
+    await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
+      code: "deployment-changed",
+    })
+    // Published before it.
+    await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
+      code: "deployment-changed",
+    })
+    await expect(db.workflowRuns.count()).resolves.toBe(0)
+    await expect(
+      executeDeployedWorkflow({ ...request, expectedVersionId: latest })
+    ).resolves.toMatchObject({ version: { id: latest } })
+  })
+
   it("keeps an idempotent retry bound to its original version after redeployment", async () => {
     const workflow = await createWorkflow({ name: "Stable retry", nodes: [], edges: [] })
     const firstPublication = await publishWorkflow(workflow.id, 10)
@@ -1124,6 +1164,52 @@ describe("ExecutionAuthority", () => {
       })
     ).rejects.toThrow(/workflow:run/)
     expect(await getDb().workflowInvocations.count()).toBe(0)
+  })
+
+  it("repeats a step that may have done its work only after somebody looked at it", async () => {
+    const trigger = (id: string) => ({
+      id,
+      type: "trigger.manual" as const,
+      typeVersion: 1,
+      position: { x: 0, y: 0 },
+      data: { label: id, params: {} },
+    })
+    const workflow = await createWorkflow({
+      name: "Open work",
+      nodes: [trigger("charge"), trigger("apart")],
+      edges: [],
+    })
+    await publishWorkflow(workflow.id, 10)
+    const seed = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "client:seed",
+      triggerKind: "trigger.manual",
+      payload: { input: {} },
+    })
+    await getDb().workflowRuns.update(seed.runId, {
+      status: "failed",
+      error: { message: "gone", nodeId: "charge", code: "step_outcome_unknown" },
+    })
+    const again = { runId: seed.runId, operatedBy: "operator:alice" }
+    const runs = () => getDb().workflowRuns.count()
+
+    for (const request of [
+      { mode: "original-version" },
+      { mode: "current-deployment" },
+      { mode: "failed-step" },
+    ] as const) {
+      await expect(retryWorkflowRun({ ...again, ...request })).rejects.toMatchObject({
+        code: "seed_run_work_open",
+        step: "charge",
+      })
+    }
+    expect(await runs()).toBe(1)
+
+    // A step that the open one does not come after leaves it alone.
+    await retryWorkflowRun({ ...again, mode: "failed-step", startStepId: "apart" })
+    await retryWorkflowRun({ ...again, mode: "original-version", afterCheck: true })
+    expect(await runs()).toBe(3)
   })
 
   it("keeps the seed's origin when the retry is driven from the surface that asked", async () => {

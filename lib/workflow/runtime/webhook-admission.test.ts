@@ -79,13 +79,14 @@ describe("webhook admission receipts", () => {
     expect(JSON.parse(reply.body)).toEqual({ error: `refused: ${code}`, code })
   })
 
-  it("asks the sender to retry when the workflow is at its concurrency limit", () => {
-    const reply = webhookRejectedReply(
-      new WorkflowAdmissionError("workflow-concurrency-limit", "busy")
-    )
-    expect(reply.status).toBe(503)
-    expect(reply.headers["retry-after"]).toBe("5")
-  })
+  it.each(["workflow-concurrency-limit", "workflow-queue-full"])(
+    "asks the sender to retry when the workflow is full: %s",
+    (code) => {
+      const reply = webhookRejectedReply(new WorkflowAdmissionError(code, "busy"))
+      expect(reply.status).toBe(503)
+      expect(reply.headers["retry-after"]).toBe("5")
+    }
+  )
 
   it("answers an unexpected failure with 503 and does not leak its message", () => {
     const reply = webhookRejectedReply(new Error("disk I/O error at /secret/path"))

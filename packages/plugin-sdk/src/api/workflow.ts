@@ -18,6 +18,7 @@ export type {
   PluginNodeContext,
   PluginNodeDef,
   PluginNodeExecuteFn,
+  PluginNodeFindOutcomeFn,
   PluginNodeTargetFn,
   PluginTriggerDef,
   PluginTriggerHandle,
@@ -46,6 +47,7 @@ export type {
   WorkflowNodeData,
   WorkflowNodeKind,
   WorkflowRunOrigin,
+  WorkflowStepFinding,
   WorkflowStepTarget,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"

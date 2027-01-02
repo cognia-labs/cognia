@@ -17,7 +17,10 @@ import type {
   TriggerEvent,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
 import {
+  assertDeploymentActive,
+  assertExpectedVersion,
   assertTriggerNotPaused,
   executeDeployedWorkflow,
   invocationId,
@@ -41,7 +44,10 @@ export interface WorkflowPlacementProbeReply {
 }
 
 export interface PlacedTriggerDeps {
-  resolveDeployment: (workflowId: string) => Promise<ResolvedWorkflowDeployment | undefined>
+  resolveDeployment: (
+    workflowId: string,
+    environment?: WorkflowEnvironment
+  ) => Promise<ResolvedWorkflowDeployment | undefined>
   executeLocal: (input: ExecuteDeployedWorkflowInput) => Promise<{ runId: string }>
   getLocalActiveUnits: (workflowId: string) => Promise<number>
   listRemoteHosts: () =>
@@ -51,6 +57,7 @@ export interface PlacedTriggerDeps {
     input: { deploymentId: string; expectedVersionDigest: string }
   ) => Promise<WorkflowPlacementProbeReply>
   assertNotPaused: typeof assertTriggerNotPaused
+  assertDeployed: typeof assertDeploymentActive
   findAdmission: typeof findOccurrenceAdmission
   /** Queue the handoff, or answer with the admission that is already there. */
   claimHandoff: (
@@ -122,6 +129,8 @@ export async function findOccurrenceAdmission(
  * Hand an occurrence over unless a concurrent delivery was admitted first. The
  * local admission makes the same check in its own transaction
  * (the `admissionCheck` below), so only one of the two can hold it.
+ * `admissionCheck` has the last word on the deployment and the trigger's pause:
+ * both can change while the other Hosts are asked about their load.
  */
 async function claimHandoff(
   occurrence: TriggerOccurrence | undefined,
@@ -134,6 +143,7 @@ async function claimHandoff(
     db.workflowInvocations,
     db.hostDispatchQueue,
     db.workflows,
+    db.workflowDeployments,
     async () => {
       const earlier = occurrence && (await findOccurrenceAdmission(occurrence))
       if (earlier) return earlier
@@ -154,8 +164,15 @@ class OccurrenceHandedOverError extends Error {
   }
 }
 
+/** Another version was published after this one was picked for the handoff. */
+class DeploymentMovedError extends Error {}
+
 export interface DispatchPlacedWorkflowTriggerInput {
   event: TriggerEvent
+  /** Production unless it says otherwise. Any other environment runs on this Host. */
+  environment?: WorkflowEnvironment
+  /** See `ExecuteDeployedWorkflowInput.expectedVersionId`. */
+  expectedVersionId?: string
   caller?: "scheduler:run-now"
   admissionCheck?: WorkflowAdmissionCheck
   idempotencyKey?: string
@@ -239,12 +256,14 @@ export async function probeWorkflowExecutionHost(
 }
 
 const defaultDeps: PlacedTriggerDeps = {
-  resolveDeployment: (workflowId) => resolveWorkflowDeployment(workflowId),
+  resolveDeployment: (workflowId, environment) =>
+    resolveWorkflowDeployment(workflowId, environment),
   executeLocal: executeDeployedWorkflow,
   getLocalActiveUnits: countUnfinishedWorkflowRuns,
   listRemoteHosts: defaultListRemoteHosts,
   probeRemote: probeWorkflowExecutionHost,
   assertNotPaused: assertTriggerNotPaused,
+  assertDeployed: assertDeploymentActive,
   findAdmission: findOccurrenceAdmission,
   claimHandoff,
   accountId: getActiveAccountId,
@@ -263,7 +282,7 @@ export async function dispatchPlacedWorkflowTrigger(
   const deps = { ...defaultDeps, ...overrides }
   const { event, idempotencyKey } = input
   const caller = input.caller ?? event.kind
-  const resolved = await deps.resolveDeployment(event.workflowId)
+  const resolved = await deps.resolveDeployment(event.workflowId, input.environment)
   const occurrence =
     resolved && idempotencyKey
       ? triggerOccurrence(resolved.deployment, caller, idempotencyKey)
@@ -287,6 +306,8 @@ export async function dispatchPlacedWorkflowTrigger(
     try {
       const { runId } = await deps.executeLocal({
         workflowId: event.workflowId,
+        ...(input.environment ? { environment: input.environment } : {}),
+        ...(input.expectedVersionId ? { expectedVersionId: input.expectedVersionId } : {}),
         entrypoint: "trigger",
         caller,
         triggerKind: event.kind,
@@ -321,6 +342,10 @@ export async function dispatchPlacedWorkflowTrigger(
   const earlier = occurrence && (await deps.findAdmission(occurrence))
   if (earlier) return earlier.kind === "here" ? runHere() : handedOver(earlier.row, true)
 
+  assertExpectedVersion(event.workflowId, resolved.deployment, input.expectedVersionId)
+  // Only production artifacts are handed to other Hosts.
+  if (resolved.deployment.environment !== "production") return runHere()
+
   const constraint = resolved.version.definition.settings.runOn ?? { mode: "colocate" as const }
   // A webhook awaiting an `io.webhook.respond` reply is held open on THIS
   // Host's router: only a run admitted here can answer it. Publishing
@@ -340,13 +365,7 @@ export async function dispatchPlacedWorkflowTrigger(
   )
   if (host.kind === "local") return runHere()
 
-  // The target reads its own row, not the pause set on this Host.
-  await deps.assertNotPaused({
-    workflowId: event.workflowId,
-    triggerId: event.triggerId,
-    triggeredBy: input.triggeredBy,
-  })
-  const claimed = await deps.claimHandoff(
+  const handoff: Parameters<PlacedTriggerDeps["claimHandoff"]> = [
     occurrence,
     {
       accountId: deps.accountId(),
@@ -362,8 +381,27 @@ export async function dispatchPlacedWorkflowTrigger(
         idempotencyKey ?? `${input.caller ?? "workflow-handoff"}:${crypto.randomUUID()}`,
       label: event.workflowId,
     },
-    input.admissionCheck
-  )
+    async () => {
+      const { versionId } = await deps.assertDeployed(resolved.deployment)
+      // The handoff pins a version the other Host may no longer be given.
+      if (versionId !== resolved.version.id) throw new DeploymentMovedError()
+      // The target reads its own row, not the pause set on this Host.
+      await deps.assertNotPaused({
+        workflowId: event.workflowId,
+        triggerId: event.triggerId,
+        triggeredBy: input.triggeredBy,
+      })
+      return input.admissionCheck?.()
+    },
+  ]
+  let claimed: Awaited<ReturnType<PlacedTriggerDeps["claimHandoff"]>>
+  try {
+    claimed = await deps.claimHandoff(...handoff)
+  } catch (error) {
+    if (error instanceof DeploymentMovedError)
+      return dispatchPlacedWorkflowTrigger(input, overrides)
+    throw error
+  }
   return claimed.kind === "here" ? runHere() : handedOver(claimed.row, !claimed.created)
 }
 

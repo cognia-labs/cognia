@@ -165,6 +165,23 @@ describe("syncWorkflowTriggers", () => {
     })
   })
 
+  // Registered side by side, each asked for the path the other still held (W25).
+  it("says where every webhook of the workflow belongs, so that two can trade paths", async () => {
+    await syncWorkflowTriggers(
+      workflow([
+        node("a", "trigger.webhook", { path: "two" }),
+        node("b", "trigger.webhook", { path: "one" }),
+        node("off", "trigger.webhook", { path: "three" }, true),
+        node("clock", "trigger.cron", { cron: "* * * * *" }),
+      ])
+    )
+    const byId = new Map(mockRegister.mock.calls.map(([input]) => [input.triggerId, input]))
+    const webhookRoutes = { a: "two", b: "one" }
+    expect(byId.get("a")).toMatchObject({ webhookPath: "two", webhookRoutes })
+    expect(byId.get("b")).toMatchObject({ webhookPath: "one", webhookRoutes })
+    expect(byId.get("clock")).not.toHaveProperty("webhookRoutes")
+  })
+
   it("passes the delivery id header, and none when it is blank", async () => {
     await syncWorkflowTriggers(
       workflow([

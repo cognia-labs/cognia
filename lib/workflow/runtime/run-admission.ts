@@ -58,6 +58,11 @@ export class WorkflowRunQueueFullError extends Error {
   }
 }
 
+/** Admission refusals that say the workflow is full now, not that it cannot run. */
+export function isWorkflowFullCode(code: unknown): boolean {
+  return code === "workflow-concurrency-limit" || code === "workflow-queue-full"
+}
+
 export type WorkflowCapacityDecision =
   | { outcome: "admit"; active: number; queued: number }
   | { outcome: "queue"; active: number; queued: number; queuePosition: number }
@@ -75,6 +80,17 @@ export async function countUnfinishedWorkflowRuns(workflowId: string): Promise<n
     )
   )
   return counts.reduce((sum, count) => sum + count, 0)
+}
+
+/** Ids of the runs of a workflow that have not ended. Reads index keys only. */
+export async function unfinishedWorkflowRunIds(workflowId: string): Promise<string[]> {
+  const table = getDb().workflowRuns
+  const ids = await Promise.all(
+    ACTIVE_WORKFLOW_RUN_STATUSES.map((status) =>
+      table.where("[workflowId+status]").equals([workflowId, status]).primaryKeys()
+    )
+  )
+  return ids.flat().sort()
 }
 
 /** Every run on this Host that has not ended, of any workflow. Finished history rows are never read. */

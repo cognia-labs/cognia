@@ -27,6 +27,7 @@ import { settleRunInvocation } from "@/lib/db/workflow-invocations"
 import { cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
 import { announceRunWaitsEnded } from "./approval-notify"
 import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
+import { deliverWorkflowCompletion, oweWorkflowCompletion } from "./workflow-completion-delivery"
 import { countWorkflowRunCapacity } from "./run-admission"
 import { drivableRuns } from "./own-runs"
 import { isRunLive } from "./run-cancel-registry"
@@ -169,6 +170,7 @@ export async function failUnstartedWorkflowRun(
     db.workflowInvocations,
     db.workflowRunEvents,
     db.workflowWaitpoints,
+    db.hostDispatchQueue,
   ]
   const failed = await Dexie.ignoreTransaction(() =>
     db.transaction("rw", tables, async () => {
@@ -191,10 +193,12 @@ export async function failUnstartedWorkflowRun(
       }
       endedWaits = await cancelRunWaitpoints(runId, now)
       await settleRunInvocation(next, now)
+      await oweWorkflowCompletion(next)
       return next
     })
   )
   await announceRunWaitsEnded(endedWaits)
+  if (failed) void deliverWorkflowCompletion(runId).catch(() => undefined)
   if (failed && options.emitFailureEvent !== false) {
     if (isFormalProductionWorkflowRun(failed)) {
       const durationMs = Math.max(0, (failed.completedAt ?? Date.now()) - failed.startedAt)

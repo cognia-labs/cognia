@@ -41,6 +41,15 @@ description: 所有已发布工作流统一由一个共享类型化 runner 执�
 - **编辑器在运行前询问已声明的输入**，桌面端、手机端以及针对配对 Host 的运行都是如此（`workflow_preview_run` 接受可选的 `inputs`）。手机工作流库的「运行」同样会询问，问的是已发布版本的输入（`runInputSchema`）。
 - **命令行里的输入写作 `--字段 值`**，用于聊天里的 `/workflow` 和终端里的 `/workflow run`（`lib/workflow/definition/input-args.ts`）。值一直读到下一个 `--字段`；字段名不存在或值的类型不对时不会启动。命令里没写全的用表单补填；没有必填项时，单独写 `--` 可跳过表单。
 
+## 修订（2027-01-02）：环境与链深度贯穿所有启动方式
+
+草稿预览可以启动已发布的子工作流，而子工作流自己的完成事件会到达生产环境；staging 运行也被当作生产运行通知出去。循环保护把触发器和子工作流分开计数，同时使用两者的循环永远达不到上限。
+
+- **预览标记会继承。** `lineage.preview` 标记草稿启动的一切，包括子工作流；带标记的运行不发出通知。staging 运行的子工作流解析 staging 部署。
+- **只有生产运行会通知完成。** 工作流、Bot 和定时任务统一由 `isFormalProductionWorkflowRun` 判断。
+- **链深度只有一个。** `chainDepthOfRun`（`lib/workflow/runtime/event-cause.ts`）读取触发器携带的深度或谱系继承的深度，子工作流会继续传递。
+- **通知可靠交付。** 结束运行的事务同时在 host 派发队列写入一行 `workflow-completion`（`lib/workflow/runtime/workflow-completion-delivery.ts`），取代原来发出即忘的调用。监听方按运行识别事件，重复通知不会重复启动。
+
 ## 参考
 
 - `docs/plans/2026-07-16-workflow-linkage-remediation.md` —— 驱动本决策的审计。

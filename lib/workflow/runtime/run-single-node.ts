@@ -13,13 +13,15 @@ import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import { decisionInOutput } from "@/lib/workflow/editor/node-handles"
 import { createEdgeFlow } from "./edge-flow"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
-import { getLatestRunOutputs } from "./latest-run-outputs"
+import { getLatestRunResults } from "./latest-run-outputs"
+import type { ReusedStepResult } from "./event-log"
 import type { SecretResolver } from "./secret-resolver"
 import { assertRunnableAlone } from "./step-scope"
 import { createWorkflowGraphIndex } from "./topo-sort"
 import type {
   TriggerEvent,
   VisualWorkflow,
+  WorkflowStepRouting,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -29,10 +31,10 @@ export interface RunSingleNodeInput {
   secretResolver?: SecretResolver
   signal?: AbortSignal
   /**
-   * Override the latest-run output lookup (tests inject; production reads the
-   * event log via `getLatestRunOutputs`).
+   * Override the latest-run lookup (tests inject; production reads the event
+   * log via `getLatestRunResults`).
    */
-  latestOutputs?: Record<string, unknown>
+  latestResults?: Record<string, ReusedStepResult>
   /** What {@link planSingleNode} answered, when the caller has already asked. */
   plan?: SingleNodePlan
   /** Start inputs the nodes read as `$trigger.payload.<field>`. */
@@ -75,6 +77,8 @@ export interface SingleNodePlan {
   ancestors: string[]
   /** Outputs that stand in for running a step. */
   seedOutputs: Record<string, unknown>
+  /** The way each of those leads on. */
+  seedRouting: Record<string, WorkflowStepRouting>
   /** Steps with no data that run for real first, in no particular order. */
   runs: string[]
   /** Steps whose pinned data is used. */
@@ -91,17 +95,17 @@ export interface SingleNodePlan {
 export async function planSingleNode(
   workflow: VisualWorkflow,
   nodeId: string,
-  latestOutputs?: Record<string, unknown>
+  latestResults?: Record<string, ReusedStepResult>
 ): Promise<SingleNodePlan> {
   assertRunnableAlone(workflow, nodeId)
   const ancestors = [...ancestorsOf(workflow, nodeId)]
-  const latest = latestOutputs ?? (await getLatestRunOutputs(workflow.id, { anyStatus: true }))
+  const latest = latestResults ?? (await getLatestRunResults(workflow.id, { anyStatus: true }))
   const pin = workflow.pinData ?? {}
   const pinned = ancestors.filter((id) => Object.hasOwn(pin, id))
   const reused = ancestors.filter((id) => !Object.hasOwn(pin, id) && Object.hasOwn(latest, id))
   const seedOutputs = Object.fromEntries([
     ...pinned.map((id) => [id, pin[id]]),
-    ...reused.map((id) => [id, latest[id]]),
+    ...reused.map((id) => [id, latest[id].output]),
   ]) as Record<string, unknown>
 
   const graph = createWorkflowGraphIndex(workflow)
@@ -111,11 +115,17 @@ export async function planSingleNode(
     skipped.add(id)
     return true
   })
+  const seedRouting: SingleNodePlan["seedRouting"] = {}
   for (const [id, output] of Object.entries(seedOutputs)) {
     const node = graph.nodeById.get(id)
     if (!node) continue
     const decision = decisionInOutput({ kind: node.type, params: node.data.params }, output)
-    flow.complete(node, decision === undefined ? {} : { decision })
+    seedRouting[id] = {
+      ...(decision !== undefined ? { decision } : {}),
+      // A reused failure that the workflow handled went down its error route.
+      ...(reused.includes(id) && latest[id].route ? { route: latest[id].route } : {}),
+    }
+    flow.complete(node, seedRouting[id])
   }
   const isAncestor = new Set(ancestors)
   const runs = createGraphScope(workflow.nodes)
@@ -128,13 +138,13 @@ export async function planSingleNode(
         !type.startsWith("trigger.")
     )
     .map(({ id }) => id)
-  return { ancestors, seedOutputs, runs, pinned, reused }
+  return { ancestors, seedOutputs, seedRouting, runs, pinned, reused }
 }
 
 export async function runSingleNode(input: RunSingleNodeInput): Promise<RunWorkflowResult> {
   const { workflow, nodeId } = input
-  const { ancestors, seedOutputs } =
-    input.plan ?? (await planSingleNode(workflow, nodeId, input.latestOutputs))
+  const { ancestors, seedOutputs, seedRouting } =
+    input.plan ?? (await planSingleNode(workflow, nodeId, input.latestResults))
 
   const restrictToStepIds = [nodeId, ...ancestors]
   const trigger: TriggerEvent = {
@@ -148,6 +158,7 @@ export async function runSingleNode(input: RunSingleNodeInput): Promise<RunWorkf
     workflow,
     trigger,
     seedOutputs,
+    seedRouting,
     restrictToStepIds,
     honorPinData: true,
     secretResolver: input.secretResolver,

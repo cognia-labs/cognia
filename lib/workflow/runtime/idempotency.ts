@@ -19,7 +19,13 @@ import {
   type StepRouting,
 } from "@/lib/durable/idempotency"
 
-import { listRunEvents, stepResultOf, type StepStartDetail } from "./event-log"
+import {
+  listRunEvents,
+  stepResultOf,
+  type StepEventMeta,
+  type StepFailureDetail,
+  type StepStartDetail,
+} from "./event-log"
 
 export { iterationCacheKey }
 export type { DurableStepCompletion, StepRouting }
@@ -100,6 +106,28 @@ export class IdempotencyCache extends StepMemoCache {
     return this.interrupted.get(key)
   }
 
+  /** Failures that stand, by the key their step runs under. */
+  private readonly failures = new Map<string, StepFailureDetail & StepEventMeta>()
+  /** Top-level steps the run already left out. */
+  private readonly leftOut = new Set<string>()
+
+  /**
+   * How the step failed earlier in this run, when it must not do its work
+   * again. The run takes the failure over as if it had just happened.
+   */
+  failedForGood(key: string): (StepFailureDetail & StepEventMeta) | undefined {
+    return this.failures.get(key)
+  }
+
+  /**
+   * Whether an earlier attempt of this run left the step out: a branch went
+   * another way, or a race was lost. It stays out, whatever the step did
+   * before it stopped.
+   */
+  wasLeftOut(stepId: string): boolean {
+    return this.leftOut.has(stepId)
+  }
+
   /**
    * Hydrate from an existing run's event log. Used by the orchestrator on
    * boot to find where a crashed run should resume.
@@ -115,14 +143,25 @@ export class IdempotencyCache extends StepMemoCache {
     const cache = new IdempotencyCache()
       .hydrateFrom(stepCompletionsFromRunEvents([...skipped, ...completed]))
       .hydrateFrom(settledLoopItems(failedItems))
-    const ended = new Set([...completed, ...failed].map(executionIdOf))
+    for (const event of skipped) {
+      if (event.stepId && !stepResultOf(event)) cache.leftOut.add(event.stepId)
+    }
+    const completions = new Set(completed.map(executionIdOf))
+    const failures = new Map(
+      failed.map((event) => [executionIdOf(event), event.payload as StepFailureDetail])
+    )
     for (const event of started) {
       const id = executionIdOf(event)
       if (!event.stepId || !id) continue
       const { cacheKey = event.stepId, pinned } = event.payload as StepStartDetail
       // Only the step's last attempt counts: a later one settled the question.
-      if (pinned || ended.has(id)) cache.interrupted.delete(cacheKey)
-      else cache.interrupted.set(cacheKey, id)
+      cache.interrupted.delete(cacheKey)
+      cache.failures.delete(cacheKey)
+      if (pinned || completions.has(id)) continue
+      const failure = failures.get(id)
+      // A step stopped along with its run did not fail; it was cut off.
+      if (!failure || failure.name === "AbortError") cache.interrupted.set(cacheKey, id)
+      else if (failure.final) cache.failures.set(cacheKey, failure)
     }
     return cache
   }

@@ -24,6 +24,8 @@ import { checkPersonalSink } from "@/lib/execution/personal-sink"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import {
   executeWorkflowVersion,
+  invocationId,
+  isRetryableWorkflowAdmissionError,
   WorkflowAdmissionError,
 } from "@/lib/workflow/runtime/execution-authority"
 import type {
@@ -39,6 +41,7 @@ import {
   cancelWorkflowApiRun,
   getWorkflowApiRun,
   listWorkflowApiEvents,
+  statusOfAdmittedRun,
 } from "./workflow-api-service"
 
 /** The invocation caller a handed-over run is admitted under on this Host. */
@@ -74,11 +77,23 @@ export async function createWorkflowAppRunHandoff(input: {
       "This Host's copy of the release's workflow version differs"
     )
   }
+  const caller = handoffCaller(input.callerDeviceId)
   const deployment = await getWorkflowDeploymentById(request.deploymentId, input.localAccountId)
+  // An earlier attempt whose answer got lost is answered with its run, also
+  // when the workflow was unpublished here since.
+  const admittedBefore = await getDb().workflowInvocations.get(
+    invocationId({
+      accountId: input.localAccountId,
+      entrypoint: "http",
+      deploymentId: request.deploymentId,
+      caller,
+      idempotencyKey: request.idempotencyKey,
+    })
+  )
   if (
     !deployment ||
-    deployment.status !== "active" ||
-    deployment.workflowId !== request.workflowId
+    deployment.workflowId !== request.workflowId ||
+    (deployment.status !== "active" && !admittedBefore)
   ) {
     return refused("deployment_not_found", "Workflow deployment was not found")
   }
@@ -96,7 +111,7 @@ export async function createWorkflowAppRunHandoff(input: {
     // The App's entrypoint; the caller is the Host that admitted it, so this
     // Host's own App quota (keyed on `app:` callers) never counts it again.
     entrypoint: "http",
-    caller: handoffCaller(input.callerDeviceId),
+    caller,
     idempotencyKey: request.idempotencyKey,
     requestedRunId: request.runId,
     authorizedScopes: ["workflow:run"],
@@ -119,13 +134,12 @@ export async function createWorkflowAppRunHandoff(input: {
       return refused(
         error.code.replaceAll("-", "_"),
         error.message,
-        error.code === "workflow-concurrency-limit"
+        isRetryableWorkflowAdmissionError(error)
       )
     }
     throw error
   }
-  const run = await getDb().workflowRuns.get(runId)
-  return { outcome: "accepted", runId, status: run?.status ?? "pending" }
+  return { outcome: "accepted", runId, status: await statusOfAdmittedRun(runId) }
 }
 
 /** The run, if `callerDeviceId`'s Host handed it over to this Host's active account. */
@@ -135,14 +149,9 @@ async function ownedHandoffRun(
   runId: string
 ): Promise<boolean> {
   if (localAccountId !== getActiveAccountId()) return false
-  const run = await getDb().workflowRuns.get(runId)
-  const invocationId = run?.executionBinding?.invocationId
-  if (!invocationId) return false
-  const invocation = await getDb().workflowInvocations.get(invocationId)
+  const invocation = await getDb().workflowInvocations.where("runId").equals(runId).first()
   return (
-    invocation?.accountId === localAccountId &&
-    invocation.runId === runId &&
-    invocation.caller === handoffCaller(callerDeviceId)
+    invocation?.accountId === localAccountId && invocation.caller === handoffCaller(callerDeviceId)
   )
 }
 

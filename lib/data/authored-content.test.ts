@@ -29,11 +29,13 @@ async function seedGraph() {
     id: "w",
     schemaVersion: 2,
     name: "Draft",
-    nodes: [],
+    nodes: [
+      { id: "search", data: { params: { knowledgeBaseIds: ["kb"] } } },
+      { id: "eval", data: { params: { workflowId: "w", versionId: "version" } } },
+    ],
     edges: [],
     settings: {},
     folderId: "wf",
-    knowledgeBaseIds: ["kb"],
     createdAt: 1,
     updatedAt: 1,
     published: { versionId: "version", environment: "production" },
@@ -302,7 +304,9 @@ it.each(["v3", "v4"])(
     const version = (await db.workflowVersions.toArray()).find((row) => row.id !== "version")!
     expect(version.definition.id).toBe(version.workflowId)
     expect((await db.workflows.get(version.workflowId))?.folderId).not.toBe("wf")
-    expect(version.definition.knowledgeBaseIds?.[0]).not.toBe("kb")
+    const [search, evaluation] = version.definition.nodes.map((node) => node.data.params)
+    expect((search as { knowledgeBaseIds: string[] }).knowledgeBaseIds[0]).not.toBe("kb")
+    expect(evaluation).toEqual({ workflowId: version.workflowId, versionId: version.id })
     expect(JSON.stringify(pkg)).toBe(untouched)
   }
 )

@@ -165,6 +165,8 @@ export interface WorkflowPluginDependencyBinding {
 
 export interface WorkflowExecutionBinding {
   invocationId?: string
+  /** The environment the run belongs to. Absent on runs from before it was kept: production. */
+  environment?: WorkflowEnvironment
   versionId: string
   deploymentId: string
   deploymentRevision: number

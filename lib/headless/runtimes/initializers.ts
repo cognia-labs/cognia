@@ -94,6 +94,7 @@ registerHeadlessRuntime({
       { initPluginTriggerLifecycle, disposePluginTriggerLifecycle },
       { reconcilePendingGoalVerifications },
       { registerScheduleHandoffDelivery },
+      { registerWorkflowCompletionDelivery },
       { installHostDispatchRuntime },
       { registerThreadHandoffDelivery },
     ] = await Promise.all([
@@ -106,6 +107,7 @@ registerHeadlessRuntime({
       import("@/lib/workflow/triggers/lifecycle"),
       import("@/lib/goal/verification"),
       import("@/lib/workflow/runtime/schedule-handoff-delivery"),
+      import("@/lib/workflow/runtime/workflow-completion-delivery"),
       import("@/lib/placement/host-dispatch-runtime"),
       import("@/lib/thread-handoff/delivery"),
     ])
@@ -128,6 +130,7 @@ registerHeadlessRuntime({
     try {
       cleanups.push(uninstallPlanRunRecovery)
       cleanups.push(registerScheduleHandoffDelivery())
+      cleanups.push(registerWorkflowCompletionDelivery())
       cleanups.push(registerThreadHandoffDelivery())
       const hostDispatchRuntime = installHostDispatchRuntime({ accountId: ctx.localAccountId })
       cleanups.push(() => hostDispatchRuntime.stop())

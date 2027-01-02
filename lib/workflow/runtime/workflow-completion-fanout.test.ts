@@ -1,19 +1,27 @@
-import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
+import type { TriggerEvent, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { WorkflowAdmissionError } from "./execution-authority"
 import {
-  chainDepthOf,
   emitWorkflowCompletedFanout,
   tellWorkflowRunEnded,
   MAX_WORKFLOW_CHAIN_DEPTH,
 } from "./workflow-completion-fanout"
 
 const mockFindMatching = jest.fn()
+const mockEnsureIndex = jest.fn()
 jest.mock("./trigger-subscriptions", () => ({
+  ensureTriggerSubscriptions: () => mockEnsureIndex(),
   findMatchingWorkflows: (...args: unknown[]) => mockFindMatching(...args),
 }))
 
 const mockDispatchTrigger = jest.fn()
 jest.mock("./trigger-bridge", () => ({
   dispatchTrigger: (...args: unknown[]) => mockDispatchTrigger(...args),
+}))
+
+const mockAppendEvent = jest.fn()
+jest.mock("./event-log", () => ({
+  ...jest.requireActual("./event-log"),
+  appendEvent: (...args: unknown[]) => mockAppendEvent(...args),
 }))
 
 const mockRun = jest.fn()
@@ -34,22 +42,34 @@ jest.mock("@/lib/bot/sources/workflow-completed", () => ({
   dispatchWorkflowCompletedToBots: (...args: unknown[]) => mockBotCompletion(...args),
 }))
 
-function manualTrigger(): TriggerEvent {
+/** The row of a finished run, as the orchestrator leaves it. */
+function endedRun(over: Partial<WorkflowRunRow> = {}): WorkflowRunRow {
   return {
+    id: "run_1",
     workflowId: "wf_a",
-    kind: "trigger.manual",
-    payload: {},
-    originAt: 0,
+    status: "succeeded",
+    triggerKind: "trigger.manual",
+    triggerPayload: {},
+    startedAt: 0,
+    completedAt: 5,
+    output: { summary: "done" },
+    workflowSnapshot: { id: "wf_a", name: "A" } as WorkflowRunRow["workflowSnapshot"],
+    ...over,
   }
 }
 
-function chainedTrigger(chainDepth: number): TriggerEvent {
+/** What a run started by another one's end records about that. */
+function chained(chainDepth: number): Partial<WorkflowRunRow> {
   return {
-    workflowId: "wf_a",
-    kind: "trigger.workflow.completed",
-    payload: { workflowId: "wf_prev", runId: "r_prev", status: "succeeded", chainDepth },
-    originAt: 0,
+    triggerKind: "trigger.workflow.completed",
+    triggerPayload: { workflowId: "wf_prev", runId: "r_prev", status: "succeeded", chainDepth },
   }
+}
+
+/** Admits the run at once; the run itself never ends. */
+const admit = (_event: unknown, opts: { onAdmitted: (receipt: unknown) => void }) => {
+  opts.onAdmitted({ kind: "run", runId: "run_started" })
+  return new Promise(() => undefined)
 }
 
 beforeEach(() => {
@@ -58,36 +78,12 @@ beforeEach(() => {
   mockRunCompleted.mockReset().mockResolvedValue(undefined)
   mockSchedulesBehind.mockReset().mockResolvedValue([])
   mockFindMatching.mockReset().mockReturnValue([])
-  mockDispatchTrigger.mockReset().mockResolvedValue(undefined)
-})
-
-describe("chainDepthOf", () => {
-  it("returns 0 for organic (non-chained) triggers", () => {
-    expect(chainDepthOf(manualTrigger())).toBe(0)
-  })
-
-  it("reads the depth off a chained trigger payload", () => {
-    expect(chainDepthOf(chainedTrigger(3))).toBe(3)
-  })
-
-  it("collapses garbage depths to 0", () => {
-    const t = chainedTrigger(0)
-    ;(t.payload as { chainDepth: unknown }).chainDepth = "nope"
-    expect(chainDepthOf(t)).toBe(0)
-    ;(t.payload as { chainDepth: unknown }).chainDepth = -5
-    expect(chainDepthOf(t)).toBe(0)
-  })
+  mockDispatchTrigger.mockReset().mockImplementation(admit)
+  mockEnsureIndex.mockReset().mockResolvedValue(undefined)
+  mockAppendEvent.mockReset().mockResolvedValue(undefined)
 })
 
 describe("emitWorkflowCompletedFanout", () => {
-  const base = {
-    workflow: { id: "wf_a", name: "A" },
-    runId: "run_1",
-    status: "succeeded" as const,
-    output: { summary: "done" },
-    trigger: manualTrigger(),
-  }
-
   it("preserves Bot lineage through an ordinary workflow completion chain", async () => {
     const botProvenance = {
       selfProduced: true,
@@ -96,28 +92,20 @@ describe("emitWorkflowCompletedFanout", () => {
       producedByRunId: "brun",
     }
     mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "start", params: {} }])
-    await emitWorkflowCompletedFanout({
-      ...base,
+    const securityContext = {
+      sourceTriggerKind: "trigger.manual" as const,
+      piiEgressRequired: true,
+      permissionCeiling: { permissionMode: "plan" as const },
       botProvenance,
-      securityContext: {
-        sourceTriggerKind: "trigger.manual",
-        piiEgressRequired: true,
-        permissionCeiling: { permissionMode: "plan" },
-        botProvenance,
-      },
-    })
-    const chained = mockDispatchTrigger.mock.calls[0][0] as TriggerEvent
-    expect(chained.payload).toMatchObject({
+    }
+    await emitWorkflowCompletedFanout(endedRun({ securityContext }))
+    const told = mockDispatchTrigger.mock.calls[0][0] as TriggerEvent
+    expect(told.payload).toMatchObject({
       botProvenance,
       securityContext: { permissionCeiling: { permissionMode: "plan" } },
     })
     mockFindMatching.mockReturnValue([])
-    await emitWorkflowCompletedFanout({
-      ...base,
-      workflow: { id: "wf_b", name: "B" },
-      runId: "r2",
-      trigger: chained,
-    })
+    await emitWorkflowCompletedFanout(endedRun({ id: "r2", workflowId: "wf_b", securityContext }))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(mockBotCompletion).toHaveBeenLastCalledWith(
       expect.objectContaining({ workflowId: "wf_b", provenance: botProvenance })
@@ -130,7 +118,7 @@ describe("emitWorkflowCompletedFanout", () => {
       { workflowId: "wf_c", nodeId: "n2", params: {} },
     ])
 
-    await emitWorkflowCompletedFanout(base)
+    await emitWorkflowCompletedFanout(endedRun())
 
     expect(mockFindMatching).toHaveBeenCalledWith("trigger.workflow.completed", {
       sourceWorkflowId: "wf_a",
@@ -142,6 +130,8 @@ describe("emitWorkflowCompletedFanout", () => {
       workflowId: "wf_b",
       kind: "trigger.workflow.completed",
       triggerId: "n1",
+      // Told again, the listener finds the run it started for this one.
+      occurrenceKey: "run_1",
       payload: {
         workflowId: "wf_a",
         workflowName: "A",
@@ -156,25 +146,24 @@ describe("emitWorkflowCompletedFanout", () => {
   it("carries the error envelope for failed runs", async () => {
     mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
 
-    await emitWorkflowCompletedFanout({
-      ...base,
-      status: "failed",
-      output: undefined,
-      error: { message: "boom", nodeId: "n9" },
-    })
+    await emitWorkflowCompletedFanout(
+      endedRun({
+        status: "failed",
+        output: undefined,
+        error: { message: "boom", nodeId: "n9", stack: "at secret/path" },
+      })
+    )
 
     const [event] = mockDispatchTrigger.mock.calls[0]
-    expect(event.payload).toMatchObject({
-      status: "failed",
-      error: { message: "boom", nodeId: "n9" },
-    })
+    expect(event.payload).toMatchObject({ status: "failed" })
+    expect(event.payload.error).toEqual({ message: "boom", nodeId: "n9" })
     expect("output" in event.payload).toBe(false)
   })
 
   it("increments the inherited chain depth", async () => {
     mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
 
-    await emitWorkflowCompletedFanout({ ...base, trigger: chainedTrigger(2) })
+    await emitWorkflowCompletedFanout(endedRun(chained(2)))
 
     const [event] = mockDispatchTrigger.mock.calls[0]
     expect(event.payload.chainDepth).toBe(3)
@@ -183,10 +172,14 @@ describe("emitWorkflowCompletedFanout", () => {
   it("stops fanning out past the chain depth cap", async () => {
     mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
 
-    await emitWorkflowCompletedFanout({
-      ...base,
-      trigger: chainedTrigger(MAX_WORKFLOW_CHAIN_DEPTH),
-    })
+    await emitWorkflowCompletedFanout(endedRun(chained(MAX_WORKFLOW_CHAIN_DEPTH)))
+    // A workflow that was called stands where its caller does, and so does one
+    // that another kind of trigger started.
+    const calledAtTheCap = { rootRunId: "r", chainDepth: MAX_WORKFLOW_CHAIN_DEPTH }
+    await emitWorkflowCompletedFanout(endedRun({ lineage: calledAtTheCap }))
+    await emitWorkflowCompletedFanout(
+      endedRun({ ...chained(MAX_WORKFLOW_CHAIN_DEPTH), triggerKind: "trigger.issue.event" })
+    )
 
     expect(mockFindMatching).not.toHaveBeenCalled()
     expect(mockDispatchTrigger).not.toHaveBeenCalled()
@@ -198,30 +191,55 @@ describe("emitWorkflowCompletedFanout", () => {
       { workflowId: "wf_b", nodeId: "n1", params: {} },
     ])
 
-    await emitWorkflowCompletedFanout(base)
+    await emitWorkflowCompletedFanout(endedRun())
 
     expect(mockDispatchTrigger).toHaveBeenCalledTimes(1)
     expect(mockDispatchTrigger.mock.calls[0][0].workflowId).toBe("wf_b")
   })
 
-  it("isolates per-match dispatch failures", async () => {
+  it("asks every listener, and stays owed when one could not be asked", async () => {
     mockFindMatching.mockReturnValue([
       { workflowId: "wf_b", nodeId: "n1", params: {} },
       { workflowId: "wf_c", nodeId: "n2", params: {} },
     ])
-    mockDispatchTrigger
-      .mockRejectedValueOnce(new Error("target exploded"))
-      .mockResolvedValueOnce(undefined)
-
-    await expect(emitWorkflowCompletedFanout(base)).resolves.toBeUndefined()
+    mockDispatchTrigger.mockRejectedValueOnce(new Error("disk is full"))
+    await expect(emitWorkflowCompletedFanout(endedRun())).rejects.toThrow("disk is full")
     expect(mockDispatchTrigger).toHaveBeenCalledTimes(2)
+    expect(mockAppendEvent).not.toHaveBeenCalled()
   })
 
-  it("never throws when the runtime is unavailable", async () => {
-    mockFindMatching.mockImplementation(() => {
-      throw new Error("no runtime")
-    })
-    await expect(emitWorkflowCompletedFanout(base)).resolves.toBeUndefined()
+  it("does not take an index that is not loaded for one without listeners", async () => {
+    mockEnsureIndex.mockRejectedValue(new Error("no runtime"))
+    await expect(emitWorkflowCompletedFanout(endedRun())).rejects.toThrow("no runtime")
+  })
+
+  it.each([
+    ["is paused", () => Promise.resolve({ kind: "ignored", reason: "paused" }), "paused"],
+    [
+      "is busy",
+      () => Promise.reject(new WorkflowAdmissionError("workflow-concurrency-limit", "1 of 1 runs")),
+      "workflow-concurrency-limit",
+    ],
+  ])("takes the no of a listener that %s, and says so in the run's log", async (_n, say, code) => {
+    mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
+    mockDispatchTrigger.mockImplementation(say)
+    await emitWorkflowCompletedFanout(endedRun())
+    expect(mockAppendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run_1",
+        type: "run_log",
+        payload: expect.objectContaining({ data: { workflowId: "wf_b", triggerId: "n1", code } }),
+      })
+    )
+  })
+
+  it("is done with a listener that ran for it and was cleared since", async () => {
+    mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
+    mockDispatchTrigger.mockRejectedValue(
+      new WorkflowAdmissionError("invocation-history-deleted", "gone")
+    )
+    await emitWorkflowCompletedFanout(endedRun())
+    expect(mockAppendEvent).not.toHaveBeenCalled()
   })
 })
 
@@ -234,11 +252,6 @@ describe("the scheduled tasks that listen for the end of a workflow", () => {
     triggeredBy: { source: "ui" },
     ...over,
   })
-  const finished = {
-    workflow: { id: "wf_a", name: "A" },
-    runId: "run_1",
-    trigger: manualTrigger(),
-  }
   const told = async () => {
     await new Promise((resolve) => setTimeout(resolve, 10))
     return mockRunCompleted.mock.calls.map(([event]) => event)
@@ -250,7 +263,7 @@ describe("the scheduled tasks that listen for the end of a workflow", () => {
   ] as const)("hear once that a run %s, without its words", async (status, outcome) => {
     mockRun.mockReturnValue(run())
     mockSchedulesBehind.mockResolvedValue(["task-1"])
-    await emitWorkflowCompletedFanout({ ...finished, status, output: "private words" })
+    await emitWorkflowCompletedFanout(endedRun({ status, output: "private words" }))
     expect(await told()).toEqual([
       {
         type: "workflow:completed",
@@ -276,6 +289,8 @@ describe("the scheduled tasks that listen for the end of a workflow", () => {
     ["a run of a schedule, which the scheduler announces", { triggeredBy: { source: "schedule" } }],
     ["a draft run", { executionBinding: undefined }],
     ["a run of a part", { draftScope: { startStepId: "s" } }],
+    ["a staging run", { executionBinding: { invocationId: "inv", environment: "staging" } }],
+    ["a run a test called", { lineage: { rootRunId: "run_0", preview: true } }],
   ])("do not hear of %s", async (_name, over) => {
     mockRun.mockReturnValue(run(over))
     await tellWorkflowRunEnded("run_1", "success")
@@ -285,7 +300,7 @@ describe("the scheduled tasks that listen for the end of a workflow", () => {
   it("do not hold up the workflows that wait for it", async () => {
     mockRun.mockRejectedValue(new Error("closed"))
     mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
-    await emitWorkflowCompletedFanout({ ...finished, status: "succeeded" })
+    await emitWorkflowCompletedFanout(endedRun())
     expect(mockDispatchTrigger).toHaveBeenCalledTimes(1)
   })
 })

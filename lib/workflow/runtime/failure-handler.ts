@@ -17,8 +17,11 @@
 import type {
   VisualWorkflow,
   WorkflowNode,
+  WorkflowRunLineage,
   WorkflowRunOrigin,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
+import { nanoid } from "nanoid"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import type { SecretResolver } from "./secret-resolver"
 import { runWorkflow } from "./orchestrator"
@@ -54,11 +57,25 @@ export async function runCatchHandlers(input: {
   /** The failed run's own origin and project: its handler works in its place. */
   origin?: WorkflowRunOrigin
   projectId?: string
+  /** The failed run's own. What led to that run also led to its handler. */
+  lineage?: WorkflowRunLineage
+  /** The environment it was published in. */
+  environment?: WorkflowEnvironment
 }): Promise<CatchPhaseResult> {
   const catches = findCatchNodes(input.workflow)
   const runIds: string[] = []
+  const { chainDepth, preview } = input.lineage ?? {}
+  const { environment } = input
   for (const node of catches) {
+    const runId = `run_${nanoid(12)}`
     const result = await runWorkflow({
+      runId,
+      lineage: {
+        rootRunId: runId,
+        ...(chainDepth ? { chainDepth } : {}),
+        ...(preview ? { preview } : {}),
+        ...(environment ? { environment } : {}),
+      },
       workflow: input.workflow,
       startStepId: node.id,
       trigger: {

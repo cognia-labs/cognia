@@ -1,6 +1,7 @@
 import { getDb } from "@/lib/db/schema"
 import type { TemplateDefinitionRow } from "@/lib/db/template-platform"
 import { verifyTemplateDefinitionHash } from "@cognia/plugin-contract/lib/templates/contracts"
+import { knowledgeBasesOfStep } from "@/lib/db/workflow-knowledge-bases"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
 import {
@@ -122,18 +123,16 @@ function dependencies(workflow: VisualWorkflow): WorkflowPortableDependency[] {
         result.push({ kind: "model", id: value, required: true, source: `node:${node.id}.${key}` })
       } else if (/tool(Id|Name)?$/i.test(key)) {
         result.push({ kind: "tool", id: value, required: true, source: `node:${node.id}.${key}` })
-      } else if (/knowledge(Base)?Id$/i.test(key)) {
-        result.push({
-          kind: "knowledge",
-          id: value,
-          required: true,
-          source: `node:${node.id}.${key}`,
-        })
       }
     }
-  }
-  for (const id of workflow.knowledgeBaseIds ?? []) {
-    result.push({ kind: "knowledge", id, required: true, source: `workflow:${workflow.id}` })
+    for (const id of knowledgeBasesOfStep(node)) {
+      result.push({
+        kind: "knowledge",
+        id,
+        required: true,
+        source: `node:${node.id}.knowledgeBaseIds`,
+      })
+    }
   }
   for (const credential of Object.values(workflow.credentials ?? {})) {
     result.push({

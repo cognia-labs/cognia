@@ -21,9 +21,11 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   WorkflowNodeCategory,
+  WorkflowStepFinding,
   WorkflowStepTarget,
 } from "../workflow/visual"
 import type { CapabilityId } from "../../lib/platform/capabilities"
+import type { NodeWorkflowReference } from "../../lib/workflow/nodes/catalog"
 import type { PluginWorkspaceHandle } from "../../lib/plugin/workspace/acquire"
 import type { PluginIconName } from "./plugin-icon"
 
@@ -41,6 +43,15 @@ export interface PluginNodeContext extends StepExecutionContext {
    * directory on this machine.
    */
   acquireRunWorkspace?: () => Promise<PluginWorkspaceHandle>
+  /**
+   * Identity of the work this step does, a UUID. It stays the same when the
+   * step runs again for the same work: after a failed attempt, after a restart,
+   * and in a run that continues a failed one from this step. Send it to a
+   * service that does a request with a known key once, or store it with what
+   * the step creates so that `findOutcome` can look for it. A new run of the
+   * workflow, and another round of a loop, is other work with another id.
+   */
+  operationId?: string
 }
 
 /** Node executor function: a built-in one, plus what the Host adds for a plugin. */
@@ -54,6 +65,13 @@ export type PluginNodeExecuteFn = (ctx: PluginNodeContext) => Promise<StepExecut
 export type PluginNodeTargetFn = (
   ctx: PluginNodeContext
 ) => WorkflowStepTarget | null | Promise<WorkflowStepTarget | null>
+
+/**
+ * Say what an attempt of this step did that left no result. Only look things
+ * up. Answer `done` when the work is there, with the result `execute` would
+ * have returned, and `not-done` only when it cannot happen any more either.
+ */
+export type PluginNodeFindOutcomeFn = (ctx: PluginNodeContext) => Promise<WorkflowStepFinding>
 
 /**
  * A node definition the plugin contributes to the workflow editor catalog.
@@ -110,6 +128,8 @@ export interface PluginNodeDef {
   paramsSchema: Record<string, unknown>
   /** Default param values inserted when the node is dropped on the canvas. */
   defaultParams?: Record<string, unknown>
+  /** The params that name another workflow, so an import can point them at its copy. */
+  workflowRef?: NodeWorkflowReference
   /** Marks the node as desktop-only; the editor shows a `Desktop` badge. */
   desktopOnly?: boolean
   /**
@@ -118,8 +138,28 @@ export interface PluginNodeDef {
    * preflight; without it a bare `desktopOnly` maps to `["shell"]`.
    */
   requires?: readonly CapabilityId[]
-  /** Whether the orchestrator should retry on transient failure. Default true. */
+  /**
+   * Whether `execute` may run again when an earlier attempt may have done its
+   * work: it failed, ran out of time, or was cut off by a restart.
+   *
+   * - `true`: nothing is left twice. The step only reads, or it ends in the
+   *   same state each time, or the service it calls does a repeated
+   *   `ctx.operationId` once.
+   * - `false`: every run does something again, such as sending a message.
+   * - not set: taken as `false`, except that a retry the workflow's author sets
+   *   on the step itself is followed.
+   *
+   * An error from `execute` with `retryable: true` says that this attempt did
+   * nothing, and is tried again whatever is set here. A step that may not run
+   * again and was cut off ends its run, until somebody has checked what it did.
+   */
   retryable?: boolean
+  /**
+   * Asked instead of giving up on a step that may not run again. What it finds
+   * decides: the work is taken as done, the step runs again, or it stays for a
+   * person to check.
+   */
+  findOutcome?: PluginNodeFindOutcomeFn
   /** Per-node timeout (ms). Falls back to the workflow's default. */
   timeoutMs?: number
   /**
@@ -143,7 +183,7 @@ export interface PluginNodeDef {
 /**
  * Lifecycle handle returned by `PluginTriggerDef.start`. The host calls
  * `stop()` when the trigger is unregistered (plugin disable, workflow
- * delete, host shutdown). Stop must be idempotent.
+ * delete, host shutdown) and waits ten seconds for it. Stop must be idempotent.
  */
 export interface PluginTriggerHandle {
   stop(): Promise<void> | void
@@ -163,6 +203,8 @@ export interface PluginTriggerEmitOptions {
 export type PluginTriggerRejection =
   /** The plugin has no live trigger of this kind at the version published. */
   | "not-registered"
+  /** The source was stopped, or replaced by one with the node's new params. */
+  | "stopped"
   /** The user muted this trigger for the workflow. */
   | "muted"
   /** The user paused the workflow or this trigger. */
@@ -201,7 +243,7 @@ export interface PluginTriggerStartContext {
   /**
    * Emit a trigger event for this exact trigger node. Resolves with what the
    * runtime did with it and never rejects, so a source that does not care can
-   * ignore the result.
+   * ignore the result. Once `signal` is aborted it starts nothing.
    */
   emit(payload: unknown, options?: PluginTriggerEmitOptions): Promise<PluginTriggerEmitResult>
   /** Aborted on plugin teardown so long-poll loops can wind down cleanly. */
@@ -238,6 +280,8 @@ export interface PluginTriggerDef {
   iconName: PluginIconName
   paramsSchema: Record<string, unknown>
   defaultParams?: Record<string, unknown>
+  /** See {@link PluginNodeDef.workflowRef}. */
+  workflowRef?: NodeWorkflowReference
   desktopOnly?: boolean
   /**
    * Begin emitting events. Must return a handle whose `stop()` shuts the
@@ -260,6 +304,7 @@ export interface PluginManifestNodeDef {
   defaultParams?: Record<string, unknown>
   desktopOnly?: boolean
   requires?: readonly CapabilityId[]
+  /** See {@link PluginNodeDef.retryable}. */
   retryable?: boolean
   timeoutMs?: number
 }

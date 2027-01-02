@@ -351,7 +351,15 @@ describe("knowledge base deletion guard", () => {
     await getDb().workflows.put({
       id: "workflow-1",
       name: "Research flow",
-      knowledgeBaseIds: ["kb-shared"],
+      nodes: [
+        {
+          id: "search",
+          type: "retrieval.search",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "Search", params: { query: "q", knowledgeBaseIds: ["kb-shared"] } },
+        },
+      ],
       createdAt: 1,
       updatedAt: 1,
     } as unknown as WorkflowRow)
@@ -423,7 +431,10 @@ describe("knowledge base deletion guard", () => {
     ).toBeUndefined()
     expect(await getDb().retrievalTombstones.get("knowledge_base:kb-shared")).toBeDefined()
     expect((await getDb().characters.get("agent-1"))?.knowledgeBaseIds).toEqual(["kb-other"])
-    expect((await getDb().workflows.get("workflow-1"))?.knowledgeBaseIds).toEqual([])
+    expect((await getDb().workflows.get("workflow-1"))?.nodes[0].data.params).toEqual({
+      query: "q",
+      knowledgeBaseIds: [],
+    })
     expect((await getDb().characters.get("agent-1"))?.updatedAt).toBe(9)
   })
 })

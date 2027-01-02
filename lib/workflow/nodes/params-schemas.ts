@@ -17,6 +17,7 @@ import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
 import { HTTP_AUTH_TYPES, isAuthHeaderName } from "@/lib/workflow/credentials/http-auth"
 import { WEBHOOK_REPLY_WAIT_MS } from "@/lib/workflow/definition/webhook-reply"
+import { MAX_LOOP_ROUNDS } from "./shared/loop-limits"
 import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@cognia/plugin-contract/types/connectors/event"
 import {
   DELEGATE_DELIVERY_CHOICES,
@@ -1600,7 +1601,7 @@ const LoopParams = z
     output: optionalString,
     iterationConcurrency: numberRange(1, 64).optional(),
     batchSize: numberRange(1, 100_000).optional(),
-    maxIterations: numberRange(1, 100_000).optional(),
+    maxIterations: numberRange(1, MAX_LOOP_ROUNDS).optional(),
     onItemError: z.enum(["fail", "continue-with-null", "remove-failed", "break"]).optional(),
   })
   .refine(

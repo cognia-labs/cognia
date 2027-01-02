@@ -11,6 +11,7 @@
  */
 
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import { chainDepthOfRun } from "@/lib/workflow/runtime/event-cause"
 import type { SquadImConversation, SquadStartSurface } from "../squad/build-start-input"
 
 export type WorkflowSquadSurface = Extract<SquadStartSurface, { kind: "workflow" }>
@@ -39,12 +40,11 @@ export async function workflowSquadSurface(
           ...(binding.sessionId ? { sessionId: binding.sessionId } : {}),
         }
       : undefined
-  // A manual start is never part of a chain; its payload holds the caller's inputs.
-  const payload =
-    ctx.trigger.kind === "trigger.manual"
-      ? undefined
-      : (ctx.trigger.payload as { chainDepth?: unknown } | undefined)
-  const triggerChainDepth = typeof payload?.chainDepth === "number" ? payload.chainDepth : 0
+  const triggerChainDepth = chainDepthOfRun({
+    triggerKind: ctx.trigger.kind,
+    triggerPayload: ctx.trigger.payload,
+    lineage: ctx.lineage,
+  })
   const knowledgeAccess = await (deps.resolveKnowledgeAccess ?? defaultResolveKnowledgeAccess)(ctx)
   return {
     kind: "workflow",

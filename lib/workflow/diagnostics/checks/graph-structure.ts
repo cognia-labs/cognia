@@ -31,31 +31,3 @@ export function checkReachability(wf: VisualWorkflow): Diagnostic[] {
     .filter((node) => !entered.has(node.id) && !caught.has(node.id))
     .map((node) => makeDiagnostic({ severity: "warning", code: "orphanNode", nodeId: node.id }))
 }
-
-/**
- * A `flow.join` INSIDE a loop body silently degrades its `joinPolicy` to
- * "all" at run time — the loop subgraph runner has its own readiness model
- * and honors neither "any" nor "race" (documented orchestrator limitation).
- * Warn at author time so the degradation is never a surprise.
- */
-export function checkLoopBodyJoinPolicy(wf: VisualWorkflow): Diagnostic[] {
-  const { loopOf } = createGraphScope(wf.nodes)
-  const out: Diagnostic[] = []
-  for (const node of wf.nodes) {
-    if (node.type !== "flow.join") continue
-    if (loopOf(node.id) === undefined) continue
-    const policy = (node.data?.params as { joinPolicy?: unknown } | undefined)?.joinPolicy
-    if (policy === "any" || policy === "race") {
-      out.push(
-        makeDiagnostic({
-          severity: "warning",
-          code: "joinPolicyInLoop",
-          nodeId: node.id,
-          field: "joinPolicy",
-          messageParams: { policy },
-        })
-      )
-    }
-  }
-  return out
-}

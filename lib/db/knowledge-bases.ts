@@ -11,6 +11,7 @@ import type {
 import type { RetrievalGenerationRow } from "./retrieval-control-types"
 import { getDb, withDbReopenRetry } from "./schema"
 import { deleteRetrievalEntity } from "./retrieval-control"
+import { readsKnowledgeBase, withoutKnowledgeBase } from "./workflow-knowledge-bases"
 
 function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
@@ -410,7 +411,7 @@ export async function getKnowledgeBaseReferences(
       .filter((row) => row.knowledgeBaseIds?.includes(knowledgeBaseId))
       .map((row) => ({ kind: "agent" as const, id: row.id, name: row.name })),
     ...workflows
-      .filter((row) => row.knowledgeBaseIds?.includes(knowledgeBaseId))
+      .filter((row) => readsKnowledgeBase(row, knowledgeBaseId))
       .map((row) => ({ kind: "workflow" as const, id: row.id, name: row.name })),
   ]
 }
@@ -484,7 +485,7 @@ export async function deleteKnowledgeBase(
                 const row = await db.workflows.get(reference.id)
                 if (!row) return
                 await db.workflows.update(reference.id, {
-                  knowledgeBaseIds: (row.knowledgeBaseIds ?? []).filter((value) => value !== id),
+                  nodes: withoutKnowledgeBase(row, id),
                   updatedAt: now,
                 })
               }),

@@ -72,6 +72,7 @@ const RELATIONS: Record<string, AuthoredContentTable | "sessions"> = {
   blockedBy: "issues",
   labelIds: "labels",
   workflowId: "workflows",
+  versionId: "workflowVersions",
   leadId: "agentTeammates",
   teammateIds: "agentTeammates",
   taskIds: "agentTeamTasks",

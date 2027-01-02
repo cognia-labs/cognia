@@ -1,6 +1,6 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import { createWorkflow } from "@/lib/db/workflows"
+import { clearTerminalRunsForWorkflow, createWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { waitForRunEnd } from "@/lib/workflow/runtime/await-run"
 import {
@@ -56,6 +56,113 @@ describe("workflow HTTP API service", () => {
       entrypoint: "http",
       caller: "oidc:user-1",
       deploymentId: publication.deploymentId,
+    })
+  })
+
+  // The run was admitted and the answer got lost; the sender asks again.
+  it("answers a repeated request with its run, whatever was published since (W22)", async () => {
+    const { workflow, publication } = await publishedWorkflow()
+    const { accountId } = (await getDb().workflowDeployments.get(publication.deploymentId))!
+    const digestOf = async (id: string) => (await getDb().workflowVersions.get(id))!.digest
+    const request = {
+      accountId,
+      deploymentId: publication.deploymentId,
+      caller: "host:source",
+      scopes: ["workflow:run"],
+      idempotencyKey: "occurrence-1",
+      expectedVersionDigest: await digestOf(publication.versionId),
+      input: { topic: "shipping" },
+    }
+    const { runId } = await endedRun(request)
+    await updateWorkflow(workflow.id, { name: "Second version" })
+    const next = await publishWorkflow(workflow.id, 20)
+    expect(next.deploymentId).toBe(publication.deploymentId)
+
+    const answer = { runId, status: "succeeded" }
+    await expect(createWorkflowApiRun(request)).resolves.toEqual(answer)
+    // A new request for the old version is still refused.
+    await expect(
+      createWorkflowApiRun({ ...request, idempotencyKey: "occurrence-2" })
+    ).rejects.toMatchObject({ code: "deployment_digest_mismatch" })
+
+    await getDb().workflowDeployments.update(publication.deploymentId, { status: "disabled" })
+    await expect(createWorkflowApiRun(request)).resolves.toEqual(answer)
+    expect(await getDb().workflowRuns.count()).toBe(1)
+  })
+
+  it("refuses a key that was used for a different request (W22)", async () => {
+    const { workflow, publication } = await publishedWorkflow()
+    const deployment = (await getDb().workflowDeployments.get(publication.deploymentId))!
+    const version = (await getDb().workflowVersions.get(publication.versionId))!
+    const request = {
+      accountId: deployment.accountId,
+      deploymentId: deployment.id,
+      caller: "oidc:user-1",
+      scopes: ["workflow:run"],
+      idempotencyKey: "request-1",
+      expectedVersionDigest: version.digest,
+      input: { topic: "shipping", count: 2 },
+    }
+    const first = await endedRun(request)
+    const reused = { code: "idempotency_key_reused", status: 422 }
+    await expect(
+      createWorkflowApiRun({ ...request, input: { topic: "billing", count: 2 } })
+    ).rejects.toMatchObject(reused)
+    await updateWorkflow(workflow.id, { name: "Second version" })
+    const next = await publishWorkflow(workflow.id, 20)
+    const { digest } = (await getDb().workflowVersions.get(next.versionId))!
+    await expect(
+      createWorkflowApiRun({ ...request, expectedVersionDigest: digest })
+    ).rejects.toMatchObject(reused)
+    // The order of the keys is not part of a JSON request.
+    await expect(
+      createWorkflowApiRun({ ...request, input: { count: 2, topic: "shipping" } })
+    ).resolves.toMatchObject({ runId: first.runId })
+    expect(await getDb().workflowRuns.count()).toBe(1)
+  })
+
+  it("keeps how a run ended once its history was deleted (W23)", async () => {
+    const { workflow, publication } = await publishedWorkflow()
+    const { accountId } = (await getDb().workflowDeployments.get(publication.deploymentId))!
+    const request = {
+      accountId,
+      deploymentId: publication.deploymentId,
+      caller: "oidc:user-1",
+      scopes: ["workflow:run"],
+      idempotencyKey: "request-1",
+      input: {},
+    }
+    const { runId } = await endedRun(request)
+    await clearTerminalRunsForWorkflow(workflow.id)
+    expect(await getDb().workflowRuns.count()).toBe(0)
+
+    await expect(createWorkflowApiRun(request)).resolves.toEqual({ runId, status: "succeeded" })
+    expect(await getDb().workflowRuns.count()).toBe(0)
+
+    const read = { localAccountId: accountId, runId, scopes: ["workflow:admin"] }
+    await expect(getWorkflowApiRun(read)).resolves.toEqual({
+      runId,
+      workflowId: workflow.id,
+      versionId: publication.versionId,
+      deploymentId: publication.deploymentId,
+      deploymentRevision: publication.deploymentRevision,
+      status: "succeeded",
+      startedAt: expect.any(Number),
+      completedAt: expect.any(Number),
+      historyDeleted: true,
+    })
+    await expect(listWorkflowApiEvents({ ...read, afterSequence: 0 })).resolves.toEqual({
+      events: [],
+      terminal: true,
+      hasMore: false,
+    })
+    await expect(cancelWorkflowApiRun({ ...read, caller: "oidc:user-1" })).resolves.toEqual({
+      runId,
+      cancelled: false,
+      mode: "noop",
+    })
+    await expect(getWorkflowApiRun({ ...read, runId: "run_unknown" })).rejects.toMatchObject({
+      code: "run_not_found",
     })
   })
 
@@ -511,7 +618,7 @@ describe("workflow HTTP API service", () => {
       caller: "oidc:user-1",
       scopes: ["workflow:run"],
       idempotencyKey: "bridge-create-1",
-      input: {},
+      input: { via: "bridge" },
     })
     await getDb().workflowRuns.update(started.runId, { status: "waiting" })
 

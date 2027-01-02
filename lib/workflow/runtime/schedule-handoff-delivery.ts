@@ -148,15 +148,18 @@ export function createScheduleHandoffDelivery(
         idempotencyKey: job.idempotencyKey,
         trigger: job.payload.trigger,
       })
+      // The run id is the only proof that the occurrence was admitted there. A
+      // later attempt under the same key is answered with the run it admitted.
+      const remoteRunId = accepted?.runId
+      if (typeof remoteRunId !== "string" || !remoteRunId) {
+        throw new Error("workflow_handoff_create returned no run id")
+      }
       // The source keeps a pointer, never a mirror of the remote journal: one
       // run has one event log, and it lives on the Host that is executing it.
-      const remoteRunId = typeof accepted?.runId === "string" ? accepted.runId : undefined
-      if (remoteRunId) {
-        try {
-          await recordRemoteRun(job.id, remoteRunId)
-        } catch {
-          // A lost pointer costs the Runs surface a link, not the run itself.
-        }
+      try {
+        await recordRemoteRun(job.id, remoteRunId)
+      } catch {
+        // A lost pointer costs the Runs surface a link, not the run itself.
       }
       return "succeeded"
     } catch (error) {

@@ -136,3 +136,28 @@ it("retries a failed event subscription when a trigger is registered again (T08)
   await projectWorkflowTriggerRegistrations({ id: "wf", nodes: [] } as never)
   expect(install).toHaveBeenCalledTimes(1)
 })
+
+it("registers the other workflows while a slow one is not done (W29)", async () => {
+  const rows = ["slow", "quick"].map((id) => ({ id, nodes: [] }))
+  jest.mocked(listWorkflows).mockResolvedValue(rows as never)
+  jest
+    .mocked(resolveWorkflowDeployment)
+    .mockImplementation(async (id) => ({ workflow: { id, nodes: [] } }) as never)
+  let finish!: () => void
+  jest
+    .mocked(syncWorkflowTriggers)
+    .mockImplementation(({ id }) =>
+      id === "slow" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve()
+    )
+  const reconciling = reconcileWorkflowTriggerRegistrations({ log: jest.fn() })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(jest.mocked(syncWorkflowTriggers).mock.calls.map(([{ id }]) => id)).toEqual([
+    "slow",
+    "quick",
+  ])
+  finish()
+  await expect(reconciling).resolves.toEqual([
+    { workflowId: "slow", ok: true },
+    { workflowId: "quick", ok: true },
+  ])
+})

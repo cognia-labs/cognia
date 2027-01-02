@@ -35,6 +35,7 @@ import {
   initPluginTriggerLifecycle,
 } from "@/lib/workflow/triggers/lifecycle"
 import { resumeInFlightRuns, watchAbandonedRuns } from "@/lib/workflow/runtime/resume-controller"
+import { registerWorkflowCompletionDelivery } from "@/lib/workflow/runtime/workflow-completion-delivery"
 import { installTeamWorkflowNodeRuntime } from "@/lib/squads/workflow-nodes/install"
 import { installPlanRunRecovery } from "@/lib/workflow/nodes/plans/run-recovery"
 import { loggers } from "@cognia/logging"
@@ -84,6 +85,7 @@ export function WorkflowRuntimeProvider({ children }: { children?: React.ReactNo
     try {
       const unregisterScheduleHandoff = registerScheduleHandoffDelivery()
       disposers.push(unregisterScheduleHandoff)
+      disposers.push(registerWorkflowCompletionDelivery())
       const unregisterThreadHandoff = registerThreadHandoffDelivery()
       disposers.push(unregisterThreadHandoff)
       const hostDispatchRuntime = installHostDispatchRuntime({ accountId: getActiveAccountId() })

@@ -5,7 +5,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import {
   _resetEventCausesForTest,
-  chainDepthOfPayload,
+  chainDepthOfRun,
   noteActedOn,
   whileActingOn,
   workflowBehind,
@@ -24,8 +24,14 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function run(id: string, workflowId: string, triggerPayload: unknown = {}) {
-  return getDb().workflowRuns.put({ id, workflowId, status: "running", triggerPayload } as never)
+function run(
+  id: string,
+  workflowId: string,
+  triggerPayload: unknown = {},
+  lineage: object = { rootRunId: id }
+) {
+  const row = { id, workflowId, status: "running", triggerKind: "trigger.issue.event" }
+  return getDb().workflowRuns.put({ ...row, triggerPayload, lineage } as never)
 }
 
 function execution(id: string, parentRunId?: string) {
@@ -39,6 +45,15 @@ describe("workflowBehind", () => {
       workflowId: "wf_1",
       runId: "run_1",
       chainDepth: 2,
+      preview: false,
+    })
+  })
+
+  it("knows what the run took over from the one that called it", async () => {
+    await run("run_1", "wf_1", {}, { rootRunId: "run_0", chainDepth: 4, preview: true })
+    expect(await workflowBehind({ sessionId: "run_1" })).toMatchObject({
+      chainDepth: 4,
+      preview: true,
     })
   })
 
@@ -113,5 +128,12 @@ it.each([
   [{ chainDepth: "3" }, 0],
   [null, 0],
 ])("reads the chain depth of %j as %d", (payload, depth) => {
-  expect(chainDepthOfPayload(payload)).toBe(depth)
+  const triggered = { triggerKind: "trigger.issue.event" as const, triggerPayload: payload }
+  expect(chainDepthOfRun(triggered)).toBe(depth)
+  // A call hands its caller's depth on, whatever its own start says.
+  expect(chainDepthOfRun({ ...triggered, lineage: { rootRunId: "r", chainDepth: 2 } })).toBe(
+    Math.max(depth, 2)
+  )
+  // A person's inputs may use the same name.
+  expect(chainDepthOfRun({ ...triggered, triggerKind: "trigger.manual" })).toBe(0)
 })

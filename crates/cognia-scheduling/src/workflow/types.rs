@@ -5,6 +5,8 @@
 //! kept identical (camelCase via serde rename_all) so the JSON bridge has zero
 //! impedance.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Sub-set of the workflow node-kind union that Rust cares about — namely the
@@ -102,6 +104,11 @@ pub struct RegisterTriggerInput {
     pub timezone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_path: Option<String>,
+    /// The path of every webhook of the workflow, by trigger id, as this
+    /// registration pass leaves them. A path one of them gives up is free for
+    /// the trigger being registered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub webhook_routes: BTreeMap<String, String>,
     /// HTTP method the receiver allows. Defaults to "POST" when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_method: Option<String>,

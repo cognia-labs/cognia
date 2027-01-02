@@ -193,6 +193,26 @@ describe("dispatchPluginTrigger", () => {
     await expect(emit()).resolves.toMatchObject({ accepted: true })
   })
 
+  it("starts nothing for a source that was stopped, before or while it is admitted (W27)", async () => {
+    registry.listPluginTriggers.mockReturnValue([FAKE_REG])
+    const stopped = { accepted: false, reason: "stopped" }
+    const controller = new AbortController()
+    orchestrator.dispatchTrigger.mockImplementation(
+      async (_event: unknown, opts: { admissionCheck: () => Promise<() => void> }) => {
+        const assertLive = await opts.admissionCheck()
+        controller.abort()
+        assertLive()
+      }
+    )
+    await expect(emit({ signal: controller.signal })).resolves.toEqual(stopped)
+    expect(orchestrator.dispatchTrigger).toHaveBeenCalledTimes(1)
+
+    await expect(emit({ signal: controller.signal })).resolves.toEqual(stopped)
+    expect(orchestrator.dispatchTrigger).toHaveBeenCalledTimes(1)
+    expect(diag.recordSilentFailure).not.toHaveBeenCalled()
+    expect(listAllTriggerAuditEntries()[0]).toMatchObject({ status: "rejected" })
+  })
+
   it("stays quiet about a trigger the user muted", async () => {
     registry.isTriggerMuted.mockReturnValue(true)
     await expect(emit()).resolves.toEqual({ accepted: false, reason: "muted" })

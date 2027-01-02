@@ -27,6 +27,7 @@ import type {
   WorkflowEntrypoint,
   WorkflowDependencyBinding,
   WorkflowDependencyLock,
+  WorkflowDeployment,
   WorkflowExecutionBinding,
   WorkflowInvocation,
   WorkflowVersion,
@@ -43,7 +44,7 @@ import type {
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
-import { readSeedOutputs } from "./seed-history"
+import { readSeedHistory } from "./seed-history"
 import { assertRunnableAlone } from "./step-scope"
 import { validateStartInputs } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
@@ -53,12 +54,16 @@ import type { WorkflowCompletedPayload } from "./workflow-completion-fanout"
 import {
   createWorkflowDeploymentGraph,
   evaluateWorkflowCapacity,
+  isWorkflowFullCode,
   WorkflowDependencyError,
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
+import { workflowBehind } from "./event-cause"
+import { reachableFrom } from "@/lib/workflow/definition/graph-scope"
 import { ownRunMark } from "./own-runs"
 import { drainWorkflowRunQueue, isQueuedWorkflowRun } from "./run-queue"
+import { recordsOpenWork, RunLeftWorkOpenError } from "./run-stop"
 
 /**
  * Wait while the triggering conversation's automation is paused; `false` when
@@ -98,14 +103,22 @@ export class WorkflowAdmissionError extends Error {
  * violation, missing deployment, scope/dependency denial) are permanent.
  */
 export function isRetryableWorkflowAdmissionError(error: unknown): boolean {
-  return error instanceof WorkflowAdmissionError && error.code === "workflow-concurrency-limit"
+  return error instanceof WorkflowAdmissionError && isWorkflowFullCode(error.code)
 }
 
 export type WorkflowAdmissionCheck = () => Promise<void | (() => void)>
 
+/** Another version is published than the one somebody asked to run. */
+export const WORKFLOW_DEPLOYMENT_CHANGED_CODE = "deployment-changed"
+
 export interface ExecuteDeployedWorkflowInput {
   workflowId: string
   environment?: string
+  /**
+   * The version somebody saw and means to run. Refused once the environment has
+   * another: what they entered was for this one.
+   */
+  expectedVersionId?: string
   entrypoint: WorkflowEntrypoint
   caller: string
   idempotencyKey?: string
@@ -203,6 +216,40 @@ export function invocationId(input: {
   return `wfi_${workflowVersionDigest(identity).slice("wfv1:".length)}`
 }
 
+/**
+ * What a run takes over from the workflow run that asked for it, however it
+ * asked: as a step that calls a workflow, or through an agent that works for one.
+ */
+async function inheritedFromCaller(
+  input: Pick<ExecuteDeployedWorkflowInput, "lineage" | "authorityParentRunId">
+): Promise<Pick<WorkflowRunLineage, "chainDepth" | "preview">> {
+  const parentRunId = input.lineage?.parentRunId
+  const caller = parentRunId ? `execution:workflow:${parentRunId}` : input.authorityParentRunId
+  const cause = caller ? await workflowBehind({ executionRunId: caller }) : undefined
+  return {
+    ...(cause?.chainDepth ? { chainDepth: cause.chainDepth } : {}),
+    ...(cause?.preview ? { preview: true } : {}),
+  }
+}
+
+/** The binding an invocation was admitted with, for a run whose own row is gone. */
+async function bindingOfInvocation(
+  invocation: WorkflowInvocation
+): Promise<WorkflowExecutionBinding> {
+  const deployment = await getDb().workflowDeployments.get(invocation.deploymentId)
+  return {
+    invocationId: invocation.id,
+    ...(deployment ? { environment: deployment.environment } : {}),
+    versionId: invocation.versionId,
+    deploymentId: invocation.deploymentId,
+    deploymentRevision: invocation.deploymentRevision,
+    entrypoint: invocation.entrypoint,
+    caller: invocation.caller,
+    ...(invocation.idempotencyKey ? { idempotencyKey: invocation.idempotencyKey } : {}),
+    ...(invocation.dependencyLock ? { dependencyLock: invocation.dependencyLock } : {}),
+  }
+}
+
 function assertScope(scopes: readonly string[] | undefined): void {
   if (scopes && !scopes.includes("workflow:run") && !scopes.includes("workflow:admin")) {
     throw new WorkflowAdmissionError("scope-denied", "workflow:run scope is required")
@@ -240,6 +287,35 @@ export async function assertTriggerNotPaused(input: {
   throw new WorkflowAdmissionError(
     WORKFLOW_TRIGGER_PAUSED_CODE,
     `Trigger ${triggerId} of workflow ${workflowId} is paused`
+  )
+}
+
+/**
+ * The deployment as it is now, refused once it was unpublished or its workflow
+ * deleted. Called inside the transaction that admits the work.
+ */
+/** Refuse to run `current` for somebody who asked for `expected`. */
+export function assertExpectedVersion(
+  workflowId: string,
+  current: Pick<WorkflowDeployment, "versionId">,
+  expected: string | undefined
+): void {
+  if (!expected || current.versionId === expected) return
+  throw new WorkflowAdmissionError(
+    WORKFLOW_DEPLOYMENT_CHANGED_CODE,
+    `Workflow ${workflowId} now runs version ${current.versionId}, not ${expected}`
+  )
+}
+
+export async function assertDeploymentActive({
+  id,
+  accountId,
+}: Pick<WorkflowDeployment, "id" | "accountId">): Promise<WorkflowDeployment> {
+  const deployment = await getDb().workflowDeployments.get(id)
+  if (deployment?.status === "active" && deployment.accountId === accountId) return deployment
+  throw new WorkflowAdmissionError(
+    "deployment-not-found",
+    `The deployment ${id} is no longer active`
   )
 }
 
@@ -399,12 +475,15 @@ export async function executeDeployedWorkflow(
   })
   const proposedRunId = input.requestedRunId ?? `run_${nanoid(12)}`
   const traceId = input.traceId ?? generateTraceId()
-  const lineage: WorkflowRunLineage = input.lineage ?? {
-    rootRunId: proposedRunId,
-    ...(input.authorityParentRunId ? { authorityParentRunId: input.authorityParentRunId } : {}),
-    ...(input.retry
-      ? { retryOfRunId: input.retry.retryOfRunId, retryMode: input.retry.retryMode }
-      : {}),
+  const lineage: WorkflowRunLineage = {
+    ...(input.lineage ?? {
+      rootRunId: proposedRunId,
+      ...(input.authorityParentRunId ? { authorityParentRunId: input.authorityParentRunId } : {}),
+      ...(input.retry
+        ? { retryOfRunId: input.retry.retryOfRunId, retryMode: input.retry.retryMode }
+        : {}),
+    }),
+    ...(await inheritedFromCaller(input)),
   }
 
   // Idempotency precedes schema validation. A retry belongs to the original
@@ -418,6 +497,7 @@ export async function executeDeployedWorkflow(
     return reuseInvocation(scope, existingInvocation, input.onAdmitted, input.signal)
   }
 
+  assertExpectedVersion(input.workflowId, resolved.deployment, input.expectedVersionId)
   assertTriggerBinding(resolved.workflow, input.triggerId, input.triggerKind)
 
   const validation = validateStartInputs(input.payload, resolved.version.interface.inputSchema)
@@ -431,7 +511,10 @@ export async function executeDeployedWorkflow(
 
   const dependencyLock =
     input.lockedDependency?.dependencyLock ??
-    (await createWorkflowDependencyLockForVersion(resolved.version, input.environment))
+    (await createWorkflowDependencyLockForVersion(
+      resolved.version,
+      resolved.deployment.environment
+    ))
   const executionBinding: WorkflowExecutionBinding = {
     ...resolved.binding,
     dependencyLock,
@@ -543,12 +626,10 @@ export async function executeDeployedWorkflow(
           // closed after it was resolved must not let a last run through. Only a
           // step of a run already admitted may still use a version it locked.
           if (!(input.lockedDependency && input.entrypoint === "subworkflow")) {
-            const deployment = await db.workflowDeployments.get(resolved.deployment.id)
-            if (deployment?.status !== "active" || deployment.accountId !== localAccountId) {
-              const error = new WorkflowAdmissionError(
-                "deployment-not-found",
-                `The deployment ${resolved.deployment.id} is no longer active`
-              )
+            try {
+              const current = await assertDeploymentActive(resolved.deployment)
+              assertExpectedVersion(input.workflowId, current, input.expectedVersionId)
+            } catch (error) {
               admissionCheckError = error
               throw error
             }
@@ -768,9 +849,9 @@ async function driveInvocation(
     }
   }
   try {
-    const seedOutputs =
+    const seeds =
       input.seedRunId && input.startStepId
-        ? await readSeedOutputs({
+        ? await readSeedHistory({
             workflow: input.workflow,
             startStepId: input.startStepId,
             seedRunId: input.seedRunId,
@@ -789,7 +870,7 @@ async function driveInvocation(
       lineage: input.lineage,
       securityContext: input.securityContext,
       ...(input.startStepId ? { startStepId: input.startStepId } : {}),
-      ...(seedOutputs ? { seedOutputs } : {}),
+      ...seeds,
       onPersisted: input.onPersisted,
     })
     // Only terminal run statuses settle the invocation and release App
@@ -859,9 +940,10 @@ async function reuseInvocation(
   }
   const existingRun = await getDb().workflowRuns.get(runId)
   const outcome = existingRun?.status ?? invocation.outcome
-  // The run ended and its history was deleted. Reporting it as pending would
-  // leave the caller waiting for a run nothing drives.
-  if (invocation.status === "completed" && !outcome) {
+  // The run ended and its history was deleted: its row was written together
+  // with the invocation. Reporting it as pending would leave the caller waiting
+  // for a run nothing drives.
+  if (!outcome && !invocation.placement) {
     throw new WorkflowAdmissionError(
       "invocation-history-deleted",
       `Workflow run ${runId} already ended and its history was deleted`
@@ -900,16 +982,7 @@ async function reuseInvocation(
     runId,
     reused: true,
     version,
-    executionBinding: {
-      invocationId: invocation.id,
-      versionId: invocation.versionId,
-      deploymentId: invocation.deploymentId,
-      deploymentRevision: invocation.deploymentRevision,
-      entrypoint: invocation.entrypoint,
-      caller: invocation.caller,
-      ...(invocation.idempotencyKey ? { idempotencyKey: invocation.idempotencyKey } : {}),
-      ...(invocation.dependencyLock ? { dependencyLock: invocation.dependencyLock } : {}),
-    },
+    executionBinding: existingRun?.executionBinding ?? (await bindingOfInvocation(invocation)),
     result: existingRun
       ? {
           runId,
@@ -939,16 +1012,6 @@ function recoverAdmittedRun(
   const active = activeInvocations.get(invocation.id)
   if (active) return active
   const runId = run.id
-  const executionBinding: WorkflowExecutionBinding = run.executionBinding ?? {
-    invocationId: invocation.id,
-    versionId: invocation.versionId,
-    deploymentId: invocation.deploymentId,
-    deploymentRevision: invocation.deploymentRevision,
-    entrypoint: invocation.entrypoint,
-    caller: invocation.caller,
-    ...(invocation.idempotencyKey ? { idempotencyKey: invocation.idempotencyKey } : {}),
-    ...(invocation.dependencyLock ? { dependencyLock: invocation.dependencyLock } : {}),
-  }
   const trigger: TriggerEvent = {
     workflowId: version.workflowId,
     kind: run.triggerKind,
@@ -958,6 +1021,7 @@ function recoverAdmittedRun(
     originAt: run.triggerOriginAt ?? run.startedAt,
   }
   const recovery = Promise.resolve().then(async () => {
+    const executionBinding = run.executionBinding ?? (await bindingOfInvocation(invocation))
     // Only an admission that never started still owes the conversation gate;
     // a run that was already executing passed it before the crash.
     if (
@@ -1087,10 +1151,31 @@ export interface RetryWorkflowRunInput {
    * that never learned the outcome must not start the work twice.
    */
   idempotencyKey?: string
+  /**
+   * Somebody looked at what the step this run left open did, and wants it done
+   * again. Without it such a run is refused ({@link RunLeftWorkOpenError}).
+   */
+  afterCheck?: boolean
   /** Called after the admission ledger has durably reserved the run id. */
   onAdmitted?: (runId: string) => unknown
   /** Called after the orchestrator has persisted the WorkflowRun row. */
   onPersisted?: (runId: string) => unknown
+}
+
+/** The step a run again would repeat although its work may be done, by label. */
+function openStepRepeated(
+  seed: WorkflowRunRow,
+  input: Pick<RetryWorkflowRunInput, "mode" | "startStepId">
+): string | undefined {
+  if (!recordsOpenWork(seed.error)) return undefined
+  const { nodeId } = seed.error
+  const { nodes, edges } = seed.workflowSnapshot
+  const from = input.startStepId ?? nodeId
+  if (input.mode === "failed-step" && nodeId && from && !reachableFrom([from], edges).has(nodeId))
+    return undefined
+  return (
+    nodes.find((node) => node.id === nodeId)?.data.label || nodeId || seed.workflowSnapshot.name
+  )
 }
 
 /** The invocation an earlier call of this retry admitted. */
@@ -1128,10 +1213,14 @@ export async function retryWorkflowRun(
     scope.assertActive()
     if (admitted) return reuseInvocation(scope, admitted, input.onAdmitted, input.signal)
   }
+  const openStep = input.afterCheck ? undefined : openStepRepeated(seed, input)
+  if (openStep) throw new RunLeftWorkOpenError(seed.id, openStep)
   const requestedRunId = `run_${nanoid(12)}`
   const common: ExecuteDeployedWorkflowInput = {
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     workflowId: seed.workflowId,
+    // Going to the newest version is not going to another environment.
+    ...(binding.environment ? { environment: binding.environment } : {}),
     entrypoint: "desktop",
     caller: input.operatedBy,
     triggerKind: seed.triggerKind,
@@ -1156,6 +1245,14 @@ export async function retryWorkflowRun(
       rootRunId: seed.lineage?.rootRunId ?? seed.id,
       retryOfRunId: seed.id,
       retryMode: input.mode,
+      ...(seed.lineage?.chainDepth ? { chainDepth: seed.lineage.chainDepth } : {}),
+      // The same version again repeats the test it was part of.
+      ...(seed.lineage?.preview && input.mode !== "current-deployment" ? { preview: true } : {}),
+      // Going on from a step finishes the work of the first run. Any other mode
+      // does the work once more.
+      ...(input.mode === "failed-step"
+        ? { operation: { scope: seed.lineage?.operation?.scope ?? seed.id, continues: true } }
+        : {}),
     },
     securityContext: seed.securityContext,
     retry: {
@@ -1181,7 +1278,7 @@ export async function retryWorkflowRun(
     // Refuse before anything is admitted: a run that cannot have the data its
     // first step needs must not appear in the history as one that failed.
     assertRunnableAlone(seed.workflowSnapshot, startStepId)
-    await readSeedOutputs({ workflow: seed.workflowSnapshot, startStepId, seedRunId: seed.id })
+    await readSeedHistory({ workflow: seed.workflowSnapshot, startStepId, seedRunId: seed.id })
   }
   if (input.mode === "current-deployment") return executeDeployedWorkflow(common)
   return executeWorkflowVersion({

@@ -7,6 +7,7 @@
 import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import type {
   StepExecutionContext,
+  StepExecutionResult,
   TriggerEvent,
   VisualWorkflow,
   WorkflowNode,
@@ -14,7 +15,9 @@ import type {
   WorkflowRunLineage,
   WorkflowRunOrigin,
   WorkflowRunSecurityContext,
+  WorkflowStepFinding,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type { NodeExecutorRegistration } from "@cognia/plugin-contract/lib/workflow/nodes/registry"
 import { nanoid } from "nanoid"
 import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { getExecutor } from "@/lib/workflow/nodes/registry"
@@ -22,7 +25,7 @@ import { loadModuleWorkflowNodes } from "@/lib/workflow/nodes/module-nodes"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
 import { resolveDeep, type ExpressionScope } from "./expression"
 import { IdempotencyCache } from "./idempotency"
-import type { RunLogger, StepEventMeta } from "./event-log"
+import type { RunLogger, StepEventMeta, StepFailureDetail } from "./event-log"
 import { recordedOutput } from "./observations"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import type { SecretResolver } from "./secret-resolver"
@@ -36,8 +39,17 @@ import { keepItemExpressions, withItemScope } from "@/lib/workflow/nodes/shared/
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { decisionInOutput, outputHandlesFor } from "@/lib/workflow/editor/node-handles"
-import { endsRun, StepRecordError } from "./run-stop"
-import { mayRunAgain } from "./step-repeat"
+import {
+  endsRun,
+  isRetryableError,
+  leavesWorkOpen,
+  needsHuman,
+  recordRepeatable,
+  RunStoppedError,
+  StepOutcomeUnknownError,
+  StepRecordError,
+} from "./run-stop"
+import { mayRunAgain, onlyWaits } from "./step-repeat"
 import { authorizeTarget, checkedTarget } from "./target-authorization"
 
 export interface RunStepInput {
@@ -48,7 +60,15 @@ export interface RunStepInput {
   /** What arrived over the step's own connections, where that is not `upstream`. */
   inputs?: Record<string, unknown>
   runId: string
+  /** Aborts when the run stops, or is about to wait for a person. */
   signal: AbortSignal
+  /**
+   * Aborts when even the work in progress has to stop. Without it `signal`
+   * does. A run about to wait for a person aborts only `signal`: nothing new
+   * starts, and a step that is working ends its work first, so that the run
+   * does not do it again once the person has answered.
+   */
+  haltSignal?: AbortSignal
   cache: IdempotencyCache
   retryPolicy: WorkflowRetryPolicy
   secretResolver: SecretResolver
@@ -127,24 +147,8 @@ export function __setStopConfirmGraceMsForTesting(ms: number | null): void {
   stopConfirmGraceMs = ms ?? 5_000
 }
 
-/**
- * An attempt that left no result: it would not stop when told to, or the
- * process died under it. Its side effect may have happened, so the step must
- * not be repeated automatically: the error is non-retryable and names the
- * condition for the run history.
- */
-export class StepOutcomeUnknownError extends Error {
-  readonly code = "step_outcome_unknown" as const
-  readonly retryable = false
-
-  constructor(message: string, options?: { cause: Error }) {
-    super(message, options)
-    this.name = "StepOutcomeUnknownError"
-  }
-}
-
-/** How long a plugin may take to say what its step acts on. */
-const TARGET_LOOKUP_MS = 30_000
+/** How long a plugin may take to look something up for its step: a target, or an outcome. */
+const PLUGIN_LOOKUP_MS = 30_000
 
 /** Writes of a completion before the run gives up on recording it. */
 const RECORD_ATTEMPTS = 3
@@ -246,16 +250,38 @@ export function stepExecutionMetaOf(err: unknown): StepEventMeta | undefined {
   return err !== null && typeof err === "object" ? failedExecutionMeta.get(err) : undefined
 }
 
-/** Failures of steps whose work must not be repeated after one. */
-const unrepeatableFailures = new WeakSet<object>()
-
 /**
- * Whether the work that ended with this failure may be done again: the same
- * answer the step's own retries went by.
+ * Whether the step ended because its run stopped, and not by its own failure.
+ * While a run only waits for the steps still working before it parks for a
+ * person, a step that fails has failed like any other.
  */
-export function isRepeatableFailure(err: unknown): boolean {
-  if (err !== null && typeof err === "object" && unrepeatableFailures.has(err)) return false
-  return isRetryableError(err)
+export function stoppedWithRun(
+  err: unknown,
+  { signal, haltSignal }: Pick<RunStepInput, "signal" | "haltSignal">
+): boolean {
+  if (!signal.aborted) return false
+  if (!haltSignal || haltSignal.aborted || !needsHuman(signal.reason)) return true
+  return err instanceof RunStoppedError || stepExecutionMetaOf(err) === undefined
+}
+
+/** The failure a step ended with in an earlier attempt of the run, as it was recorded. */
+function recordedFailure({ message, name, code }: StepFailureDetail): Error {
+  if (name === "StepOutcomeUnknownError") return new StepOutcomeUnknownError(message)
+  return Object.assign(new Error(message), {
+    name: name ?? "Error",
+    retryable: false,
+    ...(code ? { code } : {}),
+  })
+}
+
+/** A plugin's answer about an earlier attempt; throws when it is none. */
+function checkedFinding(answer: unknown, node: WorkflowNode): WorkflowStepFinding {
+  const said = answer as { state?: unknown; result?: unknown } | null | undefined
+  if (said?.state === "not-done" || said?.state === "unknown") return { state: said.state }
+  const result = said?.state === "done" ? said.result : undefined
+  if (typeof result === "object" && result !== null && "output" in result)
+    return { state: "done", result: result as StepExecutionResult }
+  throw new Error(`The plugin of step ${node.id} (${node.type}) gave no outcome for it`)
 }
 
 function newStepExecutionId(): string {
@@ -350,6 +376,13 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
 
   const settled = await resultWithoutRunning({ ...input, cacheKey })
   if (settled) return settled
+  const failed = cache.failedForGood(cacheKey)
+  if (failed) {
+    const err = recordedFailure(failed)
+    const { stepExecutionId, attempt } = failed
+    failedExecutionMeta.set(err, { ...input.iterationMeta, stepExecutionId, attempt })
+    throw err
+  }
   // The memo key rides on the completion only when it is not the bare node id
   // (loop bodies, nested loops), so hydration can rebuild exactly this key.
   const stepKey = cache.keyFor(cacheKey)
@@ -459,17 +492,19 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   const ctx = withItemScope(node.type, baseCtx, expressionScope)
 
   const interruptedId = cache.interruptedExecution(cacheKey)
-  if (interruptedId && !(await mayRunAgain(reg, node, resolvedParamRecord))) {
-    // Recorded on the attempt that was cut off, which is the one that failed.
-    throw await failBeforeExecution(
+  // Recorded on the attempt that was cut off, which is the one that failed.
+  const failInterrupted = (stepExecutionId: string) =>
+    failBeforeExecution(
       new StepOutcomeUnknownError(
         `Step ${node.id} (${node.type}) was cut off while it ran, so its outcome is unknown and ` +
           `it was not run again. Check what it did, then run the workflow again from this step ` +
           `or from the one after it.`
       ),
-      interruptedId
+      stepExecutionId
     )
-  }
+  const earlierAttempt = Boolean(interruptedId || input.lineage?.operation?.continues)
+  const settleFirst = earlierAttempt && !(await mayRunAgain(reg, node, resolvedParamRecord))
+  if (settleFirst && interruptedId && !reg.findOutcome) throw await failInterrupted(interruptedId)
 
   if (reg.pluginId && input.executionBinding?.dependencyLock?.plugins) {
     const [{ getPlugin }, { assertWorkflowPluginDependencyLock, WorkflowPluginLockError }] =
@@ -490,8 +525,9 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   // Circuit breaker: if this node has tripped its breaker, fail fast
   // BEFORE consuming an attempt. The CircuitOpenError is non-retryable, so it
   // flows straight through the orchestrator's onError / error-edge path.
+  // What a cut-off attempt did comes first: the breaker must not hide it.
   const breaker = node.data.errorHandling?.circuitBreaker
-  if (breaker) {
+  if (breaker && !(interruptedId && settleFirst)) {
     try {
       assertCircuitClosed(input.workflow.id, node.id)
     } catch (err) {
@@ -503,7 +539,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   // own time and a retry does not ask again.
   if (reg.target && reg.pluginId) {
     const { pluginId, target: nameTarget } = reg
-    const named = await runAttempt(node, TARGET_LOOKUP_MS, signal, async (lookupSignal) =>
+    const named = await runAttempt(node, PLUGIN_LOOKUP_MS, signal, async (lookupSignal) =>
       nameTarget({ ...ctx, signal: lookupSignal })
     )
     try {
@@ -524,17 +560,80 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     } catch (err) {
       // The run's next owner asks, and logs, on its own.
       if (isLeaseLostError(err)) throw err
+      if (interruptedId && settleFirst && !endsRun(err)) throw await failInterrupted(interruptedId)
       throw await failBeforeExecution(err instanceof Error ? err : new Error(String(err)))
     }
+  }
+
+  const finish = async (
+    result: StepExecutionResult,
+    meta: StepEventMeta
+  ): Promise<StepExecution> => {
+    if (!result.putOff) cache.set(cacheKey, result.output, { decision: result.decision })
+    if (breaker) recordCircuitSuccess(input.workflow.id, node.id)
+    await recordCompletion(node, () =>
+      // Enqueued together, so they land in one transaction: the executor's
+      // own logs first, then the completion they belong to.
+      Promise.all([
+        ...(result.logs ?? []).map((entry) =>
+          logger.log(entry.level, entry.message, entry.payload, node.id, meta)
+        ),
+        // The decision is written WITH the output: a resume that replays this
+        // step must route exactly as this execution did.
+        logger.stepCompleted(node.id, recordedOutput(node, result.output), meta, {
+          // Work put off is recorded under a key no later pass looks up.
+          ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
+          ...(result.decision !== undefined ? { decision: result.decision } : {}),
+        }),
+      ])
+    )
+    return { output: result.output, decision: result.decision, fromCache: false }
+  }
+
+  /** What an attempt did that left no result, as far as its plugin can tell. */
+  const lookUpOutcome = async (
+    findOutcome: NonNullable<NodeExecutorRegistration["findOutcome"]>,
+    meta: StepEventMeta
+  ): Promise<WorkflowStepFinding> => {
+    const looked = await runAttempt(node, PLUGIN_LOOKUP_MS, signal, async (lookupSignal) =>
+      checkedFinding(await findOutcome({ ...ctx, signal: lookupSignal }), node)
+    )
+    if (!looked.ok && isLeaseLostError(looked.error)) throw looked.error
+    const finding: WorkflowStepFinding = looked.ok ? looked.value : { state: "unknown" }
+    await logger.log(
+      finding.state === "unknown" ? "warn" : "info",
+      {
+        done: `step ${node.id}: an earlier attempt had done its work; its result was taken over`,
+        "not-done": `step ${node.id}: an earlier attempt had not done its work`,
+        unknown: `step ${node.id}: what an earlier attempt did could not be told`,
+      }[finding.state],
+      looked.ok ? undefined : { error: describeStepError(looked.error).message },
+      node.id,
+      meta
+    )
+    return finding
+  }
+
+  if (settleFirst && reg.findOutcome) {
+    const meta: StepEventMeta = {
+      ...input.iterationMeta,
+      stepExecutionId: interruptedId ?? newStepExecutionId(),
+    }
+    const finding = await lookUpOutcome(reg.findOutcome, meta)
+    if (finding.state === "done") {
+      if (!interruptedId)
+        await logger.stepStarted(node.id, { ...recordedInputs, ...replayKey }, meta)
+      return finish(finding.result, meta)
+    }
+    // A run that continues another one was started by somebody who had looked.
+    if (interruptedId && finding.state === "unknown") throw await failInterrupted(interruptedId)
   }
 
   let attempt = 0
 
   while (true) {
     attempt += 1
-    if (signal.aborted) {
-      throw await failBeforeExecution(new Error("Workflow run aborted"))
-    }
+    if (signal.aborted) throw await failBeforeExecution(new RunStoppedError())
 
     const stepExecutionId = newStepExecutionId()
     const executionMeta: StepEventMeta = { ...input.iterationMeta, stepExecutionId, attempt }
@@ -578,33 +677,13 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
               reg.execute
             )
           : reg.execute(attemptContext)
-      }
+      },
+      onlyWaits(node.type) ? undefined : input.haltSignal
     )
     sink.final()
     commentarySink.final()
 
-    if (outcome.ok) {
-      const result = outcome.value
-      if (!result.putOff) cache.set(cacheKey, result.output, { decision: result.decision })
-      if (breaker) recordCircuitSuccess(input.workflow.id, node.id)
-      await recordCompletion(node, () =>
-        // Enqueued together, so they land in one transaction: the executor's
-        // own logs first, then the completion they belong to.
-        Promise.all([
-          ...(result.logs ?? []).map((entry) =>
-            logger.log(entry.level, entry.message, entry.payload, node.id, executionMeta)
-          ),
-          // The decision is written WITH the output: a resume that replays this
-          // step must route exactly as this execution did.
-          logger.stepCompleted(node.id, recordedOutput(node, result.output), executionMeta, {
-            // Work put off is recorded under a key no later pass looks up.
-            ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
-            ...(result.decision !== undefined ? { decision: result.decision } : {}),
-          }),
-        ])
-      )
-      return { output: result.output, decision: result.decision, fromCache: false }
-    }
+    if (outcome.ok) return finish(outcome.value, executionMeta)
 
     let err = outcome.error
     if (isLeaseLostError(err)) {
@@ -630,16 +709,43 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
       }
     }
     const message = err instanceof Error ? err.message : String(err)
+    const declared = () => mayRunAgain(reg, node, resolvedParamRecord)
     let retryable = reg.retryable !== false && isRetryableError(err)
     if (retryable && !saysRetryable(err)) {
-      const again = mayRunAgain(reg, node, resolvedParamRecord)
+      const again = declared()
       retryable = typeof again === "boolean" ? again : await again
     }
+    if (
+      reg.findOutcome &&
+      !retryable &&
+      !signal.aborted &&
+      (leavesWorkOpen(err) || !endsRun(err))
+    ) {
+      const finding = await lookUpOutcome(reg.findOutcome, executionMeta)
+      if (finding.state === "done") return finish(finding.result, executionMeta)
+      // An attempt that would not stop may still do its work.
+      if (finding.state === "not-done" && !leavesWorkOpen(err)) retryable = isRetryableError(err)
+      if (finding.state === "unknown" && !leavesWorkOpen(err))
+        err = new StepOutcomeUnknownError(
+          `Step ${node.id} (${node.type}) failed, and what it did could not be told: ${message}`,
+          { cause: err instanceof Error ? err : new Error(message) }
+        )
+    }
+    // A step that was cut off, or that waits for a person, has not failed. The
+    // rest of the run may do its work again when the step's kind allows that.
+    const repeatable =
+      retryable ||
+      needsHuman(err) ||
+      (err instanceof RunStoppedError && err.retryable !== false && (await declared()))
     const lastAttempt = attempt >= retryPolicy.attempts
     // The durable log gets the redacted, bounded detail; the thrown error
     // keeps its original message for the caller.
     const detail = describeStepError(err)
-    await logger.stepFailed(node.id, { ...detail, retryable }, executionMeta)
+    await logger.stepFailed(
+      node.id,
+      { ...detail, ...errorCodeOf(err), retryable, ...(repeatable ? {} : { final: true }) },
+      executionMeta
+    )
 
     if (!retryable || lastAttempt) {
       // Terminal failure for this node — feed the breaker so a repeatedly
@@ -647,7 +753,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
       if (breaker) recordCircuitFailure(input.workflow.id, node.id, breaker)
       const thrown = err instanceof Error ? err : new Error(message)
       failedExecutionMeta.set(thrown, executionMeta)
-      if (!retryable) unrepeatableFailures.add(thrown)
+      recordRepeatable(thrown, repeatable)
       throw thrown
     }
 
@@ -678,17 +784,9 @@ function saysRetryable(err: unknown): boolean {
   return (err as { retryable?: unknown } | undefined)?.retryable === true
 }
 
-function isRetryableError(err: unknown): boolean {
-  if (endsRun(err)) return false
-  if (err instanceof Error) {
-    const tagged = (err as Error & { retryable?: boolean }).retryable
-    if (typeof tagged === "boolean") return tagged
-    // Aborts are never retryable.
-    if (err.name === "AbortError") return false
-  }
-  // Conservative default: retry once. If the error class flagged itself
-  // non-retryable above, that wins.
-  return true
+function errorCodeOf(err: unknown): { code?: string } {
+  const code = (err as { code?: unknown } | undefined)?.code
+  return typeof code === "string" ? { code } : {}
 }
 
 function computeBackoffMs(policy: WorkflowRetryPolicy, attempt: number): number {
@@ -720,6 +818,9 @@ type AttemptOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
 /**
  * Run one attempt to its actual end.
  *
+ * `halt`, when given, is what may interrupt the attempt once `outer` aborts
+ * because the run is about to wait for a person.
+ *
  * A deadline or a stopped run only asks the executor to stop. What the attempt
  * did is decided by how it ends, so this waits a moment for that: an executor
  * that finished its work after being asked has succeeded, and one that does
@@ -730,13 +831,12 @@ async function runAttempt<T>(
   node: WorkflowNode,
   timeoutMs: number,
   outer: AbortSignal,
-  execute: (signal: AbortSignal) => Promise<T>
+  execute: (signal: AbortSignal) => Promise<T>,
+  halt?: AbortSignal
 ): Promise<AttemptOutcome<T>> {
-  const stopReason = (): Error =>
-    isLeaseLostError(outer.reason)
-      ? outer.reason
-      : Object.assign(new Error("Workflow run aborted"), { name: "AbortError" })
-  if (outer.aborted) return { ok: false, error: stopReason() }
+  const stopReason = (reason: unknown): Error =>
+    isLeaseLostError(reason) ? reason : new RunStoppedError()
+  if (outer.aborted) return { ok: false, error: stopReason(outer.reason) }
 
   const ac = new AbortController()
   const execution: Promise<AttemptOutcome<T>> = Promise.resolve()
@@ -751,8 +851,12 @@ async function runAttempt<T>(
     ac.abort(reason)
     toldToStop(reason)
   }
-  const onAbort = () => interrupt(stopReason())
+  const onAbort = () => {
+    if (halt && !halt.aborted && needsHuman(outer.reason)) return
+    interrupt(stopReason(halt?.aborted ? halt.reason : outer.reason))
+  }
   outer.addEventListener("abort", onAbort, { once: true })
+  halt?.addEventListener("abort", onAbort, { once: true })
   const cancelDeadline =
     timeoutMs > 0
       ? setDeadlineTimer(Date.now() + timeoutMs, () =>
@@ -791,19 +895,20 @@ async function runAttempt<T>(
     if (graceTimer) clearTimeout(graceTimer)
     cancelDeadline?.()
     outer.removeEventListener("abort", onAbort)
+    halt?.removeEventListener("abort", onAbort)
   }
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(new Error("Workflow run aborted"))
+    if (signal.aborted) return reject(new RunStoppedError())
     const cancelTimer = setDeadlineTimer(Date.now() + ms, () => {
       signal.removeEventListener("abort", onAbort)
       resolve()
     })
     const onAbort = () => {
       cancelTimer()
-      reject(new Error("Workflow run aborted"))
+      reject(new RunStoppedError())
     }
     signal.addEventListener("abort", onAbort, { once: true })
   })

@@ -4,6 +4,16 @@
 import type { CapabilityId } from "../../platform/capabilities"
 import type { WorkflowNodeCategory, WorkflowNodeKind } from "../../../types/workflow/visual"
 
+/** The params of a step that name another workflow. */
+export interface NodeWorkflowReference {
+  /** The param that holds the workflow's id. */
+  id: string
+  /** The param that holds one of its versions, for a step that can be pinned to one. */
+  version?: string
+  /** The reference only counts while this param has this value. */
+  when?: { param: string; is: string }
+}
+
 export interface NodeCatalogEntry {
   kind: WorkflowNodeKind
   /** Current authoring version for plugin-contributed kinds. */
@@ -48,4 +58,9 @@ export interface NodeCatalogEntry {
    * author-provided starter config without knowing plugin internals.
    */
   defaultParams?: Record<string, unknown>
+  /**
+   * Set when the step names another workflow. An imported workflow gets a new
+   * id, and the steps imported with it follow it there.
+   */
+  workflowRef?: NodeWorkflowReference
 }

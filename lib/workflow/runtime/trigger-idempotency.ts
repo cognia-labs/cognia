@@ -12,7 +12,7 @@
  * - **Event triggers** (webhook, connector, integration, file watch, and every
  *   trigger a plugin contributes) key on the source's own id for the event: a
  *   provider delivery id, a platform message id, the id a file watch gives each
- *   occurrence it offers, the `eventId` a plugin emits with. A
+ *   occurrence it offers, the run that ended, the `eventId` a plugin emits with. A
  *   timestamp is never an event's identity — two webhooks in the same second
  *   are two runs. An event with no such id gets no key and runs once per
  *   arrival.
@@ -41,6 +41,8 @@ const EVENT_TRIGGER_KINDS = new Set([
   "trigger.integration.event",
   // The native watch offers one occurrence until it is answered.
   "trigger.file.watch",
+  // The run that ended. Its end stays owed until every subscriber has answered.
+  "trigger.workflow.completed",
 ])
 
 /**

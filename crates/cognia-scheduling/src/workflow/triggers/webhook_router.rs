@@ -352,34 +352,62 @@ impl WebhookRouter {
 
     /// Register or update a webhook trigger. Returns the user-facing URL (or
     /// `None` if the router hasn't bound yet).
-    pub fn upsert(&self, entry: WebhookEntry) -> Result<Option<String>, String> {
+    ///
+    /// `routes` is where each webhook of the workflow belongs, by trigger id.
+    /// A sibling that holds the wanted path and belongs elsewhere moves there
+    /// in the same step, with the settings it has: two webhooks that trade
+    /// paths are both served all the time, and each registers its own new
+    /// settings next.
+    pub fn upsert(
+        &self,
+        mut entry: WebhookEntry,
+        routes: &BTreeMap<String, String>,
+    ) -> Result<Option<String>, String> {
         let path = normalize_path(&entry.path);
         if path.is_empty() {
             return Err("webhook path cannot be empty".into());
         }
         let mut entries = self.inner.entries.write();
-        // If another entry uses this path, update only when the full workflow
-        // + node identity matches; otherwise reject so copied node ids cannot
-        // shadow another workflow.
-        if let Some(existing) = entries.get(&path) {
-            if existing.trigger_id != entry.trigger_id || existing.workflow_id != entry.workflow_id
-            {
-                return Err(format!(
-                    "webhook path '{path}' is already registered by trigger {}",
-                    existing.trigger_id
-                ));
+        // Identity is workflow + trigger, so copied node ids cannot shadow
+        // another workflow. Nothing moves unless all of it can.
+        let mut moving: Vec<(String, String)> = Vec::new();
+        let mut wanted = path.clone();
+        while let Some(holder) = entries.get(&wanted) {
+            if holder.workflow_id == entry.workflow_id && holder.trigger_id == entry.trigger_id {
+                break;
             }
+            let target = (holder.workflow_id == entry.workflow_id)
+                .then(|| routes.get(&holder.trigger_id))
+                .flatten()
+                .map(|path| normalize_path(path))
+                .filter(|target| {
+                    !target.is_empty()
+                        && *target != path
+                        && moving.iter().all(|(_, taken)| taken != target)
+                });
+            let Some(target) = target else {
+                return Err(format!(
+                    "webhook path '{wanted}' is already registered by trigger {}",
+                    holder.trigger_id
+                ));
+            };
+            moving.push((wanted, target.clone()));
+            wanted = target;
         }
-        let mut entry = entry;
         entry.path = path.clone();
         // A renamed path is the same trigger at a new address: drop every
         // other path this trigger held, or the old URL keeps starting runs of
         // the still-active version until the process restarts.
-        entries.retain(|existing_path, existing| {
-            existing_path == &path
-                || existing.workflow_id != entry.workflow_id
-                || existing.trigger_id != entry.trigger_id
+        entries.retain(|_, existing| {
+            existing.workflow_id != entry.workflow_id || existing.trigger_id != entry.trigger_id
         });
+        // From the far end of the chain, so each one moves to a path that is free.
+        for (from, to) in moving.into_iter().rev() {
+            if let Some(mut sibling) = entries.remove(&from) {
+                sibling.path = to.clone();
+                entries.insert(to, sibling);
+            }
+        }
         entries.insert(path.clone(), entry);
         Ok(self.bound_url_for_path(&path))
     }
@@ -1266,7 +1294,7 @@ mod tests {
     #[test]
     fn upsert_new_path_is_accepted() {
         let r = WebhookRouter::new();
-        r.upsert(entry("foo")).unwrap();
+        r.upsert(entry("foo"), &BTreeMap::new()).unwrap();
         assert_eq!(r.entry_count(), 1);
     }
 
@@ -1274,9 +1302,9 @@ mod tests {
     fn upsert_same_trigger_id_replaces_entry() {
         let r = WebhookRouter::new();
         let mut e = entry("foo");
-        r.upsert(e.clone()).unwrap();
+        r.upsert(e.clone(), &BTreeMap::new()).unwrap();
         e.method = "GET".into();
-        r.upsert(e).unwrap();
+        r.upsert(e, &BTreeMap::new()).unwrap();
         assert_eq!(r.entry_count(), 1);
     }
 
@@ -1287,18 +1315,18 @@ mod tests {
         a.trigger_id = "trg_a".into();
         let mut b = entry("foo");
         b.trigger_id = "trg_b".into();
-        r.upsert(a).unwrap();
-        let err = r.upsert(b).unwrap_err();
+        r.upsert(a, &BTreeMap::new()).unwrap();
+        let err = r.upsert(b, &BTreeMap::new()).unwrap_err();
         assert!(err.contains("already registered"));
     }
 
     #[test]
     fn renaming_a_trigger_path_retires_the_old_path() {
         let r = WebhookRouter::new();
-        r.upsert(entry("old")).unwrap();
+        r.upsert(entry("old"), &BTreeMap::new()).unwrap();
         let mut renamed = entry("old");
         renamed.path = "new".into();
-        r.upsert(renamed).unwrap();
+        r.upsert(renamed, &BTreeMap::new()).unwrap();
         let entries = r.inner.entries.read();
         assert!(entries.get("old").is_none());
         assert_eq!(
@@ -1311,22 +1339,103 @@ mod tests {
     #[test]
     fn a_rename_never_retires_another_triggers_path() {
         let r = WebhookRouter::new();
-        r.upsert(entry("kept")).unwrap();
+        r.upsert(entry("kept"), &BTreeMap::new()).unwrap();
         let mut other = entry("other");
         other.path = "elsewhere".into();
-        r.upsert(other).unwrap();
+        r.upsert(other, &BTreeMap::new()).unwrap();
         assert_eq!(r.entry_count(), 2);
+    }
+
+    /// The path and method each trigger answers, by trigger id.
+    fn served(r: &WebhookRouter) -> BTreeMap<String, String> {
+        let entries = r.inner.entries.read();
+        entries
+            .iter()
+            .map(|(path, e)| (e.trigger_id.clone(), format!("{} {path}", e.method)))
+            .collect()
+    }
+
+    fn of_workflow(trigger: &str, path: &str, method: &str) -> WebhookEntry {
+        WebhookEntry {
+            trigger_id: trigger.into(),
+            workflow_id: "wf".into(),
+            method: method.into(),
+            ..entry(path)
+        }
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn webhooks_of_one_workflow_trade_paths_without_a_gap() {
+        for order in [["a", "b", "c"], ["c", "b", "a"], ["b", "a", "c"]] {
+            let r = WebhookRouter::new();
+            for (trigger, path) in [("a", "one"), ("b", "two"), ("c", "three")] {
+                r.upsert(of_workflow(trigger, path, "GET"), &BTreeMap::new())
+                    .unwrap();
+            }
+            let routes = map(&[("a", "/Two/"), ("b", "three"), ("c", "one")]);
+            for (done, trigger) in order.iter().enumerate() {
+                let new = of_workflow(trigger, &routes[*trigger], "POST");
+                r.upsert(new, &routes).unwrap();
+                assert_eq!(r.entry_count(), 3);
+                // All of them moved with the first; each brings its own settings.
+                let paths = map(&[("a", "two"), ("b", "three"), ("c", "one")]);
+                let expected = paths
+                    .into_iter()
+                    .map(|(id, path)| {
+                        let method = if order[..=done].contains(&id.as_str()) {
+                            "POST"
+                        } else {
+                            "GET"
+                        };
+                        (id, format!("{method} {path}"))
+                    })
+                    .collect();
+                assert_eq!(served(&r), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_trade_that_cannot_be_finished_moves_nothing() {
+        let r = WebhookRouter::new();
+        r.upsert(entry("taken"), &BTreeMap::new()).unwrap();
+        r.upsert(of_workflow("a", "one", "GET"), &BTreeMap::new())
+            .unwrap();
+        r.upsert(of_workflow("b", "two", "GET"), &BTreeMap::new())
+            .unwrap();
+        let before = served(&r);
+        for b in ["taken", "two", ""] {
+            let routes = map(&[("a", "two"), ("b", b)]);
+            let err = r
+                .upsert(of_workflow("a", "two", "POST"), &routes)
+                .unwrap_err();
+            assert!(err.contains("already registered"), "{err}");
+            assert_eq!(served(&r), before);
+        }
+        // Another workflow cannot be asked to make room.
+        let routes = map(&[("a", "taken"), ("trg_taken", "elsewhere")]);
+        assert!(r
+            .upsert(of_workflow("a", "taken", "POST"), &routes)
+            .is_err());
+        assert_eq!(served(&r), before);
     }
 
     #[test]
     fn unregister_removes_every_path_of_the_trigger() {
         let r = WebhookRouter::new();
-        r.upsert(entry("a")).unwrap();
+        r.upsert(entry("a"), &BTreeMap::new()).unwrap();
         // A stale second path for the same trigger (as a pre-fix rename left).
         let mut stale = entry("a");
         stale.path = "b".into();
         r.inner.entries.write().insert("b".into(), stale);
-        r.upsert(entry("unrelated")).unwrap();
+        r.upsert(entry("unrelated"), &BTreeMap::new()).unwrap();
         r.unregister("wf_a", "trg_a");
         assert_eq!(r.entry_count(), 1);
         assert!(r.inner.entries.read().contains_key("unrelated"));
@@ -1335,7 +1444,7 @@ mod tests {
     #[test]
     fn unregister_is_idempotent() {
         let r = WebhookRouter::new();
-        r.upsert(entry("foo")).unwrap();
+        r.upsert(entry("foo"), &BTreeMap::new()).unwrap();
         r.unregister("wf_foo", "trg_foo");
         r.unregister("wf_foo", "trg_foo"); // second call is a no-op
         assert_eq!(r.entry_count(), 0);
@@ -1347,9 +1456,12 @@ mod tests {
         let source = entry("source");
         let mut copy = entry("source");
         copy.workflow_id = "wf_copy".into();
-        r.upsert(source).unwrap();
+        r.upsert(source, &BTreeMap::new()).unwrap();
 
-        assert!(r.upsert(copy).unwrap_err().contains("already registered"));
+        assert!(r
+            .upsert(copy, &BTreeMap::new())
+            .unwrap_err()
+            .contains("already registered"));
         r.unregister("wf_copy", "trg_source");
         assert_eq!(r.entry_count(), 1);
         assert_eq!(
@@ -1367,7 +1479,7 @@ mod tests {
         let r = WebhookRouter::new();
         let mut e = entry("");
         e.trigger_id = "trg_empty".into();
-        let err = r.upsert(e).unwrap_err();
+        let err = r.upsert(e, &BTreeMap::new()).unwrap_err();
         assert!(err.contains("empty"));
     }
 
@@ -1389,7 +1501,7 @@ mod tests {
     #[tokio::test]
     async fn end_to_end_post_emits_a_trigger_event() {
         let router = WebhookRouter::new();
-        router.upsert(entry("hello")).unwrap();
+        router.upsert(entry("hello"), &BTreeMap::new()).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
         let bound = router.start(recorder.clone(), 0).await.unwrap();
 
@@ -1423,10 +1535,10 @@ mod tests {
     #[tokio::test]
     async fn a_delivery_id_keys_the_occurrence_and_its_absence_keys_nothing() {
         let router = WebhookRouter::new();
-        router.upsert(entry("plain")).unwrap();
+        router.upsert(entry("plain"), &BTreeMap::new()).unwrap();
         let mut github = entry("github");
         github.delivery_id_header = Some("X-GitHub-Delivery".into());
-        router.upsert(github).unwrap();
+        router.upsert(github, &BTreeMap::new()).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
         let bound = router.start(recorder.clone(), 0).await.unwrap();
         let client = http_client();
@@ -1487,7 +1599,7 @@ mod tests {
         let mut e = entry("dyn");
         e.await_response = true;
         e.response_timeout_ms = 5_000;
-        router.upsert(e).unwrap();
+        router.upsert(e, &BTreeMap::new()).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
         let bound = router.start(recorder.clone(), 0).await.unwrap();
 
@@ -1534,7 +1646,7 @@ mod tests {
     async fn post_awaiting(e: WebhookEntry, reply: Option<DynamicResponse>) -> reqwest::Response {
         let router = WebhookRouter::new();
         let url_path = e.path.clone();
-        router.upsert(e).unwrap();
+        router.upsert(e, &BTreeMap::new()).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
         let bound = router.start(recorder.clone(), 0).await.unwrap();
         let post = tokio::spawn(async move {
@@ -1637,7 +1749,7 @@ mod tests {
         let router = WebhookRouter::new();
         let mut e = entry("refused");
         e.await_response = true;
-        router.upsert(e).unwrap();
+        router.upsert(e, &BTreeMap::new()).unwrap();
         let emitter = acking(
             &router,
             AdmissionAnswer::Refuse(
@@ -1667,7 +1779,7 @@ mod tests {
     #[tokio::test]
     async fn an_unconfirmed_admission_is_a_503_with_retry_after() {
         let router = WebhookRouter::new();
-        router.upsert(entry("silent")).unwrap();
+        router.upsert(entry("silent"), &BTreeMap::new()).unwrap();
         let emitter = acking(&router, AdmissionAnswer::Silent);
         let app_state = Arc::new(WebhookAppState {
             entries: router.inner.entries.clone(),
@@ -1704,10 +1816,10 @@ mod tests {
         let router = WebhookRouter::new();
         let mut authored = entry("authored");
         authored.response_body = Some("thanks".into());
-        router.upsert(authored).unwrap();
+        router.upsert(authored, &BTreeMap::new()).unwrap();
         let mut empty = entry("empty");
         empty.response_status = 204;
-        router.upsert(empty).unwrap();
+        router.upsert(empty, &BTreeMap::new()).unwrap();
         let bound = router
             .start(acking(&router, AdmissionAnswer::Run("run_9")), 0)
             .await
@@ -1787,7 +1899,7 @@ mod tests {
 
         // The next process starts while this one still holds the port.
         let second = WebhookRouter::new();
-        second.upsert(entry("hello")).unwrap();
+        second.upsert(entry("hello"), &BTreeMap::new()).unwrap();
         let launching =
             tokio::spawn(second.launch(Arc::new(RecordingEmitter::default()), port_file));
         let asked = tokio::spawn({
@@ -1835,7 +1947,7 @@ mod tests {
     #[tokio::test]
     async fn no_address_is_waited_for_when_nothing_listens() {
         let router = WebhookRouter::new();
-        router.upsert(entry("hello")).unwrap();
+        router.upsert(entry("hello"), &BTreeMap::new()).unwrap();
         let asked = tokio::time::timeout(
             Duration::from_secs(1),
             router.url_for_trigger("wf_hello", "trg_hello"),
@@ -1989,7 +2101,7 @@ mod tests {
         let router = WebhookRouter::new();
         let mut e = entry("signed");
         e.hmac_secret = Some("shh".into());
-        router.upsert(e).unwrap();
+        router.upsert(e, &BTreeMap::new()).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
         let bound = router.start(recorder.clone(), 0).await.unwrap();
 
@@ -2023,7 +2135,7 @@ mod tests {
         let router = WebhookRouter::new();
         let mut e = entry("must-sign");
         e.hmac_secret = Some("shh".into());
-        router.upsert(e).unwrap();
+        router.upsert(e, &BTreeMap::new()).unwrap();
         let recorder = Arc::new(RecordingEmitter::default());
         let bound = router.start(recorder.clone(), 0).await.unwrap();
 
@@ -2043,7 +2155,7 @@ mod tests {
     #[tokio::test]
     async fn oversize_body_is_rejected() {
         let router = WebhookRouter::new();
-        router.upsert(entry("big")).unwrap();
+        router.upsert(entry("big"), &BTreeMap::new()).unwrap();
         let recorder = Arc::new(RecordingEmitter::default());
         let bound = router.start(recorder.clone(), 0).await.unwrap();
 
@@ -2090,7 +2202,7 @@ mod tests {
     #[tokio::test]
     async fn disallowed_method_returns_405() {
         let router = WebhookRouter::new();
-        router.upsert(entry("only-post")).unwrap();
+        router.upsert(entry("only-post"), &BTreeMap::new()).unwrap();
         let recorder = Arc::new(RecordingEmitter::default());
         let bound = router.start(recorder, 0).await.unwrap();
         let resp = http_client()

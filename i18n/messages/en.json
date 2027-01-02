@@ -78809,7 +78809,6 @@
       "formKeyMissing": "This form types a key that is not entered yet ({slots}). Enter it below the fields.",
       "graphCycle": "Part of a cycle ({nodes}). Back-edges never re-execute — move the nodes that should repeat inside a Loop container instead.",
       "httpKeyMissing": "This HTTP request signs in, but has no key. Enter one under Authentication.",
-      "joinPolicyInLoop": "Join policy \"{policy}\" is ignored inside a loop body — loop subgraphs always wait for ALL branches. Move the join to the top level for any/race semantics.",
       "kindReplaced": "This node ({kind}) was removed in {removedIn} and can no longer run. Re-author this step with {replacedBy}.",
       "kindRetired": "This node ({kind}) was removed in {removedIn} and can no longer run. {hasCompatPlugin, select, yes {Re-author this step, or install the compatibility plugin that provides it.} other {Re-author this step.}}",
       "missingParent": "Belongs to a container ({parentId}) that no longer exists.",
@@ -80799,9 +80798,8 @@
           "label": "Parallel iterations"
         },
         "maxIterations": {
-          "hint": "Hard cap; guards against runaway loops.",
-          "label": "Max iterations",
-          "placeholder": "1000"
+          "hint": "The loop stops after this many rounds, and its output says so: endedBy is then max-iterations.",
+          "label": "Max iterations"
         },
         "mode": {
           "forEach": "For each item",

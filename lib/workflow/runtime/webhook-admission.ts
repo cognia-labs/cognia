@@ -103,6 +103,7 @@ function rejectionStatus(code: string): number {
     case "input-schema-violation":
       return 422
     case "workflow-concurrency-limit":
+    case "workflow-queue-full":
     // What the router answers for a webhook it already registered as paused.
     case WORKFLOW_TRIGGER_PAUSED_CODE:
       return 503

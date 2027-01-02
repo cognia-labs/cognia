@@ -76,6 +76,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
       "Fires when another workflow's run finishes (succeeded or failed), receiving its output as the trigger payload. Chain-depth guarded; a workflow can never trigger itself.",
     iconName: "Workflow",
     keywords: ["workflow", "chain", "completed", "finished", "pipeline", "then", "after"],
+    workflowRef: { id: "workflowId" },
   },
   "trigger.issue.event": {
     label: "On issue event",
@@ -2612,6 +2613,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
     description: "Invokes another workflow as a step.",
     iconName: "Workflow",
     keywords: ["subworkflow", "invoke", "nested"],
+    workflowRef: { id: "workflowId" },
   },
   "flow.catch": {
     label: "Catch failure",
@@ -2658,6 +2660,11 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
       "Run an eval dataset against a chat / team / workflow target and output pass rates.",
     iconName: "ClipboardCheck",
     keywords: ["eval", "evaluate", "dataset", "score", "benchmark", "quality", "test"],
+    workflowRef: {
+      id: "workflowId",
+      version: "versionId",
+      when: { param: "targetKind", is: "workflow" },
+    },
   },
   "eval.gate": {
     label: "Eval gate",

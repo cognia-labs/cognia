@@ -21,6 +21,7 @@ import {
   registerPluginTrigger,
   setTriggerMuted,
   startPluginTriggerInstance,
+  PLUGIN_TRIGGER_STOP_TIMEOUT_MS,
   subscribePluginTriggerRegistry,
   subscribeTriggerMuteChanges,
   unregisterPluginTrigger,
@@ -57,6 +58,7 @@ const startCtx: PluginTriggerStartContext = {
   workflowId: "wf-1",
   triggerId: "root-1",
   params: {},
+  signal: new AbortController().signal,
 } as unknown as PluginTriggerStartContext
 
 beforeEach(() => {
@@ -244,8 +246,9 @@ describe("startPluginTriggerInstance", () => {
     const reg = makeRegistration({ def: makeDef({ start: startSpy }) })
     registerPluginTrigger(reg)
     const first = startPluginTriggerInstance("trigger.foo.bar", 1, startCtx)
+    await new Promise((resolve) => setTimeout(resolve, 0))
     const second = startPluginTriggerInstance("trigger.foo.bar", 1, startCtx)
-    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
     const firstStop = jest.fn(async () => undefined)
     const secondStop = jest.fn(async () => undefined)
 
@@ -257,6 +260,71 @@ describe("startPluginTriggerInstance", () => {
     expect(firstStop).toHaveBeenCalledTimes(1)
     expect(secondStop).not.toHaveBeenCalled()
     expect(reg.instances.get("wf-1::root-1")).toBe(live)
+  })
+
+  it("starts the next source once the last one stopped, or had its time to (W29)", async () => {
+    jest.useFakeTimers()
+    try {
+      const order: string[] = []
+      let finishFirst!: () => void
+      const stops = [
+        () => new Promise<void>((resolve) => (finishFirst = resolve)),
+        () => new Promise<void>(() => undefined),
+        () => undefined,
+      ]
+      const startSpy = jest.fn(async () => {
+        const index = startSpy.mock.calls.length - 1
+        order.push(`start ${index}`)
+        return {
+          stop: () => {
+            order.push(`stop ${index}`)
+            return stops[index]()
+          },
+        }
+      })
+      const reg = makeRegistration({ def: makeDef({ start: startSpy }) })
+      registerPluginTrigger(reg)
+      const first = await startPluginTriggerInstance("trigger.foo.bar", 1, startCtx)
+
+      const second = startPluginTriggerInstance("trigger.foo.bar", 1, startCtx)
+      // A source that is stopping does not pass for a live one.
+      expect(reg.instances.size).toBe(0)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(order).toEqual(["start 0", "stop 0"])
+      finishFirst()
+      await second
+      expect(order).toEqual(["start 0", "stop 0", "start 1"])
+      await expect(first!.stop()).resolves.toBeUndefined()
+
+      const live = reg.instances.get("wf-1::root-1")!
+      const hung = expect(live.stop()).rejects.toThrow("longer than 10 s")
+      const third = startPluginTriggerInstance("trigger.foo.bar", 1, startCtx)
+      await jest.advanceTimersByTimeAsync(PLUGIN_TRIGGER_STOP_TIMEOUT_MS)
+      await hung
+      expect(reg.instances.get("wf-1::root-1")).toBe(await third)
+      expect(order.slice(3)).toEqual(["stop 1", "start 2"])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("ends the source whose start was called off, whenever that happens", async () => {
+    for (const when of ["before it is up", "after it is up"]) {
+      const controller = new AbortController()
+      const stop = jest.fn()
+      const startSpy = jest.fn(async () => {
+        if (when === "before it is up") controller.abort()
+        return { stop }
+      })
+      const reg = makeRegistration({ def: makeDef({ start: startSpy }) })
+      registerPluginTrigger(reg)
+      const ctx = { ...startCtx, signal: controller.signal }
+      await startPluginTriggerInstance("trigger.foo.bar", 1, ctx)
+      controller.abort()
+      await Promise.resolve()
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(reg.instances.size).toBe(0)
+    }
   })
 
   it("stops an in-flight source when its registration is removed", async () => {

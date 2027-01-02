@@ -20,6 +20,7 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import { recordTriggerAuditEntry } from "@/lib/chat/trigger-audit-ring"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
+import { isWorkflowFullCode } from "@/lib/workflow/runtime/run-admission"
 import {
   getPluginTrigger,
   isTriggerMuted,
@@ -39,10 +40,19 @@ export interface DispatchPluginTriggerInput {
   triggerId?: string
   /** The event's identity at its source; a repeat joins the first event's run. */
   eventId?: string
+  /** Lives as long as the source that emits. What a stopped one sends starts nothing. */
+  signal?: AbortSignal
 }
 
 /** Runtime state the user chose or has yet to choose; nothing for the author to fix. */
-const EXPECTED_REJECTIONS: ReadonlySet<PluginTriggerRejection> = new Set(["muted", "paused"])
+const EXPECTED_REJECTIONS: ReadonlySet<PluginTriggerRejection> = new Set([
+  "muted",
+  "paused",
+  "stopped",
+])
+
+/** The source was stopped while its event was on the way. */
+class SourceStoppedError extends Error {}
 
 /** Never rejects: each way an event can be declined is a `reason`. */
 export async function dispatchPluginTrigger(
@@ -68,7 +78,11 @@ export async function dispatchPluginTrigger(
     return { accepted: false, reason }
   }
 
+  const rejectStopped = () =>
+    reject("stopped", `The source of ${kind} for workflow ${workflowId} was stopped`)
+
   try {
+    if (input.signal?.aborted) return rejectStopped()
     if (isTriggerMuted(pluginId, kind, workflowId)) {
       return reject("muted", `Plugin trigger ${kind} is muted for workflow ${workflowId}`)
     }
@@ -120,6 +134,15 @@ export async function dispatchPluginTrigger(
           ...(input.eventId ? { occurrenceKey: input.eventId } : {}),
         },
         {
+          // The last word is with the transaction that admits the run: the node
+          // may have got other params, and another source, since.
+          admissionCheck: async () => {
+            const assertLive = () => {
+              if (input.signal?.aborted) throw new SourceStoppedError()
+            }
+            assertLive()
+            return assertLive
+          },
           onAdmitted: (receipt) => {
             accepted = true
             recordTriggerAuditEntry({ ...audit, status: "dispatched" })
@@ -143,6 +166,7 @@ export async function dispatchPluginTrigger(
         (error) => {
           // After acceptance the run row carries its own failure.
           if (accepted) return
+          if (error instanceof SourceStoppedError) return resolve(rejectStopped())
           resolve(
             reject(
               isAtCapacity(error) ? "at-capacity" : "dispatch-failed",
@@ -163,6 +187,5 @@ export async function dispatchPluginTrigger(
 }
 
 function isAtCapacity(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return code === "workflow-concurrency-limit" || code === "workflow-queue-full"
+  return isWorkflowFullCode((error as { code?: unknown } | null)?.code)
 }

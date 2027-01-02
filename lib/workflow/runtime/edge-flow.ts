@@ -24,8 +24,9 @@ export interface EdgeFlow {
    * Leave the routes a completed step does not follow, and skip every step
    * that makes unreachable. Call it before awaiting anything once the step
    * counts as completed, or a step may start on a route that was not taken.
+   * `kept` names a step that runs whatever led to it.
    */
-  complete(node: WorkflowNode, routing: StepRouting): void
+  complete(node: WorkflowNode, routing: StepRouting, kept?: string): void
   /** Leave every route out of steps the caller has just skipped. */
   leave(stepIds: readonly string[]): void
 }
@@ -34,14 +35,17 @@ export function createEdgeFlow(
   graph: WorkflowGraphIndex,
   skipped: ReadonlySet<string>,
   /** Adds the step to `skipped`; false when it already settled. */
-  skip: (stepId: string) => boolean
+  skip: (stepId: string) => boolean,
+  /** Skipped steps an earlier result stands in for: they lead on as if they had run. */
+  reused: ReadonlySet<string> = new Set()
 ): EdgeFlow {
   const abandoned = new Set<WorkflowEdge>()
 
   const incoming = (stepId: string) => graph.incomingEdgesByNode.get(stepId) ?? []
   const outgoing = (stepId: string) => graph.outgoingEdgesByNode.get(stepId) ?? []
   const isAbandoned = (edge: WorkflowEdge) => abandoned.has(edge)
-  const isLive = (edge: WorkflowEdge) => !abandoned.has(edge) && !skipped.has(edge.source)
+  const isLive = (edge: WorkflowEdge) =>
+    !abandoned.has(edge) && (!skipped.has(edge.source) || reused.has(edge.source))
 
   function abandon(untaken: readonly WorkflowEdge[]): void {
     const pending = [...untaken]
@@ -59,8 +63,12 @@ export function createEdgeFlow(
     outgoing,
     isLive,
     isAbandoned,
-    complete: (node, routing) =>
-      abandon(outgoing(node.id).filter((edge) => !completionFollowsEdge(node, edge, routing))),
+    complete: (node, routing, kept) =>
+      abandon(
+        outgoing(node.id).filter(
+          (edge) => edge.target !== kept && !completionFollowsEdge(node, edge, routing)
+        )
+      ),
     leave: (stepIds) => abandon(stepIds.flatMap((stepId) => outgoing(stepId))),
   }
 }

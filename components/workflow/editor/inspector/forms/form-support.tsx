@@ -39,6 +39,7 @@ import { ConditionBuilder } from "./shared/condition-builder"
 import type { WorkflowConditionGroup } from "@/types/workflow/conditions"
 import { useInspectorExpressionCtx } from "./shared/inspector-context"
 import { PLAN_STATUS_VALUES } from "@/lib/workflow/nodes/params-schemas"
+import { defaultLoopRounds } from "@/lib/workflow/nodes/shared/loop-limits"
 import { StepKeyField } from "./step-key-field"
 import { llmRequestUrl } from "@/lib/ai/llm-request-url"
 import { httpOrigin } from "@/lib/credentials/http-credential"
@@ -1071,7 +1072,7 @@ export function LoopContainerForm({ params, onChange }: { params: Params; onChan
               patchParam(params, "maxIterations", Number.isFinite(n) && n > 0 ? n : undefined)
             )
           }}
-          placeholder={t("maxIterations.placeholder")}
+          placeholder={String(defaultLoopRounds(mode))}
         />
       </Field>
       <Field

@@ -60,23 +60,30 @@ import {
   resultWithoutRunning,
   runStep,
   stepExecutionMetaOf,
+  stoppedWithRun,
   type StepExecution,
 } from "./step-executor"
 import { applyNodeRiskGate } from "./risk-gate"
 import { getGlobalRunGate } from "./run-concurrency-gate"
 import { createEdgeFlow } from "./edge-flow"
 import { outdatedObservations } from "./observations"
+import { isJoinCancel, JoinCancelError } from "./branch-scope"
+import { createFirstArrivalJoins } from "./first-arrival-joins"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import { handleNodeFailure, isErrorEdge } from "./node-failure"
-import { endsRun } from "./run-stop"
+import {
+  endsRun,
+  graverFailure,
+  isRepeatableFailure,
+  RunStoppedError,
+  StepOutcomeUnknownError,
+  StepRecordError,
+} from "./run-stop"
 import { createWorkflowGraphIndex, type WorkflowGraphIndex } from "./topo-sort"
+import { defaultLoopRounds, MAX_LOOP_ROUNDS } from "@/lib/workflow/nodes/shared/loop-limits"
 
-/** Hard ceiling on iterations regardless of params (runaway-while backstop). */
-const LOOP_HARD_CAP = 100_000
-/** Default `maxIterations` for while mode when the author didn't set one. */
-const DEFAULT_WHILE_MAX = 1_000
 /** Body steps that wait for something else instead of working. */
 const WAITING_KINDS: ReadonlySet<string> = new Set([
   "flow.loop",
@@ -103,6 +110,8 @@ export interface RunLoopContainerInput {
   nodesOutputs?: Record<string, unknown>
   runId: string
   signal: AbortSignal
+  /** See `RunStepInput.haltSignal`. */
+  haltSignal?: AbortSignal
   cache: IdempotencyCache
   retryPolicy: WorkflowRetryPolicy
   secretResolver: SecretResolver
@@ -124,12 +133,23 @@ export interface RunLoopContainerInput {
   approvedApprovalIds: ReadonlySet<string>
   /** Which run, attempt and enclosing rounds the body's node hooks report. */
   hookRun: Omit<WorkflowHookRun, "source" | "outcome">
+  /** A dropped step may have done work that the run must not do again. */
+  onUnrepeatable?: () => void
 }
+
+/**
+ * Why the loop ran no more rounds: it was done, its limit cut it short, a
+ * `flow.break` left it, or a failed item did (`onItemError: "break"`).
+ */
+export type LoopEnd = "completed" | "max-iterations" | "break" | "item-error"
 
 export interface LoopContainerExecution {
   output: {
     items: unknown[]
     count: number
+    endedBy: LoopEnd
+    /** Rounds the source or `times` asked for; absent for `while`, where nobody knows. */
+    total?: number
     staticData: Record<string, unknown>
     /** Present when a non-failing item-error policy collected failures. */
     errors?: LoopItemError[]
@@ -157,7 +177,7 @@ export async function runLoopContainer(
 
   const settled = await resultWithoutRunning({ ...input, cacheKey: loopId })
   if (settled) return settled as LoopContainerExecution
-  if (signal.aborted) throw new Error("Workflow run aborted")
+  if (signal.aborted) throw new RunStoppedError()
 
   const children = [...createGraphScope(workflow.nodes).bodyOf(loopId)]
   const childIds = new Set(children.map((n) => n.id))
@@ -189,12 +209,10 @@ export async function runLoopContainer(
     )
   )
   const maxIterations = Math.min(
-    LOOP_HARD_CAP,
+    MAX_LOOP_ROUNDS,
     typeof rawParams.maxIterations === "number" && rawParams.maxIterations > 0
       ? Math.floor(rawParams.maxIterations)
-      : mode === "while"
-        ? DEFAULT_WHILE_MAX
-        : LOOP_HARD_CAP
+      : defaultLoopRounds(mode)
   )
   // while only: "post" = do-while (body runs before the first check).
   const conditionTiming = mode === "while" ? (rawParams.conditionTiming ?? "pre") : "pre"
@@ -206,6 +224,8 @@ export async function runLoopContainer(
   // Container-level backstop for errors the child's own handling didn't absorb.
   const onItemError = rawParams.onItemError ?? "fail"
   const errorsByIndex = new Map<number, LoopItemError>()
+  /** An item failed for the whole run: no other item starts anything more. */
+  let runEnds = false
   /** A failed item stops the loop from the moment it fails, not once that is recorded. */
   const brokenByItem = () => onItemError === "break" && errorsByIndex.size > 0
 
@@ -261,6 +281,7 @@ export async function runLoopContainer(
       staticData,
       itemPolicy: onItemError !== "fail",
       replayOnly: settledFailure !== undefined,
+      runEnds: () => runEnds,
     })
     if (settledFailure) throw new Error(settledFailure.error)
 
@@ -310,7 +331,8 @@ export async function runLoopContainer(
     } catch (err) {
       // An abort and a failure of the run are never the item's: no policy of
       // the loop may absorb them.
-      if (onItemError === "fail" || signal.aborted || endsRun(err)) throw err
+      if (endsRun(err)) runEnds = true
+      if (onItemError === "fail" || signal.aborted || runEnds) throw err
       const failure = recorded ?? {
         index,
         ...(item !== undefined ? { item } : {}),
@@ -335,6 +357,10 @@ export async function runLoopContainer(
 
   const items: unknown[] = []
   let count = 0
+  let endedBy: LoopEnd = "completed"
+  let asked: number | undefined
+  const leftBy = (round: IterationResult): LoopEnd | undefined =>
+    round.brokeLoop ? "break" : round.brokeByPolicy ? "item-error" : undefined
 
   if (mode === "while") {
     // Sequential by definition — each round's condition depends on the last.
@@ -343,14 +369,21 @@ export async function runLoopContainer(
     // author never inverts the predicate when switching timing.
     const checkCondition = () =>
       isLoopTruthy(resolveExpression(rawParams.whileExpression ?? "", scopeBase))
-    for (let i = 0; i < maxIterations; i++) {
-      if (signal.aborted) throw new Error("Workflow run aborted")
-      if (conditionTiming === "pre" && !checkCondition()) break
+    for (let i = 0; ; i++) {
+      if (signal.aborted) throw new RunStoppedError()
+      if ((conditionTiming === "pre" || i > 0) && !checkCondition()) break
+      if (i >= maxIterations) {
+        endedBy = "max-iterations"
+        break
+      }
       const r = await runIterationGuarded(i, undefined, null)
       count += 1
       if (r.contributed) items.push(r.item)
-      if (r.brokeLoop || r.brokeByPolicy) break
-      if (conditionTiming === "post" && !checkCondition()) break
+      const left = leftBy(r)
+      if (left) {
+        endedBy = left
+        break
+      }
     }
   } else {
     // forEach / times — bounded collection known up front.
@@ -363,15 +396,18 @@ export async function runLoopContainer(
         )
       }
       source = resolved
+      asked = source.length
     } else {
       const resolved = resolveDeep(rawParams.times ?? 0, scopeBase)
       const n = typeof resolved === "number" ? resolved : Number(resolved)
       if (!Number.isFinite(n) || n < 0) {
         throw nonRetryable(`flow.loop: times did not resolve to a non-negative number`)
       }
+      asked = Math.floor(n)
       source = Array.from({ length: Math.min(Math.floor(n), maxIterations) }, (_, i) => i)
     }
     if (source.length > maxIterations) source = source.slice(0, maxIterations)
+    if (asked > maxIterations) endedBy = "max-iterations"
     const total = source.length
 
     /**
@@ -387,7 +423,7 @@ export async function runLoopContainer(
     ): Promise<{ broke: boolean }> => {
       if (iterationConcurrency <= 1) {
         for (let i = start; i < end; i++) {
-          if (signal.aborted) throw new Error("Workflow run aborted")
+          if (signal.aborted) throw new RunStoppedError()
           const r = await runIterationGuarded(
             i,
             mode === "forEach" ? source[i] : undefined,
@@ -396,7 +432,11 @@ export async function runLoopContainer(
           )
           count += 1
           if (r.contributed) items[i] = r.item
-          if (r.brokeLoop || r.brokeByPolicy) return { broke: true }
+          const left = leftBy(r)
+          if (left) {
+            endedBy = left
+            return { broke: true }
+          }
         }
         return { broke: false }
       }
@@ -404,30 +444,34 @@ export async function runLoopContainer(
       // iterations drain before the window reports back.
       let next = start
       let broke = false
-      let firstError: unknown
+      let failure: unknown
       const inflight = new Map<number, Promise<void>>()
       const launch = (i: number) => {
         const p = runIterationGuarded(i, mode === "forEach" ? source[i] : undefined, total, batch)
           .then((r) => {
             count += 1
             if (r.contributed) items[i] = r.item
-            if (r.brokeLoop || r.brokeByPolicy) broke = true
+            const left = leftBy(r)
+            if (!left) return
+            // Whatever order the rounds end in, a failed item is what to report.
+            if (!broke || left === "item-error") endedBy = left
+            broke = true
           })
           .catch((err) => {
-            if (!firstError) firstError = err
+            failure = graverFailure(failure, err)
           })
           .finally(() => {
             inflight.delete(i)
           })
         inflight.set(i, p)
       }
-      while ((next < end && !broke && !firstError) || inflight.size > 0) {
-        if (signal.aborted && inflight.size === 0) throw new Error("Workflow run aborted")
+      while ((next < end && !broke && !failure) || inflight.size > 0) {
+        if (signal.aborted && inflight.size === 0) break
         while (
           next < end &&
           !broke &&
           !brokenByItem() &&
-          !firstError &&
+          !failure &&
           !signal.aborted &&
           inflight.size < iterationConcurrency
         ) {
@@ -436,8 +480,8 @@ export async function runLoopContainer(
         if (inflight.size === 0) break
         await Promise.race(inflight.values())
       }
-      if (firstError) throw firstError
-      if (signal.aborted) throw new Error("Workflow run aborted")
+      if (failure) throw failure
+      if (signal.aborted) throw new RunStoppedError()
       return { broke }
     }
 
@@ -447,7 +491,7 @@ export async function runLoopContainer(
       const end = batchSize > 0 ? Math.min(total, start + batchSize) : total
       const { broke } = await runWindow(start, end, { batchIndex: b, batchCount })
       if (broke) break
-      if (signal.aborted) throw new Error("Workflow run aborted")
+      if (signal.aborted) throw new RunStoppedError()
     }
   }
 
@@ -459,8 +503,19 @@ export async function runLoopContainer(
   const output: LoopContainerExecution["output"] = {
     items: compact,
     count,
+    endedBy,
+    ...(asked !== undefined ? { total: asked } : {}),
     staticData: { ...staticData },
     ...(errors.length > 0 ? { errors } : {}),
+  }
+  if (endedBy === "max-iterations") {
+    await logger.log(
+      "warn",
+      `Loop ${loopId} stopped at its limit of ${maxIterations} rounds`,
+      { limit: maxIterations, ...(asked !== undefined ? { total: asked } : {}) },
+      loopId,
+      containerExecution
+    )
   }
   cache.set(loopId, output)
   // A nested container runs under its outer iteration's prefix; record the
@@ -495,6 +550,8 @@ interface RunSubgraphInput extends RunLoopContainerInput {
   itemPolicy: boolean
   /** Replay what the round completed before it failed, and start nothing new. */
   replayOnly: boolean
+  /** Whether another round failed for the whole run, so that nothing new may start. */
+  runEnds: () => boolean
 }
 
 interface SubgraphResult {
@@ -518,7 +575,8 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   const inflight = new Map<string, Promise<void>>()
   const joinWaits = createJoinWaits()
   let loopSignal: "break" | "continue" | null = null
-  let firstError: unknown
+  let failure: unknown
+  const fail = (err: unknown) => (failure = graverFailure(failure, err, input.itemPolicy))
   // Approvals this iteration's own body approved, on top of the enclosing
   // scope's. Never shared across iterations: each item is approved on its own.
   const approvedApprovals = new Set(input.approvedApprovalIds)
@@ -534,10 +592,25 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     has: (id: string) => input.cache.has(keyOf(id)),
     routing: (id: string) => input.cache.routing(keyOf(id)),
   }
+  // So a race join can stop the steps of one branch only.
+  const controllers = new Map<string, AbortController>()
+  const joins = createFirstArrivalJoins({
+    nodeById: bodyGraph.nodeById,
+    edges: [...bodyGraph.outgoingEdgesByNode.values()].flat(),
+    edgeFlow,
+    completed,
+    skipped,
+    drop: (id, joinId) => {
+      skipped.add(id)
+      controllers.get(id)?.abort(new JoinCancelError(joinId))
+    },
+    completionOrder: (id) => input.cache.completionOrder(keyOf(id)),
+  })
+  joins.restore(children.map((child) => child.id))
   const leftLoop = children.some((child) => loopSignalOf(input.cache.get(keyOf(child.id))))
   if (!input.replayOnly && !leftLoop && children.some((child) => recorded.has(child.id))) {
     const level = { steps: children, graph: bodyGraph, allNodes: input.workflow.nodes }
-    for (const id of outdatedObservations(level, recorded)) input.cache.forget(keyOf(id))
+    for (const id of outdatedObservations(level, recorded, skipped)) input.cache.forget(keyOf(id))
   }
 
   /** Steps leading into `id` that have neither run nor been skipped yet. */
@@ -551,22 +624,22 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   ]
   const isReady = (id: string): boolean => {
     if (completed.has(id) || skipped.has(id) || inflight.has(id)) return false
-    if (firstError || loopSignal) return false
+    if (failure || loopSignal || input.signal.aborted || input.runEnds()) return false
     if (
       input.replayOnly &&
       !input.cache.has(iterationCacheKey(loopId, iterationIndex, id)) &&
       !bodyGraph.nodeById.get(id)?.data.disabled
     )
       return false
+    if (joins.takesFirst(id) && joins.arrivedAt(id) !== undefined) return true
     return joinWaits.expired(id) || awaited(id).length === 0
   }
   const startJoinWaits = (): void => {
     for (const child of children) {
       const timeoutMs = joinTimeoutMs(child)
       if (!timeoutMs || completed.has(child.id) || skipped.has(child.id)) continue
-      if (edgeFlow.incoming(child.id).some((e) => completed.has(e.source) && edgeFlow.isLive(e))) {
-        joinWaits.start(child.id, timeoutMs)
-      }
+      if (joins.takesFirst(child.id) || joins.arrivedAt(child.id) === undefined) continue
+      joinWaits.start(child.id, timeoutMs)
     }
   }
 
@@ -618,6 +691,12 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       : undefined
     const memoKey = iterationCacheKey(loopId, iterationIndex, child.id)
     const replayed = input.cache.has(memoKey)
+    const controller = new AbortController()
+    const { signal } = controller
+    const onStop = () => controller.abort(input.signal.reason)
+    if (input.signal.aborted) onStop()
+    else input.signal.addEventListener("abort", onStop, { once: true })
+    controllers.set(child.id, controller)
     let release: (() => void) | undefined
     reportStart(child, replayed)
     try {
@@ -643,13 +722,14 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
           ...(input.triggeredBy ? { triggeredBy: input.triggeredBy } : {}),
           approvedApprovalIds: approvedApprovals,
           stepKey: input.cache.keyFor(memoKey),
-          signal: input.signal,
+          signal,
         })
       }
-      if (!WAITING_KINDS.has(child.type)) release = await gate.acquire(input.signal)
+      if (!WAITING_KINDS.has(child.type)) release = await gate.acquire(signal)
       const result: StepExecution = nestedCache
         ? await runLoopContainer({
             ...input,
+            signal,
             node: child,
             upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
             inputs,
@@ -666,7 +746,8 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
             inputs,
             nodesOutputs: { ...input.nodesOutputs, ...outputs },
             runId: input.runId,
-            signal: input.signal,
+            signal,
+            ...(input.haltSignal ? { haltSignal: input.haltSignal } : {}),
             cache: input.cache,
             retryPolicy: input.retryPolicy,
             secretResolver: input.secretResolver,
@@ -685,6 +766,8 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
           })
       if (result.route !== "halt") outputs[child.id] = result.output
       completed.add(child.id)
+      // A race may have dropped the step just as it finished.
+      skipped.delete(child.id)
       reportComplete(child, result)
       if (child.type === "action.approval.request" && isApproved(result.decision)) {
         approvedApprovals.add(child.id)
@@ -692,6 +775,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       // Same routing as the top level: a replayed handled failure routes as it
       // did when it happened.
       edgeFlow.complete(child, result)
+      joins.decide(child.id)
       if (result.route !== undefined) return
 
       // Accumulator semantics — flow.set children write into the shared
@@ -706,16 +790,24 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       // Loop jump sentinels.
       loopSignal = loopSignalOf(result.output) ?? loopSignal
     } catch (err) {
+      // The loser of a race has not failed, and nobody waits for what it did,
+      // unless it did its work and the log does not say so.
+      if ((isJoinCancel(signal.reason) || isJoinCancel(err)) && !(err instanceof StepRecordError)) {
+        if (!isRepeatableFailure(err)) input.onUnrepeatable?.()
+        skipped.add(child.id)
+        return
+      }
       // A failure of the run waits for a person or stops everything: no
       // fallback may turn it into an item result.
       if (endsRun(err)) {
-        if (!firstError) firstError = err
+        if (err instanceof StepOutcomeUnknownError) reportError(child, err)
+        fail(err)
         return
       }
       reportError(child, err)
       // The run was stopped, and this step with it: not a failure its error
       // handling may turn into a result.
-      const handled = input.signal.aborted
+      const handled = stoppedWithRun(err, { signal, haltSignal: input.haltSignal })
         ? null
         : handleNodeFailure(child, err, {
             errorPolicy: input.workflow.settings.errorPolicy,
@@ -723,32 +815,42 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
             itemPolicy: input.itemPolicy,
           })
       if (!handled) {
-        if (!firstError) firstError = err
+        fail(err)
         return
       }
       // Persisted WITH its route, so a resume replays the failure as it was
-      // handled.
+      // handled, and before the round goes on from it: the log tells a resume
+      // which branch reached a race first.
       const { output, routing } = handled
+      try {
+        await recordCompletion(child, () =>
+          input.logger.stepCompleted(
+            child.id,
+            output,
+            { ...stepExecutionMetaOf(err), loopId, iterationIndex },
+            { ...routing, cacheKey: input.cache.keyFor(memoKey) }
+          )
+        )
+      } catch (unrecorded) {
+        fail(unrecorded)
+        return
+      }
       if (routing.route !== "halt") outputs[child.id] = output
       completed.add(child.id)
+      skipped.delete(child.id)
       edgeFlow.complete(child, routing)
       input.cache.set(memoKey, output, routing)
-      await recordCompletion(child, () =>
-        input.logger.stepCompleted(
-          child.id,
-          output,
-          { ...stepExecutionMetaOf(err), loopId, iterationIndex },
-          { ...routing, cacheKey: input.cache.keyFor(memoKey) }
-        )
-      )
+      joins.decide(child.id)
     } finally {
       release?.()
+      input.signal.removeEventListener("abort", onStop)
+      controllers.delete(child.id)
     }
   }
 
   const order = children.map((n) => n.id)
   while (completed.size + skipped.size < children.length) {
-    if (firstError || loopSignal) break
+    if (failure || loopSignal) break
     if (input.signal.aborted && inflight.size === 0) break
 
     startJoinWaits()
@@ -767,8 +869,8 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   joinWaits.dispose()
   if (inflight.size > 0) await Promise.allSettled(inflight.values())
 
-  if (firstError) throw firstError
-  if (input.signal.aborted) throw new Error("Workflow run aborted")
+  if (failure) throw failure
+  if (input.signal.aborted || input.runEnds()) throw new RunStoppedError()
 
   return { signal: loopSignal ?? "completed", outputs }
 }
@@ -800,6 +902,9 @@ class PrefixedCache extends IdempotencyCache {
   }
   override interruptedExecution(key: string): string | undefined {
     return this.inner.interruptedExecution(this.prefix + key)
+  }
+  override failedForGood(key: string): ReturnType<IdempotencyCache["failedForGood"]> {
+    return this.inner.failedForGood(this.prefix + key)
   }
   override forget(key: string): void {
     this.inner.forget(this.prefix + key)

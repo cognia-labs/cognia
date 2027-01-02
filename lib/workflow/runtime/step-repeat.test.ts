@@ -18,15 +18,15 @@ import type {
   WorkflowNodeData,
   WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { mayRunAgain, REPEAT_RULES } from "./step-repeat"
+import { mayRunAgain, REPEAT_RULES, stepOperationId } from "./step-repeat"
 
 const ask = async (
   kind: string,
   params: Record<string, unknown> = {},
-  opts: { retryable?: boolean; maxRetries?: number } = {}
+  opts: { retryable?: boolean; maxRetries?: number; pluginId?: string } = {}
 ) =>
   mayRunAgain(
-    { kind: kind as WorkflowNodeKind, retryable: opts.retryable },
+    { kind: kind as WorkflowNodeKind, retryable: opts.retryable, pluginId: opts.pluginId },
     {
       data: {
         label: kind,
@@ -76,6 +76,43 @@ describe("mayRunAgain", () => {
     isPluginToolRepeatable.mockResolvedValueOnce(true)
     await expect(ask("action.plugin.invoke", params)).resolves.toBe(true)
     expect(isPluginToolRepeatable).toHaveBeenLastCalledWith("p", "t")
+  })
+})
+
+describe("a plugin's own step", () => {
+  const own = (opts: { retryable?: boolean; maxRetries?: number } = {}) =>
+    ask("acme.action.pay", {}, { ...opts, pluginId: "acme" })
+
+  it("runs again where its plugin says so, or its author sets a retry on it", async () => {
+    await expect(own({ retryable: true })).resolves.toBe(true)
+    await expect(own({ maxRetries: 1 })).resolves.toBe(true)
+  })
+
+  it("does not when nobody said so, or its plugin forbids it", async () => {
+    await expect(own()).resolves.toBe(false)
+    await expect(own({ retryable: false, maxRetries: 1 })).resolves.toBe(false)
+  })
+})
+
+describe("stepOperationId", () => {
+  const step = { runId: "run_1", stepId: "pay" }
+
+  it("is one UUID for a step of a run, and another for another step or round", async () => {
+    const id = await stepOperationId(step)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8/)
+    await expect(stepOperationId({ ...step, stepKey: "pay" })).resolves.toBe(id)
+    await expect(stepOperationId({ ...step, stepKey: "loop#1:pay" })).resolves.not.toBe(id)
+    await expect(stepOperationId({ ...step, runId: "run_2" })).resolves.not.toBe(id)
+  })
+
+  it("stays the same in a run that goes on with the work", async () => {
+    await expect(
+      stepOperationId({
+        ...step,
+        runId: "run_2",
+        lineage: { rootRunId: "run_1", operation: { scope: "run_1", continues: true } },
+      })
+    ).resolves.toBe(await stepOperationId(step))
   })
 })
 

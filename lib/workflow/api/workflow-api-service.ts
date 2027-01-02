@@ -6,13 +6,17 @@ import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
 import { countUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
 import {
   executeDeployedWorkflow,
+  invocationId,
   WorkflowAdmissionError,
 } from "@/lib/workflow/runtime/execution-authority"
-import type { WorkflowEntrypoint } from "@cognia/plugin-contract/types/workflow/deployment"
+import { workflowVersionDigest } from "@/lib/workflow/versioning/version-snapshot"
+import type {
+  WorkflowEntrypoint,
+  WorkflowInvocation,
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   RunStatus,
   TriggerEvent,
-  WorkflowRunRow,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -54,17 +58,51 @@ function redact(value: unknown, depth = 0): unknown {
   return output
 }
 
-async function getOwnedRun(accountId: string, runId: string): Promise<WorkflowRunRow> {
+const runNotFound = () =>
+  new WorkflowApiServiceError("run_not_found", 404, "Workflow run was not found")
+
+type OwnedRun = Omit<WorkflowApiRunView, "runId"> & { id: string }
+
+/** The run, or how it ended once its history was deleted: the ledger keeps that. */
+async function getOwnedRun(accountId: string, runId: string): Promise<OwnedRun> {
   assertActiveAccount(accountId)
+  const db = getDb()
+  const run = await db.workflowRuns.get(runId)
+  const ended = run ? undefined : await endedInvocationOf(runId)
+  const deploymentId = run?.deploymentId ?? ended?.deploymentId
+  const deployment = deploymentId ? await db.workflowDeployments.get(deploymentId) : undefined
+  if (!deployment || deployment.accountId !== accountId) throw runNotFound()
+  if (run) return run
+  if (!ended) throw runNotFound()
+  return {
+    id: runId,
+    workflowId: deployment.workflowId,
+    versionId: ended.versionId,
+    deploymentId: ended.deploymentId,
+    deploymentRevision: ended.deploymentRevision,
+    status: ended.outcome,
+    startedAt: ended.createdAt,
+    completedAt: ended.updatedAt,
+    historyDeleted: true,
+  }
+}
+
+type EndedInvocation = WorkflowInvocation & Required<Pick<WorkflowInvocation, "outcome">>
+
+async function endedInvocationOf(runId: string): Promise<EndedInvocation | undefined> {
+  return getDb()
+    .workflowInvocations.where("runId")
+    .equals(runId)
+    .filter((row): row is EndedInvocation => row.outcome !== undefined)
+    .first() as Promise<EndedInvocation | undefined>
+}
+
+/** Where a run that was just admitted, or admitted by an earlier request, stands. */
+export async function statusOfAdmittedRun(runId: string): Promise<RunStatus> {
   const run = await getDb().workflowRuns.get(runId)
-  if (!run?.deploymentId) {
-    throw new WorkflowApiServiceError("run_not_found", 404, "Workflow run was not found")
-  }
-  const deployment = await getDb().workflowDeployments.get(run.deploymentId)
-  if (!deployment || deployment.accountId !== accountId) {
-    throw new WorkflowApiServiceError("run_not_found", 404, "Workflow run was not found")
-  }
-  return run
+  const status = run?.status ?? (await endedInvocationOf(runId))?.outcome
+  if (!status) throw runNotFound()
+  return status
 }
 
 export interface CreateWorkflowApiRunInput {
@@ -88,7 +126,47 @@ export interface WorkflowApiRunAccepted {
   status: RunStatus
 }
 
-/** Admit an HTTP run and return as soon as the authority reserves its durable run id. */
+/** The admission an earlier delivery of this same request got, under its key. */
+async function findEarlierRequest(
+  input: CreateWorkflowApiRunInput
+): Promise<WorkflowInvocation | undefined> {
+  if (!input.idempotencyKey) return undefined
+  const earlier = await getDb().workflowInvocations.get(
+    invocationId({
+      accountId: input.accountId,
+      entrypoint: input.entrypoint ?? "http",
+      deploymentId: input.deploymentId,
+      caller: input.caller,
+      idempotencyKey: input.idempotencyKey,
+    })
+  )
+  if (!earlier) return undefined
+  const [version, run] = await Promise.all([
+    getWorkflowVersion(earlier.versionId),
+    earlier.runId ? getDb().workflowRuns.get(earlier.runId) : undefined,
+  ])
+  const same =
+    (input.expectedVersionDigest === undefined ||
+      version?.digest === input.expectedVersionDigest) &&
+    // Without its history nothing of the first request is left to compare with.
+    (!run || workflowVersionDigest(run.triggerPayload) === workflowVersionDigest(payloadOf(input)))
+  if (same) return earlier
+  throw new WorkflowApiServiceError(
+    "idempotency_key_reused",
+    422,
+    "This idempotency key was already used for a different request"
+  )
+}
+
+function payloadOf(input: CreateWorkflowApiRunInput): unknown {
+  return input.trigger?.payload ?? { input: input.input }
+}
+
+/**
+ * Admit an HTTP run and return as soon as the authority reserves its durable
+ * run id. A request that was admitted before is answered with its run, whatever
+ * was published, unpublished or deleted in between.
+ */
 export async function createWorkflowApiRun(
   input: CreateWorkflowApiRunInput
 ): Promise<WorkflowApiRunAccepted> {
@@ -101,14 +179,15 @@ export async function createWorkflowApiRun(
     )
   }
   const deployment = await getWorkflowDeploymentById(input.deploymentId, input.accountId)
-  if (!deployment || deployment.status !== "active") {
+  const earlier = deployment && (await findEarlierRequest(input))
+  if (!deployment || (deployment.status !== "active" && !earlier)) {
     throw new WorkflowApiServiceError(
       "deployment_not_found",
       404,
       "Workflow deployment was not found"
     )
   }
-  const version = await getWorkflowVersion(deployment.versionId)
+  const version = await getWorkflowVersion(earlier?.versionId ?? deployment.versionId)
   if (!version || version.workflowId !== deployment.workflowId) {
     throw new WorkflowApiServiceError(
       "deployment_not_found",
@@ -140,15 +219,15 @@ export async function createWorkflowApiRun(
     triggerId: input.trigger?.triggerId,
     triggerBinding: input.trigger?.binding,
     triggerOriginAt: input.trigger?.originAt,
-    payload: input.trigger?.payload ?? { input: input.input },
+    payload: payloadOf(input),
     triggeredBy: input.triggeredBy ?? { source: "api" },
-    ...(input.expectedVersionDigest
+    ...(earlier || input.expectedVersionDigest
       ? {
           lockedDependency: {
             workflowId: deployment.workflowId,
             versionId: version.id,
             deploymentId: deployment.id,
-            deploymentRevision: deployment.revision,
+            deploymentRevision: earlier?.deploymentRevision ?? deployment.revision,
           },
         }
       : {}),
@@ -171,8 +250,7 @@ export async function createWorkflowApiRun(
     throw error
   }
 
-  const run = await getDb().workflowRuns.get(runId)
-  return { runId, status: run?.status ?? "pending" }
+  return { runId, status: await statusOfAdmittedRun(runId) }
 }
 
 export interface ProbeWorkflowPlacementInput {
@@ -237,6 +315,8 @@ export interface WorkflowApiRunView {
   completedAt?: number
   output?: unknown
   error?: { message: string; nodeId?: string; code?: string }
+  /** Its history was deleted: how and when it ended is all that is left. */
+  historyDeleted?: true
 }
 
 export async function getWorkflowApiRun(
@@ -263,6 +343,7 @@ export async function getWorkflowApiRun(
           },
         }
       : {}),
+    ...(run.historyDeleted ? { historyDeleted: true } : {}),
   }
 }
 

@@ -8,10 +8,10 @@ import {
   runStep,
   executeWorkflowEgress,
   stepExecutionMetaOf,
-  StepOutcomeUnknownError,
   __setStopConfirmGraceMsForTesting,
   type RunStepInput,
 } from "./step-executor"
+import { StepOutcomeUnknownError } from "./run-stop"
 import "@/lib/workflow/nodes/data/flow"
 import { getExecutor, registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import { IdempotencyCache } from "./idempotency"
@@ -1440,6 +1440,7 @@ describe("a step that names what it acts on", () => {
       kind,
       typeVersion: 1,
       pluginId: "demo",
+      retryable: true,
       execute,
       target: target as never,
     })
@@ -1537,5 +1538,165 @@ describe("a step that names what it acts on", () => {
     input.workflow = { ...input.workflow, pinData: { n1: { output: "pinned" } } as never }
     await runStep(input)
     expect(target).not.toHaveBeenCalled()
+  })
+})
+
+describe("a plugin step that may have done its work", () => {
+  const kind = "demo.action.charge" as WorkflowNode["type"]
+  const execute = jest.fn(async (_ctx: StepExecutionContext) => ({ output: "charged" }))
+  const findOutcome = jest.fn<Promise<unknown>, [StepExecutionContext]>()
+  const done = { state: "done", result: { output: "found", decision: "paid" } }
+
+  async function chargeInput(
+    over: Partial<RunStepInput> & { retryable?: boolean; looksUp?: boolean } = {}
+  ): Promise<RunStepInput> {
+    const { retryable, looksUp = true, ...rest } = over
+    registerNodeExecutor({
+      kind,
+      typeVersion: 1,
+      pluginId: "demo",
+      execute,
+      ...(retryable === undefined ? {} : { retryable }),
+      ...(looksUp ? { findOutcome: findOutcome as never } : {}),
+    })
+    const charge: WorkflowNode = { ...node, type: kind, data: { label: "Charge", params: {} } }
+    const input = await buildInput({})
+    return {
+      ...input,
+      node: charge,
+      workflow: { ...input.workflow, nodes: [charge] },
+      retryPolicy: { attempts: 3, backoff: "fixed", baseMs: 0 },
+      ...rest,
+    }
+  }
+  const eventTypes = async () =>
+    (await listRunEvents("run_1")).map((event) => event.type).filter((type) => type !== "run_log")
+  /** The process died while the step's only attempt ran. */
+  async function cutOff() {
+    await createRunLogger("run_1").stepStarted("n1", {}, { stepExecutionId: "cut", attempt: 1 })
+    return IdempotencyCache.hydrate("run_1")
+  }
+
+  beforeEach(() => {
+    execute.mockReset().mockResolvedValue({ output: "charged" })
+    findOutcome.mockReset().mockResolvedValue({ state: "unknown" })
+  })
+
+  it.each([
+    [undefined, 1],
+    [false, 1],
+    [true, 3],
+  ])("with retryable %s is tried %i time(s)", async (retryable, times) => {
+    execute.mockRejectedValue(new Error("connection lost"))
+    const input = await chargeInput({ looksUp: false, retryable })
+    await expect(runStep(input)).rejects.toThrow("connection lost")
+    expect(execute).toHaveBeenCalledTimes(times)
+  })
+
+  it("is taken as done when the plugin finds its work after a lost answer", async () => {
+    execute.mockRejectedValueOnce(new Error("connection lost"))
+    findOutcome.mockResolvedValue(done)
+    expect(await runStep(await chargeInput())).toMatchObject({ output: "found", decision: "paid" })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(await eventTypes()).toEqual(["step_started", "step_completed"])
+  })
+
+  it("runs again only once the plugin says that nothing was done", async () => {
+    execute.mockRejectedValueOnce(new Error("connection lost"))
+    findOutcome.mockResolvedValue({ state: "not-done" })
+    expect((await runStep(await chargeInput())).output).toBe("charged")
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["cannot tell", () => findOutcome.mockResolvedValue({ state: "unknown" })],
+    ["fails to look", () => findOutcome.mockRejectedValue(new Error("offline"))],
+    ["answers with nothing", () => findOutcome.mockResolvedValue({ state: "done" })],
+  ])("is left for a person when the plugin %s", async (_, arrange) => {
+    arrange()
+    execute.mockRejectedValue(new Error("connection lost"))
+    await expect(runStep(await chargeInput())).rejects.toMatchObject({
+      code: "step_outcome_unknown",
+      message: expect.stringContaining("connection lost"),
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not take the word of an attempt that is still running for its end", async () => {
+    execute.mockImplementation(() => new Promise(() => {}))
+    findOutcome.mockResolvedValue({ state: "not-done" })
+    const input = await chargeInput()
+    input.workflow = {
+      ...input.workflow,
+      settings: { ...input.workflow.settings, timeoutMs: 20 },
+    }
+    await expect(runStep(input)).rejects.toMatchObject({ code: "step_outcome_unknown" })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not looked up when the executor says that nothing was done", async () => {
+    execute.mockRejectedValueOnce(Object.assign(new Error("busy"), { retryable: true }))
+    expect((await runStep(await chargeInput())).output).toBe("charged")
+    expect(findOutcome).not.toHaveBeenCalled()
+  })
+
+  it("is not looked up once the run is stopped", async () => {
+    const stop = new AbortController()
+    execute.mockImplementation(async () => {
+      stop.abort()
+      throw new Error("stopped")
+    })
+    await expect(runStep(await chargeInput({ signal: stop.signal }))).rejects.toThrow()
+    expect(findOutcome).not.toHaveBeenCalled()
+  })
+
+  describe("when it was cut off", () => {
+    it("is left for a person without a way to look", async () => {
+      const cache = await cutOff()
+      await expect(runStep(await chargeInput({ looksUp: false, cache }))).rejects.toMatchObject({
+        code: "step_outcome_unknown",
+      })
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it("completes the attempt that was cut off with what it had done", async () => {
+      findOutcome.mockResolvedValue(done)
+      const input = await chargeInput({ cache: await cutOff() })
+      expect((await runStep(input)).output).toBe("found")
+      expect(execute).not.toHaveBeenCalled()
+      const events = (await listRunEvents("run_1")).filter((event) => event.type !== "run_log")
+      expect(events.map((event) => event.type)).toEqual(["step_started", "step_completed"])
+      expect(events.at(-1)?.payload).toMatchObject({ stepExecutionId: "cut", output: "found" })
+    })
+
+    it("runs when nothing was done", async () => {
+      findOutcome.mockResolvedValue({ state: "not-done" })
+      expect((await runStep(await chargeInput({ cache: await cutOff() }))).output).toBe("charged")
+    })
+
+    it("does not run when nobody can tell", async () => {
+      const input = await chargeInput({ cache: await cutOff() })
+      await expect(runStep(input)).rejects.toMatchObject({ code: "step_outcome_unknown" })
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it("is run again without a question when it may be", async () => {
+      const input = await chargeInput({ cache: await cutOff(), retryable: true })
+      expect((await runStep(input)).output).toBe("charged")
+      expect(findOutcome).not.toHaveBeenCalled()
+    })
+  })
+
+  it("takes over what the run it continues had done", async () => {
+    findOutcome.mockResolvedValue(done)
+    const lineage = { rootRunId: "run_0", operation: { scope: "run_0", continues: true as const } }
+    expect((await runStep(await chargeInput({ lineage }))).output).toBe("found")
+    expect(execute).not.toHaveBeenCalled()
+    expect(await eventTypes()).toEqual(["step_started", "step_completed"])
+  })
+
+  it("runs where somebody had looked and the plugin still cannot tell", async () => {
+    const lineage = { rootRunId: "run_0", operation: { scope: "run_0", continues: true as const } }
+    expect((await runStep(await chargeInput({ lineage }))).output).toBe("charged")
   })
 })

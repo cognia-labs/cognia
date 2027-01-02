@@ -15,6 +15,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { mayRunAgain } from "@/lib/workflow/runtime/step-repeat"
 import { respondToWebhook } from "@/lib/workflow/runtime/tauri-bridge"
 import { parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { collectWorkflowPublishProblems } from "@/lib/workflow/publish/publish-validation"
@@ -262,5 +263,64 @@ describe("flow.wait for a duration", () => {
     expect(Date.now() - now).toBeGreaterThanOrEqual(35)
     expect(Date.now() - now).toBeLessThan(5_000)
     expect((await row())?.status).toBe("timed_out")
+  })
+})
+
+describe("io.http after an answer that does not say whether the request was carried out", () => {
+  const executor = () => getExecutor("io.http" as never, 1)!
+  const failedRequest = async (params: Record<string, unknown>, status: number) => {
+    await startToolExecutionRun(undefined, {
+      runId: "execution:workflow:http-again",
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+    jest.mocked(proxyFetch).mockResolvedValue({
+      ok: false,
+      status,
+      headers: new Map(),
+      text: async () => "",
+    } as never)
+    return executor()
+      .execute({
+        runId: "http-again",
+        workflowId: "wf",
+        stepId: "http",
+        params: { url: "https://api.test/orders", ...params },
+        upstream: {},
+        trigger: { workflowId: "wf", kind: "trigger.manual", payload: {}, originAt: 1 },
+        signal: new AbortController().signal,
+        log: () => undefined,
+        resolveSecret: async () => undefined,
+      } as never)
+      .then(
+        () => undefined,
+        (error: { retryable?: boolean }) => error
+      )
+  }
+
+  // A gateway answers 503 when the server behind it dropped the connection.
+  it.each([500, 502, 503, 504])(
+    "leaves a write that got %i to what its author said",
+    async (code) => {
+      const error = await failedRequest({ method: "POST" }, code)
+      expect(error).toMatchObject({ message: `HTTP ${code}` })
+      expect(error?.retryable).toBeUndefined()
+      expect(mayRunAgain(executor(), { data: { label: "", params: {} } }, { method: "POST" })).toBe(
+        false
+      )
+    }
+  )
+
+  it.each([
+    ["a read", { method: "GET" }],
+    [
+      "a write the receiver can tell apart",
+      { method: "POST", headers: { "Idempotency-Key": "k" } },
+    ],
+  ])("sends %s again", async (_what, params) => {
+    expect((await failedRequest(params, 503))?.retryable).toBe(true)
+  })
+
+  it("does not repeat a refusal", async () => {
+    expect((await failedRequest({ method: "GET" }, 404))?.retryable).toBe(false)
   })
 })

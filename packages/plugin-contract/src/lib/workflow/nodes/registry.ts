@@ -19,6 +19,7 @@ import type {
   StepExecutionContext,
   StepExecutionResult,
   WorkflowNodeKind,
+  WorkflowStepFinding,
   WorkflowStepTarget,
 } from "../../../types/workflow/visual"
 import { createOverlayRegistry } from "../../plugin/registries/createOverlayRegistry"
@@ -53,8 +54,14 @@ export interface NodeExecutorRegistration {
   kind: WorkflowNodeKind
   typeVersion: number
   execute: NodeExecuteFn
-  /** Whether the node should retry on transient failure. Default true. */
+  /**
+   * Whether the step may run again after an attempt that may have done its
+   * work. A built-in step that does not say so may, unless the runtime lists it
+   * as one that leaves two of something; a plugin's may not.
+   */
   retryable?: boolean
+  /** Look up what an attempt did that left no result. Asked instead of running again. */
+  findOutcome?: (ctx: StepExecutionContext) => Promise<WorkflowStepFinding>
   /** Maximum runtime in ms; the orchestrator aborts after. Default uses workflow setting. */
   timeoutMs?: number
   observes?: NodeObservation

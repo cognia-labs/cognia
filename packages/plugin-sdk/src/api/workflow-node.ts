@@ -27,5 +27,8 @@ export type {
   PluginNodeContext,
   PluginNodeDef,
   PluginNodeExecuteFn,
+  PluginNodeFindOutcomeFn,
   PluginNodeTargetFn,
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+
+export type { WorkflowStepFinding } from "@cognia/plugin-contract/types/workflow/visual"

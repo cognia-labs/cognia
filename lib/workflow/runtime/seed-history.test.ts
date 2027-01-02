@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 
 import { createRunLogger } from "./event-log"
-import { readSeedOutputs, SeedHistoryIncompleteError } from "./seed-history"
+import { readSeedHistory, SeedHistoryIncompleteError } from "./seed-history"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -43,7 +43,9 @@ const workflow = (end = n("end")): VisualWorkflow => ({
 })
 
 const from = (startStepId: string, wf = workflow(), runId?: string) =>
-  readSeedOutputs({ workflow: wf, startStepId, seedRunId: "seed", runId })
+  readSeedHistory({ workflow: wf, startStepId, seedRunId: "seed", runId }).then(
+    (history) => history.seedOutputs
+  )
 
 it("returns what the earlier run recorded", async () => {
   const log = createRunLogger("seed")
@@ -91,4 +93,18 @@ it("still starts when the earlier log is gone but this run recorded what it reus
   await own.stepReused("a", { output: 1 })
   await own.stepReused("b", { output: 2 })
   expect(await from("mid", workflow(), "own")).toEqual({ a: 1, b: 2 })
+})
+
+it("says how each result led on, also for a step that finished after it was left out", async () => {
+  const log = createRunLogger("seed")
+  await log.stepCompleted("a", { failed: true }, undefined, { route: "error" })
+  await log.stepSkipped("b", "another branch won the race")
+  await log.stepCompleted("b", "late")
+  const { seedOutputs, seedRouting } = await readSeedHistory({
+    workflow: workflow(),
+    startStepId: "mid",
+    seedRunId: "seed",
+  })
+  expect(seedOutputs).toEqual({ a: { failed: true }, b: "late" })
+  expect(seedRouting).toEqual({ a: { route: "error" }, b: { route: "halt" } })
 })

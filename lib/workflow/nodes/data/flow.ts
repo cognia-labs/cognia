@@ -7,7 +7,7 @@ import {
   type ResolvedConditionGroup,
 } from "@/lib/workflow/runtime/conditions"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
-import { repeatsHttpEffect } from "@/lib/workflow/runtime/step-repeat"
+import { repeatsHttpEffect, stepOperationId } from "@/lib/workflow/runtime/step-repeat"
 import {
   fetchWithHttpCredential,
   requireHttpCredential,
@@ -472,11 +472,11 @@ registerNodeExecutor({
     }
     if (!response.ok) {
       const err = new Error(`HTTP ${response.status}`) as Error & { retryable?: boolean }
-      // A 4xx will be refused again. After any other 5xx than 503 the request may
-      // have been carried out, so one that would do its work twice says nothing.
+      // A 4xx will be refused again. After a 5xx the request may have been carried
+      // out, also after a 503: a gateway sends that when the server behind it drops
+      // the connection. One that would do its work twice says nothing.
       if (response.status < 500) err.retryable = false
-      else if (response.status === 503 || !repeatsHttpEffect({ method, headers }))
-        err.retryable = true
+      else if (!repeatsHttpEffect({ method, headers })) err.retryable = true
       throw err
     }
     const output = {
@@ -550,12 +550,14 @@ registerNodeExecutor({
     let execution: Awaited<ReturnType<typeof executeDeployedWorkflow>>
     try {
       const lockedDependency = ctx.executionBinding?.dependencyLock?.workflows[ctx.stepId]
+      const environment = ctx.executionBinding?.environment ?? ctx.lineage?.environment
       execution = await executeDeployedWorkflow({
         workflowId,
         entrypoint: "subworkflow",
         caller: `run:${ctx.runId}`,
         idempotencyKey: ctx.stepKey ?? ctx.stepId,
         ...(lockedDependency ? { lockedDependency } : {}),
+        ...(environment ? { environment } : {}),
         triggerKind: "trigger.manual",
         payload: {
           parentRunId: ctx.runId,
@@ -569,6 +571,10 @@ registerNodeExecutor({
           rootRunId: ctx.lineage?.rootRunId ?? ctx.runId,
           parentRunId: ctx.runId,
           parentStepId: ctx.stepId,
+          operation: {
+            scope: await stepOperationId(ctx),
+            ...(ctx.lineage?.operation?.continues ? { continues: true } : {}),
+          },
         },
         securityContext: ctx.securityContext,
         // The child works where its parent does, and nobody is there to answer

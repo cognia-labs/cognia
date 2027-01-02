@@ -12,6 +12,8 @@ jest.mock("@/lib/remote-host/target-transport", () => ({
   openRemoteHostTarget: jest.fn(),
 }))
 jest.mock("./execution-authority", () => ({
+  assertDeploymentActive: jest.fn(async () => ({ versionId: "version-1" })),
+  assertExpectedVersion: jest.fn(),
   assertTriggerNotPaused: jest.fn(),
   executeDeployedWorkflow: jest.fn(),
   invocationId: jest.fn(() => "wfi_occurrence"),
@@ -46,8 +48,9 @@ const event: TriggerEvent = {
 
 function resolved(runOn: { mode: "colocate" | "auto" } | { mode: "pinned"; ref: string }) {
   return {
-    deployment: { id: "deployment-1", accountId: "account-1" },
+    deployment: { id: "deployment-1", accountId: "account-1", environment: "production" },
     version: {
+      id: "version-1",
       digest: "wfv1:abc",
       definition: { settings: { concurrency: 4, runOn } },
     },
@@ -103,12 +106,12 @@ function deps(
     listRemoteHosts: jest.fn().mockReturnValue([]),
     probeRemote: jest.fn(),
     assertNotPaused: jest.fn().mockResolvedValue(undefined),
+    assertDeployed: jest.fn().mockResolvedValue({ versionId: "version-1" }),
     findAdmission: jest.fn().mockResolvedValue(undefined),
-    claimHandoff: jest.fn(async (_occurrence, { targetRef }) => ({
-      kind: "handoff" as const,
-      row: queueRow(targetRef),
-      created: true as const,
-    })),
+    claimHandoff: jest.fn(async (_occurrence, { targetRef }, check) => {
+      await check?.()
+      return { kind: "handoff" as const, row: queueRow(targetRef), created: true as const }
+    }),
     accountId: () => "account-1",
     localHostRef: () => "local",
     now: () => 500,
@@ -137,7 +140,6 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       triggerId: "t",
       triggeredBy: { source: "trigger" },
     })
-    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("runs a draft or missing deployment locally with the full trigger context", async () => {
@@ -233,7 +235,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
           trigger: event,
         }),
       }),
-      undefined
+      expect.any(Function)
     )
     expect(onAdmitted).toHaveBeenCalledWith({
       kind: "handoff",
@@ -470,7 +472,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       expect.objectContaining({
         idempotencyKey: expect.stringMatching(/^workflow-handoff:/),
       }),
-      undefined
+      expect.any(Function)
     )
   })
 
@@ -484,7 +486,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       kind: "local",
       runId: "run-default",
     })
-    expect(resolveWorkflowDeployment).toHaveBeenCalledWith("workflow-1")
+    expect(resolveWorkflowDeployment).toHaveBeenCalledWith("workflow-1", undefined)
     expect(executeDeployedWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ workflowId: "workflow-1", entrypoint: "trigger" })
     )

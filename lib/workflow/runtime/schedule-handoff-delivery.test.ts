@@ -80,6 +80,31 @@ describe("createScheduleHandoffDelivery", () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  // Nothing but the run id proves that the other Host has the work (W24).
+  it.each([undefined, {}, { status: "failed" }, { runId: "" }, { runId: 7 }])(
+    "does not take the reply %j for an admitted run",
+    async (reply) => {
+      const recordRemoteRun = jest.fn()
+      const call = jest.fn().mockResolvedValue(reply)
+      const delivery = createScheduleHandoffDelivery({
+        openTarget: async () => ({ transport: { call }, close: () => undefined }),
+        recordRemoteRun,
+      })
+      await expect(delivery(job())).rejects.toMatchObject({
+        code: "handoff_failed",
+        retryable: true,
+      })
+      expect(recordRemoteRun).not.toHaveBeenCalled()
+
+      call.mockResolvedValue({ runId: "run-remote", status: "failed" })
+      await expect(delivery(job())).resolves.toBe("succeeded")
+      expect(recordRemoteRun).toHaveBeenCalledWith("dispatch-1", "run-remote")
+      // Asked again under the same key, so the other Host starts nothing twice.
+      const keys = call.mock.calls.map(([, { idempotencyKey }]) => idempotencyKey)
+      expect(new Set(keys).size).toBe(1)
+    }
+  )
+
   it("rejects malformed durable rows without contacting a target", async () => {
     const openTarget = jest.fn()
     const delivery = createScheduleHandoffDelivery({ openTarget })
@@ -125,20 +150,6 @@ describe("createScheduleHandoffDelivery", () => {
 
     await expect(delivery(job())).resolves.toBe("succeeded")
     expect(recordRemoteRun).toHaveBeenCalledWith("dispatch-1", "remote-run-1")
-  })
-
-  it("still succeeds when the target answers without a run id", async () => {
-    const recordRemoteRun = jest.fn()
-    const delivery = createScheduleHandoffDelivery({
-      recordRemoteRun,
-      openTarget: async () => ({
-        transport: { call: jest.fn().mockResolvedValue(undefined) },
-        close: jest.fn(),
-      }),
-    })
-
-    await expect(delivery(job())).resolves.toBe("succeeded")
-    expect(recordRemoteRun).not.toHaveBeenCalled()
   })
 
   it("does not fail a delivered handoff when the pointer write throws", async () => {

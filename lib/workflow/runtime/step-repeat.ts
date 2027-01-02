@@ -12,11 +12,16 @@
  * The retry policy a step inherits from its workflow is a default, not a
  * statement about the step, so it does not repeat a second effect. A retry set
  * on the step itself is its author saying that the step may run again. A plugin
- * tool is the exception: whether it repeats is its plugin's to declare.
+ * tool is the exception: whether it repeats is its plugin's to declare. So is a
+ * plugin's own step without such a retry: nobody here knows what it does.
  */
 
+import { sha256Uuid } from "@cognia/plugin-contract/lib/share/hash"
 import type { NodeExecutorRegistration } from "@cognia/plugin-contract/lib/workflow/nodes/registry"
-import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  StepExecutionContext,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 type Params = Record<string, unknown>
 type When = true | ((params: Params) => boolean)
@@ -62,6 +67,20 @@ const RESUMES: Record<string, When> = {
   // The shell an interrupted run opened died with the process.
   "action.terminal.session.close": true,
   "action.terminal.session.open": true,
+}
+
+/** Kinds that do no work of their own: they wait, and wait again when run again. */
+const ONLY_WAITS: ReadonlySet<string> = new Set([
+  "action.approval.request",
+  "action.connector.waitReply",
+  "action.humanInput.request",
+  "action.terminal.waitForExit",
+  "flow.wait",
+])
+
+/** Whether stopping the step loses nothing, because it was only waiting. */
+export function onlyWaits(kind: string): boolean {
+  return ONLY_WAITS.has(kind)
 }
 
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"])
@@ -111,7 +130,7 @@ const holds = (when: When | undefined, params: Params): boolean =>
 
 /** Only a plugin tool takes a promise to answer: its plugin has to be asked. */
 export function mayRunAgain(
-  reg: Pick<NodeExecutorRegistration, "kind" | "retryable">,
+  reg: Pick<NodeExecutorRegistration, "kind" | "retryable" | "pluginId">,
   node: Pick<WorkflowNode, "data">,
   params: Params
 ): boolean | Promise<boolean> {
@@ -122,5 +141,20 @@ export function mayRunAgain(
     )
   }
   if ((node.data.errorHandling?.retry?.maxRetries ?? 0) > 0) return true
+  if (reg.pluginId) return reg.retryable === true
   return !holds(SECOND_EFFECT[reg.kind], params)
+}
+
+/**
+ * Identity of the work a step does. It is the same for every attempt at that
+ * work, also in a run that continues a failed one and in the runs such a step
+ * calls.
+ */
+export function stepOperationId({
+  lineage,
+  runId,
+  stepKey,
+  stepId,
+}: Pick<StepExecutionContext, "lineage" | "runId" | "stepKey" | "stepId">): Promise<string> {
+  return sha256Uuid(JSON.stringify([lineage?.operation?.scope ?? runId, stepKey ?? stepId]))
 }

@@ -42,7 +42,6 @@ export type DiagnosticCode =
   | "kindRetired"
   | "kindReplaced"
   | "desktopOnlyInWeb"
-  | "joinPolicyInLoop"
   | "synthesizerOnly"
   | "webhookReplyPinnedRemote"
   | "waitBeyondRunLimit"

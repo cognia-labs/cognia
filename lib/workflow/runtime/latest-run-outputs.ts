@@ -8,7 +8,7 @@
  */
 
 import { getDb } from "@/lib/db/index"
-import { readStepOutputs } from "./event-log"
+import { readStepResults, type ReusedStepResult } from "./event-log"
 
 export interface LatestRunOutputsOptions {
   /** Use the latest run of any status (default false = latest succeeded run). */
@@ -16,12 +16,13 @@ export interface LatestRunOutputsOptions {
 }
 
 /**
- * Non-hook async accessor. Returns `{}` when the workflow has no matching run.
+ * What each step of the workflow's latest run returned, and how it led on.
+ * Returns `{}` when the workflow has no matching run.
  */
-export async function getLatestRunOutputs(
+export async function getLatestRunResults(
   workflowId: string | undefined,
   options?: LatestRunOutputsOptions
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, ReusedStepResult>> {
   if (!workflowId) return {}
   const { workflowRuns } = getDb()
   const latest = options?.anyStatus
@@ -32,5 +33,14 @@ export async function getLatestRunOutputs(
         .where("[workflowId+status+startedAt]")
         .between([workflowId, "succeeded", 0], [workflowId, "succeeded", Number.POSITIVE_INFINITY])
   const runId = (await latest.reverse().limit(1).primaryKeys())[0]
-  return runId ? readStepOutputs(runId) : {}
+  return runId ? readStepResults(runId) : {}
+}
+
+/** Only the outputs of {@link getLatestRunResults}. */
+export async function getLatestRunOutputs(
+  workflowId: string | undefined,
+  options?: LatestRunOutputsOptions
+): Promise<Record<string, unknown>> {
+  const results = await getLatestRunResults(workflowId, options)
+  return Object.fromEntries(Object.entries(results).map(([id, { output }]) => [id, output]))
 }

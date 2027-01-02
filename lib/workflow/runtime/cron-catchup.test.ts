@@ -688,22 +688,34 @@ describe("reconcileWorkflowCronTriggers (cold start / downtime)", () => {
     warn.mockRestore()
   })
 
-  it("retries a slot the workflow was too busy for, and drops one it refuses for good", async () => {
-    const wf = await seedMinutely("wf_refusals", {
-      missedRunPolicy: "bounded-all",
-      maxMissedRuns: 5,
-    })
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
-    const refusing = jest
-      .fn()
-      .mockRejectedValueOnce(new WorkflowAdmissionError("input-schema-violation", "bad input"))
-      .mockRejectedValueOnce(new WorkflowAdmissionError("workflow-concurrency-limit", "busy"))
-    await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch: refusing })
-    await settleWorkflowCronReplaysForTest()
-    expect(minutesOf(refusing)).toEqual([1, 2])
-    expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(2), slotAt(3)])
-    warn.mockRestore()
-  })
+  it.each(["workflow-concurrency-limit", "workflow-queue-full"])(
+    "retries a slot refused with %s, and drops one refused for good (W20)",
+    async (full) => {
+      const wf = await seedMinutely("wf_refusals", {
+        missedRunPolicy: "bounded-all",
+        maxMissedRuns: 5,
+      })
+      const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+      const refusing = jest
+        .fn()
+        .mockRejectedValueOnce(new WorkflowAdmissionError("input-schema-violation", "bad input"))
+        .mockRejectedValueOnce(new WorkflowAdmissionError(full, "busy"))
+      await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch: refusing })
+      await settleWorkflowCronReplaysForTest()
+      expect(minutesOf(refusing)).toEqual([1, 2])
+      expect((await cronState(wf.id))?.owedSlots).toEqual([slotAt(2), slotAt(3)])
+
+      // There is room again: each of them runs, once.
+      const taken = jest.fn()
+      await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch: taken })
+      await settleWorkflowCronReplaysForTest()
+      await reconcileWorkflowCronTriggers(wf, { now: at(3), dispatch: taken })
+      await settleWorkflowCronReplaysForTest()
+      expect(minutesOf(taken)).toEqual([2, 3])
+      expect((await cronState(wf.id))?.owedSlots).toBeUndefined()
+      warn.mockRestore()
+    }
+  )
 
   it("returns while a slow replay still runs, and runs the rest one after another (T13)", async () => {
     const wf = await seedMinutely("wf_slow", { missedRunPolicy: "bounded-all", maxMissedRuns: 5 })
