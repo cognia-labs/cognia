@@ -13,7 +13,11 @@ import {
   builtinArtifactManifest,
   loadBuiltinArtifactExports,
 } from "@/lib/plugin/core/builtin-artifact-fixture"
-import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type {
+  IntegrationActionHandler,
+  IntegrationActionHandlerContext,
+  PluginIntegrationDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { drainIntegrationActionJobs } from "./action-runner"
 import { setGithubAccess } from "./github-access"
 import { connectScriptedApp, installGithubHost, scriptedGithubApp } from "./github-test-support"
@@ -43,6 +47,8 @@ let comments: Array<{ id: number; body: string; created_at: string }>
 let answers: Array<Answer | "lost">
 let tokenStatus: number
 let readStatus: number
+/** What each attempt was told about a write of an earlier one. */
+let toldOfEarlierWrite: Array<string | undefined>
 let dispose: () => void
 const originalFetch = global.fetch
 
@@ -53,6 +59,7 @@ beforeEach(async () => {
   writes = []
   comments = []
   answers = []
+  toldOfEarlierWrite = []
   tokenStatus = 201
   readStatus = 200
   const app = scriptedGithubApp({
@@ -89,7 +96,13 @@ beforeEach(async () => {
     pluginId: "github-delivery",
     definitions: [definition],
     handlers: Object.fromEntries(
-      definition.actions.map((action) => [`github:${action.id}`, plugin[action.handler]])
+      definition.actions.map((action) => [
+        `github:${action.id}`,
+        (input: never, context: IntegrationActionHandlerContext) => {
+          toldOfEarlierWrite.push(context.earlierWriteStartedAt)
+          return (plugin[action.handler] as IntegrationActionHandler)(input, context)
+        },
+      ])
     ) as never,
     normalizers: { github: plugin.normalizeGithub as never },
     resourceProviders: { github: plugin.listGithubResources as never },
@@ -190,6 +203,27 @@ it("keeps the outcome unknown while the lookup fails, and clears it once GitHub 
   await drainLater()
   expect(writes).toHaveLength(2)
   expect((await onlyJob()).remoteOutcome).toBeUndefined()
+})
+
+it("tells a handler about an earlier write only while its outcome is unknown", async () => {
+  answers = ["lost", json({ message: "slow down" }, 429, { "retry-after": "1" })]
+  await writeback({ kind: "comment", body: "Fixed" })
+  const { remoteWriteStartedAt } = await onlyJob()
+  expect(remoteWriteStartedAt).toEqual(expect.any(String))
+  readStatus = 502
+  await drainLater()
+  readStatus = 200
+  comments = []
+  await drainLater()
+  // GitHub refused the second write, so this job has written nothing.
+  await drainLater()
+  expect(await onlyJob()).toMatchObject({ status: "succeeded" })
+  expect(toldOfEarlierWrite).toEqual([
+    undefined,
+    remoteWriteStartedAt,
+    remoteWriteStartedAt,
+    undefined,
+  ])
 })
 
 it("does not open an issue again once the plugin's lookup window has passed", async () => {

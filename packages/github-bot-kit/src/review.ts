@@ -3,15 +3,18 @@
  * plugin's review actions and the host's repository review UI
  * (`lib/review/github-provider.ts`): validates inline comments and the
  * verdict, re-checks the exact head SHA, refuses self-approval, and reconciles
- * a retried publication against reviews already on the pull request so a lost
- * response cannot double-post. Transport and credentials remain owned by the
- * callers, which pass `request`.
+ * a retried publication against this publisher's reviews already on the pull
+ * request so a lost response cannot double-post. Transport and credentials
+ * remain owned by the callers, which pass `request`.
  */
 export type GithubReviewRequest = <T>(
   path: string,
   method?: string,
   body?: unknown
 ) => Promise<{ data: T }>
+
+/** A publication's own mark in a body: nobody else's review can equal that body. */
+const PUBLICATION_MARK = /<!-- cognia-[a-z0-9-]+:[^>]+ -->/
 
 export async function publishGithubReview(
   input: Record<string, unknown> & { repoFullName: string; prNumber: number },
@@ -69,23 +72,34 @@ export async function publishGithubReview(
       current.data.head.sha !== input.commitId
     )
       throw new Error("Approved review target SHA changed or PR closed")
+    // Resolved by the provider, never supplied by the caller. A credential that
+    // cannot name its actor proves nothing about who wrote a review.
+    let viewerId: number | undefined
+    const viewer = async () => {
+      viewerId ??= (await request<{ id?: number }>("/user")).data.id
+      if (!viewerId) throw new Error("Cannot verify review actor identity")
+      return viewerId
+    }
     if (event === "APPROVE") {
       if (current.data.body?.includes("<!-- cognia-github-devin:"))
         throw new Error("Cannot approve a Bot-produced pull request")
-      // Identity is resolved by the provider, never supplied by the calling Bot.
-      // If the credential cannot identify its actor, approval fails closed.
-      const viewer = await request<{ id?: number }>("/user")
-      if (!viewer.data.id || !current.data.user?.id)
-        throw new Error("Cannot verify review actor identity")
-      if (viewer.data.id === current.data.user.id)
+      if (!current.data.user?.id) throw new Error("Cannot verify review actor identity")
+      if ((await viewer()) === current.data.user.id)
         throw new Error("Cannot approve your own pull request")
     }
-    // Review markers are stable per run. Search every page before retrying a POST.
+    // Search every page before retrying a POST. Two people may write the same
+    // words about the same commit, so an unmarked match must also be the viewer's.
     for (let page = 1; ; page += 1) {
       const reviews = await request<
-        Array<{ id?: number; body?: string; commit_id?: string; state?: string }>
+        Array<{
+          id?: number
+          body?: string
+          commit_id?: string
+          state?: string
+          user?: { id: number } | null
+        }>
       >(`${path}/reviews?per_page=100&page=${page}`)
-      const match = reviews.data.find(
+      const same = reviews.data.filter(
         (review) =>
           review.body === body &&
           review.commit_id === input.commitId &&
@@ -98,6 +112,8 @@ export async function publishGithubReview(
               } as Record<string, string>
             )[event as string]
       )
+      const own = same.length && !PUBLICATION_MARK.test(body) ? await viewer() : undefined
+      const match = same.find((review) => own === undefined || review.user?.id === own)
       if (match) {
         if (comments?.length) {
           if (!match.id) throw new Error("Cannot verify existing inline review")

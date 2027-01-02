@@ -73,6 +73,15 @@ function textsOf(value: unknown): string[] {
   return value && typeof value === "object" ? Object.values(value).flatMap(textsOf) : []
 }
 
+/**
+ * What GitHub Delivery's `createIssue` adds to a body so that a retry finds the
+ * issue an earlier attempt opened. It is invisible on GitHub and names this job
+ * only, so a request may carry it although no dialog showed it.
+ */
+export async function issuePublicationMarker(jobId: string): Promise<string> {
+  return `<!-- cognia-issue:v1:${await sha256String(jobId)} -->`
+}
+
 export interface ConfirmedRequest {
   url: string
   method: string
@@ -82,7 +91,12 @@ export interface ConfirmedRequest {
 /** Whether a request stays in the confirmed repositories and sends only confirmed text. */
 export function sendsOnlyConfirmed(
   request: ConfirmedRequest,
-  confirmed: { input: unknown; targets: readonly OutboundTarget[]; apiBaseUrl?: string }
+  confirmed: {
+    input: unknown
+    targets: readonly OutboundTarget[]
+    apiBaseUrl?: string
+    issueMarker?: string
+  }
 ): boolean {
   const repositories = new Set(
     confirmed.targets.filter(({ kind }) => kind !== "unknown").map(outboundFingerprint)
@@ -98,6 +112,11 @@ export function sendsOnlyConfirmed(
   } catch {
     return false
   }
-  const seen = new Set(textsOf(confirmed.input))
+  const shown = textsOf(confirmed.input)
+  const { issueMarker } = confirmed
+  const seen = new Set([
+    ...shown,
+    ...(issueMarker ? [issueMarker, ...shown.map((text) => `${text}\n\n${issueMarker}`)] : []),
+  ])
   return textsOf(body).every((text) => seen.has(text) || ISSUE_STATES.has(text))
 }

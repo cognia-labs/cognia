@@ -163,6 +163,7 @@ import {
   confirmedWriteDigest,
   holdsOnlyOwnGithubContent,
   isConfirmedWrite,
+  issuePublicationMarker,
   sendsOnlyConfirmed,
   type ConfirmedRequest,
 } from "./confirmed-write"
@@ -2413,6 +2414,7 @@ export async function runIntegrationActionJob(
       input: job.input,
       targets: await githubJobTargets(job),
       apiBaseUrl,
+      issueMarker: await issuePublicationMarker(job.id),
     }
     const released = async (request?: ConfirmedRequest) =>
       !!confirmed &&
@@ -2425,6 +2427,9 @@ export async function runIntegrationActionJob(
       accountId: job.accountId,
       jobId,
       signal: controller.signal,
+      ...(job.remoteOutcome === "unknown"
+        ? { earlierWriteStartedAt: candidate.remoteWriteStartedAt ?? candidate.createdAt }
+        : {}),
       authenticatedRequest: async <T>(input: string, init?: IntegrationRequestInit) => {
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
         init?.signal?.throwIfAborted()

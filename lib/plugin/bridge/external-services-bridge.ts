@@ -1,6 +1,9 @@
 import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
-import type { ServiceProviderRef } from "@cognia/plugin-contract/types/plugin/plugin-service"
+import type {
+  PluginServiceDef,
+  ServiceProviderRef,
+} from "@cognia/plugin-contract/types/plugin/plugin-service"
 
 import {
   registerExternalCapabilities,

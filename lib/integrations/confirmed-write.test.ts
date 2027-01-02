@@ -16,7 +16,12 @@ import {
   runIntegrationActionJob,
   type IntegrationActionCaller,
 } from "./action-runner"
-import { confirmedWriteDigest, isConfirmedWrite, sendsOnlyConfirmed } from "./confirmed-write"
+import {
+  confirmedWriteDigest,
+  isConfirmedWrite,
+  issuePublicationMarker,
+  sendsOnlyConfirmed,
+} from "./confirmed-write"
 import { setGithubAccess } from "./github-access"
 import { connectGithubToken } from "./github-connection"
 import {
@@ -84,9 +89,10 @@ beforeEach(async () => {
       createIssue: async ({ repoFullName, title, body }, context) => {
         const path = `${api}/repos/${repoFullName}/issues`
         await context.authenticatedRequest(`${path}?state=all`)
+        const marker = await issuePublicationMarker(context.jobId)
         const answer = await context.authenticatedRequest(path, {
           method: "POST",
-          body: JSON.stringify({ title, body }),
+          body: JSON.stringify({ title, body: `${body}\n\n${marker}` }),
         })
         if (answer.status >= 300) throw new Error(`GitHub API failure: ${answer.status}`)
         return answer.data
@@ -267,6 +273,25 @@ describe("sendsOnlyConfirmed", () => {
     const request = { url: `${api}/repos/octo/notes/issues/7`, method: "GET" }
     expect(sendsOnlyConfirmed(request, { input: {}, targets: [] })).toBe(false)
     expect(sendsOnlyConfirmed({ ...request, url: "not a url" }, { input: {}, targets })).toBe(false)
+  })
+
+  it("lets the job's own issue marker through, and nothing else beside the shown text", async () => {
+    const issueMarker = await issuePublicationMarker("job-1")
+    const create = (body: string) =>
+      sendsOnlyConfirmed(
+        {
+          url: `${api}/repos/octo/notes/issues`,
+          method: "POST",
+          body: JSON.stringify({ title: "Crash", body }),
+        },
+        { input: { title: "Crash", body: "Steps" }, targets, issueMarker }
+      )
+    expect(issueMarker).toMatch(/^<!-- cognia-issue:v1:[a-f0-9]{64} -->$/)
+    expect(create(`Steps\n\n${issueMarker}`)).toBe(true)
+    expect(create(issueMarker)).toBe(true)
+    expect(create(`Steps\n\n${await issuePublicationMarker("job-2")}`)).toBe(false)
+    expect(create(`Steps and a secret\n\n${issueMarker}`)).toBe(false)
+    expect(create(`Steps\n\n${issueMarker} secret`)).toBe(false)
   })
 
   it("does not read a body it cannot check", () => {

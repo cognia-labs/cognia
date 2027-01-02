@@ -277,6 +277,13 @@ export interface IntegrationActionHandlerContext {
   accountId: string
   jobId: string
   signal: AbortSignal
+  /**
+   * When an earlier attempt of this job began a write whose answer never came.
+   * Present, the handler looks for what that attempt wrote before it writes
+   * again. Absent, this job has written nothing, so equal content already at
+   * the service is somebody else's.
+   */
+  earlierWriteStartedAt?: string
   authenticatedRequest<T = unknown>(
     input: string,
     init?: IntegrationRequestInit
