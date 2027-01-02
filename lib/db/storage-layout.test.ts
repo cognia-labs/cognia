@@ -16,26 +16,28 @@ import {
   type StorageLayoutMarker,
 } from "./storage-layout"
 
-function fakeProbe(tables: string[], marker?: Partial<StorageLayoutMarker>) {
-  const close = jest.fn()
-  return {
-    close,
-    probe: {
-      open: jest.fn().mockResolvedValue(undefined),
-      tables: tables.map((name) => ({ name })),
-      table: () => ({ get: jest.fn().mockResolvedValue(marker) }),
-      close,
-    } as unknown as Dexie,
-  }
-}
-
 function deps(over: Partial<StorageLayoutDependencies> = {}): StorageLayoutDependencies {
   return {
+    readLayout: jest.fn().mockResolvedValue({ hasMarkerStore: true }),
     databaseExists: jest.fn().mockResolvedValue(true),
-    openProbe: () => fakeProbe([STORAGE_LAYOUT_TABLE]).probe,
+    openProbe: () =>
+      ({
+        open: jest.fn().mockResolvedValue(undefined),
+        tables: [],
+        close: jest.fn(),
+      }) as unknown as Dexie,
     deleteDatabase: jest.fn().mockResolvedValue(undefined),
     ...over,
   }
+}
+
+function stored(marker?: Partial<StorageLayoutMarker>) {
+  return deps({
+    readLayout: jest.fn().mockResolvedValue({
+      hasMarkerStore: true,
+      marker: marker && { id: STORAGE_LAYOUT_ID, writtenAt: 1, ...marker },
+    }),
+  })
 }
 
 async function reasonOf(promise: Promise<unknown>): Promise<string> {
@@ -50,75 +52,44 @@ async function reasonOf(promise: Promise<unknown>): Promise<string> {
 
 describe("assertStorageLayoutSupported", () => {
   it("allows a database that does not exist yet", async () => {
-    const openProbe = jest.fn()
-    await assertStorageLayoutSupported(
-      "fresh",
-      deps({ databaseExists: jest.fn().mockResolvedValue(false), openProbe })
-    )
-    // Probing would CREATE the database, so a fresh install must not be probed.
-    expect(openProbe).not.toHaveBeenCalled()
+    await expect(
+      assertStorageLayoutSupported(
+        "fresh",
+        deps({ readLayout: jest.fn().mockResolvedValue(undefined) })
+      )
+    ).resolves.toBeUndefined()
   })
 
   it("refuses a database with no marker store at all", async () => {
     // The pre-collapse shape: real stores, but nothing that identifies which
     // layout wrote them.
-    const { probe } = fakeProbe(["sessions", "messages"])
-    expect(
-      await reasonOf(assertStorageLayoutSupported("old", deps({ openProbe: () => probe })))
-    ).toBe("missing-marker")
+    const readLayout = jest.fn().mockResolvedValue({ hasMarkerStore: false })
+    expect(await reasonOf(assertStorageLayoutSupported("old", deps({ readLayout })))).toBe(
+      "missing-marker"
+    )
   })
 
   it("allows a marker store that exists but holds no row", async () => {
     // The crash window between this build creating the database and the marker
     // being written. Refusing here would reject a database we made ourselves.
-    const { probe } = fakeProbe([STORAGE_LAYOUT_TABLE], undefined)
-    await expect(
-      assertStorageLayoutSupported("half-written", deps({ openProbe: () => probe }))
-    ).resolves.toBeUndefined()
+    await expect(assertStorageLayoutSupported("half-written", stored())).resolves.toBeUndefined()
   })
 
   it("refuses a different storage layout", async () => {
-    const { probe } = fakeProbe([STORAGE_LAYOUT_TABLE], {
-      id: STORAGE_LAYOUT_ID,
-      layout: "profile-target",
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      writtenAt: 1,
-    })
-    expect(
-      await reasonOf(assertStorageLayoutSupported("split", deps({ openProbe: () => probe })))
-    ).toBe("layout-mismatch")
+    const other = stored({ layout: "profile-target", schemaVersion: CURRENT_SCHEMA_VERSION })
+    expect(await reasonOf(assertStorageLayoutSupported("split", other))).toBe("layout-mismatch")
   })
 
   it("refuses a database written by a newer build", async () => {
-    const { probe } = fakeProbe([STORAGE_LAYOUT_TABLE], {
-      id: STORAGE_LAYOUT_ID,
-      layout: STORAGE_LAYOUT,
-      schemaVersion: CURRENT_SCHEMA_VERSION + 1,
-      writtenAt: 1,
-    })
-    expect(
-      await reasonOf(assertStorageLayoutSupported("newer", deps({ openProbe: () => probe })))
-    ).toBe("newer-schema")
+    const newer = stored({ layout: STORAGE_LAYOUT, schemaVersion: CURRENT_SCHEMA_VERSION + 1 })
+    expect(await reasonOf(assertStorageLayoutSupported("newer", newer))).toBe("newer-schema")
   })
 
   it("allows an older schema version within the same layout", async () => {
     // Adding a store to CURRENT_SCHEMA and bumping is an ordinary forward move.
     // Only a HIGHER stored version is unsafe.
-    const { probe } = fakeProbe([STORAGE_LAYOUT_TABLE], {
-      id: STORAGE_LAYOUT_ID,
-      layout: STORAGE_LAYOUT,
-      schemaVersion: CURRENT_SCHEMA_VERSION - 1,
-      writtenAt: 1,
-    })
-    await expect(
-      assertStorageLayoutSupported("older", deps({ openProbe: () => probe }))
-    ).resolves.toBeUndefined()
-  })
-
-  it("closes the probe even when it refuses", async () => {
-    const { probe, close } = fakeProbe(["sessions"])
-    await reasonOf(assertStorageLayoutSupported("old", deps({ openProbe: () => probe })))
-    expect(close).toHaveBeenCalled()
+    const older = stored({ layout: STORAGE_LAYOUT, schemaVersion: CURRENT_SCHEMA_VERSION - 1 })
+    await expect(assertStorageLayoutSupported("older", older)).resolves.toBeUndefined()
   })
 })
 
@@ -191,6 +162,33 @@ describe("against a real IndexedDB", () => {
     db.close()
 
     await expect(assertStorageLayoutSupported(markedName)).resolves.toBeUndefined()
+  })
+
+  it("leaves no database behind when it looks for one that does not exist", async () => {
+    await expect(assertStorageLayoutSupported("storage-layout-absent")).resolves.toBeUndefined()
+    expect(await Dexie.exists("storage-layout-absent")).toBe(false)
+  })
+
+  it("reads the marker in one plain open, at the version on disk, and lets go of it", async () => {
+    const db = new Dexie(markedName)
+    db.version(7).stores({ [STORAGE_LAYOUT_TABLE]: "id", sessions: "id" })
+    await db.open()
+    await writeStorageLayoutMarker(db as never)
+    db.close()
+
+    const open = jest.spyOn(indexedDB, "open")
+    try {
+      await assertStorageLayoutSupported(markedName)
+      expect(open.mock.calls).toEqual([[markedName]])
+    } finally {
+      open.mockRestore()
+    }
+    // A connection left open would block this upgrade.
+    const upgraded = new Dexie(markedName)
+    upgraded.version(8).stores({ [STORAGE_LAYOUT_TABLE]: "id", sessions: "id", added: "id" })
+    await upgraded.open()
+    expect(upgraded.verno).toBe(8)
+    upgraded.close()
   })
 
   it("rewrites the marker idempotently", async () => {

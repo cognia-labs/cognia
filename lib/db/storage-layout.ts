@@ -14,9 +14,10 @@
  * opening it and being subtly wrong. Refusing is not deleting: the data stays
  * on disk and the user chooses whether to reset.
  *
- * The probe deliberately opens with NO version declared (Dexie's dynamic mode),
- * because declaring one is the very act that would upgrade the database we are
- * trying to inspect.
+ * The probe deliberately opens with NO version declared, because declaring one
+ * is the very act that would upgrade the database we are trying to inspect. It
+ * goes to IndexedDB directly: Dexie would describe every store and index of a
+ * 430-store database, twice, to read one row before the real open.
  */
 
 import Dexie from "dexie"
@@ -73,7 +74,15 @@ export class UnsupportedLocalSchemaError extends Error {
   }
 }
 
+/** What a database says about itself before anything declares a version for it. */
+export interface StoredLayout {
+  hasMarkerStore: boolean
+  marker?: StorageLayoutMarker
+}
+
 export interface StorageLayoutDependencies {
+  /** `undefined` when the database does not exist. Must not leave one behind. */
+  readLayout: (databaseName: string) => Promise<StoredLayout | undefined>
   databaseExists: (databaseName: string) => Promise<boolean>
   openProbe: (databaseName: string) => Dexie
   deleteDatabase: (databaseName: string) => Promise<void>
@@ -81,11 +90,56 @@ export interface StorageLayoutDependencies {
 }
 
 const defaultDependencies: StorageLayoutDependencies = {
+  readLayout: readStoredLayout,
   databaseExists: (databaseName) => Dexie.exists(databaseName),
   // No `.version()` call: Dexie opens at whatever version is on disk and
   // reports the stores it finds, without triggering an upgrade.
   openProbe: (databaseName) => new Dexie(databaseName),
   deleteDatabase: (databaseName) => Dexie.delete(databaseName),
+}
+
+function readStoredLayout(databaseName: string): Promise<StoredLayout | undefined> {
+  const factory = Dexie.dependencies.indexedDB
+  return new Promise((resolve, reject) => {
+    const opening = factory.open(databaseName)
+    let missing = false
+    opening.onupgradeneeded = () => {
+      // Opening a name that does not exist creates it. Undo that, and delete
+      // as well: some engines keep the empty database after the abort.
+      missing = true
+      opening.transaction?.abort()
+      opening.result.close()
+      const removal = factory.deleteDatabase(databaseName)
+      removal.onsuccess = removal.onerror = () => resolve(undefined)
+    }
+    opening.onerror = (event) => {
+      event.preventDefault()
+      if (!missing) reject(opening.error)
+    }
+    opening.onsuccess = () => {
+      const database = opening.result
+      database.onversionchange = () => database.close()
+      const settle = (finish: () => void) => {
+        database.close()
+        finish()
+      }
+      if (!database.objectStoreNames.contains(STORAGE_LAYOUT_TABLE)) {
+        settle(() => resolve({ hasMarkerStore: false }))
+        return
+      }
+      try {
+        const reading = database
+          .transaction(STORAGE_LAYOUT_TABLE, "readonly")
+          .objectStore(STORAGE_LAYOUT_TABLE)
+          .get(STORAGE_LAYOUT_ID)
+        reading.onsuccess = () =>
+          settle(() => resolve({ hasMarkerStore: true, marker: reading.result }))
+        reading.onerror = () => settle(() => reject(reading.error))
+      } catch (error) {
+        settle(() => reject(error))
+      }
+    }
+  })
 }
 
 /**
@@ -101,34 +155,27 @@ export async function assertStorageLayoutSupported(
   databaseName: string,
   dependencies: StorageLayoutDependencies = defaultDependencies
 ): Promise<void> {
-  if (!(await dependencies.databaseExists(databaseName))) return
-
-  const probe = dependencies.openProbe(databaseName)
-  try {
-    await probe.open()
-    if (!probe.tables.some((table) => table.name === STORAGE_LAYOUT_TABLE)) {
-      throw new UnsupportedLocalSchemaError(databaseName, "missing-marker")
-    }
-    const marker = (await probe.table(STORAGE_LAYOUT_TABLE).get(STORAGE_LAYOUT_ID)) as
-      StorageLayoutMarker | undefined
-    if (!marker) return
-    if (marker.layout !== STORAGE_LAYOUT) {
-      throw new UnsupportedLocalSchemaError(databaseName, "layout-mismatch", {
-        layout: marker.layout,
-        schemaVersion: marker.schemaVersion,
-      })
-    }
-    // A LOWER stored version is an ordinary forward move within this layout:
-    // the new declaration adds stores and leaves rows alone. Only a higher one
-    // is unsafe, because this build cannot know what the newer one changed.
-    if (marker.schemaVersion > CURRENT_SCHEMA_VERSION) {
-      throw new UnsupportedLocalSchemaError(databaseName, "newer-schema", {
-        layout: marker.layout,
-        schemaVersion: marker.schemaVersion,
-      })
-    }
-  } finally {
-    probe.close()
+  const stored = await dependencies.readLayout(databaseName)
+  if (!stored) return
+  if (!stored.hasMarkerStore) {
+    throw new UnsupportedLocalSchemaError(databaseName, "missing-marker")
+  }
+  const { marker } = stored
+  if (!marker) return
+  if (marker.layout !== STORAGE_LAYOUT) {
+    throw new UnsupportedLocalSchemaError(databaseName, "layout-mismatch", {
+      layout: marker.layout,
+      schemaVersion: marker.schemaVersion,
+    })
+  }
+  // A LOWER stored version is an ordinary forward move within this layout:
+  // the new declaration adds stores and leaves rows alone. Only a higher one
+  // is unsafe, because this build cannot know what the newer one changed.
+  if (marker.schemaVersion > CURRENT_SCHEMA_VERSION) {
+    throw new UnsupportedLocalSchemaError(databaseName, "newer-schema", {
+      layout: marker.layout,
+      schemaVersion: marker.schemaVersion,
+    })
   }
 }
 

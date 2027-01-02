@@ -1,16 +1,15 @@
 /**
  * @jest-environment jsdom
  */
-let mockDbName: string | (() => never) = "cognia-account-acct_1"
+let mockDbName = "cognia-account-acct_1"
 let mockSelectedDb: { name: string; isOpen: () => boolean } | null = null
 let mockDbReads = 0
 
 jest.mock("@/lib/db/schema", () => ({
+  activeDatabaseName: () => mockSelectedDb?.name ?? mockDbName,
   getDb: () => {
     mockDbReads += 1
-    if (mockSelectedDb) return mockSelectedDb
-    if (typeof mockDbName === "function") mockDbName()
-    return { name: mockDbName }
+    return mockSelectedDb ?? { name: mockDbName }
   },
 }))
 
@@ -174,13 +173,10 @@ describe("getActiveAccountId", () => {
     expect(getActiveAccountId()).toBe("ci_account")
   })
 
-  it("stays total when there is no database at all", () => {
-    // SSR / static-export prerender: `getDb()` throws, and a persistence key
-    // derivation must not become an exception because of it.
-    mockDbName = () => {
-      throw new Error("no indexeddb")
-    }
-    delete process.env.COGNIA_LOCAL_ACCOUNT_ID
-    expect(getActiveAccountId()).toBe(DEFAULT_LOCAL_ACCOUNT_ID)
+  it("asks for the name without building a database", () => {
+    mockDbName = "cognia-account-acct_1"
+    const before = mockDbReads
+    expect(getActiveAccountId()).toBe("acct_1")
+    expect(mockDbReads).toBe(before)
   })
 })
