@@ -466,16 +466,27 @@ test("an index that cannot be opened even then is unavailable, and is not tried 
   assert.ok(fs.statSync(database).isDirectory())
 })
 
-test("an index moved away while open is rebuilt at its place, and both sides follow", async (t) => {
-  const root = await tmpRepo(t, CALLS)
-  const { service } = await open(t, {}, { root, database: path.join(root, ".cognia/codegraph.db") })
-  await service.refresh()
-  await fsp.rename(path.join(root, ".cognia"), path.join(root, ".gone"))
-  await fsp.writeFile(path.join(root, "c.ts"), "export function third() {}\n")
-  service.reportChanges([path.join(root, "c.ts")])
-  assert.deepEqual(await names(service, "third"), ["third"])
-  assert.deepEqual(await names(service, "target"), ["target"])
-})
+// Windows does not let a directory with an open file be moved.
+const IS_WINDOWS = process.platform === "win32"
+
+test(
+  "an index moved away while open is rebuilt at its place, and both sides follow",
+  { skip: IS_WINDOWS },
+  async (t) => {
+    const root = await tmpRepo(t, CALLS)
+    const { service } = await open(
+      t,
+      {},
+      { root, database: path.join(root, ".cognia/codegraph.db") }
+    )
+    await service.refresh()
+    await fsp.rename(path.join(root, ".cognia"), path.join(root, ".gone"))
+    await fsp.writeFile(path.join(root, "c.ts"), "export function third() {}\n")
+    service.reportChanges([path.join(root, "c.ts")])
+    assert.deepEqual(await names(service, "third"), ["third"])
+    assert.deepEqual(await names(service, "target"), ["target"])
+  }
+)
 
 test("a cache behind a symbolic link is not used; the index stays in memory", async (t) => {
   const root = await tmpRepo(t, CALLS)
@@ -486,6 +497,22 @@ test("a cache behind a symbolic link is not used; the index stays in memory", as
   assert.deepEqual(await fsp.readdir(outside), [])
   assert.match((await service.status()).notKept!, /reached through a symbolic link/)
 })
+
+test(
+  "a root in other letters is the same directory, where the file system says so",
+  { skip: process.platform === "linux" },
+  async (t) => {
+    const root = await tmpRepo(t, CALLS)
+    const respelled = path.join(path.dirname(root), path.basename(root).toUpperCase())
+    const database = path.join(respelled, ".cognia/codegraph.db")
+    const { service } = await open(t, {}, { root: respelled, database })
+    await service.refresh()
+    assert.equal((await service.status()).notKept, undefined)
+    await writeFiles(root, { "c.ts": "export function third() {}\n" })
+    service.reportChanges([path.join(respelled, "c.ts")])
+    assert.deepEqual(await names(service, "third"), ["third"])
+  }
+)
 
 test("outside the repository the host's place is taken, links above it included", async (t) => {
   const root = await tmpRepo(t, CALLS)

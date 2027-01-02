@@ -18,6 +18,7 @@ import path from "node:path"
 import crypto from "node:crypto"
 import { randomUUID } from "node:crypto"
 
+import { realPath } from "./canonical-path.ts"
 import { extractFile } from "./extractor.ts"
 import { languageFor } from "./languages/index.ts"
 import { fileNode, lineCount, type ExtractedFile } from "./model.ts"
@@ -252,7 +253,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
 
   function prepareRoot(): void {
     if (canonicalRoot) return
-    canonicalRoot = fs.realpathSync(root)
+    canonicalRoot = realPath(root)
     sourceFiles = createSourceFiles(canonicalRoot, opts.exclude)
     resolver = createModuleResolver({
       root: canonicalRoot,

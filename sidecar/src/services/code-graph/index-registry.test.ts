@@ -159,3 +159,19 @@ test("the index of a repository is kept in it, and holds no credentials", async 
     await fsp.rm(root, { recursive: true, force: true, maxRetries: 3 })
   }
 })
+
+test(
+  "a repository in other letters is the same one, where the file system says so",
+  { skip: process.platform === "linux" },
+  withOpener(async (opened) => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), "cg-registry-"))
+    try {
+      const respelled = path.join(path.dirname(root), path.basename(root).toUpperCase())
+      const holds = [holdIndex(root), holdIndex(respelled)]
+      assert.equal(opened.length, 1)
+      for (const hold of holds) hold.release()
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true })
+    }
+  })
+)

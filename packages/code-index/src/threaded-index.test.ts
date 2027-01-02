@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import fsp from "node:fs/promises"
 import path from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Worker } from "node:worker_threads"
 
 import { tmpRepo, type Files } from "./test-support.ts"
@@ -179,9 +180,13 @@ test("an idle index does not keep its process alive", async (t) => {
   assert.match(out, /^\d+\nended by itself\n$/)
 })
 
-for (const [runtime, executable] of [
-  ["Node", process.execPath],
-  ["Bun", process.env.COGNIA_TEST_BUN],
+for (const [runtime, executable, entry] of [
+  [
+    "Node",
+    process.execPath,
+    (file: string) => `new URL(${JSON.stringify(pathToFileURL(file).href)})`,
+  ],
+  ["Bun", process.env.COGNIA_TEST_BUN, (file: string) => JSON.stringify(file)],
 ] as const)
   test(
     `bundled into a host, the index runs in its own thread from where the host put it, on ${runtime}`,
@@ -191,8 +196,8 @@ for (const [runtime, executable] of [
       const base = await tmpRepo(t, { "repo/a.ts": "export function bundled() { return 42 }\n" })
       await esbuild.build({
         entryPoints: {
-          host: new URL("./index.ts", import.meta.url).pathname,
-          "parts/thread": new URL("./worker.ts", import.meta.url).pathname,
+          host: fileURLToPath(new URL("./index.ts", import.meta.url)),
+          "parts/thread": fileURLToPath(new URL("./worker.ts", import.meta.url)),
         },
         outdir: path.join(base, "built"),
         bundle: true,
@@ -204,9 +209,9 @@ for (const [runtime, executable] of [
         logLevel: "silent",
       })
       await fsp.symlink(
-        new URL("../node_modules", import.meta.url).pathname,
+        fileURLToPath(new URL("../node_modules", import.meta.url)),
         path.join(base, "built/node_modules"),
-        "dir"
+        "junction"
       )
       const grammars = path.join(base, "built/parts/grammars")
       await fsp.mkdir(grammars)
@@ -216,13 +221,13 @@ for (const [runtime, executable] of [
         const assert = (await import("node:assert/strict")).default
         const fs = await import("node:fs/promises")
         const base = ${JSON.stringify(base)}
-        const { openIndex } = await import(base + "/built/host.mjs")
+        const { openIndex } = await import(${JSON.stringify(pathToFileURL(path.join(base, "built/host.mjs")).href)})
         const index = openIndex({
           root: base + "/repo",
           database: base + "/cache/index.db",
           watch: true,
           resources: {
-            worker: base + "/built/parts/thread.mjs",
+            worker: ${entry(path.join(base, "built/parts/thread.mjs"))},
             grammars: base + "/built/parts/grammars",
           },
         })

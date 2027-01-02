@@ -23,9 +23,11 @@ const CLOSED = "code index is closed"
 /** How long closing waits for a thread in a long commit before ending it. */
 const CLOSE_MS = 5_000
 
-function defaultWorkerFactory(data: IndexWorkerData): Worker {
-  return new Worker(workerEntry(data.options.resources), {
-    workerData: data,
+function defaultWorkerFactory({ role, options }: IndexWorkerData): Worker {
+  // Where its entry is, is of no use to the thread, and a `URL` cannot cross to it.
+  const { worker, ...resources } = options.resources ?? {}
+  return new Worker(workerEntry({ worker }), {
+    workerData: { role, options: { ...options, resources } } satisfies IndexWorkerData,
     // Inheriting --eval/--test/preloads could start a host inside the worker.
     execArgv: [],
     name: ROLE,

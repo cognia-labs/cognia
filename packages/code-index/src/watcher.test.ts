@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { tmpRepo } from "./test-support.ts"
 import { startWatcher, type WatchFs } from "./watcher.ts"
 
+const ROOT = path.resolve("/repo")
+
 /** Stands in for `fs.watch`; every watched directory's listener is the test's to call. */
 function fakeFs({ limit = Infinity } = {}) {
   const watched = new Map<
@@ -45,39 +47,39 @@ function record() {
 test("one watch covers a tree where the system can do that", () => {
   const { fsImpl, watched } = fakeFs()
   const { heard, ...on } = record()
-  const watcher = startWatcher("/repo", { ...on, fsImpl, wholeTree: true })!
+  const watcher = startWatcher(ROOT, { ...on, fsImpl, wholeTree: true })!
   assert.deepEqual(watcher.cover(["", "src", "src/deep"]), [])
-  assert.deepEqual([...watched.keys()], ["/repo"])
-  watched.get("/repo")!.emit("rename", path.join("src", "a.ts"))
-  watched.get("/repo")!.emit("change", "b.ts")
+  assert.deepEqual([...watched.keys()], [ROOT])
+  watched.get(ROOT)!.emit("rename", path.join("src", "a.ts"))
+  watched.get(ROOT)!.emit("change", "b.ts")
   assert.deepEqual(heard, ["rename src/a.ts", "change b.ts"])
   watcher.dispose()
-  assert.equal(watched.get("/repo")!.closed, true)
-  watched.get("/repo")!.emit("change", "b.ts")
+  assert.equal(watched.get(ROOT)!.closed, true)
+  watched.get(ROOT)!.emit("change", "b.ts")
   assert.equal(heard.length, 2, "nothing is heard after the end")
 })
 
 test("elsewhere each directory is watched, and one that comes back is watched anew", () => {
   const { fsImpl, watched } = fakeFs()
   const { heard, ...on } = record()
-  const watcher = startWatcher("/repo", { ...on, fsImpl, wholeTree: false })!
+  const watcher = startWatcher(ROOT, { ...on, fsImpl, wholeTree: false })!
   assert.deepEqual(watcher.cover(["", "src", "src/deep"]), ["src", "src/deep"])
   assert.deepEqual(watcher.cover(["", "src", "src/deep"]), [])
-  watched.get("/repo/src/deep")!.emit("change", "a.ts")
+  watched.get(path.join(ROOT, "src/deep"))!.emit("change", "a.ts")
   assert.deepEqual(heard, ["change src/deep/a.ts"])
   // A watch follows the directory, not its name.
-  watched.get("/repo")!.emit("rename", "src")
-  assert.equal(watched.get("/repo/src/deep")!.closed, true)
+  watched.get(ROOT)!.emit("rename", "src")
+  assert.equal(watched.get(path.join(ROOT, "src/deep"))!.closed, true)
   assert.deepEqual(watcher.cover(["", "src", "src/deep"]), ["src", "src/deep"])
 })
 
 test("an event without a name, and an error, are reported as such", () => {
   const { fsImpl, watched } = fakeFs()
   const { heard, ...on } = record()
-  startWatcher("/repo", { ...on, fsImpl, wholeTree: true })
-  watched.get("/repo")!.emit("rename", null)
-  watched.get("/repo")!.fail()
-  watched.get("/repo")!.fail()
+  startWatcher(ROOT, { ...on, fsImpl, wholeTree: true })
+  watched.get(ROOT)!.emit("rename", null)
+  watched.get(ROOT)!.fail()
+  watched.get(ROOT)!.fail()
   assert.deepEqual(heard, ["lost", "stopped"])
 })
 
@@ -94,7 +96,7 @@ test("when the system runs out of watches, all of them go", async (t) => {
 
 test("a directory that cannot be watched at all gives no watcher", () => {
   const { fsImpl } = fakeFs({ limit: 0 })
-  assert.equal(startWatcher("/repo", { ...record(), fsImpl }), null)
+  assert.equal(startWatcher(ROOT, { ...record(), fsImpl }), null)
 })
 
 for (const wholeTree of [true, false])

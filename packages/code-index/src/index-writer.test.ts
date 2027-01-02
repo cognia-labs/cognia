@@ -417,17 +417,24 @@ test("a build that was cut short is done over by the next writer, whatever it is
   assert.ok(store.nodeById("a.ts::target"))
 })
 
-test("an index moved away while open is not written any more; the one at its place is", async (t) => {
-  const { root, db, writer } = await filed(t, CALLS)
-  await writer.sync("all")
-  await fsp.rename(path.dirname(db), path.join(root, ".moved"))
-  await fsp.writeFile(path.join(root, "c.ts"), "export const third = 3")
-  await writer.sync("all")
-  const store = createStore({ database: db, reader: true })
-  t.after(() => store.close())
-  assert.ok(store.nodeById("c.ts::third"))
-  assert.ok(store.nodeById("a.ts::target"))
-})
+// Windows does not let a directory with an open file be moved.
+const IS_WINDOWS = process.platform === "win32"
+
+test(
+  "an index moved away while open is not written any more; the one at its place is",
+  { skip: IS_WINDOWS },
+  async (t) => {
+    const { root, db, writer } = await filed(t, CALLS)
+    await writer.sync("all")
+    await fsp.rename(path.dirname(db), path.join(root, ".moved"))
+    await fsp.writeFile(path.join(root, "c.ts"), "export const third = 3")
+    await writer.sync("all")
+    const store = createStore({ database: db, reader: true })
+    t.after(() => store.close())
+    assert.ok(store.nodeById("c.ts::third"))
+    assert.ok(store.nodeById("a.ts::target"))
+  }
+)
 
 test("dispose gives the lease back and refuses later syncs", async (t) => {
   const { writer, connect } = await filed(t, CALLS)

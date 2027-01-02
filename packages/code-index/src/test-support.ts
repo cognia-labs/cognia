@@ -1,10 +1,11 @@
 // Real code indexes over small repositories, for the tests.
 
-import fs from "node:fs"
 import fsp from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
+import { realPath } from "./canonical-path.ts"
 import { extractFile } from "./extractor.ts"
 import { createGraph, type Graph, type Traversal } from "./graph.ts"
 import { createIndexWriter, type IndexWriter } from "./index-writer.ts"
@@ -13,13 +14,25 @@ import { createStore, type GraphNode, type IndexStore } from "./store.ts"
 
 export type Files = Readonly<Record<string, string>>
 
+/** Windows removes no open file, and only Node has `rm` try again. */
+async function removeOnceClosed(directory: string): Promise<void> {
+  for (let left = 50; ; left -= 1)
+    try {
+      return await fsp.rm(directory, { recursive: true, force: true })
+    } catch (error) {
+      if (left === 0) throw error
+      await delay(50)
+    }
+}
+
 /** A directory with `files` in it, by its real path; removed when the test ends. */
 export async function tmpRepo(
   t: { after(fn: () => unknown): void },
   files: Files
 ): Promise<string> {
-  const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), "code-index-")))
-  t.after(() => fsp.rm(root, { recursive: true, force: true }))
+  const root = realPath(await fsp.mkdtemp(path.join(os.tmpdir(), "code-index-")))
+  // What is opened in it is closed by later hooks, so this one does not wait.
+  t.after(() => void removeOnceClosed(root))
   await writeFiles(root, files)
   return root
 }

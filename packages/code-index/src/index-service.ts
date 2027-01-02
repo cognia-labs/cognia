@@ -27,7 +27,7 @@ import type {
   SearchHit,
   SearchOptions,
 } from "./api.ts"
-import { canonicalPath } from "./canonical-path.ts"
+import { canonicalPath, realPath } from "./canonical-path.ts"
 import { createGraph, type Graph } from "./graph.ts"
 import { createIndexWriter, MAX_FILE_BYTES } from "./index-writer.ts"
 import type { IndexWriter } from "./index-writer.ts"
@@ -128,9 +128,7 @@ export function createIndexService(opts: IndexServiceOptions): CodeIndex {
       // A repository must not lead the index out of itself through a link of its own.
       // Outside of it the place is the host's choice, links and all.
       const expected =
-        below.startsWith("..") || path.isAbsolute(below)
-          ? null
-          : path.join(fs.realpathSync(root), below)
+        below.startsWith("..") || path.isAbsolute(below) ? null : path.join(realPath(root), below)
       for (const suffix of ["", "-wal", "-shm"])
         if (
           (expected && canonicalPath(target + suffix) !== expected + suffix) ||
@@ -236,7 +234,7 @@ export function createIndexService(opts: IndexServiceOptions): CodeIndex {
 
   function prepareRoot(): void {
     if (canonicalRoot) return
-    canonicalRoot = fs.realpathSync(root)
+    canonicalRoot = realPath(root)
     sourceFiles = createSourceFiles(canonicalRoot, opts.exclude)
     texts = createSourceTexts(sourceFiles, MAX_FILE_BYTES)
   }

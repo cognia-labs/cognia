@@ -146,7 +146,8 @@ test("letter case counts in rules where it counts in file names", async (t) => {
 
 test(
   "a directory that cannot be read leaves out no other",
-  { skip: process.getuid?.() === 0 },
+  // Windows has no such permission, and root passes it over.
+  { skip: process.platform === "win32" || process.getuid?.() === 0 },
   async (t) => {
     const root = await tmpRepo(t, { "closed/a.ts": "", "open/b.ts": "" })
     fs.chmodSync(path.join(root, "closed"), 0)

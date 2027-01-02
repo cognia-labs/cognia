@@ -51,7 +51,8 @@ export function setIndexOpener(opener: (root: string) => CodeIndex): (root: stri
 function keyFor(root: string): string {
   const resolved = path.resolve(root)
   try {
-    return fs.realpathSync(resolved)
+    // `native` also gives the letters the disk has; the other keeps those it was given.
+    return fs.realpathSync.native(resolved)
   } catch {
     return resolved
   }

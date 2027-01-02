@@ -1,6 +1,6 @@
 # Evidence ledger: Code index corrected in place
 
-- Status: verified on macOS arm64; Linux and Windows open
+- Status: the library is verified on macOS, Linux and Windows; the host distributions on macOS arm64 only
 - Lane: deep
 - Created: 2026-12-29
 - Updated: 2027-01-02
@@ -89,13 +89,12 @@ The release probe answers `ok`, and fails with the file's name when a grammar is
 
 `packages/code-index/scripts/pack-test.mjs` packs the package, installs the tarball in an empty project, checks the types of a program that uses it, and runs one that searches, follows callers, edits a file and closes the index. The tarball has 0.7 MB; installed with its dependencies it takes 16 MB.
 
-| Checked on 2027-01-02 | Node 26.15 | Node 24.24 | Bun 1.4.5 |
-| --------------------- | ---------- | ---------- | --------- |
-| macOS arm64           | passed     | passed     | passed    |
-| Linux arm64           | not run    | passed     | passed    |
+The code is public in [`cognia-labs/cognia-code-index`](https://github.com/cognia-labs/cognia-code-index) since 2027-01-02, as 0.1.0 and not on npm yet. Its [third CI run](https://github.com/cognia-labs/cognia-code-index/actions/runs/53251561275) passed the library's tests, the engine's tests under `bun test` and the pack test on Ubuntu, macOS and Windows, each with Node 24 and 26 and with Bun 1.4.5. Until Cognia takes the npm version, `packages/code-index/src` here holds the same files.
 
-The package's own tests passed on Node 24 on both systems. On Linux they ran in a Debian container as an ordinary user, and include the watcher's real events.
+Running it elsewhere found these defects:
 
+- **A path in other letters.** The root kept the spelling it was given, while reported files and the database got the one on the disk. Opened as `c:\Repo`, or as `/users/me/repo` on macOS, the index stayed in memory as if it were behind a link, and reported changes were lost. The registry of open indexes could also open one repository twice. Both now use the spelling of the disk; a test fails without that.
+- **The thread's entry given as a `URL`.** The types allow it, but a `URL` cannot cross to a thread, so the index ran in the asking thread instead.
 - **Memory.** On Node 24 the first build of the 272 files took 3.8 GB. V8 optimises functions that run a lot, and a grammar's lexer is one function of up to 190 kB. In a container host with 2 GB the process was killed. Grammars are now compiled once, without that step: the time to parse rises by a tenth, the whole build's does not change measurably.
 
   | Peak memory of a first build | Before   | After  |
@@ -106,7 +105,7 @@ The package's own tests passed on Node 24 on both systems. On Linux they ran in 
   Medians of 3 and 4 runs on macOS. Bun does not use V8 and did not change. A test reads V8's own list of what it compiled.
 
 - **A test that depended on time.** One test called a question off 20 ms after asking, before the thread had started on Node 24, and then waited for ever. It now waits for the thread.
-- **The licence.** pnpm adds the workspace's licence file to a package that has none. Until the package has its own, its tarball carries this repository's; the pack test refuses a package that is no longer private and lacks one.
+- **The licence.** pnpm adds the workspace's licence file to a package that has none. The package in this repository is private and stays under this repository's licence; the public one carries Apache-2.0.
 
 ## Audit items
 
@@ -134,6 +133,6 @@ The package's own tests passed on Node 24 on both systems. On Linux they ran in 
 
 ## Open
 
-- **Windows.** Nothing ran there.
+- **Hosts on Linux and Windows.** The library ran there; no Cognia distribution did.
 - **Installed packages.** The CLI's npm layout was started from a staged directory, not from an npm install. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release above.
 - **An agent's real use.** Whether Code Graph helps an agent is the evaluation of WP7.

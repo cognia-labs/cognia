@@ -4,7 +4,6 @@
 import test, { type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
@@ -13,6 +12,7 @@ import { searchExpressions } from "./search-text.ts"
 import { IndexUnavailableError, createStore, isSqliteBusy } from "./store.ts"
 import { createSqliteStore, IndexLayoutNotReadyError, SCHEMA_VERSION } from "./store-sqlite.ts"
 import type { IndexStore, ResolvedModule } from "./store.ts"
+import { tmpRepo } from "./test-support.ts"
 
 /** Index one file; imports are missing unless `modules` says otherwise. */
 async function put(
@@ -45,11 +45,8 @@ function open(t: TestContext): IndexStore {
   return store
 }
 
-function tempIndexPath(t: TestContext): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "code-index-store-"))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  return path.join(dir, "index.db")
-}
+const tempIndexPath = async (t: TestContext): Promise<string> =>
+  path.join(await tmpRepo(t, {}), "index.db")
 
 test("a file's contribution comes back as it was put, and is replaced as a whole", async (t) => {
   const store = open(t)
@@ -226,7 +223,7 @@ test("modules are found by what their specifier ends in", async (t) => {
 })
 
 test("a reader sees one state while a writer commits another", async (t) => {
-  const database = tempIndexPath(t)
+  const database = await tempIndexPath(t)
   const writer = createStore({ database })
   await put(writer, "a.ts", "export const a = 1")
   const reader = createStore({ database, reader: true })
@@ -275,7 +272,7 @@ test("the write lease has one owner at a time, until it expires or is released",
 })
 
 test("an index from an older layout is deleted and laid out again; the current one is kept", async (t) => {
-  const database = tempIndexPath(t)
+  const database = await tempIndexPath(t)
   const old = new DatabaseSync(database)
   old.exec(
     "CREATE TABLE edges (id INTEGER); INSERT INTO edges VALUES (1); PRAGMA user_version = 1;"
@@ -305,8 +302,8 @@ test("an index from an older layout is deleted and laid out again; the current o
   }
 })
 
-test("a reader opens only an index already at the current layout, and creates nothing", (t) => {
-  const database = tempIndexPath(t)
+test("a reader opens only an index already at the current layout, and creates nothing", async (t) => {
+  const database = await tempIndexPath(t)
   assert.throws(() => createStore({ database, reader: true }), IndexLayoutNotReadyError)
   assert.equal(fs.existsSync(database), false)
   const old = new DatabaseSync(database)
@@ -319,7 +316,7 @@ test("a reader opens only an index already at the current layout, and creates no
 })
 
 test("a file another connection holds is never deleted to be rebuilt", async (t) => {
-  const database = tempIndexPath(t)
+  const database = await tempIndexPath(t)
   const store = createStore({ database })
   await put(store, "a.ts", "export const a = 1")
   store.close()
@@ -349,7 +346,7 @@ test("busy is told from every other failure by SQLite's own code", () => {
 })
 
 test("a damaged index is deleted and built again, once", async (t) => {
-  const database = tempIndexPath(t)
+  const database = await tempIndexPath(t)
   fs.writeFileSync(database, "not a sqlite database")
   fs.writeFileSync(`${database}-wal`, "stale write-ahead log")
   const store = createStore({ database })
@@ -358,8 +355,8 @@ test("a damaged index is deleted and built again, once", async (t) => {
   assert.ok(store.nodeById("a.ts::a"))
 })
 
-test("createStore gives up after one rebuild and says why", (t) => {
-  const database = tempIndexPath(t)
+test("createStore gives up after one rebuild and says why", async (t) => {
+  const database = await tempIndexPath(t)
   let opens = 0
   const Unopenable = class {
     constructor() {
