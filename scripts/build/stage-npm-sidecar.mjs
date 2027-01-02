@@ -11,14 +11,16 @@
  *
  * What cannot be bundled (native addons, the Claude runtime, the AST search
  * binary) is a dependency of the package, so npm installs the build that fits
- * the machine. `NPM_SIDECAR_PACKAGES` is that list and `cli/package.json` has to
- * declare all of it.
+ * the machine. So is the code index, which opens files of its own.
+ * `NPM_SIDECAR_PACKAGES` is that list and `cli/package.json` has to declare all
+ * of it.
  */
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
+  CODE_INDEX_PACKAGE,
   bundleSidecarEntries,
   stageCodeIndex,
   stageSandboxChild,
@@ -31,7 +33,7 @@ export const NPM_SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
   "node-pty",
   "pdfjs-dist",
-  "web-tree-sitter",
+  CODE_INDEX_PACKAGE,
 ]
 
 /** Every package the host needs at run time: its imports, their peers and the AST search binary. */

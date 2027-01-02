@@ -41,7 +41,7 @@ scripts/
   scaffold/       plugin scaffolding and typed config codegen
   tauri/          agent-debug bridge into the real Tauri webview (see AGENT_DEBUG.md)
   eval/           MultiAgentBench, HTE CEM grader, tool-search probe, plugin eval (plugin-eval.ts)
-    benchmarks/   Host/sidecar JS runtime and code-index benchmarks
+    benchmarks/   Host/sidecar JS runtime benchmarks
     certify/      billable vendor certification and bundle rollback (ADR-0090)
 ```
 
@@ -226,7 +226,6 @@ output is checked in, or harnesses tied to a specific record. Run them with
 | `eval/certify/run-vendor-certification.mjs`, `rollback-bundle.mjs` | Billable vendor certification and its rollback (ADR-0090).                                             |
 | `eval/toolsearch-cache-probe.mjs`                                  | Wire-level tool-search cache experiment (`docs/evidence/2026-10-24-eval-tui-gap-audit.md`).            |
 | `eval/benchmarks/host-first-request.mjs`                           | Host runtime measurement (`docs/evidence/2026-11-03-bun-host-runtime.md`).                             |
-| `eval/benchmarks/code-index-{accuracy,workers}.mjs`                | Code index against the compiler, and its cost (`docs/evidence/2026-12-29-code-index-corrections.md`).  |
 | `gates/convergence/subsystem-deps.mjs`                             | Subsystem dependency inventory (`docs/research/feature-module-analysis-2026-11-04.md`).                |
 | `smoke/lark-live-smoke.mts`                                        | Live Lark smoke (`docs/content/docs/en/connectors/local-live-testing.mdx`).                            |
 | `smoke/lume-sandbox.mjs`                                           | Lume sandbox smoke (`docs/development/lume-sandbox.md`).                                               |

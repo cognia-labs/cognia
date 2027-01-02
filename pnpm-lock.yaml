@@ -1084,6 +1084,9 @@ importers:
       '@capacitor/core':
         specifier: ^8.6.0
         version: 8.6.0
+      '@cognia/code-index':
+        specifier: 0.1.0
+        version: 0.1.0(supports-color@8.1.1)
       '@hpke/core':
         specifier: 1.10.0
         version: 1.10.0
@@ -1234,9 +1237,6 @@ importers:
       embla-carousel-react:
         specifier: ^8.6.0
         version: 8.6.0(react@19.3.1)
-      enhanced-resolve:
-        specifier: 5.26.1
-        version: 5.26.1
       fast-diff:
         specifier: ^1.3.0
         version: 1.3.0
@@ -1246,9 +1246,6 @@ importers:
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
-      get-tsconfig:
-        specifier: 4.14.3
-        version: 4.14.3
       gray-matter:
         specifier: ^4.0.3
         version: 4.0.3
@@ -1306,9 +1303,6 @@ importers:
       marked:
         specifier: ^18.1.0
         version: 18.1.3
-      mdast-util-from-markdown:
-        specifier: 2.1.0
-        version: 2.1.0(supports-color@8.1.1)
       media-chrome:
         specifier: 4.19.4
         version: 4.19.4(react@19.3.1)
@@ -1408,9 +1402,6 @@ importers:
       vaul:
         specifier: ^1.1.2
         version: 1.1.2(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      web-tree-sitter:
-        specifier: 0.25.10
-        version: 0.25.10
       ws:
         specifier: 8.22.0
         version: 8.22.0
@@ -1949,28 +1940,6 @@ importers:
   packages/agent-trace: {}
 
   packages/brand-assets: {}
-
-  packages/code-index:
-    dependencies:
-      enhanced-resolve:
-        specifier: 5.26.1
-        version: 5.26.1
-      get-tsconfig:
-        specifier: 4.14.3
-        version: 4.14.3
-      ignore:
-        specifier: 7.0.14
-        version: 7.0.14
-      mdast-util-from-markdown:
-        specifier: 2.1.0
-        version: 2.1.0(supports-color@8.1.1)
-      web-tree-sitter:
-        specifier: 0.25.10
-        version: 0.25.10
-    devDependencies:
-      tree-sitter-wasms:
-        specifier: 0.1.13
-        version: 0.1.13
 
   packages/companion-client: {}
 
@@ -3812,6 +3781,10 @@ packages:
 
   '@codemirror/view@6.43.15':
     resolution: {integrity: sha512-HHsfpqFeHyXLs983pSRe38Xajs0vFWZQ2BuX0m7Ki8w3jZ5iD8cuR3lBz2/5/X53Dhf32SBHKh6rtSTB6tKeGw==}
+
+  '@cognia/code-index@0.1.0':
+    resolution: {integrity: sha512-xxkO07K17xS6yfwgeJu5Kp1oiCFtOQv/9WQ/jjkzORvjwIRfjD42/lSDFvN+9kGyO3APjFPQZIhPqjFqiFpsBw==}
+    engines: {bun: '>=1.4.4', node: '>=24.0.0'}
 
   '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/status-contract':
     resolution: {gitHosted: true, integrity: sha512-O3iVjkPuc0BtIEuWod/E25FArUWA1fpgxGqhNMAJtQHy3F6eb3LyPPU3iCotqrK5W32ToUb4AY+QdB8qfIt0+A==, path: /packages/status-contract, tarball: https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1}
@@ -14701,9 +14674,6 @@ packages:
     resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
     hasBin: true
 
-  tree-sitter-wasms@0.1.13:
-    resolution: {integrity: sha512-wT+cR6DwaIz80/vho3AvSF0N4txuNx/5bcRKoXouOfClpxh/qqrF4URNLQXbbt8MaAxeksZcZd1j8gcGjc+QxQ==}
-
   trim-lines@3.0.1:
     resolution: {integrity: sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg==}
 
@@ -17176,6 +17146,17 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
+
+  '@cognia/code-index@0.1.0(supports-color@8.1.1)':
+    dependencies:
+      enhanced-resolve: 5.26.1
+      get-tsconfig: 4.14.3
+      ignore: 7.0.14
+      mdast-util-from-markdown: 2.1.0(supports-color@8.1.1)
+      web-tree-sitter: 0.25.10
+    transitivePeerDependencies:
+      - '@types/emscripten'
+      - supports-color
 
   '@cognia/status-contract@https://codeload.github.com/cognia-labs/cognia-services/tar.gz/2e8977f577ba2bf5b95590e9332787060f2a37b1#path:/packages/status-contract': {}
 
@@ -29349,8 +29330,6 @@ snapshots:
       tslib: 2.9.1
 
   tree-kill@1.2.2: {}
-
-  tree-sitter-wasms@0.1.13: {}
 
   trim-lines@3.0.1: {}
 

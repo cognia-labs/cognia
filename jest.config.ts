@@ -121,8 +121,6 @@ const baseTestPathIgnorePatterns = [
   // Importing those TAP suites through Jest reports an empty Jest suite while
   // the nested tests keep running in the background.
   "/services/workspace-runtime/",
-  // So does the code index, which runs its own source (`pnpm sidecar:test`).
-  "/packages/code-index/",
   // These launcher tests use node:test and the official runtime's native ESM
   // module graph. The deepseek-runtime CI job installs and tests them in isolation.
   "/packages/agent-dsh/runtime/.*\\.test\\.mjs$",
@@ -227,7 +225,6 @@ const projectCommon: Config = {
     "^@cognia/content-safety$": "<rootDir>/packages/content-safety/src/index.ts",
     "^@cognia/redact(.*)$": "<rootDir>/packages/redact/src$1",
     "^@cognia/hooks-kernel(.*)$": "<rootDir>/packages/hooks-kernel/src$1",
-    "^@cognia/code-index$": "<rootDir>/packages/code-index/src/index.ts",
     "^@cognia/web-search(.*)$": "<rootDir>/packages/web-search/src$1",
     "^@cognia/tts(.*)$": "<rootDir>/packages/tts/src$1",
     "^@cognia/logging(.*)$": "<rootDir>/packages/logging/src$1",

@@ -151,10 +151,10 @@ test("each worker entrypoint exists and names itself by the path the executable 
   const root = path.resolve(import.meta.dirname, "../..")
   assert.ok(CLI_WORKER_ENTRYPOINTS.length > 0)
   for (const file of CLI_WORKER_ENTRYPOINTS) {
-    // The module itself names the path, or this host does for the package it is from.
+    // The module names its own path, or the one that tells the index about it does.
     const own = path.join(root, file)
-    const host = path.join(root, "sidecar/src/services/code-graph/resources.ts")
-    const source = [own, host].map((candidate) => fs.readFileSync(candidate, "utf8")).join("\n")
+    const starter = path.join(root, "sidecar/src/services/code-graph/resources.ts")
+    const source = [own, starter].map((candidate) => fs.readFileSync(candidate, "utf8")).join("\n")
     assert.match(
       source,
       new RegExp(`COMPILED_WORKER_ENTRY = "\\./${file.replaceAll(".", "\\.")}"`),

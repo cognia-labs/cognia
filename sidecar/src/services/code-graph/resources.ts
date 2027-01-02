@@ -1,8 +1,8 @@
 // Where this host put what the index opens by path: its thread's entry and the
 // grammar files.
 //
-// Run from source, the index finds both by itself. A bundle moves its code into
-// another file, where `import.meta.url` names the whole host, so the build that
+// Run from source or installed from npm beside its host, the index finds both by
+// itself. A bundle that takes the index in moves its code into another file, where `import.meta.url` names the whole host, so the build that
 // bundles it also stages a resource directory and names it here through
 // `__COGNIA_CODE_INDEX_DIR__` (scripts/build/lib/bundle-sidecar.mjs). A compiled
 // Bun executable has no files beside its modules at all: its worker is an
@@ -17,7 +17,7 @@ import type { ResourceLocations } from "@cognia/code-index"
 declare const __COGNIA_CODE_INDEX_DIR__: string | undefined
 
 /** Where a compiled executable embeds the index's thread: its path from the repository root. */
-export const COMPILED_WORKER_ENTRY = "./packages/code-index/src/worker.ts"
+export const COMPILED_WORKER_ENTRY = "./sidecar/src/services/code-graph/index-thread.ts"
 
 /** The thread's file name in a staged resource directory. */
 export const STAGED_WORKER_FILE = "worker.mjs"

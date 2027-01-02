@@ -126,7 +126,7 @@ const range = {
   charEnd: integer,
 }
 
-/** What the code index knows code as (`packages/code-index/src/languages/`). */
+/** What the code index knows code as (the `language` of a symbol in `@cognia/code-index`). */
 export const CODE_LANGUAGES = ["typescript", "javascript", "python", "rust", "markdown"] as const
 export const CODE_KINDS = [
   "function",

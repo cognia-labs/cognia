@@ -47,8 +47,8 @@ test("resolveTargetPlatformArch maps Tauri target triples to Node platform/arch"
   })
 })
 
-test("TAURI_SIDECAR_EXTERNALS omits tree-sitter-wasms because grammars are staged directly", () => {
-  assert.equal(TAURI_SIDECAR_EXTERNALS.includes("tree-sitter-wasms"), false)
+test("TAURI_SIDECAR_EXTERNALS omits the code index, which is compiled in and staged beside the host", () => {
+  assert.equal(TAURI_SIDECAR_EXTERNALS.includes("@cognia/code-index"), false)
   assert.ok(TAURI_SIDECAR_EXTERNALS.includes("@anthropic-ai/claude-agent-sdk"))
   assert.ok(TAURI_SIDECAR_EXTERNALS.includes("web-tree-sitter"))
 })

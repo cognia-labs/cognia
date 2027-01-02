@@ -59,10 +59,8 @@ const ASSET_LOADERS = {
 }
 
 /**
- * Heavy/native runtime dependencies left external by esbuild.
- * `tree-sitter-wasms` (49 MB) is omitted here
- * because `stageCodeIndex` copies the exact ~5.8 MB language subset into
- * `code-index/grammars/`.
+ * Heavy/native runtime dependencies left external by esbuild. The code index is
+ * compiled in: `stageCodeIndex` puts its thread and its grammars in `code-index/`.
  */
 export const TAURI_SIDECAR_EXTERNALS = [
   "@anthropic-ai/claude-agent-sdk",
@@ -451,8 +449,7 @@ export async function stageTauriSidecar({
     }
     fs.copyFileSync(sandboxChild, path.join(stagingDir, "sandbox-child.ts"))
 
-    // The code index: its writer's thread, the search entry and the ~5.8 MB of
-    // grammars it uses, instead of the 49 MB `tree-sitter-wasms` package.
+    // The code index: its thread, the search entry and the grammars.
     await stageCodeIndex({ root, outDir: stagingDir, external: TAURI_SIDECAR_EXTERNALS })
 
     // 4. Auxiliary sidecar directories: codex-app-control, pi-extension,

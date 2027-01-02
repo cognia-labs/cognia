@@ -149,12 +149,6 @@
         "src/api/*.ts",
       ],
     },
-    "packages/code-index": {
-      // The benchmarks are run by hand; cost.mjs spawns cost-child.ts.
-      "entry": ["bench/*.{mjs,ts}"],
-      // Its grammars are found by path.
-      "ignoreDependencies": ["tree-sitter-wasms"],
-    },
     "packages/plugin-ui": {
       "entry": ["tsup.author-types.config.ts"],
     },

@@ -162,6 +162,7 @@ minimumReleaseAgeExclude:
   - "@ai-sdk/togetherai@3.0.109"
   - "@ai-sdk/typesafe-ai@3.0.52"
   - "@ai-sdk/xai@5.0.64"
+  - "@cognia/code-index@0.1.0"
 
 # `pnpm audit` is a BLOCKING gate (docs/development/CI_CD.md, supply-chain group), so every entry
 # here has to name the advisory and say why no safe upgrade exists. The

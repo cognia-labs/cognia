@@ -1,6 +1,6 @@
 // What this service offers to the processes that search in-process. A packaged host
-// stages this entry as `code-index/index.mjs`. The index itself is a package of its
-// own, `packages/code-index` (ADR-0282).
+// stages this entry as `code-index/index.mjs`. The index itself is the npm package
+// `@cognia/code-index` (ADR-0282).
 
 export {
   closeCodeSearchIndexes,

@@ -6,9 +6,7 @@
 // each spelled out folder-by-folder globs, and the two lists drifted: suites
 // that no glob named (builtin-tools/run-code) ran nowhere, and live suites that
 // spawn the real host ran inside the unit sweep. This walks the tree instead,
-// so a new suite is picked up by being named `*.test.mjs` / `*.test.ts`. The code
-// index (`packages/code-index`) uses the same runner and only the sidecar uses it,
-// so its suites run here too.
+// so a new suite is picked up by being named `*.test.mjs` / `*.test.ts`.
 //
 //   node scripts/test/run-sidecar-tests.mjs            every unit suite
 //   node scripts/test/run-sidecar-tests.mjs --live     every *.live.test.* suite
@@ -50,13 +48,10 @@ export function isLiveSuite(file) {
 
 /** Repo-relative, sorted sidecar suites; `live` picks the live ones instead of the unit ones. */
 export function discoverSidecarSuites({ root = repoRoot, live = false } = {}) {
-  const files = globSync(
-    ["sidecar", "packages/code-index"].map((dir) => `${dir}/**/*.test.{mjs,ts}`),
-    {
-      cwd: root,
-      exclude: isExcludedPath,
-    }
-  )
+  const files = globSync("sidecar/**/*.test.{mjs,ts}", {
+    cwd: root,
+    exclude: isExcludedPath,
+  })
   return files
     .map((file) => file.split("\\").join("/"))
     .filter((file) => isLiveSuite(file) === live)

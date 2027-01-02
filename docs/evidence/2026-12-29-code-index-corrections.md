@@ -10,7 +10,7 @@
 
 > 开始完整实现，注意先完成不影响其他正在修改文件的修改
 
-The engine was corrected where it was, in `sidecar/src/services/code-graph`, and moved to `packages/code-index` afterwards: the move touches the root manifest, the root lockfile and the workspace file, which other work was changing at the time.
+The engine was corrected where it was, in `sidecar/src/services/code-graph`, and moved to `packages/code-index` afterwards: the move touches the root manifest, the root lockfile and the workspace file, which other work was changing at the time. Since 2027-01-02 it is the npm package `@cognia/code-index`; `packages/code-index` is gone, and its tests and benchmarks are in the public repository. Commands below that name the old directory ran before that.
 
 ## What changed
 
@@ -64,7 +64,7 @@ The engine was corrected where it was, in `sidecar/src/services/code-graph`, and
 
 ## The package
 
-The engine is `packages/code-index`. What is Cognia's stayed in `sidecar/src/services/code-graph`: which directory is the root, the sandbox, protected paths, one index per repository and process, and the wording of notes.
+The engine became `packages/code-index`. What is Cognia's stayed in `sidecar/src/services/code-graph`: which directory is the root, the sandbox, protected paths, one index per repository and process, and the wording of notes.
 
 - **Accuracy.** Same result for every row of the table above.
 - **Protected paths.** The engine no longer knows them. The host turns its list into ignore rules and passes them as `exclude`. A test has git apply these rules to the same files as `isSecretPath` and compares. A root that is itself protected is now refused; before, it gave an empty index.
@@ -75,21 +75,23 @@ The engine is `packages/code-index`. What is Cognia's stayed in `sidecar/src/ser
 
 ## Built distributions
 
-Checked on 2027-01-02 on macOS arm64. Each host ran outside the repository and was asked through its own protocol for a symbol, for a Markdown section, and for a symbol written after the first answer. All three came back, and the process had one `code-index` thread.
+Checked on 2027-01-02 on macOS arm64, before the move to npm and again after it. Each host ran outside the repository and was asked through its own protocol for a symbol, for a Markdown section, and for a symbol written after the first answer. All three came back, and the process had one `code-index` thread.
 
-| Distribution      | How it was made                                                                                    |
-| ----------------- | -------------------------------------------------------------------------------------------------- |
-| Bun release, slim | `build-cli-bun.mjs --variant slim`, with a debug launcher standing in for the three native helpers |
-| Desktop sidecar   | `stageTauriSidecar` into an empty directory, started with Node                                     |
-| npm package       | `stage-npm-sidecar.test.mjs`, both the host and the in-process entry of the CLI                    |
+| Distribution      | How it was made                                                                                    | Where the index is                                           |
+| ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Bun release, slim | `build-cli-bun.mjs --variant slim`, with a debug launcher standing in for the three native helpers | Compiled in, thread included; grammars beside the executable |
+| Desktop sidecar   | `stageTauriSidecar` into an empty directory, started with Node                                     | Compiled in; thread and grammars in `code-index/`            |
+| npm package       | `stageNpmSidecar`, with the packages it declares installed by `npm install --omit=optional`        | The installed package, which finds its thread and grammars   |
 
-The release probe answers `ok`, and fails with the file's name when a grammar is taken away.
+`bundle-sidecar.test.mjs` asks the host and the in-process entry of the CLI the same in both layouts. The release probe answers `ok`, and fails with the file's name when the TypeScript grammar is taken away.
 
 ## The npm package
 
-`packages/code-index/scripts/pack-test.mjs` packs the package, installs the tarball in an empty project, checks the types of a program that uses it, and runs one that searches, follows callers, edits a file and closes the index. The tarball has 0.7 MB; installed with its dependencies it takes 16 MB.
+`pnpm test:pack` in [`cognia-labs/cognia-code-index`](https://github.com/cognia-labs/cognia-code-index) packs the package, installs the tarball in an empty project, checks the types of a program that uses it, and runs one that searches, follows callers, edits a file and closes the index. The tarball has 0.7 MB; installed with its dependencies it takes 16 MB.
 
-The code is public in [`cognia-labs/cognia-code-index`](https://github.com/cognia-labs/cognia-code-index) since 2027-01-02, as 0.1.0 and not on npm yet. Its [third CI run](https://github.com/cognia-labs/cognia-code-index/actions/runs/53251561275) passed the library's tests, the engine's tests under `bun test` and the pack test on Ubuntu, macOS and Windows, each with Node 24 and 26 and with Bun 1.4.5. Until Cognia takes the npm version, `packages/code-index/src` here holds the same files.
+The repository is public and 0.1.0 is on npm since 2027-01-02, tagged `v0.1.0`. The [CI run of that commit](https://github.com/cognia-labs/cognia-code-index/actions/runs/53281673881) passed the library's tests, the engine's tests under `bun test` and the pack test on Ubuntu, macOS and Windows, each with Node 24 and 26 and with Bun 1.4.4 and 1.5.0. Installed from npm, it also answered on a Mac with Node 26 and Bun 1.4.5 and on a Windows machine with Node 24.
+
+Cognia takes that version. Bundled hosts compile the thread from `index-thread.ts`, and the grammars are copied from the package. The published CLI depends on the package instead of carrying 5.8 MB of grammars, and no longer declares the four packages that only the index uses.
 
 Running it elsewhere found these defects:
 
@@ -105,7 +107,7 @@ Running it elsewhere found these defects:
   Medians of 3 and 4 runs on macOS. Bun does not use V8 and did not change. A test reads V8's own list of what it compiled.
 
 - **A test that depended on time.** One test called a question off 20 ms after asking, before the thread had started on Node 24, and then waited for ever. It now waits for the thread.
-- **The licence.** pnpm adds the workspace's licence file to a package that has none. The package in this repository is private and stays under this repository's licence; the public one carries Apache-2.0.
+- **The licence.** pnpm adds the workspace's licence file to a package that has none. The public repository carries its own, Apache-2.0.
 
 ## Audit items
 
@@ -134,5 +136,5 @@ Running it elsewhere found these defects:
 ## Open
 
 - **Hosts on Linux and Windows.** The library ran there; no Cognia distribution did.
-- **Installed packages.** The CLI's npm layout was started from a staged directory, not from an npm install. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release above.
+- **Whole packages.** The npm check installed the packed sidecar with the packages it needs, not the whole `@cognia/agent-cli` tarball. The signed Host archive and the Docker image were not built; the archive holds the same executable as the Bun release above.
 - **An agent's real use.** Whether Code Graph helps an agent is the evaluation of WP7.

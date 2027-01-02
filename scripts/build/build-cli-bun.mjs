@@ -392,7 +392,7 @@ for (const variant of variants) {
     path.join(root, "sidecar/node_modules/web-tree-sitter/tree-sitter.wasm"),
     path.join(layoutRoot, "tree-sitter.wasm")
   )
-  stageGrammars(path.join(layoutRoot, "grammars"))
+  stageGrammars({ root, outDir: path.join(layoutRoot, "grammars") })
 
   const nativeArtifacts = nativeHosts.map((helper) => path.join(layoutRoot, helper.name))
   let packagedClaude
