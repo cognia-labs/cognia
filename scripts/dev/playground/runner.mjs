@@ -1,19 +1,10 @@
 import { randomBytes } from "node:crypto"
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { execa } from "execa"
+import { require as loadTypeScript } from "tsx/cjs/api"
 import {
   DEFAULT_CACHE_DIR,
   DEFAULT_CATALOG_PATH,
@@ -24,7 +15,17 @@ import {
   rebuildIndex,
   storeExecutionSnapshot,
 } from "./adapters.mjs"
+import { withSqliteMutex } from "../../build/plugin-artifact-lease.mjs"
 import { parseBoundedJson, sanitizeErrorSummary } from "./schema.mjs"
+
+const { testServerPort } = loadTypeScript("../../e2e/playwright-options.ts", import.meta.url)
+const headlessEnv = {
+  PLAYWRIGHT_HTML_OPEN: "never",
+  PLAYWRIGHT_JSON_OUTPUT_DIR: "",
+  PLAYWRIGHT_JSON_OUTPUT_FILE: "",
+  PLAYWRIGHT_JSON_OUTPUT_NAME: "",
+  PWDEBUG: "0",
+}
 
 /** Shared subprocess runner reused across Playground CLI & GitHub adapters. */
 export async function execCommand(cmd, args, options = {}) {
@@ -68,60 +69,13 @@ export function resolveJourneyTarget(catalog, sceneId, requestedProject = null) 
   )
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === "EPERM"
-  }
-}
-
-/** Acquire a lightweight PID-checked lockfile, reclaiming stale dead-PID locks. */
-export function acquireLock(lockPath, metadata = {}) {
-  mkdirSync(path.dirname(lockPath), { recursive: true })
-  const payload = JSON.stringify({
-    pid: process.pid,
-    createdAt: new Date().toISOString(),
-    ...metadata,
+export function withStaticExportLock(repoRoot, operation) {
+  const mutex = path.resolve(repoRoot, DEFAULT_CACHE_DIR, "static-build.sqlite")
+  return withSqliteMutex(mutex, operation, {
+    timeoutMs: 0,
+    busyError: () =>
+      new Error("Static build/run lock is held by another Playground scene in this checkout."),
   })
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = openSync(lockPath, "wx")
-      try {
-        writeFileSync(fd, payload, "utf8")
-      } finally {
-        closeSync(fd)
-      }
-      return () => {
-        try {
-          unlinkSync(lockPath)
-        } catch {
-          // Already removed
-        }
-      }
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error
-      let existing = null
-      try {
-        existing = JSON.parse(readFileSync(lockPath, "utf8"))
-      } catch {
-        // Corrupt lock file — treat as stale
-      }
-      if (existing && isPidAlive(existing.pid)) {
-        throw new Error(
-          `Static build/run lock is held by active PID ${existing.pid} (${lockPath}). Wait for it to finish or stop that process.`
-        )
-      }
-      try {
-        unlinkSync(lockPath)
-      } catch {
-        // Concurrent reclaim
-      }
-    }
-  }
-  throw new Error(`Could not acquire lock at ${lockPath}`)
 }
 
 export function isPortListening(port, host = "127.0.0.1", timeoutMs = 400) {
@@ -175,7 +129,7 @@ async function discoverPlaywrightTarget({
     "json",
     ...(testListPath ? ["--test-list", testListPath] : [target.file]),
   ]
-  const result = await exec("pnpm", args, { cwd: repoRoot })
+  const result = await exec("pnpm", args, { cwd: repoRoot, env: headlessEnv })
   if (result.exitCode !== 0) {
     return {
       ok: false,
@@ -212,46 +166,41 @@ async function discoverPlaywrightTarget({
 
 /** Shared static/dev runtime guard used by both `runScene` and `debugScene`. */
 async function withPreparedRuntime(
-  { repoRoot, cacheDir, sceneId, mode, port, skipBuild, lockLabel, exec, portCheck },
+  { repoRoot, mode, port: requestedPort, skipBuild, exec, portCheck },
   fn
 ) {
   if (mode !== "dev" && mode !== "static") {
     throw new Error(`Unsupported mode "${mode}". Use "dev" or "static".`)
   }
-  let releaseLock = null
-  try {
-    const env = {
-      PLAYWRIGHT_PORT: String(port),
-      PLAYWRIGHT_BASE_URL: `http://localhost:${port}`,
-    }
-    if (mode === "static") {
-      releaseLock = acquireLock(path.join(cacheDir, "static-build.lock"), {
-        sceneId,
-        mode: lockLabel,
-        port,
-      })
-      if (await portCheck(port)) {
-        throw new Error(
-          `Port ${port} is already listening. Static mode refuses to reuse an existing server so evidence reflects a fresh build; stop the listener on port ${port} or pass --port <free-port>.`
-        )
-      }
-      if (!skipBuild) {
-        const buildRes = await exec("pnpm", ["test:e2e:build"], {
-          cwd: repoRoot,
-          stdio: "inherit",
-          forwardSignals: true,
-        })
-        if (buildRes.exitCode !== 0) {
-          throw new Error(`Static E2E build failed with exit code ${buildRes.exitCode}`)
-        }
-      }
-      env.PLAYWRIGHT_STATIC = "1"
-      env.PLAYWRIGHT_REUSE_SERVER = "0"
-    }
-    return await fn(env)
-  } finally {
-    if (releaseLock) releaseLock()
+  const staticFlag = mode === "static" ? "1" : "0"
+  const port = requestedPort ?? testServerPort({ PLAYWRIGHT_STATIC: staticFlag })
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("The app server needs a port between 1 and 65535.")
   }
+  const env = {
+    PLAYWRIGHT_STATIC: staticFlag,
+    PLAYWRIGHT_PORT: String(port),
+    PLAYWRIGHT_BASE_URL: `http://localhost:${port}`,
+  }
+  if (mode === "dev") return fn(env)
+  return withStaticExportLock(repoRoot, async () => {
+    if (await portCheck(port)) {
+      throw new Error(
+        `Port ${port} is already listening. Pass --port <free-port> to serve the selected export.`
+      )
+    }
+    if (!skipBuild) {
+      const buildRes = await exec("pnpm", ["test:e2e:build"], {
+        cwd: repoRoot,
+        stdio: "inherit",
+        forwardSignals: true,
+      })
+      if (buildRes.exitCode !== 0) {
+        throw new Error(`Static E2E build failed with exit code ${buildRes.exitCode}`)
+      }
+    }
+    return fn({ ...env, PLAYWRIGHT_NO_SERVER: "0", PLAYWRIGHT_REUSE_SERVER: "0" })
+  })
 }
 
 export async function checkCatalog({
@@ -397,7 +346,7 @@ export async function runScene({
   sceneId,
   mode = "dev",
   project = null,
-  port = 3000,
+  port,
   skipBuild = false,
   exec = execCommand,
   portCheck = isPortListening,
@@ -421,8 +370,9 @@ export async function runScene({
     )
   }
 
+  const initial = mode === "static" && skipBuild ? null : await readGitContext(repoRoot, exec)
   return await withPreparedRuntime(
-    { repoRoot, cacheDir, sceneId, mode, port, skipBuild, lockLabel: "static", exec, portCheck },
+    { repoRoot, mode, port, skipBuild, exec, portCheck },
     async (baseEnv) => {
       const runRes = await exec(
         "pnpm",
@@ -445,6 +395,7 @@ export async function runScene({
           cwd: repoRoot,
           env: {
             ...baseEnv,
+            ...headlessEnv,
             PLAYWRIGHT_JSON_OUTPUT_NAME: jsonPath,
             PLAYWRIGHT_HTML_OUTPUT_DIR: htmlDir,
           },
@@ -453,7 +404,21 @@ export async function runScene({
         }
       )
 
-      const { testedSha, worktreeDirty } = await readGitContext(repoRoot, exec)
+      const current = await readGitContext(repoRoot, exec)
+      const worktreeDirty = initial?.worktreeDirty || current.worktreeDirty
+      let revisionNote = ""
+      if (!initial) revisionNote = "Reused static export with unknown build revision"
+      else if (
+        !initial.testedSha ||
+        !current.testedSha ||
+        initial.worktreeDirty === null ||
+        current.worktreeDirty === null
+      )
+        revisionNote = "Git revision or worktree status unavailable"
+      else if (initial.testedSha !== current.testedSha)
+        revisionNote = "Local revision changed during execution"
+      else if (worktreeDirty) revisionNote = "Local run with uncommitted worktree edits"
+      const testedSha = revisionNote ? "" : current.testedSha
       const executionKey = `local:product-e2e:${execId}`
       let rawReport = null
       let contentDigest = ""
@@ -476,9 +441,7 @@ export async function runScene({
         source: "product-e2e",
         triggerStatus: "triggered",
         revisionVerified: Boolean(testedSha),
-        revisionNote: worktreeDirty
-          ? "Local run with uncommitted worktree edits"
-          : "Clean local worktree",
+        revisionNote: revisionNote || "Clean local worktree",
         repository: "",
         workflowName: "local-playground",
         prNumber: null,
@@ -547,12 +510,11 @@ export async function runScene({
 
 export async function debugScene({
   repoRoot,
-  cacheDir = path.resolve(repoRoot, DEFAULT_CACHE_DIR),
   catalogPath = DEFAULT_CATALOG_PATH,
   sceneId,
   mode = "dev",
   project = null,
-  port = 3000,
+  port,
   skipBuild = false,
   exec = execCommand,
   portCheck = isPortListening,
@@ -566,17 +528,7 @@ export async function debugScene({
   }
 
   return await withPreparedRuntime(
-    {
-      repoRoot,
-      cacheDir,
-      sceneId,
-      mode,
-      port,
-      skipBuild,
-      lockLabel: "static-debug",
-      exec,
-      portCheck,
-    },
+    { repoRoot, mode, port, skipBuild, exec, portCheck },
     async (baseEnv) => {
       const res = await exec(
         "pnpm",

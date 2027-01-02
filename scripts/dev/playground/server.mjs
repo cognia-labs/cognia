@@ -4,6 +4,7 @@ import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { closeHttpServer } from "../../e2e/close-http-server.mjs"
 
 const UI_DIR = fileURLToPath(new URL("./ui/", import.meta.url))
 
@@ -159,6 +160,6 @@ export async function startPlaygroundServer({ indexPath, port = 4173 }) {
     server,
     port: actualPort,
     url: `http://127.0.0.1:${actualPort}/`,
-    close: () => new Promise((resolve) => server.close(resolve)),
+    close: () => closeHttpServer(server),
   }
 }

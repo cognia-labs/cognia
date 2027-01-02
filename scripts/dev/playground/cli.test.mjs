@@ -15,6 +15,30 @@ function captureStream() {
   }
 }
 
+test("run and debug only override the runner's port when requested", async () => {
+  for (const command of ["run", "debug"]) {
+    const requests = []
+    const capture = async ({ mode, port }) => {
+      requests.push({ mode, port })
+      return { mode, exitCode: 0 }
+    }
+    for (const flags of [[], ["--static"], ["--static", "--port", "3000"]]) {
+      const code = await runCli([command, "web-chat.send-and-restore", ...flags], {
+        stdout: captureStream(),
+        stderr: captureStream(),
+        runScene: capture,
+        debugScene: capture,
+      })
+      assert.equal(code, 0)
+    }
+    assert.deepEqual(requests, [
+      { mode: "dev", port: undefined },
+      { mode: "static", port: undefined },
+      { mode: "static", port: 3000 },
+    ])
+  }
+})
+
 test("CLI open --no-serve rebuilds index.json and emits bounded stats", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cognia-pg-cli-"))
   const stdout = captureStream()

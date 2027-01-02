@@ -40,6 +40,7 @@ patchedDependencies:
   "@capacitor/browser@8.0.5": patches/@capacitor__browser@8.0.5.patch
   "@novnc/novnc@1.6.0": patches/@novnc__novnc@1.6.0.patch
   "saxes@6.0.0": patches/saxes@6.0.0.patch
+  jsonschema@1.5.0: patches/jsonschema@1.5.0.patch
 
 # Security floors for transitive dependencies whose direct parents currently
 # declare broader ranges or have not yet published a compatible patch release.

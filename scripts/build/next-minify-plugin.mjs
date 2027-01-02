@@ -9,6 +9,13 @@ import { minify } from "next/dist/build/swc/index.js"
 
 const name = "NextMinifyPlugin"
 
+function minifierConcurrency() {
+  const capacity = availableParallelism()
+  if (process.env.NEXT_PUBLIC_E2E !== "1" || process.env.CI) return capacity
+  const threads = Number(process.env.RAYON_NUM_THREADS)
+  return Math.min(capacity, Number.isSafeInteger(threads) && threads > 0 ? threads : 2)
+}
+
 export class NextMinifyPlugin {
   constructor({ isServer }) {
     // The options Next passes in minify-webpack-plugin.
@@ -39,7 +46,7 @@ export class NextMinifyPlugin {
             compilation.updateAsset(file, new sources.RawSource(code), { minimized: true })
           }
         }
-        await Promise.all(Array.from({ length: availableParallelism() }, work))
+        await Promise.all(Array.from({ length: minifierConcurrency() }, work))
       })
     })
   }

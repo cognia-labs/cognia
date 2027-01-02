@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
@@ -6,13 +7,13 @@ import path from "node:path"
 import { test } from "node:test"
 import { loadCatalog } from "./adapters.mjs"
 import {
-  acquireLock,
   buildTestListEntry,
   checkCatalog,
   debugScene,
   isPortListening,
   resolveJourneyTarget,
   runScene,
+  withStaticExportLock,
 } from "./runner.mjs"
 
 function makeListJson() {
@@ -49,23 +50,71 @@ test("resolveJourneyTarget rejects unknown scenes and mismatched projects", () =
   )
 })
 
-test("acquireLock blocks concurrent active PID and reclaims dead-PID stale locks", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "cognia-pg-lock-"))
+test("the static export stays exclusive until release and recovers after process exit", async () => {
+  const repoRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-lock-"))
   try {
-    const lockPath = path.join(dir, "static.lock")
-    const release = acquireLock(lockPath, { mode: "static" })
-    assert.throws(() => acquireLock(lockPath), /held by active PID/)
-    release()
-    assert.equal(existsSync(lockPath), false)
-
-    // Write a stale lock owned by a dead PID
-    writeFileSync(lockPath, JSON.stringify({ pid: 9999999, createdAt: "2020-01-01T00:00:00Z" }))
-    const releaseReclaimed = acquireLock(lockPath, { mode: "static" })
-    const content = JSON.parse(readFileSync(lockPath, "utf8"))
-    assert.equal(content.pid, process.pid)
-    releaseReclaimed()
+    await withStaticExportLock(repoRoot, async () => {
+      await assert.rejects(withStaticExportLock(repoRoot, assert.fail), /Static build\/run lock/)
+    })
+    const runner = new URL("./runner.mjs", import.meta.url).href
+    const crash = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        `import { withStaticExportLock } from ${JSON.stringify(runner)}
+         await withStaticExportLock(process.argv[1], () => process.exit(23))`,
+        repoRoot,
+      ],
+      { encoding: "utf8", timeout: 10_000, windowsHide: true }
+    )
+    assert.equal(crash.status, 23, crash.stderr)
+    assert.equal(await withStaticExportLock(repoRoot, () => "recovered"), "recovered")
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(repoRoot, { recursive: true, force: true })
+  }
+})
+
+test("static scenes share the export lock across archive directories and ports", async () => {
+  const repoRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-export-"))
+  const shared = {
+    repoRoot,
+    sceneId: "web-chat.send-and-restore",
+    mode: "static",
+    skipBuild: true,
+    exec: async (_cmd, args) => {
+      assert.ok(args.includes("--list"), "a contending scene must not launch Playwright")
+      return { exitCode: 0, stdout: makeListJson() }
+    },
+  }
+  try {
+    await assert.rejects(
+      debugScene({
+        ...shared,
+        port: 3317,
+        portCheck: async () => {
+          for (const launch of [runScene, debugScene]) {
+            await assert.rejects(
+              launch({
+                ...shared,
+                port: 3318,
+                cacheDir: path.join(repoRoot, "other-archive"),
+                portCheck: async () => false,
+              }),
+              /Static build\/run lock/
+            )
+          }
+          return true
+        },
+      }),
+      /Port 3317 is already listening/
+    )
+    await assert.rejects(
+      debugScene({ ...shared, port: 3318, portCheck: async () => true }),
+      /Port 3318 is already listening/
+    )
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true })
   }
 })
 
@@ -180,16 +229,76 @@ test("runScene enforces static port conflict check, builds fresh export, uses --
     assert.ok(res.htmlDir && existsSync(path.join(res.htmlDir, "index.html")))
 
     const pwCall = calls.find((c) => c.args.includes("--add-reporter"))
+    const discovery = calls.find((c) => c.args.includes("--list"))
+    for (const call of [discovery, pwCall]) {
+      assert.equal(call.env.PLAYWRIGHT_JSON_OUTPUT_FILE, "")
+      assert.equal(call.env.PLAYWRIGHT_JSON_OUTPUT_DIR, "")
+    }
+    assert.equal(discovery.env.PLAYWRIGHT_JSON_OUTPUT_NAME, "")
+    assert.equal(pwCall.env.PLAYWRIGHT_JSON_OUTPUT_NAME, res.jsonPath)
     assert.equal(pwCall.env.PLAYWRIGHT_STATIC, "1")
     assert.equal(pwCall.env.PLAYWRIGHT_REUSE_SERVER, "0")
     assert.equal(pwCall.env.PLAYWRIGHT_PORT, "3123")
+    assert.equal(pwCall.env.PLAYWRIGHT_NO_SERVER, "0")
+    assert.equal(pwCall.env.PLAYWRIGHT_HTML_OPEN, "never")
+    assert.equal(pwCall.env.PWDEBUG, "0")
 
     const index = JSON.parse(readFileSync(res.indexPath, "utf8"))
     assert.equal(index.executions.length, 1)
     assert.equal(index.executions[0].mode, "static")
+    assert.equal(index.executions[0].revisionVerified, true)
     assert.equal(index.caseResults[0].outcome, "passed")
+
+    let revision = "before"
+    const changed = await runScene({
+      repoRoot: tempRoot,
+      cacheDir,
+      sceneId: "web-chat.send-and-restore",
+      mode: "static",
+      portCheck: async () => false,
+      exec: async (command, args, options) => {
+        if (args.includes("--add-reporter")) revision = "after"
+        if (command === "git" && args[0] === "rev-parse") return { exitCode: 0, stdout: revision }
+        return fakeExec(command, args, options)
+      },
+    })
+    const updated = JSON.parse(readFileSync(changed.indexPath, "utf8"))
+    const entry = updated.executions.find((row) => row.executionKey === changed.executionKey)
+    assert.equal(entry.revisionVerified, false)
+    assert.equal(entry.testedSha, "")
+    assert.match(entry.revisionNote, /changed/)
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test("a reused export uses the static port without crediting the current Git revision", async () => {
+  const repoRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-reused-"))
+  try {
+    const result = await runScene({
+      repoRoot,
+      sceneId: "web-chat.send-and-restore",
+      mode: "static",
+      skipBuild: true,
+      portCheck: async (port) => port === 3000,
+      exec: async (cmd, args, { env }) => {
+        if (cmd === "git") {
+          return { exitCode: 0, stdout: args[0] === "rev-parse" ? "abc123" : "" }
+        }
+        if (args.includes("--list")) return { exitCode: 0, stdout: makeListJson() }
+        assert.ok(args.includes("--add-reporter"))
+        assert.equal(env.PLAYWRIGHT_BASE_URL, "http://localhost:3317")
+        writeFileSync(env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify({ suites: [] }))
+        return { exitCode: 0 }
+      },
+    })
+    const { executions } = JSON.parse(readFileSync(result.indexPath, "utf8"))
+    assert.equal(executions[0].revisionVerified, false)
+    assert.equal(executions[0].testedSha, "")
+    assert.equal(executions[0].buildSha, "")
+    assert.match(executions[0].revisionNote, /reused/i)
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true })
   }
 })
 
@@ -197,8 +306,8 @@ test("debugScene launches Playwright --ui with spec + project + grep (never --te
   const tempRoot = mkdtempSync(path.join(tmpdir(), "cognia-pg-debug-"))
   try {
     const calls = []
-    const fakeExec = async (cmd, args) => {
-      calls.push({ cmd, args })
+    const fakeExec = async (cmd, args, { env }) => {
+      calls.push({ cmd, args, env })
       if (args.includes("--list")) return { exitCode: 0, stdout: makeListJson(), stderr: "" }
       return { exitCode: 0, stdout: "", stderr: "" }
     }
@@ -211,9 +320,23 @@ test("debugScene launches Playwright --ui with spec + project + grep (never --te
     assert.equal(res.archived, false)
     const uiCall = calls.find((c) => c.args.includes("--ui"))
     assert.ok(uiCall, "should invoke --ui")
+    assert.equal(uiCall.env.PLAYWRIGHT_PORT, "3000")
+    assert.equal(uiCall.env.PWDEBUG, undefined)
     assert.ok(!uiCall.args.includes("--test-list"), "UI mode must not pass --test-list")
     assert.ok(uiCall.args.includes("--grep"))
     assert.ok(uiCall.args.includes("tests/e2e/web/standalone-chat.spec.ts"))
+    await assert.rejects(
+      () =>
+        debugScene({
+          repoRoot: tempRoot,
+          sceneId: "web-chat.send-and-restore",
+          mode: "static",
+          port: 0,
+          exec: fakeExec,
+        }),
+      /port between 1 and 65535/
+    )
+    assert.equal(calls.filter((call) => call.args.includes("--ui")).length, 1)
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }
@@ -283,6 +406,7 @@ test("runScene records partial execution when Playwright exits non-zero without 
     const index = JSON.parse(readFileSync(res.indexPath, "utf8"))
     assert.equal(index.executions[0].completeness, "partial")
     assert.equal(index.executions[0].worktreeDirty, true)
+    assert.equal(index.executions[0].revisionVerified, false)
 
     await assert.rejects(
       () =>
@@ -291,11 +415,10 @@ test("runScene records partial execution when Playwright exits non-zero without 
           cacheDir,
           sceneId: "web-chat.send-and-restore",
           mode: "static",
-          port: 3000,
           exec: fakeExec,
           portCheck: async () => true,
         }),
-      /Port 3000 is already listening/
+      /Port 3317 is already listening/
     )
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })

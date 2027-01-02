@@ -61,6 +61,7 @@ patchedDependencies:
   '@sinonjs/fake-timers@15.4.0': 989a2bbf216c35c0a239565777e46732670f0ee40c085e03622285b8f541e78e
   capacitor-secure-storage-plugin@0.13.0: dcd4a27beeced601e4d2ba0d191e67bb32cf90f4ea534e871936461316011a6f
   capacitor-zeroconf@4.0.0: dbd964283925c2c43e48d6cfcd77864f990874b602d48c25b88d1b154d1c3fc0
+  jsonschema@1.5.0: a4b04e6e89a83a05d5b4c17eb0aa7f669cb59a9effcb67378be7e31ee429c50f
   saxes@6.0.0: 305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569
 
 importers:
@@ -466,9 +467,6 @@ importers:
       '@tauri-apps/plugin-positioner':
         specifier: ^2.4.0
         version: 2.4.0
-      '@tauri-apps/plugin-process':
-        specifier: ^2.4.0
-        version: 2.4.0
       '@tauri-apps/plugin-store':
         specifier: ^2.5.0
         version: 2.5.0
@@ -606,7 +604,7 @@ importers:
         version: 3.3.1
       jsonschema:
         specifier: ^1.5.0
-        version: 1.5.0
+        version: 1.5.0(patch_hash=a4b04e6e89a83a05d5b4c17eb0aa7f669cb59a9effcb67378be7e31ee429c50f)
       jspdf:
         specifier: ^4.2.1
         version: 4.2.1
@@ -1283,7 +1281,7 @@ importers:
         version: 3.3.1
       jsonschema:
         specifier: ^1.5.0
-        version: 1.5.0
+        version: 1.5.0(patch_hash=a4b04e6e89a83a05d5b4c17eb0aa7f669cb59a9effcb67378be7e31ee429c50f)
       jspdf:
         specifier: ^4.2.1
         version: 4.2.1
@@ -2176,7 +2174,7 @@ importers:
         version: 4.4.7
       jsonschema:
         specifier: ^1.5.0
-        version: 1.5.0
+        version: 1.5.0(patch_hash=a4b04e6e89a83a05d5b4c17eb0aa7f669cb59a9effcb67378be7e31ee429c50f)
       jszip:
         specifier: ^3.10.2
         version: 3.10.2
@@ -7647,9 +7645,6 @@ packages:
 
   '@tauri-apps/plugin-positioner@2.4.0':
     resolution: {integrity: sha512-YWZ6ilSG1i94cR10iNUhIc6yosXfs9+tBcjC7hZH7vj/wAIq2QLzsi2PVeE55sNVXt/aH4Wa+QtkJDe+0NO07Q==}
-
-  '@tauri-apps/plugin-process@2.4.0':
-    resolution: {integrity: sha512-GddrmsSLAYrLa/yTXlXK/YRDzUgYeeOnUXTbiyvJWkmI424RmDPD3FVLeqcon7rv6O6ZfhBilcrHWnSo7o6hIQ==}
 
   '@tauri-apps/plugin-store@2.5.0':
     resolution: {integrity: sha512-+ykjiQwMJCSk/U2enHA8peKBWgDKgrP7JfZnGwQpqzwA0nVtKTc0LCyxWr2whOrcQoQqtUdr9NVdDZpfKpT1Xw==}
@@ -20945,10 +20940,6 @@ snapshots:
     dependencies:
       '@tauri-apps/api': 2.12.4
 
-  '@tauri-apps/plugin-process@2.4.0':
-    dependencies:
-      '@tauri-apps/api': 2.12.4
-
   '@tauri-apps/plugin-store@2.5.0':
     dependencies:
       '@tauri-apps/api': 2.12.4
@@ -25811,7 +25802,7 @@ snapshots:
     optionalDependencies:
       graceful-fs: 4.2.11
 
-  jsonschema@1.5.0: {}
+  jsonschema@1.5.0(patch_hash=a4b04e6e89a83a05d5b4c17eb0aa7f669cb59a9effcb67378be7e31ee429c50f): {}
 
   jspdf@4.2.1:
     dependencies:

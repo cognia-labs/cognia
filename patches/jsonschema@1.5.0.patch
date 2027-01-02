@@ -1,0 +1,22 @@
+diff --git a/lib/validator.js b/lib/validator.js
+index cca5e9c2216fd72d5da7eb63a38cebdf025e366e..d2ef0041171d984a37c4b3ea3d55c207dc7abadd 100644
+--- a/lib/validator.js
++++ b/lib/validator.js
+@@ -8,7 +8,7 @@ var ValidatorResultError = helpers.ValidatorResultError;
+ var SchemaError = helpers.SchemaError;
+ var SchemaContext = helpers.SchemaContext;
+ //var anonymousBase = 'vnd.jsonschema:///';
+-var anonymousBase = '/';
++var anonymousBase = 'https://jsonschema.invalid/';
+ 
+ /**
+  * Creates a new Validator object
+@@ -113,7 +113,7 @@ Validator.prototype.validate = function validate (instance, schema, options, ctx
+   // This section indexes subschemas in the provided schema, so they don't need to be added with Validator#addSchema
+   // This will work so long as the function at uri.resolve() will resolve a relative URI to a relative URI
+   var id = schema.$id || schema.id;
+-  let base = helpers.resolveUrl(options.base,id||'');
++  let base = helpers.resolveUrl(options.base || anonymousBase,id||'');
+   if(!ctx){
+     ctx = new SchemaContext(schema, options, [], base, Object.create(this.schemas));
+     if (!ctx.schemas[base]) {

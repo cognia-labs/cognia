@@ -74,3 +74,37 @@ test("scripts are read a few at a time", async () => {
 test("a script that does not parse fails the build", async () => {
   await assert.rejects(run({ "a.js": "const = 1" }))
 })
+
+test("local E2E minification respects the build's thread budget without dropping scripts", async (t) => {
+  const saved = { ...process.env }
+  t.after(() => {
+    for (const key of ["CI", "NEXT_PUBLIC_E2E", "RAYON_NUM_THREADS"]) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  })
+  const capacity = availableParallelism()
+  const files = Object.fromEntries(
+    Array.from({ length: capacity * 2 }, (_, i) => [`${i}.js`, `self.n = ${i}`])
+  )
+  for (const [e2e, ci, threads, expected] of [
+    ["1", "", "1", 1],
+    ["1", "", "2", 2],
+    ["1", "", "0", 2],
+    ["1", "", "invalid", 2],
+    ["1", "true", "1", capacity],
+    ["", "", "1", capacity],
+  ]) {
+    Object.assign(process.env, { NEXT_PUBLIC_E2E: e2e, CI: ci, RAYON_NUM_THREADS: threads })
+    let active = 0
+    let peak = 0
+    const { info } = await run(files, {
+      isServer: false,
+      onRead: () => (peak = Math.max(peak, ++active)),
+      onWrite: () => (active -= 1),
+    })
+    assert.equal(peak, Math.min(expected, capacity), `E2E=${e2e} CI=${ci} threads=${threads}`)
+    assert.equal(active, 0)
+    for (const file of Object.keys(files)) assert.equal(info[file]?.minimized, true, file)
+  }
+})

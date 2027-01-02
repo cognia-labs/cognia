@@ -182,6 +182,7 @@ const REGISTRY = [
   // ADR-0233 A2: a pinned managed desktop release must still match the guest
   // sources its image was built from; no pin is valid (managed desktops dormant).
   { script: "audit:managed-desktop-release", group: "audit" },
+  { script: "audit:external-agent-launch", group: "audit" },
   // The deploy suite's own drift detector: Dockerfile bases vs the Rust /
   // Node / pnpm pins, compose default images vs what images.yml publishes,
   // and the multi-instance invariants (parametrized host ports, project +
@@ -308,6 +309,9 @@ const REGISTRY = [
   { script: "gates:registry", group: "gate-tests" },
   { script: "scripts:test:gates", group: "gate-tests" },
   { script: "test:e2e:dual-host:harness", group: "gate-tests" },
+  { script: "smoke:region-picker:fixture:test", group: "gate-tests" },
+  { script: "bench:coding-replay:test", group: "gate-tests" },
+  { script: "scripts:test:load", group: "gate-tests" },
   { script: "scripts:test:build", group: "gate-tests" },
   { script: "scripts:test:sync", group: "gate-tests" },
   { script: "scripts:test:i18n", group: "gate-tests" },

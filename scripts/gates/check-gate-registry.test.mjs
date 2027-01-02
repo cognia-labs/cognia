@@ -12,6 +12,8 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { parse } from "yaml"
 
 import {
   EXEMPTIONS,
@@ -117,6 +119,50 @@ test("extracted service checks retain their dedicated CI ownership", () => {
   }
   assert.equal(EXEMPTIONS["update:worker:test"], undefined)
   assert.equal(EXEMPTIONS["update:worker:typecheck"], undefined)
+})
+
+test("the portable desktop and replay checks run in the gate matrix", () => {
+  for (const command of [
+    "smoke:region-picker:fixture:test",
+    "bench:coding-replay:test",
+    "scripts:test:load",
+    "audit:external-agent-launch",
+  ]) {
+    assert.equal(hasGate(command), true, command)
+    assert.equal(EXEMPTIONS[command], undefined)
+  }
+})
+
+test("dedicated browser and native commands retain their verification owners", () => {
+  const commands = (file) => {
+    const { jobs } = parse(
+      readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8")
+    )
+    return new Set(
+      Object.values(jobs)
+        .flatMap((job) => job.steps ?? [])
+        .flatMap((step) => (step.run ?? "").split("\n"))
+        .map((line) => line.trim())
+    )
+  }
+  const botSteps = commands("bot-e2e.yml")
+  for (const command of [
+    "test:e2e:bots",
+    "test:e2e:bots:harness",
+    "test:e2e:bots:prepare",
+    "im:test:browser",
+    "im:test:loopback",
+    "im:test:native",
+    "im:test:qq",
+    "im:test:tauri",
+    "im:test:tauri:ui",
+  ]) {
+    assert.match(EXEMPTIONS[command], /bot-e2e\.yml/, command)
+    assert.ok(botSteps.has(`pnpm ${command}`), command)
+  }
+  assert.match(EXEMPTIONS["test:e2e:desktop:smoke"], /sandbox/)
+  assert.match(EXEMPTIONS["test:perf-gate"], /test\.yml/)
+  assert.ok(commands("test.yml").has("pnpm test:perf-gate"))
 })
 
 test("live: the real repo satisfies the meta-gate", () => {

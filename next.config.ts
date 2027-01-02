@@ -328,6 +328,11 @@ const NODE_ONLY_MODULES = [
 // (see vercel/next.js#56477). Production export behavior is unchanged.
 const nextConfig: NextConfig = {
   ...(lazyClient && { rewrites: lazyClient.rewrites }),
+  // The dev indicator intercepts clicks on the Settings button in the bottom-left rail.
+  ...(!isProd &&
+    (process.env.NEXT_PUBLIC_E2E === "1" || process.env.COGNIA_AGENT_DEBUG_SANDBOX) && {
+      devIndicators: false as const,
+    }),
   // In export mode Next uses a custom distDir as the output and locks .next internally.
   distDir: isProd && process.env.COGNIA_PROFILE_EXPORT === "1" ? "out-profile" : distDir,
   output: isProd ? "export" : undefined,
@@ -434,9 +439,10 @@ const nextConfig: NextConfig = {
     // all graphs in the main process pushed iOS exports past 18 GiB locally.
     ...(isMobileBuild ? { webpackBuildWorker: true, webpackMemoryOptimizations: true } : {}),
     // Hosted builds repeatedly lost their runner at static generation with
-    // three workers. Each loads the full client graph; serialize pages on CI
-    // so its memory use is bounded independently of the machine's CPU count.
-    ...(process.env.CI === "true" ? { cpus: 1, staticGenerationMaxConcurrency: 1 } : {}),
+    // three workers. Each loads the full client graph, including in local E2E exports.
+    ...(process.env.CI === "true" || (isProd && process.env.NEXT_PUBLIC_E2E === "1")
+      ? { cpus: 1, staticGenerationMaxConcurrency: 1 }
+      : {}),
     optimizePackageImports: ["radix-ui", "motion", "recharts"],
     // Disable Turbopack's persistent FileSystem dev cache (default-on since
     // Next 16.1). Its LSM store (`.next/dev/cache/turbopack/`) has an upstream

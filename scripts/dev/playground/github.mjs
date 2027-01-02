@@ -318,6 +318,38 @@ async function collectProductE2e(ctx, run, artifacts) {
 
   const completed = run.status === "completed"
   const pathFiltered = !jsonArt && completed && frontendImpactTriggered(ctx.changedFiles) === false
+  const buildSha = typeof manifest?.buildSha === "string" ? manifest.buildSha.trim() : ""
+  const verified =
+    report &&
+    manifest?.source === source &&
+    manifest.completeness === "complete" &&
+    buildSha !== "" &&
+    buildSha === manifest.testedSha &&
+    Number.isInteger(manifest.expectedShardCount) &&
+    manifest.expectedShardCount > 0 &&
+    manifest.presentShardCount === manifest.expectedShardCount
+  let completeness = report ? "complete" : "empty"
+  let completenessNote = report
+    ? "Loaded merged playwright-json from CI/CD Pipeline."
+    : pathFiltered
+      ? "Frontend E2E was skipped by change impact filter."
+      : jsonArt?.expired
+        ? "playwright-json expired; inspect original CI run."
+        : "playwright-json not available yet for this run."
+  let revisionNote = "Associated by head SHA (this run has no shard manifest)."
+  if (verified) {
+    revisionNote = `Shard manifest verified buildSha=${buildSha.slice(0, 12)} (${manifest.presentShardCount}/${manifest.expectedShardCount} shards).`
+    completenessNote = manifest.completenessNote || revisionNote
+  } else if (manifestArt) {
+    revisionNote = "E2E build unverified. The report or shard manifest is incomplete."
+    if (report) {
+      completeness = manifest?.completeness === "empty" ? "empty" : "partial"
+      completenessNote =
+        manifest?.completeness === completeness && manifest.completenessNote
+          ? manifest.completenessNote
+          : revisionNote
+    }
+  }
   const execution = {
     ...ciExecutionBase(ctx, run),
     executionKey: `ci:${source}:${run.id}:${runAttemptOf(run)}`,
@@ -329,25 +361,15 @@ async function collectProductE2e(ctx, run, artifacts) {
         : jsonArt
           ? "triggered"
           : "missing",
-    revisionNote: manifest
-      ? `Shard manifest verified buildSha=${String(manifest.buildSha || "").slice(0, 12)} (${manifest.presentShardCount}/${manifest.expectedShardCount} shards).`
-      : "Associated by head SHA (this run has no shard manifest).",
+    revisionNote,
     workflowName: run.name ?? "CI/CD Pipeline",
     prNumber: ctx.prNumber ?? manifest?.prNumber ?? null,
     testedSha: manifest?.testedSha || run.head_sha || ctx.headSha,
-    buildSha: manifest?.buildSha || "",
+    buildSha,
     mode: "ci-static",
     conclusion: pathFiltered ? "not-triggered" : mapConclusion(run),
-    completeness: manifest?.completeness || (report ? "complete" : "empty"),
-    completenessNote:
-      manifest?.completenessNote ||
-      (report
-        ? "Loaded merged playwright-json from CI/CD Pipeline."
-        : pathFiltered
-          ? "Frontend E2E was skipped by change impact filter."
-          : jsonArt?.expired
-            ? "playwright-json expired; inspect original CI run."
-            : "playwright-json not available yet for this run."),
+    completeness,
+    completenessNote,
     contentDigest: report?.digest ?? "",
     expiresAt: jsonArt?.expires_at ?? null,
   }

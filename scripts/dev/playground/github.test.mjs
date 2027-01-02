@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import {
+  collectCiEvidence,
   frontendImpactTriggered,
   ghJsonWithRetry,
   importReport,
@@ -200,6 +201,9 @@ test("pullPrEvidence merges CI/CD Pipeline + Jest and marks path-filtered Storyb
 
     const index = JSON.parse(readFileSync(pulled.indexPath, "utf8"))
     assert.equal(index.executions.length, 3)
+    const legacy = index.executions.find((e) => e.source === "product-e2e")
+    assert.equal(legacy.completeness, "complete")
+    assert.match(legacy.revisionNote, /no shard manifest/)
 
     const sbExec = index.executions.find((e) => e.source === "storybook")
     assert.equal(sbExec.triggerStatus, "path-filtered")
@@ -229,6 +233,72 @@ test("pullPrEvidence merges CI/CD Pipeline + Jest and marks path-filtered Storyb
   } finally {
     rmSync(tempRoot, { recursive: true, force: true })
   }
+})
+
+test("only a complete shard manifest with a matching checkout verifies E2E evidence", async (t) => {
+  const repoRoot = mkdtempSync(path.join(tmpdir(), "cognia-e2e-evidence-"))
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }))
+  const valid = {
+    source: "product-e2e",
+    completeness: "complete",
+    buildSha: "merge-1",
+    testedSha: "merge-1",
+    presentShardCount: 4,
+    expectedShardCount: 4,
+  }
+  const read = async (manifest, report = true) => {
+    const files = new Map([["playground-manifest-product-e2e", manifest]])
+    if (report) files.set("playwright-json", { suites: [] })
+    const { index } = await collectCiEvidence({
+      repoRoot,
+      cacheDir: mkdtempSync(path.join(repoRoot, "cache-")),
+      headSha: "head-1",
+      repository: "cognia-labs/cognia",
+      changedFiles: ["tests/e2e/web/chat-reading.spec.ts"],
+      ghExec: async (_cmd, args) => {
+        const json = (body) => ({ exitCode: 0, stdout: JSON.stringify(body), stderr: "" })
+        if (args[0] === "api" && args[1].includes("actions/runs?")) {
+          return json({
+            workflow_runs: [
+              { id: 42, name: "CI/CD Pipeline", status: "completed", conclusion: "success" },
+            ],
+          })
+        }
+        if (args[0] === "api" && args[1].includes("/artifacts")) {
+          return json({ artifacts: [...files.keys()].map((name, id) => ({ name, id: id + 1 })) })
+        }
+        assert.deepEqual(args.slice(0, 2), ["run", "download"])
+        const dir = args[args.indexOf("--dir") + 1]
+        mkdirSync(dir, { recursive: true })
+        const body = files.get(args[args.indexOf("--name") + 1])
+        writeFileSync(path.join(dir, "report.json"), JSON.stringify(body))
+        return json({})
+      },
+    })
+    return index.executions.find((entry) => entry.source === "product-e2e")
+  }
+  const complete = await read(valid)
+  assert.equal(complete.completeness, "complete")
+  assert.match(complete.revisionNote, /verified buildSha=merge-1/)
+  for (const invalid of [
+    { ...valid, completeness: "partial" },
+    {
+      ...valid,
+      buildSha: "",
+      completenessNote: "All 4 shards verified on single build (unknown).",
+    },
+    { ...valid, testedSha: "other" },
+    { ...valid, presentShardCount: 3 },
+    null,
+  ]) {
+    const result = await read(invalid)
+    assert.equal(result.completeness, "partial")
+    assert.doesNotMatch(result.revisionNote, /verified buildSha/)
+    assert.doesNotMatch(result.completenessNote, /verified on single build/)
+  }
+  const missingReport = await read(valid, false)
+  assert.equal(missingReport.completeness, "empty")
+  assert.doesNotMatch(missingReport.revisionNote, /verified buildSha/)
 })
 
 test("importReport marks missing metadata as revision unverified", () => {

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
+import { once } from "node:events"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -99,3 +101,24 @@ test("playground server binds loopback, serves the ui/ assets + index.json, and 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test(
+  "playground closes while an HTTP client is still sending headers",
+  { timeout: 5_000 },
+  async (t) => {
+    const instance = await startPlaygroundServer({ indexPath: "unused", port: 0 })
+    const connected = once(instance.server, "connection")
+    const socket = createConnection(instance.port, "127.0.0.1")
+    t.after(() => {
+      socket.destroy()
+      if (instance.server.listening) instance.server.close()
+    })
+    const [peer] = await connected
+    const received = once(peer, "data")
+    socket.write("GET / HTTP/1.1\r\nHost: local")
+    await received
+    const closed = once(instance.server, "close", { signal: AbortSignal.timeout(1_000) })
+    await Promise.all([instance.close(), closed])
+    assert.equal(instance.server.listening, false)
+  }
+)

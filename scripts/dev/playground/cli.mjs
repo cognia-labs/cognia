@@ -7,8 +7,8 @@
  *
  * Usage:
  *   pnpm playground open [--port 4173] [--no-serve]
- *   pnpm playground run <scene> [--static] [--project <name>] [--port 3000]
- *   pnpm playground debug <scene> [--static] [--project <name>] [--port 3000]
+ *   pnpm playground run <scene> [--static] [--project <name>] [--port <port>]
+ *   pnpm playground debug <scene> [--static] [--project <name>] [--port <port>]
  *   pnpm playground pull --pr <num> [--sha <sha>] [--with-reports]
  *   pnpm playground trace <executionKey> <caseId> [--retry <n>] [--project <name>]
  *   pnpm playground import --source <product-e2e|storybook|jest> --report <path> [--metadata <path>]
@@ -102,7 +102,7 @@ function createProgram(deps = {}) {
       false
     )
     .option("--project <project>", "Explicit Playwright project override (must match catalog).")
-    .option("--port <port>", "App server port for this run.", "3000")
+    .option("--port <port>", "App server port (dev 3000, static 3317).", parsePort)
     .option("--cache-dir <dir>", "Cache directory for runs and index.", defaultCache)
     .option(
       "--skip-build",
@@ -111,7 +111,6 @@ function createProgram(deps = {}) {
     )
     .action(async (scene, opts) => {
       const cacheDir = path.resolve(repoRoot, opts.cacheDir)
-      const port = parsePort(opts.port, 3000)
       const res = await (deps.runScene ?? runScene)({
         repoRoot,
         cacheDir,
@@ -119,7 +118,7 @@ function createProgram(deps = {}) {
         sceneId: scene,
         mode: opts.static ? "static" : "dev",
         project: opts.project ?? null,
-        port,
+        port: opts.port,
         skipBuild: Boolean(opts.skipBuild),
       })
       out.write(
@@ -137,12 +136,11 @@ function createProgram(deps = {}) {
     .argument("<scene>", "Journey or target id from journeys.json.")
     .option("--static", "Rebuild NEXT_PUBLIC_E2E=1 static export and disable server reuse.", false)
     .option("--project <project>", "Explicit Playwright project override (must match catalog).")
-    .option("--port <port>", "App server port for UI Mode.", "3000")
+    .option("--port <port>", "UI Mode app server port (dev 3000, static 3317).", parsePort)
     .option("--cache-dir <dir>", "Cache directory for lockfile.", defaultCache)
     .option("--skip-build", "Skip `pnpm test:e2e:build` in static mode.", false)
     .action(async (scene, opts) => {
       const cacheDir = path.resolve(repoRoot, opts.cacheDir)
-      const port = parsePort(opts.port, 3000)
       out.write(
         `[playground] launching Playwright UI Mode (--ui) using spec + project + grep (interactive session; not archived as a single execution)\n`
       )
@@ -153,7 +151,7 @@ function createProgram(deps = {}) {
         sceneId: scene,
         mode: opts.static ? "static" : "dev",
         project: opts.project ?? null,
-        port,
+        port: opts.port,
         skipBuild: Boolean(opts.skipBuild),
       })
       if (res.exitCode !== 0) process.exitCode = res.exitCode

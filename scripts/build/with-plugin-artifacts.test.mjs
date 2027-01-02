@@ -5,7 +5,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
 import { spawn } from "node:child_process"
-import { once } from "node:events"
+import { EventEmitter, once } from "node:events"
 import { setTimeout } from "node:timers/promises"
 import { activePluginArtifactLeases, withPluginArtifactLock } from "./plugin-artifact-lease.mjs"
 import { runWithPluginArtifacts } from "./with-plugin-artifacts.mjs"
@@ -59,6 +59,185 @@ test("Next dev prepares and starts the same bundler across web, desktop and mobi
     }
   }
 })
+
+test("only local Next E2E compilers default to two Rayon threads", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "e2e-compiler-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const bin = path.join(root, "node_modules/next/dist/bin")
+  fs.mkdirSync(bin, { recursive: true })
+  fs.writeFileSync(
+    path.join(bin, "next.js"),
+    'require("node:fs").writeFileSync("threads", process.env.RAYON_NUM_THREADS ?? "unset")'
+  )
+  for (const [command, env, expected, background] of [
+    ["dev", { NEXT_PUBLIC_E2E: "1" }, "2"],
+    ["dev", { NEXT_PUBLIC_E2E: "1", COGNIA_DEV_LAUNCHER_PID: String(process.pid) }, "2", true],
+    ["build", { NEXT_PUBLIC_E2E: "1" }, "2", true],
+    ["build", { NEXT_PUBLIC_E2E: "1", RAYON_NUM_THREADS: "3" }, "3", true],
+    ["dev", { NEXT_PUBLIC_E2E: "1", CI: "true" }, "unset"],
+    ["build", { NEXT_PUBLIC_E2E: "1", CI: "true" }, "unset"],
+    ["build", {}, "unset"],
+  ]) {
+    const lowerPriority = t.mock.fn()
+    const result = await runWithPluginArtifacts({
+      root,
+      args: ["next", command],
+      env: Object.freeze(env),
+      lowerPriority,
+      prepare: async () => ({ release() {} }),
+    })
+    assert.equal(lowerPriority.mock.callCount(), background ? 1 : 0)
+    assert.equal(result.code, 0)
+    assert.equal(fs.readFileSync(path.join(root, "threads"), "utf8"), expected)
+  }
+})
+
+test("Windows Tauri CLI hides only a background smoke or Playwright desktop build", async () => {
+  for (const [command, env, expected] of [
+    ["dev", { COGNIA_AGENT_DEBUG_BACKGROUND: "1" }, true],
+    ["build", { PLAYWRIGHT_TAURI_BUILD: "1", NEXT_PUBLIC_E2E: "1" }, true],
+    ["dev", {}, false],
+    ["build", {}, false],
+  ]) {
+    const { code } = await runWithPluginArtifacts({
+      args: [process.execPath, "tauri.js", command],
+      env,
+      prepare: async () => ({ release() {} }),
+      platform: "win32",
+      spawnChild: (_command, _args, options) => {
+        assert.equal(options.windowsHide, expected)
+        const child = new EventEmitter()
+        queueMicrotask(() => child.emit("exit", 0, null))
+        return child
+      },
+    })
+    assert.equal(code, 0)
+  }
+})
+
+for (const mode of ["managed", "failed", "stuck", "interactive"]) {
+  test(`Windows Next cleanup waits for the managed test tree only (${mode})`, async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "next-windows-test-"))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const bin = path.join(root, "node_modules/next/dist/bin")
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(path.join(bin, "next.js"), 'throw new Error("fixture must not execute")')
+    const child = new EventEmitter()
+    const calls = []
+    const ready = Promise.withResolvers()
+    const old = new Set(process.listeners("SIGTERM"))
+    const finish = () => {
+      child.exitCode = 1
+      child.emit("exit", 1, null)
+    }
+    child.pid = process.pid + 1
+    child.exitCode = null
+    child.signalCode = null
+    child.kill = (signal) => {
+      calls.push(signal)
+      finish()
+    }
+    child.unref = () => calls.push("unref")
+    const run = runWithPluginArtifacts({
+      root,
+      args: ["next", "dev"],
+      env: {
+        COGNIA_DEV_LAUNCHER_PID: String(process.pid),
+        NEXT_PUBLIC_E2E: mode === "interactive" ? "" : "1",
+      },
+      prepare: async () => ({ release: () => calls.push("release") }),
+      platform: "win32",
+      spawnChild: (_command, _args, options) => {
+        ready.resolve(options)
+        return child
+      },
+      stopWindowsTree: async (pid) => {
+        calls.push(pid)
+        if (mode === "failed") throw new Error("taskkill timed out")
+        if (mode === "stuck") return
+        finish()
+        await new Promise((resolve) => setImmediate(resolve))
+        calls.push("stopped")
+      },
+    })
+    const options = await Promise.race([ready.promise, run])
+    const stop = process.listeners("SIGTERM").find((handler) => !old.has(handler))
+    if (mode === "stuck") {
+      t.mock.method(AbortSignal, "timeout", (milliseconds) => {
+        assert.equal(milliseconds, 2_000)
+        return AbortSignal.abort()
+      })
+    }
+    stop()
+    if (mode === "failed" || mode === "stuck") {
+      await assert.rejects(run, mode === "failed" ? /taskkill timed out/ : /did not exit/)
+      assert.deepEqual(calls, [child.pid, "unref", "release"])
+    } else {
+      await run
+      assert.deepEqual(
+        calls,
+        mode === "managed" ? [child.pid, "stopped", "release"] : ["SIGTERM", "release"]
+      )
+    }
+    assert.equal(options.windowsHide, mode !== "interactive")
+  })
+}
+
+for (const mode of ["responsive", "stuck", "orphaned worker"]) {
+  test(
+    `an abandoned Tauri launch reaps its Next server before releasing the lease (${mode})`,
+    { timeout: 15_000 },
+    async (t) => {
+      const windowsTestTree = process.platform === "win32" && mode !== "responsive"
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "tauri-dev-owner-"))
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+      const bin = path.join(root, "node_modules/next/dist/bin")
+      const ready = path.join(root, "ready")
+      fs.mkdirSync(bin, { recursive: true })
+      const server = `
+        ${mode === "responsive" ? "" : 'process.on("SIGTERM", () => {})'}
+        require("node:fs").writeFileSync("ready", String(process.pid))
+        setTimeout(() => {
+          require("node:fs").writeFileSync("expired", "1")
+          process.exit(17)
+        }, 8000)
+      `
+      fs.writeFileSync(
+        path.join(bin, "next.js"),
+        mode === "orphaned worker"
+          ? `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(server)}], { stdio: "ignore", windowsHide: true })`
+          : server
+      )
+      const owner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        windowsHide: true,
+      })
+      t.after(() => owner.kill())
+      const release = t.mock.fn(() => {
+        const pid = Number(fs.readFileSync(ready, "utf8"))
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+      })
+      const run = runWithPluginArtifacts({
+        root,
+        args: ["next", "dev"],
+        env: {
+          COGNIA_DEV_LAUNCHER_PID: String(owner.pid),
+          ...(windowsTestTree ? { NEXT_PUBLIC_E2E: "1" } : {}),
+        },
+        prepare: async () => ({ release }),
+      })
+      const deadline = Date.now() + 5000
+      while (!fs.existsSync(ready) && Date.now() < deadline) await setTimeout(25)
+      assert.ok(fs.existsSync(ready))
+      assert.equal(release.mock.callCount(), 0)
+      owner.kill()
+      const result = await run
+      assert.equal(fs.existsSync(path.join(root, "expired")), false)
+      if (windowsTestTree) assert.notEqual(result.code, 17)
+      else assert.equal(result.signal, mode === "stuck" ? "SIGKILL" : "SIGTERM")
+      assert.equal(release.mock.callCount(), 1)
+    }
+  )
+}
 
 test("Next builds keep Node Web Storage out of the compiler and prerender workers", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "next-build-storage-"))

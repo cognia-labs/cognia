@@ -11,6 +11,17 @@ import { isLinkedCopyStale, linkedPackages, parseArgs } from "./build-webclone-s
 // suites from the repo root, but a single-file run need not.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 
+test("a clean desktop dev launch builds WebClone before staging the JS-only workflow host", () => {
+  const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
+  const steps = scripts["desktop:prepare:dev"].split(" && ")
+  const stage = steps.indexOf("pnpm workflow-host:stage")
+  assert.ok(stage >= 0, "desktop dev must stage the workflow host")
+  assert.ok(
+    steps.slice(0, stage).includes(scripts["sidecar:webclone:build"]),
+    "the workflow host needs sidecar/webclone/dist/runner.js"
+  )
+})
+
 test("root analysis builds generated entrypoints before resolving them", () => {
   const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
   assert.match(

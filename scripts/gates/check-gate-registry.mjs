@@ -98,6 +98,17 @@ export const EXEMPTIONS = {
   "i18n:sort": "writer — the check half is i18n:sort:check",
 
   // --- deliberately unregistered checks ---
+  "agent-desktop:test:native":
+    "manual qualification of a macOS arm64 desktop candidate with explicit binary and artifact paths",
+  "cli:test:api:host": "manual integration test with a built Host and JavaScript CLI",
+  "plugin:authoring:test": "manual acceptance of a published authoring kit candidate",
+  "test:perf-gate": "performance checks run by test.yml before building the web export",
+  "im:test:browser": "bot-e2e.yml browser verification",
+  "im:test:loopback": "bot-e2e.yml connector loopback tests",
+  "im:test:native": "bot-e2e.yml native Host verification",
+  "im:test:qq": "bot-e2e.yml QQ adapter and delivery checks",
+  "im:test:tauri": "bot-e2e.yml Tauri verification",
+  "im:test:tauri:ui": "bot-e2e.yml desktop UI verification",
   "im:test:contract":
     "jest subset over the connector transport/contract/dedup/rate-limit suites — owned by test.yml, which already runs every one of them as part of `test`",
   "im:test:target":
@@ -144,12 +155,19 @@ export const EXEMPTIONS = {
   "test:e2e": "playwright — owned by test.yml",
   "test:e2e:build": "playwright fixture build — owned by test.yml",
   "test:e2e:changed": "playwright dev helper — owned by test.yml",
+  "test:e2e:quick": "local subset of the Chromium and Pixel critical journeys in test.yml",
   "test:e2e:install": "playwright browser install — setup, not a gate",
+  "test:e2e:bots": "bot-e2e.yml runs the prepared Headless browser suite",
+  "test:e2e:bots:harness": "bot-e2e.yml checks the harness before preparing its services",
+  "test:e2e:bots:prepare": "bot-e2e.yml prepares the Headless browser suite",
+  "test:e2e:bots:report": "opens the interactive local bot report",
+  "test:e2e:desktop:smoke":
+    "manual desktop acceptance requires an exclusive Tauri sandbox and development port",
   "test:e2e:static": "playwright against the static export — owned by test.yml",
   "test:e2e:report": "opens the local HTML report — interactive",
   "test:e2e:mobile": "playwright mobile project — owned by test.yml",
-  "test:e2e:mobile:ios": "playwright iOS project — owned by nightly.yml",
-  "test:e2e:tauri": "playwright tauri project — owned by nightly.yml",
+  "test:e2e:mobile:ios": "Playwright WebKit phone project in test.yml's e2e-ios-weekly job",
+  "test:e2e:tauri": "WebView2 project in test.yml's e2e-tauri job",
   "test:e2e:dual-host:desktop":
     "dual-host desktop behaviour — owned by test.yml's Windows e2e-tauri job, using its built app",
   "test:e2e:dual-host:web-headless":
@@ -214,6 +232,9 @@ export const EXEMPTIONS = {
   "i18n:validate:test": "covered by scripts:test:i18n",
   "plugin-convert:check:test": "covered by scripts:test:plugin",
   "plugin:scaffold:test": "covered by scripts:test:plugin",
+  "agents:drift:test": "scripts:test:ci runs scripts/dev/check-agent-drift.test.mjs",
+  "entry-launcher:prepare:test":
+    "scripts:test:build runs scripts/build/build-entry-launcher.test.mjs",
   "clean:db:test": "covered by scripts:test:ci",
   "playground:test": "covered by scripts:test:ci",
   // scripts:test:ci globs scripts/dev/*.test.mjs, and now does the same cargo
