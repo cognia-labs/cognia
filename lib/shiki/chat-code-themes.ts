@@ -31,7 +31,10 @@ function readableForeground(foreground: string | undefined, backgrounds: readonl
   return ink
 }
 
-function readableTheme(original: ThemeRegistration, variant: "light" | "dark"): ThemeRegistration {
+function correctTheme(
+  original: ThemeRegistration,
+  variant: "light" | "dark"
+): Pick<ThemeRegistration, "colors" | "tokenColors"> {
   const palette = defaultThemeColors(variant)
   const background = original.colors!["editor.background"]!
   // Neutral built-in code surfaces are washes of these tokens. AI Elements
@@ -39,10 +42,6 @@ function readableTheme(original: ThemeRegistration, variant: "light" | "dark"): 
   // are outside this default-palette guarantee.
   const surfaces = [palette.background, palette.card, palette.muted, background]
   return {
-    ...original,
-    // Both engines cache by theme name. Reusing the bundled name can keep
-    // previously-loaded raw colours, even after a corrected object is supplied.
-    name: `cognia-${original.name}-aa-v1`,
     colors: {
       ...original.colors,
       "editor.foreground": readableForeground(original.colors!["editor.foreground"], surfaces)!,
@@ -62,6 +61,28 @@ function readableTheme(original: ThemeRegistration, variant: "light" | "dark"): 
           : {}),
       },
     })),
+  }
+}
+
+/**
+ * The corrected theme, worked out when a highlighter first reads its colours.
+ * The app shell imports this file, and correcting all four at load took 15 ms
+ * of every start, before any code was on screen.
+ */
+function readableTheme(original: ThemeRegistration, variant: "light" | "dark"): ThemeRegistration {
+  let corrected: ReturnType<typeof correctTheme> | undefined
+  const read = () => (corrected ??= correctTheme(original, variant))
+  return {
+    ...original,
+    // Both engines cache by theme name. Reusing the bundled name can keep
+    // previously-loaded raw colours, even after a corrected object is supplied.
+    name: `cognia-${original.name}-aa-v1`,
+    get colors() {
+      return read().colors
+    },
+    get tokenColors() {
+      return read().tokenColors
+    },
   }
 }
 

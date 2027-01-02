@@ -9,6 +9,27 @@ import { CHAT_CODE_THEME } from "@/lib/chat/code-theme"
 import { CHAT_CODE_BLOCK_THEMES, chatCodeThemeInputs } from "./chat-code-themes"
 
 describe("chatCodeThemeInputs", () => {
+  it("corrects a theme when its colours are read, not when the app loads", () => {
+    jest.isolateModules(() => {
+      const contrast = jest.fn(wcagContrast)
+      jest.doMock("@/lib/appearance/contrast", () => ({
+        ...jest.requireActual("@/lib/appearance/contrast"),
+        wcagContrast: contrast,
+      }))
+      const themes = jest.requireActual<typeof import("./chat-code-themes")>("./chat-code-themes")
+      const [light] = themes.CHAT_CODE_BLOCK_THEMES as [ThemeRegistration, ThemeRegistration]
+      expect(light.name).toBe("cognia-one-light-aa-v1")
+      expect(contrast).not.toHaveBeenCalled()
+      const copied = { ...light }
+      expect(copied.tokenColors!.length).toBe(oneLight.tokenColors!.length)
+      const reads = contrast.mock.calls.length
+      expect(reads).toBeGreaterThan(0)
+      expect(light.tokenColors).toBe(copied.tokenColors)
+      expect(contrast).toHaveBeenCalledTimes(reads)
+      jest.dontMock("@/lib/appearance/contrast")
+    })
+  })
+
   describe.each([
     { family: "one", pair: CHAT_CODE_THEME },
     { family: "github", pair: { light: "github-light-default", dark: "github-dark-default" } },
