@@ -122,6 +122,47 @@ describe("reconcileGithubLifecycle", () => {
     })
   })
 
+  it("does not let a replayed removal undo the later return of a repository", async () => {
+    const { id } = await fixture()
+    const at = (
+      type: string,
+      payload: Record<string, unknown>,
+      receivedAt: string,
+      updated_at?: number
+    ) => ({
+      ...event(id, type, { ...payload, installation: { updated_at } }),
+      receivedAt,
+    })
+    const removal = at("installation_repositories.removed", removed, "2026-08-09T00:00:01.000Z")
+    await reconcileGithubLifecycle(removal)
+    await reconcileGithubLifecycle(
+      at("installation_repositories.added", added, "2026-08-09T00:00:05.000Z", 20)
+    )
+    await reconcileGithubLifecycle(removal)
+    expect(await facts(id)).toMatchObject({ block: undefined })
+    // Repeated by GitHub after an outage: it arrives last and is still the older one.
+    await reconcileGithubLifecycle(
+      at("installation_repositories.removed", removed, "2026-08-10T00:00:00.000Z", 10)
+    )
+    expect(await facts(id)).toMatchObject({ block: undefined })
+    await reconcileGithubLifecycle(
+      at("installation_repositories.removed", removed, "2026-08-11T00:00:00.000Z", 30)
+    )
+    expect(await facts(id)).toMatchObject({ block: "repositoryRemoved" })
+  })
+
+  it("does not let a replayed suspension undo the later release", async () => {
+    const { id } = await fixture()
+    const suspend = event(id, "installation.suspend")
+    await reconcileGithubLifecycle(suspend)
+    await reconcileGithubLifecycle({
+      ...event(id, "installation.unsuspend"),
+      receivedAt: "2026-08-09T00:00:05.000Z",
+    })
+    await reconcileGithubLifecycle(suspend)
+    expect(await facts(id)).toMatchObject({ health: "healthy", block: undefined })
+  })
+
   it("leaves a subscription a person switched off that way when its repository comes back", async () => {
     const { id } = await fixture()
     const [subscription] = await listIntegrationSubscriptions("github-delivery", id)

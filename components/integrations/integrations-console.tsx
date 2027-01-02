@@ -62,7 +62,7 @@ export function IntegrationsConsole({
   const t = useTranslations("integrations")
   const entries = useIntegrationEntries()
   const data = useIntegrationsData()
-  const { subscriptions, openJobs, finishedJobs, audit, nothingRecorded } = data
+  const { subscriptions, waitingJobs, jobsUnderway, finishedJobs, audit, nothingRecorded } = data
   const shown = useIntegrationAccounts(data.accounts)
   const accounts = data.accounts ?? NO_ACCOUNTS
   const stranded = useStrandedCredentials()
@@ -78,7 +78,17 @@ export function IntegrationsConsole({
   )
   // A list that fills the page is a page of its own; beside the detail it always has a choice.
   const selected = linked ?? (width === "mobile" ? undefined : shown?.[0])
-  const waitingJobs = openJobs.filter(({ status }) => status === "awaiting_approval")
+
+  const jobList = ({ rows, showMore }: typeof waitingJobs) => (
+    <>
+      <IntegrationActionJobList jobs={rows} accounts={accounts} entries={entries} />
+      {showMore && (
+        <Button size="sm" variant="ghost" onClick={showMore}>
+          {t("showMore")}
+        </Button>
+      )}
+    </>
+  )
 
   const header = (
     <FeaturePageHeader
@@ -103,7 +113,7 @@ export function IntegrationsConsole({
                 {
                   value: "approvals",
                   label: t("tabs.approvals"),
-                  count: waitingJobs.length || undefined,
+                  count: waitingJobs.total || undefined,
                 },
                 { value: "audit", label: t("tabs.audit") },
               ],
@@ -248,36 +258,13 @@ export function IntegrationsConsole({
               {tab === "approvals" && (
                 <div className="grid gap-8">
                   <JobSection title={t("approvals.waiting")} empty={t("approvals.waitingEmpty")}>
-                    {waitingJobs.length > 0 && (
-                      <IntegrationActionJobList
-                        jobs={waitingJobs}
-                        accounts={accounts}
-                        entries={entries}
-                      />
-                    )}
+                    {waitingJobs.total > 0 && jobList(waitingJobs)}
                   </JobSection>
-                  {openJobs.length > waitingJobs.length && (
-                    <JobSection title={t("approvals.underway")}>
-                      <IntegrationActionJobList
-                        jobs={openJobs.filter(({ status }) => status !== "awaiting_approval")}
-                        accounts={accounts}
-                        entries={entries}
-                      />
-                    </JobSection>
+                  {jobsUnderway.total > 0 && (
+                    <JobSection title={t("approvals.underway")}>{jobList(jobsUnderway)}</JobSection>
                   )}
-                  {finishedJobs.length > 0 && (
-                    <JobSection title={t("approvals.finished")}>
-                      <IntegrationActionJobList
-                        jobs={finishedJobs}
-                        accounts={accounts}
-                        entries={entries}
-                      />
-                      {data.showMoreFinishedJobs && (
-                        <Button size="sm" variant="ghost" onClick={data.showMoreFinishedJobs}>
-                          {t("showMore")}
-                        </Button>
-                      )}
-                    </JobSection>
+                  {finishedJobs.total > 0 && (
+                    <JobSection title={t("approvals.finished")}>{jobList(finishedJobs)}</JobSection>
                   )}
                 </div>
               )}

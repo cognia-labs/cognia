@@ -170,6 +170,18 @@ export interface GithubInstallation {
   /** What the owner lets the App do, by permission. */
   permissions: GithubPermissions
   suspended: boolean
+  /** When it last changed, in seconds. Events carry the same. */
+  updatedAt?: number
+}
+
+/** GitHub gives the time as seconds in events and as an ISO time in its API. */
+export function githubInstallationTime(installation: unknown): number | undefined {
+  const value =
+    installation && typeof installation === "object" && "updated_at" in installation
+      ? installation.updated_at
+      : undefined
+  const seconds = typeof value === "string" ? Date.parse(value) / 1000 : value
+  return typeof seconds === "number" && Number.isFinite(seconds) ? seconds : undefined
 }
 
 interface InstallationAnswer {
@@ -177,6 +189,7 @@ interface InstallationAnswer {
   account?: { login?: unknown; slug?: unknown; avatar_url?: unknown } | null
   permissions?: Record<string, unknown> | null
   suspended_at?: unknown
+  updated_at?: unknown
 }
 
 function installationOf(answer: InstallationAnswer | null): GithubInstallation | undefined {
@@ -184,6 +197,7 @@ function installationOf(answer: InstallationAnswer | null): GithubInstallation |
   if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) return undefined
   // An enterprise has a slug where people and organizations have a login.
   const owner = [account?.login, account?.slug].find((name) => typeof name === "string" && name)
+  const updatedAt = githubInstallationTime(answer)
   return {
     id: String(id),
     owner: (owner as string | undefined) ?? String(id),
@@ -194,6 +208,7 @@ function installationOf(answer: InstallationAnswer | null): GithubInstallation |
       )
     ),
     suspended: !!suspended_at,
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
   }
 }
 

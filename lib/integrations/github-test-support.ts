@@ -336,7 +336,8 @@ export function uninstallGithubPlugin(): void {
 /** Connects one installation the way a person does; `github` answers for it. */
 export async function connectScriptedApp(
   github: Pick<ReturnType<typeof scriptedGithubApp>, "fetch">,
-  input: Partial<ConnectGithubAppInput> = {}
+  input: Partial<ConnectGithubAppInput> = {},
+  now?: () => number
 ): Promise<IntegrationAccountRow> {
   const { account } = await connectGithubApp(
     {
@@ -348,7 +349,7 @@ export async function connectScriptedApp(
       host: GITHUB_DOT_COM,
       ...input,
     },
-    { fetch: github.fetch }
+    { fetch: github.fetch, ...(now ? { now } : {}) }
   )
   return account
 }

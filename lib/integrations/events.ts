@@ -7,6 +7,7 @@ import {
   getIntegrationAccount,
   insertIntegrationEvent,
   listDueIntegrationEventProjections,
+  listIntegrationEventAccounts,
   reconcileWaitingIntegrationEvents,
   recordIntegrationEventProjection,
   requeueFailedIntegrationEvent,
@@ -525,86 +526,121 @@ function epochMs(value: string): number {
   return Number.isFinite(parsed) ? parsed : Date.now()
 }
 
-/** One recovery pass over one event; `false` when another pass holds it. */
-async function recoverStoredEvent(eventId: string, clock: () => number): Promise<boolean> {
+/** `held`: another pass has the event. `busy`: its whole connection is being drained. */
+type EventRecovery = "projected" | "held" | "gone" | "busy"
+
+/** One recovery pass over one event. */
+async function recoverStoredEvent(eventId: string, clock: () => number): Promise<EventRecovery> {
   const db = getDb()
   const row = await db.integrationEvents.get(eventId)
-  if (!row) return false
+  if (!row) return "gone"
   const account = await getIntegrationAccount(row.pluginId, row.accountId)
   if (!account) {
     // Nobody can receive it any more, and it holds the removed account's data.
     await db.integrationEvents.delete(eventId)
-    return false
+    return "gone"
   }
-  const recover = async (syncLease?: SyncLease) => {
+  const recover = async (syncLease?: SyncLease): Promise<EventRecovery> => {
     // The clock is read for this claim: a lease counted from the start of a
     // long sweep would already be over when its last events are claimed.
     const claim = () => claimIntegrationEventProjection(eventId, clock())
     const claimed = syncLease
       ? await syncLease.commit([db.integrationEvents], claim)
       : await claim()
-    if (!claimed) return false
+    if (!claimed) return "held"
     await projectStoredEvent(claimed, { retry: true, syncLease })
-    return true
+    return "projected"
   }
   // The event's retry lease cannot supersede a healthy connection drainer.
   return account.connectionId
-    ? ((await withSyncLease(account.connectionId, "ingress", recover)) ?? false)
+    ? ((await withSyncLease(account.connectionId, "ingress", recover)) ?? "busy")
     : recover()
 }
 
-let recovering: Promise<number> | undefined
+interface LaneRecovery {
+  projected: number
+  failures: unknown[]
+}
+
+/** The lanes being worked on now, so that a later sweep joins them and starts the others. */
+const recoveringLanes = new Map<string, Promise<LaneRecovery>>()
+
+/** Work through the due events of the accounts that share a lane, one at a time. */
+async function recoverLane(
+  accountIds: readonly string[],
+  clock: () => number,
+  limit: number
+): Promise<LaneRecovery> {
+  const result: LaneRecovery = { projected: 0, failures: [] }
+  const now = clock()
+  const due = (
+    await Promise.all(accountIds.map((id) => listDueIntegrationEventProjections(id, now, limit)))
+  )
+    .flat()
+    .sort((a, b) => a.dueAt - b.dueAt)
+    .slice(0, limit)
+  for (const { id } of due) {
+    try {
+      const outcome = await recoverStoredEvent(id, clock)
+      // Whoever drains the connection now has these events too; asking again
+      // for each of them would only repeat the refusal.
+      if (outcome === "busy") break
+      if (outcome === "projected") result.projected += 1
+    } catch (error) {
+      // A lost lease means another pass owns the connection now.
+      if (error instanceof SyncLeaseLost) break
+      result.failures.push(error)
+    }
+  }
+  return result
+}
 
 /**
  * Re-run the unfinished projections of every due event (startup and a
- * periodic sweep). A pass already in flight is joined, not doubled; the
- * per-event claim keeps two hosts sharing a database from projecting the
- * same event at once. Accounts are worked on side by side, so one that is slow
- * or fails does not hold the others back.
+ * periodic sweep). Each connection is a lane of its own with its own share of
+ * the sweep: one that is busy, slow or failing, or that has a long backlog,
+ * takes nothing from the others. A lane already being worked on is joined, not
+ * doubled; the per-event claim keeps two hosts sharing a database from
+ * projecting the same event at once. `limit` is per lane.
  */
-export function recoverIntegrationEventProjections(
+export async function recoverIntegrationEventProjections(
   options: { now?: () => number; limit?: number } = {}
 ): Promise<number> {
-  recovering ??= (async () => {
-    try {
-      const clock = options.now ?? Date.now
-      const givenUp = await reconcileWaitingIntegrationEvents(
-        (pluginId, integrationId) => Boolean(getRegisteredIntegration(pluginId, integrationId)),
-        clock()
-      )
-      for (const row of givenUp) await auditPluginWaitExpired(row)
-      const due = await listDueIntegrationEventProjections(clock(), options.limit ?? 100)
-      // Accounts on one connection share its sync lease, so they take turns.
-      const connectionOf = new Map(
-        (await getDb().integrationAccounts.toArray()).map((row) => [row.id, row.connectionId])
-      )
-      const lanes = new Map<string, string[]>()
-      for (const { accountId, id } of due) {
-        const lane = connectionOf.get(accountId) ?? accountId
-        lanes.set(lane, [...(lanes.get(lane) ?? []), id])
-      }
-      let projected = 0
-      const failures: unknown[] = []
-      await Promise.all(
-        [...lanes.values()].map(async (eventIds) => {
-          for (const eventId of eventIds) {
-            try {
-              if (await recoverStoredEvent(eventId, clock)) projected += 1
-            } catch (error) {
-              // A lost lease means another pass owns the account now.
-              if (error instanceof SyncLeaseLost) return
-              failures.push(error)
-            }
-          }
-        })
-      )
-      if (failures.length > 0) throw failures[0]
-      return projected
-    } finally {
-      recovering = undefined
+  const clock = options.now ?? Date.now
+  const givenUp = await reconcileWaitingIntegrationEvents(
+    (pluginId, integrationId) => Boolean(getRegisteredIntegration(pluginId, integrationId)),
+    clock()
+  )
+  for (const row of givenUp) await auditPluginWaitExpired(row)
+  // Accounts on one connection share its sync lease, so they take turns.
+  const connectionOf = new Map(
+    (await getDb().integrationAccounts.toArray()).map((row) => [row.id, row.connectionId])
+  )
+  const lanes = new Map<string, string[]>()
+  for (const accountId of await listIntegrationEventAccounts()) {
+    const lane = connectionOf.get(accountId) ?? accountId
+    lanes.set(lane, [...(lanes.get(lane) ?? []), accountId])
+  }
+  const passes = [...lanes].map(([lane, accountIds]) => {
+    const current = recoveringLanes.get(lane)
+    if (current) return current
+    const pass = recoverLane(accountIds, clock, options.limit ?? 100).finally(() =>
+      recoveringLanes.delete(lane)
+    )
+    recoveringLanes.set(lane, pass)
+    return pass
+  })
+  let projected = 0
+  const failures: unknown[] = []
+  for (const settled of await Promise.allSettled(passes)) {
+    if (settled.status === "rejected") failures.push(settled.reason)
+    else {
+      projected += settled.value.projected
+      failures.push(...settled.value.failures)
     }
-  })()
-  return recovering
+  }
+  if (failures.length > 0) throw failures[0]
+  return projected
 }
 
 async function auditPluginWaitExpired(row: IntegrationEventRow): Promise<void> {

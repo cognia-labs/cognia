@@ -92,11 +92,17 @@ const github = {
   pluginId: "github-delivery",
   definition: { id: "github", label: "GitHub", authStrategies: [], eventTypes: [], actions: [] },
 }
+const jobs = (rows: { id: string; status: string }[] = [], total = rows.length) => ({
+  rows,
+  total,
+  showMore: undefined as (() => void) | undefined,
+})
 const nothing = {
   accounts: [] as IntegrationAccountRow[],
   subscriptions: [],
-  openJobs: [],
-  finishedJobs: [],
+  waitingJobs: jobs(),
+  jobsUnderway: jobs(),
+  finishedJobs: jobs(),
   audit: [],
   nothingRecorded: true,
 }
@@ -203,23 +209,20 @@ it("leads from an account to a new subscription for it", async () => {
 })
 
 it("counts what waits for a person and keeps it apart from what runs or is over", async () => {
-  const showMoreFinishedJobs = jest.fn()
+  const showMore = jest.fn()
   mockData = {
     ...some,
-    openJobs: [
-      { id: "ask", status: "awaiting_approval" },
-      { id: "run", status: "running" },
-    ],
-    finishedJobs: [{ id: "done", status: "succeeded" }],
-    showMoreFinishedJobs,
+    waitingJobs: { ...jobs([{ id: "ask", status: "awaiting_approval" }], 41), showMore },
+    jobsUnderway: jobs([{ id: "run", status: "running" }]),
+    finishedJobs: jobs([{ id: "done", status: "succeeded" }]),
   }
   await show({ tab: "approvals" })
-  expect(screen.getByRole("tab", { name: /^Approvals and jobs/ })).toHaveTextContent("1")
+  expect(screen.getByRole("tab", { name: /^Approvals and jobs/ })).toHaveTextContent("41")
   expect(screen.getByRole("tab", { name: "Subscriptions" })).toBeInTheDocument()
-  const parts = screen.getAllByRole("region").map((part) => part.lastElementChild!.textContent)
-  expect(parts.slice(0, 2)).toEqual(["ask", "run"])
+  const parts = screen.getAllByRole("region").map((part) => part.children[1].textContent)
+  expect(parts.slice(0, 3)).toEqual(["ask", "run", "done"])
   fireEvent.click(screen.getByRole("button", { name: "Show more" }))
-  expect(showMoreFinishedJobs).toHaveBeenCalled()
+  expect(showMore).toHaveBeenCalled()
 })
 
 it("has one page heading and changes tabs through the address", async () => {

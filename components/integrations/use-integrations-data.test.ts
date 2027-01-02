@@ -34,19 +34,25 @@ describe("useIntegrationsData", () => {
   const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(restoreDb)
 
-  it("shows every open job and pages through the finished ones", async () => {
-    await getDb().integrationActionJobs.bulkAdd([
-      job(0, "awaiting_approval"),
-      ...Array.from({ length: 25 }, (_unused, index) => job(index, "succeeded")),
-    ])
+  it("pages through each list of jobs by itself, and counts all of them", async () => {
+    await getDb().integrationActionJobs.bulkAdd(
+      (["awaiting_approval", "queued", "succeeded"] as const).flatMap((status) =>
+        Array.from({ length: 25 }, (_unused, index) => job(index, status))
+      )
+    )
     const { result } = renderHook(() => useIntegrationsData())
-    await waitFor(() => expect(result.current.finishedJobs).toHaveLength(20))
-    expect(result.current.openJobs.map((row) => row.id)).toEqual(["awaiting_approval-0"])
-    expect(result.current.finishedJobs[0].id).toBe("succeeded-24")
+    const shown = () =>
+      [result.current.waitingJobs, result.current.jobsUnderway, result.current.finishedJobs].map(
+        ({ rows }) => rows.length
+      )
+    await waitFor(() => expect(shown()).toEqual([20, 20, 20]))
+    expect(result.current.waitingJobs.rows[0].id).toBe("awaiting_approval-24")
+    expect(result.current.waitingJobs.total).toBe(25)
 
-    act(() => result.current.showMoreFinishedJobs?.())
-    await waitFor(() => expect(result.current.finishedJobs).toHaveLength(25))
-    expect(result.current.showMoreFinishedJobs).toBeUndefined()
+    act(() => result.current.waitingJobs.showMore?.())
+    await waitFor(() => expect(shown()).toEqual([25, 20, 20]))
+    expect(result.current.waitingJobs.showMore).toBeUndefined()
+    expect(result.current.finishedJobs.showMore).toBeDefined()
   })
 
   it("re-reads only the jobs when a job changes", async () => {
@@ -68,14 +74,14 @@ describe("useIntegrationsData", () => {
     await waitFor(() => {
       expect(result.current.accounts).toHaveLength(1)
       expect(result.current.audit).toHaveLength(1)
-      expect(result.current.openJobs).toHaveLength(1)
+      expect(result.current.jobsUnderway.rows).toHaveLength(1)
     })
     const { accounts, audit } = result.current
 
     await act(async () => {
       await updateIntegrationActionJob("queued-0", { status: "running" })
     })
-    await waitFor(() => expect(result.current.openJobs[0].status).toBe("running"))
+    await waitFor(() => expect(result.current.jobsUnderway.rows[0].status).toBe("running"))
     expect(result.current.accounts).toBe(accounts)
     expect(result.current.audit).toBe(audit)
   })

@@ -26,6 +26,8 @@ import type {
 export type IntegrationAccountRow = IntegrationAccount & {
   outboundRecipients?: OutboundRecipientGrant[]
   installation?: "suspended" | "revoked"
+  /** When GitHub said what `installation` and the granted permissions tell. */
+  installationAsOf?: GithubFactTime
   webhookChange?: GithubWebhookChange
   /** The address GitHub last confirmed for the App's webhook. */
   githubWebhookUrl?: string
@@ -41,6 +43,17 @@ export type IntegrationAccountRow = IntegrationAccount & {
    * grant names the plugin's operations, so it waits until the plugin runs.
    */
   accessWhenReady?: "read" | "write" | "full"
+}
+
+/**
+ * How recent something GitHub said is. Events arrive and are replayed in any
+ * order, and only a later one may replace what an earlier one said.
+ */
+export interface GithubFactTime {
+  /** The installation's `updated_at` in seconds, as the event or answer carries it. */
+  updatedAt?: number
+  /** When this Host first got it, as an ISO time. */
+  receivedAt: string
 }
 
 /** A repository webhook this Host created for a token account. */
@@ -117,7 +130,11 @@ export interface GithubMissedDelivery {
  * that the account can no longer reach the subscribed resource. Whether events
  * are taken also depends on the account: `subscriptionBlock`.
  */
-export type IntegrationSubscriptionRow = IntegrationSubscription & { resourceRemoved?: true }
+export type IntegrationSubscriptionRow = IntegrationSubscription & {
+  resourceRemoved?: true
+  /** When GitHub said whether the account reaches the resource. */
+  resourceAsOf?: GithubFactTime
+}
 export type IntegrationActionJobRow = IntegrationActionJob & {
   /** Host only: the write a person confirmed after reading all of it (`confirmed-write.ts`). */
   confirmedDigest?: string

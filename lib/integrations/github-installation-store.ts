@@ -4,8 +4,26 @@
  */
 
 import type { IntegrationAccountStatus } from "@cognia/plugin-contract/types/plugin/plugin-integration"
-import type { GithubDeliveryCatchUp, IntegrationAccountRow } from "@/lib/db/integration-types"
+import type {
+  GithubDeliveryCatchUp,
+  GithubFactTime,
+  IntegrationAccountRow,
+} from "@/lib/db/integration-types"
 import { getDb } from "@/lib/db/schema"
+
+/**
+ * Whether `said` is older than what is stored. GitHub's own time decides where
+ * both carry one and they differ: a delivery repeated after an outage arrives
+ * later than events that followed it. Otherwise the order of arrival does.
+ */
+export function isOutdated(said: GithubFactTime, stored: GithubFactTime | undefined): boolean {
+  if (!stored) return false
+  return said.updatedAt !== undefined &&
+    stored.updatedAt !== undefined &&
+    said.updatedAt !== stored.updatedAt
+    ? said.updatedAt < stored.updatedAt
+    : said.receivedAt < stored.receivedAt
+}
 
 /** What one report about an installation changes on its account. */
 export type InstallationReport = Pick<IntegrationAccountRow, "installation"> & {
@@ -45,8 +63,10 @@ export function unavailableGithubInstallation(
   }
 }
 
+/** Apply a report unless something GitHub said later is already stored. */
 export async function reportGithubInstallation(
   accountId: string,
+  asOf: GithubFactTime,
   report: (account: IntegrationAccountRow) => InstallationReport
 ): Promise<void> {
   const db = getDb()
@@ -55,10 +75,13 @@ export async function reportGithubInstallation(
     if (!account) return
     const { installation: _before, ...rest } = account
     const { installation, status } = report(account)
+    // A removal is final, however late this Host hears of it.
+    if (installation !== "revoked" && isOutdated(asOf, account.installationAsOf)) return
     await db.integrationAccounts.put({
       ...rest,
       ...(installation ? { installation } : {}),
       ...(status ? { status, health: status.health } : {}),
+      installationAsOf: asOf,
       updatedAt: new Date().toISOString(),
     })
   })
@@ -79,7 +102,8 @@ export async function saveGithubDeliveryCatchUp(
 export async function setSubscribedRepositoriesReachable(
   accountId: string,
   repositories: ReadonlySet<string> | "all",
-  reachable: boolean
+  reachable: boolean,
+  asOf: GithubFactTime
 ): Promise<void> {
   const db = getDb()
   // GitHub compares repository names without case.
@@ -90,12 +114,15 @@ export async function setSubscribedRepositoriesReachable(
       .equals(accountId)
       .toArray()) {
       if (!row.resourceId || (names !== "all" && !names.has(lower(row.resourceId)))) continue
-      if (Boolean(row.resourceRemoved) !== reachable) continue
+      if (isOutdated(asOf, row.resourceAsOf)) continue
       const { resourceRemoved: _before, ...rest } = row
       await db.integrationSubscriptions.put({
         ...rest,
         ...(reachable ? {} : { resourceRemoved: true as const }),
-        updatedAt: new Date().toISOString(),
+        resourceAsOf: asOf,
+        // Hearing the same again is not a change a person should see.
+        updatedAt:
+          Boolean(row.resourceRemoved) === reachable ? new Date().toISOString() : row.updatedAt,
       })
     }
   })

@@ -253,6 +253,93 @@ describe("Integration event publication", () => {
     expect(await getDb().syncLeases.count()).toBe(0)
   })
 
+  it("recovers every connection's events however long a busy one's backlog is", async () => {
+    const { account: busy, subscription } = await setup()
+    const other = await createIntegrationAccount("example-delivery", {
+      integrationId: "example",
+      providerId: "example-oauth",
+      authSessionId: "opaque-2",
+      remoteAccountId: "acct-2",
+      label: "Other",
+    })
+    const { id: _id, createdAt: _created, updatedAt: _updated, ...copy } = subscription
+    await createIntegrationSubscription("example-delivery", { ...copy, accountId: other.id })
+    await getDb().authConnections.put({ id: "ref", status: "connected" } as never)
+    await getDb().integrationAccounts.update(busy.id, { connectionId: "ref" })
+    const lease = (await acquireSyncLease("ref", "ingress"))!
+    const stored = (accountId: string, id: string) => ({
+      schemaVersion: 1 as const,
+      id,
+      pluginId: "example-delivery",
+      integrationId: "example",
+      accountId,
+      deliveryId: id,
+      eventType: "issue.updated",
+      occurredAt: "",
+      receivedAt: "",
+      payload: {},
+    })
+    for (let i = 0; i < 4; i += 1) await insertIntegrationEvent(stored(busy.id, `busy-${i}`), i)
+    await insertIntegrationEvent(stored(other.id, "owed"), 10)
+    const reads = jest.spyOn(getDb().integrationEvents, "get")
+
+    expect(await recoverIntegrationEventProjections({ limit: 3 })).toBe(1)
+    expect(await storedEvent(stored(other.id, "owed"))).toMatchObject({
+      projectionState: "complete",
+    })
+    // One refusal is enough to know that the whole connection is busy.
+    const busyIds = await getDb().integrationEvents.where("accountId").equals(busy.id).primaryKeys()
+    expect(reads.mock.calls.filter(([id]) => busyIds.includes(id as never))).toHaveLength(1)
+    reads.mockRestore()
+
+    await lease.release()
+    expect(await recoverIntegrationEventProjections({ limit: 3 })).toBe(3)
+    expect(await recoverIntegrationEventProjections({ limit: 3 })).toBe(1)
+  })
+
+  it("goes on with other connections while one of them is still at work", async () => {
+    const { account } = await setup()
+    const event = (id: string) => ({
+      schemaVersion: 1 as const,
+      id,
+      pluginId: "example-delivery",
+      integrationId: "example",
+      accountId: account.id,
+      deliveryId: id,
+      eventType: "issue.updated",
+      occurredAt: "",
+      receivedAt: "",
+      payload: {},
+    })
+    await insertIntegrationEvent(event("slow"), 1)
+    let finish!: () => void
+    const reached = new Promise<void>((resolve) => {
+      dispatchTrigger.mockImplementationOnce(async () => {
+        resolve()
+        await new Promise<void>((done) => (finish = done))
+        return { kind: "run", runId: "run-slow" }
+      })
+    })
+    const slow = recoverIntegrationEventProjections()
+    await reached
+    const other = await createIntegrationAccount("example-delivery", {
+      integrationId: "example",
+      providerId: "example-oauth",
+      authSessionId: "opaque-2",
+      remoteAccountId: "acct-2",
+      label: "Other",
+    })
+    await insertIntegrationEvent({ ...event("next"), accountId: other.id }, 1)
+    const sweep = recoverIntegrationEventProjections()
+    await waitFor(async () =>
+      expect(await storedEvent({ ...event("next"), accountId: other.id })).toMatchObject({
+        projectionState: "complete",
+      })
+    )
+    finish()
+    await expect(Promise.all([slow, sweep])).resolves.toEqual([1, 2])
+  })
+
   it("rejects late ingress and skips stored projections after access teardown disabled the account", async () => {
     const { account } = await setup()
     const event = {

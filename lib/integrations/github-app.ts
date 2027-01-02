@@ -300,8 +300,14 @@ export async function reportInstallation(
     await getConnectionManager().describeConnection(ref as AuthConnectionRef, {
       accountLabel: found.owner,
     })
+  const asOf = {
+    ...(typeof found !== "string" && found.updatedAt !== undefined
+      ? { updatedAt: found.updatedAt }
+      : {}),
+    receivedAt: checkedAt,
+  }
   for (const { id } of await githubAccountsOfConnection(ref))
-    await reportGithubInstallation(id, (account) => {
+    await reportGithubInstallation(id, asOf, (account) => {
       const status = {
         health: account.health,
         checkedAt,

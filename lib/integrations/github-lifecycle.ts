@@ -9,6 +9,7 @@ import {
   type InstallationReport,
 } from "./github-installation-store"
 import { GITHUB_TOKEN_REFUSED } from "./github-account"
+import { githubInstallationTime } from "./github-app-client"
 import { githubPermissionList, missingGithubPermissions } from "./github-app-permissions"
 import { forgetGithubInstallation } from "./github-app-tokens"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
@@ -108,7 +109,8 @@ function installationReport(
 /**
  * Apply what a GitHub App event says about the account's installation. Every
  * event changes only its own fact: suspending, removing a repository and the
- * person's own switch are stored apart and never answer for each other.
+ * person's own switch are stored apart and never answer for each other. An
+ * event that is replayed or repeated after a later one changes nothing.
  *
  * `github_app_authorization.revoked` is not one of them: it ends a user's
  * sign-in through the App and leaves the installation, whose token this Host
@@ -121,9 +123,14 @@ export async function reconcileGithubLifecycle(event: IntegrationEventEnvelope):
     const account = await getIntegrationAccount(event.pluginId, event.accountId)
     if (account?.connectionId) forgetGithubInstallation(account.connectionId)
   }
+  const updatedAt = githubInstallationTime(field(event.payload, "installation"))
+  const asOf = {
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+    receivedAt: event.receivedAt,
+  }
   const report = installationReport(event, new Date().toISOString())
   if (report) {
-    await reportGithubInstallation(event.accountId, report)
+    await reportGithubInstallation(event.accountId, asOf, report)
     await reprojectIntegrationAccountsForPlugin(event.pluginId)
     return
   }
@@ -131,7 +138,8 @@ export async function reconcileGithubLifecycle(event: IntegrationEventEnvelope):
     await setSubscribedRepositoriesReachable(
       event.accountId,
       repositoryNames(event.payload, "repositories_removed"),
-      false
+      false,
+      asOf
     )
   }
   if (event.eventType === "installation_repositories.added") {
@@ -140,7 +148,8 @@ export async function reconcileGithubLifecycle(event: IntegrationEventEnvelope):
       field(event.payload, "repository_selection") === "all"
         ? "all"
         : repositoryNames(event.payload, "repositories_added"),
-      true
+      true,
+      asOf
     )
   }
 }

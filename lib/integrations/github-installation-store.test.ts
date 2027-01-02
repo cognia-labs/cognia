@@ -1,5 +1,6 @@
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
+  isOutdated,
   reportGithubInstallation,
   saveGithubDeliveryCatchUp,
   setSubscribedRepositoriesReachable,
@@ -42,11 +43,30 @@ const subscribe = async (accountId: string, resourceId?: string) =>
 const removed = async (id: string) =>
   (await getDb().integrationSubscriptions.get(id))!.resourceRemoved
 
+/** Something said in the given minute, with GitHub's own time when `updatedAt` is given. */
+const at = (minute: number, updatedAt?: number) => ({
+  receivedAt: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+  ...(updatedAt !== undefined ? { updatedAt } : {}),
+})
+
+describe("isOutdated", () => {
+  it.each([
+    ["nothing is stored", at(1), undefined, false],
+    ["the same is said again", at(1, 5), at(1, 5), false],
+    ["it arrived first and GitHub gave no time", at(1), at(2), true],
+    ["GitHub's times are equal", at(1, 5), at(2, 5), true],
+    ["GitHub says it is older although it arrived later", at(3, 4), at(2, 5), true],
+    ["GitHub says it is newer although it arrived first", at(1, 6), at(2, 5), false],
+  ])("when %s", (_when, said, stored, outdated) => {
+    expect(isOutdated(said, stored)).toBe(outdated)
+  })
+})
+
 describe("reportGithubInstallation", () => {
   it("writes the report over the stored account and keeps the person's switch", async () => {
     const id = await add()
     await getDb().integrationAccounts.update(id, { enabled: false })
-    await reportGithubInstallation(id, (account) => {
+    await reportGithubInstallation(id, at(1), (account) => {
       expect(account.enabled).toBe(false)
       return { installation: "suspended", status: { health: "error", code: "x" } as never }
     })
@@ -56,13 +76,22 @@ describe("reportGithubInstallation", () => {
       health: "error",
       status: { code: "x" },
     })
-    await reportGithubInstallation(id, () => ({}))
+    await reportGithubInstallation(id, at(2), () => ({}))
     expect(await load(id)).not.toHaveProperty("installation")
     expect(await load(id)).toMatchObject({ health: "error" })
   })
 
+  it("keeps the later word, except that a removal is final", async () => {
+    const id = await add()
+    await reportGithubInstallation(id, at(2), () => ({}))
+    await reportGithubInstallation(id, at(1), () => ({ installation: "suspended" }))
+    expect(await load(id)).not.toHaveProperty("installation")
+    await reportGithubInstallation(id, at(1), () => ({ installation: "revoked" }))
+    expect(await load(id)).toMatchObject({ installation: "revoked" })
+  })
+
   it("does not bring a removed account back", async () => {
-    await reportGithubInstallation("gone", () => ({ installation: "revoked" }))
+    await reportGithubInstallation("gone", at(1), () => ({ installation: "revoked" }))
     expect(await getDb().integrationAccounts.count()).toBe(0)
   })
 })
@@ -84,12 +113,12 @@ describe("setSubscribedRepositoriesReachable", () => {
     const elsewhere = await subscribe(await add("43"), "acme/app")
     await updateIntegrationSubscription(PLUGIN, mine, { enabled: false })
 
-    await setSubscribedRepositoriesReachable(account, new Set(["Acme/app"]), false)
+    await setSubscribedRepositoriesReachable(account, new Set(["Acme/app"]), false, at(1))
     expect(await removed(mine)).toBe(true)
     expect(await removed(all)).toBeUndefined()
     expect(await removed(elsewhere)).toBeUndefined()
 
-    await setSubscribedRepositoriesReachable(account, "all", true)
+    await setSubscribedRepositoriesReachable(account, "all", true, at(2))
     const row = await getDb().integrationSubscriptions.get(mine)
     expect(row).not.toHaveProperty("resourceRemoved")
     expect(row).toMatchObject({ enabled: false })

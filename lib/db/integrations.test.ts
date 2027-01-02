@@ -28,12 +28,13 @@ import {
   insertIntegrationEvent,
   listAllIntegrationAccounts,
   listDueIntegrationEventProjections,
+  listIntegrationEventAccounts,
   listFailedIntegrationEvents,
-  listFinishedIntegrationActionJobs,
   listIntegrationAccounts,
   listIntegrationAudit,
   listIntegrationSubscriptions,
-  listOpenIntegrationActionJobs,
+  listIntegrationActionJobs,
+  type IntegrationJobList,
   listDueIntegrationActionJobIds,
   listIntegrationActionJobAccounts,
   pruneIntegrationEvents,
@@ -1004,10 +1005,13 @@ describe("Integration persistence", () => {
       await expect(requeueFailedIntegrationEvent(early.id, NOW + DAY)).resolves.toBe(true)
       await expect(requeueFailedIntegrationEvent(early.id, NOW + DAY)).resolves.toBe(false)
       await expect(ids(2)).resolves.toEqual({ ids: [late.id], more: false })
-      expect(await listDueIntegrationEventProjections(NOW + DAY)).toEqual([
-        expect.objectContaining({ eventId: "in-flight" }),
-        expect.objectContaining({ id: early.id, projectionAttempts: 0 }),
-      ])
+      const due = (limit?: number) =>
+        listDueIntegrationEventProjections(early.accountId, NOW + DAY, limit)
+      expect((await due()).map((row) => row.id)).toEqual([expect.any(String), early.id])
+      expect(await due(1)).toHaveLength(1)
+      expect(await listDueIntegrationEventProjections("another", NOW + DAY)).toEqual([])
+      expect(await listIntegrationEventAccounts()).toEqual([early.accountId])
+      expect(await stored(early.id)).toMatchObject({ projectionAttempts: 0 })
     })
 
     it("moves an event between waiting for its account, its plugin and being due", async () => {
@@ -1084,24 +1088,58 @@ describe("Integration persistence", () => {
     }
     const at = (day: number) => `2026-08-${String(day).padStart(2, "0")}T00:00:00.000Z`
 
-    it("lists every open job and only a page of the finished ones", async () => {
-      const [waiting, done, failed, queued, cancelled] = await seedJobs(
+    it("lists a page of each kind of job, and how many there are", async () => {
+      const [waiting, done, failed, queued, cancelled, older, retry, running] = await seedJobs(
         { status: "awaiting_approval", createdAt: at(1) },
         { status: "succeeded", createdAt: at(2) },
         { status: "failed", createdAt: at(4) },
         { status: "queued", createdAt: at(5) },
-        { status: "cancelled", createdAt: at(3) }
+        { status: "cancelled", createdAt: at(3) },
+        { status: "awaiting_approval", createdAt: "2026-07-01T00:00:00.000Z" },
+        { status: "retry_wait", createdAt: at(6) },
+        { status: "running", createdAt: at(1) }
       )
-      expect((await listOpenIntegrationActionJobs()).map((job) => job.id)).toEqual([
-        waiting,
-        queued,
-      ])
-      const page = async (limit: number) => {
-        const { rows, more } = await listFinishedIntegrationActionJobs(limit)
-        return { ids: rows.map((job) => job.id), more }
+      const page = async (list: IntegrationJobList, limit: number) => {
+        const { rows, total } = await listIntegrationActionJobs(list, limit)
+        return { ids: rows.map((job) => job.id), total }
       }
-      await expect(page(2)).resolves.toEqual({ ids: [failed, cancelled], more: true })
-      await expect(page(3)).resolves.toEqual({ ids: [failed, cancelled, done], more: false })
+      await expect(page("waiting", 1)).resolves.toEqual({ ids: [waiting], total: 2 })
+      await expect(page("waiting", 5)).resolves.toEqual({ ids: [waiting, older], total: 2 })
+      await expect(page("underway", 2)).resolves.toEqual({ ids: [running, queued], total: 3 })
+      await expect(page("underway", 5)).resolves.toEqual({
+        ids: [running, queued, retry],
+        total: 3,
+      })
+      await expect(page("finished", 2)).resolves.toEqual({ ids: [failed, cancelled], total: 3 })
+      await expect(page("finished", 3)).resolves.toEqual({
+        ids: [failed, cancelled, done],
+        total: 3,
+      })
+    })
+
+    it("reads no more jobs than it shows, however many wait", async () => {
+      const job = await addJob({ status: "awaiting_approval", createdAt: at(1) })
+      await getDb().integrationActionJobs.bulkAdd(
+        Array.from({ length: 300 }, (_, index) => ({
+          ...job,
+          id: `waiting-${index}`,
+          idempotencyKey: undefined,
+          createdAt: new Date(Date.parse(at(1)) + index * 1000).toISOString(),
+        }))
+      )
+      let read = 0
+      const count = (row: IntegrationActionJob) => {
+        read += 1
+        return row
+      }
+      const table = getDb().integrationActionJobs
+      table.hook("reading", count)
+      try {
+        const { rows, total } = await listIntegrationActionJobs("waiting", 20)
+        expect({ shown: rows.length, total, read }).toEqual({ shown: 20, total: 300, read: 20 })
+      } finally {
+        table.hook("reading").unsubscribe(count)
+      }
     })
 
     it("lists only the latest audit entries", async () => {

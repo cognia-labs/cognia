@@ -137,7 +137,7 @@ describe("connecting an installation", () => {
   })
 
   it("renews the key of one that is here, and keeps what a person allowed", async () => {
-    const first = await connectScriptedApp(github)
+    const first = await connectScriptedApp(github, {}, () => now)
     await setGithubAccess(first, "full")
     const { account, outcome } = await connectGithubApp(
       { ...input, privateKey: appKey("newer"), dedicatedAppConfirmed: true },
@@ -164,7 +164,7 @@ describe("connecting an installation", () => {
 
 describe("the installations of one App", () => {
   it("share its key: a new one serves all, a refused one is refused for all", async () => {
-    const acme = await connectScriptedApp(github)
+    const acme = await connectScriptedApp(github, {}, () => now)
     const beta = await connectScriptedApp(github, { installationId: "43" })
     const foreign = await connectScriptedApp(github, { appId: 8, installationId: "43" })
     github.asApp = () => ({ status: 401 })
@@ -185,7 +185,7 @@ describe("the installations of one App", () => {
   })
 
   it("does not refuse a key an installation got since", async () => {
-    const acme = await connectScriptedApp(github)
+    const acme = await connectScriptedApp(github, {}, () => now)
     const beta = await connectScriptedApp(github, { installationId: "43" })
     const manager = getConnectionManager()
     const { keys } = await connection(acme.connectionId!)
@@ -198,7 +198,7 @@ describe("the installations of one App", () => {
   })
 
   it("do not come back with a new key once a person removed one", async () => {
-    const acme = await connectScriptedApp(github)
+    const acme = await connectScriptedApp(github, {}, () => now)
     const beta = await connectScriptedApp(github, { installationId: "43" })
     const manager = getConnectionManager()
     const connectKey = manager.connectKey.bind(manager)
@@ -230,7 +230,7 @@ describe("the installations of one App", () => {
 
 describe("a new key for a connected App", () => {
   it("is not stored before GitHub confirmed it", async () => {
-    const account = await connectScriptedApp(github)
+    const account = await connectScriptedApp(github, {}, () => now)
     const before = host.everySecret()
     github.asApp = () => ({ status: 401 })
     await expect(
@@ -242,7 +242,7 @@ describe("a new key for a connected App", () => {
   })
 
   it("keeps the time GitHub asked to wait for", async () => {
-    const { connectionId } = await connectScriptedApp(github)
+    const { connectionId } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ status: 429, headers: { "retry-after": "120" } })
     await expect(renewGithubAppKey(connectionId!, appKey("other"), deps())).rejects.toMatchObject({
       problem: "paused",
@@ -259,7 +259,7 @@ describe("checking an installation", () => {
   }
 
   it("follows what GitHub says about it", async () => {
-    const { id } = await connectScriptedApp(github)
+    const { id } = await connectScriptedApp(github, {}, () => now)
     github.installations[42] = { owner: "acme-inc", permissions: { issues: "write" } }
     await expect(check(id)).resolves.toBe("valid")
     expect(await row(id)).toMatchObject({
@@ -286,7 +286,7 @@ describe("checking an installation", () => {
   })
 
   it("takes a refused key back once GitHub accepts it, and says so", async () => {
-    const { id } = await connectScriptedApp(github)
+    const { id } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ status: 401 })
     await expect(check(id)).resolves.toBe("refused")
     expect((await row(id)).health).toBe("revoked")
@@ -301,7 +301,7 @@ describe("checking an installation", () => {
   })
 
   it("waits when GitHub asked for it, and does not ask before", async () => {
-    const { id } = await connectScriptedApp(github)
+    const { id } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ status: 429, headers: { "retry-after": "60" } })
     await expect(check(id)).rejects.toMatchObject({ problem: "paused", until: now + 60_000 })
     const asked = github.appRequests.length
@@ -312,7 +312,7 @@ describe("checking an installation", () => {
 
 describe("requests as the App itself", () => {
   it("reach only the App's own endpoints", async () => {
-    const { connectionId } = await connectScriptedApp(github)
+    const { connectionId } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ body: [{ id: 100 }] })
     await expect(
       authenticatedGithubAppRequest(connectionId!, "/app/hook/deliveries", {}, deps())
@@ -327,7 +327,7 @@ describe("requests as the App itself", () => {
   })
 
   it("wait when GitHub asked for it, and say so to everything else", async () => {
-    const { connectionId } = await connectScriptedApp(github)
+    const { connectionId } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ status: 429, headers: { "retry-after": "120" } })
     const ask = () => authenticatedGithubAppRequest(connectionId!, "/app/hook/config", {}, deps())
     await expect(ask()).resolves.toMatchObject({ status: 429 })
@@ -340,7 +340,7 @@ describe("requests as the App itself", () => {
   })
 
   it("do not blame the key for this computer's clock", async () => {
-    const { connectionId } = await connectScriptedApp(github)
+    const { connectionId } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({
       status: 401,
       body: { message: "'Issued at' claim ('iat') must be an Integer representing the past" },
@@ -350,7 +350,7 @@ describe("requests as the App itself", () => {
   })
 
   it("are not sent with a key GitHub refused", async () => {
-    const { connectionId } = await connectScriptedApp(github)
+    const { connectionId } = await connectScriptedApp(github, {}, () => now)
     github.asApp = () => ({ status: 401 })
     await authenticatedGithubAppRequest(connectionId!, "/app/hook/deliveries", {}, deps())
     const asked = github.appRequests.length
@@ -366,7 +366,7 @@ describe("who the App posts as", () => {
   let ref: string
   beforeEach(async () => {
     slug = "cognia-bot"
-    ref = (await connectScriptedApp(github)).connectionId!
+    ref = (await connectScriptedApp(github, {}, () => now)).connectionId!
     github.asApp = ({ url }) => (url.endsWith("/app") ? { body: { slug } } : undefined)
     github.answer = ({ url }) => ({
       body: { id: decodeURIComponent(url).endsWith("/users/cognia-bot[bot]") ? 77 : 78 },
@@ -413,7 +413,7 @@ describe("who the App posts as", () => {
 })
 
 it("does not revive an account whose installation is gone with a new key", async () => {
-  const account = await connectScriptedApp(github)
+  const account = await connectScriptedApp(github, {}, () => now)
   await updateIntegrationAccount(account.pluginId, account.id, { health: "revoked" })
   await getDb().integrationAccounts.update(account.id, { installation: "revoked" })
   delete github.installations[42]

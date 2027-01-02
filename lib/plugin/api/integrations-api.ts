@@ -61,6 +61,9 @@ export function toPluginAccount(row: IntegrationAccountRow): IntegrationAccount 
     deliveryCatchUp: _catchUp,
     webhookChange: _change,
     githubWebhookUrl: _webhookUrl,
+    installationAsOf: _installationAsOf,
+    connectionKeyId: _connectionKeyId,
+    accessWhenReady: _accessWhenReady,
     repoWebhooks: _hooks,
     ...account
   } = row

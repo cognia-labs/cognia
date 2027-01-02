@@ -793,16 +793,25 @@ export async function recordIntegrationEventProjection(
   })
 }
 
-/** Pending events whose due time has passed, oldest due first. */
+/** The accounts that have stored events, including ones that no longer exist. */
+export async function listIntegrationEventAccounts(): Promise<string[]> {
+  return (await getDb().integrationEvents.orderBy("accountId").uniqueKeys()) as string[]
+}
+
+/** One account's pending events whose due time has passed, oldest due first. */
 export async function listDueIntegrationEventProjections(
+  integrationAccountId: string,
   now = Date.now(),
   limit = 100
-): Promise<IntegrationEventRow[]> {
-  return getDb()
-    .integrationEvents.where("[projectionState+projectionDueAt]")
-    .between(["pending", Dexie.minKey], ["pending", now], true, true)
-    .limit(limit)
-    .toArray()
+): Promise<{ id: string; dueAt: number }[]> {
+  const due: { id: string; dueAt: number }[] = []
+  await getDb()
+    .integrationEvents.where("[accountId+projectionState]")
+    .equals([integrationAccountId, "pending"])
+    .each(({ id, projectionDueAt: dueAt = 0 }) => {
+      if (dueAt <= now) due.push({ id, dueAt })
+    })
+  return due.sort((a, b) => a.dueAt - b.dueAt).slice(0, limit)
 }
 
 /**
@@ -1221,12 +1230,6 @@ export async function listIntegrationActionJobAccounts(
   )
 }
 
-const OPEN_JOB_STATUSES: IntegrationActionJob["status"][] = [
-  "awaiting_approval",
-  "running",
-  "queued",
-  "retry_wait",
-]
 const FINISHED_JOB_STATUSES: IntegrationActionJob["status"][] = [
   "succeeded",
   "failed",
@@ -1234,37 +1237,41 @@ const FINISHED_JOB_STATUSES: IntegrationActionJob["status"][] = [
   "cancelled",
 ]
 
-/** Every job that is still to finish, by status, newest first. */
-export async function listOpenIntegrationActionJobs(): Promise<IntegrationActionJob[]> {
-  const rows = await getDb()
-    .integrationActionJobs.where("status")
-    .anyOf(OPEN_JOB_STATUSES)
-    .toArray()
-  return rows.sort(
-    (a, b) =>
-      OPEN_JOB_STATUSES.indexOf(a.status) - OPEN_JOB_STATUSES.indexOf(b.status) ||
-      b.createdAt.localeCompare(a.createdAt)
-  )
+/** Jobs that wait for a person, jobs still to finish by themselves, and ended ones. */
+export type IntegrationJobList = "waiting" | "underway" | "finished"
+
+const JOB_LISTS: Record<IntegrationJobList, IntegrationActionJob["status"][]> = {
+  waiting: ["awaiting_approval"],
+  underway: ["running", "queued", "retry_wait"],
+  finished: FINISHED_JOB_STATUSES,
 }
 
-/** The latest finished jobs, and whether there are more than `limit`. */
-export async function listFinishedIntegrationActionJobs(limit: number): Promise<{
-  rows: IntegrationActionJob[]
-  more: boolean
-}> {
-  const db = getDb()
-  const byStatus = await Promise.all(
-    FINISHED_JOB_STATUSES.map((status) =>
-      db.integrationActionJobs
+/**
+ * The newest jobs of a list, and how many it holds in all. A backlog can have
+ * thousands, so only `limit` of them are read. Running jobs come before the
+ * ones that wait for their turn.
+ */
+export async function listIntegrationActionJobs(
+  list: IntegrationJobList,
+  limit: number
+): Promise<{ rows: IntegrationActionJob[]; total: number }> {
+  const statuses = JOB_LISTS[list]
+  const jobs = getDb().integrationActionJobs
+  const pages = await Promise.all(
+    statuses.map(async (status) => ({
+      // One key range at a time: only then does the database count without reading rows.
+      count: await jobs.where("status").equals(status).count(),
+      rows: await jobs
         .where("[status+createdAt]")
         .between([status, Dexie.minKey], [status, Dexie.maxKey])
         .reverse()
-        .limit(limit + 1)
-        .toArray()
-    )
+        .limit(limit)
+        .toArray(),
+    }))
   )
-  const rows = byStatus.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  return { rows: rows.slice(0, limit), more: rows.length > limit }
+  const rows = pages.flatMap((page) => page.rows)
+  if (list === "finished") rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  return { rows: rows.slice(0, limit), total: pages.reduce((sum, page) => sum + page.count, 0) }
 }
 
 /** The latest audit entries, newest first. */
