@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/schema"
 import {
   ensureModelsDevCatalog,
+  ensureProviderCatalogLoaded,
   initializeProviderCatalog,
   refreshModelsDevCatalogIfStale as refreshHostCatalog,
   syncModelsDevCatalog,
@@ -99,12 +100,28 @@ it("hydrates and publishes the catalog before the stale refresh", async () => {
 })
 
 it("stops initialization before seeding when hydration outlives its target", async () => {
+  activateAccountDatabase("catalog-before")
   const boot = initializeProviderCatalog()
   activateAccountDatabase("catalog-hydration")
   try {
     await expect(boot).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
     expect(mockEnsureUnifiedProviderCatalog).not.toHaveBeenCalled()
     expect(mockRefreshModelsDevCatalogIfStale).not.toHaveBeenCalled()
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+})
+
+it("loads once for start-up and a plugin that asks first, and again after a failure", async () => {
+  activateAccountDatabase("catalog-shared")
+  try {
+    mockHydrate.mockRejectedValueOnce(new Error("read failed"))
+    await expect(ensureProviderCatalogLoaded()).rejects.toThrow("read failed")
+    await Promise.all([ensureProviderCatalogLoaded(), initializeProviderCatalog()])
+    await ensureProviderCatalogLoaded()
+    expect(mockHydrate).toHaveBeenCalledTimes(2)
+    expect(mockEnsureUnifiedProviderCatalog).toHaveBeenCalledTimes(1)
+    expect(mockRefreshModelsDevCatalogIfStale).toHaveBeenCalledTimes(1)
   } finally {
     clearAccountDatabaseSelection()
   }

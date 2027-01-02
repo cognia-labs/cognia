@@ -15,6 +15,7 @@ import {
   setHistoryPreview,
   type HistoryPreview,
 } from "@/lib/chat/history-preview"
+import { holdStartupContent } from "@/lib/boot/startup-content"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 import { shareUnchangedMessages } from "@/lib/chat/share-unchanged-messages"
 import { isVerificationVerdictPart } from "@/lib/chat/parts-extensions"
@@ -605,6 +606,8 @@ export function useSessions({
         chatSwitchPerformance.markTail(sessionId)
       }
       let cachedLocal: Awaited<ReturnType<typeof listMessages>> = []
+      // Nothing of this conversation is on screen yet: background reads let it go first.
+      const releaseStartup = hydrationBase?.length ? undefined : holdStartupContent()
       const loadMessages = async () => {
         // Read the revision BEFORE the rows. A racing write may force one
         // extra read on revisit, but cannot stamp old rows with a newer revision.
@@ -761,6 +764,7 @@ export function useSessions({
             else useChatStore.getState().setSessionMessagesLoadError(sessionId, message)
           }
         })
+        .finally(releaseStartup)
     }
     return () => {
       cancelled = true

@@ -49,16 +49,55 @@ export const primeModelsDevCatalogCache = withActiveCatalog(primeModelsDevCatalo
 export const refreshModelsDevCatalogIfStale = withActiveCatalog(refreshModelsDevCatalogIfStaleCore)
 export const syncModelsDevCatalog = withActiveCatalog(syncModelsDevCatalogCore)
 
+interface CatalogLoad {
+  scope: DatabaseScopeSnapshot
+  /** The bundled shards, read at most once for the seed and the refresh after it. */
+  loadSnapshot: typeof loadBundledModelsDevShards
+  loaded: Promise<void>
+}
+
+let currentLoad: CatalogLoad | undefined
+
+function loadCatalog(): CatalogLoad {
+  const scope = bindCatalog()
+  if (currentLoad?.scope === scope) return currentLoad
+  let snapshot: ReturnType<typeof loadBundledModelsDevShards> | undefined
+  const loadSnapshot = () => (snapshot ??= loadBundledModelsDevShards())
+  const load: CatalogLoad = {
+    scope,
+    loadSnapshot,
+    loaded: (async () => {
+      await providerCatalogRepository.hydrate()
+      scope.assertActive()
+      await ensureUnifiedProviderCatalogCore(undefined, loadSnapshot)
+      scope.assertActive()
+    })(),
+  }
+  currentLoad = load
+  load.loaded.catch(() => {
+    // The next caller reads again instead of inheriting this failure.
+    if (currentLoad === load) currentLoad = undefined
+  })
+  return load
+}
+
+/**
+ * Resolves once the catalog is in memory: the saved one, or the bundled one on
+ * a first start. One load per open database, shared by start-up and by a plugin
+ * that adds its own models before start-up got to it.
+ */
+export function ensureProviderCatalogLoaded(): Promise<void> {
+  return loadCatalog().loaded
+}
+
 /** Hydrate the hot read index, seed the catalog, then run the weekly refresh. */
 export async function initializeProviderCatalog(): Promise<void> {
-  const scope = bindCatalog()
-  await providerCatalogRepository.hydrate()
-  scope.assertActive()
-  let snapshot: ReturnType<typeof loadBundledModelsDevShards> | undefined
-  const loadOnce = () => (snapshot ??= loadBundledModelsDevShards())
-  await ensureUnifiedProviderCatalogCore(undefined, loadOnce)
-  scope.assertActive()
-  await refreshModelsDevCatalogIfStaleCore(undefined, undefined, loadOnce)
+  const load = loadCatalog()
+  await load.loaded
+  load.scope.assertActive()
+  await refreshModelsDevCatalogIfStaleCore(undefined, undefined, load.loadSnapshot)
+  // Later refreshes fetch the live catalog; the bundled one need not stay in memory.
+  load.loadSnapshot = loadBundledModelsDevShards
 }
 
 export {

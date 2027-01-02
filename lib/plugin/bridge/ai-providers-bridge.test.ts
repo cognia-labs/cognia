@@ -1,4 +1,10 @@
+const mockCatalogLoaded = jest.fn<Promise<void>, []>(async () => undefined)
+jest.mock("@/lib/ai/providers/models-dev-sync", () => ({
+  ensureProviderCatalogLoaded: () => mockCatalogLoaded(),
+}))
+
 import { registerAiProvidersForPlugin, unregisterAiProvidersForPlugin } from "./ai-providers-bridge"
+import { providerCatalogRepository } from "@/lib/db/provider-catalog"
 import { clearCustomAIProviders, getCustomAIProviders } from "@/lib/plugin/api/ai-provider-api"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import {
@@ -195,6 +201,53 @@ describe("ai-providers-bridge", () => {
     )
     unregisterAiProvidersForPlugin("weather")
     expect(unregisterCatalog).toHaveBeenCalledTimes(1)
+  })
+
+  it("adds a plugin's models once the catalog is loaded, and reports one that cannot be", async () => {
+    const order: string[] = []
+    const register = jest
+      .spyOn(providerCatalogRepository, "registerContribution")
+      .mockImplementation(() => {
+        order.push("registered")
+        return () => undefined
+      })
+    const weather = manifest({
+      id: "weather",
+      aiProviders: [
+        {
+          id: "models",
+          label: "Weather Models",
+          kind: "llm",
+          catalog: {
+            modalities: ["language"],
+            adapterFamily: "openai-compatible",
+            models: [],
+            offerings: [],
+          },
+        },
+      ],
+    })
+    try {
+      mockCatalogLoaded.mockImplementationOnce(async () => {
+        await Promise.resolve()
+        order.push("loaded")
+      })
+      expect(await registerAiProvidersForPlugin(weather, "/plugins/weather")).toEqual({
+        registered: 1,
+        errors: [],
+      })
+      expect(order).toEqual(["loaded", "registered"])
+
+      mockCatalogLoaded.mockRejectedValueOnce(new Error("catalog unreadable"))
+      expect(await registerAiProvidersForPlugin(weather, "/plugins/weather")).toEqual({
+        registered: 0,
+        errors: [{ pluginId: "weather", providerId: "models", message: "catalog unreadable" }],
+      })
+      expect(register).toHaveBeenCalledTimes(1)
+    } finally {
+      unregisterAiProvidersForPlugin("weather")
+      register.mockRestore()
+    }
   })
 
   it("collects errors per failing entry", async () => {

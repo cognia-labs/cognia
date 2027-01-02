@@ -45,6 +45,8 @@ import {
   measureEpochSpan,
 } from "@/lib/perf/app-timing"
 
+import { markStartupShellReady } from "./startup-content"
+
 export const MOBILE_BOOT_STAGES = ["bridge", "companion", "host", "sync"] as const
 
 export type MobileBootStage = (typeof MOBILE_BOOT_STAGES)[number]
@@ -214,6 +216,7 @@ export function markMobileBootSettled(): void {
   if (snapshot.settled) return
   publish({ ...snapshot, settled: true })
   markMobileShellSettled()
+  markStartupShellReady()
 }
 
 /** Written by the splash overlay while it covers the app. */

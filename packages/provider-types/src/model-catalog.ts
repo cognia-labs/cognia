@@ -486,6 +486,14 @@ export const catalogSnapshotSchema = z.object({
 })
 export type CatalogSnapshot = z.infer<typeof catalogSnapshotSchema>
 
+/** The snapshot without its documents, which are checked one by one. */
+const catalogSnapshotFrameSchema = catalogSnapshotSchema.extend({
+  providers: z.array(z.unknown()),
+  models: z.array(z.unknown()),
+  offerings: z.array(z.unknown()),
+  aliases: z.array(z.unknown()),
+})
+
 /** Installed-plugin overlay applied to the active catalog in memory. */
 export interface CatalogContribution {
   providers: ProviderDefinition[]
@@ -529,22 +537,61 @@ function validateAliasGraph(aliases: readonly ModelAlias[]): string[] {
   return [...new Set(errors)].sort()
 }
 
-/** Parse and validate a complete revision before it can enter staging. */
-export function parseCatalogSnapshot(value: unknown): ProfileParseResult<CatalogSnapshot> {
-  const errors = findSecretMaterialPaths(value).map(
-    (path) => `catalogSnapshot: secret material is not allowed at "${path}"`
-  )
-  const parsed = catalogSnapshotSchema.safeParse(value)
-  if (!parsed.success) {
-    errors.push(
-      ...parsed.error.issues.map(
-        (issue) => `catalogSnapshot.${issue.path.join(".")}: ${issue.message}`
+function secretError(path: string): string {
+  return `catalogSnapshot: secret material is not allowed at "${path}"`
+}
+
+const CATALOG_DOCUMENT_KINDS = ["providers", "models", "offerings", "aliases"] as const
+
+/** Documents validated between two chances to pause; about 5 ms of work. */
+const CATALOG_PARSE_STEP = 500
+
+/**
+ * One validation for both callers below. It yields between steps and returns
+ * the result, so a caller decides whether anything else runs in between.
+ */
+function* catalogParseSteps(value: unknown): Generator<void, ProfileParseResult<CatalogSnapshot>> {
+  const secrets: string[] = []
+  const invalid: string[] = []
+  const reject = (error: z.ZodError, ...at: (string | number)[]) =>
+    invalid.push(
+      ...error.issues.map(
+        (issue) => `catalogSnapshot.${[...at, ...issue.path].join(".")}: ${issue.message}`
       )
     )
-    return { ok: false, errors }
+
+  const frame = catalogSnapshotFrameSchema.safeParse(value)
+  const fields = typeof value === "object" && value !== null ? Object.entries(value) : []
+  for (const [field, content] of fields) {
+    const kind = frame.success && CATALOG_DOCUMENT_KINDS.find((candidate) => candidate === field)
+    if (!kind) secrets.push(...findSecretMaterialPaths({ [field]: content }))
+  }
+  if (!frame.success) {
+    reject(frame.error)
+    return { ok: false, errors: [...secrets.map(secretError), ...invalid] }
   }
 
-  const snapshot = parsed.data
+  const documents: Record<(typeof CATALOG_DOCUMENT_KINDS)[number], unknown[]> = {
+    providers: [],
+    models: [],
+    offerings: [],
+    aliases: [],
+  }
+  for (const kind of CATALOG_DOCUMENT_KINDS) {
+    const schema = catalogSnapshotSchema.shape[kind].element
+    for (const [index, document] of frame.data[kind].entries()) {
+      secrets.push(...findSecretMaterialPaths(document, `${kind}[${index}]`))
+      const parsed = schema.safeParse(document)
+      if (parsed.success) documents[kind].push(parsed.data)
+      else reject(parsed.error, kind, index)
+      if ((index + 1) % CATALOG_PARSE_STEP === 0) yield
+    }
+    yield
+  }
+  const errors = secrets.map(secretError)
+  if (invalid.length > 0) return { ok: false, errors: [...errors, ...invalid] }
+
+  const snapshot = { revision: frame.data.revision, ...documents } as CatalogSnapshot
   if (snapshot.revision.schemaVersion > CATALOG_SCHEMA_VERSION) {
     errors.push(
       `catalog schemaVersion ${snapshot.revision.schemaVersion} is newer than supported ${CATALOG_SCHEMA_VERSION}`
@@ -585,4 +632,30 @@ export function parseCatalogSnapshot(value: unknown): ProfileParseResult<Catalog
         ok: true,
         value: snapshot,
       }
+}
+
+/** Parse and validate a complete revision before it can enter staging. */
+export function parseCatalogSnapshot(value: unknown): ProfileParseResult<CatalogSnapshot> {
+  const steps = catalogParseSteps(value)
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+/**
+ * {@link parseCatalogSnapshot} with room to breathe: the same result, calling
+ * `pause` between steps. A full catalog is about 16,000 documents, and checking
+ * them in one go held the page for over 100 ms at every start.
+ */
+export async function parseCatalogSnapshotInSteps(
+  value: unknown,
+  pause: () => Promise<void>
+): Promise<ProfileParseResult<CatalogSnapshot>> {
+  const steps = catalogParseSteps(value)
+  let step = steps.next()
+  while (!step.done) {
+    await pause()
+    step = steps.next()
+  }
+  return step.value
 }

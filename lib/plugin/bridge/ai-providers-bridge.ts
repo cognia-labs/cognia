@@ -42,6 +42,7 @@ import {
   isPythonBackedContribution,
 } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import { createAIProviderAPI } from "@/lib/plugin/api/ai-provider-api"
+import { ensureProviderCatalogLoaded } from "@/lib/ai/providers/models-dev-sync"
 import { providerCatalogRepository } from "@/lib/db/provider-catalog"
 import type {
   AiProvidersBridgeError,
@@ -81,6 +82,9 @@ export async function registerAiProvidersForPlugin(
     const entryUnregistrars: Array<() => void> = []
     try {
       if (def.catalog) {
+        // Models are added to a loaded catalog. Start-up loads it late, so a
+        // plugin that is ready first brings the load forward.
+        if (!options.catalogRepository) await ensureProviderCatalogLoaded()
         const repository = options.catalogRepository ?? providerCatalogRepository
         entryUnregistrars.push(
           repository.registerContribution(pluginId, catalogContribution(pluginId, def))

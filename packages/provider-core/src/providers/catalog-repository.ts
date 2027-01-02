@@ -1,5 +1,6 @@
 import {
   parseCatalogSnapshot,
+  parseCatalogSnapshotInSteps,
   type CatalogModality,
   type CatalogContribution,
   type CatalogRevision,
@@ -214,7 +215,11 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   private readonly staged = new Map<string, CatalogIndex>()
   private readonly contributions = new Map<string, CatalogContribution>()
 
-  constructor(initialSnapshot?: CatalogSnapshot) {
+  /** `pause` runs between the steps of validating a staged revision. */
+  constructor(
+    initialSnapshot?: CatalogSnapshot,
+    private readonly pause: () => Promise<void> = () => Promise.resolve()
+  ) {
     if (!initialSnapshot) return
     const parsed = parseCatalogSnapshot(initialSnapshot)
     if (!parsed.ok) throw new Error(parsed.errors.join("\n"))
@@ -327,7 +332,7 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   }
 
   async stageRevision(snapshot: CatalogSnapshot): Promise<void> {
-    const parsed = parseCatalogSnapshot(snapshot)
+    const parsed = await parseCatalogSnapshotInSteps(snapshot, this.pause)
     if (!parsed.ok || parsed.value.revision.integrity !== "verified") {
       const detail = parsed.ok ? "revision integrity is not verified" : parsed.errors.join("; ")
       throw new Error(`catalog revision "${snapshot.revision.id}" failed validation: ${detail}`)

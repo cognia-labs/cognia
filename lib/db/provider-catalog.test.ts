@@ -4,6 +4,7 @@ import {
   activateCatalogRevision,
   DexieCatalogRepository,
   getActiveCatalogSnapshot,
+  getCatalogSnapshot,
   getCatalogState,
   getConnectionInventory,
   getOperationSnapshot,
@@ -136,10 +137,10 @@ describe("provider catalog revisions", () => {
 })
 
 describe("large revisions", () => {
-  /** 250 models, each with one offering: three write batches of either. */
-  function largeSnapshot(id: string): CatalogSnapshot {
+  /** By default 250 models, each with one offering: three write batches of either. */
+  function largeSnapshot(id: string, count = 250): CatalogSnapshot {
     const base = snapshot(id)
-    const ids = Array.from({ length: 250 }, (_, index) => `openai:m${index}`)
+    const ids = Array.from({ length: count }, (_, index) => `openai:m${index}`)
     return {
       ...base,
       models: ids.map((modelId) => ({ ...base.models[0], id: modelId, name: modelId })),
@@ -222,6 +223,38 @@ describe("large revisions", () => {
       if (original) Object.defineProperty(globalThis, "document", original)
       else Reflect.deleteProperty(globalThis, "document")
     }
+  })
+
+  it.each([499, 500, 501, 1000])("reads %i documents back in pages of 500", async (count) => {
+    // Rows of a neighbouring revision must not slip into the last page.
+    await stageCatalogRevision(snapshot("paged-"))
+    await stageCatalogRevision(largeSnapshot("paged", count))
+    const answers: number[] = []
+    const { getAll } = IDBIndex.prototype
+    const { getAll: getAllRows } = IDBObjectStore.prototype
+    const record = <T>(request: IDBRequest<T[]>) => {
+      request.addEventListener("success", () => answers.push(request.result.length))
+      return request
+    }
+    jest.spyOn(IDBIndex.prototype, "getAll").mockImplementation(function (this: IDBIndex, ...args) {
+      return record(getAll.apply(this, args))
+    })
+    jest.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (
+      this: IDBObjectStore,
+      ...args
+    ) {
+      return record(getAllRows.apply(this, args))
+    })
+    const read = await getCatalogSnapshot("paged")
+
+    const byId = (left: { id: string }, right: { id: string }) => (left.id < right.id ? -1 : 1)
+    const written = largeSnapshot("paged", count)
+    expect(read).toEqual({
+      ...written,
+      models: [...written.models].sort(byId),
+      offerings: [...written.offerings].sort(byId),
+    })
+    expect(Math.max(...answers)).toBe(Math.min(count, 500))
   })
 
   it("finishes when the shared connection is closed and reopened halfway", async () => {

@@ -13,6 +13,11 @@ import {
   waitForFullHistory,
   whenFullHistory,
 } from "@/lib/chat/history-preview"
+import {
+  __resetStartupContentForTesting,
+  markStartupShellReady,
+  whenStartupContentShown,
+} from "@/lib/boot/startup-content"
 import { clearPaneRowCache } from "@/lib/chat/pane-row-cache"
 import { chatSwitchPerformance } from "@/lib/perf/chat-switch-performance"
 
@@ -761,6 +766,31 @@ describe("useSessions", () => {
     expect(chatStoreState.hydrateSessionActiveBranches).toHaveBeenCalledWith("s1", {})
     // The switch clock stops when the full history reaches the store.
     expect(chatSwitchPerformance.markFull).toHaveBeenCalledWith("s1")
+  })
+
+  type Settle = { resolve: (rows: unknown[]) => void; reject: (error: Error) => void }
+  it.each([
+    ["is read", (settle: Settle) => settle.resolve([{ id: "m1" }])],
+    ["cannot be read", (settle: Settle) => settle.reject(new Error("read failed"))],
+  ])("holds background start-up work until the conversation %s", async (_name, finish) => {
+    __resetStartupContentForTesting()
+    markStartupShellReady()
+    chatStoreState.activeSessionId = "s1"
+    chatStoreState.sessions.s1 = { messages: chatStoreState.messages }
+    let settle!: Settle
+    listMessagesMock.mockReturnValueOnce(
+      new Promise<unknown[]>((resolve, reject) => {
+        settle = { resolve, reject }
+      })
+    )
+    renderHook(() => useSessions())
+    const shown = jest.fn()
+    void whenStartupContentShown().then(shown)
+    await waitFor(() => expect(listMessagesMock).toHaveBeenCalled())
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)))
+    expect(shown).not.toHaveBeenCalled()
+    finish(settle)
+    await waitFor(() => expect(shown).toHaveBeenCalled())
   })
 
   it("shows the newest messages of a long conversation until its full history lands", async () => {

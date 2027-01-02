@@ -45,6 +45,7 @@ import { toast } from "sonner"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { useTouchShell } from "@/hooks/ui/use-pointer"
 import { cn } from "@/lib/utils"
+import { markStartupShellReady } from "@/lib/boot/startup-content"
 import { markComposerReady } from "@/lib/perf/app-timing"
 import type { PermissionMode } from "@/stores/chat/chat-store"
 
@@ -516,7 +517,9 @@ export function ComposerBox({
   // The first composer that can take input closes the start-up budget
   // (`app:composer-ready`, ADR-0268 §14). Idempotent per document.
   useEffect(() => {
-    if (!disabled) markComposerReady()
+    if (disabled) return
+    markComposerReady()
+    markStartupShellReady()
   }, [disabled])
 
   // The floating corner controls fill right-to-left from the text's trailing

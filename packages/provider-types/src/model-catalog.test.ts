@@ -2,6 +2,7 @@ import {
   CATALOG_SCHEMA_VERSION,
   isModelLifecycleAllowed,
   parseCatalogSnapshot,
+  parseCatalogSnapshotInSteps,
   resolveModelLifecycle,
   type CatalogSnapshot,
 } from "./model-catalog"
@@ -147,6 +148,37 @@ describe("model catalog contracts", () => {
 
     expect(parsed).toEqual({ ok: true, value: createSnapshot() })
   })
+
+  it("reaches the same verdict in steps, pausing between them", async () => {
+    const big = createSnapshot()
+    const model = big.models[0]!
+    big.models = Array.from({ length: 1200 }, (_, n) => (n ? { ...model, id: `m-${n}` } : model))
+    const pause = jest.fn().mockResolvedValue(undefined)
+    expect(await parseCatalogSnapshotInSteps(big, pause)).toEqual(parseCatalogSnapshot(big))
+    // Twice inside the 1,200 models, and once after each of the four lists.
+    expect(pause).toHaveBeenCalledTimes(6)
+
+    const broken = {
+      ...big,
+      models: big.models.map((entry, n) => (n === 700 ? { ...entry, apiKey: "x", id: "" } : entry)),
+    }
+    const verdict = await parseCatalogSnapshotInSteps(broken, pause)
+    expect(verdict).toEqual(parseCatalogSnapshot(broken))
+    expect(verdict.ok).toBe(false)
+    if (!verdict.ok) {
+      expect(verdict.errors).toContain(
+        'catalogSnapshot: secret material is not allowed at "models[700].apiKey"'
+      )
+      expect(verdict.errors.join("\n")).toContain("catalogSnapshot.models.700.id:")
+    }
+  })
+
+  it.each([null, "text", { revision: {} }, { ...createSnapshot(), models: "none" }])(
+    "refuses a value that is not a snapshot (%#)",
+    (value) => {
+      expect(parseCatalogSnapshot(value).ok).toBe(false)
+    }
+  )
 
   it("rejects dangling offering references", () => {
     const snapshot = createSnapshot()

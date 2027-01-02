@@ -1,8 +1,8 @@
-import type { Table } from "dexie"
+import Dexie, { type Table } from "dexie"
 
 import { loggers } from "@cognia/logging"
 import {
-  parseCatalogSnapshot,
+  parseCatalogSnapshotInSteps,
   type CatalogRevision,
   type CatalogContribution,
   type CatalogSnapshot,
@@ -119,16 +119,25 @@ const CATALOG_WRITE_BATCH = 100
  */
 const CATALOG_WRITE_PAUSE_MS = 15
 
+/** A hidden window's timers fire once a second or less, and nobody waits on it. */
+function isWindowHidden(): boolean {
+  return globalThis.document?.visibilityState === "hidden"
+}
+
 async function inBatches<T>(
   items: readonly T[],
   write: (batch: T[]) => Promise<unknown>
 ): Promise<void> {
   for (let at = 0; at < items.length; at += CATALOG_WRITE_BATCH) {
     await write(items.slice(at, at + CATALOG_WRITE_BATCH))
-    // A hidden window's timers fire once a second or less, and nobody waits on it.
-    if (globalThis.document?.visibilityState === "hidden") continue
+    if (isWindowHidden()) continue
     await new Promise((resume) => setTimeout(resume, CATALOG_WRITE_PAUSE_MS))
   }
+}
+
+/** Let input and painting through between two steps of checking a revision. */
+async function pauseBetweenSteps(): Promise<void> {
+  if (!isWindowHidden()) await new Promise((resume) => setTimeout(resume, 0))
 }
 
 type CatalogDocumentRow =
@@ -188,7 +197,7 @@ async function deleteRevisionDocuments(run: CatalogStep, revisionId: string): Pr
  * revision, so an interrupted write leaves the active catalog as it was.
  */
 export async function stageCatalogRevision(snapshot: CatalogSnapshot): Promise<void> {
-  const parsed = parseCatalogSnapshot(snapshot)
+  const parsed = await parseCatalogSnapshotInSteps(snapshot, pauseBetweenSteps)
   if (!parsed.ok) {
     throw new Error(`catalog revision failed validation: ${parsed.errors.join("; ")}`)
   }
@@ -307,16 +316,51 @@ export function getCatalogState(): Promise<ProviderCatalogStateRow | undefined> 
   return getDb().providerCatalogState.get(CATALOG_STATE_ID)
 }
 
+/**
+ * Rows per read. One read of a whole table answers in a single event, which
+ * unpacked thousands of rows at once and held both the page and every other
+ * read behind it.
+ */
+const CATALOG_READ_PAGE = 500
+
+async function readRevisionDocuments<T extends CatalogDocumentRow>(
+  table: Table<T, [string, string]>,
+  revisionId: string
+): Promise<Omit<T, "revisionId">[]> {
+  const documents: Omit<T, "revisionId">[] = []
+  let after: string | typeof Dexie.minKey = Dexie.minKey
+  for (;;) {
+    const page: T[] = await table
+      .where("[revisionId+id]")
+      .between([revisionId, after], [revisionId, Dexie.maxKey], false, true)
+      .limit(CATALOG_READ_PAGE)
+      .toArray()
+    for (const row of page) documents.push(withoutRevision(row))
+    if (page.length < CATALOG_READ_PAGE) return documents
+    after = page[page.length - 1].id
+  }
+}
+
 export async function getCatalogSnapshot(revisionId: string): Promise<CatalogSnapshot | undefined> {
   const db = getDb()
+  // One transaction, so a revision pruned by another window is read whole or not at all.
+  return db.transaction(
+    "r",
+    [...Object.values(documentTables(db)), db.providerCatalogRevisions],
+    () => readCatalogSnapshot(db, revisionId)
+  )
+}
+
+async function readCatalogSnapshot(
+  db: CogniaDB,
+  revisionId: string
+): Promise<CatalogSnapshot | undefined> {
   const revision = await db.providerCatalogRevisions.get(revisionId)
   if (!revision) return undefined
-  const [providers, models, offerings, aliases] = await Promise.all([
-    db.providerCatalogProviders.where("revisionId").equals(revisionId).toArray(),
-    db.providerCatalogModels.where("revisionId").equals(revisionId).toArray(),
-    db.providerCatalogOfferings.where("revisionId").equals(revisionId).toArray(),
-    db.providerCatalogAliases.where("revisionId").equals(revisionId).toArray(),
-  ])
+  const providers = await readRevisionDocuments(db.providerCatalogProviders, revisionId)
+  const models = await readRevisionDocuments(db.providerCatalogModels, revisionId)
+  const offerings = await readRevisionDocuments(db.providerCatalogOfferings, revisionId)
+  const aliases = await readRevisionDocuments(db.providerCatalogAliases, revisionId)
   const {
     status: _status,
     providerCount: _providerCount,
@@ -325,13 +369,7 @@ export async function getCatalogSnapshot(revisionId: string): Promise<CatalogSna
     aliasCount: _aliasCount,
     ...catalogRevision
   } = revision
-  return {
-    revision: catalogRevision,
-    providers: providers.map(withoutRevision),
-    models: models.map(withoutRevision),
-    offerings: offerings.map(withoutRevision),
-    aliases: aliases.map(withoutRevision),
-  }
+  return { revision: catalogRevision, providers, models, offerings, aliases }
 }
 
 export async function getActiveCatalogSnapshot(): Promise<CatalogSnapshot | undefined> {
@@ -415,7 +453,10 @@ export class DexieCatalogRepository implements CatalogRepository {
 
   private get current() {
     if (!this.index?.scope.isActive()) {
-      this.index = { scope: captureDatabaseScope(), memory: new InMemoryCatalogRepository() }
+      this.index = {
+        scope: captureDatabaseScope(),
+        memory: new InMemoryCatalogRepository(undefined, pauseBetweenSteps),
+      }
     }
     return this.index
   }
