@@ -5,28 +5,36 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
-import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
-import { reopenAndAssertNode, saveWorkflow } from "../helpers/workflow-spec-helpers"
+import { seedAndOpenWorkflow, seedCharacter } from "../helpers/seed-workflow"
+import {
+  addNodeFromSidebar,
+  openNodeInspector,
+  prepareWorkflowLibrary,
+  reopenAndAssertNode,
+  saveWorkflow,
+} from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — trigger.chat.message config", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
-  test("adding trigger.chat.message + saving persists the node in the draft", async ({ page }) => {
+  test("a chat trigger keeps its character and session filters after reload", async ({ page }) => {
+    const name = "Workflow subscriber"
+    await seedCharacter(page, { name })
     const id = await seedAndOpenWorkflow(page, "manual-ai")
-
-    await page.getByTestId("wf-sidebar-trigger.chat.message").first().click()
-    await expect(page.getByTestId("wf-node-trigger.chat.message").first()).toBeVisible()
-    await page.getByTestId("wf-node-trigger.chat.message").first().click()
-    await expect(page.getByTestId("workflow-inspector")).toBeVisible()
-
-    // Save without filling characterId (defaults to "any chat").
+    await addNodeFromSidebar(page, "trigger.chat.message")
+    await openNodeInspector(page, "trigger.chat.message")
+    const inspector = page.getByTestId("workflow-inspector")
+    const character = inspector.locator("#cm-char")
+    const session = inspector.locator("#cm-session")
+    await character.click()
+    await page.getByRole("option", { name, exact: true }).click()
+    await session.fill("session-qa")
     await saveWorkflow(page)
 
     await reopenAndAssertNode(page, id, { kind: "trigger.chat.message" })
     await expect(page.getByTestId("wf-node-trigger.chat.message")).toHaveCount(1)
+    await openNodeInspector(page, "trigger.chat.message")
+    await expect(character).toHaveAttribute("placeholder", name)
+    await expect(session).toHaveValue("session-qa")
   })
 })

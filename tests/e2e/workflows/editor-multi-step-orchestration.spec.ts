@@ -6,15 +6,15 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
 import { seedRawWorkflow } from "../helpers/seed-workflow"
-import { assertLatestRunStatus, readLatestRun } from "../helpers/workflow-spec-helpers"
+import {
+  assertLatestRunStatus,
+  prepareWorkflowPage,
+  readLatestRun,
+} from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — multi-step orchestration", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("manual → flow.set → data.transform → flow.branch chain runs", async ({ page }) => {
     const id = await seedRawWorkflow(page, {

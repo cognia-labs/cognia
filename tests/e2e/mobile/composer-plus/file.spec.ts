@@ -1,41 +1,30 @@
 /**
- * E2E: composer plus menu — pick file via Filesystem plugin.
+ * E2E: pick a document through the mobile composer’s file tile.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../../helpers/db-reset"
-import { injectCapacitor } from "../../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile } from "../../helpers/db-reset"
 
 test.describe("mobile composer plus — file", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    // The reset also clears `mobileRuntimeMode` and `onboardingProgress`, and
-    // the ADR-0122 gate routes a session-less account into the first-run flow —
-    // the `+` sheet only exists once both say "already set up".
-    await setCogniaSettings(page, {
-      mobileRuntimeMode: "standalone",
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-01-01T00:00:00.000Z",
-      },
-    })
-  })
-
   test("picking a file attaches it to the composer", async ({ page }) => {
-    await page.goto("/")
+    await bootstrapStandaloneMobile(page)
     await page.getByTestId("composer-plus-toggle").click()
-    // The file tile is a <label> over a real <input type=file> (Capacitor v7
-    // has no unified picker), so the honest drive is setInputFiles, not a tap.
-    await page.getByTestId("composer-plus-file-input").setInputFiles({
+    const { jsPDF } = await import("jspdf")
+    const pdf = new jsPDF()
+    pdf.text("E2E uploaded document", 10, 12)
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser", { timeout: 10_000 }),
+      page.getByTestId("composer-plus-file").click(),
+    ])
+    expect(await chooser.element().getAttribute("data-testid")).toBe("composer-plus-file-input")
+    await chooser.setFiles({
       name: "sample.pdf",
       mimeType: "application/pdf",
-      buffer: Buffer.from("base64data"),
+      buffer: Buffer.from(pdf.output("arraybuffer")),
     })
-    await expect(page.getByTestId("composer-attachment-chip").first()).toBeVisible({
-      timeout: 10_000,
-    })
+    await expect(page.getByTestId("composer-plus-menu")).toBeHidden()
+    const chip = page.getByTestId("composer-attachment-chip")
+    await expect(chip).toBeVisible({ timeout: 10_000 })
+    await expect(chip).toContainText("sample.pdf")
   })
 })

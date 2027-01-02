@@ -1,7 +1,7 @@
 /**
  * E2E: the service worker never answers for another server.
  *
- * Static lane only, like `pwa-install.spec.ts`: dev builds emit no worker.
+ * The static export activates the service worker.
  *
  * Serwist's default rules stored every cross-origin answer for an hour and
  * returned it as a success once the server was gone, `no-store` or not. The
@@ -12,7 +12,9 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
+import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { closeHttpServer } from "../../../scripts/e2e/close-http-server.mjs"
+import { waitForServiceWorker } from "../helpers/service-worker"
 
 const LEFTOVER_CACHE = "cross-origin"
 
@@ -33,18 +35,22 @@ async function startServer(): Promise<{ server: Server; origin: string; hits: st
     response.setHeader("Cache-Control", "no-store")
     response.end(JSON.stringify({ answer: hits.length }))
   })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject)
+      resolve()
+    })
+  })
   return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, hits }
 }
 
 async function stopServer(server: Server): Promise<void> {
-  if (!server.listening) return
-  server.closeAllConnections()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
+  if (server.listening) await closeHttpServer(server)
 }
 
 /** Every URL in Cache Storage, and every URL Serwist tracks to expire it. */
-async function storedUrls(page: import("@playwright/test").Page): Promise<string[]> {
+async function storedUrls(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
     const urls: string[] = []
     for (const name of await caches.keys()) {
@@ -70,6 +76,8 @@ async function storedUrls(page: import("@playwright/test").Page): Promise<string
   })
 }
 
+test.use({ serviceWorkers: "allow" })
+
 test.describe("requests to other origins", () => {
   let server: Server
   let origin: string
@@ -82,7 +90,7 @@ test.describe("requests to other origins", () => {
 
   test("a request fails once its server is gone, and nothing of it is stored", async ({ page }) => {
     await page.goto("/")
-    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+    await waitForServiceWorker(page)
     await page.goto("/workflows")
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
 
@@ -136,7 +144,7 @@ test.describe("requests to other origins", () => {
     expect(await storedUrls(page)).toEqual([`${origin}/v1/items`])
 
     await page.goto("/")
-    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+    await waitForServiceWorker(page)
     await expect.poll(() => page.evaluate((name) => caches.has(name), LEFTOVER_CACHE)).toBe(false)
   })
 })

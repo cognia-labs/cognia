@@ -20,8 +20,32 @@
  */
 
 import type { Page } from "@playwright/test"
+import type { ShareIntakeResult } from "@/lib/capacitor/share-intake"
+import type { HostBookEnvelope } from "@/lib/companion/credential-book/stores"
 
 export type CapacitorPlatform = "android" | "ios"
+
+type FileShare = Omit<Extract<ShareIntakeResult, { status: "ready" }>, "status">
+
+export interface CapacitorAppWindow {
+  __cogniaCapMock: {
+    hasAppListeners(): boolean
+    seededHostId(accountId: string): string | undefined
+    setLaunchUrl(url: string): void
+    pushAppUrlOpen(url: string): void
+    queueFileShare(shareId: string, manifest: FileShare): void
+    pendingShareIds(): string[]
+    pushAppStateChange(active: boolean): void
+    pushBackButton(canGoBack?: boolean): void
+    windowActions(): string[]
+  }
+}
+
+export async function waitForAppListeners(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    (window as unknown as CapacitorAppWindow).__cogniaCapMock.hasAppListeners()
+  )
+}
 
 export interface CameraPhoto {
   base64String?: string
@@ -64,6 +88,13 @@ export interface LocalNotification {
   schedule?: { at: number }
 }
 
+export interface PushNotification {
+  id: string
+  title?: string
+  body?: string
+  data?: Record<string, unknown>
+}
+
 /**
  * What `capacitor-secure-storage-plugin` rejects with for a key it does not
  * hold, on `get` and on `remove` alike (`dist/plugin.cjs.js`; the native
@@ -74,6 +105,7 @@ export interface LocalNotification {
 export const SECURE_STORAGE_MISSING_ITEM = "Item with given key does not exist"
 
 export interface InjectCapacitorOptions {
+  /** Defaults to the emulated device so the iPhone project exercises the iOS branches. */
   platform?: CapacitorPlatform
   network?: { connected: boolean; connectionType: string }
   barcodeResult?: { rawValue: string } | null
@@ -88,6 +120,8 @@ export interface InjectCapacitorOptions {
   cameraPermission?: "granted" | "denied"
   voiceRecording?: VoiceRecording | null
   geolocation?: GeolocationPosition | null
+  pushPermission?: "granted" | "denied"
+  /** Pass null to exercise a registration with no token callback. */
   pushToken?: string | null
   initialNotifications?: LocalNotification[]
   shareEnabled?: boolean
@@ -109,7 +143,7 @@ export async function injectCapacitor(
   options: InjectCapacitorOptions = {}
 ): Promise<void> {
   const args = {
-    platform: options.platform ?? "android",
+    platform: options.platform,
     network: options.network ?? { connected: true, connectionType: "wifi" },
     barcodeResult: options.barcodeResult ?? null,
     biometricAvailable: options.biometricAvailable ?? true,
@@ -118,7 +152,8 @@ export async function injectCapacitor(
     cameraPermission: options.cameraPermission ?? "granted",
     voiceRecording: options.voiceRecording ?? null,
     geolocation: options.geolocation ?? null,
-    pushToken: options.pushToken ?? null,
+    pushPermission: options.pushPermission ?? "granted",
+    pushToken: options.pushToken === undefined ? "e2e-push-token" : options.pushToken,
     initialNotifications: options.initialNotifications ?? [],
     shareEnabled: options.shareEnabled ?? true,
     mdnsResults: options.mdnsResults ?? [],
@@ -128,6 +163,12 @@ export async function injectCapacitor(
   }
 
   await page.addInitScript((init) => {
+    // Pairing also starts discovery after sign-out. Keep synthetic mDNS
+    // replies and prevent WebRTC addresses from seeding a real LAN scan.
+    if (window.top === window && /^\/pair\/?$/.test(window.location?.pathname)) {
+      Object.defineProperty(window, "RTCPeerConnection", { value: undefined, configurable: true })
+    }
+
     type Listener = (...args: unknown[]) => void
 
     interface MockState {
@@ -136,6 +177,7 @@ export async function injectCapacitor(
       barcodeResult: { rawValue: string } | null
       biometricAvailable: boolean
       biometricVerifyOk: boolean
+      biometricAttempts: number
       cameraResult: CameraPhoto | null
       voiceRecording: VoiceRecording | null
       geolocation: GeolocationPosition | null
@@ -149,8 +191,11 @@ export async function injectCapacitor(
       backButtonListeners: Listener[]
       keyboardWillShowListeners: Listener[]
       keyboardWillHideListeners: Listener[]
+      keyboardDidShowListeners: Listener[]
+      keyboardDidHideListeners: Listener[]
       pushRegistrationListeners: Listener[]
       pushNotificationListeners: Listener[]
+      pushActionListeners: Listener[]
       localNotificationActionListeners: Listener[]
       pendingNotificationActions: unknown[]
       orientationListeners: Listener[]
@@ -185,6 +230,14 @@ export async function injectCapacitor(
     }
     type LocalNotification = { id: number; title: string; body: string; schedule?: { at: number } }
 
+    const launchUrlKey = "cognia.e2e.capacitor.launch-url"
+    const fileSharesKey = "cognia.e2e.capacitor.file-shares"
+    const windowActions: string[] = []
+    type IncomingShare = { shareId: string; createdAt: number; manifest: FileShare }
+    const fileShares = (): IncomingShare[] =>
+      JSON.parse(window.sessionStorage.getItem(fileSharesKey) ?? "[]")
+    const saveShares = (shares: IncomingShare[]) =>
+      window.sessionStorage.setItem(fileSharesKey, JSON.stringify(shares))
     const secureStorageKey = "cognia.e2e.capacitor.secure-storage.v1"
     let secureStore = { ...init.secureStorage }
     if (init.persistSecureStorage) {
@@ -202,11 +255,13 @@ export async function injectCapacitor(
     }
 
     const state: MockState = {
-      platform: init.platform,
+      platform:
+        init.platform ?? (/iPhone|iPad|iPod/.test(window.navigator?.userAgent) ? "ios" : "android"),
       network: { ...init.network },
       barcodeResult: init.barcodeResult ? { ...init.barcodeResult } : null,
       biometricAvailable: init.biometricAvailable,
       biometricVerifyOk: init.biometricVerifyOk,
+      biometricAttempts: 0,
       cameraResult: init.cameraResult ? { ...(init.cameraResult as CameraPhoto) } : null,
       voiceRecording: init.voiceRecording ? { ...(init.voiceRecording as VoiceRecording) } : null,
       geolocation: init.geolocation ? { ...(init.geolocation as GeolocationPosition) } : null,
@@ -220,8 +275,11 @@ export async function injectCapacitor(
       backButtonListeners: [],
       keyboardWillShowListeners: [],
       keyboardWillHideListeners: [],
+      keyboardDidShowListeners: [],
+      keyboardDidHideListeners: [],
       pushRegistrationListeners: [],
       pushNotificationListeners: [],
+      pushActionListeners: [],
       localNotificationActionListeners: [],
       pendingNotificationActions: [],
       orientationListeners: [],
@@ -274,8 +332,16 @@ export async function injectCapacitor(
           build: "1",
         }),
         getState: async () => ({ isActive: true }),
-        exitApp: async () => undefined,
-        minimizeApp: async () => undefined,
+        getLaunchUrl: async () => {
+          const url = window.sessionStorage.getItem(launchUrlKey)
+          return url ? { url } : null
+        },
+        exitApp: async () => {
+          windowActions.push("exit")
+        },
+        minimizeApp: async () => {
+          windowActions.push("minimize")
+        },
         addListener: async (event: string, cb: Listener) => {
           if (event === "appUrlOpen") return addListener(state.appUrlOpenListeners, cb)
           if (event === "appStateChange") return addListener(state.appStateListeners, cb)
@@ -329,6 +395,7 @@ export async function injectCapacitor(
           biometryType: 1,
         }),
         verifyIdentity: async () => {
+          state.biometricAttempts++
           if (!state.biometricAvailable || !state.biometricVerifyOk) {
             throw new Error("Biometric verification failed")
           }
@@ -354,6 +421,8 @@ export async function injectCapacitor(
         addListener: async (event: string, cb: Listener) => {
           if (event === "keyboardWillShow") return addListener(state.keyboardWillShowListeners, cb)
           if (event === "keyboardWillHide") return addListener(state.keyboardWillHideListeners, cb)
+          if (event === "keyboardDidShow") return addListener(state.keyboardDidShowListeners, cb)
+          if (event === "keyboardDidHide") return addListener(state.keyboardDidHideListeners, cb)
           return { remove: () => {} }
         },
         hide: async () => undefined,
@@ -500,7 +569,7 @@ export async function injectCapacitor(
       },
       PushNotifications: {
         register: async () => {
-          if (state.pushToken) {
+          if (init.pushPermission === "granted" && state.pushToken) {
             for (const cb of state.pushRegistrationListeners.slice()) {
               try {
                 cb({ value: state.pushToken })
@@ -512,15 +581,27 @@ export async function injectCapacitor(
         },
         getDeliveredNotifications: async () => ({ notifications: [] }),
         removeAllDeliveredNotifications: async () => undefined,
-        requestPermissions: async () => ({ receive: "granted" }),
-        checkPermissions: async () => ({ receive: "granted" }),
+        requestPermissions: async () => ({ receive: init.pushPermission }),
+        checkPermissions: async () => ({ receive: init.pushPermission }),
         addListener: async (event: string, cb: Listener) => {
           if (event === "registration") return addListener(state.pushRegistrationListeners, cb)
           if (event === "pushNotificationReceived")
             return addListener(state.pushNotificationListeners, cb)
           if (event === "pushNotificationActionPerformed")
-            return addListener(state.pushNotificationListeners, cb)
+            return addListener(state.pushActionListeners, cb)
           return { remove: () => {} }
+        },
+      },
+      CogniaShareIntake: {
+        pending: async () => ({
+          shares: fileShares().map(({ shareId, createdAt }) => ({ shareId, createdAt })),
+        }),
+        take: async ({ shareId }: { shareId: string }) => {
+          const share = fileShares().find((entry) => entry.shareId === shareId)
+          return share ? { status: "ready", ...share.manifest } : { status: "missing" }
+        },
+        release: async ({ shareId }: { shareId: string }) => {
+          saveShares(fileShares().filter((entry) => entry.shareId !== shareId))
         },
       },
       Share: {
@@ -621,6 +702,7 @@ export async function injectCapacitor(
     const Capacitor = {
       isNativePlatform: () => true,
       getPlatform: () => state.platform,
+      convertFileSrc: (path: string) => `/_capacitor_file_${path}`,
       isPluginAvailable: () => true,
       Plugins,
       registerPlugin: <T>(_name: string, impl: T) => impl,
@@ -654,8 +736,30 @@ export async function injectCapacitor(
       setBiometricVerify(ok: boolean) {
         state.biometricVerifyOk = ok
       },
+      biometricAttempts() {
+        return state.biometricAttempts
+      },
       getAppUrlOpenListenerCount() {
         return state.appUrlOpenListeners.length
+      },
+      hasAppListeners() {
+        return (
+          state.appUrlOpenListeners.length > 0 &&
+          state.appStateListeners.length > 0 &&
+          state.backButtonListeners.length > 0
+        )
+      },
+      setLaunchUrl(url: string) {
+        window.sessionStorage.setItem(launchUrlKey, url)
+      },
+      queueFileShare(shareId: string, manifest: FileShare) {
+        saveShares([...fileShares(), { shareId, createdAt: Date.now(), manifest }])
+      },
+      pendingShareIds() {
+        return fileShares().map(({ shareId }) => shareId)
+      },
+      windowActions() {
+        return [...windowActions]
       },
       pushAppUrlOpen(url: string) {
         for (const cb of state.appUrlOpenListeners.slice()) {
@@ -675,14 +779,20 @@ export async function injectCapacitor(
           }
         }
       },
-      pushBackButton() {
+      pushBackButton(canGoBack = true) {
         for (const cb of state.backButtonListeners.slice()) {
           try {
-            cb({ canGoBack: true })
+            cb({ canGoBack })
           } catch {
             // ignore listener errors
           }
         }
+      },
+      seededHostId(accountId: string) {
+        const raw = init.secureStorage["cognia.companion.hosts.v2"]
+        if (!raw) return
+        const book = JSON.parse(raw) as HostBookEnvelope
+        return book.hosts[book.active[accountId]]?.hostId
       },
       secureStorageSnapshot() {
         return { ...state.secureStore }
@@ -704,19 +814,14 @@ export async function injectCapacitor(
       setPushToken(token: string | null) {
         state.pushToken = token
       },
-      pushPushNotification(notification: {
-        id: string
-        title?: string
-        body?: string
-        data?: unknown
-      }) {
-        for (const cb of state.pushNotificationListeners.slice()) {
-          try {
-            cb({ ...notification })
-          } catch {
-            // ignore listener errors
-          }
-        }
+      hasPushListeners() {
+        return state.pushNotificationListeners.length > 0 && state.pushActionListeners.length > 0
+      },
+      pushPushNotification(notification: PushNotification) {
+        for (const cb of state.pushNotificationListeners.slice()) cb({ ...notification })
+      },
+      pushPushNotificationAction(action: { actionId: string; notification: PushNotification }) {
+        for (const cb of state.pushActionListeners.slice()) cb({ ...action })
       },
       pushLocalNotificationAction(payload: { actionId: string; notification: LocalNotification }) {
         if (state.localNotificationActionListeners.length === 0) {
@@ -743,9 +848,11 @@ export async function injectCapacitor(
         return state.lastBrowserOpen ? { ...state.lastBrowserOpen } : null
       },
       pushKeyboardEvent(kind: "show" | "hide", height = 0) {
-        const bag =
-          kind === "show" ? state.keyboardWillShowListeners : state.keyboardWillHideListeners
-        for (const cb of bag.slice()) {
+        const phases =
+          kind === "show"
+            ? [state.keyboardWillShowListeners, state.keyboardDidShowListeners]
+            : [state.keyboardWillHideListeners, state.keyboardDidHideListeners]
+        for (const cb of phases.flat()) {
           try {
             cb({ keyboardHeight: height })
           } catch {

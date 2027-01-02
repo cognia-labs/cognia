@@ -4,10 +4,10 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 // Exercise real Playwright collection before sharding, without launching browsers.
-function discover(bench) {
+function discover(bench, ios = false) {
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
-    if (key.startsWith("PLAYWRIGHT_JSON_OUTPUT_") || key.startsWith("CHAT_PERF_")) delete env[key]
+    if (key.startsWith("PLAYWRIGHT_") || key.startsWith("CHAT_PERF_")) delete env[key]
   }
   const output = execFileSync(
     process.execPath,
@@ -16,15 +16,21 @@ function discover(bench) {
       "test",
       "--list",
       "--reporter=json",
-      "--project=mobile-pixel-7",
-      "--project=web-chat-perf",
+      ...(ios
+        ? ["--project=mobile-iphone-13"]
+        : ["--project=mobile-pixel-7", "--project=web-chat-perf"]),
       "tests/e2e/mobile/chat-render-perf.spec.ts",
       "tests/e2e/mobile/remote-session-control.spec.ts",
     ],
     {
       cwd: new URL("../../", import.meta.url),
-      env: { ...env, CHAT_PERF_BENCH: bench, CHAT_PERF_SHELL: "web" },
+      env: {
+        ...env,
+        CHAT_PERF_BENCH: bench,
+        ...(ios ? { PLAYWRIGHT_MOBILE_IOS: "1" } : { CHAT_PERF_SHELL: "web" }),
+      },
       encoding: "utf8",
+      timeout: 60_000,
     }
   )
   const cases = []
@@ -38,22 +44,39 @@ function discover(bench) {
   return cases
 }
 
-test("ordinary mobile shards collect the remote controls without any chat benchmarks", () => {
+function assertFunctionalCases(cases, project = "mobile-pixel-7") {
+  const functional = cases.filter(({ title }) => !title.includes("@perf"))
+  assert.equal(functional.length, 2)
+  assert.ok(
+    functional.every((item) => item.project === project && item.title.includes("@critical"))
+  )
+  assert.ok(functional.some(({ title }) => title.includes("resolves approval")))
+  assert.ok(
+    functional.some(({ title }) => title.includes("notification opens the linked approval"))
+  )
+}
+
+test("ordinary mobile shards collect notification and control journeys without benchmarks", () => {
   const ordinary = discover("0")
-  assert.equal(ordinary.length, 1)
-  assert.equal(ordinary[0].project, "mobile-pixel-7")
-  assert.match(ordinary[0].title, /resolves approval/)
+  assertFunctionalCases(ordinary)
+  assert.ok(ordinary.every(({ title }) => !title.includes("@perf")))
+})
+
+test("WebKit collects the two renderer benchmarks and functional journeys without Chromium TaskDuration", () => {
+  const cases = discover("1", true)
+  assertFunctionalCases(cases, "mobile-iphone-13")
+  assert.equal(cases.filter(({ title }) => title.includes("@perf")).length, 2)
+  assert.ok(cases.every(({ title }) => !title.includes("@perf reads settled history")))
 })
 
 test("opt-in collection retains the functional case and all three benchmarks per shell", () => {
   const enabled = discover("1")
-  assert.equal(enabled.length, 7)
+  assertFunctionalCases(enabled)
   for (const project of ["mobile-pixel-7", "web-chat-perf"]) {
-    const titles = enabled.filter((item) => item.project === project).map((item) => item.title)
-    assert.equal(
-      titles.some((title) => title.includes("resolves approval")),
-      project === "mobile-pixel-7"
-    )
+    const titles = enabled
+      .filter((item) => item.project === project && item.title.includes("@perf"))
+      .map((item) => item.title)
+    assert.equal(titles.length, 3)
     assert.ok(titles.some((title) => title.includes("@perf image- and chart-heavy")))
     assert.ok(titles.some((title) => title.includes("@perf streaming and typing")))
     assert.ok(titles.some((title) => title.includes("@perf reads settled history")))

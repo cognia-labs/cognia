@@ -14,16 +14,16 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted, waitForPluginRuntimeReady } from "../helpers/db-reset"
 
 const DESKTOP = { width: 1440, height: 900 }
 const TABLET = { width: 1000, height: 900 }
 const MOBILE = { width: 375, height: 812 }
 
-async function boot(page: Page, viewport: { width: number; height: number }) {
-  await page.setViewportSize(viewport)
-  await page.goto("/")
-  await resetCogniaDb(page)
+async function boot(page: Page, url: string) {
+  await page.goto(url, { waitUntil: "domcontentloaded" })
+  await ensureAppMounted(page, { onboarding: "completed" })
+  await waitForPluginRuntimeReady(page)
 }
 
 async function expectNoHorizontalOverflow(page: Page) {
@@ -61,14 +61,12 @@ async function checkToolsFilter(page: Page, layout: "rail" | "sheet") {
 }
 
 test.describe("plugin workspace — desktop (1440)", () => {
-  test.beforeEach(async ({ page }) => {
-    await boot(page, DESKTOP)
-  })
+  test.use({ viewport: DESKTOP })
 
   test("lays out the navigation and its capability filters beside the library", async ({
     page,
   }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     const shell = page.getByTestId("feature-shell-plugins")
     await expect(shell).toBeVisible({ timeout: 15_000 })
     await expect(shell.locator('[data-slot="feature-page-header"]')).toHaveAttribute(
@@ -105,7 +103,7 @@ test.describe("plugin workspace — desktop (1440)", () => {
   for (const width of [1024, 1280, 1440]) {
     test(`capability filtering is reachable at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
-      await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+      await boot(page, "/plugins?section=library")
       await expect(page.getByTestId("plugin-library-pane")).toBeVisible({ timeout: 15_000 })
 
       await checkToolsFilter(page, "rail")
@@ -114,7 +112,7 @@ test.describe("plugin workspace — desktop (1440)", () => {
   }
 
   test("the navigation filters stay usable when details narrow the library", async ({ page }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     const shell = page.getByTestId("feature-shell-plugins")
     const center = shell.getByTestId("feature-shell-plugins-center")
     const handles = shell.locator('[data-slot="resizable-handle"]')
@@ -138,16 +136,14 @@ test.describe("plugin workspace — desktop (1440)", () => {
   })
 
   test("?section=governance&gov=permissions renders the governance pane", async ({ page }) => {
-    await page.goto("/plugins?section=governance&gov=permissions", {
-      waitUntil: "domcontentloaded",
-    })
+    await boot(page, "/plugins?section=governance&gov=permissions")
     await expect(page.getByTestId("plugin-governance-pane")).toBeVisible({ timeout: 15_000 })
     // The library pane must NOT be mounted — the section switch is real.
     await expect(page.getByTestId("plugin-library-pane")).toHaveCount(0)
   })
 
   test("legacy ?tab= deep links rewrite to the canonical section vocabulary", async ({ page }) => {
-    await page.goto("/plugins?tab=permissions", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?tab=permissions")
     await expect(page.getByTestId("plugin-governance-pane")).toBeVisible({ timeout: 15_000 })
     await expect(page).toHaveURL(/section=governance/)
     await expect(page).toHaveURL(/gov=permissions/)
@@ -157,7 +153,7 @@ test.describe("plugin workspace — desktop (1440)", () => {
   })
 
   test("Discover scrolls and narrows the built-in catalog by search", async ({ page }) => {
-    await page.goto("/plugins?section=discover", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=discover")
     const pane = page.getByTestId("plugin-discover-pane")
     await expect(pane).toBeVisible({ timeout: 15_000 })
     const source = page.getByRole("combobox", { name: "Source" })
@@ -185,7 +181,7 @@ test.describe("plugin workspace — desktop (1440)", () => {
 
   test("@smoke packaged plugin PNGs load in Library, details and Discover", async ({ page }) => {
     const source = "/_cognia/plugin-icons/cognia-browser-tools/assets/icon.png"
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     const row = page.locator('[data-plugin-id="cognia-browser-tools"]')
     const libraryImage = row.locator(`img[src="${source}"]`)
     await expect(libraryImage).toBeVisible()
@@ -213,14 +209,12 @@ test.describe("plugin workspace — desktop (1440)", () => {
 })
 
 test.describe("plugin workspace — tablet (1000)", () => {
-  test.beforeEach(async ({ page }) => {
-    await boot(page, TABLET)
-  })
+  test.use({ viewport: TABLET })
 
   test("capability filtering is reachable at 1000px and survives an empty search", async ({
     page,
   }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     await expect(page.getByTestId("plugin-library-pane")).toBeVisible({ timeout: 15_000 })
     await checkToolsFilter(page, "sheet")
     const search = page.getByRole("searchbox", { name: /Search plugins/ })
@@ -237,9 +231,7 @@ test.describe("plugin workspace — tablet (1000)", () => {
   test("keeps the selected plugin and detail tab across tablet and phone layouts", async ({
     page,
   }) => {
-    await page.goto("/plugins?plugin=cognia-browser-tools&subtab=configure", {
-      waitUntil: "domcontentloaded",
-    })
+    await boot(page, "/plugins?plugin=cognia-browser-tools&subtab=configure")
     const tablet = page.getByRole("dialog", { name: "Plugin detail" })
     const phone = page.getByRole("dialog", { name: "Browser Tools" })
     const configure = page.getByRole("tab", { name: "Configure", selected: true })
@@ -264,7 +256,7 @@ test.describe("plugin workspace — tablet (1000)", () => {
   })
 
   test("the navigation sheet switches from Library to Governance", async ({ page }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     await expect(page.getByTestId("plugin-library-pane")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("plugin-nav-library")).toHaveCount(0)
     await page.getByRole("button", { name: "Open Library" }).click()
@@ -291,12 +283,10 @@ test.describe("plugin workspace — tablet (1000)", () => {
 })
 
 test.describe("plugin workspace — mobile (375)", () => {
-  test.beforeEach(async ({ page }) => {
-    await boot(page, MOBILE)
-  })
+  test.use({ viewport: MOBILE })
 
   test("the section picker switches panes without horizontal overflow", async ({ page }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     const mobile = page.getByTestId("plugins-mobile-body")
     await expect(mobile.getByTestId("plugin-library-pane")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("plugin-nav-library")).toHaveCount(0)
@@ -312,7 +302,7 @@ test.describe("plugin workspace — mobile (375)", () => {
   })
 
   test("the Categories sheet filters the phone library", async ({ page }) => {
-    await page.goto("/plugins?section=library", { waitUntil: "domcontentloaded" })
+    await boot(page, "/plugins?section=library")
     await expect(page.getByTestId("plugin-library-pane")).toBeVisible({ timeout: 15_000 })
     await checkToolsFilter(page, "sheet")
     await expectNoHorizontalOverflow(page)
@@ -320,15 +310,13 @@ test.describe("plugin workspace — mobile (375)", () => {
 })
 
 test.describe("settings → plugins launcher", () => {
-  test.beforeEach(async ({ page }) => {
-    await boot(page, DESKTOP)
-  })
+  test.use({ viewport: DESKTOP })
 
   test("renders live status badges and canonical workspace links", async ({ page }) => {
     // The old spec swept 4 governance sub-tabs (?pluginsTab=…) that no
     // longer exist — Settings → Plugins is now a compact launcher into the
     // /plugins workspace.
-    await page.goto("/settings?section=plugins", { waitUntil: "domcontentloaded" })
+    await boot(page, "/settings?section=plugins")
     await expect(page.getByTestId("plugins-section-badges")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByRole("link", { name: /open.*workspace/i })).toHaveAttribute(
       "href",

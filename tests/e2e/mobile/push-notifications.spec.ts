@@ -1,44 +1,54 @@
-/**
- * E2E: push notifications — register + token callback + delivery.
- */
-
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import type { NotificationRecord } from "@/types/notifications"
+import { bootstrapStandaloneMobile, readDexieRows } from "../helpers/db-reset"
+import type { PushNotification } from "../helpers/inject-capacitor"
 
-test.describe("mobile — push notifications", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android", pushToken: "test-fcm-token" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+interface PushControl {
+  hasPushListeners(): boolean
+  pushPushNotification(notification: PushNotification): void
+  pushPushNotificationAction(action: { actionId: string; notification: PushNotification }): void
+}
 
-  test("simulated push delivery dispatches to the listener", async ({ page }) => {
-    const received = await page.evaluate(async () => {
-      let value: unknown = null
-      const cap = (
-        window as unknown as {
-          Capacitor: {
-            Plugins: {
-              PushNotifications: {
-                addListener: (e: string, cb: (v: unknown) => void) => Promise<unknown>
-              }
-            }
-          }
-        }
-      ).Capacitor
-      await cap.Plugins.PushNotifications.addListener("pushNotificationReceived", (v) => {
-        value = v
-      })
-      ;(
-        window as unknown as { __cogniaCapMock: { pushPushNotification: (n: unknown) => void } }
-      ).__cogniaCapMock.pushPushNotification({
-        id: "msg-1",
-        title: "Hi",
-        body: "Push body",
-      })
-      return value
-    })
-    expect(received).toBeTruthy()
-  })
+test("@critical foreground push reaches the phone's center once and only a tap opens its target", async ({
+  page,
+}) => {
+  await bootstrapStandaloneMobile(page, undefined, "/me/notifications")
+  const feed = page.getByTestId("notification-feed-mobile")
+  await expect(feed).toBeVisible()
+  await page.waitForFunction(() =>
+    (window as unknown as { __cogniaCapMock: PushControl }).__cogniaCapMock.hasPushListeners()
+  )
+
+  const notification = {
+    id: "mobile-e2e-native-push",
+    title: "Backup requested",
+    body: "Open your backup controls.",
+    data: { notificationId: "mobile-e2e-backup", href: "/me/backup" },
+  }
+  await page.evaluate((message) => {
+    const mock = (window as unknown as { __cogniaCapMock: PushControl }).__cogniaCapMock
+    mock.pushPushNotification(message)
+    mock.pushPushNotification(message)
+  }, notification)
+
+  await expect(feed.getByText(notification.title, { exact: true })).toBeVisible()
+  await expect(feed.getByText(notification.body, { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/me\/notifications\/?$/)
+  const records = async () =>
+    (await readDexieRows<NotificationRecord>(page, { table: "notifications" }))
+      .filter((record) => record.groupKey === notification.data.notificationId)
+      .map(({ title, href, count }) => ({ title, href, count }))
+  await expect
+    .poll(records)
+    .toEqual([{ title: notification.title, href: notification.data.href, count: 1 }])
+
+  await page.evaluate((message) => {
+    const mock = (window as unknown as { __cogniaCapMock: PushControl }).__cogniaCapMock
+    mock.pushPushNotificationAction({ actionId: "tap", notification: message })
+  }, notification)
+  await expect(page).toHaveURL(/\/me\/backup\/?$/)
+  await expect(page.getByTestId("backup-export")).toBeVisible()
+  await expect
+    .poll(records)
+    .toEqual([{ title: notification.title, href: notification.data.href, count: 1 }])
 })

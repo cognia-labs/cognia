@@ -5,13 +5,21 @@
  * Seed local text only; no model or external IM request is needed.
  */
 import { expect, test } from "../fixtures"
+import { gotoTauri } from "../../helpers/tauri-page"
 import { resetCogniaDb } from "../../helpers/db-reset"
 
 test.describe("tauri: one conversation scroll navigation", () => {
+  let original: { width: number; height: number }
+  test.afterEach(async ({ page }) => {
+    await page.emulateMedia({ forcedColors: null })
+    await page.setViewportSize(original)
+  })
   test.beforeEach(async ({ page }) => {
+    original =
+      page.viewportSize() ??
+      (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })))
     await page.setViewportSize({ width: 1800, height: 1000 })
     await page.emulateMedia({ forcedColors: "none" })
-    await page.goto("/")
     await resetCogniaDb(page)
     await page.waitForFunction(
       () =>
@@ -24,7 +32,7 @@ test.describe("tauri: one conversation scroll navigation", () => {
       })
       return (await window.__cogniaSeedConversation!({ turns: 30 })).sessionId
     })
-    await page.goto(`/?session=${sessionId}&message=seed-u-0`)
+    await gotoTauri(page, `/?session=${sessionId}&message=seed-u-0`)
     await expect(page.getByRole("log")).toBeVisible()
     await expect(page.getByRole("scrollbar")).toBeVisible()
   })

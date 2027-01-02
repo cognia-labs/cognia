@@ -17,9 +17,16 @@ import {
   verify as verifySignature,
 } from "node:crypto"
 import type { Server } from "node:http"
+import { closeHttpServer } from "../../../scripts/e2e/close-http-server.mjs"
+import { handleMockRequestError } from "../helpers/mock-request-error.ts"
+import type { Twin, TwinDraft } from "@cognia/plugin-contract/types/twin/index"
+import type { WorkflowDeployment } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowRow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { RoomSendResponse } from "../../../lib/companion/room-send-client"
 import type { HostFeatureManifestV2 } from "../../../lib/platform/host-feature-manifest"
 
 import { MOBILE_OUTBOUND_COMMANDS } from "../../../lib/db/mobile-outbound-types"
+import { testServerPort } from "../../../scripts/e2e/playwright-options"
 import { getCommandDescriptor } from "../../../lib/tauri/command-descriptors"
 import {
   HEADLESS_CATALOG_HASH,
@@ -44,11 +51,6 @@ const INBOX_WRITE_OPERATIONS = [
   "connector_reject_draft",
   "conversation_overrides_update",
 ]
-const DEFAULT_ALLOWED_ORIGINS = new Set([
-  `http://localhost:${process.env.PLAYWRIGHT_PORT ?? 3000}`,
-  "http://127.0.0.1:3000",
-  ...(process.env.PLAYWRIGHT_BASE_URL ? [new URL(process.env.PLAYWRIGHT_BASE_URL).origin] : []),
-])
 const ALLOWED_METHODS = new Set(["GET", "POST", "PUT", "DELETE"])
 const ALLOWED_HEADERS = new Set([
   "accept",
@@ -109,6 +111,38 @@ interface DeviceRecord {
   tenantId: string
   publicKeyPem: string
   revoked: boolean
+  mirror?: MockMirror
+}
+
+export interface MockMirror {
+  roomSendResults?: RoomSendResponse[]
+  twins?: readonly Twin[]
+  twinDrafts?: readonly (TwinDraft & { updatedAt: number })[]
+  workflows?: readonly WorkflowRow[]
+  incompleteDeletion?: { id: string; reason: string }
+  workflowDeployments?: readonly WorkflowDeployment[]
+  workflowRuns?: readonly WorkflowRunRow[]
+  /** Only a matching trigger admits this run into this device's history. */
+  manualWorkflowRun?: WorkflowRunRow & { versionId: string }
+}
+
+export function mirrorDelta(mirror: MockMirror, table: string, since: number) {
+  const source =
+    table === "twins" ||
+    table === "twinDrafts" ||
+    table === "workflows" ||
+    table === "workflowRuns" ||
+    table === "workflowDeployments"
+      ? mirror[table]
+      : undefined
+  const activityAt = (row: { updatedAt: number } | WorkflowRunRow) =>
+    "updatedAt" in row ? row.updatedAt : Math.max(row.startedAt, row.completedAt ?? 0)
+  const rows = (source ?? []).filter((row) => activityAt(row) > since)
+  return {
+    rows,
+    deleted_ids: [],
+    next_since: Math.max(since, ...rows.map(activityAt)),
+  }
 }
 
 interface AccessRecord {
@@ -127,15 +161,22 @@ interface SocketTicketRecord {
 }
 
 export function createMockCompanionServer(): MockCompanionServer {
+  const runnerPort = testServerPort()
+  const allowedOrigins = new Set([
+    `http://localhost:${runnerPort}`,
+    `http://127.0.0.1:${runnerPort}`,
+    ...(process.env.PLAYWRIGHT_BASE_URL ? [new URL(process.env.PLAYWRIGHT_BASE_URL).origin] : []),
+  ])
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const app = createExpressApp() as any
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const express = require("express") as typeof import("express")
   app.use(express.json({ limit: "1mb" }))
+  app.use(handleMockRequestError)
 
   app.use((req: RequestLike, res: ResponseLike, next: () => void) => {
     const origin = header(req, "origin")
-    if (origin && !DEFAULT_ALLOWED_ORIGINS.has(origin)) {
+    if (origin && !allowedOrigins.has(origin)) {
       publicError(res, 403, "web_origin_forbidden", "the browser Origin is not allowed")
       return
     }
@@ -177,7 +218,10 @@ export function createMockCompanionServer(): MockCompanionServer {
   const consumedProofs = new Set<string>()
   const consumedInvitations = new Set<string>()
   const registrationAttempts: RegisterRequestPayload[] = []
-  const registrationResolvers: Array<(payload: RegisterRequestPayload) => void> = []
+  const registrationResolvers: Array<(payload?: RegisterRequestPayload) => void> = []
+  function cancelRegistrationWaits() {
+    for (const finish of registrationResolvers.splice(0)) finish()
+  }
   const rpcCalls: RpcCapture[] = []
   const approvalLeases = new Map<string, { deviceId: string; operations: string[] }>()
   const knownRpcCommands = new Set<string>([
@@ -392,11 +436,44 @@ export function createMockCompanionServer(): MockCompanionServer {
       publicError(res, 503, "sidecar_offline", "the Headless runtime is unavailable")
       return
     }
+    const mirror = devices.get(access.deviceId)?.mirror
+    if (command === "sync_pull" && mirror) {
+      res.json({
+        requestId: randomUUID(),
+        result: mirrorDelta(mirror, String(req.body?.table), Number(req.body?.since ?? 0)),
+      })
+      return
+    }
     rpcCalls.push({
       command,
       body: req.body,
       idempotencyKey: header(req, "idempotency-key") ?? null,
     })
+    if (command === "workflow_trigger_manual" && mirror?.manualWorkflowRun) {
+      const run = mirror.manualWorkflowRun
+      if (req.body?.workflowId !== run.workflowId || req.body?.versionId !== run.versionId) {
+        publicError(res, 422, "workflow_run_rejected", "The requested version is not deployed")
+        return
+      }
+      if (!mirror.workflowRuns?.some((row) => row.id === run.id)) {
+        mirror.workflowRuns = [...(mirror.workflowRuns ?? []), run]
+      }
+      res.json({ requestId: randomUUID(), result: { status: "admitted", runId: run.id } })
+      return
+    }
+    if (command === "room_stop" && mirror?.roomSendResults) {
+      res.json({ requestId: randomUUID(), result: null })
+      return
+    }
+    if (command === "room_send" && mirror?.roomSendResults) {
+      const result = mirror.roomSendResults.shift()
+      if (!result) {
+        publicError(res, 409, "unexpected_send", "No room send was expected")
+        return
+      }
+      res.json({ requestId: randomUUID(), result })
+      return
+    }
     if (!knownRpcCommands.has(command)) {
       publicError(res, 404, "unknown_command", `Unknown command: ${command}`)
       return
@@ -421,6 +498,22 @@ export function createMockCompanionServer(): MockCompanionServer {
         return
       }
     }
+    if (
+      command === "workflow_delete" &&
+      mirror?.incompleteDeletion &&
+      req.body?.id === mirror.incompleteDeletion.id
+    ) {
+      const { id, reason } = mirror.incompleteDeletion
+      const existed = mirror.workflows?.some((workflow) => workflow.id === id)
+      mirror.workflows = mirror.workflows?.filter((workflow) => workflow.id !== id)
+      mirror.workflowDeployments = mirror.workflowDeployments?.map((row) =>
+        row.workflowId === id && row.status === "active"
+          ? { ...row, status: "disabled", revision: row.revision + 1, updatedAt: Math.max(Date.now(), row.updatedAt + 1) }
+          : row
+      )
+      res.json({ requestId: randomUUID(), result: existed ? { uncleared: reason } : null })
+      return
+    }
     const manifest: HostFeatureManifestV2 = {
       schemaVersion: 2,
       hostBuildId: "e2e-companion",
@@ -439,7 +532,11 @@ export function createMockCompanionServer(): MockCompanionServer {
         featureVersion: 1,
         healthy: true,
       })),
-      deviceGrants: ["host.observe", "workspace.write"],
+      deviceGrants: [
+        "host.observe",
+        "workspace.write",
+        ...(mirror?.workflows ? ["workflow.run"] : []),
+      ],
       limits: {
         rpcJsonBodyBytes: 1024 * 1024,
         skillMaxResources: 50,
@@ -448,6 +545,29 @@ export function createMockCompanionServer(): MockCompanionServer {
         mcpRequestBodyBytes: 1024 * 1024,
         maxConcurrentProxyCalls: 4,
       },
+    }
+    if (mirror?.roomSendResults) {
+      const operations = ["room_send", "room_stop"]
+      manifest.features["room.host-run"] = { version: 1, operations }
+      for (const name of operations) {
+        manifest.operations.push({
+          name,
+          feature: "room.host-run",
+          featureVersion: 1,
+          healthy: true,
+        })
+      }
+      manifest.deviceGrants?.push("agent.run")
+      manifest.transportCapabilities = { eventStreamReady: 1 }
+    }
+    if (mirror?.twinDrafts) {
+      manifest.features["twin.runtime"] = { version: 1, operations: ["twin_draft_review"] }
+      manifest.operations.push({
+        name: "twin_draft_review",
+        feature: "twin.runtime",
+        featureVersion: 1,
+        healthy: true,
+      })
     }
     const result = command === "host_feature_manifest"
       ? manifest
@@ -478,7 +598,12 @@ export function createMockCompanionServer(): MockCompanionServer {
       publicError(res, 400, "invalid_public_key", "a valid P-256 public key is required")
       return
     }
-    devices.set(deviceId, { tenantId, publicKeyPem, revoked: false })
+    devices.set(deviceId, {
+      tenantId,
+      publicKeyPem,
+      revoked: false,
+      mirror: req.body?.mirror as MockMirror | undefined,
+    })
     res.status(204).end()
   })
 
@@ -527,9 +652,10 @@ export function createMockCompanionServer(): MockCompanionServer {
   return {
     async start(port = 0): Promise<void> {
       await new Promise<void>((resolve, reject) => {
-        const listeningServer = app.listen(port)
+        const listeningServer: Server = app.listen(port, "127.0.0.1")
         server = listeningServer
         listeningServer.once("listening", () => {
+          listeningServer.off("error", reject)
           const address = listeningServer.address()
           currentPort = typeof address === "object" && address ? address.port : port
           resolve()
@@ -538,11 +664,11 @@ export function createMockCompanionServer(): MockCompanionServer {
       })
     },
     async stop(): Promise<void> {
-      if (!server) return
-      await new Promise<void>((resolve, reject) => {
-        server!.close((error) => (error ? reject(error) : resolve()))
-      })
+      cancelRegistrationWaits()
+      const listener = server
+      if (!listener) return
       server = null
+      await closeHttpServer(listener)
     },
     get port() {
       return currentPort
@@ -561,14 +687,16 @@ export function createMockCompanionServer(): MockCompanionServer {
         return Promise.resolve(registrationAttempts[registrationAttempts.length - 1]!)
       }
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`waitForRegistration timed out after ${timeoutMs} ms`)),
-          timeoutMs
-        )
-        registrationResolvers.push((payload) => {
+        const finish = (payload?: RegisterRequestPayload) => {
           clearTimeout(timer)
-          resolve(payload)
-        })
+          if (payload) resolve(payload)
+          else reject(new Error("waitForRegistration cancelled"))
+        }
+        const timer = setTimeout(() => {
+          registrationResolvers.splice(registrationResolvers.indexOf(finish), 1)
+          reject(new Error(`waitForRegistration timed out after ${timeoutMs} ms`))
+        }, timeoutMs)
+        registrationResolvers.push(finish)
       })
     },
     get registrationAttempts() {
@@ -591,7 +719,8 @@ export function createMockCompanionServer(): MockCompanionServer {
       consumedProofs.clear()
       consumedInvitations.clear()
       registrationAttempts.length = 0
-      registrationResolvers.length = 0
+      approvalLeases.clear()
+      cancelRegistrationWaits()
       rpcCalls.length = 0
     },
   }

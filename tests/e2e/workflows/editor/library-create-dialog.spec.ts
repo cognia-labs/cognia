@@ -3,26 +3,41 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { readDexieRow, resetCogniaDb } from "../../helpers/db-reset"
+import { readDexieRow } from "../../helpers/db-reset"
+import { exportWorkflowJson, prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — create dialog", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
-  test("submitting the dialog creates a workflow + navigates to the editor", async ({ page }) => {
-    await page.goto("/workflows")
+  test("@critical submitting the dialog persists the workflow and opens its editor", async ({
+    page,
+  }) => {
     await page.getByRole("button", { name: "New workflow", exact: true }).click()
-    await page.locator("#wf-name").fill("From Dialog E2E")
-    await page.locator("#wf-desc").fill("created from the dialog")
-    await page.getByRole("button", { name: /create/i }).click()
+    const name = "From Dialog E2E"
+    const description = "created from the dialog"
+    await page.locator("#wf-name").fill(` ${name} `)
+    await page.locator("#wf-desc").fill(` ${description} `)
+    await page.locator("#wf-name").press("Enter")
     await page.waitForURL(/\/workflows\/editor\?id=/)
     await expect(page.getByTestId("workflow-toolbar")).toBeVisible()
+    const id = new URL(page.url()).searchParams.get("id")
+    expect(id).toBeTruthy()
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(page.getByRole("textbox", { name: "Workflow name", exact: true })).toHaveValue(
+      name
+    )
+    await expect(page.getByTestId("wf-node-trigger.manual")).toBeVisible()
+    const { workflow } = await exportWorkflowJson(page)
+    expect(workflow).toMatchObject({
+      id,
+      name,
+      description,
+      nodes: [{ type: "trigger.manual" }],
+      edges: [],
+    })
   })
 
   test("an empty name creates a workflow with the displayed default title", async ({ page }) => {
-    await page.goto("/workflows")
     await page.getByRole("button", { name: "New workflow", exact: true }).click()
     await page.locator("#wf-name").fill("")
     await page.getByRole("button", { name: /create/i }).click()

@@ -269,7 +269,6 @@ async function boot(page: Page, scenario: Scenario = "success") {
   const host = await installHost(page, scenario)
   const config = await provisionMockCompanionConfig(host.base)
   await injectCapacitor(page, {
-    platform: "android",
     network: { connected: true, connectionType: "wifi" },
     secureStorage: companionConfigSecureStorage(config),
   })
@@ -299,6 +298,8 @@ async function boot(page: Page, scenario: Scenario = "success") {
   return host
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("mobile — remote Squad start", () => {
   test("@critical starts once, controls the canonical run, and opens Runs", async ({ page }) => {
     const host = await boot(page)
@@ -323,22 +324,34 @@ test.describe("mobile — remote Squad start", () => {
     page,
   }) => {
     const host = await boot(page, "consent")
-    await page.getByTestId("start-team").click()
-    await expect(page.getByTestId("squad-fleet-inspector").getByRole("alert")).toContainText(
-      "SQUAD123"
-    )
-    expect(host.calls.filter((c) => c.command === "team_run_start")).toHaveLength(0)
+    const inspector = page.getByTestId("squad-fleet-inspector")
+    const refusal = inspector.getByRole("alert")
+    const retry = refusal.getByRole("button", { name: "Retry this start", exact: true })
+    const starts = () => host.calls.filter((c) => c.command === "team_run_start")
+    const leases = () => host.calls.filter((c) => c.command === "host_admin_lease_issue")
+
+    await inspector.getByTestId("start-team").tap()
+    await expect(refusal).toContainText("SQUAD123")
+    // The async estimate inserts a line above Retry and moves its touch target.
+    await expect(inspector.getByTestId("squad-start-estimate")).toBeVisible()
+    expect(leases()).toHaveLength(1)
+    expect(starts()).toHaveLength(0)
+
     host.setScenario("lost")
-    await page.getByRole("button", { name: "Retry this start" }).click()
-    await expect(page.getByTestId("squad-fleet-inspector").getByRole("alert")).toContainText(
-      "could not be confirmed"
-    )
-    const lost = host.calls.filter((c) => c.command === "team_run_start")
+    await retry.tap()
+    await expect(refusal).toContainText("could not be confirmed")
+    expect(leases()).toHaveLength(2)
+    const lost = starts()
     expect(lost.length).toBeGreaterThan(0)
+    for (const attempt of lost) expect(attempt).toEqual(lost[0])
+
     host.setScenario("success")
-    await page.getByRole("button", { name: "Retry this start" }).click()
+    await retry.tap()
     await expect(page.getByTestId("pause-team")).toBeVisible()
-    const latest = host.calls.filter((c) => c.command === "team_run_start").at(-1)!
+    expect(leases()).toHaveLength(3)
+    expect(new Set(leases().map((c) => c.key)).size).toBe(3)
+    expect(starts()).toHaveLength(lost.length + 1)
+    const latest = starts().at(-1)!
     expect(latest.body.launchId).toBe(lost[0].body.launchId)
     expect(latest.key).not.toBe(lost[0].key)
     expect(latest.body.adminLease).not.toBe(lost[0].body.adminLease)

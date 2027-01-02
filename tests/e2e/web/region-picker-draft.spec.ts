@@ -19,7 +19,7 @@
 
 import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
+import { ensureAppMounted, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
 
 const ONBOARDED = {
   onboardingProgress: {
@@ -49,7 +49,7 @@ async function bootWebChat(page: import("@playwright/test").Page): Promise<void>
   await setCogniaSettings(page, ONBOARDED)
   await page.goto("about:blank")
   await page.goto("/", { waitUntil: "domcontentloaded" })
-  await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
+  await waitForTestGlobals(page, 30_000, true)
   await expect(page.getByTestId("composer-attach-menu")).toBeVisible({ timeout: 20_000 })
 }
 
@@ -64,10 +64,12 @@ test.describe("web — region picker boundary (A1) and draft staging (A6)", () =
     expect(capabilities.platformSupported).toBe(false)
 
     await page.getByTestId("composer-attach-menu").click()
+    await expect(page.getByRole("button", { name: "Upload files", exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: /capture screen region/i })).toHaveCount(0)
 
     await page.goto("/settings?section=desktop", { waitUntil: "domcontentloaded" })
-    await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
+    await expect(page.getByRole("heading", { name: "Settings Desktop" })).toBeVisible()
+    await expect(page.getByText("Desktop app only", { exact: true })).toBeVisible()
     await expect(page.locator('[data-setting-id="region-picker"]')).toHaveCount(0)
   })
 
@@ -144,29 +146,38 @@ test.describe("web — region picker boundary (A1) and draft staging (A6)", () =
       return seeded.sessionId
     })
     await page.evaluate((id) => window.__cogniaE2ERegionPicker!.setActiveSession(id), sessionId)
+    await expect(
+      page.getByRole("main").getByText("Web Region Limits", { exact: true })
+    ).toBeVisible()
+    await expect(page.getByTestId("welcome-composer")).toBeHidden()
 
-    // Oversized image (> 10 MiB) is rejected by the composer's intake gate.
-    await page.evaluate(() =>
+    // Only Tauri registers a capture destination. Web queues first, then the
+    // mounted composer consumes each item through its normal intake gate.
+    const oversized = await page.evaluate(() =>
       window.__cogniaE2ERegionPicker!.deliver({ oversizedBytes: 11 * 1024 * 1024 })
     )
+    expect(oversized.outcome).toEqual({ kind: "queued", sessionId })
+    await expect(page.getByText("1 file exceeded 10MB.", { exact: true })).toBeVisible()
     await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(0)
 
     // Queue six valid captures one by one; all six stage into the draft.
     for (let i = 0; i < 6; i += 1) {
-      await page.evaluate(
+      const capture = await page.evaluate(
         (index) => window.__cogniaE2ERegionPicker!.deliver({ resultId: `web-cap-${index}` }),
         i
       )
+      expect(capture.outcome).toEqual({ kind: "queued", sessionId })
       await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(i + 1, {
         timeout: 10_000,
       })
     }
 
     // A seventh capture is refused by MAX_FILES = 6 without increasing chip count.
-    await page.evaluate(() =>
+    const seventh = await page.evaluate(() =>
       window.__cogniaE2ERegionPicker!.deliver({ resultId: "web-cap-overflow" })
     )
-    await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(6)
+    expect(seventh.outcome).toEqual({ kind: "queued", sessionId })
     await expect(page.getByText("Only 6 attachments allowed.")).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(6)
   })
 })

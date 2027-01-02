@@ -14,7 +14,10 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const createExpressApp = () => require("express")() as import("express").Application
 
-import type { Server } from "http"
+import type { Server } from "node:http"
+import { setTimeout as delay } from "node:timers/promises"
+import { closeHttpServer } from "../../../../scripts/e2e/close-http-server.mjs"
+import { handleMockRequestError } from "../../helpers/mock-request-error.ts"
 import { toolTurnResponse } from "../../../real-e2e/scenarios/tool-turn.mjs"
 
 export interface MessagesRequestPayload {
@@ -48,7 +51,7 @@ export interface EmbeddingResponse {
 
 export type MessagesScenario =
   | { kind: "echo"; suffix?: string }
-  | { kind: "canned"; text: string }
+  | { kind: "canned"; text: string; streamText?: string; holdNonStreamContaining?: string }
   | { kind: "json"; payload: unknown }
   | { kind: "rate-limited"; retryAfterSeconds?: number }
   | { kind: "overloaded" }
@@ -93,6 +96,7 @@ export interface MockAnthropicServer {
   waitForMessages(count: number, timeoutMs?: number): Promise<MessagesRequestPayload[]>
   /** All /v1/messages payloads captured so far. */
   readonly messagesCalls: MessagesRequestPayload[]
+  requestInterrupted(request: MessagesRequestPayload): boolean
   /** All /v1/embeddings payloads captured so far. */
   readonly embeddingsCalls: Array<{ model: string; input: string | string[] }>
   /** All /v1/oauth/token payloads captured so far. */
@@ -143,6 +147,7 @@ export interface RedactedMessagesHit {
   model: string
   stream: boolean
   messageCount: number
+  interrupted?: true
   /** De-duplicated `cognia-e2e:…` markers found anywhere in the payload. */
   markers: string[]
 }
@@ -182,10 +187,9 @@ async function writeMessagesSse(
   // Track a client-side disconnect so an aborted stream (the interrupt path
   // tears down the sidecar's HTTP request mid-flight) stops writing instead of
   // throwing `ERR_STREAM_WRITE_AFTER_END` on the dead socket.
-  let aborted = false
-  res.on?.("close", () => {
-    aborted = true
-  })
+  const controller = new AbortController()
+  const { signal } = controller
+  res.once("close", () => controller.abort())
   res.set("content-type", "text/event-stream")
   res.set("cache-control", "no-cache")
   res.set("connection", "keep-alive")
@@ -202,14 +206,21 @@ async function writeMessagesSse(
   for (const chunk of chunks) {
     // A per-chunk delay keeps the turn streaming long enough for the interrupt
     // spec to catch the live "streaming" state and click Stop.
-    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs))
-    if (aborted || res.writableEnded) return
+    if (delayMs > 0) {
+      try {
+        await delay(delayMs, undefined, { signal })
+      } catch (error) {
+        if (signal.aborted) return
+        throw error
+      }
+    }
+    if (signal.aborted || res.writableEnded) return
     res.write(`event: content_block_delta\n`)
     res.write(
       `data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: chunk } })}\n\n`
     )
   }
-  if (aborted || res.writableEnded) return
+  if (signal.aborted || res.writableEnded) return
   res.write(`event: content_block_stop\n`)
   res.write(`data: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`)
   res.write(`event: message_delta\n`)
@@ -246,6 +257,7 @@ export function createMockAnthropicServer(): MockAnthropicServer {
   // anthropic OAuth module posts the body as form-encoded per the upstream
   // platform.claude.com behaviour.
   app.use(express.urlencoded({ extended: true, limit: "1mb" }))
+  app.use(handleMockRequestError)
 
   let server: Server | null = null
   let _port = 0
@@ -253,9 +265,13 @@ export function createMockAnthropicServer(): MockAnthropicServer {
   let oauthScenario: OauthScenario = { kind: "granted" }
   let embeddingVector: number[] = Array.from({ length: 16 }, (_, i) => (i + 1) / 16)
   const messagesCalls: MessagesRequestPayload[] = []
+  const interrupted = new WeakSet<MessagesRequestPayload>()
   const embeddingsCalls: Array<{ model: string; input: string | string[] }> = []
   const oauthCalls: OauthTokenRequest[] = []
-  const messagesResolvers: Array<{ count: number; resolve: () => void }> = []
+  const messageWaits = new Set<{ count: number; finish: (error?: Error) => void }>()
+  function cancelMessageWaits() {
+    for (const wait of messageWaits) wait.finish(new Error("waitForMessages cancelled"))
+  }
 
   const renderText = (req: MessagesRequestPayload): string => {
     const last = req.messages[req.messages.length - 1]
@@ -275,7 +291,7 @@ export function createMockAnthropicServer(): MockAnthropicServer {
       case "echo":
         return `[mock-anthropic-echo${scenario.suffix ? `:${scenario.suffix}` : ""}] ${userText}`
       case "canned":
-        return scenario.text
+        return req.stream ? (scenario.streamText ?? scenario.text) : scenario.text
       case "json":
         return JSON.stringify(scenario.payload)
       case "stream-text":
@@ -290,12 +306,8 @@ export function createMockAnthropicServer(): MockAnthropicServer {
   app.post("/v1/messages", async (req: any, res: any) => {
     const body = req.body as MessagesRequestPayload
     messagesCalls.push(body)
-    for (const r of messagesResolvers.slice()) {
-      if (messagesCalls.length >= r.count) {
-        r.resolve()
-        const i = messagesResolvers.indexOf(r)
-        if (i !== -1) messagesResolvers.splice(i, 1)
-      }
+    for (const wait of messageWaits) {
+      if (messagesCalls.length >= wait.count) wait.finish()
     }
 
     const toolTurn = toolTurnResponse(body)
@@ -341,7 +353,23 @@ export function createMockAnthropicServer(): MockAnthropicServer {
     // `stream-text` scenario OR any streaming request, so ONE shared mock backs
     // both the chat path and the workflow path.
     const wantsStream = body.stream === true
+    if (
+      !wantsStream &&
+      scenario.kind === "canned" &&
+      scenario.holdNonStreamContaining &&
+      JSON.stringify(body.messages.at(-1)?.content ?? "").includes(scenario.holdNonStreamContaining)
+    ) {
+      const limit = setTimeout(() => res.status(504).end(), 15_000)
+      res.once("close", () => {
+        clearTimeout(limit)
+        if (!res.writableEnded) interrupted.add(body)
+      })
+      return
+    }
     if (scenario.kind === "stream-text") {
+      res.once("close", () => {
+        if (!res.writableEnded) interrupted.add(body)
+      })
       await writeMessagesSse(res, scenario.chunks, body.model, scenario.delayMs ?? 0)
       return
     }
@@ -453,7 +481,7 @@ export function createMockAnthropicServer(): MockAnthropicServer {
     messagesCalls.length = 0
     embeddingsCalls.length = 0
     oauthCalls.length = 0
-    messagesResolvers.length = 0
+    cancelMessageWaits()
   }
 
   // ── Control plane (E2E-only) ─────────────────────────────────────────────
@@ -479,7 +507,12 @@ export function createMockAnthropicServer(): MockAnthropicServer {
   // actually reached the model endpoint. See `redactMessagesHit`.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app.get("/__control/requests", (_req: any, res: any) => {
-    res.json({ count: messagesCalls.length, hits: messagesCalls.map(redactMessagesHit) })
+    const hits = messagesCalls.map((call) => {
+      const hit = redactMessagesHit(call)
+      if (interrupted.has(call)) hit.interrupted = true
+      return hit
+    })
+    res.json({ count: hits.length, hits })
   })
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   app.post("/__control/messages-scenario", (req: any, res: any) => {
@@ -494,22 +527,23 @@ export function createMockAnthropicServer(): MockAnthropicServer {
 
   return {
     async start(port = 0): Promise<void> {
-      await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
         // Loopback only: this fixture answers unauthenticated /v1/messages
         // calls, so it must never be reachable from the LAN.
-        server = app.listen(port, "127.0.0.1", () => {
-          const addr = server!.address()
+        const listener = app.listen(port, "127.0.0.1", (error?: Error) => {
+          if (error) return reject(error)
+          server = listener
+          const addr = listener.address()
           _port = typeof addr === "object" && addr ? addr.port : port
           resolve()
         })
       })
     },
     async stop(): Promise<void> {
-      if (!server) return
-      await new Promise<void>((resolve, reject) => {
-        server!.close((err) => (err ? reject(err) : resolve()))
-      })
+      cancelMessageWaits()
+      const listener = server
       server = null
+      if (listener) await closeHttpServer(listener)
     },
     get port() {
       return _port
@@ -532,22 +566,26 @@ export function createMockAnthropicServer(): MockAnthropicServer {
     waitForMessages(count, timeoutMs = 5_000) {
       if (messagesCalls.length >= count) return Promise.resolve(messagesCalls.slice(0, count))
       return new Promise<MessagesRequestPayload[]>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const i = messagesResolvers.findIndex((r) => r.count === count)
-          if (i !== -1) messagesResolvers.splice(i, 1)
-          reject(new Error(`waitForMessages(${count}) timed out after ${timeoutMs} ms`))
-        }, timeoutMs)
-        messagesResolvers.push({
+        const wait = {
           count,
-          resolve: () => {
+          finish(error?: Error) {
             clearTimeout(timer)
-            resolve(messagesCalls.slice(0, count))
+            messageWaits.delete(wait)
+            if (error) reject(error)
+            else resolve(messagesCalls.slice(0, count))
           },
-        })
+        }
+        const timer = setTimeout(() => {
+          wait.finish(new Error(`waitForMessages(${count}) timed out after ${timeoutMs} ms`))
+        }, timeoutMs)
+        messageWaits.add(wait)
       })
     },
     get messagesCalls() {
       return messagesCalls
+    },
+    requestInterrupted(request) {
+      return messagesCalls.includes(request) && interrupted.has(request)
     },
     get embeddingsCalls() {
       return embeddingsCalls

@@ -1,9 +1,10 @@
 import { defineConfig } from "@playwright/test"
+import { prioritySetup } from "./scripts/e2e/playwright-options"
 
 export default defineConfig({
   testDir: "./tests/bot-e2e",
   testMatch: "matrix-persistence.browser.mjs",
-  globalSetup: "./tests/bot-e2e/matrix-browser-setup.mjs",
+  globalSetup: [prioritySetup, "./tests/bot-e2e/matrix-browser-setup.mjs"],
   workers: 1,
   fullyParallel: false,
   retries: 0,

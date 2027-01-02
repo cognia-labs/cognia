@@ -8,13 +8,14 @@
  */
 
 import { expect, test, type Page, type WebSocketRoute } from "@/tests/e2e/fixtures/test"
-import type { TranscriptTimelineItem } from "@cognia/agent-config-types"
+import type { PendingApproval, TranscriptTimelineItem } from "@cognia/agent-config-types"
 import {
   createEmptyHostStateSession,
   hostStateDigest,
   type HostStateChannelState,
 } from "@cognia/agent-config-types/host-state"
 import { transcriptCapabilitiesV1 } from "@/lib/chat/transcript/source"
+import { needsInputHref } from "@/lib/companion/needs-input-link"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 
 import {
@@ -24,6 +25,9 @@ import {
 } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import { companionConfigSecureStorage, provisionMockCompanionConfig } from "./companion-fixture"
+
+// A service worker can forward the Host RPCs outside page.route on WebKit.
+test.use({ serviceWorkers: "block" })
 
 const SESSION_ID = "session-e2e-remote-control"
 const SESSION_TITLE = "Release incident response"
@@ -49,13 +53,17 @@ function mockV2BaseUrl(): string {
 
 async function installDesktopBoundaries(
   page: Page,
-  timeline?: TranscriptTimelineItem[]
+  {
+    timeline,
+    observedApprovals,
+  }: { timeline?: TranscriptTimelineItem[]; observedApprovals?: PendingApproval[] } = {}
 ): Promise<{
   calls: CapturedRpc[]
-  openRemoteSessions: () => Promise<void>
+  holdManifest: () => () => void
   sendEvent: (payload: Record<string, unknown>) => void
 }> {
   const calls: CapturedRpc[] = []
+  let manifestGate: Promise<void> | undefined
   let socket: WebSocketRoute | null = null
   let sequence = 0
   const baseUrl = mockV2BaseUrl()
@@ -79,6 +87,7 @@ async function installDesktopBoundaries(
     calls.push({ command, body })
 
     if (command === "host_feature_manifest") {
+      await manifestGate
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify(buildLocalHostFeatureManifest({ platform: "tauri" })),
@@ -154,6 +163,21 @@ async function installDesktopBoundaries(
       return
     }
 
+    if (command === "session_attach" && observedApprovals) {
+      await route.fulfill({
+        json: {
+          mode: "observe",
+          downgradeReason: "missing-capability",
+          eventPlane: "ready",
+          leaseTtlMs: 90_000,
+          renewIntervalMs: 30_000,
+          supportedActions: [],
+          pendingApprovals: observedApprovals,
+        },
+      })
+      return
+    }
+
     // Only the calls this test controls are answered here. An empty answer to
     // a read it does not know would crash the page that asked.
     if (/^(session|agent)_/.test(command)) {
@@ -166,16 +190,10 @@ async function installDesktopBoundaries(
 
   return {
     calls,
-    /**
-     * Open the page and wait for its Host. While the phone connects, an
-     * "unavailable" card stands in for the page, and a tap made before that is
-     * lost. The first sync pull goes out once the connection is up.
-     */
-    async openRemoteSessions() {
-      calls.length = 0
-      await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
-      await expect.poll(() => calls.some((call) => call.command === "sync_pull")).toBe(true)
-      await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
+    holdManifest() {
+      const manifest = Promise.withResolvers<void>()
+      manifestGate = manifest.promise
+      return manifest.resolve
     },
     sendEvent(payload) {
       if (!socket) throw new Error("the companion event WebSocket is not connected")
@@ -193,7 +211,12 @@ async function installDesktopBoundaries(
 
 test.describe("mobile — remote session control", () => {
   if (process.env.CHAT_PERF_BENCH === "1") {
-    test("@perf reads settled history while remote tokens stream", measureRemoteStream)
+    const benchmark = test.extend({ trace: "off", video: "off" })
+    benchmark(
+      "@perf reads settled history while remote tokens stream",
+      { tag: "@cdp" },
+      measureRemoteStream
+    )
   }
 
   async function measureRemoteStream({ page }: { page: Page }) {
@@ -221,22 +244,17 @@ test.describe("mobile — remote session control", () => {
       },
       collapsed: { exists: false, messageCount: 2, trailingCount: 0, mediaCount: 0 },
     }))
-    const desktop = await installDesktopBoundaries(page, timeline)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-remote-perf"
-    )
+    const desktop = await installDesktopBoundaries(page, { timeline })
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await page.goto("/onboarding")
     if (process.env.CHAT_PERF_SHELL !== "web") {
       await injectCapacitor(page, {
-        platform: "android",
         network: { connected: true, connectionType: "wifi" },
         secureStorage: companionConfigSecureStorage(companionConfig),
         persistSecureStorage: true,
       })
     }
-    await bootstrapCogniaMobile(page, "paired", { onboardingProgress })
-    await page.goto("/plugins", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", { onboardingProgress }, "/plugins")
     await waitForPluginRuntimeReady(page, 60_000)
     await page.waitForFunction(() => typeof window.__cogniaSaveCompanionConfig === "function")
     await page.evaluate(
@@ -250,7 +268,10 @@ test.describe("mobile — remote session control", () => {
       }
     )
     await setCogniaSettings(page, { mobileRuntimeMode: "paired", onboardingProgress })
-    await desktop.openRemoteSessions()
+    desktop.calls.length = 0
+    await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
+    await expect.poll(() => desktop.calls.some((call) => call.command === "sync_pull")).toBe(true)
+    await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
     await page.getByTestId(`remote-session-row-${SESSION_ID}`).click()
     const log = page.getByRole("log")
     // The virtualized transcript can open at its newest turn. Move to the
@@ -273,31 +294,35 @@ test.describe("mobile — remote session control", () => {
       })
     emit({ type: "message_start", message: { id: "perf-live" } })
     const cdp = await page.context().newCDPSession(page)
-    await cdp.send("Performance.enable")
-    const taskDuration = async () => {
-      const { metrics } = await cdp.send("Performance.getMetrics")
-      const metric = metrics.find((entry) => entry.name === "TaskDuration")
-      if (!metric) throw new Error("Chromium TaskDuration is unavailable")
-      return metric.value * 1000
-    }
     const samples: number[] = []
-    for (let sample = 0; sample < 11; sample++) {
-      const start = await taskDuration()
-      for (let token = 0; token < 100; token++) {
-        emit({ type: "content_block_delta", delta: { type: "text_delta", text: "x" } })
-        await new Promise((resolve) => setTimeout(resolve, 10))
+    try {
+      await cdp.send("Performance.enable")
+      const taskDuration = async () => {
+        const { metrics } = await cdp.send("Performance.getMetrics")
+        const metric = metrics.find((entry) => entry.name === "TaskDuration")
+        if (!metric) throw new Error("Chromium TaskDuration is unavailable")
+        return metric.value * 1000
       }
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-          )
-      )
-      const duration = (await taskDuration()) - start
-      if (sample > 0) samples.push(duration)
-      // Reading older content must not be interrupted by the arriving reply.
-      await expect(oldest).toBeInViewport()
-      expect(await log.evaluate((element) => element.scrollTop)).toBeLessThan(2)
+      for (let sample = 0; sample < 11; sample++) {
+        const start = await taskDuration()
+        for (let token = 0; token < 100; token++) {
+          emit({ type: "content_block_delta", delta: { type: "text_delta", text: "x" } })
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+            )
+        )
+        const duration = (await taskDuration()) - start
+        if (sample > 0) samples.push(duration)
+        // Reading older content must not be interrupted by the arriving reply.
+        await expect(oldest).toBeInViewport()
+        expect(await log.evaluate((element) => element.scrollTop)).toBeLessThan(2)
+      }
+    } finally {
+      await cdp.detach()
     }
     await log.evaluate((element) => {
       element.scrollTop = element.scrollHeight
@@ -315,30 +340,86 @@ test.describe("mobile — remote session control", () => {
       contentType: "application/json",
     })
     console.log("[remote-stream-perf]", JSON.stringify(snapshot))
-    await cdp.detach()
   }
 
-  test("attaches, controls a turn, resolves approval, and detaches", async ({ page }) => {
-    const desktop = await installDesktopBoundaries(page)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-remote-session"
-    )
+  async function openPairedPhone(page: Page, href: string, observedApprovals?: PendingApproval[]) {
+    const desktop = await installDesktopBoundaries(page, { observedApprovals })
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
 
     await page.goto("/onboarding")
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
       persistSecureStorage: true,
     })
     await bootstrapCogniaMobile(page, "paired", { onboardingProgress })
 
-    await desktop.openRemoteSessions()
+    desktop.calls.length = 0
+    const answer = desktop.holdManifest()
+    const sessions = page.getByTestId("remote-sessions-page")
+    const connecting = page.getByTestId("surface-unavailable")
+    try {
+      await page.goto(href, { waitUntil: "domcontentloaded" })
+      expect(await sessions.or(connecting).getAttribute("data-state")).toBe("connecting")
+      await expect
+        .poll(() => desktop.calls.some((call) => call.command === "host_feature_manifest"))
+        .toBe(true)
+      await expect(sessions).toHaveCount(0)
+    } finally {
+      answer()
+    }
+    await expect(sessions).toBeVisible()
+    return desktop
+  }
+
+  test("@critical a notification opens the linked approval read-only after a slow Host answers", async ({
+    page,
+  }) => {
+    const requestId = "approval-e2e-release"
+    const desktop = await openPairedPhone(page, needsInputHref(SESSION_ID, requestId), [
+      {
+        sessionId: SESSION_ID,
+        requestId: "approval-e2e-older",
+        toolUseID: "tool-use-e2e-older",
+        toolName: "Read",
+        input: {},
+      },
+      {
+        sessionId: SESSION_ID,
+        requestId,
+        toolUseID: "tool-use-e2e-release",
+        toolName: "Bash",
+        input: {},
+      },
+    ])
+    await expect(page.getByTestId("remote-session-detail")).toBeVisible()
+    await expect(page.getByTestId("remote-connection-pill")).toHaveAttribute(
+      "data-state",
+      "connected"
+    )
+    expect(desktop.calls.filter((call) => call.command === "session_attach")).toMatchObject([
+      { body: { sessionId: SESSION_ID } },
+    ])
+    const card = page.getByTestId("remote-approval-card")
+    await expect(card.getByTestId("remote-approval-linked")).toBeVisible()
+    await expect(card).toContainText("Allow Bash?")
+    await expect(card.getByTestId("remote-approval-waiting-behind")).toHaveText(
+      "1 more request is waiting"
+    )
+    await expect(page.getByTestId("remote-observe-only")).toContainText("remote control is off")
+    await expect(page.getByTestId("remote-composer-input")).toHaveCount(0)
+    await expect(page.getByTestId("decision-allow")).toHaveCount(0)
+    await expect(page.getByTestId("decision-deny")).toHaveCount(0)
+    expect(desktop.calls.filter((call) => call.command === "agent_resolve_permission")).toEqual([])
+  })
+
+  test("@critical attaches, controls a turn, resolves approval, and detaches", async ({ page }) => {
+    const desktop = await openPairedPhone(page, "/remote-sessions")
     const sessionRow = page.getByTestId(`remote-session-row-${SESSION_ID}`)
     await expect(sessionRow).toContainText(SESSION_TITLE)
     await sessionRow.click()
 
+    await expect.poll(() => desktop.calls.some((call) => call.command === "sync_pull")).toBe(true)
     await expect(page.getByTestId("remote-session-detail")).toBeVisible()
     await expect
       .poll(() =>

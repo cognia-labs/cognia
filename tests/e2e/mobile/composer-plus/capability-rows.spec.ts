@@ -9,8 +9,10 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../../helpers/db-reset"
-import { injectCapacitor } from "../../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile, setCogniaSettings } from "../../helpers/db-reset"
+import { touchTargetSize } from "../../helpers/gestures"
+import { seedSkill } from "../../helpers/seed-workflow"
+import { createMockAnthropicServer } from "../../mocks/anthropic/server"
 
 // `resolveWebAccess` gates the row's `preSearch` on the master switch AND a
 // configured provider — seed both.
@@ -19,25 +21,6 @@ const TAVILY_PROVIDER = {
   searchProviders: { tavily: { providerId: "tavily", enabled: true, apiKey: "e2e-key" } },
 }
 
-/**
- * ADR-0122: the onboarding gate routes a session-less account into the
- * first-run flow, so the `+` sheet is unreachable until a settled record says
- * the device has already been through it.
- */
-const ONBOARDED = {
-  mobileRuntimeMode: "standalone",
-  onboardingProgress: {
-    version: 2,
-    path: "completed",
-    completedAt: "2026-01-01T00:00:00.000Z",
-  },
-}
-
-/**
- * Navigate in and open the sheet. Extra settings must be seeded BEFORE this —
- * after `resetCogniaDb` the post-reload settings write hits a locked account
- * cipher, so the only safe window is the same boot the reset ran on.
- */
 async function openPlusSheet(page: Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" })
   await page.getByTestId("composer-plus-toggle").click()
@@ -46,12 +29,7 @@ async function openPlusSheet(page: Page) {
 
 test.describe("mobile composer plus — capability rows", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    // `resetCogniaDb` clears `mobileRuntimeMode`, which parks the app on the
-    // mode chooser — seed it like the other mobile specs do.
-    await setCogniaSettings(page, ONBOARDED)
+    await bootstrapStandaloneMobile(page)
   })
 
   test("injected rows are touch-sized menu items and the web row toggles", async ({ page }) => {
@@ -66,11 +44,15 @@ test.describe("mobile composer plus — capability rows", () => {
     await expect(webRow).toBeVisible()
     await expect(skillRow).toBeVisible()
     await expect(skillRow).toHaveRole("menuitem")
+    await expect(planRow).toBeVisible()
 
-    const [webBox, planBox] = await Promise.all([webRow.boundingBox(), planRow.boundingBox()])
-    // 44px touch floor, and the same full-width span as a PlusRow.
-    expect(webBox?.height ?? 0).toBeGreaterThanOrEqual(44)
-    expect(Math.abs((webBox?.width ?? 0) - (planBox?.width ?? 0))).toBeLessThanOrEqual(1)
+    const [webBox, skillBox, planBox] = await Promise.all(
+      [webRow, skillRow, planRow].map((row) => row.evaluate(touchTargetSize))
+    )
+    for (const box of [webBox, skillBox]) {
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(Math.abs(box.width - planBox.width)).toBeLessThanOrEqual(1)
+    }
 
     // Drill-down affordance, same as the sheet's submenu rows.
     await expect(skillRow.locator("svg.lucide-chevron-right")).toBeVisible()
@@ -81,6 +63,51 @@ test.describe("mobile composer plus — capability rows", () => {
     await webRow.click()
     await expect(webRow).toHaveAttribute("aria-checked", "true")
     await expect(webRow.locator(".bg-primary")).toBeVisible()
+  })
+
+  test("applies a skill picked in the sheet to the welcome message", async ({ page }) => {
+    const server = createMockAnthropicServer()
+    await server.start()
+    try {
+      const name = "Phone release checklist"
+      const body = "Check release evidence from the phone before signing off."
+      await setCogniaSettings(page, {
+        defaultProvider: "anthropic",
+        providerSettings: {
+          anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL: `${server.baseUrl}/v1` },
+        },
+      })
+      await seedSkill(page, { name, body })
+      await openPlusSheet(page)
+      const sheet = page.getByTestId("composer-plus-menu")
+      await sheet.getByTestId("composer-skill-trigger").click()
+      const item = sheet.getByRole("option", { name, exact: true })
+      await item.click()
+      await expect(item).toHaveAttribute("data-picked", "true")
+      await sheet.getByTestId("composer-plus-back").click()
+      await expect(sheet.getByTestId("composer-plus-root")).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(sheet).toBeHidden()
+
+      const composer = page
+        .getByTestId("welcome-composer")
+        .getByRole("textbox", { name: /message/i })
+      const prompt = "Review this release from my phone"
+      await composer.fill(prompt)
+      await composer.press("Enter")
+      await expect(
+        page.getByRole("log").getByText(`[mock-anthropic-echo] ${prompt}`, { exact: true })
+      ).toBeVisible()
+      const requests = server.messagesCalls.filter(
+        (call) =>
+          call.stream && JSON.stringify(call.messages.at(-1)?.content ?? "").includes(prompt)
+      )
+      expect(requests.map((call) => JSON.stringify(call.system ?? "").includes(body))).toEqual([
+        true,
+      ])
+    } finally {
+      await server.stop()
+    }
   })
 
   test("a web row that cannot search yet says why and leads to its setting", async ({ page }) => {

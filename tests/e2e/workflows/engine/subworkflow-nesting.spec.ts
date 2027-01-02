@@ -1,20 +1,12 @@
-/**
- * E2E: `flow.subworkflow` actually runs a nested child workflow.
- *
- * The existing `nodes/flow/subworkflow.spec.ts` seeds a node pointing at a
- * placeholder id and only checks the node renders — it never runs a real child.
- * Here we publish a real child workflow, seed a parent that invokes it by id, run
- * the parent, and assert BOTH run rows land: the parent succeeds AND a separate
- * child run row exists and succeeded, with the parent's subworkflow step output
- * referencing the child's runId. That proves the nesting plumbing
- * (`lib/workflow/nodes/built-ins.ts:2390` → `runWorkflow`) actually executes the
- * child rather than no-op'ing. Runs in the chromium PR CI job (no AI creds).
- */
-
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
-import { seedRawWorkflow } from "../../helpers/seed-workflow"
-import { publishWorkflow, readLatestRun, readRuns } from "../../helpers/workflow-spec-helpers"
+import { openWorkflowEditor, seedRawWorkflow } from "../../helpers/seed-workflow"
+import {
+  assertLatestRunStatus,
+  prepareWorkflowPage,
+  publishWorkflow,
+  readRuns,
+  readStepOutput,
+} from "../../helpers/workflow-spec-helpers"
 
 function childGraph() {
   return {
@@ -63,10 +55,7 @@ function parentGraph(childId: string) {
 }
 
 test.describe("workflow engine — subworkflow nesting", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("running a parent executes the nested child and lands both run rows", async ({ page }) => {
     const childId = await seedRawWorkflow(page, childGraph())
@@ -74,30 +63,20 @@ test.describe("workflow engine — subworkflow nesting", () => {
     await publishWorkflow(page, childId)
     const parentId = await seedRawWorkflow(page, parentGraph(childId))
 
-    await page.goto(`/workflows/editor?id=${parentId}`)
+    await openWorkflowEditor(page, parentId)
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
     await page.getByTestId("workflow-run").click()
 
-    // Parent run succeeds.
-    await expect
-      .poll(async () => (await readLatestRun(page, parentId))?.status, { timeout: 30_000 })
-      .toBe("succeeded")
-
-    // A separate child run row landed and succeeded.
-    await expect
-      .poll(async () => (await readRuns(page, childId)).map((r) => r.status), { timeout: 30_000 })
-      .toContain("succeeded")
-
-    // The parent's subworkflow step output references the actual child run id.
-    const childRuns = await readRuns(page, childId)
-    expect(childRuns).toHaveLength(1)
-    const childRunId = childRuns[0].id
-
-    const parentRun = await readLatestRun(page, parentId)
-    const subEvent = (parentRun?.events ?? []).find(
-      (e) => e.type === "step_completed" && e.stepId === "n_sub"
-    )
-    const output = (subEvent?.payload as { output?: { runId?: string } } | undefined)?.output
-    expect(output?.runId).toBe(childRunId)
+    await assertLatestRunStatus(page, parentId)
+    await assertLatestRunStatus(page, childId)
+    const children = await readRuns(page, childId)
+    expect(children).toHaveLength(1)
+    const result = { variable: "fromChild", value: "child-ran" }
+    expect(await readStepOutput(page, childId, "n_child_set")).toEqual(result)
+    expect(await readStepOutput(page, parentId, "n_sub")).toMatchObject({
+      runId: children[0].id,
+      status: "succeeded",
+      output: result,
+    })
   })
 })

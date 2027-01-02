@@ -131,13 +131,16 @@ jobs:
         # its profile is enabled too; `build caddy` still builds only caddy.
         run: docker compose --profile server --profile tls build caddy
       - name: Up + wait
+        timeout-minutes: 8
         working-directory: deploy/compose
         # These entry services pull in signaling and the Anthropic fixture.
         # server + tls suffice; the sample needs no secondary Hosts or IdP.
-        run: docker compose --profile server --profile tls up -d --wait cognia-server caddy
+        run: docker compose --profile server --profile tls up -d --wait --wait-timeout 300 cognia-server caddy
       - name: Install Playwright Chromium
+        timeout-minutes: 12
         run: pnpm exec playwright install --with-deps chromium
       - name: Run dual-host Web Headless project
+        timeout-minutes: 10
         working-directory: deploy/compose
         run: |
           set -euo pipefail
@@ -159,10 +162,12 @@ jobs:
             .cache/test-results/dual-host/
           retention-days: 14
       - name: Logs on failure
+        timeout-minutes: 3
         if: failure()
         working-directory: deploy/compose
         run: docker compose --profile server --profile tls logs --no-color
       - name: Down
+        timeout-minutes: 5
         if: always()
         working-directory: deploy/compose
         run: docker compose --profile server --profile tls down -v

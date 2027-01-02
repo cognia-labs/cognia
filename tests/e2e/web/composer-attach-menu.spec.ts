@@ -8,7 +8,7 @@
  * tooltip on the disabled row, and the same layout in a compact viewport.
  */
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
+import { expect, test, type Locator } from "@/tests/e2e/fixtures/test"
 import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 
 // `resolveWebAccess` gates the row's `preSearch` on the master switch AND a
@@ -31,6 +31,15 @@ const ONBOARDED = {
   },
 }
 
+async function expectMatchingRows(webRow: Locator, planRow: Locator) {
+  await expect(webRow).toBeVisible()
+  await expect(planRow).toBeVisible()
+  const [web, plan] = await Promise.all([webRow.boundingBox(), planRow.boundingBox()])
+  expect(web).not.toBeNull()
+  expect(plan).not.toBeNull()
+  expect(Math.abs(web!.width - plan!.width)).toBeLessThanOrEqual(1)
+}
+
 test.describe("web — composer attach menu capability rows", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/")
@@ -47,7 +56,15 @@ test.describe("web — composer attach menu capability rows", () => {
     })
     const overlay = box.getByText("Drop files or folders to attach", { exact: true }).locator("..")
     await expect(overlay).toHaveCSS("position", "absolute")
-    const before = await box.boundingBox()
+    await expect(box).toBeVisible()
+    const layout = () =>
+      box.evaluate((element: HTMLElement) => ({
+        left: element.offsetLeft,
+        top: element.offsetTop,
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+      }))
+    const before = await layout()
     const files = await page.evaluateHandle(() => {
       const data = new DataTransfer()
       data.items.add(new File(["sample"], "sample.txt", { type: "text/plain" }))
@@ -55,9 +72,24 @@ test.describe("web — composer attach menu capability rows", () => {
     })
     await box.dispatchEvent("dragenter", { dataTransfer: files })
     await expect(overlay).toHaveAttribute("aria-hidden", "false")
-    expect(await box.boundingBox()).toEqual(before)
+    await expect(overlay).toHaveCSS("opacity", "1")
+    expect(await layout()).toEqual(before)
+    expect(
+      await overlay.evaluate((target: HTMLElement) => {
+        const composer = target.closest("[data-composer-layout]")!
+        return {
+          parent: target.offsetParent === composer,
+          left: target.offsetLeft,
+          top: target.offsetTop,
+          uncoveredWidth: composer.clientWidth - target.offsetWidth,
+          uncoveredHeight: composer.clientHeight - target.offsetHeight,
+        }
+      })
+    ).toEqual({ parent: true, left: 0, top: 0, uncoveredWidth: 0, uncoveredHeight: 0 })
     await box.dispatchEvent("dragleave", { dataTransfer: files })
     await expect(overlay).toHaveAttribute("aria-hidden", "true")
+    await expect(overlay).toHaveCSS("opacity", "0")
+    expect(await layout()).toEqual(before)
   })
 
   test("capability entries render as full-width menu rows and the web row toggles", async ({
@@ -71,12 +103,8 @@ test.describe("web — composer attach menu capability rows", () => {
     // A menu's own entry is the yardstick: the injected rows must match its
     // width and body size, not read as a chip strip.
     const planRow = page.getByRole("button", { name: "Plan mode" })
-    await expect(webRow).toBeVisible()
     await expect(skillRow).toBeVisible()
-    await expect(planRow).toBeVisible()
-
-    const [webBox, planBox] = await Promise.all([webRow.boundingBox(), planRow.boundingBox()])
-    expect(Math.abs((webBox?.width ?? 0) - (planBox?.width ?? 0))).toBeLessThanOrEqual(1)
+    await expectMatchingRows(webRow, planRow)
     const [webFont, planFont] = await Promise.all([
       webRow.evaluate((el) => getComputedStyle(el).fontSize),
       planRow.evaluate((el) => getComputedStyle(el).fontSize),
@@ -123,9 +151,6 @@ test.describe("web — composer attach menu capability rows", () => {
 
     const webRow = page.getByRole("button", { name: "Toggle web search" })
     const planRow = page.getByRole("button", { name: "Plan mode" })
-    await expect(webRow).toBeVisible()
-
-    const [webBox, planBox] = await Promise.all([webRow.boundingBox(), planRow.boundingBox()])
-    expect(Math.abs((webBox?.width ?? 0) - (planBox?.width ?? 0))).toBeLessThanOrEqual(1)
+    await expectMatchingRows(webRow, planRow)
   })
 })

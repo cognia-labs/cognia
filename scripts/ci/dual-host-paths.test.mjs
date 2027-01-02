@@ -29,6 +29,7 @@ test("runtime, companion crates, contracts and harness inputs select the lane", 
     "scripts/ci/dual-host-paths.mjs",
     "scripts/ci/compose-pair.mjs",
     "playwright.dual-host.config.ts",
+    "scripts/e2e/playwright-options.ts",
     "tests/e2e/mocks/anthropic/server.ts",
     "lib/dev/expose-test-globals.tsx",
     "integrations/cognia-services.json",
@@ -110,8 +111,8 @@ test("workflow always reports its required status and uses the slim minimal stac
   assert.equal(workflow.on.push?.paths, undefined)
   const lane = workflow.jobs.lane
   assert.equal(lane["timeout-minutes"], 180)
-  const runtime = lane.steps.findIndex(
-    (step) => step.uses === "crazy-max/ghaction-github-runtime@v3"
+  const runtime = lane.steps.findIndex((step) =>
+    /^crazy-max\/ghaction-github-runtime@[0-9a-f]{40}$/.test(step.uses ?? "")
   )
   const build = lane.steps.findIndex((step) => step.name === "Build cognia-server (runtime-slim)")
   assert.ok(runtime >= 0 && runtime < build, "raw Buildx has the Actions cache runtime")
@@ -121,7 +122,10 @@ test("workflow always reports its required status and uses the slim minimal stac
   assert.match(runs, /--cache-from "type=registry,ref=ghcr.io/)
   assert.match(runs, /--cache-from type=gha,scope=dual-host/)
   assert.match(runs, /--cache-to type=gha,scope=dual-host,mode=max/)
-  assert.match(runs, /--profile server --profile tls up -d --wait cognia-server caddy/)
+  assert.match(
+    runs,
+    /--profile server --profile tls up -d --wait --wait-timeout 300 cognia-server caddy/
+  )
   // caddy depends on cognia-server: building it with only `tls` is an invalid project.
   assert.match(runs, /--profile server --profile tls build caddy/)
   assert.match(runs, /test:e2e:dual-host:web-headless/)
@@ -147,8 +151,19 @@ test("workflow always reports its required status and uses the slim minimal stac
   const desktopWorkflow = parse(
     readFileSync(new URL("../../.github/workflows/test.yml", import.meta.url), "utf8")
   )
-  const desktopSteps = desktopWorkflow.jobs["e2e-tauri"].steps
+  const desktop = desktopWorkflow.jobs["e2e-tauri"]
+  assert.match(desktop.if, /impacts\)\.desktopE2e/)
+  assert.match(desktop.if, /'schedule'.*'workflow_dispatch'/)
+  const desktopSteps = desktop.steps
+  const desktopBuild = desktopSteps.findIndex(
+    (step) => step.run === "pnpm tauri build --debug --no-bundle"
+  )
   const existing = desktopSteps.findIndex((step) => step.name === "Run Playwright tauri project")
   const parity = desktopSteps.findIndex((step) => step.run === "pnpm test:e2e:dual-host:desktop")
-  assert.ok(existing >= 0 && parity > existing)
+  assert.ok(desktopBuild >= 0 && existing > desktopBuild && parity > existing)
+  assert.equal(desktop.env.NEXT_PUBLIC_E2E, "1")
+  assert.equal(desktop.env.PLAYWRIGHT_TAURI_ALLOW_WINDOW, "1")
+  assert.ok(!desktopSteps.some((step) => step.run?.includes("playwright install")))
+  assert.equal(desktopSteps[existing].env.PLAYWRIGHT_NO_SERVER, "1")
+  assert.equal(desktopSteps[existing].env.PLAYWRIGHT_TAURI, "1")
 })

@@ -5,12 +5,14 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { ensureAppMounted, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { completedOnboarding, ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
+import { createActiveWorkspace } from "../helpers/web-workbench"
 
 test.describe("web — Codex-inspired workflow entry", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await ensureAppMounted(page)
+  test("@smoke @critical browser chat persists selected project execution and exposes workflow controls", async ({
+    page,
+  }) => {
+    await ensureAppMounted(page, { onboarding: "completed" })
     const mockBaseUrl = process.env.E2E_ANTHROPIC_BASE_URL
     if (!mockBaseUrl) throw new Error("Anthropic mock must be started by global setup")
     await setCogniaSettings(page, {
@@ -22,40 +24,10 @@ test.describe("web — Codex-inspired workflow entry", () => {
           baseURL: `${mockBaseUrl.replace(/\/$/, "")}/v1`,
         },
       },
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-01-01T00:00:00.000Z",
-      },
+      ...completedOnboarding,
     })
-    await page.goto("about:blank")
-    await page.goto("/", { waitUntil: "domcontentloaded" })
-    await waitForTestGlobals(page, 30_000)
-  })
 
-  test("@smoke @critical browser chat persists selected project execution and exposes workflow controls", async ({
-    page,
-  }) => {
-    await page.getByRole("button", { name: /^Active workspace:/ }).click()
-    await page.getByTestId("workspace-switcher-manage").click()
-
-    const workspaces = page.getByRole("dialog", { name: "Workspaces" })
-    await expect(workspaces).toBeVisible()
-    await workspaces.getByTestId("workspace-new").click()
-    await workspaces.getByRole("textbox", { name: "Name", exact: true }).fill("Workflow E2E")
-    await workspaces.getByPlaceholder("Type an absolute path…").fill("/tmp/cognia-workflow-e2e")
-    await workspaces.getByRole("button", { name: "Add folder" }).click()
-    const saveWorkspace = workspaces.getByTestId("workspace-save")
-    await saveWorkspace.scrollIntoViewIfNeeded()
-    await saveWorkspace.click()
-    await expect(page.getByText("Workspace created")).toBeVisible()
-
-    const setActive = workspaces.getByRole("button", { name: "Set active" })
-    if (await setActive.isVisible()) {
-      await setActive.scrollIntoViewIfNeeded()
-      await setActive.click()
-    }
-    await page.keyboard.press("Escape")
+    const projectId = await createActiveWorkspace(page, "Workflow E2E", "/tmp/cognia-workflow-e2e")
 
     // The native File → New Conversation item is covered by the Tauri smoke path.
     // Web Playwright exercises the same startNewSession contract through the
@@ -67,10 +39,20 @@ test.describe("web — Codex-inspired workflow entry", () => {
     await page.getByRole("button", { name: "Worktree", exact: true }).click()
     await page.getByTestId("ctxbar-worktree-off").click()
     await page.keyboard.press("Escape")
-    await composer.fill("Check this workspace")
-    await composer.press("Enter")
+    const prompt = "Check this workspace"
+    const endpoint = new URL("/v1/messages", mockBaseUrl).href
+    await composer.fill(prompt)
+    const [response] = await Promise.all([
+      page.waitForResponse((reply) => {
+        if (reply.url().split("?", 1)[0] !== endpoint) return false
+        const request = reply.request()
+        return request.method() === "POST" && !!request.postData()?.includes(prompt)
+      }),
+      composer.press("Enter"),
+    ])
+    expect(response.status()).toBe(200)
     await expect(
-      page.getByRole("log").getByText("[mock-anthropic-echo] Check this workspace", { exact: true })
+      page.getByRole("log").getByText(`[mock-anthropic-echo] ${prompt}`, { exact: true })
     ).toBeVisible()
 
     await expect
@@ -84,10 +66,10 @@ test.describe("web — Codex-inspired workflow entry", () => {
         )
       })
       .toMatchObject({
-        projectId: expect.any(String),
+        projectId,
         executionContext: {
           location: "local",
-          projectId: expect.any(String),
+          projectId,
           projectRoot: "/tmp/cognia-workflow-e2e",
           taskWorkspace: { workspaceKey: expect.any(String) },
         },

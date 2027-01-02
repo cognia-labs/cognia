@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { expect, test as base, type Page } from "@/tests/e2e/fixtures/test"
 
 import { startExternalServiceFixture } from "../fixtures/external-service-site/server"
 import { seedRawWorkflow } from "../helpers/seed-workflow"
@@ -12,12 +12,20 @@ import { startDesktopBrowser } from "./desktop-browser"
 const SITE = "http://fixture.example"
 const NAME = "Fixture shop"
 
+const test = base.extend<{ siteOrigin: string }>({
+  siteOrigin: async ({}, provide) => {
+    const fixture = await startExternalServiceFixture({ persistentLogin: true })
+    try {
+      await provide(fixture.origin)
+    } finally {
+      await fixture.close()
+    }
+  },
+})
+
 test.use({ serviceWorkers: "block" })
 // Starting the desktop shell, a real sign-in and two workflow runs.
 test.setTimeout(180_000)
-
-// playwright.external-services.config.ts runs this folder without an app.
-test.skip(({ baseURL }) => !baseURL, "needs the app")
 
 /** A new desktop profile, past its first-run screens. */
 async function openDesktop(page: Page): Promise<void> {
@@ -65,11 +73,11 @@ function seedRead(page: Page): Promise<string> {
   })
 }
 
-test("connects a website, reads it signed in, pauses, survives a restart and removes it", async ({
+test("connects a website, reads it signed in, pauses, survives a browser runtime restart and removes it", async ({
   page,
+  siteOrigin,
 }) => {
-  const fixture = await startExternalServiceFixture({ persistentLogin: true })
-  const desktop = await startDesktopBrowser({ "fixture.example": fixture.origin })
+  const desktop = await startDesktopBrowser({ "fixture.example": siteOrigin })
   try {
     await desktop.install(page)
     await openDesktop(page)
@@ -125,6 +133,7 @@ test("connects a website, reads it signed in, pauses, survives a restart and rem
       await confirm.click()
       await expect(window).toBeHidden()
       await expect(websites.getByText("Ready", { exact: true })).toBeVisible()
+      expect(desktop.events).toContain("pages.changed")
       expect(desktop.events).not.toContain("credential.submitted")
     })
 
@@ -137,10 +146,11 @@ test("connects a website, reads it signed in, pauses, survives a restart and rem
       })
     })
 
-    await test.step("a paused website is not used, also after a restart", async () => {
+    await test.step("a paused website stays paused through a browser runtime restart", async () => {
       await openWebsites(page)
       await websites.getByRole("button", { name: "Pause" }).click()
       await expect(websites.getByText("Paused", { exact: true })).toBeVisible()
+      await desktop.restart(page)
       await page.reload({ waitUntil: "domcontentloaded" })
       await expect(websites.getByText("Paused", { exact: true })).toBeVisible()
       const id = await seedRead(page)
@@ -165,10 +175,10 @@ test("connects a website, reads it signed in, pauses, survives a restart and rem
       // The page behind an open dialog is hidden too.
       await expect(dialog).toBeHidden()
       await expect(websites).toBeHidden()
-      expect(await desktop.profiles()).toEqual([])
+      await expect.poll(desktop.profiles).toEqual([])
+      expect(desktop.events).not.toContain("credential.submitted")
     })
   } finally {
     await desktop.close()
-    await fixture.close()
   }
 })

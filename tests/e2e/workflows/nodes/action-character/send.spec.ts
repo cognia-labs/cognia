@@ -5,19 +5,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.character.send — editor persistence", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded character send renders + characterId + content fields render; node survives reload", async ({
     page,
@@ -27,6 +24,8 @@ test.describe("workflow node — action.character.send — editor persistence", 
     await openNodeInspector(page, "action.character.send")
     await expect(page.locator("#ins-characterId, [data-field=characterId]").first()).toBeVisible()
     await expect(page.locator("#ins-content, [data-field=content]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "action.character.send")
+    await expectNodeEditSurvivesReload(page, wfId, "action.character.send", {
+      fields: { content: "Review the current workflow draft" },
+    })
   })
 })

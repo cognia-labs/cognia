@@ -1,11 +1,13 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { installCollabScenario, GUEST_ID, type CollabScenario } from "../helpers/shared-chat"
 import {
-  resetCogniaDb,
-  waitForTestGlobals,
-  setCogniaSettings,
-  readDexieRows,
-} from "../helpers/db-reset"
+  installCollabScenario,
+  seedGuestRequests,
+  GUEST_ID,
+  ORG_ID,
+  USER_ID,
+  type CollabScenario,
+} from "../helpers/shared-chat"
+import { bootstrapStandaloneWebChat, readDexieRows, waitForTestGlobals } from "../helpers/db-reset"
 import { reloadIntoConversation } from "../helpers/reopen-conversation"
 
 // Keep the mock collaboration transport owned by Playwright: the production
@@ -13,24 +15,7 @@ import { reloadIntoConversation } from "../helpers/reopen-conversation"
 test.use({ serviceWorkers: "block" })
 
 async function configureStandaloneChat(page: Page) {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page, 30_000)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
-    defaultProvider: "anthropic",
-    providerSettings: {
-      anthropic: {
-        enabled: true,
-        apiKey: "test-e2e-key",
-        baseURL: `${process.env.E2E_ANTHROPIC_BASE_URL}/v1`,
-      },
-    },
-  })
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
+  await bootstrapStandaloneWebChat(page)
   await openPrivateConversation(page)
 }
 
@@ -40,33 +25,67 @@ async function configureStandaloneChat(page: Page) {
  * under its title-bar button otherwise.
  */
 async function openTaskSummary(page: Page) {
-  const summary = page.getByRole("button", { name: /^Task summary/ }).first()
-  if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click()
-  await expect(page.getByTestId("summary-row-sharing")).toBeVisible()
+  const row = page.getByTestId("summary-row-sharing")
+  const collapsed = page.getByRole("button", { name: /^Task summary/, expanded: false }).first()
+  await expect(row.or(collapsed).first()).toBeVisible()
+  if (!(await row.isVisible())) await collapsed.click()
+  await expect(row).toBeVisible()
 }
 
-async function openPrivateConversation(page: Page) {
+async function reopenImportedHistory(page: Page) {
+  const prompt = "Private history before sharing"
+  await reloadIntoConversation(page, prompt)
+  await waitForTestGlobals(page, 30_000, true)
+  const log = page.getByRole("log")
+  await expect(log.getByText(prompt, { exact: true })).toBeVisible()
+  await expect(log.getByText(`[mock-anthropic-echo] ${prompt}`, { exact: true })).toBeVisible()
+  await openTaskSummary(page)
+}
+
+async function openPrivateConversation(page: Page, prompt = "Private history before sharing") {
   await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   const composer = page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })
   await expect(composer).toBeVisible()
-  await composer.fill("Private history before sharing")
+  await composer.fill(prompt)
   await composer.press("Enter")
   await expect(
-    page.getByText(/mock-anthropic-echo.*Private history before sharing/i).first()
+    page.getByRole("log").getByText(`[mock-anthropic-echo] ${prompt}`, { exact: true })
   ).toBeVisible({ timeout: 30_000 })
-  await openTaskSummary(page)
   // Wait for the durable assistant snapshot before importing the conversation.
   await expect(page.getByRole("button", { name: "Send", exact: true }).first()).toBeVisible()
+  await openTaskSummary(page)
 }
 
-async function selectFullHistory(page: Page) {
+async function openSharingOptions(page: Page) {
   await page.getByRole("button", { name: "Open private conversation controls" }).click()
   const dialog = page.getByRole("dialog", { name: "Private conversation", exact: true })
   await expect(dialog.getByRole("radio", { name: "Share from now on" })).toBeChecked()
   await expect(dialog.getByRole("button", { name: /convert and share/i })).toHaveCount(0)
+  return dialog
+}
+
+async function selectFullHistory(page: Page) {
+  const dialog = await openSharingOptions(page)
   const fullHistory = dialog.getByRole("radio", { name: "Share the full history" })
   await fullHistory.click()
   await expect(fullHistory).toBeChecked()
+}
+
+async function createGuestInvitation(page: Page, scenario: CollabScenario) {
+  await page.getByRole("checkbox", { name: "External guest" }).check()
+  await page.getByRole("button", { name: "Create invite", exact: true }).click()
+  const copy = page.getByRole("button", { name: "Copy one-time invite token" })
+  await expect(copy).toBeVisible()
+  expect(scenario.invites).toMatchObject([
+    {
+      sessionId: "shared-e2e",
+      status: "pending",
+      createdByUserId: USER_ID,
+      role: "member",
+      guest: true,
+    },
+  ])
+  return copy
 }
 
 /** Asks for the review, which is what shows the history that would go. */
@@ -102,6 +121,55 @@ test.describe("web — shared AI chat", () => {
     }
   })
 
+  test("@critical Share from now on keeps earlier messages private after reopening", async ({
+    page,
+  }) => {
+    const dialog = await openSharingOptions(page)
+    await dialog.getByRole("button", { name: "Start shared conversation", exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await openTaskSummary(page)
+    await expect(
+      page.getByRole("button", { name: "Open shared conversation controls" })
+    ).toBeVisible()
+    expect(scenario.session).toMatchObject({ status: "active" })
+    expect(
+      scenario.requests.filter(
+        (item) => item.method === "POST" && item.pathname.endsWith("/chat-sessions")
+      )
+    ).toMatchObject([{ body: { importing: false } }])
+    expect(scenario.events).toHaveLength(0)
+    const earlier = "Private history before sharing"
+    const later = "Only this message belongs to the new room"
+    const log = page.getByRole("log")
+    await expect(log.getByText(earlier, { exact: true })).toHaveCount(0)
+    const composer = page.getByRole("textbox", { name: /message/i }).first()
+    await composer.fill(later)
+    await composer.press("Enter")
+    await expect(log.getByText(later, { exact: true })).toBeVisible()
+    await expect
+      .poll(() => scenario.events.filter((event) => event.kind === "message.created"))
+      .toMatchObject([
+        {
+          sessionId: "shared-e2e",
+          actor: { id: USER_ID },
+          payload: { role: "user", parts: [{ type: "text", text: later }] },
+        },
+      ])
+    const shared = await reloadIntoConversation(page, later)
+    await expect(log.getByText(later, { exact: true })).toBeVisible()
+    await expect(log.getByText(earlier, { exact: true })).toHaveCount(0)
+    const original = await reloadIntoConversation(page, earlier)
+    expect(original).not.toBe(shared)
+    await expect(log.getByText(earlier, { exact: true })).toBeVisible()
+    await expect(log.getByText(later, { exact: true })).toHaveCount(0)
+    await openTaskSummary(page)
+    await expect(
+      page.getByRole("button", { name: "Open private conversation controls" })
+    ).toBeVisible()
+    expect(scenario.requests.filter((item) => item.pathname.endsWith("/import"))).toHaveLength(0)
+    expect(scenario.events.filter((event) => event.kind === "message.created")).toHaveLength(1)
+  })
+
   test("@critical imports full history only after explicit confirmation", async ({ page }) => {
     const review = await reviewFullHistory(page)
     await expect(review.getByText(/2 messages and 0 attachments/i)).toBeVisible()
@@ -115,8 +183,7 @@ test.describe("web — shared AI chat", () => {
 
     // A reload lands on the welcome (ADR-0270 §1); reopen the shared
     // conversation through its link.
-    await reloadIntoConversation(page, "Private history before sharing")
-    await openTaskSummary(page)
+    await reopenImportedHistory(page)
     await expect(
       page.getByRole("button", { name: "Open shared conversation controls" })
     ).toBeVisible()
@@ -126,8 +193,8 @@ test.describe("web — shared AI chat", () => {
     page,
   }) => {
     await shareFullHistory(page)
-    await reloadIntoConversation(page, "Private history before sharing")
-    await openTaskSummary(page)
+    seedGuestRequests(scenario)
+    await reopenImportedHistory(page)
 
     await page.getByRole("button", { name: "Open shared conversation controls" }).click()
     await expect(page.getByText("External Reviewer")).toBeVisible()
@@ -139,18 +206,40 @@ test.describe("web — shared AI chat", () => {
 
     await page.getByRole("button", { name: "Approve", exact: true }).click()
     await expect(page.getByText("delete production artifact")).toHaveCount(0)
+    await expect(page.getByText("No pending approvals.", { exact: true })).toBeVisible()
+    expect(
+      scenario.requests.filter(
+        (request) => request.method === "PATCH" && request.pathname.includes("/approvals/")
+      )
+    ).toEqual([
+      {
+        method: "PATCH",
+        pathname: `/v1/orgs/${ORG_ID}/chat-sessions/shared-e2e/approvals/approval-e2e`,
+        body: { status: "approved", baseRevision: 1 },
+      },
+    ])
+    expect(scenario.approvals).toMatchObject([
+      {
+        id: "approval-e2e",
+        sessionId: "shared-e2e",
+        status: "approved",
+        resolvedByUserId: USER_ID,
+        revision: 2,
+      },
+    ])
 
-    await page.getByRole("checkbox", { name: "External guest" }).check()
-    await page.getByRole("button", { name: /create invite/i }).click()
-    await expect(page.getByRole("button", { name: "Copy one-time invite token" })).toBeVisible()
+    await createGuestInvitation(page, scenario)
 
     await page
       .getByRole("region", { name: "Members (2)" })
       .getByRole("button", { name: "Remove", exact: true })
       .click()
     const confirm = page.getByRole("alertdialog", { name: "Remove External Reviewer?" })
+    await expect(confirm).toBeVisible()
+    expect(scenario.members.map((member) => member.userId)).toEqual([USER_ID, GUEST_ID])
     await confirm.getByRole("button", { name: "Remove", exact: true }).click()
     await expect(page.getByText("External Reviewer")).toHaveCount(0)
+    expect(scenario.members.map((member) => member.userId)).toEqual([USER_ID])
   })
 })
 
@@ -195,19 +284,41 @@ test("@critical ordinary Send persists once and Request AI references that messa
 test("@critical a second participant joins by invitation and receives the first participant's messages", async ({
   page,
   browser,
+  baseURL,
 }) => {
   const scenario = await installCollabScenario(page)
-  await configureStandaloneChat(page)
-  await shareFullHistory(page)
   const otherContext = await browser.newContext({
-    baseURL: new URL(page.url()).origin,
+    baseURL,
     locale: "en-US",
     serviceWorkers: "block",
   })
   try {
     const other = await otherContext.newPage()
     await installCollabScenario(other, scenario, GUEST_ID)
-    await configureStandaloneChat(other)
+    await Promise.all([configureStandaloneChat(page), configureStandaloneChat(other)])
+    await shareFullHistory(page)
+    await page.getByRole("button", { name: "Open shared conversation controls" }).click()
+    const copy = await createGuestInvitation(page, scenario)
+    // Exercise manual transfer without touching the host clipboard.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException("Clipboard disabled", "NotAllowedError")
+          },
+        },
+      })
+    })
+    await copy.click()
+    const drawer = page.getByRole("dialog", { name: "Shared conversation", exact: true })
+    const field = drawer.getByRole("textbox", { name: "Invitation token" })
+    await expect(field).toBeVisible()
+    const token = await field.inputValue()
+    expect(token).toMatch(/^cit_.{28,}$/)
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+    expect(scenario.members.map((member) => member.userId)).toEqual([USER_ID])
     // ADR-0270 §5 moved the standalone invitation dialog to the command palette.
     await other.keyboard.press("Escape")
     await other.keyboard.press("ControlOrMeta+k")
@@ -215,8 +326,23 @@ test("@critical a second participant joins by invitation and receives the first 
     await search.getByRole("combobox").fill("join invitation")
     await search.getByText("Join a conversation by invitation", { exact: true }).click()
     const join = other.getByRole("dialog", { name: "Join shared conversation", exact: true })
-    await join.getByLabel("Invitation token").fill("invite-secret-visible-once")
+    await join.getByLabel("Invitation token").fill(token)
     await join.getByRole("button", { name: "Join shared conversation", exact: true }).click()
+    await expect(join).toBeHidden()
+    expect(
+      scenario.requests.filter((request) => request.pathname.endsWith("/chat-invites/accept"))
+    ).toEqual([
+      {
+        method: "POST",
+        pathname: `/v1/orgs/${ORG_ID}/chat-invites/accept`,
+        body: { token },
+      },
+    ])
+    expect(scenario.invites).toMatchObject([{ status: "accepted", acceptedByUserId: GUEST_ID }])
+    expect(scenario.members).toMatchObject([
+      { userId: USER_ID, role: "owner" },
+      { userId: GUEST_ID, role: "member", guest: true, sessionId: "shared-e2e" },
+    ])
     await openTaskSummary(other)
     await expect(
       other.getByRole("button", { name: "Open shared conversation controls" })
@@ -234,7 +360,7 @@ test("@critical a second participant joins by invitation and receives the first 
     expect(scenario.events.filter((event) => event.kind === "message.created")).toHaveLength(3)
 
     // Keep the shared tab open while viewing a different local conversation.
-    await openPrivateConversation(other)
+    await openPrivateConversation(other, "Private message in a different tab")
     await expect(
       other.getByRole("button", { name: "Open private conversation controls" })
     ).toBeVisible()
@@ -253,41 +379,28 @@ test("@critical a second participant joins by invitation and receives the first 
       .toBe(1)
     expect(scenario.events.filter((event) => event.kind === "message.created")).toHaveLength(4)
   } finally {
-    if (test.info().status !== test.info().expectedStatus) {
-      const other = otherContext.pages()[0]
-      const diagnostic = await other?.evaluate(async () => {
-        const databases = await indexedDB.databases()
-        return Promise.all(
-          databases
-            .filter((entry) => entry.name?.startsWith("cognia"))
-            .map(async (entry) => {
-              const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open(entry.name!)
-                request.onsuccess = () => resolve(request.result)
-                request.onerror = () => reject(request.error)
-              })
-              try {
-                const rows: Record<string, unknown> = { name: db.name }
-                for (const table of ["collabChatSyncStates", "sessions", "messages"]) {
-                  if (!db.objectStoreNames.contains(table)) continue
-                  rows[table] = await new Promise((resolve, reject) => {
-                    const request = db.transaction(table).objectStore(table).getAll()
-                    request.onsuccess = () => resolve(request.result)
-                    request.onerror = () => reject(request.error)
-                  })
-                }
-                return rows
-              } finally {
-                db.close()
-              }
-            })
-        )
-      })
-      await test.info().attach("shared-projection-state", {
-        body: JSON.stringify(diagnostic),
-        contentType: "application/json",
-      })
+    const other = otherContext.pages()[0]
+    try {
+      if (other && test.info().status !== test.info().expectedStatus) {
+        const tables = ["collabChatSyncStates", "sessions", "messages"]
+        const counts = Promise.all(
+          tables.map(
+            async (table) => [table, (await readDexieRows(other, { table })).length] as const
+          )
+        ).then(Object.fromEntries, () => "unavailable")
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve("timed out"), 1_500)
+        })
+        const rows = await Promise.race([counts, deadline])
+        clearTimeout(timer)
+        await test.info().attach("shared-projection-state", {
+          body: JSON.stringify({ rows, eventKinds: scenario.events.map((event) => event.kind) }),
+          contentType: "application/json",
+        })
+      }
+    } finally {
+      await otherContext.close()
     }
-    await otherContext.close()
   }
 })

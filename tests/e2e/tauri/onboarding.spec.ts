@@ -12,8 +12,13 @@
  * recommended screen's plan being built from that same live probe.
  */
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import { expect, test } from "./fixtures"
+import { gotoTauri } from "../helpers/tauri-page"
+import { configureTauriChat } from "../helpers/tauri-chat"
+import { resetCogniaDb } from "../helpers/db-reset"
+import { resetAnthropic, setAnthropicScenario } from "../helpers/anthropic-control"
+import { exerciseOnboardingHandoff } from "../helpers/onboarding-handoff"
+import { seedCharacter } from "../helpers/seed-workflow"
 
 test.describe("tauri — first-run onboarding", () => {
   test.beforeEach(async ({ page }) => {
@@ -21,7 +26,7 @@ test.describe("tauri — first-run onboarding", () => {
   })
 
   test("@critical routes a fresh install through welcome → scan", async ({ page }) => {
-    await page.goto("/", { waitUntil: "domcontentloaded" })
+    await gotoTauri(page, "/")
     await expect(page).toHaveURL(/\/onboarding/, { timeout: 30_000 })
     await expect(page.getByTestId("onboarding-welcome")).toBeVisible({ timeout: 30_000 })
 
@@ -39,8 +44,8 @@ test.describe("tauri — first-run onboarding", () => {
   })
 
   test("drops the provider step once credentials already work", async ({ page }) => {
-    await setCogniaSettings(page, { apiKey: "sk-ant-e2e" })
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+    await configureTauriChat(page)
+    await gotoTauri(page, "/onboarding")
     await expect(page.getByTestId("onboarding-welcome")).toBeVisible({ timeout: 30_000 })
     await page.getByTestId("onboarding-welcome-customise").click()
     await expect(page.getByTestId("onboarding-scan")).toBeVisible({ timeout: 25_000 })
@@ -52,8 +57,8 @@ test.describe("tauri — first-run onboarding", () => {
   })
 
   test("@critical the recommended path confirms before it writes anything", async ({ page }) => {
-    await setCogniaSettings(page, { apiKey: "sk-ant-e2e" })
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+    await configureTauriChat(page)
+    await gotoTauri(page, "/onboarding")
     await expect(page.getByTestId("onboarding-welcome")).toBeVisible({ timeout: 30_000 })
     await page.getByTestId("onboarding-welcome-cta").click()
 
@@ -66,8 +71,8 @@ test.describe("tauri — first-run onboarding", () => {
   })
 
   test("the recommended path runs the plan and hands over in place", async ({ page }) => {
-    await setCogniaSettings(page, { apiKey: "sk-ant-e2e" })
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+    await configureTauriChat(page)
+    await gotoTauri(page, "/onboarding")
     await page.getByTestId("onboarding-welcome-cta").click()
     await expect(page.getByTestId("onboarding-express-apply")).toBeEnabled({ timeout: 30_000 })
 
@@ -76,23 +81,26 @@ test.describe("tauri — first-run onboarding", () => {
     // The terminal step renders into the same screen rather than replacing it,
     // which is what makes this path two screens end to end.
     await expect(page.getByTestId("onboarding-express-ready")).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId("onboarding-express-issues")).toHaveCount(0)
+    await expect(page.getByTestId("onboarding-express-retry")).toHaveCount(0)
     await expect(page.getByTestId("onboarding-card-summarize-web")).toBeVisible()
     await expect(page).toHaveURL(/\/onboarding/)
   })
 
-  test("reaches a first real output and lands in that conversation", async ({ page }) => {
-    await setCogniaSettings(page, { apiKey: "sk-ant-e2e" })
-    await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+  test("@critical the first task survives reopening once and offers retry without a tool receipt", async ({
+    page,
+  }) => {
+    await configureTauriChat(page)
+    await seedCharacter(page, { name: "First task assistant" })
+    await gotoTauri(page, "/onboarding")
     await page.getByTestId("onboarding-welcome-customise").click()
     await expect(page.getByTestId("onboarding-scan")).toBeVisible({ timeout: 25_000 })
     await page.getByTestId("onboarding-continue").click()
 
-    await expect(page.getByTestId("onboarding-first-run")).toBeVisible({ timeout: 15_000 })
-    await page.getByTestId("onboarding-card-summarize-web").click()
-
-    // The flow's terminal state: out of onboarding, into the session it just
-    // opened — not a blank welcome page.
-    await expect(page).not.toHaveURL(/\/onboarding/, { timeout: 30_000 })
-    await expect(page.getByTestId("onboarding-finish-bar")).toHaveCount(0)
+    try {
+      await exerciseOnboardingHandoff(page, setAnthropicScenario)
+    } finally {
+      await resetAnthropic()
+    }
   })
 })

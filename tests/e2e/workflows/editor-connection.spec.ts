@@ -11,7 +11,7 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { prepareWorkflowLibrary } from "../helpers/workflow-spec-helpers"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
 
 /** Seed a raw workflow graph through the in-bundle bridge (a raw page.evaluate
@@ -56,10 +56,7 @@ async function dragHandle(
 }
 
 test.describe("workflow editor — connections", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("connecting two nodes adds an edge", async ({ page }) => {
     const id = await seedAndOpenWorkflow(page, "manual-ai")

@@ -20,6 +20,8 @@
  * the CSP. The frame is built exactly the way `getReactShellHtml` builds it.
  */
 
+import type { Request } from "@playwright/test"
+import { getReactShellHtml } from "@/lib/artifacts/preview-utils"
 import { expect, test } from "../fixtures"
 
 const RUNTIME_BASE = "/artifact-runtime"
@@ -62,25 +64,35 @@ test.describe("tauri — artifact runtime under the shell CSP", () => {
               "<script>window.__inline = true<\/script>" +
               "<script src='/artifact-runtime/react-runtime.js'><\/script>" +
               "</body></html>"
-            frame.addEventListener("load", () => {
-              window.setTimeout(() => {
+            const finish = () => {
+              window.clearTimeout(deadline)
+              frame.remove()
+              resolve(state)
+            }
+            const deadline = window.setTimeout(finish, 8_000)
+            frame.addEventListener(
+              "load",
+              () => {
                 const win = frame.contentWindow as
                   (Window & { __inline?: boolean; React?: unknown }) | null
                 const doc = frame.contentDocument
                 state.inlineRan = win?.__inline === true
                 state.externalRan = typeof win?.React !== "undefined"
-                doc?.addEventListener("securitypolicyviolation", (event) => {
-                  state.inheritedPolicy ??= (event as SecurityPolicyViolationEvent).originalPolicy
-                })
-                const probe = doc!.createElement("script")
+                if (!doc || state.inlineRan) return finish()
+                doc.addEventListener(
+                  "securitypolicyviolation",
+                  (event) => {
+                    state.inheritedPolicy = event.originalPolicy
+                    finish()
+                  },
+                  { once: true }
+                )
+                const probe = doc.createElement("script")
                 probe.textContent = "window.__probe = true"
-                doc!.body.appendChild(probe)
-                window.setTimeout(() => {
-                  frame.remove()
-                  resolve(state)
-                }, 200)
-              }, 200)
-            })
+                doc.body.appendChild(probe)
+              },
+              { once: true }
+            )
             document.body.appendChild(frame)
           }
         )
@@ -94,70 +106,77 @@ test.describe("tauri — artifact runtime under the shell CSP", () => {
   })
 
   test("@critical a React artifact renders offline in an opaque-origin frame", async ({ page }) => {
-    const result = await page.evaluate(
-      (base) =>
-        new Promise<{ ready: boolean; rendered: boolean; error: string | null; requests: number }>(
-          (resolve) => {
-            const state = {
-              ready: false,
-              rendered: false,
-              error: null as string | null,
-              requests: 0,
-            }
-            const performanceBefore = performance.getEntriesByType("resource").length
-            const origin = location.origin
-            const csp =
-              `default-src 'none'; script-src ${origin} blob:; style-src 'unsafe-inline'; ` +
-              `img-src data: blob:; font-src data:; connect-src 'none'`
+    const origin = new URL(page.url()).origin
+    const srcdoc = getReactShellHtml({
+      origin,
+      reactRuntimeUrl: `${origin}${RUNTIME_BASE}/react-runtime.js`,
+      shellUrl: `${origin}${RUNTIME_BASE}/artifact-shell.js`,
+    })
+    const frameName = "e2e-artifact-preview"
+    const external: string[] = []
+    const track = (request: Request) => {
+      if (request.frame().name() !== frameName) return
+      const url = new URL(request.url())
+      if (/^https?:$/.test(url.protocol) && url.origin !== origin) external.push(url.origin)
+    }
+
+    page.on("request", track)
+    try {
+      const result = await page.evaluate(
+        ({ html, name }) =>
+          new Promise<{ ready: boolean; rendered: boolean; error: string | null }>((resolve) => {
+            const state = { ready: false, rendered: false, error: null as string | null }
             const frame = document.createElement("iframe")
-            // No `allow-same-origin`: the artifact runs with an opaque origin.
+            frame.name = name
             frame.setAttribute("sandbox", "allow-scripts")
             frame.style.cssText = "position:fixed;left:-9999px;width:320px;height:200px"
-            frame.srcdoc =
-              `<!doctype html><html><head><meta charset="utf-8">` +
-              `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
-              `<script src="${origin}${base}/react-runtime.js"><\/script>` +
-              `<script src="${origin}${base}/artifact-shell.js"><\/script>` +
-              `</head><body><div id="root"></div></body></html>`
-
-            window.addEventListener("message", (event) => {
-              if (event.source !== frame.contentWindow) return
-              const data = event.data as { type?: string; message?: string }
+            frame.srcdoc = html
+            const finish = (error: string | null) => {
+              state.error = error
+              window.clearTimeout(deadline)
+              window.removeEventListener("message", onMessage)
+              resolve(state)
+            }
+            const onMessage = (event: MessageEvent) => {
+              if (event.source !== frame.contentWindow || event.origin !== "null") return
+              const data = event.data as { type?: string; message?: string; revision?: number }
               if (data?.type === "artifact-shell-ready") {
                 state.ready = true
-                // Already transformed, exactly as the host's Worker hands it over.
                 frame.contentWindow?.postMessage(
                   {
                     type: "render-component",
                     isModule: false,
+                    revision: 1,
                     code: "function App(){return React.createElement('h3',null,'offline')}",
                   },
                   "*"
                 )
               }
-              if (data?.type === "artifact-preview-ready") state.rendered = true
-              if (data?.type === "artifact-preview-error") state.error = data.message ?? "?"
-            })
-
+              if (data?.type === "artifact-preview-ready" && data.revision === 1) {
+                state.rendered = true
+                finish(null)
+              }
+              if (data?.type === "artifact-preview-error") finish(data.message ?? "Preview failed")
+            }
+            const deadline = window.setTimeout(
+              () => finish(state.ready ? "Render timed out" : "Shell timed out"),
+              8_000
+            )
+            window.addEventListener("message", onMessage)
             document.body.appendChild(frame)
-            window.setTimeout(() => {
-              state.requests = performance
-                .getEntriesByType("resource")
-                .slice(performanceBefore)
-                .filter((entry) => !entry.name.startsWith(origin)).length
-              frame.remove()
-              resolve(state)
-            }, 4000)
-          }
-        ),
-      RUNTIME_BASE
-    )
-
-    expect(result.error).toBeNull()
-    expect(result.ready).toBe(true)
-    expect(result.rendered).toBe(true)
-    // Acceptance: zero external requests. React 19 has no UMD build to fetch,
-    // and no CDN is reachable from this policy anyway.
-    expect(result.requests).toBe(0)
+          }),
+        { html: srcdoc, name: frameName }
+      )
+      expect(result).toEqual({ ready: true, rendered: true, error: null })
+      const preview = page.frameLocator(`iframe[name="${frameName}"]`)
+      await expect(preview.getByRole("heading", { name: "offline" })).toBeVisible()
+      expect(external).toEqual([])
+    } finally {
+      page.off("request", track)
+      await page.evaluate(
+        (name) => document.querySelector(`iframe[name="${name}"]`)?.remove(),
+        frameName
+      )
+    }
   })
 })

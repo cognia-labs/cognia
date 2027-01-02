@@ -15,7 +15,6 @@ import { bootstrapCogniaMobile, waitForTestGlobals } from "../helpers/db-reset"
 test.describe("mobile — offline banner + outbound queue", () => {
   test.beforeEach(async ({ page }) => {
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
     })
     await page.goto("/")

@@ -3,12 +3,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { readDexieRow, resetCogniaDb } from "../../../helpers/db-reset"
+import { readDexieRow } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readLatestRun,
   reopenAndAssertNode,
   saveWorkflow,
@@ -16,10 +17,7 @@ import {
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.character.create", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("edits character fields and restores saved values after reload", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "action-character-create")

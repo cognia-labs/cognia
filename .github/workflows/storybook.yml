@@ -26,6 +26,7 @@ on:
       - jest.config.ts
       - __mocks__/shiki-theme-*.js
       - scripts/e2e/serve-out.mjs
+      - scripts/e2e/playwright-options.ts
       - tests/e2e/storybook/**
       - .github/workflows/storybook.yml
   push:
@@ -54,6 +55,7 @@ on:
       - jest.config.ts
       - __mocks__/shiki-theme-*.js
       - scripts/e2e/serve-out.mjs
+      - scripts/e2e/playwright-options.ts
       - tests/e2e/storybook/**
       - .github/workflows/storybook.yml
   workflow_dispatch:

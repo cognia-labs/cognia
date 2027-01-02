@@ -2,15 +2,24 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import { ensureCogniaAccount } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile, readDexieRow } from "../helpers/db-reset"
 
 const ACCOUNT_ID = "acct_e2e_seed_account"
 
 test("@smoke @critical account bootstrap persists the active unlocked account", async ({
   page,
 }) => {
-  await injectCapacitor(page, { platform: "android" })
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await expect(ensureCogniaAccount(page)).resolves.toBe(ACCOUNT_ID)
+  await bootstrapStandaloneMobile(page, "android")
+  await expect(page.getByTestId("mobile-new-conversation")).toBeVisible()
+  const saved = await readDexieRow<{ activeAccountId: string }>(page, {
+    db: "cognia-account-registry",
+    table: "state",
+    key: "singleton",
+  })
+  expect(saved?.activeAccountId).toBe(ACCOUNT_ID)
+  const runtime = await page.evaluate(async () => ({
+    unlocked: window.__cogniaAccountUnlocked,
+    accountId: (await window.__cogniaE2ECompanion!.runtime())?.accountId,
+  }))
+  expect(runtime).toEqual({ unlocked: true, accountId: ACCOUNT_ID })
 })

@@ -1,20 +1,10 @@
-/**
- * E2E: `flow.loop` actually runs its body once per iteration.
- *
- * The existing `nodes/flow/loop.spec.ts` only checks the seeded node renders and
- * that *a* run lands `succeeded`. It never proves the body ran the right number
- * of times — a regression that ran the body once (or zero times) would pass it.
- *
- * Here we seed a `times: 3` container loop (`flow.loop` typeVersion 2 with a
- * `flow.set` child whose `parentId` points at the loop) and read the real
- * per-step timeline from Dexie. The loop stamps `iterationIndex` into each
- * child event payload (`lib/workflow/runtime/loop-container.ts:179`), so we
- * assert the body produced exactly 3 distinct iterations. Runs in chromium PR CI.
- */
-
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
-import { readLatestRun } from "../../helpers/workflow-spec-helpers"
+import { expect, test } from "@/tests/e2e/fixtures/test"
+import { seedRawWorkflow } from "../../helpers/seed-workflow"
+import {
+  assertLatestRunStatus,
+  prepareWorkflowPage,
+  readLatestRun,
+} from "../../helpers/workflow-spec-helpers"
 
 const TIMES = 3
 
@@ -50,36 +40,19 @@ function loopGraph() {
   }
 }
 
-async function seed(page: Page): Promise<string> {
-  return page.evaluate(async (graph) => {
-    const w = window as Window & {
-      __cogniaSeedRawWorkflow?: (draft: unknown) => Promise<string>
-    }
-    if (typeof w.__cogniaSeedRawWorkflow !== "function") {
-      throw new Error("window.__cogniaSeedRawWorkflow is not wired")
-    }
-    return w.__cogniaSeedRawWorkflow(graph)
-  }, loopGraph())
-}
-
 test.describe("workflow engine — loop iterations", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test(
     "@critical a times:3 loop runs the body exactly 3 times",
     { annotation: { type: "playground-case", description: "workflows.loop-iterations" } },
     async ({ page }) => {
-      const id = await seed(page)
+      const id = await seedRawWorkflow(page, loopGraph())
       await page.goto(`/workflows/editor?id=${id}`)
       await expect(page.getByTestId("workflow-canvas")).toBeVisible()
       await page.getByTestId("workflow-run").click()
 
-      await expect
-        .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
-        .toBe("succeeded")
+      await assertLatestRunStatus(page, id)
 
       const run = await readLatestRun(page, id)
       const bodyCompletions = (run?.events ?? []).filter(
@@ -88,13 +61,9 @@ test.describe("workflow engine — loop iterations", () => {
       // Exactly one completion per iteration.
       expect(bodyCompletions).toHaveLength(TIMES)
 
-      // And the iterations are distinct (0, 1, 2) — not the same index logged 3×.
-      const indices = new Set(
-        bodyCompletions
-          .map((e) => (e.payload as { iterationIndex?: number } | undefined)?.iterationIndex)
-          .filter((i): i is number => typeof i === "number")
-      )
-      expect(indices.size).toBe(TIMES)
+      expect(
+        bodyCompletions.map((event) => (event.payload as { iterationIndex: number }).iterationIndex)
+      ).toEqual([0, 1, 2])
     }
   )
 })

@@ -8,22 +8,14 @@ import { injectCapacitor } from "../helpers/inject-capacitor"
 
 test.describe("mobile — local notifications", () => {
   test.beforeEach(async ({ page }) => {
+    await page.goto("/onboarding")
     await injectCapacitor(page, {
-      platform: "android",
       initialNotifications: [
         { id: 42, title: "Backup reminder", body: "Backup is due" },
         { id: 43, title: "Keep this reminder", body: "Still pending" },
       ],
     })
-    await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "standalone", {
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-11-10T00:00:00.000Z",
-      },
-    })
-    await page.goto("/me/notifications")
+    await bootstrapCogniaMobile(page, "standalone", {}, "/me/notifications")
     await expect(page.getByTestId("mobile-notifications-page")).toBeVisible()
   })
 

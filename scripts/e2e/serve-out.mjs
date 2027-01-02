@@ -3,10 +3,8 @@
  * Static server for the Next.js export (`out/`) used by the Playwright E2E
  * suite (`PLAYWRIGHT_STATIC=1`).
  *
- * Why not `pnpm dev`: under Turbopack dev the first hit of each route
- * compiles on demand (up to ~30s), so E2E timings measure the dev compiler,
- * not the app. Serving the prebuilt static export removes that entirely and
- * lets the Playwright test timeout drop back to its default.
+ * The prebuilt export keeps Turbopack's on-demand route compilation out of
+ * test timings.
  *
  * Resolution mirrors Next.js `output: "export"` semantics with
  * `trailingSlash: false`:
@@ -34,6 +32,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Command, CommanderError } from "commander"
 import { z } from "zod"
+import { closeHttpServer } from "./close-http-server.mjs"
 
 /** Marker string the E2E bridge hangs off `window`; survives minification. */
 export const E2E_MARKER = "__cogniaResetDb"
@@ -119,25 +118,57 @@ export async function resolveFilePath(root, rawPathname) {
  * Scan the exported client chunks for the E2E bridge marker. Returns true
  * when the marker is present (the export was built with NEXT_PUBLIC_E2E=1).
  */
-export function exportHasE2eMarker(root) {
+export function exportHasE2eMarker(root, readChunk = readFileSync) {
   const chunksDir = path.join(root, "_next", "static", "chunks")
   if (!existsSync(chunksDir)) return false
+  const index = path.join(root, "index.html")
+  const priority = new Map()
+  if (existsSync(index)) {
+    // Next emits shared libraries before the app shell. Rank real directory
+    // entries by script order without opening any path supplied by the HTML.
+    const scripts =
+      /<script\b[^>]*\bsrc=["']\/_next\/static\/chunks\/([^/?#"'\\]+\.m?js)(?=[?#"'])/gi
+    for (const match of readFileSync(index, "utf8").matchAll(scripts)) {
+      priority.set(match[1], match.index + 1)
+    }
+  }
   const stack = [chunksDir]
   while (stack.length > 0) {
     const dir = stack.pop()
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const entries = readdirSync(dir, { withFileTypes: true })
+    if (dir === chunksDir && priority.size) {
+      entries.sort((a, b) => (priority.get(b.name) ?? 0) - (priority.get(a.name) ?? 0))
+    }
+    for (const entry of entries) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) stack.push(full)
       else if (entry.isFile() && /\.(js|mjs)$/.test(entry.name)) {
-        if (readFileSync(full, "utf8").includes(E2E_MARKER)) return true
+        if (readChunk(full).includes(E2E_MARKER)) return true
       }
     }
   }
   return false
 }
 
+export function assertExport(root, { docs = false, skipMarkerCheck = false } = {}) {
+  const entry = docs ? "zh.html" : "index.html"
+  if (!existsSync(path.join(root, entry))) {
+    const build = docs ? "pnpm docs:build" : "pnpm test:e2e:build"
+    throw new Error(`Missing ${root}/${entry}. Run ${build} first.`)
+  }
+  if (!docs && !skipMarkerCheck && !exportHasE2eMarker(root)) {
+    throw new Error(
+      `The export at ${root} lacks the E2E bridge (${E2E_MARKER}). ` +
+        "Run pnpm test:e2e:build before starting the tests."
+    )
+  }
+}
+
 /** Create (but do not bind) the HTTP server for a static export at `root`. */
-export function createOutServer(root, { cacheBuildAssets = false, docs = false } = {}) {
+export function createOutServer(
+  root,
+  { cacheBuildAssets = false, docs = false, nativeSmoke } = {}
+) {
   const absRoot = path.resolve(root)
   return createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -146,6 +177,14 @@ export function createOutServer(root, { cacheBuildAssets = false, docs = false }
       return
     }
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname
+    if (nativeSmoke && pathname === "/" + nativeSmoke.NATIVE_SMOKE_FILE) {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      })
+      res.end(req.method === "HEAD" ? undefined : nativeSmoke.NATIVE_SMOKE_HTML)
+      return
+    }
     if (docs && (pathname === "/" || pathname === "/docs" || pathname === "/docs/")) {
       res.writeHead(302, { Location: pathname === "/" ? "/zh/" : "/zh/docs" })
       res.end()
@@ -168,7 +207,6 @@ export function createOutServer(root, { cacheBuildAssets = false, docs = false }
       res.writeHead(status, {
         "Content-Type": contentTypeFor(file),
         "Content-Length": body.byteLength,
-        // Only immutable chunks survive a return visit in the journey benchmark.
         "Cache-Control":
           cacheBuildAssets && status === 200 && pathname.startsWith("/_next/static/")
             ? "public, max-age=31536000, immutable"
@@ -182,18 +220,23 @@ export function createOutServer(root, { cacheBuildAssets = false, docs = false }
   })
 }
 
-const cliSchema = z.object({
-  host: z.string().trim().min(1, "--host must not be empty").default("127.0.0.1"),
-  port: z.coerce
-    .number({ error: "--port must be an integer between 0 and 65535" })
-    .int("--port must be an integer between 0 and 65535")
-    .min(0, "--port must be an integer between 0 and 65535")
-    .max(65_535, "--port must be an integer between 0 and 65535")
-    .default(3000),
-  root: z.string().trim().min(1, "--root must not be empty").default("out"),
-  docs: z.boolean().optional(),
-  skipMarkerCheck: z.boolean().default(false),
-})
+const cliSchema = z
+  .object({
+    host: z.string().trim().min(1, "--host must not be empty").default("127.0.0.1"),
+    port: z.coerce
+      .number({ error: "--port must be an integer between 0 and 65535" })
+      .int("--port must be an integer between 0 and 65535")
+      .min(0, "--port must be an integer between 0 and 65535")
+      .max(65_535, "--port must be an integer between 0 and 65535")
+      .default(3000),
+    root: z.string().trim().min(1, "--root must not be empty").default("out"),
+    docs: z.boolean().optional(),
+    nativeSmoke: z.boolean().optional(),
+    skipMarkerCheck: z.boolean().default(false),
+  })
+  .refine((args) => !args.nativeSmoke || (!args.docs && !args.skipMarkerCheck), {
+    message: "--native-smoke requires an E2E export",
+  })
 
 function createProgram() {
   return new Command()
@@ -206,6 +249,7 @@ function createProgram() {
     .option("--host <host>", "Network interface to bind.", "127.0.0.1")
     .option("--root <directory>", "Static export directory.", "out")
     .option("--docs", "Serve the localized docs export and redirect bare roots.")
+    .option("--native-smoke", "Serve the same-origin Tauri startup document in memory.")
     .option("--skip-e2e-marker-check", "Serve exports without the E2E bridge marker.")
 }
 
@@ -225,26 +269,11 @@ async function main(argv) {
   const args = parseArgs(argv)
   if (!args) return
   const root = path.resolve(args.root)
-  const entry = args.docs ? "zh.html" : "index.html"
-  if (!existsSync(path.join(root, entry))) {
-    const build = args.docs ? "pnpm docs:build" : "NEXT_PUBLIC_E2E=1 pnpm build"
-    console.error(
-      `[serve-out] ${root}/${entry} not found — build the static export first:\n  ${build}`
-    )
-    process.exit(1)
-  }
-  if (!args.docs && !args.skipMarkerCheck && !exportHasE2eMarker(root)) {
-    console.error(
-      `[serve-out] the export at ${root} was built WITHOUT NEXT_PUBLIC_E2E=1 — ` +
-        `the test-globals bridge ("${E2E_MARKER}") is absent and every spec ` +
-        `would time out. Rebuild with:\n  NEXT_PUBLIC_E2E=1 pnpm build\n` +
-        `(or pass --skip-e2e-marker-check to serve anyway)`
-    )
-    process.exit(1)
-  }
+  assertExport(root, args)
   const server = createOutServer(root, {
     docs: args.docs,
-    cacheBuildAssets: process.env.PLAYWRIGHT_PERF_CACHE === "1",
+    nativeSmoke: args.nativeSmoke ? await import("../tauri/agent-debug.mjs") : undefined,
+    cacheBuildAssets: args.nativeSmoke || process.env.PLAYWRIGHT_PERF_CACHE === "1",
   })
   await new Promise((resolvePromise, reject) => {
     server.once("error", reject)
@@ -252,9 +281,27 @@ async function main(argv) {
   })
   const { port } = server.address()
   console.log(`[serve-out] serving ${root} at http://${args.host}:${port}`)
-  const shutdown = () => server.close(() => process.exit(0))
+  const shutdown = async () => {
+    if (!server.listening) return
+    await closeHttpServer(server)
+    process.exit(0)
+  }
   process.on("SIGINT", shutdown)
   process.on("SIGTERM", shutdown)
+  const owner = Number(
+    args.nativeSmoke ? process.env.COGNIA_DEV_LAUNCHER_PID : process.env.COGNIA_E2E_OWNER_PID
+  )
+  if (Number.isSafeInteger(owner) && owner > 0) {
+    const monitor = setInterval(() => {
+      try {
+        process.kill(owner, 0)
+      } catch (error) {
+        if (error.code === "ESRCH") void shutdown()
+      }
+    }, 1000)
+    monitor.unref()
+    server.once("close", () => clearInterval(monitor))
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

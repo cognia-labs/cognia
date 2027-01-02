@@ -10,7 +10,7 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import {
-  resetCogniaDb,
+  ensureAppMounted,
   readDexieRow,
   setCogniaSettings,
   waitForTestGlobals,
@@ -34,11 +34,7 @@ const PLAN_TEXT = [
 ].join("\n")
 
 async function prepareSessionWithPlans(page: Page) {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page, 30_000)
+  await ensureAppMounted(page, { entry: "/", onboarding: "completed" })
   await setCogniaSettings(page, {
     onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-12T00:00:00.000Z" },
   })

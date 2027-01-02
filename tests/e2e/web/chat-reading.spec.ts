@@ -10,35 +10,43 @@
 
 import { readFile } from "node:fs/promises"
 
+import type { StagedMessage } from "@/lib/dev/demo-stage-seed"
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
-
-interface SeedMessage {
-  id: string
-  role: "user" | "assistant"
-  parts: Array<Record<string, unknown>>
-  metadata?: Record<string, unknown>
-}
+import { ensureAppMounted, waitForTestGlobals } from "../helpers/db-reset"
 
 const text = (value: string) => ({ type: "text", text: value })
 
-async function prepare(page: Page) {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page, 30_000)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-12T00:00:00.000Z" },
+async function observeCodeCopy(page: Page, browserName: string) {
+  if (process.env.RUNNER_ENVIRONMENT === "github-hosted" && browserName === "chromium") {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: new URL(page.url()).origin,
+    })
+    return () => page.evaluate(() => navigator.clipboard.readText())
+  }
+  // Only Chromium supports both permissions. Keep local writes inside the page.
+  const copies = await page.evaluateHandle(() => {
+    const writes: string[] = []
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          writes.push(text)
+        },
+      },
+    })
+    return writes
   })
+  return () => copies.evaluate((writes) => writes.at(-1))
 }
 
 /** Store the conversation, then open it as a reload does. */
-async function open(page: Page, title: string, messages: SeedMessage[]) {
+async function open(page: Page, title: string, messages: StagedMessage[]) {
   const sessionId = await page.evaluate(
     async ({ title, messages }) => {
-      const script = { title, stages: messages.map((message) => ({ kind: "append", message })) }
-      const seeded = await window.__cogniaSeedStagedConversation!(script as never)
+      const seeded = await window.__cogniaSeedStagedConversation!({
+        title,
+        stages: messages.map((message) => ({ kind: "append", message })),
+      })
       for (let stage = 0; stage < seeded.stageCount; stage++) {
         await window.__cogniaAdvanceStage!(seeded.sessionId)
       }
@@ -64,11 +72,10 @@ const storedTexts = (page: Page, sessionId: string) =>
 
 test.describe("reading a conversation", () => {
   test.beforeEach(async ({ page }) => {
-    await prepare(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
   })
 
-  test("@critical code leaves the chat as it was written", async ({ page, context }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  test("@critical code leaves the chat as it was written", async ({ page, browserName }) => {
     const code = [
       "const check = /\\(hi\\)/",
       "const price = `$${total}$`",
@@ -86,11 +93,10 @@ test.describe("reading a conversation", () => {
     await expect(reply.locator(".katex").first()).toBeVisible()
     await expect(reply.locator("pre")).toHaveText(code.join("\n"))
 
+    const readCopy = await observeCodeCopy(page, browserName)
     await reply.locator("pre").hover()
     await reply.getByRole("button", { name: "Copy code", exact: true }).click()
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(code.join("\n"))
+    await expect.poll(readCopy).toBe(code.join("\n"))
 
     const download = page.waitForEvent("download")
     await reply.getByRole("button", { name: "Download code", exact: true }).click()
@@ -152,7 +158,7 @@ test.describe("reading a conversation", () => {
   })
 
   test("a search stays on its hit while a reply streams", async ({ page }) => {
-    const messages: SeedMessage[] = Array.from({ length: 24 }, (_, turn) => [
+    const messages: StagedMessage[] = Array.from({ length: 24 }, (_, turn) => [
       { id: `q${turn}`, role: "user" as const, parts: [text(`Needle question ${turn}`)] },
       { id: `a${turn}`, role: "assistant" as const, parts: [text("Filler line.\n\n".repeat(12))] },
     ]).flat()
@@ -183,7 +189,7 @@ test.describe("reading a conversation", () => {
     page,
   }) => {
     const version = (branchIndex: number) => ({ branchGroupId: "g", branchIndex })
-    const reply = (id: string, branchOwnerId: string): SeedMessage => ({
+    const reply = (id: string, branchOwnerId: string): StagedMessage => ({
       id,
       role: "assistant",
       parts: [text(`Answer to ${branchOwnerId}`)],

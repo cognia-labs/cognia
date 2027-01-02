@@ -5,17 +5,21 @@
  * Querying a deliberately nonexistent revision cannot generate OS input.
  */
 import type { Page } from "@playwright/test"
+import { waitForTestGlobals } from "../../helpers/db-reset"
+import { gotoTauri } from "../../helpers/tauri-page"
 import { test as automationTest, expect } from "./fixtures"
 import { readRuns } from "../../helpers/workflow-spec-helpers"
 
 const test = automationTest.extend<{ desktopWorkflow: string }>({
   desktopWorkflow: async ({ page, automationSettings }, provide) => {
-    await page.goto("/workflows")
+    await gotoTauri(page, "/workflows")
+    await waitForTestGlobals(page, 30_000, true)
     await expect(page.getByRole("heading", { name: /^(Workflows|工作流)$/ })).toBeVisible()
     // The fixture restores the settings it handed out.
     void automationSettings
     await page.evaluate(async () => {
       const api = window.__cogniaE2EAutomation!
+      await api.setEnabled(true)
       await api.setEnabled(false)
       await api.settingsSet({
         consentTimeoutMs: 30_000,
@@ -91,8 +95,13 @@ test("@critical disabled automation fails the actual workflow without a consent 
   page,
   desktopWorkflow,
 }) => {
+  const state = await page.evaluate(async () => {
+    const api = window.__cogniaE2EAutomation!
+    return { enabled: (await api.settingsGet()).enabled, killed: await api.killSwitchEngaged() }
+  })
+  expect(state).toEqual({ enabled: false, killed: false })
   await page.getByTestId("workflow-run").click()
-  await expectFailure(page, desktopWorkflow, /automation engine disabled/i)
+  await expectFailure(page, desktopWorkflow, /automation execution scope expired or was revoked/i)
   await expect(overlay(page)).toBeHidden()
 })
 

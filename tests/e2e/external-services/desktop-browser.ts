@@ -90,36 +90,55 @@ function desktopShell(): void {
 export async function startDesktopBrowser(hosts: Record<string, string>) {
   const root = await mkdtemp(path.join(tmpdir(), "cognia-desktop-browser-"))
   const rules = Object.entries(hosts).map(([name, origin]) => `MAP ${name} ${new URL(origin).host}`)
-  const runtime = await startLocalRuntime({
-    config: {
-      secret: SECRET,
-      profilesRoot: path.join(root, "profiles"),
-      stagingRoot: path.join(root, "staging"),
-      overlayPath: path.resolve("lib/browser/overlay.injected.js"),
-      maxSessions: 4,
-      maxPages: 8,
-    },
-    chromium: {
-      // The `chromium` channel needs the full build. The tests install the shell.
-      launchPersistentContext: (
-        directory: string,
-        { channel: _channel, args = [], ...options }: { channel?: string; args?: string[] }
-      ) =>
-        playwrightChromium.launchPersistentContext(directory, {
-          ...options,
-          args: [...args, `--host-resolver-rules=${rules.join(", ")}`],
-        }),
-    },
+  const cleanup = () => rm(root, { recursive: true, force: true, maxRetries: 3 })
+  const launch = () =>
+    startLocalRuntime({
+      config: {
+        secret: SECRET,
+        profilesRoot: path.join(root, "profiles"),
+        stagingRoot: path.join(root, "staging"),
+        overlayPath: path.resolve("lib/browser/overlay.injected.js"),
+        maxSessions: 4,
+        maxPages: 8,
+      },
+      chromium: {
+        // The `chromium` channel needs the full build. The tests install the shell.
+        launchPersistentContext: (
+          directory: string,
+          { channel: _channel, args = [], ...options }: { channel?: string; args?: string[] }
+        ) =>
+          playwrightChromium.launchPersistentContext(directory, {
+            ...options,
+            headless: true,
+            args: [...args, `--host-resolver-rules=${rules.join(", ")}`],
+          }),
+      },
+    })
+  let runtime = await launch().catch(async (error: unknown) => {
+    await cleanup()
+    throw error
   })
-  const origin = `http://127.0.0.1:${runtime.address.port}`
-  const stopped = new AbortController()
+  const origin = () => `http://127.0.0.1:${runtime.address.port}`
+  let stopped = new AbortController()
   const secrets = new Map<string, string>()
   const frames = new Map<string, AbortController>()
-  /** What the shell heard from the runtime, for what must not happen. */
   const events: string[] = []
+  const observe = () =>
+    runtime.browserService.subscribeEvents(({ type }: { type: string }) => events.push(type))
+  let unsubscribe = observe()
+  let eventError: unknown
+
+  async function stopRuntime() {
+    stopped.abort()
+    unsubscribe()
+    frames.clear()
+    await runtime.close()
+    if (eventError) throw eventError
+  }
 
   async function control(type: string, payload: unknown): Promise<unknown> {
-    const response = await fetch(`${origin}/v1/control`, {
+    const response = await fetch(`${origin()}/v1/control`, {
+      signal: AbortSignal.any([stopped.signal, AbortSignal.timeout(30_000)]),
       method: "POST",
       headers: { ...AUTHORIZED, "content-type": "application/json" },
       body: JSON.stringify({ version: 1, type, payload }),
@@ -135,42 +154,58 @@ export async function startDesktopBrowser(hosts: Record<string, string>) {
   ) {
     const ended = new AbortController()
     frames.set(subscriptionId, ended)
-    const signal = AbortSignal.any([ended.signal, stopped.signal])
-    await control("browser.screencast.start", { sessionId })
-    let after = 0
-    for (let index = 0; !signal.aborted;) {
-      const response = await fetch(
-        `${origin}/v1/media/${encodeURIComponent(sessionId)}?after=${after}&waitMs=2000`,
-        { headers: AUTHORIZED, signal }
-      )
-      if (response.status === 204) continue
-      if (!response.ok) return
-      const bytes = Buffer.from(await response.arrayBuffer())
-      after = Number(response.headers.get("x-cognia-media-sequence"))
-      await page.evaluate(([id, position, data]) => window.__desktopFrame(id, position, data), [
-        channel,
-        index++,
-        bytes.toString("base64"),
-      ] as const)
-      await control("browser.screencast.ack", { sessionId, sequence: after })
+    const closing = stopped.signal
+    const signal = AbortSignal.any([ended.signal, closing])
+    const stream = { sessionId, streamId: subscriptionId }
+    try {
+      await control("browser.screencast.start", stream)
+      let after = 0
+      for (let index = 0; !signal.aborted;) {
+        const response = await fetch(
+          `${origin()}/v1/media/${encodeURIComponent(sessionId)}?after=${after}&waitMs=2000`,
+          { headers: AUTHORIZED, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }
+        )
+        if (response.status === 204) continue
+        if (!response.ok) return
+        const bytes = Buffer.from(await response.arrayBuffer())
+        after = Number(response.headers.get("x-cognia-media-sequence"))
+        await page.evaluate(([id, position, data]) => window.__desktopFrame(id, position, data), [
+          channel,
+          index++,
+          bytes.toString("base64"),
+        ] as const)
+        await control("browser.screencast.ack", { sessionId, sequence: after })
+      }
+    } finally {
+      if (frames.get(subscriptionId) === ended) frames.delete(subscriptionId)
+      if (!closing.aborted) await control("browser.screencast.stop", stream)
     }
   }
 
-  async function streamEvents(page: Page) {
+  function listen(page: Page) {
+    const { signal } = stopped
+    void streamEvents(page, signal).catch((error: unknown) => {
+      if (!signal.aborted) eventError = error
+    })
+  }
+
+  async function streamEvents(page: Page, signal: AbortSignal) {
     let after = 0
-    while (!stopped.signal.aborted) {
-      const response = await fetch(`${origin}/v1/events?after=${after}&waitMs=2000`, {
+    while (!signal.aborted) {
+      const response = await fetch(`${origin()}/v1/events?after=${after}&waitMs=2000`, {
         headers: AUTHORIZED,
-        signal: stopped.signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       })
+      if (!response.ok) throw new Error(`Browser event stream returned HTTP ${response.status}`)
       const body = (await response.json()) as {
+        gap?: boolean
         cursor: number
         payload: { kind: string; type: string }[]
       }
+      if (body.gap) throw new Error("Browser event stream lost events")
       after = body.cursor
       for (const event of body.payload) {
         if (event.kind !== "browser.event") continue
-        events.push(event.type)
         // A page between two documents has nobody listening.
         await page
           .evaluate((value) => window.__desktopEvent?.("browser-local://event", value), event)
@@ -182,6 +217,24 @@ export async function startDesktopBrowser(hosts: Record<string, string>) {
   async function command(page: Page, name: string, args: Record<string, unknown>) {
     const secret = args.input as { namespace: string; key: string; value: string }
     switch (name) {
+      case "plugin_get_directory":
+        return path.join(root, "plugins")
+      case "plugin_scan_directory":
+        if (args.directory !== path.join(root, "plugins")) {
+          throw new Error("Expected the website fixture's plugin directory")
+        }
+        return []
+      case "recovery_startup_begin":
+        return {
+          bootId: "website-fixture",
+          mode: "normal",
+          revision: 1,
+          skipUserPlugins: false,
+          plugins: [],
+          replaysHeld: false,
+        }
+      case "recovery_startup_finish":
+        return args.bootId === "website-fixture"
       case "secret_store_get":
         return secrets.get(`${secret.namespace}/${secret.key}`) ?? null
       case "secret_store_set":
@@ -251,12 +304,21 @@ export async function startDesktopBrowser(hosts: Record<string, string>) {
         }
       )
       await page.addInitScript(desktopShell)
-      void streamEvents(page).catch(() => undefined)
+      listen(page)
+    },
+    async restart(page: Page) {
+      await stopRuntime()
+      runtime = await launch()
+      stopped = new AbortController()
+      unsubscribe = observe()
+      listen(page)
     },
     async close(): Promise<void> {
-      stopped.abort()
-      await runtime.close()
-      await rm(root, { recursive: true, force: true })
+      try {
+        await stopRuntime()
+      } finally {
+        await cleanup()
+      }
     },
   }
 }

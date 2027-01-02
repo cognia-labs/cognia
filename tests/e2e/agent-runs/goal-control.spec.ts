@@ -14,16 +14,13 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 const OBJECTIVE = "Audit the release evidence from the unified runs console"
 
 test.describe("agent runs — goal fan-in and control", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await page.goto("about:blank")
-    await page.goto("/goals", { waitUntil: "domcontentloaded" })
+    await ensureAppMounted(page, { entry: "/goals", onboarding: "completed" })
     await expect(page.getByTestId("goal-console")).toBeVisible()
   })
 

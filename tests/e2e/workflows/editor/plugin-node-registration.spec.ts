@@ -4,15 +4,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
-import { addNodeFromSidebar } from "../../helpers/workflow-spec-helpers"
+import { addNodeFromSidebar, prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — plugin node registration", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("sidebar offers available plugin nodes and adds a clipboard action to the canvas", async ({
     page,

@@ -3,13 +3,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
@@ -19,8 +19,7 @@ test.use({ serviceWorkers: "block" })
 
 test.describe("workflow node — io.http", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await prepareWorkflowLibrary({ page })
     // Intercept the test URL so the executor's network call is observable
     // and deterministic.
     await page.route("https://example.test/data", async (route) => {
@@ -38,7 +37,16 @@ test.describe("workflow node — io.http", () => {
     await openNodeInspector(page, "io.http")
     await expect(page.locator("#ins-method, [data-field=method]").first()).toBeVisible()
     await expect(page.locator("#ins-url, [data-field=url]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "io.http")
+    const method = page.locator("[data-field=method]").getByRole("combobox")
+    await expect(method).toHaveText("GET")
+    await method.click()
+    await page.getByRole("option", { name: "POST", exact: true }).click()
+    await expectNodeEditSurvivesReload(page, wfId, "io.http", {
+      fields: { url: "https://example.test/submit" },
+      params: { method: "POST" },
+    })
+    await expect(method).toHaveText("POST")
+    await expect(page.locator("[data-field=body]")).toBeVisible()
   })
 
   test("manual run resolves through the intercepted route", async ({ page }) => {

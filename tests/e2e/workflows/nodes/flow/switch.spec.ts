@@ -3,22 +3,19 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — flow.switch", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded flow.switch renders + its cases render; node survives reload", async ({ page }) => {
     const wfId = await seedAndOpenWorkflow(page, "flow-switch")
@@ -26,7 +23,17 @@ test.describe("workflow node — flow.switch", () => {
     await openNodeInspector(page, "flow.switch")
     await expect(page.getByTestId("switch-case-label-0")).toHaveValue("alpha")
     await expect(page.getByTestId("switch-case-label-1")).toHaveValue("beta")
-    await expectNodeEditSurvivesReload(page, wfId, "flow.switch")
+    await page.getByTestId("switch-case-label-0").fill("Primary")
+    await expectNodeEditSurvivesReload(page, wfId, "flow.switch", {
+      params: {
+        cases: [
+          { id: "alpha", label: "Primary" },
+          { id: "beta", label: "beta" },
+        ],
+      },
+    })
+    await expect(page.getByTestId("switch-case-label-0")).toHaveValue("Primary")
+    await expect(page.getByTestId("switch-case-label-1")).toHaveValue("beta")
   })
 
   test("manual run dispatches to the default branch when no case matches", async ({ page }) => {

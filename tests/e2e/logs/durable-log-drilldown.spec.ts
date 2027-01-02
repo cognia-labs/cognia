@@ -9,7 +9,7 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted, readDexieRow, seedDexieRows } from "../helpers/db-reset"
 
 const SEARCH_TERM = "E2E_RELEASE_TRACE"
 const TRACE_ID = "trace-e2e-release-investigation"
@@ -87,61 +87,23 @@ async function seedPersistedLogs(page: Page): Promise<void> {
     },
   ]
 
-  const storedIds = await page.evaluate(async (rows) => {
-    return new Promise<string[]>((resolve, reject) => {
-      const request = indexedDB.open("cognia-logs")
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => {
-        const connection = request.result
-        connection.onversionchange = () => connection.close()
-        if (!connection.objectStoreNames.contains("logs")) {
-          connection.close()
-          reject(new Error("cognia-logs is missing its logs store"))
-          return
-        }
-
-        const transaction = connection.transaction("logs", "readwrite")
-        const store = transaction.objectStore("logs")
-        for (const row of rows) store.put(row)
-        transaction.oncomplete = () => {
-          const verifyTransaction = connection.transaction("logs", "readonly")
-          const verifyStore = verifyTransaction.objectStore("logs")
-          const ids: string[] = []
-          for (const row of rows) {
-            const get = verifyStore.get(row.id)
-            get.onsuccess = () => {
-              if (get.result) ids.push(row.id)
-            }
-          }
-          verifyTransaction.oncomplete = () => {
-            connection.close()
-            resolve(ids)
-          }
-          verifyTransaction.onerror = () => {
-            connection.close()
-            reject(verifyTransaction.error)
-          }
-        }
-        transaction.onerror = () => {
-          connection.close()
-          reject(transaction.error)
-        }
-      }
-    })
-  }, logs)
-
-  expect(storedIds).toEqual(expect.arrayContaining(logs.map((log) => log.id)))
+  const store = { db: "cognia-logs", table: "logs" }
+  await seedDexieRows(page, { logs }, store.db)
+  const stored = await Promise.all(
+    logs.map(({ id }) => readDexieRow<PersistedLog>(page, { ...store, key: id }))
+  )
+  expect(stored.map((row) => row?.id)).toEqual(logs.map((row) => row.id))
 }
 
 test.describe("logs — durable investigation", () => {
   test("restores a search and correlates related entries in the detail panel", async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
     await seedPersistedLogs(page)
 
     await page.goto("/logs", { waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("logs-page-header")).toBeVisible()
-    await expect(page.getByTestId("logs-page-header")).toHaveAttribute("data-variant", "compact")
+    await expect(page.getByTestId("logs-page-header")).toHaveAttribute("data-variant", "management")
+    await expect(page.getByRole("heading", { name: "Logs and diagnostics" })).toBeVisible()
 
     const search = page.getByRole("combobox", { name: "Search logs..." })
     await search.fill(SEARCH_TERM)
@@ -149,7 +111,10 @@ test.describe("logs — durable investigation", () => {
 
     const matchingRows = page.getByTestId("log-entry-row")
     await expect(matchingRows).toHaveCount(2)
-    await expect(page.getByTestId("log-panel-stats-bar")).toContainText("1–2 of 2")
+    await expect(page.getByTestId("log-panel-level-all")).toHaveText(/All\s*2$/)
+    await expect(page.getByTestId("log-panel-level-error")).toHaveText(/Error\s*1$/i)
+    await expect(page.getByTestId("log-panel-level-warn")).toHaveText(/Warn(ing)?\s*1$/i)
+    await expect(page.getByTestId("log-panel-log-rate")).toContainText("logs/min")
     await expect(matchingRows.filter({ hasText: "Background cache refresh" })).toHaveCount(0)
 
     await page.reload({ waitUntil: "domcontentloaded" })
@@ -158,7 +123,8 @@ test.describe("logs — durable investigation", () => {
 
     const errorRow = page.getByTestId("log-entry-row").filter({ hasText: ERROR_MESSAGE })
     await expect(errorRow).toHaveAttribute("data-level", "error")
-    await errorRow.getByRole("button", { name: "View Details" }).click()
+    await errorRow.press("Enter")
+    await expect(errorRow).toHaveAttribute("aria-selected", "true")
 
     await expect(page).toHaveURL(/detail=1/)
     await expect(page).toHaveURL(new RegExp(`sel=${ERROR_LOG_ID}`))

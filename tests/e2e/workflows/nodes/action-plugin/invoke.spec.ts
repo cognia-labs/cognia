@@ -5,20 +5,18 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { readDexieRow, resetCogniaDb } from "../../../helpers/db-reset"
+import { readDexieRow } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   openNodeInspector,
+  prepareWorkflowLibrary,
   reopenAndAssertNode,
   saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.plugin.invoke — editor persistence", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("shows saved plugin arguments, reports invalid input and reopens the corrected node", async ({
     page,

@@ -196,25 +196,19 @@ export async function collectThemeText(page: Page, within = "body"): Promise<Tex
  * Hide every glyph and icon, screenshot, and return the worst contrast each
  * sample's text would have against the backdrop pixels in its own box (3rd /
  * 97th luminance percentile — a stray antialiased edge is not a patch).
- *
- * The hiding style stays on the page; take every other measurement first.
  */
 export async function measureTextBackdrops(
   page: Page,
   samples: TextSample[]
 ): Promise<MeasuredSample[]> {
-  // The development server's indicator ("Compiling…") lives in a shadow root
-  // the glyph rule cannot reach and floats over the sidebar; it is not app UI.
-  await page.addStyleTag({
-    content: `*, *::before, *::after { color: transparent !important; text-shadow: none !important;
-      caret-color: transparent !important; }
+  const png = await page.screenshot({
+    animations: "disabled",
+    style: `*, *::before, *::after { color: transparent !important; text-shadow: none !important;
+      caret-color: transparent !important; transition: none !important; }
       *::placeholder { color: transparent !important; }
       svg, img, canvas, video { visibility: hidden !important; }
       nextjs-portal { display: none !important; }`,
   })
-  // Let transitions on colour settle before the pixels are read.
-  await settleVisuals(page)
-  const png = await page.screenshot({ animations: "disabled" })
   const viewportWidth = page.viewportSize()?.width ?? 0
   // Decoded by the browser's own PNG decoder and percentiled in the page: a
   // canvas hands back the raw sRGB pixels with no image library to depend on,
@@ -482,6 +476,8 @@ async function completeOnboarding(page: Page): Promise<void> {
 
 export async function showWallpaper(page: Page, wallpaper: Wallpaper, theme: ThemeCase) {
   await saveSettings(page, {
+    a11y: DEFAULT_A11Y,
+    colorTheme: "default",
     ...theme.settings,
     wallpapers: [wallpaper],
     background: {
@@ -506,20 +502,16 @@ export async function waitForCap(page: Page): Promise<number> {
 
 /** Wait on rendered route state and finite browser animations before sampling pixels. */
 export async function settleVisuals(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    await document.fonts.ready
-    await Promise.all(
-      document
-        .getAnimations()
-        .filter((animation) => {
-          const end = animation.effect?.getComputedTiming().endTime
-          return (
-            typeof end === "number" && Number.isFinite(end) && animation.playState === "running"
-          )
-        })
-        .map((animation) => animation.finished.catch(() => undefined))
-    )
-  })
+  await page.waitForFunction(
+    () =>
+      document.fonts.status === "loaded" &&
+      !document.getAnimations().some((animation) => {
+        const end = animation.effect?.getComputedTiming().endTime
+        return typeof end === "number" && Number.isFinite(end) && animation.playState === "running"
+      }),
+    undefined,
+    { timeout: 10_000 }
+  )
 }
 
 export async function waitForWallpaperRoute(page: Page): Promise<void> {

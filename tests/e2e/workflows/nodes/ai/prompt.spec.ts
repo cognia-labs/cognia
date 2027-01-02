@@ -3,13 +3,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
@@ -23,8 +23,7 @@ test.describe("workflow node — ai.prompt", () => {
 
   test.beforeEach(async ({ page }) => {
     model.reset()
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await prepareWorkflowLibrary({ page })
   })
 
   test("seeded ai.prompt node renders on canvas + inspector exposes required fields", async ({
@@ -35,7 +34,9 @@ test.describe("workflow node — ai.prompt", () => {
     await openNodeInspector(page, "ai.prompt")
     await expect(page.locator("#ins-userPrompt, [data-field=userPrompt]").first()).toBeVisible()
     await expect(page.locator("#ins-model, [data-field=model]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "ai.prompt")
+    await expectNodeEditSurvivesReload(page, wfId, "ai.prompt", {
+      fields: { userPrompt: "Summarize this workflow." },
+    })
   })
 
   test("manual run lands a succeeded run row when the mock Anthropic responds", async ({

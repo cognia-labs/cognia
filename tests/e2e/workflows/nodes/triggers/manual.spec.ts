@@ -4,19 +4,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
+  prepareWorkflowLibrary,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — trigger.manual", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded manual trigger renders + Run button is enabled", async ({ page }) => {
     await seedAndOpenWorkflow(page, "flow-set")

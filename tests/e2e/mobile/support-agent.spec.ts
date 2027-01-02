@@ -19,7 +19,7 @@ function anthropicMockBaseUrl(): string {
 
 test.describe("mobile — Cognia Support Agent", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page)
     await page.goto("/")
     await bootstrapCogniaMobile(page, "standalone", {
       onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },

@@ -7,27 +7,17 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 test.describe("mobile — me page", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await setCogniaSettings(page, { mobileRuntimeMode: "standalone" })
-  })
-
-  test("renders account card, settings rows, and the pair CTA when unpaired", async ({
-    page,
-  }) => {
-    await page.goto("/me")
+  test("renders account card, settings rows, and the pair CTA when unpaired", async ({ page }) => {
+    await bootstrapStandaloneMobile(page, undefined, "/me")
     await expect(page.getByTestId("me-page")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("account-card")).toBeVisible()
     // Data-driven settings rows from me-entries.ts — profile is unconditional.
     await expect(page.getByTestId("me-row-profile")).toBeVisible()
     await expect(page.getByTestId("me-row-model-catalog")).toBeVisible()
-    // A freshly reset device is unpaired → the account section offers /pair.
+    await expect(page.getByRole("button", { name: "No desktop Host paired" })).toBeDisabled()
     await expect(page.getByTestId("me-row-pair")).toBeVisible()
   })
 })

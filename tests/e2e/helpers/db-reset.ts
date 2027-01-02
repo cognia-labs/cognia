@@ -1,5 +1,5 @@
 /**
- * Playwright helper: drop Dexie tables + storage between tests.
+ * Playwright account setup and explicit storage reset.
  *
  * The implementation relies on the dev-only bridge in
  * `lib/dev/expose-test-globals.tsx`, which hangs `__cogniaResetDb` off
@@ -7,33 +7,32 @@
  * Playwright config injects that env var automatically; if you run a dev
  * server yourself, export `NEXT_PUBLIC_E2E=1` first.
  *
- * Pattern in a spec:
- *   test.beforeEach(async ({ page }) => {
- *     await page.goto("/")
- *     await resetCogniaDb(page)
- *   })
- *
- * `resetCogniaDb` waits for the bridge to mount before invoking, so callers
- * never race the initializer.
+ * A fresh browser context can enter a feature through `ensureAppMounted`.
+ * Use `resetCogniaDb` when the test actually needs to clear existing state.
  */
 
 import { expect, type Page } from "@playwright/test"
-import { injectCapacitor, type CapacitorPlatform } from "./inject-capacitor"
+import {
+  E2E_ACCOUNT_ID,
+  E2E_COMPLETED_ONBOARDING,
+  E2E_ONBOARDING_KEY,
+} from "@/lib/accounts/dev-auto-unlock"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
+import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
+import {
+  injectCapacitor,
+  type CapacitorAppWindow,
+  type CapacitorPlatform,
+} from "./inject-capacitor"
 
-const E2E_ACCOUNT_ID = "acct_e2e_seed_account"
 const ACCOUNT_REGISTRY_DB_NAME = "cognia-account-registry"
-const completedOnboarding = {
-  onboardingProgress: {
-    version: 2,
-    path: "completed",
-    completedAt: "2026-09-28T00:00:00.000Z",
-  },
-}
+export const completedOnboarding = E2E_COMPLETED_ONBOARDING
 
 declare global {
   interface Window {
     __cogniaResetDb?: () => Promise<void>
     __cogniaTestGlobalsReady?: boolean
+    __cogniaTestGlobalsFailure?: "account" | "plugin-runtime" | "bridge"
     __cogniaPluginRuntimeReady?: boolean
     __cogniaAccountUnlocked?: boolean
     __COGNIA_BOOT_DIAGNOSTICS__?: {
@@ -48,11 +47,15 @@ declare global {
 export async function waitForTestGlobals(
   page: Page,
   timeoutMs = 10_000,
-  requireAccountRuntime = false
+  requireAccountRuntime: boolean | "plugin" = false
 ): Promise<void> {
   for (let recoveryAttempt = 0; recoveryAttempt <= 1; recoveryAttempt += 1) {
     const stateHandle = await page.waitForFunction(
       (needsAccountRuntime) => {
+        if (document.querySelector('[data-testid="db-upgrade-blocked-dialog"]')) {
+          return "blocked"
+        }
+        if (window.__cogniaTestGlobalsFailure) return window.__cogniaTestGlobalsFailure
         if (window.__cogniaTestGlobalsReady) {
           if (!needsAccountRuntime) return "ready"
           const pluginReady = window.__cogniaPluginRuntimeReady === true
@@ -64,12 +67,9 @@ export async function waitForTestGlobals(
             window.__COGNIA_BOOT_DIAGNOSTICS__?.profile === "main" &&
             !window.__COGNIA_BOOT_DIAGNOSTICS__.requested.includes("plugin-runtime") &&
             window.__COGNIA_BOOT_DIAGNOSTICS__.ready.includes("core-chat")
-          if (pluginReady || mainProfileWithoutPlugins) {
+          if (pluginReady || (needsAccountRuntime !== "plugin" && mainProfileWithoutPlugins)) {
             return "ready"
           }
-        }
-        if (document.querySelector('[data-testid="db-upgrade-blocked-dialog"]')) {
-          return "blocked"
         }
         return false
       },
@@ -78,6 +78,7 @@ export async function waitForTestGlobals(
     )
     const state = await stateHandle.jsonValue()
     if (state === "ready") return
+    if (state !== "blocked") throw new Error(`E2E startup failed at ${state}`)
 
     if (recoveryAttempt === 1) {
       throw new Error("Database upgrade stayed blocked after the prescribed reload")
@@ -93,36 +94,7 @@ export async function waitForTestGlobals(
  * transaction is still closing/reopening the active account database.
  */
 export async function waitForPluginRuntimeReady(page: Page, timeoutMs = 30_000): Promise<void> {
-  await page.waitForFunction(
-    () => Boolean((window as { __cogniaPluginRuntimeReady?: boolean }).__cogniaPluginRuntimeReady),
-    undefined,
-    { timeout: timeoutMs }
-  )
-
-  // A first-ever database boot can finish the requested plugin schema upgrade
-  // just after the bounded blocked-connection warning has already opened its
-  // recovery dialog. The prescribed Reload is required to clear that modal and
-  // reopen every consumer on the now-current schema before a chat turn starts.
-  const blockedDialog = page.getByTestId("db-upgrade-blocked-dialog")
-  const blocked = await blockedDialog
-    // The schema retry loop gives other holders ~15 s to yield. Wait through
-    // that complete window so a slow, contended boot cannot surface the modal
-    // after this helper has already released a chat test.
-    .waitFor({ state: "visible", timeout: 17_000 })
-    .then(() => true)
-    .catch(() => false)
-  if (blocked) {
-    await page.getByTestId("db-upgrade-blocked-reload").click()
-    await page.waitForLoadState("domcontentloaded")
-    await waitForTestGlobals(page, timeoutMs)
-    await page.waitForFunction(
-      () =>
-        Boolean((window as { __cogniaPluginRuntimeReady?: boolean }).__cogniaPluginRuntimeReady),
-      undefined,
-      { timeout: timeoutMs }
-    )
-    await expect(blockedDialog).toBeHidden({ timeout: timeoutMs })
-  }
+  await waitForTestGlobals(page, timeoutMs, "plugin")
 }
 
 /** Whether the current document runs under the Capacitor mock, or a real phone shell. */
@@ -153,9 +125,13 @@ export async function ensureCogniaAccount(page: Page): Promise<string> {
   // A phone provisions its own workspace on the first document and makes it the
   // active account. Seeding before that has finished would be undone by it.
   if (await isMobileDocument(page)) {
-    await page.waitForFunction(() => window.__cogniaAccountUnlocked === true, undefined, {
-      timeout: 30_000,
-    })
+    const status = await page.waitForFunction(
+      () => window.__cogniaTestGlobalsFailure ?? (window.__cogniaAccountUnlocked && "ready"),
+      undefined,
+      { timeout: 30_000 }
+    )
+    const state = await status.jsonValue()
+    if (state !== "ready") throw new Error(`E2E startup failed at ${state}`)
   }
   // React can paint the onboarding route before AccountStoreInitializer's
   // effect finishes the Dexie v1 upgrade. Opening the registry in that window
@@ -234,9 +210,7 @@ export async function ensureCogniaAccount(page: Page): Promise<string> {
  * at `/welcome` before tests get a chance to call `setCogniaSettings`.
  *
  * Write the settings singleton into the prepared account database. A legacy
- * database may open first during boot and must not consume this seed. The exported bootstrap below deliberately does not wait
- * for the heavier dev bridge, so queue/boot specs can stay independent from
- * dynamic plugin-table upgrades.
+ * database may open first during boot and must not consume this seed.
  */
 async function installMobileBootstrapMode(
   page: Page,
@@ -291,7 +265,7 @@ async function installMobileBootstrapMode(
                   db.close()
                   resolve(true)
                 }
-                tx.onerror = () => {
+                tx.onabort = tx.onerror = () => {
                   db.close()
                   resolve(false)
                 }
@@ -337,17 +311,39 @@ export async function acknowledgeFixtureRecoveryKey(page: Page): Promise<void> {
     .toBe(undefined)
 }
 
+export async function waitForMobileHost(page: Page, newlyPairedHostId?: string): Promise<void> {
+  const seededHostId = await page.evaluate(
+    (accountId) =>
+      (window as unknown as CapacitorAppWindow).__cogniaCapMock?.seededHostId(accountId),
+    E2E_ACCOUNT_ID
+  )
+  const targetId = seededHostId ?? newlyPairedHostId
+  if (!targetId) return
+  const databaseName = encryptedRuntimeTargetDatabaseName(E2E_ACCOUNT_ID, targetId)
+  await expect
+    .poll(
+      async () => {
+        const owner = await page.evaluate(() => window.__cogniaE2ECompanion?.runtime())
+        return (
+          owner?.accountId === E2E_ACCOUNT_ID &&
+          owner.targetId === targetId &&
+          owner.databaseName === databaseName
+        )
+      },
+      { message: "The selected Host must own the account database", timeout: 15_000 }
+    )
+    .toBe(true)
+}
+
 /**
- * Mobile-only bootstrap that does not depend on `ExposeTestGlobals`.
- * Useful for specs whose subject is the mobile boot/queue path itself: it
- * seeds the account + runtime mode before the gated bridge can mount, then
- * returns on the real app route. Each Playwright test gets a fresh context,
- * so callers can use this instead of deleting an already-open Dexie database.
+ * Seed a fresh mobile context before the gated bridge can mount. After saving
+ * the settings in the active account, start directly on the requested route.
  */
 export async function bootstrapCogniaMobile(
   page: Page,
   mode: "standalone" | "paired",
-  settingsPatch: Record<string, unknown> = {}
+  settingsPatch: Record<string, unknown> = {},
+  entry: `/${string}` = "/"
 ): Promise<void> {
   await ensureCogniaAccount(page)
   // First-run setup holds back every route until it is complete. A spec about
@@ -355,10 +351,7 @@ export async function bootstrapCogniaMobile(
   const settings = { ...completedOnboarding, ...settingsPatch, mobileRuntimeMode: mode }
   await installMobileBootstrapMode(page, mode, settings)
   const appUrl = new URL("/", page.url()).toString()
-  // The standalone/paired mode chooser moved from `/welcome` into the
-  // first-run flow (ADR-0122). Any onboarding-prefixed route works here —
-  // this navigation only exists to let the bootstrap script run before the
-  // app shell boots and reads the settings row.
+  // AccountGate holds this document at the recovery form until the seed commits.
   const welcomeUrl = new URL("/onboarding", page.url()).toString()
   await page.goto("about:blank")
   await page.goto(welcomeUrl, { waitUntil: "domcontentloaded" })
@@ -371,29 +364,46 @@ export async function bootstrapCogniaMobile(
     undefined,
     { timeout: 15_000 }
   )
-  await page.goto("about:blank")
-  await page.goto(appUrl, { waitUntil: "domcontentloaded" })
   await acknowledgeFixtureRecoveryKey(page)
   // The raw row above only starts the app in the right mode. A paired phone reads
   // its settings from the Host's own database, and a provider key lives outside
   // the row, so the store has to save them where the app looks.
   await waitForTestGlobals(page, 30_000, true)
+  if (mode === "paired") await waitForMobileHost(page)
   await setCogniaSettings(page, settings)
   await page.goto("about:blank")
-  await page.goto(appUrl, { waitUntil: "domcontentloaded" })
+  await page.goto(new URL(entry, appUrl).href, { waitUntil: "domcontentloaded" })
 }
 
 /** Start a standalone feature test in a fresh context with onboarding complete. */
 export async function bootstrapStandaloneMobile(
   page: Page,
-  platform: CapacitorPlatform = "android"
+  platform?: CapacitorPlatform,
+  entry?: `/${string}`
 ): Promise<void> {
   // A native first load races the fixture by provisioning a device account
   // in the empty registry. Start Capacitor on the next document instead.
   await page.goto("/")
   await injectCapacitor(page, { platform, persistSecureStorage: true })
-  await bootstrapCogniaMobile(page, "standalone")
+  await bootstrapCogniaMobile(page, "standalone", {}, entry)
   await waitForTestGlobals(page, 30_000, true)
+}
+
+export function webAnthropicBaseUrl(origin = process.env.E2E_ANTHROPIC_BASE_URL): string {
+  if (!origin) throw new Error("E2E_ANTHROPIC_BASE_URL missing from the browser mock setup")
+  return `${origin.replace(/\/+$/, "")}/v1`
+}
+
+export async function bootstrapStandaloneWebChat(page: Page, origin?: string): Promise<void> {
+  const baseURL = webAnthropicBaseUrl(origin)
+  await ensureAppMounted(page, { onboarding: "completed" })
+  await setCogniaSettings(page, {
+    ...completedOnboarding,
+    defaultProvider: "anthropic",
+    providerSettings: {
+      anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL },
+    },
+  })
 }
 
 /**
@@ -402,8 +412,14 @@ export async function bootstrapStandaloneMobile(
  * Callers must cross this boundary before navigating away or writing settings,
  * otherwise navigation can interrupt Browser Vault provisioning mid-transaction.
  */
-export async function ensureAppMounted(page: Page): Promise<void> {
-  if (page.url() === "about:blank") await page.goto("/", { waitUntil: "domcontentloaded" })
+export async function ensureAppMounted(
+  page: Page,
+  {
+    onboarding = "fresh",
+    entry = "/",
+  }: { onboarding?: "completed" | "fresh"; entry?: `/${string}` } = {}
+): Promise<void> {
+  if (page.url() === "about:blank") await page.goto(entry, { waitUntil: "domcontentloaded" })
   const mobile = await isMobileDocument(page)
   const state = await page.evaluate(async () => ({
     ready: window.__cogniaPluginRuntimeReady === true,
@@ -432,28 +448,34 @@ export async function ensureAppMounted(page: Page): Promise<void> {
     // The first snapshot can precede AccountStore.load. Static exports settle
     // at the creation form; next dev may instead finish provisioning its own
     // disposable account. Let either owner finish before changing the registry.
+    const controller = new AbortController()
+    const wait = { timeout: 30_000, signal: controller.signal }
     const startup = await Promise.any([
       page
         .getByRole("form", { name: "Create local account", exact: true })
-        .waitFor({ state: "visible", timeout: 30_000 })
+        .waitFor({ state: "visible", ...wait })
         .then(() => "create" as const),
       page
         .waitForFunction(
           () =>
+            window.__cogniaTestGlobalsFailure ||
             window.__cogniaPluginRuntimeReady === true ||
             (window.__cogniaAccountUnlocked === true &&
               window.__COGNIA_BOOT_DIAGNOSTICS__?.profile === "main" &&
               window.__COGNIA_BOOT_DIAGNOSTICS__.ready.includes("core-chat")),
           undefined,
-          { timeout: 30_000 }
+          wait
         )
         .then(() => "ready" as const),
-    ])
+    ]).finally(() => controller.abort())
     if (startup === "ready") {
       await waitForTestGlobals(page, 30_000, true)
       return
     }
     await ensureCogniaAccount(page)
+    if (onboarding === "completed") {
+      await page.evaluate((key) => window.sessionStorage.setItem(key, "1"), E2E_ONBOARDING_KEY)
+    }
   }
   // Re-boot through about:blank instead of page.reload(): a reload can leave
   // the OLD document (and its IndexedDB connections) alive long enough to
@@ -481,7 +503,7 @@ export async function resetCogniaDb(
   page: Page,
   { onboarding = "completed" }: { onboarding?: "completed" | "fresh" } = {}
 ): Promise<void> {
-  await ensureAppMounted(page)
+  await ensureAppMounted(page, { onboarding })
   await waitForTestGlobals(page)
   const ok = await page.evaluate(async () => {
     const w = window as Window & {
@@ -502,12 +524,8 @@ export async function resetCogniaDb(
 /**
  * Patch the AppSettings singleton through the in-bundle settings store.
  *
- * Mobile specs MUST call this with `{ mobileRuntimeMode: "standalone" }` (or
- * `"paired"`) after `resetCogniaDb`: the reset wipes the settings row, and on
- * the Capacitor shell an unset runtime mode makes CompanionBootProvider bounce
- * the next navigation to the /welcome onboarding chooser — historically the
- * reason several mobile specs silently skipped (their target route never
- * rendered). Also the seam for policy toggles like `biometricRequiredFor`.
+ * A completed reset selects standalone mode on phones. Paired fixtures must
+ * set their mode before navigating away from the newly reset account.
  */
 export async function setCogniaSettings(page: Page, patch: Record<string, unknown>): Promise<void> {
   await waitForTestGlobals(page)
@@ -522,113 +540,107 @@ export async function setCogniaSettings(page: Page, patch: Record<string, unknow
   expect(ok, "window.__cogniaSetSettings should be callable").toBe(true)
 }
 
-/**
- * Read one row from a Dexie table via raw IndexedDB.
- *
- * Raw because `import("@/lib/db/schema")` inside `page.evaluate` can never
- * resolve — the `@/` specifier only exists at bundle time, so evaluate-side
- * dynamic imports of app modules throw in the browser. (Several older specs
- * did exactly that and never actually executed their assertion path.) The
- * connection closes immediately and yields on `versionchange` so it can't
- * wedge the app's own plugin-table schema upgrades.
- */
-export async function readDexieRow<T>(
-  page: Page,
-  opts: { db?: string; table: string; key: string | string[]; keyOnly?: boolean }
-): Promise<T | undefined> {
-  return (await page.evaluate(async ({ db, table, key, keyOnly }) => {
-    // A paired phone keeps one database per Host beside its own.
-    const active = db
-      ? undefined
-      : (await window.__cogniaE2ECompanion?.runtime().catch(() => null))?.databaseName
-    const rank = (name: string) =>
-      name === active ? 0 : name.startsWith("cognia-account-") ? 1 : 2
-    const names = db
-      ? [db]
-      : (await indexedDB.databases())
-          .map((info) => info.name)
-          .filter((name): name is string => Boolean(name))
-          .sort((a, b) => rank(a) - rank(b))
-
-    for (const name of names) {
-      const row = await new Promise<unknown>((resolve, reject) => {
-        const req = indexedDB.open(name)
-        req.onerror = () => reject(req.error)
-        req.onsuccess = () => {
-          const conn = req.result
-          conn.onversionchange = () => conn.close()
-          if (!conn.objectStoreNames.contains(table)) {
-            conn.close()
-            resolve(undefined)
-            return
-          }
-          const tx = conn.transaction(table, "readonly")
-          const store = tx.objectStore(table)
-          const get = keyOnly ? store.getKey(key) : store.get(key)
-          get.onsuccess = () => {
-            conn.close()
-            resolve(get.result)
-          }
-          get.onerror = () => {
-            conn.close()
-            reject(get.error)
-          }
-        }
-      })
-      if (row !== undefined) return row
-    }
-    return undefined
-  }, opts)) as T | undefined
+interface DexieStore {
+  db?: string
+  table: string
 }
 
-/**
- * Read every row of `table` from the database the app uses. While a page is
- * still starting that is not known yet, so the first database with rows answers.
- */
-export async function readDexieRows<T>(
-  page: Page,
-  opts: { db?: string; table: string }
-): Promise<T[]> {
-  return (await page.evaluate(async ({ db, table }) => {
-    // A paired phone keeps one database per Host beside its own.
-    const active = db
-      ? undefined
-      : (await window.__cogniaE2ECompanion?.runtime().catch(() => null))?.databaseName
-    const rank = (name: string) =>
-      name === active ? 0 : name.startsWith("cognia-account-") ? 1 : 2
-    const names = db
-      ? [db]
-      : (await indexedDB.databases())
-          .map((info) => info.name)
-          .filter((name): name is string => Boolean(name))
-          .sort((a, b) => rank(a) - rank(b))
+interface DexieKey extends DexieStore {
+  key: string | string[]
+  keyOnly?: boolean
+}
+
+interface DexieSeed {
+  db?: string
+  defaultDb: string
+  rows: Record<string, readonly object[]>
+}
+
+async function accessStore(page: Page, opts: DexieStore | DexieKey | DexieSeed): Promise<unknown> {
+  return page.evaluate(async (query) => {
+    const owner =
+      query.db ??
+      (await window.__cogniaE2ECompanion?.runtime())?.databaseName ??
+      ("rows" in query ? query.defaultDb : undefined)
+    // A paired phone keeps several Host databases. Only search across them
+    // before the app has resolved its active owner.
+    const names = (await indexedDB.databases())
+      .map((info) => info.name)
+      .filter((name): name is string => Boolean(name) && (!owner || name === owner))
+      .sort(
+        (a, b) => Number(b.startsWith("cognia-account-")) - Number(a.startsWith("cognia-account-"))
+      )
 
     for (const name of names) {
-      const rows = await new Promise<unknown[] | undefined>((resolve, reject) => {
-        const req = indexedDB.open(name)
-        req.onerror = () => reject(req.error)
-        req.onsuccess = () => {
-          const conn = req.result
-          conn.onversionchange = () => conn.close()
-          if (!conn.objectStoreNames.contains(table)) {
-            conn.close()
-            resolve(undefined)
-            return
-          }
-          const tx = conn.transaction(table, "readonly")
-          const get = tx.objectStore(table).getAll()
-          get.onsuccess = () => {
-            conn.close()
-            resolve(get.result)
-          }
-          get.onerror = () => {
-            conn.close()
-            reject(get.error)
+      const value = await new Promise<unknown>((resolve, reject) => {
+        const request = indexedDB.open(name)
+        // The owner may have removed this DB since databases() resolved.
+        request.onupgradeneeded = () => {
+          request.transaction?.abort()
+          resolve(undefined)
+        }
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+          const connection = request.result
+          connection.onversionchange = () => connection.close()
+          try {
+            if ("rows" in query) {
+              const tx = connection.transaction(Object.keys(query.rows), "readwrite")
+              tx.onabort = () => reject(tx.error ?? new Error("Fixture transaction aborted"))
+              tx.oncomplete = () => resolve(true)
+              try {
+                for (const [table, rows] of Object.entries(query.rows)) {
+                  const store = tx.objectStore(table)
+                  for (const row of rows) store.put(row)
+                }
+              } catch (error) {
+                tx.abort()
+                reject(error)
+              }
+              return
+            }
+            if (!connection.objectStoreNames.contains(query.table)) {
+              resolve(undefined)
+              return
+            }
+            const tx = connection.transaction(query.table, "readonly")
+            const store = tx.objectStore(query.table)
+            const read = !("key" in query)
+              ? store.getAll()
+              : query.keyOnly
+                ? store.getKey(query.key)
+                : store.get(query.key)
+            tx.oncomplete = () => resolve(read.result)
+            tx.onabort = () => reject(tx.error)
+            read.onerror = () => reject(read.error)
+          } catch (error) {
+            reject(error)
+          } finally {
+            connection.close()
           }
         }
       })
-      if (rows?.length || (rows && (db || name === active))) return rows
+      if (value === undefined) continue
+      if ("rows" in query) return
+      if ("key" in query || (Array.isArray(value) && value.length)) return value
     }
-    return []
-  }, opts)) as T[]
+    if ("rows" in query) throw new Error(`No fixture database named ${owner}`)
+    return "key" in query ? undefined : []
+  }, opts)
+}
+
+export async function seedDexieRows(
+  page: Page,
+  rows: DexieSeed["rows"],
+  db?: string
+): Promise<void> {
+  await accessStore(page, { db, rows, defaultDb: encryptedAccountDatabaseName(E2E_ACCOUNT_ID) })
+}
+
+export async function readDexieRow<T>(page: Page, opts: DexieKey): Promise<T | undefined> {
+  return (await accessStore(page, opts)) as T | undefined
+}
+
+export async function readDexieRows<T>(page: Page, opts: DexieStore): Promise<T[]> {
+  return (await accessStore(page, opts)) as T[]
 }

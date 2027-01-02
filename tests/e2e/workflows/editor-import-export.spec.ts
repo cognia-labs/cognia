@@ -1,64 +1,62 @@
 /**
  * E2E: JSON export → import round-trip.
  *
- * Build a workflow, export it from the toolbar's "More" menu,
- * read the download via Playwright's `download.path()`, then import the
- * same JSON through the hidden file input and assert the editor restored
- * the node + edge structure.
+ * Exercise both toolbar menu actions and verify the restored graph.
  */
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
-import fs from "node:fs/promises"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
-import { pickToolbarMenuItem } from "../helpers/workflow-spec-helpers"
+import {
+  exportWorkflowJson,
+  openNodeInspector,
+  pickToolbarMenuItem,
+  prepareWorkflowLibrary,
+} from "../helpers/workflow-spec-helpers"
+
+async function exportGraph(page: Page) {
+  const {
+    buffer,
+    workflow: { nodes, edges },
+  } = await exportWorkflowJson(page)
+  return {
+    buffer,
+    graph: {
+      nodes: nodes.map(({ id, type }) => ({ id, type })),
+      edges: edges.map(({ source, target }) => ({ source, target })),
+    },
+  }
+}
 
 test.describe("workflow editor — JSON import / export", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("exporting then re-importing preserves nodes + edges", async ({ page }) => {
     await seedAndOpenWorkflow(page, "multi-step")
     await expect(page.getByTestId("workflow-canvas")).toBeVisible()
-    const beforeNodeKinds = await page.evaluate(() =>
-      Array.from(document.querySelectorAll("[data-testid^='wf-node-']")).map((el) =>
-        el.getAttribute("data-testid")!
-      )
-    )
-    expect(beforeNodeKinds.length).toBeGreaterThanOrEqual(5)
+    const nodes = page.getByTestId("workflow-canvas").locator(".react-flow__node")
+    const target = page.getByTestId("wf-node-flow.set")
+    await expect(nodes).toHaveCount(5)
+    const original = await exportGraph(page)
+    expect(original.graph.nodes).toHaveLength(5)
+    expect(original.graph.edges).toHaveLength(4)
 
-    // Trigger export and capture the download path.
-    const downloadPromise = page.waitForEvent("download")
-    await pickToolbarMenuItem(page, "workflow-export-json")
-    const download = await downloadPromise
-    const downloadPath = await download.path()
-    expect(downloadPath).toBeTruthy()
-    const exportedJson = await fs.readFile(downloadPath!, "utf-8")
-    const parsed = JSON.parse(exportedJson) as {
-      nodes: Array<{ type: string }>
-      edges: Array<{ source: string; target: string }>
-    }
-    expect(parsed.nodes.length).toBe(5)
-    expect(parsed.edges.length).toBe(4)
-
-    // Mutate the editor — delete one node so we can verify the import
-    // overwrites the current state.
-    await page.getByTestId("wf-node-flow.set").first().click()
+    await openNodeInspector(page, "flow.set")
     await page.getByRole("button", { name: /delete node/i }).click()
-    await expect(page.getByTestId("wf-node-flow.set")).toHaveCount(0)
+    await expect(target).toHaveCount(0)
+    await expect(nodes).toHaveCount(4)
 
-    // Re-import via the hidden file input.
-    await page.getByTestId("workflow-import-input").setInputFiles({
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      pickToolbarMenuItem(page, "workflow-import-json"),
+    ])
+    await chooser.setFiles({
       name: "workflow.json",
       mimeType: "application/json",
-      buffer: Buffer.from(exportedJson, "utf-8"),
+      buffer: original.buffer,
     })
 
-    // Node count returns to the original.
-    await expect
-      .poll(async () => await page.locator("[data-testid^='wf-node-']").count())
-      .toBeGreaterThanOrEqual(5)
+    await expect(target).toHaveCount(1)
+    await expect(nodes).toHaveCount(5)
+    expect((await exportGraph(page)).graph).toEqual(original.graph)
   })
 })

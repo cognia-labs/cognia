@@ -6,8 +6,12 @@
  */
 
 import { test } from "node:test"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { createConnection } from "node:net"
+import { closeHttpServer } from "./close-http-server.mjs"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -57,6 +61,124 @@ function makeExport({ withMarker = true } = {}) {
   return root
 }
 
+test("an absent or ordinary web build fails before listening and gives the E2E build command", (t) => {
+  const root = makeExport({ withMarker: false })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const dir of [root, join(root, "missing")]) {
+    const run = spawnSync(
+      process.execPath,
+      ["scripts/e2e/serve-out.mjs", "--root", dir, "--port", "0"],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+      }
+    )
+    assert.equal(run.status, 1)
+    assert.doesNotMatch(run.stdout, /serving /)
+    assert.match(run.stderr, /pnpm test:e2e:build/)
+  }
+})
+
+for (const native of [false, true]) {
+  test(`a managed static server releases its port when ${native ? "Tauri" : "Playwright"} disappears`, async (t) => {
+    const root = makeExport()
+    const owner = spawn(process.execPath, ["-e", "process.stdin.resume()"])
+    const ownerVariable = native ? "COGNIA_DEV_LAUNCHER_PID" : "COGNIA_E2E_OWNER_PID"
+    const child = spawn(
+      process.execPath,
+      [
+        "scripts/e2e/serve-out.mjs",
+        "--root",
+        root,
+        "--port",
+        "0",
+        ...(native ? ["--native-smoke"] : []),
+      ],
+      {
+        env: { ...process.env, PLAYWRIGHT_PERF_CACHE: "0", [ownerVariable]: String(owner.pid) },
+      }
+    )
+    t.after(() => {
+      if (owner.exitCode === null) owner.kill()
+      if (child.exitCode === null) child.kill()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const signal = AbortSignal.timeout(10_000)
+    const [line] = await Promise.race([
+      once(child.stdout, "data", { signal }),
+      once(child, "exit", { signal }),
+    ])
+    const url = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+    assert.ok(url)
+    const response = await fetch(url, { signal: AbortSignal.timeout(4000) })
+    assert.equal(await response.text(), "<html>home</html>")
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    const script = await fetch(`${url}/_next/static/chunks/main-abc123.js`, { signal })
+    assert.equal(script.status, 200)
+    assert.equal(
+      script.headers.get("cache-control"),
+      native ? "public, max-age=31536000, immutable" : "no-store"
+    )
+    const missing = await fetch(`${url}/_next/static/gone.js`, { signal })
+    assert.equal(missing.status, 404)
+    assert.equal(missing.headers.get("cache-control"), "no-store")
+    const file = "cognia-native-automation-smoke.html"
+    const boot = await fetch(new URL(file, url), { signal })
+    assert.equal(boot.status, native ? 200 : 404)
+    if (native) {
+      assert.match(await boot.text(), /<title>Cognia native automation verification/)
+      assert.equal(boot.headers.get("cache-control"), "no-store")
+      const head = await fetch(new URL(file, url), { method: "HEAD", signal })
+      assert.equal(head.status, 200)
+      assert.equal(await head.text(), "")
+      assert.equal(existsSync(join(root, file)), false)
+    }
+    const stopped = once(child, "exit", { signal: AbortSignal.timeout(4000) })
+    owner.stdin.end()
+    const [code] = await stopped
+    assert.equal(code, 0)
+    await assert.rejects(fetch(url, { signal: AbortSignal.timeout(2000) }), /fetch failed/)
+  })
+}
+
+test("the native server cannot be combined with docs or a disabled E2E check", () => {
+  for (const flag of ["--docs", "--skip-e2e-marker-check"]) {
+    assert.throws(() => parseArgs(["--native-smoke", flag]), /requires an E2E export/)
+  }
+})
+
+test("shutdown releases an in-flight static request before its body arrives", async (t) => {
+  const root = makeExport()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const server = createOutServer(root)
+  const startup = AbortSignal.timeout(4000)
+  server.listen(0, "127.0.0.1")
+  t.after(() => {
+    if (server.listening) server.close()
+  })
+  await once(server, "listening", { signal: startup })
+  const socket = createConnection({
+    host: "127.0.0.1",
+    port: server.address().port,
+    signal: startup,
+  })
+  t.after(() => socket.destroy())
+  await once(socket, "connect", { signal: startup })
+  socket.write(
+    "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\nExpect: 100-continue\r\n\r\n"
+  )
+  let ack = ""
+  for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
+    ack += chunk.toString("ascii")
+    if (ack.includes("\r\n\r\n")) break
+  }
+  assert.match(ack, /^HTTP\/1\.1 100 Continue\r\n/)
+  const deadline = AbortSignal.timeout(1_000)
+  const closed = once(server, "close", { signal: deadline })
+  await Promise.all([closeHttpServer(server), closed])
+  assert.equal(server.listening, false)
+})
+
 async function withServer(root, fn, options) {
   const server = createOutServer(root, options)
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -64,7 +186,7 @@ async function withServer(root, fn, options) {
   try {
     await fn(base)
   } finally {
-    await new Promise((resolve) => server.close(resolve))
+    await closeHttpServer(server)
   }
 }
 
@@ -95,6 +217,36 @@ test("contentTypeFor maps known and unknown extensions", () => {
   assert.equal(contentTypeFor("a.html"), "text/html; charset=utf-8")
   assert.equal(contentTypeFor("a.woff2"), "font/woff2")
   assert.equal(contentTypeFor("a.unknownext"), "application/octet-stream")
+})
+
+test("the server checks entry scripts before unrelated lazy chunks and still verifies the bytes", (t) => {
+  const root = makeExport({ withMarker: false })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const chunks = join(root, "_next", "static", "chunks")
+  const entry = join(chunks, "shell.js")
+  writeFileSync(
+    join(root, "index.html"),
+    [
+      '<script src="/_next/static/chunks/shell.js?build=2"></script>',
+      '<script src="/_next/static/chunks/../outside.js"></script>',
+    ].join("")
+  )
+  writeFileSync(join(chunks, "..", "outside.js"), E2E_MARKER)
+  writeFileSync(entry, E2E_MARKER)
+  const reads = []
+  assert.equal(
+    exportHasE2eMarker(root, (file) => {
+      reads.push(file)
+      return readFileSync(file)
+    }),
+    true
+  )
+  assert.deepEqual(reads, [entry])
+  writeFileSync(entry, "console.log('rebuilt')")
+  assert.equal(exportHasE2eMarker(root), false)
+  mkdirSync(join(chunks, "nested"))
+  writeFileSync(join(chunks, "nested", "lazy.mjs"), E2E_MARKER)
+  assert.equal(exportHasE2eMarker(root), true)
 })
 
 test("exportHasE2eMarker detects the bridge marker in chunks", () => {
@@ -148,7 +300,7 @@ test("server returns plain 404 when 404.html itself is absent", async () => {
   rmSync(root, { recursive: true, force: true })
 })
 
-test("only the performance run caches build assets across visits", async () => {
+test("caching across visits is limited to successful requests for build assets", async () => {
   const root = makeExport()
   try {
     for (const cacheBuildAssets of [false, true]) {

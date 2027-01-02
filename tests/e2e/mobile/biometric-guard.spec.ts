@@ -1,87 +1,64 @@
-/**
- * E2E: biometric guard on backup export (/me/backup).
- *
- * Two things earlier versions of this spec got wrong, which made both tests
- * no-ops: the export button lives on /me/backup (not /me, so the
- * `if (count)` guard always skipped), and the gate only runs when
- * `settings.biometricRequiredFor.exportBackup` is true (default false).
- * Also, "biometric unavailable" does NOT block — the export gate sets
- * `fallthroughWhenUnavailable: true` — so the block case must be
- * "enrolled but verification failed" (mock's setBiometricVerify(false)).
- */
+import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { bootstrapStandaloneMobile, setCogniaSettings } from "../helpers/db-reset"
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+interface BackupBridge {
+  __cogniaCapMock: {
+    biometricAttempts(): number
+    setBiometricVerify(ok: boolean): void
+    filesystemSnapshot(): Record<string, string>
+  }
+}
 
-const PASSPHRASE = "e2e-backup-pass"
+async function exportWithVerification(page: Page, ok: boolean) {
+  await page.evaluate((allow) => {
+    const { __cogniaCapMock: mock } = window as unknown as BackupBridge
+    mock.setBiometricVerify(allow)
+  }, ok)
+  await page.getByLabel(/^Passphrase/).fill("e2e-backup-pass")
+  await page.getByRole("button", { name: "Back up now" }).tap()
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as BackupBridge).__cogniaCapMock.biometricAttempts())
+    )
+    .toBe(1)
+}
+
+async function exportState(page: Page) {
+  return page.evaluate(() => {
+    const { __cogniaCapMock: mock } = window as unknown as BackupBridge
+    const backups = Object.entries(mock.filesystemSnapshot()).filter(([path]) =>
+      path.includes("backups")
+    )
+    return {
+      prompts: mock.biometricAttempts(),
+      archives: backups.map(([path, bytes]) => ({
+        path,
+        version: JSON.parse(atob(bytes)).version,
+      })),
+    }
+  })
+}
 
 test.describe("mobile — biometric guard", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await setCogniaSettings(page, {
-      mobileRuntimeMode: "standalone",
-      biometricRequiredFor: { exportBackup: true },
-    })
+    await bootstrapStandaloneMobile(page)
+    await setCogniaSettings(page, { biometricRequiredFor: { exportBackup: true } })
+    await page.goto("/me/backup")
   })
 
   test("export is blocked when biometric verification fails", async ({ page }) => {
-    await page.goto("/me/backup")
-
-    const passphrase = page.getByTestId("backup-passphrase")
-    await expect(passphrase).toBeVisible({ timeout: 15_000 })
-    // Flip the verify result on THIS document — addInitScript re-injects a
-    // fresh mock state on every navigation, so setting it pre-goto is lost.
-    await page.evaluate(() => {
-      ;(
-        window as unknown as { __cogniaCapMock: { setBiometricVerify: (ok: boolean) => void } }
-      ).__cogniaCapMock.setBiometricVerify(false)
-    })
-    // Re-apply the policy through the live store on THIS document — the
-    // beforeEach write persisted to Dexie, but the freshly-navigated page's
-    // in-memory settings store may not have hydrated it yet when we click.
-    await setCogniaSettings(page, { biometricRequiredFor: { exportBackup: true } })
-    await passphrase.fill(PASSPHRASE)
-    await page.getByTestId("backup-export").click()
-
-    // The guard rejects → the blocked toast, and NO file may be written.
+    await exportWithVerification(page, false)
     await expect(page.getByText(/biometric check failed/i)).toBeVisible({ timeout: 10_000 })
-    const files = await page.evaluate(() =>
-      Object.keys(
-        (
-          window as unknown as { __cogniaCapMock: { filesystemSnapshot(): Record<string, string> } }
-        ).__cogniaCapMock.filesystemSnapshot()
-      )
-    )
-    expect(files.filter((f) => f.includes("backups"))).toHaveLength(0)
+    expect(await exportState(page)).toEqual({ prompts: 1, archives: [] })
   })
 
   test("export proceeds when biometric verification succeeds", async ({ page }) => {
-    await page.goto("/me/backup")
-
-    const passphrase = page.getByTestId("backup-passphrase")
-    await expect(passphrase).toBeVisible({ timeout: 15_000 })
-    await passphrase.fill(PASSPHRASE)
-    await page.getByTestId("backup-export").click()
-
-    // Real outcome: the encrypted backup lands in the mock filesystem under
-    // Documents/cognia/backups (the mobile saveExport path).
-    await expect
-      .poll(
-        async () =>
-          page.evaluate(() =>
-            Object.keys(
-              (
-                window as unknown as {
-                  __cogniaCapMock: { filesystemSnapshot(): Record<string, string> }
-                }
-              ).__cogniaCapMock.filesystemSnapshot()
-            ).filter((f) => f.includes("backups")).length
-          ),
-        { timeout: 15_000 }
-      )
-      .toBeGreaterThan(0)
+    await exportWithVerification(page, true)
+    await expect.poll(() => exportState(page), { timeout: 15_000 }).toEqual({
+      prompts: 1,
+      archives: [
+        { path: expect.stringMatching(/cognia\/backups\/[^/]+\.cog\.bak$/), version: "enc-v1" },
+      ],
+    })
   })
 })

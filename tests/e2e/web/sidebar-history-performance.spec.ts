@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs"
 
-import { expect, test } from "@/tests/e2e/fixtures/test"
+import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import { createMockCompanionServer } from "../mobile/mock-v2-server"
 import { createOwnerPairPayload } from "../mobile/companion-fixture"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
@@ -31,42 +31,93 @@ function p95Of(samples: readonly number[]): number {
 /** Every row the list has in the DOM, whichever section it is under. */
 const MOUNTED_ROWS = '[data-testid="channel-list-virtual-rows"] > li'
 
+const sidebar = (sortBy: "title" | "unread") => ({
+  groupBy: "none" as const,
+  sortBy,
+  showPreview: false,
+  showTimestamps: false,
+  metadata: [],
+})
+
+async function seedHistory(page: Page, folderIds: string[], perSection: number) {
+  const total = (folderIds.length + 1) * perSection
+  const ids = await test.step("Seed sidebar history in the encrypted session table", () =>
+    page.evaluate(
+      ({ folderIds, perSection, total }) =>
+        window.__cogniaSeedSidebarHistory!(
+          Array.from({ length: total }, (_, index) => ({
+            title: `History ${index}`,
+            folderId: folderIds[Math.floor(index / perSection)],
+          }))
+        ),
+      { folderIds, perSection, total }
+    ))
+  expect(new Set(ids).size).toBe(total)
+  await page.reload()
+  await waitForTestGlobals(page, 30_000)
+  const missing = await page.evaluate(async (keys) => {
+    const saved = new Set((await window.__cogniaReadSessions!()).map((row) => row.id))
+    return keys.filter((key) => !saved.has(key))
+  }, ids)
+  expect(missing).toEqual([])
+}
+
+async function switchOrder(page: Page, sortBy: "unread" | "title", firstIndex: number) {
+  return page.evaluate(
+    async ({ settings, selector, deadlineMs, expected }) => {
+      const started = performance.now()
+      let frame: number | undefined
+      let deadline: number | undefined
+      try {
+        await new Promise<void>((resolve, reject) => {
+          deadline = window.setTimeout(() => {
+            const phase = frame === undefined ? "save settings" : "paint the first row"
+            const rows = document.querySelectorAll(selector)
+            reject(
+              new Error(
+                `Sidebar ${settings.sortBy} sort failed to ${phase} within ${deadlineMs}ms (${rows.length} mounted rows)`
+              )
+            )
+          }, deadlineMs)
+          const check = () => {
+            const title = document.querySelector(selector)?.textContent?.trim()
+            const ready = title === expected
+            frame = requestAnimationFrame(ready ? () => resolve() : check)
+          }
+          void window.__cogniaSetSettings!({ conversationSidebar: settings }).then(() => {
+            if (deadline !== undefined) frame = requestAnimationFrame(check)
+          }, reject)
+        })
+      } finally {
+        window.clearTimeout(deadline)
+        deadline = undefined
+        if (frame !== undefined) cancelAnimationFrame(frame)
+      }
+      return performance.now() - started
+    },
+    {
+      settings: sidebar(sortBy),
+      expected: `History ${firstIndex}`,
+      selector: `${MOUNTED_ROWS} button`,
+      deadlineMs: Math.max(10_000, 2 * budgetFromEnv()),
+    }
+  )
+}
+
+test.use({ serviceWorkers: "block" })
+
 test("@critical sidebar preserves natural title order across a large history", async ({ page }) => {
   test.setTimeout(180_000)
-  await page.goto("/")
   await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/")
-  await waitForTestGlobals(page, 30_000)
   await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
-    conversationSidebar: {
-      groupBy: "none",
-      sortBy: "title",
-      showPreview: false,
-      showTimestamps: false,
-      metadata: [],
-    },
+    conversationSidebar: sidebar("title"),
   })
   await page.goto("/")
   await waitForTestGlobals(page, 30_000)
   await expect(
     page.getByRole("button", { name: "New conversation", exact: true }).first()
   ).toBeVisible()
-  await page.evaluate(async () => {
-    // Go through the app repository: raw IndexedDB writes would bypass the
-    // encrypted account database and its live-query notifications.
-    for (let start = 0; start < 999; start += 50) {
-      await Promise.all(
-        Array.from({ length: Math.min(50, 999 - start) }, (_, offset) =>
-          window.__cogniaSeedConversation!({ turns: 0, title: `History ${start + offset}` })
-        )
-      )
-    }
-    await window.__cogniaSeedConversation!({ turns: 0, title: "History 999" })
-  })
-  await page.reload()
-  await waitForTestGlobals(page, 30_000)
+  await seedHistory(page, [], 1000)
   // Ungrouped, the whole history is one section with no preview cap: past 200
   // rows the list is windowed as it stands.
   const list = page.getByTestId("channel-list-virtual-rows")
@@ -74,39 +125,9 @@ test("@critical sidebar preserves natural title order across a large history", a
   await expect(list.getByRole("button", { name: "History 0", exact: true })).toBeVisible()
   const samples: number[] = []
   for (let sample = 0; sample < 11; sample++) {
-    await setCogniaSettings(page, {
-      conversationSidebar: {
-        groupBy: "none",
-        sortBy: "unread",
-        showPreview: false,
-        showTimestamps: false,
-        metadata: [],
-      },
-    })
+    await switchOrder(page, "unread", 999)
     await expect(list.getByRole("button", { name: "History 999", exact: true })).toBeVisible()
-    const duration = await page.evaluate(async () => {
-      const started = performance.now()
-      await window.__cogniaSetSettings!({
-        conversationSidebar: {
-          groupBy: "none",
-          sortBy: "title",
-          showPreview: false,
-          showTimestamps: false,
-          metadata: [],
-        },
-      })
-      await new Promise<void>((resolve) => {
-        const check = () => {
-          const first = document.querySelector(
-            '[data-testid="channel-list-virtual-rows"] li button'
-          )
-          if (first?.textContent?.trim() === "History 0") requestAnimationFrame(() => resolve())
-          else requestAnimationFrame(check)
-        }
-        requestAnimationFrame(check)
-      })
-      return performance.now() - started
-    })
+    const duration = await switchOrder(page, "title", 0)
     if (sample > 0) samples.push(duration)
   }
   const titles = await list.locator("li > button").allTextContents()
@@ -161,20 +182,9 @@ test("@critical sidebar keeps a history split over sections windowed", async ({ 
   test.setTimeout(180_000)
   const FOLDERS = 4
   const PER_SECTION = 200
-  await page.goto("/")
   await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/")
-  await waitForTestGlobals(page, 30_000)
-  const sidebar = (sortBy: "title" | "unread") => ({
-    groupBy: "none" as const,
-    sortBy,
-    showPreview: false,
-    showTimestamps: false,
-    metadata: [],
-  })
+
   await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
     conversationSidebar: sidebar("title"),
   })
   await page.goto("/")
@@ -197,26 +207,11 @@ test("@critical sidebar keeps a history split over sections windowed", async ({ 
     await expect(header).toBeVisible()
     folderIds.push((await header.getAttribute("data-testid"))!.slice("folder-header-".length))
   }
-  await page.evaluate(
-    async ({ folderIds, perSection }) => {
-      const total = (folderIds.length + 1) * perSection
-      for (let start = 0; start < total; start += 50) {
-        await Promise.all(
-          Array.from({ length: Math.min(50, total - start) }, (_, offset) => {
-            const row = start + offset
-            return window.__cogniaSeedConversation!({
-              turns: 0,
-              title: `History ${row}`,
-              folderId: folderIds[Math.floor(row / perSection)],
-            })
-          })
-        )
-      }
-    },
-    { folderIds, perSection: PER_SECTION }
-  )
-  await page.reload()
-  await waitForTestGlobals(page, 30_000)
+  await seedHistory(page, folderIds, PER_SECTION)
+  for (let index = 0; index < FOLDERS; index++) {
+    const header = page.getByRole("button", { name: `Section ${index}`, exact: true })
+    await expect(header.getByText(String(PER_SECTION), { exact: true })).toBeVisible()
+  }
   await expect(page.getByRole("button", { name: "History 0", exact: true })).toBeVisible()
   expect(await page.locator(MOUNTED_ROWS).count()).toBeLessThanOrEqual(80)
 
@@ -224,23 +219,9 @@ test("@critical sidebar keeps a history split over sections windowed", async ({ 
   const firstRow = page.locator(`${MOUNTED_ROWS} button`).first()
   for (let sample = 0; sample < 7; sample++) {
     // Nothing is unread, so this falls back to the newest first.
-    await setCogniaSettings(page, { conversationSidebar: sidebar("unread") })
-    await expect(firstRow).not.toHaveText("History 0")
-    const duration = await page.evaluate(async (settings) => {
-      const started = performance.now()
-      await window.__cogniaSetSettings!({ conversationSidebar: settings })
-      await new Promise<void>((resolve) => {
-        const check = () => {
-          const first = document.querySelector(
-            '[data-testid="channel-list-virtual-rows"] li button'
-          )
-          if (first?.textContent?.trim() === "History 0") requestAnimationFrame(() => resolve())
-          else requestAnimationFrame(check)
-        }
-        requestAnimationFrame(check)
-      })
-      return performance.now() - started
-    }, sidebar("title"))
+    await switchOrder(page, "unread", PER_SECTION - 1)
+    await expect(firstRow).toHaveText(`History ${PER_SECTION - 1}`)
+    const duration = await switchOrder(page, "title", 0)
     // The first switch warms the list and is discarded.
     if (sample > 0) samples.push(duration)
   }

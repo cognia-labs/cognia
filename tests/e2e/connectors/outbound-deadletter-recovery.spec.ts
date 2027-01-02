@@ -7,11 +7,11 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, ensureAppMounted } from "../helpers/db-reset"
+import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 import { createMockCompanionServer, type MockCompanionServer } from "../mobile/mock-v2-server"
-import { createOwnerPairPayload } from "../mobile/companion-fixture"
+import { createOwnerPairPayload, serveBrowserCompanion } from "../mobile/companion-fixture"
 
 // The test owns the mocked event stream; Serwist must not intercept its RPC route.
 test.use({ serviceWorkers: "block" })
@@ -66,29 +66,9 @@ async function seedDeadletteredJobs(page: Page): Promise<void> {
 test.describe("connectors — outbound dead-letter recovery", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page)
     server.reset()
-    await page.route(`${server.baseUrl}/api/_rpc/host_feature_manifest`, async (route) => {
-      const response = await route.fetch()
-      expect(response.ok()).toBe(true)
-      const body = await response.json()
-      body.result.transportCapabilities = { eventStreamReady: 1 }
-      await route.fulfill({ response, json: body })
-    })
-    await page.routeWebSocket(/\/ws\/events(?:\?|$)/, async (socket) => {
-      const ticket = new URL(socket.url()).searchParams.get("ticket")
-      const redeemed = await page.request.post(`${server.baseUrl}/__control/redeem-ticket`, {
-        data: { ticket, path: "/ws/events", audience: "events" },
-      })
-      expect(redeemed.ok()).toBe(true)
-      socket.onMessage((raw) => {
-        const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
-        if (frame.type === "subscribe") {
-          socket.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
-          socket.send(JSON.stringify({ type: "stream_ready", cursor: 0 }))
-        }
-      })
-    })
+    await serveBrowserCompanion(page, server.baseUrl)
     await page.evaluate(async (invitation) => {
       if (!window.__cogniaE2ECompanion) throw new Error("Companion fixture bridge unavailable")
       await window.__cogniaE2ECompanion.pair(invitation)

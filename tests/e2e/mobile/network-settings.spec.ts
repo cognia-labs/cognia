@@ -1,8 +1,8 @@
 /**
  * Mobile E2E: Network settings read boundary (ADR-0056 D6).
  *
- * A paired phone owns its live connectivity read-out, while proxy mutation
- * remains desktop-only. Standalone mode must not expose this paired surface.
+ * Both modes show device connectivity. Only a paired phone can inspect
+ * Host status, and the desktop owns proxy changes.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
@@ -24,19 +24,13 @@ test.describe("mobile — Network settings", () => {
   test("renders live device connectivity while keeping proxy configuration read-only", async ({
     page,
   }) => {
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-network"
-    )
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
-
-    await page.goto("/me/network", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", {}, "/me/network")
     await expect(page.getByTestId("mobile-network-page")).toBeVisible()
     await expect(page.getByTestId("network-status")).toContainText("Online")
     await expect(page.getByTestId("network-type")).toContainText("Wi-Fi")
@@ -83,11 +77,9 @@ test.describe("mobile — Network settings", () => {
   })
 
   test("shows a standalone phone its own connection and gates what a Host owns", async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page)
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "standalone")
-
-    await page.goto("/me/network", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "standalone", {}, "/me/network")
     await expect(page.getByTestId("mobile-network-page")).toBeVisible()
     await expect(page.getByTestId("paired-only-placeholder")).toBeVisible()
     await expect(page.getByTestId("network-status")).toContainText("Online")

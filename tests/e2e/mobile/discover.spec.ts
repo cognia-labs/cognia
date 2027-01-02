@@ -4,9 +4,7 @@ import { bootstrapStandaloneMobile, readDexieRow, waitForTestGlobals } from "../
 test.describe("mobile — discover page", () => {
   test.beforeEach(async ({ page, browserName }) => {
     const platform = browserName === "webkit" ? "ios" : "android"
-    await bootstrapStandaloneMobile(page, platform)
-    await page.goto("/discover")
-    await waitForTestGlobals(page, 30_000, true)
+    await bootstrapStandaloneMobile(page, platform, "/discover")
     const activePlatform = await page.evaluate(() =>
       (window as typeof window & { Capacitor: { getPlatform(): string } }).Capacitor.getPlatform()
     )

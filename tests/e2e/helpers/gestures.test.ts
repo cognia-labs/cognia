@@ -1,7 +1,20 @@
 import type { Page } from "@playwright/test"
-import { touchDrag, touchDragHold } from "./gestures"
+import { touchDrag, touchDragHold, touchTargetSize } from "./gestures"
 
-function gesturePage() {
+it.each([
+  [44, 43.999969482421875, 44],
+  [43.999, 44, 43.999],
+  [44, 43.99, 43.99],
+  [44, 22, 22],
+])("measures a %dpx row drawn at %dpx", (layout, drawn, expected) => {
+  const row = {
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ height: `${layout}px` }) } },
+    getBoundingClientRect: () => ({ height: drawn, width: 240 }),
+  } as unknown as HTMLElement
+  expect(touchTargetSize(row)).toEqual({ height: expected, width: 240 })
+})
+
+function gesturePage(browserName = "chromium") {
   const events: string[] = []
   const session = {
     send: jest.fn(async (_command: string, event: { type: string }) => {
@@ -11,8 +24,19 @@ function gesturePage() {
       events.push("detach")
     }),
   }
+  const pointerEvents: Array<{ type: string; x: number; y: number }> = []
   const page = {
-    context: () => ({ newCDPSession: async () => session }),
+    context: () => ({
+      browser: () => ({ browserType: () => ({ name: () => browserName }) }),
+      newCDPSession: async () => session,
+    }),
+    evaluateHandle: async () => ({
+      evaluate: async (_fn: unknown, event: { type: string; x: number; y: number }) => {
+        pointerEvents.push(event)
+        events.push(event.type)
+      },
+      dispose: async () => events.push("dispose"),
+    }),
     evaluate: async (fn: (arg: number) => Promise<void>, arg: number) => fn(arg),
   } as unknown as Page
   let now = 0
@@ -23,7 +47,7 @@ function gesturePage() {
     tick(now)
     return now
   }
-  return { page, events, session }
+  return { page, events, session, pointerEvents }
 }
 
 const originalFrame = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame")
@@ -88,4 +112,42 @@ it("cancels the touch if the held-state assertion fails", async () => {
     )
   ).rejects.toBe(failure)
   expect(events).toEqual(["touchStart", "touchMove", "frame", "touchCancel", "detach"])
+})
+
+it("drives the WebKit pointer target through the same drag and release without CDP", async () => {
+  const { page, events, session, pointerEvents } = gesturePage("webkit")
+  await touchDrag(page, from, to, { steps: 2 })
+  expect(session.send).not.toHaveBeenCalled()
+  expect(events).toEqual([
+    "pointerdown",
+    "pointermove",
+    "frame",
+    "pointermove",
+    "frame",
+    "pointerup",
+    "dispose",
+  ])
+  expect(pointerEvents).toEqual([
+    { type: "pointerdown", ...from },
+    { type: "pointermove", x: 50, y: 30 },
+    { type: "pointermove", ...to },
+    { type: "pointerup", ...to },
+  ])
+})
+
+it("releases the WebKit target and preserves the assertion failure on cancellation", async () => {
+  const { page, events } = gesturePage("webkit")
+  const failure = new Error("gesture was not armed")
+  await expect(
+    touchDragHold(
+      page,
+      from,
+      to,
+      async () => {
+        throw failure
+      },
+      { steps: 1 }
+    )
+  ).rejects.toBe(failure)
+  expect(events).toEqual(["pointerdown", "pointermove", "frame", "pointercancel", "dispose"])
 })

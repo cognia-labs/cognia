@@ -1,62 +1,56 @@
-/**
- * Tauri E2E: plugin_permission_list / plugin_permission_grant /
- * plugin_permission_revoke IPC contracts.
- *
- * Asserts the renderer can grant and read back permissions for a plugin id
- * that doesn't exist in the runtime registry — this is the path the install
- * dialog uses to provisionally record requested permissions before the
- * plugin is fully loaded.
- */
-
+import { randomUUID } from "node:crypto"
 import { expect, test } from "../fixtures"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { invokeTauri } from "../../helpers/tauri-page"
 
-const FAKE_PLUGIN_ID = "e2e-test-plugin"
+type Grant = {
+  plugin_id: string
+  permission: string
+  granted_by: string
+  granted_at: string
+  expires_at: string | null
+}
 
-test.describe("tauri: plugin permission IPC", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
-
-  type Grant = { permission: string }
-
-  test("grant → list → revoke round-trip", async ({ page }) => {
-    const empty = await page.evaluate(async (id) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return (await invoke("plugin_permission_list", { pluginId: id })) as Grant[]
-    }, FAKE_PLUGIN_ID)
-    expect(empty).toEqual([])
-
-    // Flat args matching the Rust command signature
-    // `plugin_permission_grant(plugin_id, permission, granted_by, expires_at)`.
-    await page.evaluate(async (id) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      await invoke("plugin_permission_grant", {
-        pluginId: id,
-        permission: "filesystem:read",
-        grantedBy: "user",
-      })
-    }, FAKE_PLUGIN_ID)
-
-    const afterGrant = await page.evaluate(async (id) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return (await invoke("plugin_permission_list", { pluginId: id })) as Grant[]
-    }, FAKE_PLUGIN_ID)
-    expect(afterGrant.some((g) => g.permission === "filesystem:read")).toBe(true)
-
-    await page.evaluate(async (id) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      await invoke("plugin_permission_revoke", {
-        pluginId: id,
-        permission: "filesystem:read",
-      })
-    }, FAKE_PLUGIN_ID)
-
-    const afterRevoke = await page.evaluate(async (id) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return (await invoke("plugin_permission_list", { pluginId: id })) as Grant[]
-    }, FAKE_PLUGIN_ID)
-    expect(afterRevoke.some((g) => g.permission === "filesystem:read")).toBe(false)
-  })
+test("@critical native plugin grants are idempotent and scoped to the unlocked account", async ({
+  page,
+}) => {
+  const account = await page.evaluate(
+    async () => (await window.__cogniaE2ECompanion!.runtime())?.accountId
+  )
+  if (!account) throw new Error("Native plugin permissions require an unlocked account")
+  const pluginId = `e2e-permissions-${randomUUID()}`
+  const permission = "filesystem:read"
+  const list = () => invokeTauri<Grant[]>(page, "plugin_permission_list", { pluginId })
+  const grant = (expectedAccountId: string) =>
+    invokeTauri<Grant>(page, "plugin_permission_grant", {
+      pluginId,
+      permission,
+      grantedBy: "user",
+      expectedAccountId,
+    })
+  const revoke = (expectedAccountId: string) =>
+    invokeTauri(page, "plugin_permission_revoke", {
+      pluginId,
+      permission,
+      expectedAccountId,
+    })
+  expect(await list()).toEqual([])
+  try {
+    await expect(grant("other-e2e-account")).rejects.toThrow("plugin permission account changed")
+    expect(await list()).toEqual([])
+    const recorded = await grant(account)
+    expect(recorded).toEqual({
+      plugin_id: pluginId,
+      permission,
+      granted_by: "user",
+      granted_at: expect.any(String),
+      expires_at: null,
+    })
+    expect(await grant(account)).toEqual(recorded)
+    expect(await list()).toEqual([recorded])
+    await expect(revoke("other-e2e-account")).rejects.toThrow("plugin permission account changed")
+    expect(await list()).toEqual([recorded])
+  } finally {
+    await revoke(account)
+  }
+  expect(await list()).toEqual([])
 })

@@ -1,10 +1,6 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import {
-  acknowledgeFixtureRecoveryKey,
-  ensureCogniaAccount,
-  setCogniaSettings,
-  waitForTestGlobals,
-} from "../helpers/db-reset"
+import { waitForTestGlobals } from "../helpers/db-reset"
+import { prepareWebTitleBar, setDockOpen } from "../helpers/web-workbench"
 
 /**
  * The chat row's width budget (ADR-0214, D5): whatever the window, the open
@@ -17,28 +13,7 @@ import {
 const CHAT_MIN_PX = 420
 
 async function openConversation(page: Page) {
-  // The summary button projects into the title bar, which the web shell only
-  // mounts when asked (`webTitleBarEnabled`, default off).
-  await page.addInitScript(() => {
-    const raw = window.localStorage.getItem("cognia-ui")
-    const persisted = raw
-      ? (JSON.parse(raw) as { state?: Record<string, unknown>; version?: number })
-      : { state: {}, version: 3 }
-    if (persisted.state?.webTitleBarEnabled === true) return
-    persisted.state = { ...persisted.state, webTitleBarEnabled: true }
-    window.localStorage.setItem("cognia-ui", JSON.stringify(persisted))
-  })
-  await page.goto("/")
-  // Seed this disposable account before booting the chat shell. The layout
-  // does not need the plugin runtime, which chat only loads on demand.
-  await ensureCogniaAccount(page)
-  await page.goto("about:blank")
-  await page.goto("/")
-  await acknowledgeFixtureRecoveryKey(page)
-  await waitForTestGlobals(page, 30_000)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-12T00:00:00.000Z" },
-  })
+  await prepareWebTitleBar(page)
   // The onboarding verdict is fixed for this boot; the session navigation
   // below starts a boot that reads the completed fixture record.
   const session = await page.evaluate(() =>
@@ -64,16 +39,23 @@ function stage(page: Page) {
   return page.locator('[data-slot="chat-surface-stage"]').first()
 }
 
-test("@smoke the open dock keeps the chat readable from 1600px down to a tablet", async ({
+async function expectReadableChat(page: Page, width: number) {
+  await expect
+    .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
+    .toBeGreaterThanOrEqual(Math.min(CHAT_MIN_PX, width))
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(width)
+}
+
+test("@smoke the open dock keeps chat readable and releases the composer on phones", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   await openConversation(page)
-  const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click()
-  await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  await setDockOpen(page, true)
 
-  for (const width of [1600, 1280, 1024]) {
+  for (const width of [1600, 1440, 1280, 1024]) {
     await page.setViewportSize({ width, height: 900 })
     const dock = page.getByTestId("artifact-workspace-dock")
     if (width === 1024) await expect(dock).toHaveAttribute("data-dock-overlay", "true")
@@ -82,21 +64,33 @@ test("@smoke the open dock keeps the chat readable from 1600px down to a tablet"
     await expect
       .poll(async () => (await page.getByTestId("artifact-dock-wrapper").boundingBox())?.width)
       .toBeGreaterThan(0)
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeGreaterThanOrEqual(CHAT_MIN_PX)
+    await expectReadableChat(page, width)
     await page.screenshot({ path: test.info().outputPath(`dock-${width}.png`) })
+    if (width === 1440 || width === 1024) {
+      const toggle = page.getByRole("button", { name: "Toggle Sidebar", exact: true })
+      await toggle.click()
+      await expect(toggle).toHaveAttribute("aria-pressed", "false")
+      await expect(dock).not.toHaveAttribute("data-dock-overlay", /.*/)
+      await expectReadableChat(page, width)
+      await toggle.click()
+      await expectSidebarExpanded(page)
+    }
   }
 
-  // Below the desktop breakpoint the dock becomes the Sheet and the chat takes
-  // the whole row.
-  for (const width of [960, 800]) {
-    await page.setViewportSize({ width, height: 900 })
+  const drawer = page.getByRole("dialog", { name: "Context Workbench" })
+  for (const width of [1023, 960, 800, 768, 375]) {
+    await page.setViewportSize({ width, height: 812 })
     await expect(page.getByTestId("artifact-workspace-dock-mobile")).toBeVisible()
-    await expect
-      .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
-      .toBeGreaterThanOrEqual(CHAT_MIN_PX)
+    await expect(drawer).toBeInViewport()
+    await expectReadableChat(page, width)
   }
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+  const composer = page.getByRole("textbox", { name: "Message", exact: true })
+  await expect(composer).toBeInViewport()
+  await composer.click()
+  await composer.fill("Unsent layout draft")
+  await expect(composer).toHaveValue("Unsent layout draft")
 })
 
 test("@smoke entering a conversation from home preserves the expanded sidebar", async ({
@@ -104,9 +98,7 @@ test("@smoke entering a conversation from home preserves the expanded sidebar", 
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 })
   await openConversation(page)
-  const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click()
-  await expect(toggle).toHaveAttribute("aria-pressed", "true")
+  const toggle = await setDockOpen(page, true)
 
   await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
   await expect(page.getByTestId("welcome-composer")).toBeVisible()

@@ -3,19 +3,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — trigger.webhook", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded webhook trigger renders + path + method + secret fields render; node survives reload", async ({
     page,
@@ -26,6 +23,8 @@ test.describe("workflow node — trigger.webhook", () => {
     await expect(page.locator("#ins-path, [data-field=path]").first()).toBeVisible()
     await expect(page.locator("#ins-method, [data-field=method]").first()).toBeVisible()
     await expect(page.locator("#ins-hmacSecret, [data-field=hmacSecret]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "trigger.webhook")
+    await expectNodeEditSurvivesReload(page, wfId, "trigger.webhook", {
+      fields: { path: "hooks/review" },
+    })
   })
 })

@@ -220,6 +220,8 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|\.npmrc|patches\/.*|tsconfig(?:\.[^/]+)?\.json|\.github\/workflows\/(?:ci|test)\.yml)$/
   )
   const globalRust = any(/^(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo\/.*)$/)
+  const e2eServer = any(/^scripts\/e2e\/(?:serve-out|close-http-server)\.mjs$/)
+  const e2eOptions = any(/^scripts\/e2e\/playwright-options\.ts$/)
   // Both prebuilds generate the skills catalog and the support agent's corpus.
   const sharedWeb =
     workspaceFiles.some((file) => SHARED_WEB_INPUTS.has(file)) ||
@@ -230,12 +232,26 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     any(
       /^(?:crates\/|src-tauri\/|scripts\/gates\/.*(?:rust|native|tauri)|metadata\/|integrations\/browser-companion\.json$|packages\/companion-client\/src\/browser-agent-protocol\.json$|cli\/src\/x\/agent-launcher\.ts$|hooks\/(?:builtin-hooks\.lockstep|matcher-conformance)\.json$|cli\/src\/serve\/fixtures\/bridge-frames\.json$)/
     )
+  const productionBuild =
+    globalJS ||
+    sharedWeb ||
+    any(
+      /^(?:next\.config\.|postcss\.config\.|integrations\/cognia-plugins\.json$|scripts\/(?:build\/|ci\/report\/(?:budgets\.json|(?:bundle|frontend-journeys)(?:\.test)?\.mjs)$))/
+    ) ||
+    workspaceFiles.some(
+      (file) =>
+        !TEST_INPUT.test(file) &&
+        /^(?:app|components|hooks|lib|stores|types|i18n|public|packages)\//.test(file)
+    )
   return {
     globalJS,
     globalRust,
     frontend:
       globalJS ||
       sharedWeb ||
+      e2eServer ||
+      e2eOptions ||
+      any(/^scripts\/e2e\/check-desktop-imports\.mjs$/) ||
       any(
         /^(?:(?:app|components|hooks|lib|stores|types|i18n|public|packages|scripts\/build|tests\/e2e|e2e)\/|next\.config\.|playwright\.)/
       ),
@@ -251,13 +267,38 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
           )
       ),
     docs: globalJS || any(/^docs\//),
-    mobile: globalJS || any(/^mobile\/|^lib\/capacitor\/|\.mobile\.tsx?$|^next\.config\./),
+    mobile:
+      globalJS ||
+      e2eServer ||
+      e2eOptions ||
+      any(/^mobile\/|^lib\/capacitor\/|\.mobile\.tsx?$|^next\.config\.|^playwright\.config\.ts$/) ||
+      any(/^scripts\/e2e\/(?:android-results|ios-simulator)\.mjs$/) ||
+      any(/^components\/providers\/companion-boot-provider\.tsx$/) ||
+      any(/^tests\/e2e\/mobile\/(?:companion-fixture|mock-v2-server)\.ts$/) ||
+      any(/^tests\/e2e\/mobile\/(?:shell-navigation|share-target|chat-render-perf)\.spec\.ts$/) ||
+      any(
+        /^tests\/e2e\/(?:global-setup|fixtures\/test|helpers\/(?:db-reset|inject-capacitor))\.ts$/
+      ) ||
+      workspaceFiles.some(
+        (file) =>
+          !TEST_INPUT.test(file) &&
+          /^(?:components\/mobile\/shell|app\/\(app\)\/share-target)\//.test(file)
+      ),
     // The pinned Browser Companion, tested against its own deterministic Host:
     // the pin and what the contract check reads (HOST_CONTRACT_INPUTS there).
     // Nothing else in this repository reaches that job.
     browserExtension: any(
       /^(?:integrations\/browser-companion\.json|scripts\/gates\/check-browser-companion-contract(?:\.test)?\.mjs|protocol\/companion-(?:api-routes|commands|(?:request|response)-schemas)\.json|lib\/browser\/(?:automation-core|overlay)\.injected\.js)$|^(?:packages\/companion-client\/src|crates\/cognia-(?:companion|problem)\/src|lib\/browser-companion)\//
     ),
+    desktopE2e:
+      rust ||
+      productionBuild ||
+      e2eOptions ||
+      any(/^scripts\/dev\/(?:tauri|windows-process-tree)\.mjs$/) ||
+      any(/^playwright\.(?:dual-host\.)?config\.ts$/) ||
+      any(
+        /^tests\/(?:dual-host\/|e2e\/(?:tauri\/|fixtures\/|helpers\/|mocks\/|global-setup\.ts$))/
+      ),
     rust,
     gateway:
       rust ||
@@ -288,17 +329,7 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     cogniaPlugins: any(
       /^(?:integrations\/cognia-plugins\.json|package\.json|pnpm-lock\.yaml|tsconfig\.json|app\/(?:globals|typeset)\.css|lib\/plugin\/(?:styles\/plugin-stylesheet|core\/(?:shared-modules|sdk-subpath-loaders))\.ts|lib\/icons\/lucide-catalog\.generated\.json|src-tauri\/wit\/cognia-plugin\.wit)$|^(?:plugins|scripts\/plugin\/artifacts|packages\/(?:plugin-(?:sdk|ui|contract)|github-bot-kit)|plugin-sdk\/python|types\/plugin|lib\/plugin\/distribution)\/|^scripts\/(?:gates\/check-cognia-plugins|plugin\/(?:authoring-kit|plugin-styles|build-frontend-plugins)|build\/(?:fetch|pin|source-proof|stage)-plugin-artifacts|build\/plugin-(?:artifact-[a-z]+|release-fixture|compiler-contract|style-contract))(?:\.test)?\.mjs$/
     ),
-    productionBuild:
-      globalJS ||
-      sharedWeb ||
-      any(
-        /^(?:next\.config\.|postcss\.config\.|integrations\/cognia-plugins\.json$|scripts\/(?:build\/|ci\/report\/(?:budgets\.json|(?:bundle|frontend-journeys)(?:\.test)?\.mjs)$))/
-      ) ||
-      workspaceFiles.some(
-        (file) =>
-          !TEST_INPUT.test(file) &&
-          /^(?:app|components|hooks|lib|stores|types|i18n|public|packages)\//.test(file)
-      ),
+    productionBuild,
   }
 }
 

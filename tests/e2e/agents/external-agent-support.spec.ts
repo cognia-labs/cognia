@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 const ADDED_STRUCTURED_PRESETS = [
   "openclaude",
@@ -51,8 +51,7 @@ async function openPicker(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await resetCogniaDb(page)
-  await page.goto("/settings?section=agents", { waitUntil: "domcontentloaded" })
+  await ensureAppMounted(page, { entry: "/settings?section=agents", onboarding: "completed" })
   await expect(page.getByTestId("add-agent-button")).toBeVisible()
 })
 

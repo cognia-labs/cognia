@@ -3,17 +3,7 @@ export const TOOL_TURN_MARKER = "[dual-host:tool-turn]"
 export const TOOL_TURN_FINAL_TEXT = "[dual-host] tool turn complete"
 export const TOOL_TURN_ID = "toolu_dual_host_1"
 
-// sidecar/node_modules/@anthropic-ai/claude-agent-sdk/sdk-tools.d.ts:
-// TodoWriteInput requires content, status and activeForm for every todo.
-export const TOOL_TURN_INPUT = {
-  todos: [
-    {
-      content: "Verify the dual-host tool turn",
-      status: "completed",
-      activeForm: "Verifying the dual-host tool turn",
-    },
-  ],
-}
+export const TOOL_TURN_INPUT = { pattern: "cognia-e2e-tool-turn-*.md" }
 
 export function firstResponse(model = "claude-e2e") {
   return {
@@ -21,20 +11,22 @@ export function firstResponse(model = "claude-e2e") {
     type: "message",
     role: "assistant",
     model,
-    content: [{ type: "tool_use", id: TOOL_TURN_ID, name: "TodoWrite", input: TOOL_TURN_INPUT }],
+    content: [{ type: "tool_use", id: TOOL_TURN_ID, name: "Glob", input: TOOL_TURN_INPUT }],
     stop_reason: "tool_use",
     stop_sequence: null,
     usage: { input_tokens: 1, output_tokens: 32 },
   }
 }
 
-export function followUpResponse(model = "claude-e2e") {
+export function followUpResponse(model = "claude-e2e", failed = false) {
   return {
     id: "msg_dual_host_final",
     type: "message",
     role: "assistant",
     model,
-    content: [{ type: "text", text: TOOL_TURN_FINAL_TEXT }],
+    content: [
+      { type: "text", text: failed ? "[dual-host] tool turn failed" : TOOL_TURN_FINAL_TEXT },
+    ],
     stop_reason: "end_turn",
     stop_sequence: null,
     usage: { input_tokens: 1, output_tokens: 8 },
@@ -81,30 +73,31 @@ export function streamingResponse(message) {
 
 /** Only the latest textual user prompt selects the scenario; tool results have no prompt. */
 export function toolTurnResponse(request) {
+  if (!Array.isArray(request.tools) || !request.tools.some((tool) => tool?.name === "Glob"))
+    return null
   const messages = Array.isArray(request.messages) ? request.messages : []
-  const userText = messages
-    .filter((message) => message.role === "user")
-    .map((message) =>
-      typeof message.content === "string"
-        ? message.content
-        : Array.isArray(message.content)
-          ? message.content
-              .filter((block) => block?.type === "text")
-              .map((block) => block.text)
-              .join("\n")
-          : ""
+  let result
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { role, content } = messages[i]
+    if (role !== "user") continue
+    const blocks = Array.isArray(content) ? content : []
+    const text =
+      typeof content === "string"
+        ? content
+        : blocks
+            .filter((block) => block?.type === "text")
+            .map((block) => block.text)
+            .join("\n")
+    if (text) {
+      if (!text.includes(TOOL_TURN_MARKER)) return null
+      const message = result
+        ? followUpResponse(request.model, result.is_error === true)
+        : firstResponse(request.model)
+      return { message, sse: streamingResponse(message) }
+    }
+    result ??= blocks.findLast(
+      (block) => block?.type === "tool_result" && block.tool_use_id === TOOL_TURN_ID
     )
-    .filter((text) => text.length > 0)
-    .at(-1)
-  if (!userText?.includes(TOOL_TURN_MARKER)) return null
-  const hasResult = messages.some(
-    (message) =>
-      message.role === "user" &&
-      Array.isArray(message.content) &&
-      message.content.some(
-        (block) => block?.type === "tool_result" && block.tool_use_id === TOOL_TURN_ID
-      )
-  )
-  const message = hasResult ? followUpResponse(request.model) : firstResponse(request.model)
-  return { message, sse: streamingResponse(message) }
+  }
+  return null
 }

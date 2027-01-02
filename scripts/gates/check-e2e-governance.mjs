@@ -37,6 +37,7 @@ const NON_EXEMPT_RULES = new Set([
   "focused-test",
   "vacuous-assertion",
   "conditional-locator-guard",
+  "silent-return",
   "direct-playwright-import",
 ])
 
@@ -159,6 +160,35 @@ export function auditSource(source, file = "unknown.ts") {
     }
 
     if (node.type !== "CallExpression") return
+
+    if (node.callee.type === "Identifier" && node.callee.name === "test") {
+      const body = node.arguments.at(-1)?.body
+      if (body?.type === "BlockStatement") {
+        for (const statement of body.body) {
+          if (statement.type !== "IfStatement") continue
+          const branch = statement.consequent
+          const first = branch.type === "BlockStatement" ? branch.body[0] : branch
+          if (first?.type === "ReturnStatement" && !first.argument)
+            addFinding(
+              findings,
+              file,
+              first,
+              "silent-return",
+              "Assert the outcome of each test branch before returning"
+            )
+        }
+      }
+    }
+
+    if (isTestCall(node.callee, "fail")) {
+      addFinding(
+        findings,
+        file,
+        node,
+        "expected-failure",
+        "Expected failures require an explicit debt-ledger exception"
+      )
+    }
 
     if (isTestCall(node.callee, "only")) {
       addFinding(findings, file, node, "focused-test", "Focused tests must never be committed")

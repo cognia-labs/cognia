@@ -11,17 +11,14 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
-import { seedAndOpenWorkflow, seedRun } from "../../helpers/seed-workflow"
+import { prepareWorkflowPage } from "../../helpers/workflow-spec-helpers"
+import { seedRun, seedWorkflow } from "../../helpers/seed-workflow"
 
 test.describe("workflow runs — list text filter", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("free-text filter narrows the run rows to the matching id", async ({ page }) => {
-    const wfId = await seedAndOpenWorkflow(page, "multi-step")
+    const wfId = await seedWorkflow(page, "multi-step")
     const runA = await seedRun(page, wfId, "succeeded")
     const runB = await seedRun(page, wfId, "failed")
     await page.goto(`/workflows/runs?id=${wfId}`)
@@ -40,5 +37,8 @@ test.describe("workflow runs — list text filter", () => {
     await search.fill("zzz-no-such-run")
     await expect(page.getByTestId(`runs-select-${runA}`)).toHaveCount(0)
     await expect(page.getByTestId(`runs-select-${runB}`)).toHaveCount(0)
+    await page.getByTestId("runs-clear-filters").click()
+    await expect(search).toHaveValue("")
+    await expect(page.getByTestId(/^runs-actions-/)).toHaveCount(2)
   })
 })

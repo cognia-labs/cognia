@@ -12,35 +12,32 @@
  * adopt button is rendered.
  */
 
-import { expect, test } from "../fixtures"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { expect, subscriptionTest } from "./fixtures"
+import { gotoTauri } from "../../helpers/tauri-page"
 import { setCodexDiscoveryOverride, type MockCodexDiscovery } from "../../helpers/codex-discovery"
-import { listAccountsForProvider, resetSubscriptionState } from "../../helpers/subscription"
+import { listAccountsForProvider } from "../../helpers/subscription"
 
 const SYNTHETIC_DISCOVERED: MockCodexDiscovery = {
   source: "file",
   authJsonPath: "/fake/.codex/auth.json",
   authMode: "chatgpt",
   tokens: {
-    accessToken: "e2e-fake-codex-access",
+    // Opaque strings are treated as expired and trigger a CLI rediscovery.
+    accessToken: `e2e.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url")}.synthetic`,
     refreshToken: "e2e-fake-codex-refresh",
     idTokenRaw: "e2e-fake-id-token",
     email: "e2e-codex@example.com",
     chatgptPlanType: "plus",
     chatgptUserId: "user_e2e_codex",
   },
-  lastRefreshIso: "2026-05-18T00:00:00Z",
+  lastRefreshIso: new Date().toISOString(),
 }
 
-test.describe("tauri: Codex Reuse adopt", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await resetSubscriptionState(page)
-  })
+const test = subscriptionTest("codex")
 
+test.describe("tauri: Codex Reuse adopt", () => {
   test("synthetic discovered credential is adoptable into the codex vault", async ({ page }) => {
-    await page.goto("/settings?section=subscription&subTab=accounts")
+    await gotoTauri(page, "/settings?section=subscription&subTab=accounts")
     await setCodexDiscoveryOverride(page, SYNTHETIC_DISCOVERED)
 
     await page.getByRole("button", { name: "Add account", exact: true }).click()
@@ -50,7 +47,7 @@ test.describe("tauri: Codex Reuse adopt", () => {
     await expect(dialog).toBeVisible({ timeout: 10_000 })
 
     // Reuse mode is auto-selected when discovery returns a credential.
-    await expect(dialog.getByText(/Reuse codex-cli/i)).toBeVisible()
+    await expect(dialog.getByRole("radio", { name: /Reuse codex-cli/i })).toBeChecked()
     // The discovered email should render in the credential preview.
     await expect(dialog.getByText("e2e-codex@example.com")).toBeVisible({ timeout: 5_000 })
 
@@ -59,11 +56,11 @@ test.describe("tauri: Codex Reuse adopt", () => {
     // Dialog closes on adopt; the vault now holds exactly one codex account.
     await expect(dialog).toBeHidden({ timeout: 10_000 })
     const accounts = await listAccountsForProvider(page, "codex")
-    expect(accounts).toHaveLength(1)
+    expect(accounts).toMatchObject([{ email: "e2e-codex@example.com" }])
   })
 
   test("null discovery disables the Reuse path", async ({ page }) => {
-    await page.goto("/settings?section=subscription&subTab=accounts")
+    await gotoTauri(page, "/settings?section=subscription&subTab=accounts")
     await setCodexDiscoveryOverride(page, null)
 
     await page.getByRole("button", { name: "Add account", exact: true }).click()
@@ -74,6 +71,8 @@ test.describe("tauri: Codex Reuse adopt", () => {
 
     // OAuth mode is the default when no credential is discoverable; the
     // Reuse radio is disabled and the Adopt button never renders.
+    await expect(dialog.getByRole("radio", { name: /Device-code OAuth/i })).toBeChecked()
+    await expect(dialog.getByRole("radio", { name: /Reuse codex-cli/i })).toBeDisabled()
     await expect(dialog.getByRole("button", { name: /Adopt this credential/i })).toHaveCount(0)
 
     const accounts = await listAccountsForProvider(page, "codex")

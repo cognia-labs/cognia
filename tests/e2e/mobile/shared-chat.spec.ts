@@ -1,5 +1,5 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { bootstrapCogniaMobile } from "../helpers/db-reset"
+import { bootstrapCogniaMobile, waitForTestGlobals, webAnthropicBaseUrl } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import { installCollabScenario } from "../helpers/shared-chat"
 
@@ -9,16 +9,14 @@ test.use({ serviceWorkers: "block" })
 
 test.describe("mobile — shared AI chat", () => {
   test("@critical converts only when asked, and says when the phone is offline", async ({ page, context }) => {
-    await injectCapacitor(page, { platform: "android" })
     const scenario = await installCollabScenario(page)
     await page.goto("/")
-    const mockBaseUrl = process.env.E2E_ANTHROPIC_BASE_URL
-    if (!mockBaseUrl) throw new Error("Anthropic mock must be started by global setup")
+    await injectCapacitor(page, { persistSecureStorage: true })
     await bootstrapCogniaMobile(page, "standalone", {
-      onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
       defaultProvider: "anthropic",
-      providerSettings: { anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL: `${mockBaseUrl}/v1` } },
+      providerSettings: { anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL: webAnthropicBaseUrl() } },
     })
+    await waitForTestGlobals(page, 30_000, true)
     // The top bar's ✎ (ADR-0270 §12): the Glance quick tile is on the rich welcome only.
     await page.getByTestId("mobile-new-conversation").click()
     const composer = page.getByTestId("welcome-composer").getByRole("textbox", { name: /message/i })

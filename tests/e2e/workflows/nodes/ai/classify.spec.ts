@@ -3,13 +3,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
@@ -23,8 +23,7 @@ test.describe("workflow node — ai.classify", () => {
 
   test.beforeEach(async ({ page }) => {
     model.reset()
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await prepareWorkflowLibrary({ page })
   })
 
   test("seeded ai.classify node renders + categories field is editable", async ({ page }) => {
@@ -32,7 +31,10 @@ test.describe("workflow node — ai.classify", () => {
     await assertNodeOnCanvas(page, { kind: "ai.classify", label: "Classify" })
     await openNodeInspector(page, "ai.classify")
     await expect(page.locator("#ins-labelsRaw, [data-field=labelsRaw]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "ai.classify")
+    await expectNodeEditSurvivesReload(page, wfId, "ai.classify", {
+      fields: { labelsRaw: "review, done" },
+      params: { labels: ["review", "done"] },
+    })
   })
 
   test("manual run resolves a classification through the mock Anthropic", async ({ page }) => {

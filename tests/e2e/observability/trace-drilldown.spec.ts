@@ -10,12 +10,14 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 
-import { readDexieRows, resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted, readDexieRows, seedDexieRows } from "../helpers/db-reset"
 
 const PRIMARY_TRACE_ID = "11111111111111111111111111111111"
 const SECONDARY_TRACE_ID = "22222222222222222222222222222222"
 const ROOT_SPAN_ID = "1111111111111111"
 const TOOL_SPAN_ID = "1111111111111112"
+const ROOT_LABEL = "Agent run · Release Auditor"
+const ROOT_TITLE = "invoke_agent · Release Auditor"
 const PRIMARY_MODEL = "claude-e2e-observability"
 const SECONDARY_MODEL = "gpt-e2e-observability"
 
@@ -99,52 +101,12 @@ async function seedPersistedSpans(page: Page): Promise<void> {
     },
   ]
 
-  const seeded = await page.evaluate(async (rows) => {
-    const databaseNames = (await indexedDB.databases())
-      .map((info) => info.name)
-      .filter((name): name is string => Boolean(name))
-      .sort(
-        (a, b) => Number(b.startsWith("cognia-account-")) - Number(a.startsWith("cognia-account-"))
-      )
-
-    for (const databaseName of databaseNames) {
-      const inserted = await new Promise<boolean>((resolve, reject) => {
-        const request = indexedDB.open(databaseName)
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => {
-          const connection = request.result
-          connection.onversionchange = () => connection.close()
-          if (!connection.objectStoreNames.contains("agentTraces")) {
-            connection.close()
-            resolve(false)
-            return
-          }
-
-          const transaction = connection.transaction("agentTraces", "readwrite")
-          const store = transaction.objectStore("agentTraces")
-          for (const row of rows) store.put(row)
-          transaction.oncomplete = () => {
-            connection.close()
-            resolve(true)
-          }
-          transaction.onerror = () => {
-            connection.close()
-            reject(transaction.error)
-          }
-        }
-      })
-      if (inserted) return true
-    }
-    return false
-  }, spans)
-
-  expect(seeded, "an active Cognia database should own agentTraces").toBe(true)
+  await seedDexieRows(page, { agentTraces: spans })
 }
 
 test.describe("observability — durable trace drill-down", () => {
   test("carries one filter across the dashboard and the trace explorer", async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
     await seedPersistedSpans(page)
 
     const persisted = await readDexieRows<PersistedSpan>(page, { table: "agentTraces" })
@@ -172,7 +134,7 @@ test.describe("observability — durable trace drill-down", () => {
     await page.getByTestId("trace-sub-view-explore").click()
     await expect(page.getByTestId("trace-list-pane")).toBeVisible()
     const primaryTrace = page.getByTestId(`trace-row-${PRIMARY_TRACE_ID}`)
-    await expect(primaryTrace).toContainText("invoke_agent · Release Auditor")
+    await expect(primaryTrace.getByTitle(ROOT_TITLE, { exact: true })).toHaveText(ROOT_LABEL)
     await expect(page.getByTestId(`trace-row-${SECONDARY_TRACE_ID}`)).toHaveCount(0)
 
     await page.setViewportSize({ width: 900, height: 800 })
@@ -195,9 +157,8 @@ test.describe("observability — durable trace drill-down", () => {
     // The waterfall is a pane in the channel now, not a drawer over a table.
     await page.getByTestId(`trace-row-${PRIMARY_TRACE_ID}`).click()
     const waterfall = page.getByTestId("trace-waterfall-pane")
-    await expect(waterfall.getByTestId(`waterfall-row-${ROOT_SPAN_ID}`)).toContainText(
-      "invoke_agent · Release Auditor"
-    )
+    const root = waterfall.getByTestId(`waterfall-row-${ROOT_SPAN_ID}`)
+    await expect(root.getByTitle(ROOT_TITLE, { exact: true })).toHaveText(ROOT_LABEL)
     await expect(waterfall.getByTestId(`waterfall-row-${TOOL_SPAN_ID}`)).toContainText(
       "release_evidence_lookup"
     )

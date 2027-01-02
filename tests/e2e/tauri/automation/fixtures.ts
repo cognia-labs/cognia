@@ -1,15 +1,17 @@
 /** Native-only automation fixture. All imports execute in the app bundle. */
 import { test as base, expect } from "../fixtures"
+import { completedOnboarding, setCogniaSettings, waitForTestGlobals } from "../../helpers/db-reset"
+import { gotoTauri } from "../../helpers/tauri-page"
 import type { AutomationSettings } from "@/lib/automation/client"
 
 export const test = base.extend<{ automationSettings: AutomationSettings }>({
   automationSettings: async ({ page }, provide) => {
-    await page.goto("/")
-    await page.waitForFunction(() => Boolean(window.__cogniaE2EAutomation))
+    await setCogniaSettings(page, completedOnboarding)
+    await gotoTauri(page, "/")
+    await waitForTestGlobals(page, 30_000, true)
     // The bridge mounts above AccountGate; consent belongs to the actual
     // unlocked shell. This marker does not prove async listener readiness.
     await expect(page.locator("body")).toHaveAttribute("data-app-shell", "true")
-    await page.bringToFront()
     const original = await page.evaluate(async () => ({
       settings: await window.__cogniaE2EAutomation!.settingsGet(),
       killed: await window.__cogniaE2EAutomation!.killSwitchEngaged(),

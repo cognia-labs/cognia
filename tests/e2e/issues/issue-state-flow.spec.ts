@@ -26,7 +26,7 @@
 import { expect, test, type Locator, type Page } from "@/tests/e2e/fixtures/test"
 import type { E2EIssueFixtures } from "@/lib/dev/issue-fixtures"
 
-import { resetCogniaDb, waitForTestGlobals } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 declare global {
   interface Window {
@@ -40,12 +40,12 @@ const PROJECT_KEY = "MERC"
 const FIRST_IDENTIFIER = `${PROJECT_KEY}-1`
 
 /** Provision the account and open the board with the fake run engine in place. */
-async function bootBoard(page: Page, route = "/issues", canCancel = true): Promise<void> {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto(route, { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page)
+async function bootBoard(
+  page: Page,
+  route: `/${string}` = "/issues",
+  canCancel = true
+): Promise<void> {
+  await ensureAppMounted(page, { entry: route, onboarding: "completed" })
   await page.evaluate(
     (enabled) => window.__cogniaE2EIssues!.installFakeRunEngine({ canCancel: enabled }),
     canCancel
@@ -236,17 +236,22 @@ test.describe("issues — state flow", () => {
     const card = await createFirstIssue(page, "Group me")
     const board = page.getByTestId("issue-board")
 
-    await page.getByTestId("issue-toolbar-display").click()
+    const display = page.getByTestId("issue-toolbar-display")
+    await display.click()
     await page.getByTestId("issue-group-by-priority").click()
-    await page.keyboard.press("Escape")
+    await expect(page.getByTestId("issue-group-by-priority")).not.toBeAttached()
     await expect(board).toHaveAttribute("data-group-by", "priority")
     const lane = page.locator('[data-testid^="issue-lane-board-"]').filter({ has: card })
     await expect(lane).toHaveCount(1)
 
-    await page.getByTestId("issue-toolbar-display").click()
+    await display.press("Enter")
+    await expect(page.getByTestId("issue-group-by-priority")).toHaveAttribute(
+      "aria-checked",
+      "true"
+    )
     await page.getByTestId("issue-group-by-status").click()
-    await page.keyboard.press("Escape")
-    await expect(board).not.toHaveAttribute("data-group-by", "priority")
+    await expect(board).toHaveRole("list")
+    await expect(board).not.toHaveAttribute("data-group-by")
     await expect(page.locator('[data-testid^="issue-lane-board-"]')).toHaveCount(0)
     await expect(column(page, "backlog").locator(card)).toBeVisible()
   })
@@ -263,7 +268,10 @@ test.describe("issues — state flow", () => {
     await expect(detail).toContainText("Linked from chat")
 
     await page.goto(`/issues?identifier=${PROJECT_KEY}-404`, { waitUntil: "domcontentloaded" })
-    await expect(page.getByText(`No issue is identified as ${PROJECT_KEY}-404.`)).toBeVisible()
+    await expect(
+      page.getByText("No issue on this device has this identifier.", { exact: false })
+    ).toBeVisible()
+    await expect(page.getByTestId("issue-board")).toBeVisible()
     await expect(page.getByTestId("issue-detail-panel")).toBeHidden()
   })
 })

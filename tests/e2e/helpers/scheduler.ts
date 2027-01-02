@@ -11,8 +11,9 @@ export async function fillHealthCheck(page: Page) {
   return form
 }
 
-export async function submitHealthCheck(page: Page) {
+export async function submitHealthCheck(page: Page, workspace = "Default") {
   const form = await fillHealthCheck(page)
+  await expect(form.getByRole("combobox", { name: "Workspace", exact: true })).toHaveText(workspace)
   await form.getByTestId("scheduler-task-submit").click()
 
   await expect(form).toBeHidden()

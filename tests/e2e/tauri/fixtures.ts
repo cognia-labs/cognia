@@ -5,8 +5,8 @@
  *
  * Each Tauri spec should import `test` / `expect` from this file instead of
  * `@playwright/test`. The fixture is worker-scoped — one browser per worker —
- * and reuses the WebView2's existing context + first page (Tauri only ever
- * has one renderer context per window).
+ * and reuses WebView2's main page. The pet or a prewarmed overlay may
+ * connect before the main renderer.
  *
  * Why a fixture instead of `connectOptions.wsEndpoint` in the project config:
  * the CDP ws is resolved by globalSetup at runtime, but Playwright evaluates
@@ -15,13 +15,11 @@
  * is constructed, which happens AFTER globalSetup.
  */
 
-import {
-  test as base,
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type Page,
-} from "@playwright/test"
+import { chromium, type Browser, type BrowserContext, type Page } from "@playwright/test"
+import { expect, test as base } from "../fixtures/test"
+import { waitForTestGlobals } from "../helpers/db-reset"
+import { requireTauriWindowOptIn } from "../helpers/tauri-cdp-launch"
+import { configureTauriTimeouts, findTauriMainPage } from "../helpers/tauri-page"
 
 type TauriWorkerFixtures = {
   browser: Browser
@@ -47,6 +45,7 @@ type TauriTestFixtures = {
 export const test = base.extend<TauriTestFixtures, TauriWorkerFixtures>({
   browser: [
     async ({}, provide) => {
+      requireTauriWindowOptIn()
       const ws = process.env.PLAYWRIGHT_TAURI_CDP_WS
       if (!ws) {
         throw new Error(
@@ -54,15 +53,28 @@ export const test = base.extend<TauriTestFixtures, TauriWorkerFixtures>({
             "Make sure PLAYWRIGHT_TAURI=1 is exported before running playwright."
         )
       }
-      const browser = await chromium.connectOverCDP(ws)
-      await provide(browser)
-      await browser.close()
+      const browser = await chromium.connectOverCDP(ws, { timeout: 15_000 })
+      try {
+        await provide(browser)
+      } finally {
+        await browser.close()
+      }
     },
     { scope: "worker" },
   ],
   tauriContext: [
     async ({ browser }, provide) => {
-      const ctx = browser.contexts()[0] ?? (await browser.newContext())
+      const ctx = browser.contexts()[0]
+      if (!ctx) throw new Error("WebView2 did not expose its default browser context")
+      await ctx.addInitScript(() => {
+        if (location.hostname !== "tauri.localhost") return
+        // Suppress CLI discovery before the account dialogs mount. An adopt
+        // test can then opt in with a synthetic discovery on its own document.
+        Object.assign(window, {
+          __cogniaE2EAnthropicDiscovery: null,
+          __cogniaE2ECodexDiscovery: null,
+        })
+      })
       await provide(ctx)
     },
     { scope: "worker" },
@@ -73,10 +85,24 @@ export const test = base.extend<TauriTestFixtures, TauriWorkerFixtures>({
   context: async ({ tauriContext }, provide) => {
     await provide(tauriContext)
   },
-  page: async ({ context }, provide) => {
-    const page = context.pages()[0] ?? (await context.newPage())
-    await provide(page)
+  page: async ({ context }, provide, testInfo) => {
+    let main: Page | undefined
+    await expect
+      .poll(
+        async () => {
+          main = await findTauriMainPage(context.pages())
+          return Boolean(main)
+        },
+        {
+          timeout: 30_000,
+          message: "Waiting for the packaged Tauri main window and its IPC bridge",
+        }
+      )
+      .toBe(true)
+    configureTauriTimeouts(main!, testInfo.project.use)
+    await waitForTestGlobals(main!, 45_000, true)
+    await provide(main!)
   },
 })
 
-export { expect } from "@playwright/test"
+export { expect }

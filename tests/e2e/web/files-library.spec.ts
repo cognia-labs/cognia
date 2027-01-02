@@ -1,5 +1,13 @@
+import { buffer } from "node:stream/consumers"
+
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { ensureAppMounted, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import {
+  completedOnboarding,
+  ensureAppMounted,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "../helpers/db-reset"
+import { uploadLibraryFiles } from "../helpers/files-library"
 
 /**
  * The Files page as a managed space (ADR-0223), on the plain web shell: files
@@ -11,11 +19,8 @@ const NOTES = { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from
 const BUDGET = { name: "budget.csv", mimeType: "text/csv", buffer: Buffer.from("item,cost\n") }
 
 async function openFiles(page: Page) {
-  await page.goto("/")
-  await ensureAppMounted(page)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-10-10T00:00:00.000Z" },
-  })
+  await ensureAppMounted(page, { onboarding: "completed" })
+  await setCogniaSettings(page, completedOnboarding)
   await page.goto("/files")
   await waitForTestGlobals(page, 30_000)
   await expect(page.getByTestId("files-sidebar")).toBeVisible()
@@ -47,14 +52,18 @@ test(
     await expect(workspace).toHaveAttribute("aria-disabled", "true")
     await expect(workspace).toHaveAttribute("data-held-back", "no-fs-backend")
     await expect(workspace).toContainText("Desktop app")
+    const team = place(page, "team-files-places-signed-out")
+    await expect(team).toContainText("Sign in to your organization’s account to see team files.")
+    await expect(team.getByRole("button", { name: "Sign in" })).toBeEnabled()
 
     await expect(page.getByText("Nothing here yet", { exact: true })).toBeVisible()
 
-    // Upload through New → Upload files.
-    await page.getByTestId("files-upload-input").setInputFiles([NOTES, BUDGET])
+    await uploadLibraryFiles(page, [NOTES, BUDGET])
     await expect(page.getByText("Uploaded 2 files.", { exact: true })).toBeVisible()
     await expect(card(page, "notes.md")).toBeVisible()
     await expect(card(page, "budget.csv")).toBeVisible()
+    await page.reload()
+    await waitForTestGlobals(page, 30_000)
     // Both are under Uploads, and made by the person, not an agent.
     await place(page, "files-place-group-uploads").click()
     await expect(card(page, "notes.md")).toBeVisible()
@@ -77,6 +86,12 @@ test(
     await card(page, "notes.md").click()
     const preview = page.getByTestId("files-preview")
     await expect(preview).toBeVisible()
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 15_000 }),
+      preview.getByTestId("files-preview-download").click(),
+    ])
+    expect(download.suggestedFilename()).toBe(NOTES.name)
+    expect(await buffer(await download.createReadStream())).toEqual(NOTES.buffer)
     await preview.getByTestId("files-preview-favorite").click()
     await expect(page.getByText("Added “notes.md” to favorites.", { exact: true })).toBeVisible()
     await page.getByTestId("files-preview-close").click()

@@ -15,16 +15,9 @@
  */
 
 import type { DesktopElementReference } from "@cognia/plugin-contract/types/artifact/index"
+import { gotoTauri } from "../../helpers/tauri-page"
 import { expect, test } from "../fixtures"
-import { resetCogniaDb, setCogniaSettings } from "../../helpers/db-reset"
-
-const ONBOARDED = {
-  onboardingProgress: {
-    version: 2,
-    path: "completed",
-    completedAt: "2026-01-01T00:00:00.000Z",
-  },
-}
+import { resetCogniaDb, waitForTestGlobals } from "../../helpers/db-reset"
 
 const SAMPLE_CONTROL: DesktopElementReference = {
   platform: "windows",
@@ -41,12 +34,9 @@ const SAMPLE_CONTROL: DesktopElementReference = {
 }
 
 async function bootChat(page: import("@playwright/test").Page): Promise<void> {
-  await page.goto("/")
   await resetCogniaDb(page)
-  await setCogniaSettings(page, ONBOARDED)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
+  await gotoTauri(page, "/")
+  await waitForTestGlobals(page, 30_000, true)
   await expect(page.getByRole("textbox", { name: /message/i }).first()).toBeVisible({
     timeout: 30_000,
   })
@@ -63,7 +53,7 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
 
     try {
       await page.evaluate(() => window.__cogniaE2ERegionPicker!.setPreferences({}))
-      await page.goto("/settings?section=desktop", { waitUntil: "domcontentloaded" })
+      await gotoTauri(page, "/settings?section=desktop")
       await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
 
       const card = page.locator('[data-setting-id="region-picker"]')
@@ -80,6 +70,7 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
       await page.getByTestId("settings-back").click()
       await expect(page.getByTestId("composer-attach-menu")).toBeVisible({ timeout: 15_000 })
       await page.getByTestId("composer-attach-menu").click()
+      await expect(page.getByRole("button", { name: "Upload files", exact: true })).toBeVisible()
       await expect(page.getByRole("button", { name: /capture screen region/i })).toHaveCount(0)
 
       // Restoring defaults turns the entry back on live via `region-picker://capabilities`.
@@ -89,9 +80,10 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
         timeout: 10_000,
       })
     } finally {
-      await page.evaluate(async () => {
-        await window.__cogniaE2ERegionPicker?.setPreferences({})
-      })
+      await page.evaluate(
+        (preferences) => window.__cogniaE2ERegionPicker!.setPreferences(preferences),
+        initial.rollout.preferences
+      )
     }
   })
 
@@ -125,7 +117,9 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
     })
 
     await page.evaluate((id) => window.__cogniaE2ERegionPicker!.setActiveSession(id), sessionA)
-    const composer = page.getByRole("textbox", { name: /message/i }).first()
+    await expect(page.getByRole("main").getByText("Region Target A", { exact: true })).toBeVisible()
+    await expect(page.getByTestId("welcome-composer")).toBeHidden()
+    const composer = page.getByRole("textbox", { name: "Message", exact: true })
     await composer.click()
 
     // 1. Focused composer receives the image and the desktopElement reference chip.
@@ -154,7 +148,7 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
     page,
   }) => {
     await bootChat(page)
-    await page.goto("/settings?section=desktop", { waitUntil: "domcontentloaded" })
+    await gotoTauri(page, "/settings?section=desktop")
     await page.waitForFunction(() => Boolean(window.__cogniaE2ERegionPicker))
 
     const queued = await page.evaluate(
@@ -182,6 +176,7 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
       window.__cogniaE2ERegionPicker!.deliver({ oversizedBytes: 11 * 1024 * 1024 })
     )
     expect(oversized.outcome.kind).toBe("refused")
+    await expect(page.getByText("1 file exceeded 10MB.", { exact: true })).toBeVisible()
     await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(0)
 
     // Six captures succeed; the seventh is refused and the draft stays capped at 6.
@@ -198,6 +193,7 @@ test.describe("tauri: region picker switches and A6 draft delivery", () => {
       window.__cogniaE2ERegionPicker!.deliver({ resultId: "e2e-cap-overflow" })
     )
     expect(seventh.outcome.kind).toBe("refused")
+    await expect(page.getByText("Only 6 attachments allowed.", { exact: true })).toBeVisible()
     await expect(page.getByTestId("composer-attachment-chip")).toHaveCount(6)
   })
 })

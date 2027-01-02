@@ -11,7 +11,12 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 
-import { readDexieRow, resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import {
+  ensureAppMounted,
+  readDexieRow,
+  seedDexieRows,
+  setCogniaSettings,
+} from "../helpers/db-reset"
 import { seedCharacter } from "../helpers/seed-workflow"
 
 const RUN_ID = "e2e-harness-run"
@@ -192,50 +197,16 @@ async function seedHarnessRows(page: Page, characterId: string, characterName: s
     startedAt: 1_760_000_000_000,
   }
 
-  await page.evaluate(
-    async (rows) => {
-      const names = (await indexedDB.databases())
-        .map((info) => info.name)
-        .filter((name): name is string => Boolean(name))
-      for (const name of names) {
-        const done = await new Promise<boolean>((resolve, reject) => {
-          const req = indexedDB.open(name)
-          req.onerror = () => reject(req.error)
-          req.onsuccess = () => {
-            const conn = req.result
-            conn.onversionchange = () => conn.close()
-            const tables = ["harnessSnapshots", "harnessEvolutionRuns", "harnessEvolutionSteps"]
-            if (!tables.every((t) => conn.objectStoreNames.contains(t))) {
-              conn.close()
-              resolve(false)
-              return
-            }
-            const tx = conn.transaction(tables, "readwrite")
-            for (const s of rows.snapshots) tx.objectStore("harnessSnapshots").put(s)
-            tx.objectStore("harnessEvolutionRuns").put(rows.run)
-            for (const s of rows.steps) tx.objectStore("harnessEvolutionSteps").put(s)
-            tx.oncomplete = () => {
-              conn.close()
-              resolve(true)
-            }
-            tx.onerror = () => {
-              conn.close()
-              reject(tx.error)
-            }
-          }
-        })
-        if (done) return
-      }
-      throw new Error("No database owns the Harness Evolution tables")
-    },
-    { snapshots: [base, agg], run, steps }
-  )
+  await seedDexieRows(page, {
+    harnessSnapshots: [base, agg],
+    harnessEvolutionRuns: [run],
+    harnessEvolutionSteps: steps,
+  })
 }
 
 test.describe("harness evolution", () => {
   test("shows the Evolve page behind the switch and a stored run for review", async ({ page }) => {
-    await page.goto("/agents")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { entry: "/agents", onboarding: "completed" })
     const agentId = await seedCharacter(page, {
       name: "E2E Analyst",
       systemPrompt: "You turn CSV files into short reports.",

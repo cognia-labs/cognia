@@ -13,18 +13,12 @@
  * mode the pill offers, what a timeline row jumps to, how the landing mark
  * expires) belong to the co-located unit suites and are not repeated.
  *
- * Runs on the Capacitor shell, not the desktop browser build: the latter shows
- * a "run inside Tauri" banner instead of a chat pane, which is why the mobile
- * shell already owns the browser-project chat contract (see
- * `./standalone-chat.spec.ts`). The right-edge timeline minimap
- * is deliberately desktop-only (`shouldMountTimeline` bails on mobile), so its
- * geometry is not covered here — its behaviour is unit-tested, and its lane vs
- * the scrollbar needs a real desktop shell to observe.
+ * The phone omits the desktop timeline minimap (shouldMountTimeline).
+ * This lane measures the jump pill and permalink landing in the mobile viewport.
  */
 
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { bootstrapCogniaMobile } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { expect, test, type Locator, type Page } from "@/tests/e2e/fixtures/test"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 /** Past VIRTUALIZE_THRESHOLD (40 messages) and long enough to overflow. */
 const TURNS = 30
@@ -32,7 +26,7 @@ const TURNS = 30
 // `__cogniaSeedConversation` is declared globally by `lib/dev/expose-test-globals.tsx`
 // (same TS program) — re-declaring it here would have to track that signature.
 
-async function seedConversation(page: Page): Promise<string> {
+async function seedConversation(page: Page, turns = TURNS): Promise<string> {
   // The bridge mounts in an effect, so it is not on `window` the instant the
   // navigation settles.
   await page.waitForFunction(() => typeof window.__cogniaSeedConversation === "function", null, {
@@ -40,7 +34,7 @@ async function seedConversation(page: Page): Promise<string> {
   })
   const seeded = await page.evaluate(
     async (turns) => window.__cogniaSeedConversation!({ turns }),
-    TURNS
+    turns
   )
   return seeded.sessionId
 }
@@ -48,66 +42,83 @@ async function seedConversation(page: Page): Promise<string> {
 /** The message list's scroll container. */
 const LOG = '[role="log"]'
 
-async function scrollLog(page: Page, top: number | "bottom") {
-  await page.evaluate(
-    ({ selector, target }) => {
-      const el = document.querySelector(selector) as HTMLElement | null
-      if (!el) return
-      el.scrollTop = target === "bottom" ? el.scrollHeight : (target as number)
-    },
-    { selector: LOG, target: top }
-  )
-}
+async function openHistoryAboveTail(page: Page) {
+  const sessionId = await seedConversation(page)
+  await page.goto(`/?session=${sessionId}&message=seed-u-0`, { waitUntil: "domcontentloaded" })
+  const log = page.getByRole("log")
+  await expect(log.locator('[data-msg-id="seed-u-0"]')).toBeInViewport({ timeout: 30_000 })
 
-/**
- * Scroll to `top` until the pill settles on `mode`.
- *
- * Landing via a permalink is itself a jump, so it legitimately arms the
- * "return to where you were" offer — which outranks the other two and survives
- * being at the bottom. A manual scroll retires it, but only once the jump's own
- * settle window (PROGRAMMATIC_SCROLL_MS) has lapsed, since until then the list
- * cannot tell the user's scrolling from the jump's. Polling the scroll rather
- * than sleeping a fixed amount keeps that coupling out of the test.
- */
-async function scrollUntilPillMode(page: Page, top: number | "bottom", mode: string | null) {
+  // A jump ignores manual scrolls while settling. Reassigning zero at the top
+  // emits no scroll event and leaves the return offer up until its timer expires.
+  const pill = page.getByTestId("conversation-jump-pill")
   await expect
-    .poll(
-      async () => {
-        await scrollLog(page, top)
-        const pill = page.getByTestId("conversation-jump-pill")
-        return (await pill.count()) === 0 ? null : await pill.getAttribute("data-mode")
-      },
-      { timeout: 15_000 }
-    )
-    .toBe(mode)
+    .poll(async () => {
+      await log.evaluate((el) => {
+        el.scrollTop = el.scrollTop < 1 ? el.clientHeight / 3 : 0
+      })
+      return pill.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-mode")))
+    })
+    .toEqual(["toBottom"])
+  return pill
 }
 
-/** Distance from the bottom of the scrollable range, in px. */
-function distanceFromBottom(page: Page): Promise<number> {
-  return page.evaluate((selector) => {
-    const el = document.querySelector(selector) as HTMLElement | null
-    if (!el) return -1
-    return el.scrollHeight - el.scrollTop - el.clientHeight
-  }, LOG)
+async function expectNewestReply(page: Page) {
+  const log = page.getByRole("log")
+  await expect(log.locator(`[data-msg-id="seed-a-${TURNS - 1}"]`)).toBeInViewport()
+  await expect
+    .poll(() => log.evaluate((el) => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight)))
+    .toBeLessThan(40)
+  await expect(page.getByTestId("conversation-jump-pill")).toHaveCount(0)
 }
 
 test.describe("conversation anchors", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await bootstrapCogniaMobile(page, "standalone")
+    await bootstrapStandaloneMobile(page)
+  })
+
+  test("@critical a permalink stays on the table after a diagram and image load, then allows reading earlier images", async ({
+    page,
+  }) => {
+    await page.waitForFunction(() => typeof window.__cogniaSeedConversation === "function", null, {
+      timeout: 30_000,
+    })
+    const { sessionId } = await page.evaluate(() =>
+      window.__cogniaSeedConversation!({
+        turns: 5,
+        media: { images: 2, imageLongEdge: 1568, charts: 1, chartNodes: 4, tableRows: 5 },
+      })
+    )
+    await page.goto(`/?session=${sessionId}&message=seed-a-table`, {
+      waitUntil: "domcontentloaded",
+    })
+    const log = page.getByRole("log")
+    await expect(page).toHaveURL((url) => url.search === "", { timeout: 30_000 })
+    await expect(log.locator("[data-mermaid-svg] svg")).toBeVisible({ timeout: 30_000 })
+    const images = log.getByTestId("message-image-thumbnail").locator("img")
+    await expect(images).toHaveCount(2)
+    const expectLoaded = (image: Locator) =>
+      expect
+        .poll(() => image.evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0))
+        .toBe(true)
+    await expectLoaded(images.last())
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    )
+    const table = log.locator('[data-msg-id="seed-a-table"]').getByRole("table")
+    await expect(table).toBeInViewport({ ratio: 0.5 })
+
+    const earlierImage = images.first()
+    await table.tap()
+    await earlierImage.scrollIntoViewIfNeeded()
+    await expectLoaded(earlierImage)
+    await expect(earlierImage).toBeInViewport()
   })
 
   test("@critical the jump pill stays inside the viewport when scrolled up", async ({ page }) => {
-    const sessionId = await seedConversation(page)
-    // A permalink is also the most direct way to open a seeded conversation.
-    await page.goto(`/?session=${sessionId}&message=seed-u-0`, {
-      waitUntil: "domcontentloaded",
-    })
-    await expect(page.locator(LOG)).toBeVisible({ timeout: 30_000 })
-
-    await scrollUntilPillMode(page, 0, "toBottom")
-    const pill = page.getByTestId("conversation-jump-pill")
+    const pill = await openHistoryAboveTail(page)
     await expect(pill).toBeVisible()
 
     // The real assertion. `toBeVisible` only proves the node is rendered and
@@ -121,22 +132,25 @@ test.describe("conversation anchors", () => {
 
     // And it does what it offers.
     await pill.click()
-    await expect.poll(() => distanceFromBottom(page), { timeout: 10_000 }).toBeLessThan(40)
+    await expectNewestReply(page)
   })
 
   test("the pill stays out of the way once the newest message is on screen", async ({ page }) => {
-    // It floats over the message list, so an always-on pill would cover the
-    // tail of the conversation being read.
-    const sessionId = await seedConversation(page)
-    await page.goto(`/?session=${sessionId}&message=seed-u-0`, {
-      waitUntil: "domcontentloaded",
+    await openHistoryAboveTail(page)
+    await page.getByRole("log").evaluate((el) => {
+      el.scrollTop = el.scrollHeight
     })
-    await expect(page.locator(LOG)).toBeVisible({ timeout: 30_000 })
+    await expectNewestReply(page)
+  })
 
-    // Retire the permalink's own return offer first — it deliberately outranks
-    // everything else, including being at the bottom.
-    await scrollUntilPillMode(page, 0, "toBottom")
-    await scrollUntilPillMode(page, "bottom", null)
+  test("a permalink reaches the first message when the list prepends earlier rows", async ({
+    page,
+  }) => {
+    // 36 messages open in document flow, with only the newest rows mounted.
+    const sessionId = await seedConversation(page, 18)
+    await page.goto(`/?session=${sessionId}&message=seed-u-0`, { waitUntil: "domcontentloaded" })
+    await expect(page).toHaveURL((url) => url.search === "", { timeout: 30_000 })
+    await expect(page.locator(`${LOG} [data-msg-id="seed-u-0"]`)).toBeInViewport()
   })
 
   test("a permalink lands on the linked message and clears itself from the URL", async ({
@@ -148,8 +162,9 @@ test.describe("conversation anchors", () => {
       waitUntil: "domcontentloaded",
     })
 
-    const row = page.locator(`[data-msg-id="${target}"]`)
+    const row = page.locator(`${LOG} [data-msg-id="${target}"]`)
     await expect(row).toBeVisible({ timeout: 30_000 })
+    await expect(row).toBeInViewport()
 
     const box = await row.boundingBox()
     const viewport = page.viewportSize()

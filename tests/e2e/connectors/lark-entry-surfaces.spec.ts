@@ -17,12 +17,11 @@
  */
 
 import { test, expect } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 test.describe("lark web entry surfaces", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
   })
 
   test("/lark/entry with no token reaches a terminal explanation, not a spinner", async ({
@@ -51,8 +50,12 @@ test.describe("lark web entry surfaces", () => {
       waitUntil: "domcontentloaded",
     })
 
-    await expect(page).toHaveURL(/\/integrations\/lark\/web\/login/, { timeout: 20_000 })
-    expect(page.url()).toContain("adapter_id=lk-e2e")
+    await expect(page).toHaveURL(/\/integrations\/lark\/web\/login\?/, { timeout: 20_000 })
+    const redirect = new URL(page.url())
+    expect(redirect.searchParams.get("adapter_id")).toBe("lk-e2e")
+    expect(redirect.searchParams.get("return_to")).toBe(
+      "/lark/shortcut?adapter_id=lk-e2e&chat_id=oc_e2e"
+    )
   })
 
   test("/lark/shortcut with neither a trigger nor a chat says which context is missing", async ({
@@ -67,19 +70,22 @@ test.describe("lark web entry surfaces", () => {
     await expect(shell.getByRole("link")).toBeVisible()
   })
 
-  test("both entry pages render without a companion configured", async ({ page }) => {
-    // A desktop install has no `/integrations/lark/*` at all. The pages must
-    // still degrade to an explanation instead of throwing on a failed fetch.
+  test("malformed entry and shortcut links offer a way back without login", async ({ page }) => {
     const errors: string[] = []
     page.on("pageerror", (err) => errors.push(err.message))
 
     await page.goto("/lark/entry?entry=not-a-real-token", { waitUntil: "domcontentloaded" })
-    await expect(page.getByTestId("lark-entry")).toBeVisible({ timeout: 15_000 })
+    const entry = page.getByTestId("lark-entry")
+    await expect(entry).toContainText("Could not verify this link.")
+    await expect(entry.getByRole("link", { name: "Open workbench" })).toHaveAttribute("href", "/")
 
-    await page.goto("/lark/shortcut?adapter_id=lk-e2e&chat_id=oc_e2e", {
+    await page.goto("/lark/shortcut?chat_id=oc_e2e", {
       waitUntil: "domcontentloaded",
     })
-    await expect(page.getByTestId("lark-shortcut")).toBeVisible({ timeout: 15_000 })
+    const shortcut = page.getByTestId("lark-shortcut")
+    await expect(shortcut).toContainText("This page is missing its bot context")
+    await shortcut.getByRole("link", { name: "Open workbench" }).click()
+    await expect(page).toHaveURL("/")
 
     expect(errors, `unhandled page errors: ${errors.join(", ")}`).toEqual([])
   })

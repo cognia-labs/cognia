@@ -3,19 +3,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — annotation.note", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded note renders + text + color fields render; node survives reload", async ({
     page,
@@ -26,7 +23,9 @@ test.describe("workflow node — annotation.note", () => {
     await expect(page.locator("#ins-text, [data-field=text]").first()).toBeVisible()
     // The color picker uses radio buttons with `data-testid=note-color-<value>`.
     await expect(page.getByTestId(/note-color-/).first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "annotation.note")
+    await expectNodeEditSurvivesReload(page, wfId, "annotation.note", {
+      fields: { text: "Check this step before publishing." },
+    })
   })
 
   test("changing the color value flips the selected radio", async ({ page }) => {

@@ -29,15 +29,16 @@ function mockV2BaseUrl(): string {
   return baseUrl
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("mobile — tab hubs while the paired Host is unreachable", () => {
   test("one connection band, settings reachable, pages at full width", async ({
     page,
   }, testInfo) => {
     test.setTimeout(180_000)
     const baseUrl = mockV2BaseUrl()
-    const companionConfig = await provisionMockCompanionConfig(baseUrl, "device-e2e-offline-hubs")
+    const companionConfig = await provisionMockCompanionConfig(baseUrl)
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })

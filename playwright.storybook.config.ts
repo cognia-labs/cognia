@@ -1,9 +1,11 @@
 import { defineConfig, devices } from "@playwright/test"
+import { failureCapture, prioritySetup } from "./scripts/e2e/playwright-options"
 
 const staticRoot =
   process.env.STORYBOOK_FULL_CATALOG === "1" ? ".cache/storybook-full" : ".cache/storybook-static"
 
 export default defineConfig({
+  globalSetup: prioritySetup,
   testDir: "./tests/e2e/storybook",
   testMatch: "**/*.spec.ts",
   outputDir: ".cache/storybook-test-results",
@@ -12,7 +14,7 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   failOnFlakyTests: true,
-  workers: 2,
+  workers: process.env.CI ? 2 : 1,
   timeout: 45_000,
   expect: { timeout: 15_000, toHaveScreenshot: { animations: "disabled" } },
   reporter: [
@@ -26,8 +28,7 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
     timezoneId: "UTC",
     reducedMotion: "reduce",
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
+    ...failureCapture,
   },
   projects: [
     {
@@ -49,6 +50,7 @@ export default defineConfig({
   // A fresh static workshop, not the app's AccountGate/mock-fleet bootstrap.
   webServer: {
     command: `node scripts/e2e/serve-out.mjs --root ${staticRoot} --port 6007 --host 127.0.0.1 --skip-e2e-marker-check`,
+    env: { COGNIA_E2E_OWNER_PID: String(process.pid) },
     url: "http://127.0.0.1:6007/index.json",
     reuseExistingServer: false,
     timeout: 30_000,

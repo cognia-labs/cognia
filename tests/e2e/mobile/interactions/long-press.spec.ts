@@ -13,6 +13,7 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
+import { touchDragHold } from "../../helpers/gestures"
 import { seedAndOpenMobileWorkflowRow } from "../../helpers/seed-workflow"
 
 test.describe("mobile interactions — long-press", () => {
@@ -23,16 +24,23 @@ test.describe("mobile interactions — long-press", () => {
 
     const sheet = page.getByTestId("workflow-row-actions-sheet")
     await expect(sheet).toBeHidden()
-    await row.hover()
-    await page.mouse.down()
-    try {
-      // The sheet must open while the pointer is still down.
-      await expect(sheet).toBeVisible({ timeout: 10_000 })
-    } finally {
-      await page.mouse.up()
-    }
+    const box = await row.boundingBox()
+    if (!box) throw new Error("Workflow disappeared before long-press")
+    const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await touchDragHold(
+      page,
+      center,
+      center,
+      async () => {
+        await expect(sheet).toBeVisible({ timeout: 10_000 })
+      },
+      { steps: 0 }
+    )
+    await expect(page).toHaveURL(/\/workflows\/?$/)
     await sheet.getByTestId("workflow-action-pin").click()
     await expect(sheet).toBeHidden()
     await expect(badge).toBeVisible({ timeout: 10_000 })
+    await page.reload()
+    await expect(badge).toBeVisible()
   })
 })

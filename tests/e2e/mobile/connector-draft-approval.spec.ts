@@ -4,12 +4,17 @@
  * from the local list.
  */
 
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { expect, test } from "@/tests/e2e/fixtures/test"
 import { bootstrapCogniaMobile, readDexieRow, readDexieRows } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import {
   companionConfigSecureStorage,
-  openInbox,
+  expectDeliveredCommands,
+  expectDraftDecision,
+  mockV2BaseUrl,
+  hostCalls,
+  openPairedDrafts,
+  setPairedPhoneOnline,
   provisionMockCompanionConfig,
   seedConnectorDraft,
   waitForPairedHost,
@@ -20,6 +25,7 @@ interface DraftRowView {
 }
 
 interface QueueRowView {
+  id: string
   command: string
   payload: { draftId?: string }
   status: string
@@ -27,42 +33,7 @@ interface QueueRowView {
   lastError?: string
 }
 
-function mockV2BaseUrl(): string {
-  const baseUrl = process.env.E2E_V2_BASE_URL
-  if (!baseUrl) {
-    throw new Error("E2E_V2_BASE_URL not published — global-setup didn't boot the mock V2 server")
-  }
-  return baseUrl
-}
-
-async function restoreNetwork(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    ;(
-      window as unknown as {
-        __cogniaCapMock: {
-          setNetwork: (network: { connected: boolean; connectionType: string }) => void
-        }
-      }
-    ).__cogniaCapMock.setNetwork({ connected: true, connectionType: "wifi" })
-  })
-}
-
-async function waitForOutboundRunner(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      (
-        window as unknown as {
-          __cogniaCapMock: { getNetworkListenerCount: () => number }
-        }
-      ).__cogniaCapMock.getNetworkListenerCount() > 0
-  )
-}
-
-async function openDraftsWithoutReload(page: Page): Promise<void> {
-  await openInbox(page)
-  await page.getByTestId("mobile-inbox-tab-drafts").click()
-  await expect(page.getByTestId("draft-approval-panel")).toBeVisible()
-}
+test.use({ serviceWorkers: "block" })
 
 test.describe("mobile — connector draft approval", () => {
   test.beforeEach(async ({ page }) => {
@@ -71,7 +42,6 @@ test.describe("mobile — connector draft approval", () => {
       `e2e-draft-approval-${crypto.randomUUID()}`
     )
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: false, connectionType: "none" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
@@ -106,11 +76,17 @@ test.describe("mobile — connector draft approval", () => {
       await route.continue()
     })
 
-    await openDraftsWithoutReload(page)
+    await openPairedDrafts(page)
     // The confirm step quotes the reply too, so look at the row itself.
     const draftRow = page.getByTestId(`draft-row-${draftId}`)
     await expect(draftRow).toContainText("Pending reply", { timeout: 15_000 })
-    await waitForOutboundRunner(page)
+    await page.getByTestId(`draft-approve-${draftId}`).click()
+    await page.getByTestId("draft-approve-cancel").click()
+    await expect(draftRow).toBeVisible()
+    expect((await readDexieRow<DraftRowView>(page, { table: "connectorDrafts", key: draftId }))?.status).toBe("pending")
+    const jobs = await readDexieRows<QueueRowView>(page, { table: "mobileOutboundQueue" })
+    expect(jobs.filter(({ payload }) => payload.draftId === draftId)).toEqual([])
+    expect(attempts).toBe(0)
     await page.getByTestId(`draft-approve-${draftId}`).click()
     await page.getByTestId("draft-approve-confirm").click()
     await expect(draftRow).toBeHidden()
@@ -125,7 +101,7 @@ test.describe("mobile — connector draft approval", () => {
       })
       .toBe("approved")
 
-    await restoreNetwork(page)
+    await setPairedPhoneOnline(page, true)
 
     await expect.poll(() => attempts, { timeout: 15_000 }).toBe(2)
     expect(idempotencyKeys[0]).toBeTruthy()
@@ -143,9 +119,7 @@ test.describe("mobile — connector draft approval", () => {
       })
       .toBe("sent:0:")
 
-    const response = await fetch(`${mockV2BaseUrl()}/__control/rpc-calls`)
-    expect(response.ok).toBe(true)
-    const calls = (await response.json()) as Array<{ command: string; body: unknown }>
+    const calls = await hostCalls()
     expect(calls).toContainEqual(
       expect.objectContaining({
         command: "connector_approve_draft",
@@ -161,33 +135,26 @@ test.describe("mobile — connector draft approval", () => {
       content: "Discard this reply",
     })
 
-    await openDraftsWithoutReload(page)
+    await openPairedDrafts(page)
     await expect(page.getByText("Discard this reply")).toBeVisible({ timeout: 15_000 })
-    await waitForOutboundRunner(page)
+    await setPairedPhoneOnline(page, false)
     await page.getByTestId(`draft-reject-${draftId}`).click()
     await expect(page.getByText("Discard this reply")).toBeHidden()
+    const queued = async () =>
+      (await readDexieRows<QueueRowView>(page, { table: "mobileOutboundQueue" })).filter(
+        ({ payload }) => payload.draftId === draftId
+      )
+    await expect.poll(queued).toMatchObject([
+      { command: "connector_reject_draft", status: "pending" },
+    ])
 
-    await restoreNetwork(page)
+    const [job] = await queued()
+    await expectDraftDecision(page, draftId, job.id, "reject", "awaiting_host")
+    await setPairedPhoneOnline(page, true)
+    await expectDeliveredCommands(page, "connector_reject_draft", [{ draftId }])
+    await expectDraftDecision(page, draftId, job.id, "reject", "accepted")
 
-    await expect
-      .poll(async () => {
-        const rows = await readDexieRows<QueueRowView>(page, { table: "mobileOutboundQueue" })
-        return rows.find(
-          (candidate) =>
-            candidate.command === "connector_reject_draft" && candidate.payload.draftId === draftId
-        )?.status
-      })
-      .toBe("sent")
-
-    const draft = await readDexieRow<DraftRowView>(page, {
-      table: "connectorDrafts",
-      key: draftId,
-    })
-    expect(draft?.status).toBe("rejected")
-
-    const response = await fetch(`${mockV2BaseUrl()}/__control/rpc-calls`)
-    expect(response.ok).toBe(true)
-    const calls = (await response.json()) as Array<{ command: string; body: unknown }>
+    const calls = await hostCalls()
     expect(calls).toContainEqual(
       expect.objectContaining({
         command: "connector_reject_draft",

@@ -1,9 +1,10 @@
 import { defineConfig } from "@playwright/test"
+import { prioritySetup } from "./scripts/e2e/playwright-options"
 
 export default defineConfig({
   testDir: "./tests/bot-e2e",
   testMatch: "**/*.spec.mjs",
-  globalSetup: "./tests/bot-e2e/global-setup.mjs",
+  globalSetup: [prioritySetup, "./tests/bot-e2e/global-setup.mjs"],
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   workers: 1,

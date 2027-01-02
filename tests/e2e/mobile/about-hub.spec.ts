@@ -9,26 +9,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 test.describe("mobile — about & updates hub", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await setCogniaSettings(page, {
-      mobileRuntimeMode: "standalone",
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-01-01T00:00:00.000Z",
-      },
-    })
-  })
-
   test("exposes /me/updates and retires the redundant /me/help row on /me", async ({ page }) => {
-    await page.goto("/me")
+    await bootstrapStandaloneMobile(page, undefined, "/me")
     await expect(page.getByTestId("me-page")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("me-row-about")).toBeVisible()
     await expect(page.getByTestId("me-row-updates")).toBeVisible()
@@ -38,7 +23,7 @@ test.describe("mobile — about & updates hub", () => {
   test("redirects legacy /me/help to /me/about and navigates from /me/about to /me/updates", async ({
     page,
   }) => {
-    await page.goto("/me/help")
+    await bootstrapStandaloneMobile(page, undefined, "/me/help")
     await expect.poll(() => new URL(page.url()).pathname).toBe("/me/about")
     await expect(page.getByTestId("mobile-about-page")).toBeVisible({ timeout: 15_000 })
     await expect(page.getByTestId("updates-mobile-store-notice")).toBeVisible()

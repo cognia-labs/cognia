@@ -7,23 +7,23 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
-import { reloadIntoConversation } from "../helpers/reopen-conversation"
+import {
+  bootstrapStandaloneWebChat,
+  setCogniaSettings,
+  webAnthropicBaseUrl,
+} from "../helpers/db-reset"
+import { openTeamWelcome, seedCharacter, seedTeam } from "../helpers/seed-workflow"
+import {
+  checkDraftIsolation,
+  expectHomeDraft,
+  reloadIntoConversation,
+  sendImageAndReopen,
+} from "../helpers/reopen-conversation"
 
 interface PersistedChatRow {
   database: string
   role: string
   text: string
-}
-
-function anthropicMockBaseUrl(): string {
-  const url = process.env.E2E_ANTHROPIC_BASE_URL
-  if (!url) {
-    throw new Error(
-      "E2E_ANTHROPIC_BASE_URL not published — global-setup didn't boot the anthropic mock"
-    )
-  }
-  return `${url.replace(/\/$/, "")}/v1`
 }
 
 /**
@@ -42,29 +42,7 @@ async function readPersistedChatRows(page: Page) {
 
 test.describe("web — standalone chat", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await page.goto("about:blank")
-    await page.goto("/", { waitUntil: "domcontentloaded" })
-    await waitForTestGlobals(page, 30_000)
-    await setCogniaSettings(page, {
-      defaultProvider: "anthropic",
-      providerSettings: {
-        anthropic: {
-          enabled: true,
-          apiKey: "test-e2e-key",
-          baseURL: anthropicMockBaseUrl(),
-        },
-      },
-      // ADR-0122: the seeded account has zero sessions, so the onboarding gate
-      // routes it into the first-run flow unless a settled record says the
-      // device has already been through it.
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-01-01T00:00:00.000Z",
-      },
-    })
+    await bootstrapStandaloneWebChat(page)
   })
 
   test(
@@ -72,10 +50,6 @@ test.describe("web — standalone chat", () => {
     { annotation: { type: "playground-case", description: "web-chat.send-and-restore" } },
     async ({ page }) => {
       await test.step("Open new chat session", async () => {
-        // The gate's verdict latches per boot; re-boot so it reads the settled row.
-        await page.goto("about:blank")
-        await page.goto("/", { waitUntil: "domcontentloaded" })
-
         // "New conversation" lands on the welcome surface, whose live composer creates the
         // conversation on its first send — no character pick in between.
         await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
@@ -90,11 +64,13 @@ test.describe("web — standalone chat", () => {
         const composer = page.getByRole("textbox", { name: /message/i }).first()
 
         await composer.fill("ping from ordinary web standalone")
+        await expectHomeDraft(page, true)
         await composer.press("Enter")
 
         await expect(
           page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
         ).toBeVisible({ timeout: 30_000 })
+        await expectHomeDraft(page, false)
         // The response text can render before the final Dexie transaction commits.
         // The composer returns from Stop to Send only after turnComplete has awaited
         // that durable snapshot, so this is the reload-safe terminal state.
@@ -119,20 +95,65 @@ test.describe("web — standalone chat", () => {
           )
       })
 
+      const reply = page
+        .locator("[data-msg-id]")
+        .filter({ hasText: /mock-anthropic-echo.*ordinary web standalone/i })
+      const replyId =
+        await test.step("Search for the saved reply after cold start and open it", async () => {
+          await expect(reply).toHaveCount(1)
+          const id = await reply.getAttribute("data-msg-id")
+          expect(id).toBeTruthy()
+          await page.reload({ waitUntil: "domcontentloaded" })
+          await expect(page.getByTestId("welcome-composer")).toBeVisible({ timeout: 20_000 })
+          await expect(reply).toHaveCount(0)
+          await page.keyboard.press("ControlOrMeta+k")
+          const search = page.getByRole("dialog", { name: "Search", exact: true })
+          await search.getByRole("tab", { name: "Messages", exact: true }).click()
+          await search.getByRole("combobox").fill("mock-anthropic-echo")
+          const hit = search
+            .getByTestId("global-search-group-message")
+            .getByTestId("global-search-row")
+          await expect(hit).toHaveAttribute("data-item-id", `message:${id}`)
+          await hit.click()
+          await expect(search).toBeHidden()
+          await expect(reply).toHaveAttribute("data-msg-id", id!)
+          await expect(reply).toBeInViewport()
+          return id!
+        })
+
       await test.step("Reload and reopen the persisted conversation", async () => {
-        // A cold start lands on the welcome (ADR-0270 §1): the conversation
-        // reopens through its link, from what the account database kept.
-        await page.goto("about:blank")
-        await page.goto("/", { waitUntil: "domcontentloaded" })
-        await expect(page.getByTestId("welcome-composer")).toBeVisible({ timeout: 20_000 })
         await reloadIntoConversation(page, "ping from ordinary web standalone")
         await expect(page.getByText("ping from ordinary web standalone").first()).toBeVisible({
           timeout: 20_000,
         })
-        await expect(
-          page.getByText(/mock-anthropic-echo.*ping from ordinary web standalone/i).first()
-        ).toBeVisible({ timeout: 20_000 })
+        await expect(reply).toHaveAttribute("data-msg-id", replyId)
+        await expect(reply).toBeVisible({ timeout: 20_000 })
       })
     }
   )
+
+  test("@critical home and reply drafts persist and clear independently", async ({ page }) => {
+    await checkDraftIsolation(page)
+  })
+
+  test("@critical sends an attached image and reopens the saved preview", async ({ page }) => {
+    await sendImageAndReopen(page, webAnthropicBaseUrl(), "web")
+  })
+
+  test("@critical a standalone group chat explains why sending requires a host", async ({
+    page,
+  }) => {
+    const characterId = await seedCharacter(page, { name: "Release reviewer" })
+    const name = "Deployment review"
+    const teamId = await seedTeam(page, { name, members: [{ characterId }] })
+    await setCogniaSettings(page, { conversationSidebar: { groupBy: "none" } })
+    await page.goto("/", { waitUntil: "domcontentloaded" })
+    await expect(page.getByTestId("welcome-composer")).toBeVisible()
+    await openTeamWelcome(page, teamId, name)
+    const notice = page.getByTestId("chat-runtime-notice")
+    await expect(notice).toContainText("Pair with a host to send messages in a team chat.")
+    await expect(page.getByRole("textbox", { name: /message/i })).toHaveCount(0)
+    await notice.getByRole("button", { name: "Pair a host", exact: true }).click()
+    await expect(page).toHaveURL(/\/pair\/?\?mode=add/)
+  })
 })

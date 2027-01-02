@@ -25,7 +25,7 @@ import {
 import { bytesShareSource } from "@/lib/share/file-sources"
 import { encodeShareKey, generateShareKey } from "@/lib/share/keys"
 import type { ShareEnvelopeV1, SharePayload } from "@/lib/share/types"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import { ensureAppMounted, readDexieRows, setCogniaSettings } from "../helpers/db-reset"
 
 const SHARE_CODE = "e2e-public-share"
 const SHARE_TEXT = "decrypted public share e2e marker"
@@ -39,8 +39,7 @@ const PAYLOAD: SharePayload = {
 }
 
 async function prepareViewer(page: Page): Promise<void> {
-  await page.goto("/")
-  await resetCogniaDb(page)
+  await ensureAppMounted(page, { onboarding: "completed" })
   await setCogniaSettings(page, { shareUrl: new URL(page.url()).origin })
 }
 
@@ -278,27 +277,27 @@ test.describe("opening a link in the app copy", () => {
   // `/share/view` is a public document with no application runtime, so it
   // offers no import. Where the app serves the origin it links to
   // `/share/import`, the app's copy of the same link, where an account can.
-  test("@critical carries the link, key and all, to the copy that can import it", async ({
+  test("@critical carries the link and key into the app and saves the template to the account", async ({
     page,
   }, testInfo) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
     const accountEndpoint = "https://account-api.invalid"
     await setCogniaSettings(page, { shareUrl: accountEndpoint })
     const key = generateShareKey()
     const encodedKey = encodeShareKey(key)
+    const shared = {
+      name: "E2E shared template",
+      body: "Summarise {{topic}} in three bullets.",
+      params: [{ id: "topic", label: "Topic", required: true, kind: "string" }],
+    }
     const template: SharePayload = {
       kind: "chat-template",
       mime: "application/json",
       encoding: "utf8",
       title: "E2E Shared Template",
-      data: JSON.stringify({
-        kind: "chat-template",
-        name: "E2E shared template",
-        body: "Summarise {{topic}} in three bullets.",
-        params: [{ id: "topic", label: "Topic", required: true, kind: "string" }],
-      }),
+      data: JSON.stringify({ kind: "chat-template", ...shared }),
     }
+    const savedTemplates = () => readDexieRows(page, { table: "chatTemplates" })
     const requestedUrls = await serveEnvelopeReads(page, await encryptSharePayload(template, key))
 
     await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
@@ -341,11 +340,19 @@ test.describe("opening a link in the app copy", () => {
     expect(requestedUrls[1]).toBe(requestedUrls[0])
     expect(new URL(requestedUrls[0]!).origin).not.toBe(accountEndpoint)
 
+    const originalCount = (await savedTemplates()).length
+    const add = page.getByRole("button", { name: "Add to my library", exact: true })
+    await add.click()
+    await expect(page.getByText("Added", { exact: true })).toBeVisible()
+    await expect(add).toBeDisabled()
+    expect(requestedUrls).toHaveLength(2)
+
     await page.goto(`/share/import?c=${SHARE_CODE}#k=${encodedKey}`, {
       waitUntil: "domcontentloaded",
     })
     await expect(page.getByTestId("share-add-to-library")).toBeVisible({ timeout: 30_000 })
     expect(new URL(requestedUrls[2]!).origin).toBe(accountEndpoint)
+    expect(await savedTemplates()).toHaveLength(originalCount + 1)
 
     await page.route(`**/v1/share/${SHARE_CODE}/metadata`, (route) =>
       route.fulfill({
@@ -364,6 +371,16 @@ test.describe("opening a link in the app copy", () => {
     expect(requestedUrls).toHaveLength(4)
     expect(requestedUrls[3]).toBe(requestedUrls[0])
     for (const url of requestedUrls) expect(url).not.toContain(encodedKey)
+
+    await page.goto("/settings?section=chatTemplates", { waitUntil: "domcontentloaded" })
+    const library = page.getByTestId("chat-templates-section")
+    const item = library.getByRole("button", { name: /^E2E shared template/ })
+    await expect(item).toHaveCount(1)
+    await expect(item).toContainText(shared.body)
+    await item.click()
+    await expect(library.getByRole("heading", { name: shared.name })).toBeVisible()
+    await expect(library.getByRole("button", { name: "Fill topic" })).toBeVisible()
+    await expect(library.getByText("1 required left", { exact: true })).toBeVisible()
   })
 })
 

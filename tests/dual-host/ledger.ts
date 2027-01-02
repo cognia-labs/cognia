@@ -1,6 +1,7 @@
 /** Only stable journal semantics cross the host boundary; raw ids stay in the reader. */
 export interface LedgerRun {
   id: string
+  sourceId?: string
   kind: string
   status: string
   startedAt: number
@@ -40,8 +41,12 @@ export function normalizeLedger(runs: readonly LedgerRun[]): LedgerProjection[] 
       const directChat =
         run.kind === "agent-turn" &&
         events.some((event) => event.type === "run.started" && event.payload.surface === "chat")
+      const pairedChat =
+        run.kind === "agent-turn" &&
+        run.id.startsWith("paired:") &&
+        run.sourceId === `work:${run.id}`
       return {
-        source: directChat ? "direct-chat" : run.kind,
+        source: pairedChat ? "paired-chat" : directChat ? "direct-chat" : run.kind,
         kind: run.kind,
         // The journal's terminal vocabulary is `completed`; the harness uses `succeeded`.
         status: run.status === "completed" ? "succeeded" : run.status,

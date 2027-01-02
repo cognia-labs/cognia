@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { ensureAppMounted, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { waitForTestGlobals } from "../helpers/db-reset"
+import { prepareWebTitleBar, setDockOpen } from "../helpers/web-workbench"
 
 /** The summary button sits in the title bar's actions slot (ADR-0214). */
 function summaryTrigger(page: Page) {
@@ -24,25 +25,7 @@ async function reopen(page: Page, sessionId: string) {
 }
 
 async function prepareConversations(page: Page) {
-  // This spec exercises the title bar itself — opt the web shell back into it
-  // (`webTitleBarEnabled` is off by default). An init script runs before the
-  // app's JS on every navigation, so the flag is in place before the ui-store
-  // rehydrates; the guard keeps it a one-time seed so later reloads preserve
-  // whatever else the test changed in the store.
-  await page.addInitScript(() => {
-    const raw = window.localStorage.getItem("cognia-ui")
-    const persisted = raw
-      ? (JSON.parse(raw) as { state?: Record<string, unknown>; version?: number })
-      : { state: {}, version: 3 }
-    if (persisted.state?.webTitleBarEnabled === true) return
-    persisted.state = { ...persisted.state, webTitleBarEnabled: true }
-    window.localStorage.setItem("cognia-ui", JSON.stringify(persisted))
-  })
-  await page.goto("/")
-  await ensureAppMounted(page)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-12T00:00:00.000Z" },
-  })
+  await prepareWebTitleBar(page)
   const sessions = await page.evaluate(async () => {
     const first = await window.__cogniaSeedConversation!({ turns: 1, title: "Overview first task" })
     const second = await window.__cogniaSeedConversation!({
@@ -100,9 +83,7 @@ test("@smoke task summary opens from the title bar and hands off to the task ove
 
   // Too narrow to dock the card beside the chat.
   await page.setViewportSize({ width: 1180, height: 800 })
-  const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
-  if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click()
-  await expect(toggle).toHaveAttribute("aria-pressed", "false")
+  const toggle = await setDockOpen(page, false)
   const conversation = page.getByRole("log")
   await expect(conversation).toBeVisible()
   const bounds = await conversation.boundingBox()
@@ -163,8 +144,7 @@ test("@smoke task summary docks beside a wide chat and stays off its messages", 
 }) => {
   await page.setViewportSize({ width: 1920, height: 1080 })
   const sessions = await prepareConversations(page)
-  const toggle = page.getByRole("button", { name: "Toggle Right Sidebar", exact: true })
-  if ((await toggle.getAttribute("aria-pressed")) === "true") await toggle.click()
+  await setDockOpen(page, false)
   const trigger = summaryTrigger(page)
   const card = page.getByTestId("session-summary-card")
   // Shown without being asked: there is room beside the chat.

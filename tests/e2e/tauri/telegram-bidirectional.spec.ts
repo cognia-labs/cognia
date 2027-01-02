@@ -1,49 +1,48 @@
-/**
- * Tauri-driver E2E: Telegram bidirectional auto-mode round-trip.
- *
- * Replaces the previously `test.skip()`'d auto-mode stub in
- * `tests/e2e/connectors/telegram-bidirectional.spec.ts`. Runs only under
- * the `tauri-driver` Playwright project (PLAYWRIGHT_TAURI_DRIVER=1).
- *
- * Flow under test:
- *   1. Mock Telegram server is up.
- *   2. The Telegram adapter is configured (mock baseUrl + token).
- *   3. The mock server pushes an inbound update.
- *   4. Adapter polls, the AI run picks it up (sendPrompt mock), and the
- *      outbound runner delivers the reply through sendMessage.
- *   5. Assert: mock server has captured a sendMessage; reply text matches.
- */
-
 import { expect, test } from "./fixtures"
-import { createTelegramMockServer, makeTelegramUpdate } from "../connectors/telegram-mock-server"
-import { resetCogniaDb } from "../helpers/db-reset"
-import { configureMockBaseUrls } from "../helpers/seed-workflow"
+import { makeTelegramUpdate, type SentMessage } from "../connectors/telegram-mock-server"
+import { tauriChatHost } from "../helpers/tauri-chat"
+import { withTelegramAdapter } from "../helpers/tauri-telegram"
 
-const MOCK_PORT = 19879
-let mock: ReturnType<typeof createTelegramMockServer> | null = null
-
-test.beforeAll(async () => {
-  mock = createTelegramMockServer()
-  await mock.start(MOCK_PORT)
-})
-test.afterAll(async () => {
-  await mock?.stop()
-})
-
-test.describe("tauri-driver: telegram auto-mode bidirectional", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await configureMockBaseUrls(page, {
-      anthropic: process.env.E2E_ANTHROPIC_BASE_URL!,
-    })
+test("@critical desktop Telegram auto mode delivers the model reply to the originating chat", async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  await tauriChatHost(page).openNewChat()
+  const message = "telegram auto reply check"
+  let sends: SentMessage[] = []
+  const receipts = () =>
+    new Set(
+      sends
+        .filter((sent) => /mock-anthropic-echo/i.test(sent.text) && sent.text.includes(message))
+        .map((sent) => `${sent.chatId}:${sent.messageId}`)
+    )
+  let delivered: string[] = []
+  await withTelegramAdapter(page, "auto", async (server) => {
+    sends = server.sentMessages
+    const updateId = server.pushUpdate(makeTelegramUpdate(message, 555, 777))
+    await expect
+      .poll(() => [...receipts()], {
+        timeout: 60_000,
+        message: "The Telegram API must receive the reply to the inbound message",
+      })
+      .toEqual([expect.stringMatching(/^555:\d+$/)])
+    delivered = [...receipts()]
+    await expect.poll(() => server.confirmedOffset).toBe(updateId + 1)
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { jobs } = await window.__cogniaE2EOutbound!.read()
+          const { id } = await window.__cogniaE2ETelegram!()
+          return jobs
+            .filter((job) => job.adapterId === id && job.aiReply?.adapterId === id)
+            .map((job) => ({
+              source: job.source,
+              status: job.status,
+              receipt: job.platformMessageId,
+            }))
+        })
+      )
+      .toEqual([{ source: "ai-run", status: "sent", receipt: delivered[0] }])
   })
-
-  test("inbound → AI → outbound delivers a reply via sendMessage", async () => {
-    mock!.pushUpdate(makeTelegramUpdate("hello cognia", 555, 777))
-    const sent = await mock!.waitForSend(30_000)
-    expect(sent.chatId).toBe(555)
-    expect(typeof sent.text).toBe("string")
-    expect(sent.text.length).toBeGreaterThan(0)
-  })
+  expect([...receipts()]).toEqual(delivered)
 })

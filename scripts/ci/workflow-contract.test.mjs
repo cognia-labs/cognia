@@ -21,6 +21,83 @@ const ROOT_CARGO_IMAGES = [
 const readWorkflow = (name) =>
   readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8")
 
+test("Compose readiness, pairing and cleanup have independent deadlines", async () => {
+  for (const file of ["compose-e2e.yml", "dual-host.yml"]) {
+    const { jobs } = parse(await readWorkflow(file))
+    for (const job of Object.values(jobs)) {
+      for (const step of job.steps ?? []) {
+        const run = step.run ?? ""
+        if (/docker compose .*up -d --wait\b/.test(run)) {
+          const seconds = Number(run.match(/--wait-timeout (\d+)/)?.[1])
+          assert.ok(seconds > 0 && seconds < step["timeout-minutes"] * 60, step.name)
+        }
+        if (
+          /compose-person-hosts\.mjs|compose-pair\.mjs|docker compose (?:.* )?down -v|test:e2e:web-headless|compose-smoke\.mjs/.test(
+            run
+          )
+        ) {
+          assert.ok(step["timeout-minutes"] > 0 && step["timeout-minutes"] <= 35, step.name)
+        }
+      }
+    }
+  }
+})
+
+test("Compose claims the empty deployment before seeding scoped OIDC and person Hosts", async () => {
+  const workflow = parse(await readWorkflow("compose-e2e.yml"))
+  const { steps, env } = workflow.jobs.tier2
+  for (const trigger of ["push", "pull_request"]) {
+    const paths = workflow.on[trigger].paths
+    for (const file of [
+      "tests/real-e2e/**",
+      "playwright.web-headless.config.ts",
+      "scripts/e2e/playwright-options.ts",
+      "scripts/ci/compose-person-hosts*.mjs",
+    ])
+      assert.ok(paths.includes(file), `${trigger} misses ${file}`)
+  }
+  assert.equal(workflow.jobs.tier2["runs-on"], "ubuntu-24.04")
+  assert.match(env.COMPOSE_PROJECT_NAME, /^cognia-e2e-.*run_id.*run_attempt/)
+  assert.equal(env.COMPOSE_PROFILES, "server,tls,collab,web-headless-e2e,collab-bootstrap")
+  assert.equal(env.COGNIA_BIND_ADDRESS, "127.0.0.1")
+  assert.equal(env.COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES, undefined)
+  assert.equal(env.COGNIA_CLOUD_COLLAB_SERVICE_CREDENTIAL, undefined)
+  const ordered = [
+    "compose-person-hosts.mjs prepare",
+    "up -d --wait --wait-timeout 300 caddy cognia-server-secondary collab-server",
+    "compose-person-hosts.mjs start",
+    "test:e2e:web-headless cloud-sign-in-gate.spec.ts",
+    "compose-person-hosts.mjs seed",
+    "test:e2e:web-headless --grep-invert 'cloud-sign-in-gate[.]spec[.]ts'",
+    "compose-smoke.mjs --tier persons",
+    "compose-person-hosts.mjs stop",
+    "docker compose down -v",
+  ]
+  const runs = steps.map((step) => step.run).join("\n")
+  let previous = -1
+  for (const command of ordered) {
+    const offset = runs.indexOf(command)
+    assert.ok(offset > previous, `missing or out of order: ${command}`)
+    previous = offset
+  }
+  assert.doesNotMatch(runs, /--privileged|apparmor_restrict_unprivileged_userns|sysctl -w/)
+  const stepFor = (cmd) => steps.find((step) => step.run?.includes(cmd))
+  assert.equal(stepFor("--tier server").env.COGNIA_SMOKE_CHAT, "fixture")
+  const browser = stepFor("--grep-invert")
+  assert.equal(browser.env.COGNIA_REAL_PAIR_MODE, "compose")
+  assert.equal(browser.env.COGNIA_REAL_COMPOSE_DIR, "deploy/compose")
+  assert.doesNotMatch(runs, /compose-pair\.mjs|compose-person-hosts\.mjs pair|_PAIR_PAYLOAD=/)
+  const persons = stepFor("--tier persons")
+  assert.equal(
+    persons.env.COGNIA_SMOKE_PERSONS_EXEC,
+    "node scripts/ci/compose-person-hosts.mjs exec"
+  )
+  assert.equal(persons.env.COGNIA_SMOKE_PERSONS_UNUSED_MEMBER, "usr_smoke-idle")
+  assert.equal(persons.env.COGNIA_SMOKE_PERSONS_MODEL_NAME, "Cognia E2E")
+  for (const command of ["compose-person-hosts.mjs stop", "docker compose down -v"])
+    assert.equal(stepFor(command).if, "always()")
+})
+
 test("website extraction removes the old workspace from install and release metadata", async () => {
   const [workspace, lockfile, changesets] = await Promise.all(
     ["pnpm-workspace.yaml", "pnpm-lock.yaml", ".changeset/config.json"].map((file) =>
@@ -1471,11 +1548,21 @@ test("image planning executes against exact Git trees and preserves full publica
 test("Journey Playground P2: test.yml and storybook.yml support failed-job reruns and emit manifests", async () => {
   const testWf = parse(await readWorkflow("test.yml"))
   const buildSteps = testWf.jobs["build-e2e"].steps
-  assert.ok(buildSteps.some((s) => s.run?.includes("playground-manifest.mjs build-stamp")))
+  const stamp = buildSteps.find((s) => s.run?.includes("playground-manifest.mjs build-stamp"))
+  assert.ok(stamp)
   const buildUpload = buildSteps.find((s) => s.with?.name === "nextjs-build-e2e")
   assert.equal(buildUpload.with.overwrite, true)
+  assert.ok(buildSteps.indexOf(stamp) < buildSteps.indexOf(buildUpload))
+  const stampFile = stamp.run.match(/--out (\S+)/)[1]
+  assert.match(stampFile, /^out\/[^./][^/]*\.json$/, "artifact uploads exclude hidden paths")
+  assert.equal(buildUpload.with.path, "out/")
 
   const e2eSteps = testWf.jobs.e2e.steps
+  const download = e2eSteps.find((s) => s.with?.name === "nextjs-build-e2e")
+  const metadata = e2eSteps.find((s) => s.run?.includes("playground-manifest.mjs shard-meta"))
+  assert.equal(download.with.path, buildUpload.with.path)
+  assert.ok(e2eSteps.indexOf(download) < e2eSteps.indexOf(metadata))
+  assert.equal(metadata.run.match(/--build-stamp (\S+)/)[1], stampFile)
   const blobUpload = e2eSteps.find(
     (s) => s.with?.name === "e2e-blob-${{ matrix.project }}-${{ matrix.shard }}"
   )
@@ -1493,6 +1580,9 @@ test("Journey Playground P2: test.yml and storybook.yml support failed-job rerun
   }
 
   const sbWf = parse(await readWorkflow("storybook.yml"))
+  for (const event of ["push", "pull_request"]) {
+    assert.ok(sbWf.on[event].paths.includes("scripts/e2e/playwright-options.ts"))
+  }
   const sbSteps = sbWf.jobs.quality.steps
   assert.ok(sbSteps.some((s) => s.run?.includes("playground-manifest.mjs storybook-meta")))
   const sbUpload = sbSteps.find((s) => s.with?.name === "storybook-quality")
@@ -1551,6 +1641,71 @@ test("desktop packages preserve paired symbols before publication", async () => 
       (s) => s.with?.name?.startsWith("desktop-symbols-") && s.with["if-no-files-found"] === "error"
     )
   )
+})
+
+test("mobile CI compiles both native test bundles against the synced shells", async () => {
+  const { jobs } = parse(await readWorkflow("test.yml"))
+  const android = jobs["mobile-android-build"].steps
+  const syncAndroid = android.findIndex((s) => s.run === "pnpm mobile:sync:android")
+  const compileAndroid = android.findIndex(
+    (s) =>
+      s["working-directory"] === "mobile/android" &&
+      s.run?.includes(":app:assembleDebugAndroidTest")
+  )
+  assert.ok(syncAndroid >= 0 && compileAndroid > syncAndroid)
+  const runAndroid = android.findIndex((s) => s.run?.includes(":app:pixel7Api35DebugAndroidTest"))
+  assert.ok(runAndroid > compileAndroid)
+  assert.equal(android[runAndroid]["working-directory"], "mobile/android")
+  assert.match(android[runAndroid].if, /'schedule'.*'workflow_dispatch'/)
+  assert.match(android[runAndroid].run, /manageddevices\.emulator\.gpu=swiftshader_indirect/)
+  assert.ok(
+    android[runAndroid].run
+      .split(":app:pixel7Api35DebugAndroidTest")[1]
+      .includes(
+        "node ../../scripts/e2e/android-results.mjs app/build/outputs/androidTest-results/managedDevice/debug/pixel7Api35"
+      ),
+    "Verify the managed Pixel report after the instrumentation task"
+  )
+  assert.ok(android[runAndroid]["timeout-minutes"] > 0)
+
+  const ios = jobs["mobile-ios-build"].steps
+  const syncIos = ios.findIndex((s) => s.run === "pnpm mobile:sync:ios")
+  const compileIos = ios.findIndex((s) => s.run?.includes("build-for-testing"))
+  assert.ok(syncIos >= 0 && compileIos > syncIos)
+  assert.match(ios[compileIos].run, /-scheme App\b/)
+  assert.match(ios[compileIos].run, /ARCHS=x86_64/)
+  assert.match(ios[compileIos].run, /CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-/)
+  assert.match(ios[compileIos].run, /-derivedDataPath \.cache\/ios-ui\b/)
+  const runIos = ios.findIndex(
+    (s) => s.run === "node scripts/e2e/ios-simulator.mjs .cache/ios-ui --allow-build-only"
+  )
+  assert.ok(runIos > compileIos)
+  const scheme = await readFile(
+    new URL(
+      "../../mobile/ios/App/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme",
+      import.meta.url
+    ),
+    "utf8"
+  )
+  assert.match(
+    scheme,
+    /<TestableReference\s+skipped\s*=\s*"NO">\s*<BuildableReference[^>]*BuildableName\s*=\s*"CogniaUITests\.xctest"/
+  )
+})
+
+test("Playwright CI installs only the engines used by the headless browser jobs", async () => {
+  const { jobs } = parse(await readWorkflow("test.yml"))
+  const installs = (job) =>
+    jobs[job].steps.flatMap(({ run }) => (run?.includes("playwright install ") ? [run] : []))
+  assert.deepEqual(jobs.e2e.strategy.matrix.project, ["chromium", "mobile-pixel-7"])
+  for (const job of ["e2e", "mobile-android-build"]) {
+    assert.deepEqual(
+      installs(job),
+      ["pnpm exec playwright install --with-deps --only-shell chromium"],
+      job
+    )
+  }
+  assert.deepEqual(installs("e2e-ios-weekly"), ["pnpm exec playwright install --with-deps webkit"])
 })
 
 test("the Android CI build exercises its own mobile export before measuring long chats", async () => {

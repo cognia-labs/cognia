@@ -19,9 +19,8 @@
  */
 
 import { expect, test, type ConsoleMessage } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
-import { openNodeInspector } from "../../helpers/workflow-spec-helpers"
+import { openNodeInspector, prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 
 /** True for a console/page message that signals an unresolved i18n key. */
 function isI18nKeyError(text: string): boolean {
@@ -32,10 +31,7 @@ function isI18nKeyError(text: string): boolean {
 }
 
 test.describe("workflow editor — copilot tab + i18n guard", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("editor + copilot render with no missing-i18n-key errors", async ({ page }) => {
     const i18nErrors: string[] = []

@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test"
+import { failureCapture, prioritySetup } from "./scripts/e2e/playwright-options"
 
 export default defineConfig({
+  globalSetup: prioritySetup,
   testDir: "./tests/e2e/playground",
   testMatch: "**/*.spec.ts",
   outputDir: ".cache/playground-e2e-results",
@@ -15,6 +17,6 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     viewport: { width: 1280, height: 800 },
     timezoneId: "UTC",
-    trace: "retain-on-failure",
+    ...failureCapture,
   },
 })

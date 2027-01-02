@@ -120,7 +120,7 @@ fn main() {
         tauri::runtime_authority!(Default::default(), Default::default()),
         None,
     );
-    tauri::Builder::<tauri::Wry>::new()
+    let app = tauri::Builder::<tauri::Wry>::new()
         .enable_macos_default_menu(false)
         .invoke_handler(tauri::generate_handler![fixture_ready, fixture_result,
             commands::connectors_http_request,
@@ -137,6 +137,7 @@ fn main() {
             let ready = format!("window.__TAURI_INTERNALS__.invoke('fixture_ready',{{origin:{}}})", serde_json::to_string(&origin)?);
             let window = tauri::WebviewWindowBuilder::new(app, "matrix-ipc", tauri::WebviewUrl::App("index.html".into()))
                 .title("Cognia Matrix IPC test").inner_size(360., 180.).incognito(true)
+                .visible(false).focused(false).focusable(false)
                 .on_page_load(move |webview, payload| {
                     if payload.event() == tauri::webview::PageLoadEvent::Finished { webview.eval(&ready).expect("ready invoke"); }
                 }).build()?;
@@ -152,5 +153,12 @@ fn main() {
                 handle.exit(0);
             });
             Ok(())
-        }).run(context).expect("real Wry IPC fixture");
+        }).build(context).expect("real Wry IPC fixture");
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        app
+    };
+    app.run(|_, _| {});
 }

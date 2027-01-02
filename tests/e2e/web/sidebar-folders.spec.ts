@@ -9,19 +9,21 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import {
+  completedOnboarding,
+  ensureAppMounted,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "../helpers/db-reset"
+
+test.beforeEach(async ({ page }) => {
+  await ensureAppMounted(page, { onboarding: "completed" })
+  await setCogniaSettings(page, completedOnboarding)
+})
 
 test("a folder made for a conversation shows at once, and goes at once when deleted", async ({
   page,
 }) => {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/")
-  await waitForTestGlobals(page, 30_000)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
-  })
   await page.evaluate(() => window.__cogniaSeedConversation!({ turns: 0, title: "Alpha" }))
   await page.goto("/")
   await waitForTestGlobals(page, 30_000)
@@ -46,4 +48,56 @@ test("a folder made for a conversation shows at once, and goes at once when dele
   // The pointer is where the dialog's button was, and stays there.
   await expect(folder).toHaveCount(0)
   await expect(conversation).toBeVisible()
+})
+
+test("@critical the same pinned conversation and its messages return after archive and restore", async ({
+  page,
+}) => {
+  const { sessionId } = await page.evaluate(() =>
+    window.__cogniaSeedConversation!({ turns: 1, title: "Alpha" })
+  )
+  const conversation = page.locator(`[data-session-row-select="${sessionId}"]`)
+  const row = page.locator("li", { has: conversation }).last()
+  const openMenu = async () => {
+    await row.hover()
+    await row.getByRole("button", { name: "Conversation actions" }).click()
+  }
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await expect(conversation).toHaveAccessibleName(/^Alpha/)
+  await openMenu()
+  await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
+  const name = page.getByRole("textbox", { name: /Rename .*Alpha/ })
+  await name.fill("Release checklist")
+  await name.press("Enter")
+  await expect(conversation).toHaveAccessibleName(/^Release checklist/)
+  await openMenu()
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click()
+  await page.getByRole("main").hover()
+  const pinned = page.getByRole("region", { name: "Pinned", exact: true })
+  await expect(pinned.getByRole("button", { name: /^Release checklist/ })).toBeVisible()
+  await openMenu()
+  const unpin = page.getByRole("menuitem", { name: "Unpin", exact: true })
+  await expect(unpin).toBeVisible()
+  await page.getByRole("menuitem", { name: /^Archive\b/ }).click()
+  await expect(conversation).toHaveCount(0)
+
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await page.getByRole("button", { name: "List actions" }).click()
+  await expect(conversation).toHaveCount(0)
+  await page.getByRole("menuitem", { name: /^Show archived conversations/ }).click()
+  await expect(conversation).toHaveAccessibleName(/^Release checklist/)
+  await openMenu()
+  await page.getByRole("menuitem", { name: /^Unarchive\b/ }).click()
+  await expect(conversation).toHaveCount(0)
+  await page.getByRole("button", { name: "Archived — show active conversations" }).click()
+  await expect(conversation).toHaveAccessibleName(/^Release checklist/)
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await expect(conversation).toHaveAccessibleName(/^Release checklist/)
+  await expect(pinned.getByRole("button", { name: /^Release checklist/ })).toBeVisible()
+  await openMenu()
+  await expect(unpin).toBeVisible()
+  await page.keyboard.press("Escape")
+  await conversation.click()
+  await expect(page.getByText("Question number 0", { exact: true })).toBeVisible()
+  await expect(page.getByText(/^Answer number 0\./)).toBeVisible()
 })

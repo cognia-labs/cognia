@@ -3,19 +3,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — trigger.connector.inbound", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded connector inbound trigger renders + adapter + filter fields render; node survives reload", async ({
     page,
@@ -30,6 +27,8 @@ test.describe("workflow node — trigger.connector.inbound", () => {
     await expect(
       page.locator("#ins-conversationKey, [data-field=conversationKey]").first()
     ).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "trigger.connector.inbound")
+    await expectNodeEditSurvivesReload(page, wfId, "trigger.connector.inbound", {
+      fields: { conversationKey: "review-thread" },
+    })
   })
 })

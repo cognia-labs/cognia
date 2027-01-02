@@ -135,24 +135,20 @@ async function installTerminalDesktop(page: Page): Promise<{
   }
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("mobile — terminal command history", () => {
   test("syncs, searches, replays, and restores history while the desktop is offline", async ({
     page,
   }) => {
     const desktop = await installTerminalDesktop(page)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-command-history"
-    )
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
-
-    await page.goto("/me/command-history", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", {}, "/me/command-history")
     await expect(page.getByTestId("mobile-command-history-page")).toBeVisible()
     await expect(page.getByTestId(`command-history-row-${RELEASE_ROW_ID}`)).toBeVisible()
     await expect(page.getByTestId(`command-history-row-${TEST_ROW_ID}`)).toBeVisible()

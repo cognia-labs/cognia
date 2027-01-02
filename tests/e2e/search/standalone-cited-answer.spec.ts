@@ -9,7 +9,7 @@
 
 import { expect, test, type BrowserContext } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 
 const QUERY = "What changed in the E2E release?"
 const SOURCE_URL = "https://docs.example.test/releases/e2e-governance"
@@ -61,6 +61,8 @@ async function installNetworkBoundaries(context: BrowserContext) {
   return () => exaRequest
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("search — standalone cited answer", () => {
   test("@critical searches through Exa, synthesizes an answer, and opens its source", async ({
     context,
@@ -68,8 +70,7 @@ test.describe("search — standalone cited answer", () => {
   }) => {
     const getExaRequest = await installNetworkBoundaries(context)
 
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
     await setCogniaSettings(page, {
       defaultProvider: "anthropic",
       providerSettings: {

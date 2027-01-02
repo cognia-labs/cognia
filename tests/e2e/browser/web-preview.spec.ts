@@ -1,12 +1,12 @@
 import { test, expect } from "@/tests/e2e/fixtures/test"
-import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
+import { completedOnboarding, ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 import { startExternalServiceFixture } from "../fixtures/external-service-site/server"
 import { createMockCompanionServer } from "../mobile/mock-v2-server"
 import { provisionMockCompanionConfig } from "../mobile/companion-fixture"
 
 // This route's browser-only contract needs its own spec: desktop/native browser
 // suites cannot prove that an unpaired static Web client can reach the preview.
-test.use({ channel: process.env.PLAYWRIGHT_CHANNEL })
+test.use({ serviceWorkers: "block", channel: process.env.PLAYWRIGHT_CHANNEL })
 
 test.describe("standalone Web browser preview", () => {
   let site: Awaited<ReturnType<typeof startExternalServiceFixture>>
@@ -20,15 +20,11 @@ test.describe("standalone Web browser preview", () => {
     await page.goto("/browser", { waitUntil: "domcontentloaded" })
     // Each test owns a fresh browser context. Keep its live encrypted account
     // instead of deleting a database while the plugin runtime is using it.
-    await ensureAppMounted(page)
+    await ensureAppMounted(page, { onboarding: "completed" })
     await setCogniaSettings(page, {
+      ...completedOnboarding,
       remoteBrowserEnabled: false,
       browserDefaultBackend: "embedded",
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-10-22T00:00:00.000Z",
-      },
     })
     // A fresh static artifact can redirect to onboarding before the settings
     // seed. Restore the requested route only after that seed has completed.

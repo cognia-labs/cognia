@@ -17,6 +17,8 @@ async function openUnavailableShare(page: Page): Promise<void> {
   )
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("public share quality gates", () => {
   test("@a11y unavailable share has named controls, landmarks, and keyboard navigation", async ({
     page,
@@ -64,17 +66,29 @@ test.describe("public share quality gates", () => {
 
     expect(unnamedInteractiveElements).toEqual([])
 
-    const brandLink = page.getByRole("banner").getByRole("link")
-    for (let step = 0; step < 50; step += 1) {
-      await page.keyboard.press("Tab")
-      if (await brandLink.evaluate((element) => element === document.activeElement)) break
-    }
+    const banner = page.getByRole("banner")
+    const brandLink = banner.getByRole("link", { name: "Cognia", exact: true })
+    const openInApp = banner.getByRole("link", { name: "Open in Cognia" })
+    await expect(brandLink).toHaveAttribute("href", "/")
+    await expect(openInApp).toHaveAttribute(
+      "href",
+      /^\/share\/import\?c=e2e-public-share-quality#k=.+/
+    )
+    await page.keyboard.press("Tab")
     await expect(brandLink).toBeFocused()
+    await page.keyboard.press("Tab")
+    await expect(openInApp).toBeFocused()
+    await page.keyboard.press("Tab")
+    await expect(page.getByRole("contentinfo").getByRole("link")).toBeFocused()
+    await page.keyboard.press("Shift+Tab")
+    await expect(openInApp).toBeFocused()
   })
 
   test("@visual unavailable share keeps the anonymous viewer layout stable", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
+    const illustration = page.waitForResponse(/\/letter\.[\w-]+\.webp$/)
     await openUnavailableShare(page)
+    expect((await illustration).ok()).toBe(true)
 
     await expect(page.getByRole("main")).toHaveScreenshot("public-share-unavailable.png", {
       animations: "disabled",

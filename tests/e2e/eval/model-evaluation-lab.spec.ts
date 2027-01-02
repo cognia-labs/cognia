@@ -11,18 +11,14 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import { ensureAppMounted, resetCogniaDb, readDexieRows } from "../helpers/db-reset"
+import { ensureAppMounted, readDexieRows } from "../helpers/db-reset"
 
 test.describe("model evaluation lab", () => {
   test(
     "@critical verifies the served eval variant and Lab starter/preflight contract",
     { annotation: { type: "playground-case", description: "eval.lab-preflight" } },
     async ({ page }) => {
-      await page.goto("/eval")
-      await resetCogniaDb(page)
-      await page.goto("about:blank")
-      await page.goto("/eval", { waitUntil: "domcontentloaded" })
-      await ensureAppMounted(page)
+      await ensureAppMounted(page, { entry: "/eval", onboarding: "completed" })
       // Observe the served artifact, not the test runner's environment: Next
       // embeds NEXT_PUBLIC_EVAL_LAB at build time and may enable legacy rollback.
       const labHeading = page.getByRole("heading", { name: "Model Evaluation Lab", exact: true })
@@ -34,9 +30,11 @@ test.describe("model evaluation lab", () => {
           description: "Legacy workspace verified; this artifact does not enable Evaluation Lab.",
         })
         await expect(page.getByRole("button", { name: "New dataset", exact: true })).toBeVisible()
-        await expect(
-          page.getByRole("button", { name: "Runs & compare", exact: true })
-        ).toBeVisible()
+        const runs = page.getByRole("tab", { name: "Runs & compare", exact: true })
+        await runs.click()
+        await expect(runs).toHaveAttribute("aria-selected", "true")
+        await page.getByRole("tab", { name: "Datasets", exact: true }).click()
+        await expect(page.getByRole("button", { name: "New dataset", exact: true })).toBeVisible()
         await expect(labHeading).toHaveCount(0)
         await expect(page.getByRole("textbox", { name: "Project name" })).toHaveCount(0)
         await expect(page.getByRole("button", { name: "Preflight", exact: true })).toHaveCount(0)

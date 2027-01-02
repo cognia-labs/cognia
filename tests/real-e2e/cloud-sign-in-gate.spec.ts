@@ -23,18 +23,19 @@
  */
 
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test"
+import type { CollabAccountMembership } from "../../lib/collab/client"
+import { createBrowserAccount } from "./helpers/pairing"
 
 const webOrigin = process.env.COGNIA_REAL_WEB_URL ?? "https://cognia.localhost"
 const cloudGateway = process.env.COGNIA_REAL_CLOUD_URL ?? "https://127.0.0.1:27894"
 /** The fixture as Node reaches it (published port). The browser uses the mapped name. */
 const fixtureNodeUrl = process.env.COGNIA_REAL_OIDC_FIXTURE_URL ?? "http://127.0.0.1:4020"
 const fixtureBrowserUrl =
-  process.env.COGNIA_REAL_OIDC_FIXTURE_BROWSER_URL ?? "http://oidc-fixture:4020"
+  process.env.COGNIA_REAL_OIDC_FIXTURE_BROWSER_URL ?? "http://oidc-fixture.localhost:4020"
 /** collab-server on its published port, so Node needs no Caddy trust. */
 const collabDirectUrl = process.env.COGNIA_REAL_COLLAB_DIRECT_URL ?? "http://127.0.0.1:8080"
 const audience = process.env.COGNIA_REAL_CLOUD_AUDIENCE ?? "https://cognia.localhost/api"
 const bootstrapCredential = process.env.COGNIA_REAL_BOOTSTRAP_CREDENTIAL
-const vaultPassword = "cognia-real-e2e-password"
 
 function required(value: string | undefined, name: string): string {
   if (!value) throw new Error(`${name} must be set for the cloud sign-in lane`)
@@ -69,55 +70,64 @@ async function contextFor(browser: Browser, subject: string): Promise<BrowserCon
   return context
 }
 
-async function createBrowserAccount(page: Page, label: string): Promise<void> {
-  await page.goto("/")
-  const accountForm = page.locator("form")
-  await accountForm.locator('input:not([type="password"])').fill(label)
-  await accountForm.locator('input[type="password"]').fill(vaultPassword)
-  await accountForm.locator('button[type="submit"]').click()
-
-  const recovery = page.getByTestId("account-vault-recovery")
-  await expect(recovery).toBeVisible()
-  await recovery.getByRole("checkbox").check()
-  await page.getByTestId("account-vault-recovery-continue").click()
-}
-
 /** Click the social method and let the popup round-trip complete. */
-async function signInWithGitHub(context: BrowserContext, page: Page): Promise<void> {
+async function signInWithGitHub(page: Page): Promise<void> {
   const gate = page.getByTestId("cloud-sign-in")
   await expect(gate).toBeVisible()
   await expect(gate).toHaveAttribute("data-view", "sign-in")
-  const popupPromise = context.waitForEvent("page")
-  await page.getByTestId("cloud-sign-in-social-github").click()
-  const popup = await popupPromise
-  // The fixture answers the authorization request with a redirect to the
-  // callback page, which hands the code to its opener and closes itself.
-  await popup.waitForEvent("close", { timeout: 60_000 }).catch(() => undefined)
-  await expect(gate).toHaveAttribute("data-view", "unaffiliated", { timeout: 60_000 })
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup", { timeout: 30_000 }),
+    page.getByTestId("cloud-sign-in-social-github").click(),
+  ])
+  await Promise.all([
+    expect
+      .poll(() => popup.isClosed(), {
+        timeout: 60_000,
+        message: "Identity callback must close its popup",
+      })
+      .toBe(true),
+    expect(gate).toHaveAttribute("data-view", "unaffiliated", { timeout: 60_000 }),
+  ])
 }
 
-async function passedTheGate(page: Page): Promise<void> {
+async function submitGate(page: Page, action: "claim" | "redeem"): Promise<void> {
+  const path = action === "claim" ? "account/bootstrap" : "invitations/accept"
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.request().method() === "POST" && r.url() === `${webOrigin}/collab/v1/${path}`
+    ),
+    page.getByTestId(`cloud-sign-in-${action}-submit`).click(),
+  ])
+  expect(response.ok(), `${action} returned HTTP ${response.status()}`).toBe(true)
   await expect(page.getByTestId("cloud-sign-in")).toHaveCount(0, { timeout: 60_000 })
+  await expect(page.getByTestId("onboarding-welcome-cta")).toBeVisible()
   await expect(page.getByTestId("account-vault-recovery")).toHaveCount(0)
 }
 
-async function fixtureToken(subject: string): Promise<string> {
+async function fixtureToken(subject: string, organizationId?: string): Promise<string> {
   const response = await fetch(`${fixtureNodeUrl}/e2e/token`, {
+    signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sub: subject, aud: audience, scope: "openid" }),
+    body: JSON.stringify({
+      sub: subject,
+      aud: audience,
+      scope: "openid",
+      organization_id: organizationId,
+    }),
   })
   if (!response.ok) throw new Error(`fixture token: ${response.status}`)
   const body = (await response.json()) as { access_token: string }
   return body.access_token
 }
 
-async function memberships(token: string): Promise<{ orgId: string; userId: string }[]> {
+async function memberships(token: string): Promise<CollabAccountMembership[]> {
   const response = await fetch(`${collabDirectUrl}/v1/account/memberships`, {
+    signal: AbortSignal.timeout(15_000),
     headers: { authorization: `Bearer ${token}` },
   })
-  if (!response.ok) throw new Error(`memberships: ${response.status} ${await response.text()}`)
-  const body = (await response.json()) as { memberships: { orgId: string; userId: string }[] }
+  if (!response.ok) throw new Error(`memberships: ${response.status}`)
+  const body = (await response.json()) as { memberships: CollabAccountMembership[] }
   return body.memberships
 }
 
@@ -125,6 +135,7 @@ async function mintInvitation(token: string, orgId: string): Promise<string> {
   const grantResponse = await fetch(
     `${collabDirectUrl}/v1/orgs/${encodeURIComponent(orgId)}/grants`,
     {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: "{}",
@@ -135,12 +146,13 @@ async function mintInvitation(token: string, orgId: string): Promise<string> {
   const response = await fetch(
     `${collabDirectUrl}/v1/orgs/${encodeURIComponent(orgId)}/invitations`,
     {
+      signal: AbortSignal.timeout(15_000),
       method: "POST",
       headers: { authorization: `Bearer ${grant}`, "content-type": "application/json" },
       body: JSON.stringify({ orgRole: "member", reason: "cloud sign-in lane" }),
     }
   )
-  if (!response.ok) throw new Error(`invitation: ${response.status} ${await response.text()}`)
+  if (!response.ok) throw new Error(`invitation: ${response.status}`)
   const body = (await response.json()) as { token: string }
   return body.token
 }
@@ -170,36 +182,51 @@ test("a first owner claims the deployment through GitHub, then invites a second 
 
   const ownerContext = await contextFor(browser, "e2e-owner")
   const owner = await ownerContext.newPage()
-  await createBrowserAccount(owner, "Cloud Owner")
-  await signInWithGitHub(ownerContext, owner)
+  await createBrowserAccount(owner, "Cloud Owner", "/")
+  await signInWithGitHub(owner)
   await expect(owner.getByTestId("cloud-sign-in-person")).toContainText("Ada Owner")
 
   await owner.getByTestId("cloud-sign-in-tab-claim").click()
   await owner.getByTestId("cloud-sign-in-credential").fill(credential)
   await owner.getByTestId("cloud-sign-in-org-name").fill("E2E Org")
-  await owner.getByTestId("cloud-sign-in-claim-submit").click()
-  await passedTheGate(owner)
+  await submitGate(owner, "claim")
 
   const ownerToken = await fixtureToken("e2e-owner")
   const ownerMemberships = await memberships(ownerToken)
   expect(ownerMemberships).toHaveLength(1)
-  const orgId = ownerMemberships[0]!.orgId
+  const { orgId, logtoOrganizationId, orgRole } = ownerMemberships[0]!
   expect(orgId).toMatch(/^org_/)
-  const invitation = await mintInvitation(ownerToken, orgId)
+  expect(orgRole).toBe("owner")
+  if (!logtoOrganizationId)
+    throw new Error("The owner membership has no identity provider organization")
+  const invitation = await mintInvitation(
+    await fixtureToken("e2e-owner", logtoOrganizationId),
+    orgId
+  )
   await ownerContext.close()
 
   const bobContext = await contextFor(browser, "e2e-bob")
   const bob = await bobContext.newPage()
-  await createBrowserAccount(bob, "Cloud Member")
-  await signInWithGitHub(bobContext, bob)
+  await createBrowserAccount(bob, "Cloud Member", "/")
+  await signInWithGitHub(bob)
   await expect(bob.getByTestId("cloud-sign-in-person")).toContainText("Bob Member")
   await bob.getByTestId("cloud-sign-in-token").fill(invitation)
-  await bob.getByTestId("cloud-sign-in-redeem-submit").click()
-  await passedTheGate(bob)
+  await submitGate(bob, "redeem")
 
   const bobMemberships = await memberships(await fixtureToken("e2e-bob"))
   expect(bobMemberships).toHaveLength(1)
-  expect(bobMemberships[0]!.orgId).toBe(orgId)
+  expect(bobMemberships[0]).toMatchObject({ orgId, logtoOrganizationId, orgRole: "member" })
   expect(bobMemberships[0]!.userId).not.toBe(ownerMemberships[0]!.userId)
+  const mirror = await fetch(`${fixtureNodeUrl}/e2e/organizations`, {
+    signal: AbortSignal.timeout(5_000),
+  })
+  expect(mirror.status).toBe(200)
+  expect(await mirror.json()).toEqual([
+    {
+      id: logtoOrganizationId,
+      name: "E2E Org",
+      members: { "e2e-owner": "owner", "e2e-bob": "member" },
+    },
+  ])
   await bobContext.close()
 })

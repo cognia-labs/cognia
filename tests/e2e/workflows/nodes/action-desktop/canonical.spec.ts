@@ -4,13 +4,13 @@
  * and persisted run failures live in tauri/automation/workflow-execution.spec.ts.
  */
 
-import { test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
+import { expect, test } from "@/tests/e2e/fixtures/test"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 const CASES = [
@@ -42,17 +42,21 @@ const CASES = [
 ] as const
 
 test.describe("workflow nodes — canonical desktop automation", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   for (const { fixture, kind, label } of CASES) {
     test(`${kind} renders and survives reload`, async ({ page }) => {
       const workflowId = await seedAndOpenWorkflow(page, fixture)
       await assertNodeOnCanvas(page, { kind, label })
       await openNodeInspector(page, kind)
-      await expectNodeEditSurvivesReload(page, workflowId, kind)
+      const editor = page.locator("#gen-json")
+      const params = { ...JSON.parse(await editor.inputValue()), target: "local" }
+      if (kind === "action.desktop.getAppState") {
+        params.options = { ...params.options, allowLaunch: false, processId: 427, windowId: 931 }
+      }
+      await editor.fill(JSON.stringify(params))
+      await expectNodeEditSurvivesReload(page, workflowId, kind, { params })
+      expect(JSON.parse(await editor.inputValue())).toEqual(params)
     })
   }
 })

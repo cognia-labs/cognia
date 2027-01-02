@@ -21,7 +21,9 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const createExpressApp = () => require("express")() as import("express").Application
 
-import type { Server } from "http"
+import type { Server } from "node:http"
+import { closeHttpServer } from "../../../../scripts/e2e/close-http-server.mjs"
+import { handleMockRequestError } from "../../helpers/mock-request-error.ts"
 
 export interface LarkSendPayload {
   receive_id_type: string
@@ -66,6 +68,7 @@ export function createMockLarkServer(): MockLarkServer {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const express = require("express") as typeof import("express")
   app.use(express.json({ limit: "2mb" }))
+  app.use(handleMockRequestError)
 
   let server: Server | null = null
   let _port = 0
@@ -74,7 +77,10 @@ export function createMockLarkServer(): MockLarkServer {
   let tokenExpire = 7200
   const sentMessages: LarkSendPayload[] = []
   const capturedCalls: CapturedLarkCall[] = []
-  const sendResolvers: Array<(payload: LarkSendPayload) => void> = []
+  const sendResolvers: Array<(payload?: LarkSendPayload) => void> = []
+  function cancelSendWaits() {
+    for (const finish of sendResolvers.splice(0)) finish()
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const capture = (req: any) => {
@@ -208,20 +214,21 @@ export function createMockLarkServer(): MockLarkServer {
 
   return {
     async start(port = 0): Promise<void> {
-      await new Promise<void>((resolve) => {
-        server = app.listen(port, () => {
-          const addr = server!.address()
+      await new Promise<void>((resolve, reject) => {
+        const listener = app.listen(port, "127.0.0.1", (error?: Error) => {
+          if (error) return reject(error)
+          server = listener
+          const addr = listener.address()
           _port = typeof addr === "object" && addr ? addr.port : port
           resolve()
         })
       })
     },
     async stop(): Promise<void> {
-      if (!server) return
-      await new Promise<void>((resolve, reject) => {
-        server!.close((err) => (err ? reject(err) : resolve()))
-      })
+      cancelSendWaits()
+      const listener = server
       server = null
+      if (listener) await closeHttpServer(listener)
     },
     get port() {
       return _port
@@ -239,15 +246,17 @@ export function createMockLarkServer(): MockLarkServer {
     waitForSend(timeoutMs = 5_000): Promise<LarkSendPayload> {
       if (sentMessages.length > 0) return Promise.resolve(sentMessages[sentMessages.length - 1])
       return new Promise<LarkSendPayload>((resolve, reject) => {
+        const finish = (payload?: LarkSendPayload) => {
+          clearTimeout(timer)
+          if (payload) resolve(payload)
+          else reject(new Error("waitForSend cancelled"))
+        }
         const timer = setTimeout(() => {
-          const i = sendResolvers.indexOf(resolve)
+          const i = sendResolvers.indexOf(finish)
           if (i !== -1) sendResolvers.splice(i, 1)
           reject(new Error(`waitForSend timed out after ${timeoutMs} ms`))
         }, timeoutMs)
-        sendResolvers.push((p) => {
-          clearTimeout(timer)
-          resolve(p)
-        })
+        sendResolvers.push(finish)
       })
     },
     get sentMessages() {
@@ -260,7 +269,7 @@ export function createMockLarkServer(): MockLarkServer {
       scenario = { kind: "ok" }
       sentMessages.length = 0
       capturedCalls.length = 0
-      sendResolvers.length = 0
+      cancelSendWaits()
     },
   }
 }

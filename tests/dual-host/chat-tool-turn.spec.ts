@@ -5,36 +5,69 @@ import { ledgerDiff } from "./ledger"
 import { TOOL_TURN_MARKER, TOOL_TURN_FINAL_TEXT } from "../real-e2e/scenarios/tool-turn.mjs"
 
 defineDualHostBehaviour(
-  "a TodoWrite chat turn has the same settled ledger",
+  "a Glob chat turn has the same settled ledger",
   async (host, { page, testInfo }) => {
     await host.openNewChat()
-    await host.send(`${TOOL_TURN_MARKER} Update the fixed todo list, then finish.`)
-    await host.waitForAssistantText(
-      new RegExp(TOOL_TURN_FINAL_TEXT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    )
+    await host.send(`${TOOL_TURN_MARKER} List cognia-e2e-tool-turn-*.md, then finish.`)
+    await host.waitForAssistantText(/\[dual-host\] tool turn (?:complete|failed)/)
+    await expect(
+      page.getByRole("log").getByText(TOOL_TURN_FINAL_TEXT, { exact: true })
+    ).toBeVisible()
     await host.waitForIdle()
     const sessionId = await host.activeSessionId()
-    const ledger = await host.readLedger(sessionId)
+    if (host.kind === "web-headless") {
+      await expect
+        .poll(async () =>
+          (await host.readLedger(sessionId)).filter((run) => run.source === "paired-chat")
+        )
+        .toEqual([
+          {
+            source: "paired-chat",
+            kind: "agent-turn",
+            status: "succeeded",
+            events: [],
+            toolCalls: [],
+          },
+        ])
+    }
+    const runs = await host.readLedger(sessionId)
+    expect(runs).toHaveLength(host.kind === "web-headless" ? 2 : 1)
+    const ledger = runs.filter((run) => run.source !== "paired-chat")
     expect(ledger).toHaveLength(1)
     expect(ledger[0]).toMatchObject({ source: "direct-chat", status: "succeeded" })
-    expect(ledger[0].toolCalls).toEqual([{ name: "TodoWrite", status: "completed" }])
+    expect(ledger[0].toolCalls).toEqual([{ name: "Glob", status: "completed" }])
     expect(ledger, ledgerDiff(expected, ledger)).toEqual(expected)
 
     if (host.kind === "web-headless") {
       const evidence = await page.evaluate(async (session) => {
-        const [run] = await window.__cogniaReadExecutionRuns!(session)
-        try {
-          const detail = (await window.__cogniaE2ECompanion!.call("execution_run_detail", {
-            runId: run.id,
-          })) as { run?: { id?: string } } | null
-          return detail?.run?.id === run.id ? "present" : "absent"
-        } catch (error) {
-          return `unavailable: ${error instanceof Error ? error.message : String(error)}`
+        const paired = (await window.__cogniaReadExecutionRuns!(session)).filter(
+          (run) => run.id.startsWith("paired:") && run.sourceId === `work:${run.id}`
+        )
+        if (paired.length !== 1) throw new Error("Expected one paired Host summary")
+        const [summary] = paired
+        const detail = (await window.__cogniaE2ECompanion!.call("execution_run_detail", {
+          runId: summary.id,
+        })) as { run?: typeof summary; events: typeof summary.events }
+        const start = detail.events[0]?.payload
+        return {
+          matches:
+            detail.run?.id === summary.id &&
+            detail.run?.sessionId === session &&
+            detail.run?.sourceId === summary.sourceId,
+          status: detail.run?.status,
+          ownsEvents: detail.events.every((event) => event.runId === summary.id),
+          chatSubmission: start?.surface === "chat" && start.submissionId === summary.sourceId,
+          events: detail.events.map((event) => event.type),
         }
       }, sessionId)
-      // ADR-0250 phase 1 still has to decide who owns the brain ledger. Record
-      // this separately: renderer parity is blocking; brain possession is observational.
-      testInfo.annotations.push({ type: "brain-ledger", description: evidence })
+      expect(evidence).toEqual({
+        matches: true,
+        status: "completed",
+        ownsEvents: true,
+        chatSubmission: true,
+        events: ["run.started", "run.completed"],
+      })
+      testInfo.annotations.push({ type: "brain-ledger", description: "present" })
     }
   }
 )

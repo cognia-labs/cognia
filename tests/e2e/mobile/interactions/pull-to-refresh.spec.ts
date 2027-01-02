@@ -1,60 +1,47 @@
-/**
- * E2E: pull-to-refresh primitive — tugging the list past the trigger point
- * arms the refresh spinner.
- *
- * Binds to the real wrapper (data-testid="pull-to-refresh") on the mobile
- * discover surface — the one mobile body that actually mounts
- * <PullToRefresh /> (components/mobile/discover/discover-mobile-body.tsx).
- * An earlier version targeted /inbox (which never mounts the primitive),
- * fell back to `.or(inbox-sidebar)`, and ended without a single outcome
- * assertion — the drag could be completely dead and the test stayed green.
- */
-
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../../helpers/db-reset"
-import { injectCapacitor } from "../../helpers/inject-capacitor"
+import { bootstrapMirroredPhone } from "../companion-fixture"
 
-test.describe("mobile interactions — pull-to-refresh", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await setCogniaSettings(page, { mobileRuntimeMode: "standalone" })
+test("pulling past the threshold syncs Discover and resets the spinner", async ({ page }) => {
+  const now = Date.now()
+  await bootstrapMirroredPhone(
+    page,
+    {
+      twins: [{ id: "twn_refresh", name: "Release", createdAt: now, updatedAt: now }],
+    },
+    "/discover?category=twinIngest"
+  )
+  await expect(page.getByTestId("mobile-twin-select")).toHaveValue("twn_refresh")
+  const wrapper = page.getByTestId("pull-to-refresh")
+  await expect(wrapper).toHaveAttribute("data-refreshing", "false")
+
+  // Browsers can turn a vertical gesture into native scrolling. Dispatching
+  // pointer events here checks the application's pull handler and sync work.
+  const lifecycle = await wrapper.evaluateHandle((el) => {
+    const transitions: string[] = []
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) {
+        if (change.oldValue !== null) transitions.push(change.oldValue)
+      }
+    })
+    observer.observe(el, {
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ["data-refreshing"],
+    })
+    return { transitions, observer }
   })
-
-  test("pulling down past the threshold arms the refresh spinner", async ({ page }) => {
-    await page.goto("/discover")
-    const wrapper = page.getByTestId("pull-to-refresh").first()
-    await expect(wrapper).toBeVisible({ timeout: 15_000 })
-
-    // Input channel: synthetic pointer events dispatched on the wrapper.
-    // Both real channels are hijacked by browser-native behaviors before
-    // the component sees a vertical drag — a MOUSE drag across the list's
-    // links starts an HTML5 drag (pointer stream cancelled), and a TOUCH
-    // drag on scrollable content becomes a native scroll gesture
-    // (pointercancel after slop) because PullToRefresh sets no touch-action.
-    // The latter is a product-bug candidate recorded in the e2e-suite
-    // revival plan §7 — on real phones the pull likely dies the same way.
-    // Until that's resolved, this spec pins the component contract:
-    // pointerdown → move past triggerPx must translate the content and,
-    // on release, run the full commit → refresh → reset lifecycle.
-    const result = await wrapper.evaluate(async (el) => {
-      const refreshLifecycle = new Promise<boolean>((resolve) => {
-        let sawRefreshing = el.getAttribute("data-refreshing") === "true"
-        const observer = new MutationObserver(() => {
-          if (el.getAttribute("data-refreshing") === "true") {
-            sawRefreshing = true
-          } else if (sawRefreshing) {
-            observer.disconnect()
-            resolve(true)
-          }
-        })
-        observer.observe(el, { attributes: true, attributeFilter: ["data-refreshing"] })
-      })
+  const requests: string[] = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/_rpc/sync_pull")) {
+      requests.push(request.postDataJSON().table)
+    }
+  })
+  try {
+    const translated = await wrapper.evaluate(async (el) => {
       const box = el.getBoundingClientRect()
       const x = box.x + box.width / 2
-      const startY = box.y + box.height * 0.4
-      const fire = (type: string, y: number) =>
+      const start = box.y + box.height / 4
+      const fire = (type: string, offset: number) =>
         el.dispatchEvent(
           new PointerEvent(type, {
             bubbles: true,
@@ -62,26 +49,36 @@ test.describe("mobile interactions — pull-to-refresh", () => {
             pointerId: 1,
             pointerType: "touch",
             clientX: x,
-            clientY: y,
+            clientY: start + offset,
           })
         )
-      fire("pointerdown", startY)
-      for (let i = 1; i <= 12; i++) {
-        fire("pointermove", startY + (230 * i) / 12)
-        await new Promise((r) => setTimeout(r, 16))
+      fire("pointerdown", 0)
+      for (const offset of [24, 48, 72, 96]) {
+        fire("pointermove", offset)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
       }
-      const content = el.children[1] as HTMLElement | undefined
-      const t = content?.style.transform ?? ""
-      const m = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(t)
-      const translatedNow = m ? Number(m[1]) : 0
-      fire("pointerup", startY + 230)
-      return { translated: translatedNow, completed: await refreshLifecycle }
+      const distance = new DOMMatrixReadOnly(getComputedStyle(el.children[1]).transform).m42
+      fire("pointerup", 96)
+      return distance
     })
-    expect(result.translated).toBeGreaterThanOrEqual(64)
-
-    // Mutation observation proves the transient true state was rendered before
-    // the wrapper settled, avoiding a vacuous final-state-only assertion.
-    expect(result.completed).toBe(true)
+    expect(translated).toBeGreaterThanOrEqual(64)
+    await expect
+      .poll(() => lifecycle.evaluate(({ transitions }) => transitions), {
+        message: "Discover must enter and leave its refreshing state",
+        timeout: 10_000,
+      })
+      .toEqual(["false", "true"])
     await expect(wrapper).toHaveAttribute("data-refreshing", "false")
-  })
+    expect(requests).toContain("twins")
+    await expect
+      .poll(() =>
+        wrapper.evaluate(
+          (el) => new DOMMatrixReadOnly(getComputedStyle(el.children[1]).transform).m42
+        )
+      )
+      .toBe(0)
+  } finally {
+    await lifecycle.evaluate(({ observer }) => observer.disconnect())
+    await lifecycle.dispose()
+  }
 })

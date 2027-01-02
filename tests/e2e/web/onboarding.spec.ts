@@ -11,7 +11,10 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import { exerciseOnboardingHandoff } from "../helpers/onboarding-handoff"
+import { seedCharacter } from "../helpers/seed-workflow"
+import { createMockAnthropicServer } from "../mocks/anthropic/server"
 
 test.describe("web — first-run onboarding", () => {
   test.beforeEach(async ({ page }) => {
@@ -87,6 +90,27 @@ test.describe("web — first-run onboarding", () => {
     // user cannot actually run must be hidden rather than greyed out.
     await expect(page.getByTestId("onboarding-card-read-folder")).toHaveCount(0)
     await expect(page.getByTestId("onboarding-card-extract-text")).toHaveCount(0)
+  })
+
+  test("@critical the first task survives reopening once and offers retry without a tool receipt", async ({
+    page,
+  }) => {
+    const model = createMockAnthropicServer()
+    await model.start(0)
+    try {
+      await setCogniaSettings(page, {
+        defaultProvider: "anthropic",
+        providerSettings: {
+          anthropic: { enabled: true, apiKey: "test-e2e-key", baseURL: `${model.baseUrl}/v1` },
+        },
+      })
+      await seedCharacter(page, { name: "First task assistant" })
+      await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
+      await page.getByTestId("onboarding-welcome-customise").click()
+      await exerciseOnboardingHandoff(page, (scenario) => model.setMessagesScenario(scenario))
+    } finally {
+      await model.stop()
+    }
   })
 
   test("leaving early records why, and the residual bar says so", async ({ page }) => {

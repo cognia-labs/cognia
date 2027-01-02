@@ -114,23 +114,18 @@ async function queueStatusFor(
   return row ? `${row.status}${row.lastError ? `:${row.lastError}` : ""}` : "missing"
 }
 
-/** A card opens its preview, which stays open behind the editor and after a save. */
-async function openCharacterEditor(page: Page, characterId: string): Promise<void> {
-  const edit = page.getByTestId("discover-inspector-edit-character")
-  if (!(await edit.isVisible())) await page.getByTestId(`character-card-${characterId}`).click()
-  await edit.click()
+async function openCharacterEditor(page: Page): Promise<void> {
+  await page.getByTestId("discover-inspector-edit-character").click()
   await expect(page.getByTestId("character-detail-sheet")).toBeVisible()
 }
+
+test.use({ serviceWorkers: "block" })
 
 test.describe("mobile — paired character management", () => {
   test("syncs, edits, deletes, creates, dispatches, and restores characters", async ({ page }) => {
     const desktop = await installCharacterDesktop(page)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-character"
-    )
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
@@ -163,7 +158,8 @@ test.describe("mobile — paired character management", () => {
       )
       .toMatchObject({ command: "sync_pull", body: { table: "characters", since: 0 } })
 
-    await openCharacterEditor(page, SYNCED_CHARACTER_ID)
+    await page.getByTestId(`character-card-${SYNCED_CHARACTER_ID}`).click()
+    await openCharacterEditor(page)
     await expect(page.getByTestId("character-name")).toHaveValue("Release Guide")
     await page.getByTestId("character-name").fill(UPDATED_NAME)
     await page.getByTestId("character-description").fill("Coordinates verified releases")
@@ -218,7 +214,8 @@ test.describe("mobile — paired character management", () => {
         },
       })
 
-    await openCharacterEditor(page, SYNCED_CHARACTER_ID)
+    await expect(page.getByTestId("discover-item-sheet")).toContainText(UPDATED_NAME)
+    await openCharacterEditor(page)
     await page.getByTestId("character-delete").click()
     await expect(page.getByTestId("character-detail-sheet")).toHaveCount(0)
     await expect(page.getByTestId(`character-card-${SYNCED_CHARACTER_ID}`)).toHaveCount(0)
@@ -235,6 +232,8 @@ test.describe("mobile — paired character management", () => {
       )
       .toMatchObject({ command: "character_delete", body: { id: SYNCED_CHARACTER_ID } })
 
+    await expect(page.getByTestId("discover-item-sheet")).toHaveCount(0)
+    await expect(page).toHaveURL(/\/discover\/?\?category=characters$/)
     await page.getByTestId("character-create-fab").click()
     await page.getByTestId("character-name").fill(CREATED_NAME)
     await page

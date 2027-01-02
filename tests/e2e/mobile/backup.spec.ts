@@ -26,6 +26,7 @@ import {
 import { decryptBackupPackage } from "@/lib/data/crypto"
 import type { BackupPackageV3, EncryptedEnvelopeV1 } from "@/lib/data/types"
 import { injectCapacitor } from "../helpers/inject-capacitor"
+import { seedCharacter } from "../helpers/seed-workflow"
 
 const PASSPHRASE = "e2e-roundtrip-pass"
 const CHARACTER_NAME = "E2E Backup Round-Trip Character"
@@ -56,7 +57,7 @@ async function readBackupFile(
 
 test.describe("mobile — backup round-trip", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page)
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "standalone", {
       onboardingProgress: {
@@ -69,17 +70,14 @@ test.describe("mobile — backup round-trip", () => {
     await waitForTestGlobals(page, 30_000)
   })
 
-  test("@critical export → wipe → import restores the seeded data", async ({ page }) => {
+  test("@critical export → wipe → retry a failed restore → recover the seeded data", async ({
+    page,
+  }) => {
     // 1. Seed a distinctive row the round-trip must preserve.
-    const charId = await page.evaluate(async (name) => {
-      const w = window as Window & {
-        __cogniaSeedCharacter?: (d: { name: string; systemPrompt?: string }) => Promise<string>
-      }
-      if (typeof w.__cogniaSeedCharacter !== "function") {
-        throw new Error("__cogniaSeedCharacter bridge missing")
-      }
-      return await w.__cogniaSeedCharacter({ name, systemPrompt: "backup-roundtrip-marker" })
-    }, CHARACTER_NAME)
+    const charId = await seedCharacter(page, {
+      name: CHARACTER_NAME,
+      systemPrompt: "backup-roundtrip-marker",
+    })
     expect(charId).toBeTruthy()
 
     // 2. Export with a passphrase; the mobile saveExport path writes the
@@ -120,17 +118,39 @@ test.describe("mobile — backup round-trip", () => {
       await readDexieRow<{ name?: string }>(page, { table: "characters", key: charId })
     ).toBeUndefined()
 
-    // 4. Import the exported envelope back (decrypts with the passphrase).
     await page.goto("/me/backup")
-    await page.getByTestId("backup-passphrase").fill(PASSPHRASE)
-    await page.getByTestId("backup-import-input").setInputFiles({
-      name: "roundtrip.cog.bak",
-      mimeType: "application/octet-stream",
-      buffer: Buffer.from(envelope, "utf-8"),
-    })
+    const local = await seedCharacter(page, { name: "Only on the restored phone" })
+    const localRow = () => readDexieRow(page, { table: "characters", key: local })
+    const original = await localRow()
+    expect(original).toBeDefined()
+    const input = page.getByTestId("backup-import-input")
+    const choose = (data: string) =>
+      input.setInputFiles({
+        name: "roundtrip.cog.bak",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.from(data, "utf-8"),
+      })
+
+    for (const [label, secret, data, error] of [
+      ["truncated file", PASSPHRASE, envelope.slice(0, -16), /^Restore failed:/],
+      ["missing passphrase", "", envelope, /^Enter the backup passphrase/],
+      ["incorrect passphrase", "unrelated-test-pass", envelope, /^Wrong passphrase/],
+    ] as const) {
+      await test.step(`Preserve local data after a rejected import (${label})`, async () => {
+        await passphrase.fill(secret)
+        await choose(data)
+        await expect(page.getByText(error)).toBeVisible()
+        await expect(input).toHaveValue("")
+        expect(await localRow()).toEqual(original)
+        expect(await readDexieRow(page, { table: "characters", key: charId })).toBeUndefined()
+      })
+    }
+
+    await passphrase.fill(PASSPHRASE)
+    await choose(envelope)
     await expect(page.getByText(/restore complete|恢复完成/i)).toBeVisible({ timeout: 30_000 })
 
-    // 5. Re-export the restored database through the real product path. Raw
+    // Re-export the restored database through the real product path. Raw
     // IndexedDB contains ciphertext, so verify its decrypted persisted content
     // through the portable backup rather than expecting plaintext storage.
     const beforeReexport = await readBackupFiles(page)

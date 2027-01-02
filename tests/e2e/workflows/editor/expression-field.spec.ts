@@ -9,15 +9,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
-import { openNodeInspector } from "../../helpers/workflow-spec-helpers"
+import { openNodeInspector, prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — expression field", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("typing {{ $ in an expression field opens the suggestion popover", async ({ page }) => {
     await seedAndOpenWorkflow(page, "data-transform")

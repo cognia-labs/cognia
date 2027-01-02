@@ -7,24 +7,20 @@
  * the keyring-backed vault.
  */
 
-import { expect, test } from "../fixtures"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { expect, subscriptionTest } from "./fixtures"
+import { gotoTauri } from "../../helpers/tauri-page"
+import { tauriAnthropicMockUrl } from "../../helpers/tauri-cdp-launch"
 import {
   getActiveAccountId,
   listAccountsForProvider,
   readProviderPreset,
-  resetSubscriptionState,
   seedAnthropicAccount,
   setActiveAccountId,
 } from "../../helpers/subscription"
 
-test.describe("tauri: Anthropic account lifecycle + preset", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await resetSubscriptionState(page)
-  })
+const test = subscriptionTest("anthropic")
 
+test.describe("tauri: Anthropic account lifecycle + preset", () => {
   test("active pointer flips when the user clicks a different account row", async ({ page }) => {
     const idFirst = await seedAnthropicAccount(page, {
       email: "e2e-first@example.com",
@@ -36,7 +32,7 @@ test.describe("tauri: Anthropic account lifecycle + preset", () => {
     })
     await setActiveAccountId(page, "anthropic", idFirst)
 
-    await page.goto("/settings?section=subscription&subTab=accounts")
+    await gotoTauri(page, "/settings?section=subscription&subTab=accounts")
 
     // Selecting a row opens its detail panel; activation is a separate action.
     const secondRow = page.getByTestId(`account-center-row-anthropic-${idSecond}`)
@@ -60,7 +56,7 @@ test.describe("tauri: Anthropic account lifecycle + preset", () => {
     })
     await setActiveAccountId(page, "anthropic", id)
 
-    await page.goto("/settings?section=subscription&subTab=accounts")
+    await gotoTauri(page, "/settings?section=subscription&subTab=accounts")
 
     const accountRow = page.getByTestId(`account-center-row-anthropic-${id}`)
     await expect(accountRow).toBeVisible({ timeout: 10_000 })
@@ -89,7 +85,7 @@ test.describe("tauri: Anthropic account lifecycle + preset", () => {
     })
     await setActiveAccountId(page, "anthropic", id)
 
-    await page.goto("/settings?section=subscription&subTab=claude")
+    await gotoTauri(page, "/settings?section=subscription&subTab=claude")
 
     // Add preset.
     await page.getByRole("button", { name: /Add preset/i }).click()
@@ -97,7 +93,8 @@ test.describe("tauri: Anthropic account lifecycle + preset", () => {
     await expect(editor).toBeVisible({ timeout: 10_000 })
 
     await editor.getByLabel(/^Label$/i).fill("E2E Bedrock")
-    await editor.getByLabel(/Base URL/i).fill("https://bedrock-runtime.e2e.example.com/v1")
+    const endpoint = `${tauriAnthropicMockUrl()}/bedrock/v1`
+    await editor.getByLabel(/Base URL/i).fill(endpoint)
     await editor.getByRole("button", { name: /^Save preset$/i }).click()
     await expect(editor).toBeHidden({ timeout: 10_000 })
 
@@ -107,7 +104,7 @@ test.describe("tauri: Anthropic account lifecycle + preset", () => {
       .poll(async () => await readProviderPreset(page, "anthropic"), { timeout: 10_000 })
       .toMatchObject({
         label: "E2E Bedrock",
-        baseUrl: "https://bedrock-runtime.e2e.example.com/v1",
+        baseUrl: endpoint,
       })
 
     // Remove preset.

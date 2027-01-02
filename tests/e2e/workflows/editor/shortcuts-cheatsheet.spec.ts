@@ -3,14 +3,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
 
 test.describe("workflow editor — shortcuts cheatsheet", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("Ctrl+/ opens the shortcuts dialog with keymap rows", async ({ page }) => {
     await seedAndOpenWorkflow(page, "manual-ai")

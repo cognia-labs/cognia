@@ -10,6 +10,7 @@
 
 import { expect, type Page } from "@playwright/test"
 import { bootstrapStandaloneMobile, waitForTestGlobals } from "./db-reset"
+import type { TeamDraft } from "@/lib/db/teams"
 import type { SeededWorkflowKind } from "@/lib/dev/workflow-fixtures"
 
 export type { SeededWorkflowKind }
@@ -25,7 +26,7 @@ declare global {
       role?: string
       systemPrompt?: string
     }) => Promise<string>
-    __cogniaSeedTeam?: (draft: { name: string; description?: string }) => Promise<string>
+    __cogniaSeedTeam?: (draft: TeamDraft) => Promise<string>
     __cogniaSeedSkill?: (draft: {
       name: string
       trigger?: string
@@ -79,26 +80,59 @@ export async function seedRawWorkflow(
   return page.evaluate((graph) => window.__cogniaSeedRawWorkflow!(graph), draft)
 }
 
-/**
- * Convenience: navigate directly to the seeded workflow's editor route.
- * Returns the seeded id so assertions can match against it.
- */
+export function seedChatMessageWorkflow(page: Page, characterId: string): Promise<string> {
+  return seedRawWorkflow(page, {
+    name: "Capture chat message",
+    nodes: [
+      {
+        id: "n_chat",
+        type: "trigger.chat.message",
+        typeVersion: 1,
+        position: { x: 60, y: 80 },
+        data: { label: "On chat message", params: { characterId } },
+      },
+      {
+        id: "n_capture",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 340, y: 80 },
+        data: {
+          label: "Capture",
+          params: { variable: "message", value: "{{ $trigger.payload.text }}" },
+        },
+      },
+    ],
+    edges: [{ id: "e1", source: "n_chat", target: "n_capture" }],
+  })
+}
+
+/** The CDP-attached WebView has no Playwright base URL. */
+export async function openWorkflowEditor(page: Page, workflowId: string): Promise<void> {
+  const url = new URL(`/workflows/editor?id=${encodeURIComponent(workflowId)}`, page.url())
+  await page.goto(url.href, { waitUntil: "domcontentloaded" })
+}
+
 export async function seedAndOpenWorkflow(
   page: Page,
   kind: SeededWorkflowKind,
   params?: Record<string, unknown>
 ): Promise<string> {
   const id = await seedWorkflow(page, kind, params)
-  await page.goto(`/workflows/editor?id=${id}`, { waitUntil: "domcontentloaded" })
+  if (new URL(page.url()).pathname === "/workflows") {
+    await page.getByTestId(`workflow-open-${id}`).click()
+    await expect(page).toHaveURL(
+      (url) => url.pathname === "/workflows/editor" && url.searchParams.get("id") === id
+    )
+  } else {
+    await openWorkflowEditor(page, id)
+  }
   return id
 }
 
 /** Prepare a seeded workflow for a single pointer gesture on its mobile row. */
 export async function seedAndOpenMobileWorkflowRow(page: Page) {
-  await bootstrapStandaloneMobile(page)
+  await bootstrapStandaloneMobile(page, undefined, "/workflows")
   const wfId = await seedWorkflow(page, "manual-ai")
-  await page.goto("/workflows")
-  await waitForTestGlobals(page, 30_000, true)
 
   const row = page.getByTestId(`workflow-row-${wfId}`)
   await expect(row).toBeVisible({ timeout: 15_000 })
@@ -118,12 +152,32 @@ export async function seedCharacter(
   return page.evaluate(async (d) => (window as Window).__cogniaSeedCharacter!(d), draft)
 }
 
-export async function seedTeam(
-  page: Page,
-  draft: { name: string; description?: string }
-): Promise<string> {
+export async function seedTeam(page: Page, draft: TeamDraft): Promise<string> {
   await waitForTestGlobals(page)
   return page.evaluate(async (d) => (window as Window).__cogniaSeedTeam!(d), draft)
+}
+
+export async function openTeamWelcome(page: Page, teamId: string, name: string) {
+  await page.getByTestId("channel-list-actions-menu").click()
+  await page.getByTestId("channel-list-new-in-group").press("ArrowRight")
+  const item = page.getByTestId(`channel-list-new-in-group-${teamId}`)
+  await expect(item).toHaveText(name)
+  await item.click()
+}
+
+export async function pickSkills(page: Page, ...names: [string, ...string[]]) {
+  const attach = page.getByTestId("composer-attach-menu")
+  await attach.click()
+  await page.getByTestId("composer-skill-trigger").click()
+  for (const name of names) {
+    const item = page.getByRole("option", { name, exact: true })
+    await item.click()
+    await expect(item).toHaveAttribute("data-picked", "true")
+  }
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("option", { name: names[0], exact: true })).toHaveCount(0)
+  await attach.click()
+  await expect(attach).toHaveAttribute("aria-expanded", "false")
 }
 
 export async function seedSkill(

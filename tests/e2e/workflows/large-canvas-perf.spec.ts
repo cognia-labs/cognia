@@ -9,10 +9,12 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { waitForPluginRuntimeReady } from "../helpers/db-reset"
 import { seedRawWorkflow, seedRun } from "../helpers/seed-workflow"
+import { prepareWorkflowPage } from "../helpers/workflow-spec-helpers"
 
 const WIDTH = 20
+const CPU_SLOWDOWN = 4
 
 /** Layers of 20 nodes, each wired to three nodes of the next layer. */
 function denseGraph(count: number) {
@@ -44,10 +46,7 @@ function denseGraph(count: number) {
 }
 
 test.describe("workflow editor — 500-node dense graph performance (CPU 4x)", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("opens, selects, drags, zooms, lays out and shows run events", async ({
     page,
@@ -57,15 +56,16 @@ test.describe("workflow editor — 500-node dense graph performance (CPU 4x)", (
     const dense = denseGraph(500)
     const workflowId = await seedRawWorkflow(page, dense)
 
-    await page.addInitScript(() => {
+    await page.addInitScript((rate) => {
+      window.__cogniaE2ECpuSlowdown = rate
       const longTasks: number[] = []
       ;(window as { __wfLongTasks?: number[] }).__wfLongTasks = longTasks
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) longTasks.push(entry.duration)
       }).observe({ entryTypes: ["longtask"] })
-    })
+    }, CPU_SLOWDOWN)
     const cdp = await context.newCDPSession(page)
-    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: CPU_SLOWDOWN })
 
     const timings: Record<string, number> = {}
     const measure = async (step: string, act: () => Promise<void>) => {
@@ -82,6 +82,7 @@ test.describe("workflow editor — 500-node dense graph performance (CPU 4x)", (
       await page.goto(`/workflows/editor?id=${encodeURIComponent(workflowId)}`)
       await expect(node).toBeVisible({ timeout: 60_000 })
     })
+    await measure("pluginWaitMs", () => waitForPluginRuntimeReady(page, 80_000))
 
     await measure("selectInspectorMs", async () => {
       await node.click()

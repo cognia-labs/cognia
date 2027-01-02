@@ -1,20 +1,18 @@
+import { randomUUID } from "node:crypto"
 import { expect, test } from "./fixtures"
+import { gotoTauri, invokeTauri } from "../helpers/tauri-page"
 import { resetCogniaDb } from "../helpers/db-reset"
 
-const ROUTE_ID = "e2e-integration-ingress"
-
 test.describe("tauri: generic Integration ingress IPC", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
-
-  test("registers, resolves, and unregisters a platform-neutral route", async ({ page }) => {
-    const registeredUrl = await page.evaluate(async (routeId) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return invoke<string | null>("integration_ingress_register", {
+  test("@critical registers a route, rejects path collisions and removes only the original route", async ({
+    page,
+  }) => {
+    const routeId = `e2e-ingress-${randomUUID()}`
+    const collision = `${routeId}-other`
+    const register = (id: string) =>
+      invokeTauri<string | null>(page, "integration_ingress_register", {
         input: {
-          routeId,
+          routeId: id,
           pluginId: "e2e-delivery",
           integrationId: "e2e",
           accountId: "e2e-account",
@@ -30,32 +28,31 @@ test.describe("tauri: generic Integration ingress IPC", () => {
           enabled: true,
         },
       })
-    }, ROUTE_ID)
-
-    expect(registeredUrl).toMatch(/\/integration\/e2e-integration-ingress$/)
-
-    const resolvedUrl = await page.evaluate(async (routeId) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return invoke<string | null>("integration_ingress_get_url", { routeId })
-    }, ROUTE_ID)
-    expect(resolvedUrl).toBe(registeredUrl)
-
-    await page.evaluate(async (routeId) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      await invoke("integration_ingress_unregister", { routeId })
-    }, ROUTE_ID)
-
-    const removedUrl = await page.evaluate(async (routeId) => {
-      const { invoke } = await import("@tauri-apps/api/core")
-      return invoke<string | null>("integration_ingress_get_url", { routeId })
-    }, ROUTE_ID)
-    expect(removedUrl).toBeNull()
+    const resolve = (id: string) =>
+      invokeTauri<string | null>(page, "integration_ingress_get_url", { routeId: id })
+    try {
+      const registered = await register(routeId)
+      await expect.poll(() => resolve(routeId)).toMatch(new RegExp(`/integration/${routeId}$`))
+      const resolved = await resolve(routeId)
+      if (registered !== null) expect(registered).toBe(resolved)
+      await expect(register(collision)).rejects.toThrow("already registered")
+      expect(await resolve(collision)).toBeNull()
+      expect(await resolve(routeId)).toBe(resolved)
+    } finally {
+      await Promise.all(
+        [routeId, collision].map((id) =>
+          invokeTauri(page, "integration_ingress_unregister", { routeId: id })
+        )
+      )
+    }
+    expect(await resolve(routeId)).toBeNull()
   })
 
   test("renders Marketplace integration management without a platform built-in", async ({
     page,
   }) => {
-    await page.goto("/integrations", { waitUntil: "domcontentloaded" })
+    await resetCogniaDb(page)
+    await gotoTauri(page, "/integrations")
     await expect(page.getByRole("heading", { name: "Integrations", exact: true })).toBeVisible()
     await expect(page.getByText("Integration management requires the desktop app.")).toHaveCount(0)
     await expect(page.getByRole("heading", { name: "No service is connected yet" })).toBeVisible()

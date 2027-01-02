@@ -4,13 +4,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
@@ -27,8 +27,7 @@ test.describe("workflow node — ai.embed", () => {
 
   test.beforeEach(async ({ page }) => {
     model.reset()
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await prepareWorkflowLibrary({ page })
   })
 
   test("seeded ai.embed node renders + text field is editable", async ({ page }) => {
@@ -36,7 +35,9 @@ test.describe("workflow node — ai.embed", () => {
     await assertNodeOnCanvas(page, { kind: "ai.embed", label: "Embed" })
     await openNodeInspector(page, "ai.embed")
     await expect(page.locator("#ins-input, [data-field=input]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "ai.embed")
+    await expectNodeEditSurvivesReload(page, wfId, "ai.embed", {
+      fields: { input: "Compare the two saved drafts." },
+    })
   })
 
   test("manual run produces a vector via the mock /v1/embeddings endpoint", async ({ page }) => {

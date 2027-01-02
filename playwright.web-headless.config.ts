@@ -1,9 +1,11 @@
 import { defineConfig, devices } from "@playwright/test"
+import { failureCapture, failureVideo, prioritySetup } from "./scripts/e2e/playwright-options"
 
 const baseURL = process.env.COGNIA_REAL_WEB_URL ?? "https://cognia.localhost"
 const hostname = new URL(baseURL).hostname
 
 export default defineConfig({
+  globalSetup: prioritySetup,
   testDir: "./tests/real-e2e",
   fullyParallel: false,
   workers: 1,
@@ -14,6 +16,8 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     baseURL,
+    actionTimeout: 30_000,
+    navigationTimeout: 60_000,
     ignoreHTTPSErrors: true,
     // A real installed PWA may keep the previous static bundle's IndexedDB
     // connection alive while the freshly built page registers plugin tables.
@@ -21,17 +25,11 @@ export default defineConfig({
     // renderer realm and prevent a stale service worker from blocking Dexie
     // schema upgrades before pairing can begin.
     serviceWorkers: "block",
-    trace: "retain-on-failure",
-    screenshot: "only-on-failure",
-    video: "retain-on-failure",
+    ...failureCapture,
+    video: failureVideo,
     launchOptions: {
-      // The OIDC fixture is intentionally plain HTTP inside the CI-only
-      // Compose network. Chromium maps that service name to its published
-      // loopback port and permits mixed content only for this deterministic
-      // test lane; production OIDC remains HTTPS-only.
       args: [
-        `--host-resolver-rules=MAP ${hostname} 127.0.0.1,MAP oidc-fixture 127.0.0.1`,
-        "--allow-running-insecure-content",
+        `--host-resolver-rules=MAP ${hostname} 127.0.0.1,MAP oidc-fixture.localhost 127.0.0.1`,
       ],
     },
   },

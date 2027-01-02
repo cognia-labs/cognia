@@ -3,13 +3,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertLatestRunStatus,
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
   readStepOutput,
   triggerRun,
 } from "../../../helpers/workflow-spec-helpers"
@@ -23,8 +23,7 @@ test.describe("workflow node — ai.extract", () => {
 
   test.beforeEach(async ({ page }) => {
     model.reset()
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await prepareWorkflowLibrary({ page })
   })
 
   test("seeded ai.extract node renders + schema field is editable", async ({ page }) => {
@@ -32,7 +31,10 @@ test.describe("workflow node — ai.extract", () => {
     await assertNodeOnCanvas(page, { kind: "ai.extract", label: "Extract" })
     await openNodeInspector(page, "ai.extract")
     await expect(page.locator("#ins-schemaJson, [data-field=schemaJson]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "ai.extract")
+    await expectNodeEditSurvivesReload(page, wfId, "ai.extract", {
+      fields: { schemaJson: '{"reference":"string"}' },
+      params: { schema: { reference: "string" } },
+    })
   })
 
   test("manual run yields a succeeded row when the mock returns JSON", async ({ page }) => {

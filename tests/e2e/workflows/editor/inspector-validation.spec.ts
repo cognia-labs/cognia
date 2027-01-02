@@ -4,19 +4,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
 import {
   fillInspectorField,
   openNodeInspector,
+  prepareWorkflowLibrary,
   saveWorkflow,
 } from "../../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — inspector validation", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("clearing a required field surfaces a field error + node error badge", async ({ page }) => {
     await seedAndOpenWorkflow(page, "ai-prompt")

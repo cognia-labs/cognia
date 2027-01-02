@@ -1,51 +1,32 @@
 /** Exercise the real permission gate, broker, overlay and backend outcome. */
+import { randomUUID } from "node:crypto"
 import type { Page } from "@playwright/test"
-import { test, expect } from "./fixtures"
 import { MIN_CONSENT_TIMEOUT_MS } from "@/lib/automation/consent-durations"
+import { invokeTauri } from "../../helpers/tauri-page"
+import { test, expect } from "./fixtures"
 
-declare global {
-  interface Window {
-    __automationProbeResult?: { error: string } | null
-    __automationConcurrentResults?: string[]
+const command = "automation_e2e_consent_probe"
+
+function beginProbe(page: Page, sessionKey: string) {
+  const operationId = randomUUID()
+  let outcome: { value: string } | { error: string } | undefined
+  void invokeTauri<string>(page, command, { sessionKey, operationId }).then(
+    (value) => {
+      outcome = { value }
+    },
+    (error: unknown) => {
+      outcome = { error: error instanceof Error ? error.message : String(error) }
+    }
+  )
+  return {
+    operationId,
+    allowed: () => expect.poll(() => outcome).toEqual({ value: operationId }),
+    denied: (error: RegExp, timeout = 5_000) =>
+      expect.poll(() => outcome, { timeout }).toEqual({ error: expect.stringMatching(error) }),
   }
 }
 
-async function beginProbe(page: Page, sessionKey: string): Promise<void> {
-  await page.evaluate((key) => {
-    window.__automationProbeResult = null
-    // The invalid ref can reach the backend only after consent, and reading
-    // below it never generates OS input, even if the operator approves.
-    void window
-      .__cogniaE2EAutomation!.readTree(
-        "__e2e_missing_element__",
-        {},
-        {
-          surface: "workflow",
-          sessionKey: key,
-          forceTier: "perCall",
-        }
-      )
-      .then(
-        () => {
-          window.__automationProbeResult = { error: "unexpected success" }
-        },
-        (error: unknown) => {
-          window.__automationProbeResult = {
-            error:
-              error instanceof Error
-                ? error.message
-                : typeof error === "string"
-                  ? error
-                  : JSON.stringify(error),
-          }
-        }
-      )
-  }, sessionKey)
-}
-
-async function expectResult(page: Page, error: RegExp): Promise<void> {
-  await expect.poll(() => page.evaluate(() => window.__automationProbeResult?.error)).toMatch(error)
-}
+const pending = (page: Page) => page.evaluate(() => window.__cogniaE2EAutomation!.consentPending())
 
 const overlay = (page: Page) =>
   page.getByRole("dialog", { name: /automation consent|自动化操作确认/i })
@@ -64,7 +45,7 @@ test.describe("real automation consent", () => {
       const api = window.__cogniaE2EAutomation!
       await api.setEnabled(true)
       await api.settingsSet({
-        consentTimeoutMs: 5_000,
+        consentTimeoutMs: 30_000,
         perSurface: { workflow: { tier: "perCall" } },
       })
     })
@@ -73,10 +54,6 @@ test.describe("real automation consent", () => {
   test("recovers an emitted request after delayed listener registration without reloading", async ({
     page,
   }) => {
-    await page.evaluate(async () => {
-      const api = window.__cogniaE2EAutomation!
-      await api.settingsSet({ consentTimeoutMs: 30_000 })
-    })
     try {
       expect(
         await page.evaluate(() =>
@@ -84,7 +61,7 @@ test.describe("real automation consent", () => {
         )
       ).toBe(true)
       await page.waitForFunction(() => window.__consentListenerGate?.held)
-      await beginProbe(page, "e2e-before-listen")
+      const probe = beginProbe(page, "e2e-before-listen")
       await expect
         .poll(() =>
           page.evaluate(async () => (await window.__cogniaE2EAutomation!.consentPending()).length)
@@ -96,7 +73,7 @@ test.describe("real automation consent", () => {
       await overlay(page)
         .getByRole("button", { name: /^(Allow once|本次允许)$/ })
         .click()
-      await expectResult(page, /stale[_ ]?element/i)
+      await probe.allowed()
       expect(
         await page.evaluate(
           async () => (await window.__cogniaE2EAutomation!.consentPending()).length
@@ -120,7 +97,7 @@ test.describe("real automation consent", () => {
         )
       ).toBe(true)
       await page.waitForFunction(() => window.__consentListenerGate?.held)
-      await beginProbe(page, "e2e-before-mount")
+      beginProbe(page, "e2e-before-mount")
       await expect
         .poll(() =>
           page.evaluate(async () => (await window.__cogniaE2EAutomation!.consentPending()).length)
@@ -148,15 +125,16 @@ test.describe("real automation consent", () => {
       await expect
         .poll(() =>
           page.evaluate(
-            async (before) =>
+            async ({ before, command }) =>
               (await window.__cogniaE2EAutomation!.auditSnapshot()).some(
                 (entry) =>
                   !before.includes(entry.id) &&
-                  entry.command === "read_tree" &&
+                  entry.command === command &&
                   entry.surface === "workflow" &&
-                  /stale[_ ]?element/i.test(entry.error ?? "")
+                  entry.decision === "consent" &&
+                  !entry.error
               ),
-            auditIds
+            { before: auditIds, command }
           )
         )
         .toBe(true)
@@ -171,23 +149,8 @@ test.describe("real automation consent", () => {
   })
 
   test("identical independent calls retain separate consent requests", async ({ page }) => {
-    await page.evaluate(() => {
-      window.__automationConcurrentResults = []
-      const api = window.__cogniaE2EAutomation!
-      void Promise.allSettled(
-        Array.from({ length: 2 }, () =>
-          api.readTree(
-            "__e2e_missing_element__",
-            {},
-            { surface: "workflow", sessionKey: "e2e-concurrent-identical", forceTier: "perCall" }
-          )
-        )
-      ).then((results) => {
-        window.__automationConcurrentResults = results.map((result) =>
-          result.status === "fulfilled" ? "unexpected success" : String(result.reason)
-        )
-      })
-    })
+    const first = beginProbe(page, "e2e-concurrent-identical")
+    const second = beginProbe(page, "e2e-concurrent-identical")
     await expect
       .poll(() =>
         page.evaluate(async () => (await window.__cogniaE2EAutomation!.consentPending()).length)
@@ -209,81 +172,98 @@ test.describe("real automation consent", () => {
         )
         .toBe(remaining)
     }
+    await Promise.all([first.denied(/USER_DECLINED/), second.denied(/USER_DECLINED/)])
+  })
+
+  test("@critical cancelling one operation leaves the earlier prompt actionable", async ({
+    page,
+  }) => {
+    const sessionKey = "e2e-cancel-one"
+    const first = beginProbe(page, sessionKey)
+    await expect(overlay(page)).toBeVisible()
+    const original = await pending(page)
+    expect(original).toHaveLength(1)
+    expect(original[0]).toMatchObject({ command, surface: "workflow", sessionKey })
+    expect(original[0].thumbnail ?? null).toBeNull()
+    const second = beginProbe(page, sessionKey)
+    await expect.poll(() => pending(page)).toHaveLength(2)
+    await invokeTauri(page, "desktop_cancel_operation", { operationId: second.operationId })
+    await second.denied(/automation execution scope expired or was revoked/i)
     await expect
-      .poll(() => page.evaluate(() => window.__automationConcurrentResults))
-      .toEqual([
-        expect.stringMatching(/declined|UserDeclined/i),
-        expect.stringMatching(/declined|UserDeclined/i),
-      ])
+      .poll(async () => (await pending(page)).map(({ id }) => id))
+      .toEqual([original[0].id])
+    expect(await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitchEngaged())).toBe(false)
+    await overlay(page)
+      .getByRole("button", { name: /^(Allow once|本次允许)$/ })
+      .click()
+    await first.allowed()
+    await expect(overlay(page)).toBeHidden()
+    expect(await pending(page)).toHaveLength(0)
   })
 
   test("Allow once reaches the backend and does not grant the next call", async ({ page }) => {
-    await beginProbe(page, "e2e-allow-once")
+    const probe = beginProbe(page, "e2e-allow-once")
     await expect(overlay(page)).toBeVisible()
     await overlay(page)
       .getByRole("button", { name: /^(Allow once|本次允许)$/ })
       .click()
-    await expectResult(page, /stale[_ ]?element/i)
-    await beginProbe(page, "e2e-allow-once")
+    await probe.allowed()
+    const nextProbe = beginProbe(page, "e2e-allow-once")
     await expect(overlay(page)).toBeVisible()
     await review(page)
     await overlay(page)
       .getByRole("button", { name: /^(Reject|拒绝)$/ })
       .click()
-    await expectResult(page, /declined|UserDeclined/i)
+    await nextProbe.denied(/USER_DECLINED/)
   })
 
   for (const name of [/^(Reject|拒绝)$/, /^(Close|关闭)$/]) {
     test(`${name.source} denies the pending call`, async ({ page }) => {
-      await beginProbe(page, "e2e-deny")
+      const nextProbe = beginProbe(page, "e2e-deny")
       await expect(overlay(page)).toBeVisible()
       await overlay(page).getByRole("button", { name }).click()
-      await expectResult(page, /declined|UserDeclined/i)
+      await nextProbe.denied(/USER_DECLINED/)
       await expect(overlay(page)).toBeHidden()
     })
   }
 
   test("a timed session grant is scoped to its original session", async ({ page }) => {
-    await beginProbe(page, "e2e-granted-session")
+    const probe = beginProbe(page, "e2e-granted-session")
     await expect(overlay(page)).toBeVisible()
     await overlay(page)
       .getByRole("button", { name: /^(15 min|15 分钟)$/ })
       .click()
-    await expectResult(page, /stale[_ ]?element/i)
-    await beginProbe(page, "e2e-granted-session")
-    await expectResult(page, /stale[_ ]?element/i)
+    await probe.allowed()
+    const withinGrant = beginProbe(page, "e2e-granted-session")
+    await withinGrant.allowed()
     await expect(overlay(page)).toBeHidden()
-    await beginProbe(page, "e2e-different-session")
+    const nextProbe = beginProbe(page, "e2e-different-session")
     await expect(overlay(page)).toBeVisible()
     await review(page)
     await overlay(page)
       .getByRole("button", { name: /^(Reject|拒绝)$/ })
       .click()
-    await expectResult(page, /declined|UserDeclined/i)
+    await nextProbe.denied(/USER_DECLINED/)
   })
 
   test("unanswered prompt times out without reaching the backend", async ({ page }) => {
-    await beginProbe(page, "e2e-timeout")
+    await page.evaluate(
+      (consentTimeoutMs) => window.__cogniaE2EAutomation!.settingsSet({ consentTimeoutMs }),
+      MIN_CONSENT_TIMEOUT_MS
+    )
+    const probe = beginProbe(page, "e2e-timeout")
     await expect(overlay(page)).toBeVisible()
-    await expect
-      .poll(() => page.evaluate(() => window.__automationProbeResult?.error), {
-        timeout: MIN_CONSENT_TIMEOUT_MS + 5_000,
-      })
-      .toMatch(/declined|UserDeclined/i)
+    await probe.denied(/USER_DECLINED/, MIN_CONSENT_TIMEOUT_MS + 5_000)
     await expect(overlay(page)).toBeHidden()
   })
 
   test("the kill switch withdraws a pending prompt", async ({ page }) => {
-    await beginProbe(page, "e2e-kill")
+    const probe = beginProbe(page, "e2e-kill")
     await expect(overlay(page)).toBeVisible()
     await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitch())
     // Nothing is left to approve: the call ends and its prompt closes.
     await expect(overlay(page)).toBeHidden()
-    await expect
-      .poll(() => page.evaluate(() => window.__automationProbeResult?.error), {
-        timeout: MIN_CONSENT_TIMEOUT_MS + 5_000,
-      })
-      .toMatch(/kill switch|kill[_ ]?switch[_ ]?active/i)
+    await probe.denied(/KILL_SWITCH_ACTIVE/)
     expect(await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitchEngaged())).toBe(true)
   })
 })

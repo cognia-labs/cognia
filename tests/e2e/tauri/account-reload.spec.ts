@@ -4,12 +4,17 @@
  * document reload regression separate and leave native policy untouched.
  */
 import { test, expect } from "./fixtures"
+import { completedOnboarding, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { gotoTauri } from "../helpers/tauri-page"
 
 test("@critical cold reload reopens the account and interactive Workflows shell", async ({
   page,
 }) => {
   test.setTimeout(180_000)
-  await page.goto("/workflows", { waitUntil: "domcontentloaded" })
+  await setCogniaSettings(page, completedOnboarding)
+  const { sessionId } = await page.evaluate(() => window.__cogniaSeedConversation!({ turns: 2 }))
+  await gotoTauri(page, "/workflows")
+  await waitForTestGlobals(page, 45_000, true)
   await expect(page.locator("body")).toHaveAttribute("data-app-shell", "true", { timeout: 45_000 })
   await page.waitForFunction(() =>
     Boolean(
@@ -31,11 +36,16 @@ test("@critical cold reload reopens the account and interactive Workflows shell"
       })),
     }))
   const account = await readAccount()
-  expect(account.runtime?.accountId).toBeTruthy()
+  expect(account.runtime?.accountId).toBe("acct_desktop_local_workspace")
+  expect(account.sessions).toContainEqual({
+    id: sessionId,
+    database: account.runtime?.databaseName,
+  })
   expect(account.runtime?.databaseName).toBeTruthy()
 
   for (let iteration = 0; iteration < 3; iteration++) {
     await page.reload({ waitUntil: "domcontentloaded" })
+    await waitForTestGlobals(page, 45_000, true)
     await expect(page.locator("body")).toHaveAttribute("data-app-shell", "true", {
       timeout: 45_000,
     })

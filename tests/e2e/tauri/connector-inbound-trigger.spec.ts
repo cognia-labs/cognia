@@ -1,51 +1,59 @@
-/**
- * Tauri-driver E2E: connector.inbound → workflow trigger end-to-end.
- *
- * Replaces the previously `test.skip()`'d stub. Runs only under the
- * `tauri-driver` Playwright project (PLAYWRIGHT_TAURI_DRIVER=1).
- *
- * Flow under test:
- *   1. Boot the mock Telegram server (already runs in suite globalSetup).
- *   2. Seed a workflow with `trigger.connector.inbound` bound to adapterId
- *      "telegram".
- *   3. Push a synthetic inbound update through the mock server.
- *   4. ConnectorBus.dispatchInboundFull fans out to the workflow runtime;
- *      the orchestrator records a run.
- *   5. Assert: workflowRuns row + workflowAudit row visible in the audit
- *      tab.
- */
-
 import { expect, test } from "./fixtures"
+import { gotoTauri } from "../helpers/tauri-page"
+import { withTelegramAdapter } from "../helpers/tauri-telegram"
 import { resetCogniaDb } from "../helpers/db-reset"
-import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
-import { createTelegramMockServer, makeTelegramUpdate } from "../connectors/telegram-mock-server"
+import { seedRawWorkflow } from "../helpers/seed-workflow"
+import {
+  assertLatestRunStatus,
+  publishWorkflow,
+  readRuns,
+  readStepOutput,
+} from "../helpers/workflow-spec-helpers"
+import { makeTelegramUpdate } from "../connectors/telegram-mock-server"
 
-const MOCK_PORT = 19878
-let mock: ReturnType<typeof createTelegramMockServer> | null = null
-
-test.beforeAll(async () => {
-  mock = createTelegramMockServer()
-  await mock.start(MOCK_PORT)
-})
-test.afterAll(async () => {
-  await mock?.stop()
-})
-
-test.describe("tauri-driver: connector.inbound → workflow", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
+test("@critical a desktop Telegram update reaches the published connector workflow once", async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  await resetCogniaDb(page)
+  const adapterId = await page.evaluate(async () => (await window.__cogniaE2ETelegram!()).id)
+  const workflowId = await seedRawWorkflow(page, {
+    name: "Capture Telegram update",
+    nodes: [
+      {
+        id: "n_inbound",
+        type: "trigger.connector.inbound",
+        typeVersion: 1,
+        position: { x: 60, y: 80 },
+        data: { label: "Telegram inbound", params: { adapterId } },
+      },
+      {
+        id: "n_capture",
+        type: "flow.set",
+        typeVersion: 1,
+        position: { x: 340, y: 80 },
+        data: {
+          label: "Capture",
+          params: { variable: "message", value: "{{ $trigger.payload.plainText }}" },
+        },
+      },
+    ],
+    edges: [{ id: "e1", source: "n_inbound", target: "n_capture" }],
   })
-
-  test("inbound Telegram message fires the trigger and runs the workflow", async ({ page }) => {
-    const wfId = await seedAndOpenWorkflow(page, "trigger-connector-inbound")
-    await expect(page.getByTestId("workflow-toolbar")).toBeVisible()
-
-    mock!.pushUpdate(makeTelegramUpdate("hello connector trigger", 555, 777))
-
-    // The orchestrator's run shows up under the workflow's runs page.
-    await page.goto(`/workflows/runs?id=${wfId}`)
-    await expect(page.getByTestId("run-list")).toBeVisible({ timeout: 30_000 })
-    await expect(page.locator("[data-testid=openRun]").first()).toBeVisible({ timeout: 30_000 })
+  await publishWorkflow(page, workflowId)
+  expect(await readRuns(page, workflowId)).toHaveLength(0)
+  const message = "hello connector trigger"
+  await withTelegramAdapter(page, "manual", async (server) => {
+    const updateId = server.pushUpdate(makeTelegramUpdate(message, 555, 777))
+    await assertLatestRunStatus(page, workflowId)
+    expect(await readStepOutput(page, workflowId, "n_capture")).toEqual({
+      variable: "message",
+      value: message,
+    })
+    await expect.poll(() => server.confirmedOffset).toBe(updateId + 1)
   })
+  const runs = await readRuns(page, workflowId)
+  expect(runs).toHaveLength(1)
+  await gotoTauri(page, `/workflows/runs?id=${workflowId}`)
+  await expect(page.getByTestId(`runs-select-${runs[0].id}`)).toBeVisible()
 })

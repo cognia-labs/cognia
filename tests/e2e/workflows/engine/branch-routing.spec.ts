@@ -1,25 +1,11 @@
-/**
- * E2E: `flow.branch` actually routes the run down ONE arm.
- *
- * The existing `nodes/flow/branch.spec.ts` only asserts the seeded node renders
- * and that *a* run lands `succeeded` — it never checks that the engine took the
- * correct arm. A regression that ran BOTH arms (or the wrong one) would pass it.
- *
- * Here we seed a trigger → branch → {true-arm, false-arm} graph and read the
- * real per-step timeline from Dexie (via `__cogniaReadRuns`). We assert the
- * chosen arm's node has a `step_completed` event and the other arm's node does
- * NOT — for both a truthy and a falsy condition.
- *
- * Routing fact under test (`lib/workflow/runtime/orchestrator.ts`): a node
- * returning `decision` skips outgoing edges whose `sourceHandle` ∉ the decision
- * set. `flow.branch` v2 returns `"true"` when its structured conditions hold
- * and `"false"` otherwise. Runs in the chromium PR CI job (no AI creds).
- */
-
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
-import { seedRawWorkflow } from "../../helpers/seed-workflow"
-import { readLatestRun } from "../../helpers/workflow-spec-helpers"
+import { openWorkflowEditor, seedRawWorkflow } from "../../helpers/seed-workflow"
+import {
+  assertLatestRunStatus,
+  prepareWorkflowPage,
+  readLatestRun,
+  readStepOutput,
+} from "../../helpers/workflow-spec-helpers"
 
 /** Build a trigger → branch → {n_true, n_false} graph that asks whether the
  *  value set just before the branch equals `expected`. */
@@ -82,51 +68,37 @@ function branchGraph(expected: string) {
   }
 }
 
-/** Step ids that emitted a `step_completed` event in the latest run. */
-async function completedSteps(
-  page: import("@playwright/test").Page,
-  workflowId: string
-): Promise<Set<string>> {
-  const run = await readLatestRun(page, workflowId)
-  const ids = (run?.events ?? [])
-    .filter((e) => e.type === "step_completed" && typeof e.stepId === "string")
-    .map((e) => e.stepId as string)
-  return new Set(ids)
-}
-
 test.describe("workflow engine — branch routing", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
-  test("a condition that holds runs only the true arm", async ({ page }) => {
-    const id = await seedRawWorkflow(page, branchGraph("green"))
-    await page.goto(`/workflows/editor?id=${id}`)
-    await expect(page.getByTestId("workflow-canvas")).toBeVisible()
-    await page.getByTestId("workflow-run").click()
+  for (const [description, expected, arm, skipped] of [
+    ["holds", "green", "true", "false"],
+    ["does not hold", "red", "false", "true"],
+  ] as const) {
+    test(`a condition that ${description} runs only the ${arm} arm`, async ({ page }) => {
+      const id = await seedRawWorkflow(page, branchGraph(expected))
+      await openWorkflowEditor(page, id)
+      await expect(page.getByTestId("workflow-canvas")).toBeVisible()
+      await page.getByTestId("workflow-run").click()
+      await assertLatestRunStatus(page, id)
 
-    await expect
-      .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
-      .toBe("succeeded")
-
-    const done = await completedSteps(page, id)
-    expect(done.has("n_true")).toBe(true)
-    expect(done.has("n_false")).toBe(false)
-  })
-
-  test("a condition that does not hold runs only the false arm", async ({ page }) => {
-    const id = await seedRawWorkflow(page, branchGraph("red"))
-    await page.goto(`/workflows/editor?id=${id}`)
-    await expect(page.getByTestId("workflow-canvas")).toBeVisible()
-    await page.getByTestId("workflow-run").click()
-
-    await expect
-      .poll(async () => (await readLatestRun(page, id))?.status, { timeout: 30_000 })
-      .toBe("succeeded")
-
-    const done = await completedSteps(page, id)
-    expect(done.has("n_false")).toBe(true)
-    expect(done.has("n_true")).toBe(false)
-  })
+      expect(await readStepOutput(page, id, "n_branch")).toEqual({
+        decision: arm,
+        conditionCount: 1,
+      })
+      const run = await readLatestRun(page, id)
+      expect(
+        run?.events.filter(
+          (event) => event.stepId === `n_${arm}` && event.type === "step_completed"
+        )
+      ).toMatchObject([{ payload: { output: { variable: "arm", value: `${arm}-ran` } } }])
+      expect(
+        run?.events.filter(
+          (event) =>
+            event.stepId === `n_${skipped}` &&
+            (event.type === "step_started" || event.type === "step_completed")
+        )
+      ).toEqual([])
+    })
+  }
 })

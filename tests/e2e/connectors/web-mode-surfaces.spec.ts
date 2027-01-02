@@ -21,20 +21,17 @@
  */
 
 import { test, expect } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 test.describe("connectors — web-mode surfaces", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await page.goto("about:blank")
-  })
-
   test(
     "@smoke Settings → Connections explains the host capability boundary",
     { annotation: { type: "playground-case", description: "connectors.web-boundary" } },
     async ({ page }) => {
-      await page.goto("/settings?section=connections", { waitUntil: "domcontentloaded" })
+      await ensureAppMounted(page, {
+        entry: "/settings?section=connections",
+        onboarding: "completed",
+      })
       await expect(page.getByText("Not available on this host", { exact: true })).toBeVisible({
         timeout: 15_000,
       })
@@ -45,7 +42,7 @@ test.describe("connectors — web-mode surfaces", () => {
   )
 
   test("inbox explains the missing host and opens pairing", async ({ page }) => {
-    await page.goto("/inbox", { waitUntil: "domcontentloaded" })
+    await ensureAppMounted(page, { entry: "/inbox", onboarding: "completed" })
     await expect(page.getByText("Connect a host to use the Inbox", { exact: true })).toBeVisible()
     await expect(
       page.getByText(

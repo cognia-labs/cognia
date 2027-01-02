@@ -9,19 +9,15 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { prepareWorkflowLibrary } from "../helpers/workflow-spec-helpers"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
 
 test.describe("workflow editor — canvas basics", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("create workflow → seeded with trigger.manual → add ai.prompt via sidebar", async ({
     page,
   }) => {
-    await page.goto("/workflows", { waitUntil: "domcontentloaded" })
     const create = page.getByRole("button", { name: "New workflow", exact: true })
     await expect(create).toBeVisible()
     await create.click()

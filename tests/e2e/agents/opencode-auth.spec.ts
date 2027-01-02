@@ -1,6 +1,6 @@
 /** Browser journey against a deterministic V2 HTTP boundary, not a live OAuth provider. */
 import { test, expect, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 // Requests a service worker makes never reach `page.route`.
 test.use({ serviceWorkers: "block" })
@@ -105,7 +105,7 @@ async function arrange(page: Page, mode: "auto" | "code" = "auto") {
       )
     }
   })
-  await resetCogniaDb(page)
+  await ensureAppMounted(page, { onboarding: "completed" })
   await page.evaluate(
     ({ id }) => {
       const time = "2026-11-03T00:00:00.000Z"

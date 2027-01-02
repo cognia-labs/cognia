@@ -17,7 +17,7 @@ Read:
 
 The real Tauri Playwright project is Windows-only because it drives WebView2 through CDP. macOS WKWebView and Linux webkit2gtk do not expose that endpoint. On a non-Windows host, run static discovery and lower-level Rust/TypeScript checks, then report the real Tauri run as unverified.
 
-`PLAYWRIGHT_TAURI=1` opts in the project and launch path. `PLAYWRIGHT_TAURI_DRIVER=1` is only a legacy alias. Do not install or assume `tauri-driver`; the current harness launches the debug binary and connects to WebView2 directly.
+`PLAYWRIGHT_TAURI=1` selects the project. `PLAYWRIGHT_TAURI_DRIVER=1` is a legacy alias. The harness connects to WebView2 directly. Use `--list` on an active workstation. Execution opens a real window and requires a disposable Windows desktop.
 
 ## Commands
 
@@ -25,9 +25,9 @@ The real Tauri Playwright project is Windows-only because it drives WebView2 thr
 rtk env PLAYWRIGHT_TAURI=1 pnpm exec playwright test --list \
   --project=tauri tests/e2e/tauri/<area>/<target>.spec.ts
 
-# Windows, after prerequisites:
-rtk pnpm tauri build --debug --no-bundle
-rtk env NEXT_PUBLIC_E2E=1 PLAYWRIGHT_TAURI=1 pnpm exec playwright test \
+# Disposable Windows desktop only
+rtk env NEXT_PUBLIC_E2E=1 pnpm tauri build --debug --no-bundle
+rtk env PLAYWRIGHT_TAURI_ALLOW_WINDOW=1 PLAYWRIGHT_TAURI=1 PLAYWRIGHT_NO_SERVER=1 pnpm exec playwright test \
   --project=tauri tests/e2e/tauri/<area>/<target>.spec.ts --workers=1
 ```
 

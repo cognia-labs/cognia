@@ -386,6 +386,67 @@ test("embedded native inputs and shared tenant auth activate their consumers", (
   assert.ok(Object.values(classifyCiImpact(["scripts/test/coverage-changed.mjs"])).every(Boolean))
 })
 
+test("E2E runner and mobile shell changes select the exports that exercise them", () => {
+  for (const file of [
+    "scripts/e2e/serve-out.mjs",
+    "scripts/e2e/close-http-server.mjs",
+    "scripts/e2e/playwright-options.ts",
+    "playwright.config.ts",
+    "tests/e2e/fixtures/test.ts",
+    "tests/e2e/global-setup.ts",
+    "tests/e2e/helpers/db-reset.ts",
+    "components/mobile/shell/mobile-tab-bar.tsx",
+    "components/providers/companion-boot-provider.tsx",
+    "app/(app)/share-target/page.tsx",
+    "tests/e2e/helpers/inject-capacitor.ts",
+    "tests/e2e/mobile/companion-fixture.ts",
+    "tests/e2e/mobile/mock-v2-server.ts",
+    "tests/e2e/mobile/shell-navigation.spec.ts",
+    "tests/e2e/mobile/share-target.spec.ts",
+    "tests/e2e/mobile/chat-render-perf.spec.ts",
+  ]) {
+    const impact = classifyCiImpact([file])
+    assert.equal(impact.frontend, true, file)
+    assert.equal(impact.mobile, true, file)
+    assert.equal(impact.rust, false, file)
+  }
+  const desktop = classifyCiImpact(["scripts/e2e/check-desktop-imports.mjs"])
+  assert.equal(desktop.frontend, true)
+  assert.equal(desktop.mobile, false)
+  assert.equal(desktop.productionBuild, false)
+  for (const file of ["scripts/e2e/ios-simulator.mjs", "scripts/e2e/android-results.mjs"]) {
+    assert.equal(classifyCiImpact([file]).mobile, true, file)
+  }
+  for (const file of [
+    "tests/e2e/mobile/about-hub.spec.ts",
+    "components/mobile/shell/mobile-tab-bar.test.tsx",
+    "scripts/e2e/serve-out.test.mjs",
+  ]) {
+    assert.equal(classifyCiImpact([file]).mobile, false, file)
+  }
+})
+
+test("manual incremental desktop runs follow native, UI and Tauri harness inputs", () => {
+  for (const file of [
+    "src-tauri/src/lib.rs",
+    "scripts/dev/tauri.mjs",
+    "scripts/dev/windows-process-tree.mjs",
+    "components/chat/chat-view.tsx",
+    "tests/e2e/tauri/account-reload.spec.ts",
+    "tests/e2e/helpers/tauri-cdp-launch.ts",
+    "tests/e2e/global-setup.ts",
+    "tests/dual-host/hosts/desktop.ts",
+    "scripts/e2e/playwright-options.ts",
+    "playwright.config.ts",
+    "playwright.dual-host.config.ts",
+  ]) {
+    assert.equal(classifyCiImpact([file]).desktopE2e, true, file)
+  }
+  assert.equal(classifyCiImpact([], "full").desktopE2e, true)
+  assert.equal(classifyCiImpact(["docs/README.md"]).desktopE2e, false)
+  assert.equal(classifyCiImpact(["tests/e2e/mobile/backup.spec.ts"]).desktopE2e, false)
+})
+
 test("production export follows shipping inputs and its measurement contracts", () => {
   for (const file of [
     "app/sw.ts",

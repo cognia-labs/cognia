@@ -24,7 +24,9 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const createExpressApp = () => require("express")() as import("express").Application
 
-import type { Server } from "http"
+import type { Server } from "node:http"
+import { closeHttpServer } from "../../../../scripts/e2e/close-http-server.mjs"
+import { handleMockRequestError } from "../../helpers/mock-request-error.ts"
 
 export interface VectorPoint {
   id: string | number
@@ -53,6 +55,7 @@ export function createMockVectorDbServer(): MockVectorDbServer {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const express = require("express") as typeof import("express")
   app.use(express.json({ limit: "8mb" }))
+  app.use(handleMockRequestError)
 
   let server: Server | null = null
   let _port = 0
@@ -190,20 +193,20 @@ export function createMockVectorDbServer(): MockVectorDbServer {
 
   return {
     async start(port = 0): Promise<void> {
-      await new Promise<void>((resolve) => {
-        server = app.listen(port, () => {
-          const addr = server!.address()
+      await new Promise<void>((resolve, reject) => {
+        const listener = app.listen(port, "127.0.0.1", (error?: Error) => {
+          if (error) return reject(error)
+          server = listener
+          const addr = listener.address()
           _port = typeof addr === "object" && addr ? addr.port : port
           resolve()
         })
       })
     },
     async stop(): Promise<void> {
-      if (!server) return
-      await new Promise<void>((resolve, reject) => {
-        server!.close((err) => (err ? reject(err) : resolve()))
-      })
+      const listener = server
       server = null
+      if (listener) await closeHttpServer(listener)
     },
     get port() {
       return _port

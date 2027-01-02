@@ -1,14 +1,11 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 import { submitHealthCheck, successfulManualReceipt, TASK_NAME } from "../helpers/scheduler"
 
-test("mobile scheduler keeps the selected task separate from its list and restores a manual run", async ({
+test("@critical mobile scheduler keeps the selected task separate from its list and restores a manual run", async ({
   page,
 }) => {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/scheduler", { waitUntil: "domcontentloaded" })
+  await bootstrapStandaloneMobile(page, undefined, "/scheduler")
 
   await expect(page.getByRole("heading", { name: "Task Scheduler", exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Create scheduled task", exact: true }).click()
@@ -36,6 +33,7 @@ test("mobile scheduler keeps the selected task separate from its list and restor
   await page.reload({ waitUntil: "domcontentloaded" })
   await item.click()
   await expect(heading).toBeVisible()
+  await expect(page.getByTestId("task-workspace-move").getByRole("combobox")).toHaveText("Default")
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(
     false
   )

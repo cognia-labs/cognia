@@ -11,7 +11,7 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { prepareWorkflowPage } from "../../helpers/workflow-spec-helpers"
 
 const TABS: Array<{ slug: string; name: string }> = [
   { slug: "library", name: "Library" },
@@ -22,10 +22,7 @@ const TABS: Array<{ slug: string; name: string }> = [
 ]
 
 test.describe("workflow editor — settings → workflows tabs", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   for (const tab of TABS) {
     test(`?wfTab=${tab.slug} selects the ${tab.slug} tab`, async ({ page }) => {

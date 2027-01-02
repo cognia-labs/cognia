@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { once } from "node:events"
+import { closeHttpServer } from "../../../../scripts/e2e/close-http-server.mjs"
 
 const LOGIN = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Connector fixture</title></head>
@@ -112,9 +113,6 @@ export async function startExternalServiceFixture({
   return {
     server,
     origin: `http://127.0.0.1:${address.port}`,
-    close: async () => {
-      server.close()
-      await once(server, "close")
-    },
+    close: () => closeHttpServer(server),
   }
 }

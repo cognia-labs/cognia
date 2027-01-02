@@ -8,6 +8,7 @@ export type {
   ConsoleMessage,
   Locator,
   Page,
+  Response,
   Route,
   WebSocketRoute,
 } from "@playwright/test"

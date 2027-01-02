@@ -19,7 +19,7 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb, waitForTestGlobals } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 declare global {
   interface Window {
@@ -38,17 +38,12 @@ declare global {
 const SQUAD_NAME = "Release evidence squad"
 const OBJECTIVE = "Audit the release evidence with the whole squad"
 
-/** Provision the account, vault and completed onboarding before entering Squads. */
-async function bootInto(page: Page, route: string): Promise<void> {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto(route, { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page)
+async function bootInto(page: Page, route: `/${string}`): Promise<void> {
+  await ensureAppMounted(page, { entry: route, onboarding: "completed" })
+  await expect(page).toHaveURL(route)
 }
 
 async function seedSquad(page: Page): Promise<string> {
-  await waitForTestGlobals(page)
   return page.evaluate(({ name, task }) => window.__cogniaSeedSquad!({ name, task }), {
     name: SQUAD_NAME,
     task: OBJECTIVE,
@@ -71,6 +66,28 @@ async function seedRun(
 }
 
 test.describe("squads — one runtime, one cockpit, one review contract", () => {
+  test("legacy links still select the bookmarked Squad after the route migration", async ({
+    page,
+  }) => {
+    await bootInto(page, "/squads")
+    const first = await seedSquad(page)
+    const secondName = "Second bookmarked squad"
+    const second = await page.evaluate(
+      (name) => window.__cogniaSeedSquad!({ name, task: "Review" }),
+      secondName
+    )
+    for (const [path, id, name] of [
+      ["/agent-teams?id=", first, SQUAD_NAME],
+      ["/agent-teams/workspace?teamId=", second, secondName],
+    ] as const) {
+      await page.goto(path + encodeURIComponent(id), { waitUntil: "domcontentloaded" })
+      await expect(page).toHaveURL(
+        (url) => url.pathname === "/squads" && url.searchParams.get("id") === id
+      )
+      await expect(page.getByTestId("squad-fleet-inspector")).toContainText(name)
+    }
+  })
+
   test(
     "@critical a blocked Squad is visible and editable but cannot start",
     { annotation: { type: "playground-case", description: "agent-runs.blocked-squad" } },
@@ -156,6 +173,10 @@ test.describe("squads — one runtime, one cockpit, one review contract", () => 
       await page.getByRole("button", { name: "Stop", exact: true }).click()
       await expect(page.getByText("Status").locator("..")).toContainText("Cancelled")
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0)
+      await expect(page.getByTestId("squad-review-form")).toHaveCount(0)
+      await page.reload({ waitUntil: "domcontentloaded" })
+      await expect(page.getByRole("heading", { name: OBJECTIVE, level: 2 })).toBeVisible()
+      await expect(page.getByText("Status").locator("..")).toContainText("Cancelled")
       await expect(page.getByTestId("squad-review-form")).toHaveCount(0)
     }
   )

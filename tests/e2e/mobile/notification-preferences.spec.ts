@@ -3,20 +3,17 @@
  *
  * ADR-0056 keeps OS permission device-local, while portable notification
  * preferences persist on the phone and enqueue `app_settings_update` for a
- * paired desktop. This contract verifies both durable local state and the
- * queued command without coupling to the runner's transient delivery status.
+ * paired desktop. Match the saved edit to the command the Host received.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import {
-  bootstrapCogniaMobile,
-  readDexieRow,
-  readDexieRows,
-} from "../helpers/db-reset"
+import { bootstrapCogniaMobile, readDexieRow, readDexieRows } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import {
   companionConfigSecureStorage,
+  hostCalls,
+  mockV2BaseUrl,
   provisionMockCompanionConfig,
   waitForPairedHost,
 } from "./companion-fixture"
@@ -31,6 +28,8 @@ interface SettingsRow {
 
 interface QueueRow {
   command: string
+  idempotencyKey: string
+  status: string
   payload: {
     patch?: {
       notificationPreferences?: SettingsRow["notificationPreferences"]
@@ -39,19 +38,15 @@ interface QueueRow {
 }
 
 test.describe("mobile — Notification preferences", () => {
-  test("persists portable preferences and queues desktop synchronization", async ({ page }) => {
-    const companionConfig = await provisionMockCompanionConfig(
-      process.env.E2E_V2_BASE_URL!,
-      `e2e-notifications-${crypto.randomUUID()}`
-    )
+  test("persists portable preferences and delivers them to the paired desktop", async ({
+    page,
+  }) => {
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
-
-    await page.goto("/me/notifications", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", {}, "/me/notifications")
     await waitForPairedHost(page)
     await expect(page.getByTestId("mobile-notifications-page")).toBeVisible()
 
@@ -98,17 +93,30 @@ test.describe("mobile — Notification preferences", () => {
       })
       .toBe(false)
 
-    await expect
-      .poll(async () => {
-        const queued = await readDexieRows<QueueRow>(page, { table: "mobileOutboundQueue" })
-        return queued
-          .filter((row) => row.command === "app_settings_update")
-          .some(
-            (row) =>
-              row.payload.patch?.notificationPreferences?.perSource.connector?.enabled === false
-          )
-      })
-      .toBe(true)
+    const connectorEdit = async () => {
+      const queued = await readDexieRows<QueueRow>(page, { table: "mobileOutboundQueue" })
+      return queued.find(
+        (row) =>
+          row.command === "app_settings_update" &&
+          row.payload.patch?.notificationPreferences?.perSource.connector?.enabled === false
+      )
+    }
+    await expect.poll(async () => (await connectorEdit())?.status).toBe("sent")
+    const edit = (await connectorEdit())!
+    expect(edit.payload.patch?.notificationPreferences).toMatchObject({
+      globalDefaultChannels: expect.arrayContaining(["os"]),
+      quietHours: { enabled: true, start: "21:30", end: "08:00" },
+      perSource: { connector: { enabled: false } },
+    })
+    expect(
+      (await hostCalls()).filter((call) => call.idempotencyKey === edit.idempotencyKey)
+    ).toEqual([
+      {
+        command: "app_settings_update",
+        idempotencyKey: edit.idempotencyKey,
+        body: expect.objectContaining(edit.payload),
+      },
+    ])
 
     await page.reload({ waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("notification-channel-os")).toBeChecked()

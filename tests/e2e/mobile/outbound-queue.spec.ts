@@ -1,125 +1,99 @@
-/**
- * E2E: mobile outbound queue — exercises every command kind end-to-end.
- *
- * Each command goes through the real path: enqueue while offline → network
- * restored → queue runner drains → `CompanionTransport.call()` POSTs
- * `/api/_rpc/<command>` against the canonical Companion mock → row flips to
- * "sent". The seed helper inserts a row directly into mobileOutboundQueue so
- * we don't depend on the calling UI surface (which is exercised separately
- * in its dedicated spec, e.g. workflow-surface for workflow_trigger_manual).
- *
- * Two hard assertions per kind:
- *   1. Dexie truth — the enqueued row reaches status "sent" (the only state
- *      `markSent` writes, and it only runs after the RPC 2xx'd; a 404/5xx
- *      lands the row in failed/deadlettered and the poll goes red).
- *   2. Wire truth — the mock's capture log contains this command at the
- *      `_rpc` endpoint (read over HTTP via /__control/rpc-calls because the
- *      shared instance lives in the globalSetup process).
- *
- * The command list MUST stay in lockstep with
- * `lib/db/mobile-outbound-types.ts:MOBILE_OUTBOUND_COMMANDS` — drift here
- * silently passes the spec while production commands rot. The
- * `lib/db/mobile-outbound-types.test.ts` parity suite pins both sides, and
- * the mock 404s commands outside that list (mirroring the Rust dispatcher),
- * so a rotten kind fails assertion 1.
- *
- * Deliberate gaps are enumerated (with a reason) in that suite's
- * `E2E_GENERIC_DRAIN_EXCLUSIONS` — currently only `host_state_submit`, whose
- * `protocol: "host-state"` rows need a negotiated HostState host operation
- * plus an actionId-echoing `HostStateSubmitResponse` receipt and therefore
- * cannot run through the generic `{ e2e: true }` → `{}` → "sent" loop below.
- * Adding a kind here that the parity suite excludes fails that suite until
- * the exclusion is removed.
- */
-
-import { expect, test } from "@/tests/e2e/fixtures/test"
-import { bootstrapCogniaMobile, readDexieRow } from "../helpers/db-reset"
+import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { bootstrapCogniaMobile } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import {
   companionConfigSecureStorage,
+  hostCalls,
+  mockV2BaseUrl,
   provisionMockCompanionConfig,
+  setPairedPhoneOnline,
   waitForPairedHost,
 } from "./companion-fixture"
 
-interface QueueRowView {
-  status: string
-  lastError?: string
-}
-
+// One offline queue per domain. lib/db/mobile-outbound-types.test.ts checks
+// these commands against the Host plane and documents the receipt-based exclusions.
 const COMMAND_KINDS = [
-  // Per-session read/unread relay (`lib/db/session-state.ts`)
-  "session_mark_read",
-  "session_mark_unread",
-  "session_set_attention",
-  // Connector subsystem
-  "connector_send",
-  "connector_approve_draft",
-  "connector_reject_draft",
-  // ADR-0131 inbox relay
-  "connector_enqueue_outbound",
-  "conversation_overrides_update",
-  // Workflow subsystem
-  "workflow_trigger_manual",
-  "workflow_create",
-  "workflow_update",
-  "workflow_delete",
-  "workflow_folder_upsert",
-  "workflow_folder_delete",
-  "workflow_schedule_pause",
-  "workflow_schedule_resume",
-  // Bot control plane
-  "bot_trigger_set_armed",
-  "bot_run_manual",
-  "bot_delivery_replay",
-  // ADR-0188 companion RPC — a Router + Fusion run from the remote-session composer
-  "execution_run_create",
-  // Twin subsystem
-  "twin_ingest_source",
-  "twin_source_create",
-  "twin_source_update",
-  "twin_source_delete",
-  "twin_draft_review",
-  // Wave 2 desktop-write mutating RPCs
-  "character_upsert",
-  "character_delete",
-  "character_bind_twin",
-  "skill_set_enabled",
-  "plugin_set_enabled",
-  "plugin_cogset_activate",
-  "plugin_install_origin_record",
-  "mcp_set_enabled",
-  "mcp_set_tool_rules",
-  "adapter_update_policy",
-  "app_settings_update",
-  // Issue tracker (spec 2026-09-06 D8)
-  "issue_apply_action",
-  "issue_create",
-  // Long-term memory
-  "memory_update",
-  "memory_mutate",
-  "memory_forget",
-  // External agents (ADR-0056, Wave 4)
-  "external_agent_update",
-  // Host-owned external-agent configurations.
-  "external_agent_config_create",
-  "external_agent_config_delete",
-  "external_agent_config_duplicate",
-  "external_agent_config_reconcile",
-  "external_agent_config_update",
-  // NOTE: `host_state_submit` (HostStateProtocol) is intentionally absent —
-  // see the header comment and `E2E_GENERIC_DRAIN_EXCLUSIONS` in
-  // lib/db/mobile-outbound-types.test.ts.
+  ["Session state", ["session_mark_read", "session_mark_unread", "session_set_attention"]],
+  [
+    "Inbox and connectors",
+    [
+      "connector_send",
+      "connector_approve_draft",
+      "connector_reject_draft",
+      "connector_enqueue_outbound",
+      "conversation_overrides_update",
+    ],
+  ],
+  [
+    "Workflow triggers and edits",
+    [
+      "workflow_trigger_manual",
+      "workflow_create",
+      "workflow_update",
+      "workflow_delete",
+      "workflow_folder_upsert",
+      "workflow_folder_delete",
+      "workflow_schedule_pause",
+      "workflow_schedule_resume",
+    ],
+  ],
+  [
+    "Bots and execution",
+    ["bot_trigger_set_armed", "bot_run_manual", "bot_delivery_replay", "execution_run_create"],
+  ],
+  [
+    "Twin sources and reviews",
+    [
+      "twin_ingest_source",
+      "twin_source_create",
+      "twin_source_update",
+      "twin_source_delete",
+      "twin_draft_review",
+    ],
+  ],
+  [
+    "Characters and skills",
+    ["character_upsert", "character_delete", "character_bind_twin", "skill_set_enabled"],
+  ],
+  [
+    "Plugins, MCP and settings",
+    [
+      "plugin_set_enabled",
+      "plugin_cogset_activate",
+      "plugin_install_origin_record",
+      "mcp_set_enabled",
+      "mcp_set_tool_rules",
+      "adapter_update_policy",
+      "app_settings_update",
+    ],
+  ],
+  [
+    "Issues and memory",
+    ["issue_apply_action", "issue_create", "memory_update", "memory_mutate", "memory_forget"],
+  ],
+  [
+    "External agents",
+    [
+      "external_agent_update",
+      "external_agent_config_create",
+      "external_agent_config_delete",
+      "external_agent_config_duplicate",
+      "external_agent_config_reconcile",
+      "external_agent_config_update",
+    ],
+  ],
 ] as const
 
-function mockV2BaseUrl(): string {
-  const baseUrl = process.env.E2E_V2_BASE_URL
-  if (!baseUrl) {
-    throw new Error("E2E_V2_BASE_URL not published — global-setup didn't boot the mock V2 server")
-  }
-  return baseUrl
+async function queueRows(page: Page, ids: string[]) {
+  return page.evaluate(async (jobIds) => {
+    const rows = await window.__cogniaReadMobileOutbound!()
+    return rows
+      .filter((row) => jobIds.includes(row.id))
+      .map(({ command, status, idempotencyKey }) => ({ command, status, idempotencyKey }))
+  }, ids)
 }
 
-test.describe("mobile — outbound queue per command", () => {
+test.describe("mobile — outbound queue", () => {
   test.beforeEach(async ({ page }) => {
     // Start already paired. Pairing in place after a reset would leave the app
     // with plugins whose stored state the reset has just deleted.
@@ -128,7 +102,6 @@ test.describe("mobile — outbound queue per command", () => {
       `e2e-outbound-queue-${crypto.randomUUID()}`
     )
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: false, connectionType: "none" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
@@ -142,68 +115,44 @@ test.describe("mobile — outbound queue per command", () => {
     await page.context().setOffline(true)
   })
 
-  for (const kind of COMMAND_KINDS) {
-    test(`enqueues + drains a ${kind} command after network restore`, async ({ page }) => {
-      // Seed a queued row through the dev test-globals bridge. A missing
-      // bridge is a FAILURE (the app didn't mount its E2E surface), not a
-      // silent no-op.
-      const jobId = await page.evaluate(async (cmd) => {
-        const w = window as Window & {
-          __cogniaEnqueueOutbound?: (j: { command: string; payload?: unknown }) => Promise<string>
-        }
-        if (typeof w.__cogniaEnqueueOutbound !== "function") {
-          throw new Error("__cogniaEnqueueOutbound bridge missing — cannot seed the queue")
-        }
-        return await w.__cogniaEnqueueOutbound({ command: cmd, payload: { e2e: true } })
-      }, kind)
-      expect(jobId).toBeTruthy()
+  for (const [domain, commands] of COMMAND_KINDS) {
+    test(`@critical ${domain} drain after reconnect`, async ({ page }) => {
+      const ids = await page.evaluate(async (batch) => {
+        const enqueue = window.__cogniaEnqueueOutbound
+        if (!enqueue) throw new Error("Outbound queue bridge unavailable")
+        return Promise.all(batch.map((command) => enqueue({ command, payload: { e2e: true } })))
+      }, commands)
+      expect(new Set(ids).size).toBe(commands.length)
 
-      // Offline: the row survives a failed attempt and waits.
-      await expect
-        .poll(async () => {
-          const row = await readDexieRow<QueueRowView>(page, {
-            table: "mobileOutboundQueue",
-            key: jobId,
-          })
-          return row?.status
-        })
-        .toBe("pending")
-
-      // Bring the network back; the runner's network subscription kicks the drain.
-      await page.context().setOffline(false)
-      await page.evaluate(() => {
-        ;(
-          window as unknown as {
-            __cogniaCapMock: {
-              setNetwork: (n: { connected: boolean; connectionType?: string }) => void
-            }
-          }
-        ).__cogniaCapMock.setNetwork({ connected: true, connectionType: "wifi" })
-      })
-
-      // 1. Dexie truth: the row reaches "sent".
-      await expect
-        .poll(
-          async () => {
-            const row = await readDexieRow<QueueRowView>(page, {
-              table: "mobileOutboundQueue",
-              key: jobId,
-            })
-            return row?.status
-          },
-          { timeout: 20_000 }
+      const states = async () =>
+        Object.fromEntries(
+          (await queueRows(page, ids)).map(({ command, status }) => [command, status])
         )
-        .toBe("sent")
+      const expected = (state: string) =>
+        Object.fromEntries(commands.map((command) => [command, state]))
+      await expect.poll(states).toEqual(expected("pending"))
+      const queued = await queueRows(page, ids)
+      const keys = new Set(queued.map((row) => row.idempotencyKey))
+      expect(keys.size).toBe(commands.length)
+      expect(
+        (await hostCalls()).filter((call) => call.idempotencyKey && keys.has(call.idempotencyKey))
+      ).toEqual([])
 
-      // 2. Wire truth: the mock received THIS command on the _rpc endpoint.
-      // The mock is shared by every spec, and a paired app sends some of these
-      // commands on its own, so look for this test's payload.
-      const res = await fetch(`${mockV2BaseUrl()}/__control/rpc-calls`)
-      expect(res.ok).toBe(true)
-      const calls = (await res.json()) as Array<{ command: string; body: unknown }>
-      expect(calls).toContainEqual(
-        expect.objectContaining({ command: kind, body: expect.objectContaining({ e2e: true }) })
-      )
+      await setPairedPhoneOnline(page, true)
+
+      await expect.poll(states).toEqual(expected("sent"))
+      const calls = await hostCalls()
+      for (const row of queued) {
+        await test.step(`Host received ${row.command} once with the queued idempotency key`, async () => {
+          expect(calls.filter((call) => call.idempotencyKey === row.idempotencyKey)).toEqual([
+            {
+              command: row.command,
+              body: expect.objectContaining({ e2e: true }),
+              idempotencyKey: row.idempotencyKey,
+            },
+          ])
+        })
+      }
     })
   }
 })

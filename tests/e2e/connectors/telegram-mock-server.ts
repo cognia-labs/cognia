@@ -1,38 +1,6 @@
-/**
- * Mock Telegram Bot API server for E2E connector tests — Task 113.
- *
- * Spins up a minimal HTTP server that implements the subset of the
- * Telegram Bot API used by the Telegram adapter:
- *
- *   GET /bot<token>/getMe            → static bot info
- *   GET /bot<token>/getUpdates       → queued updates (long-poll)
- *   POST /bot<token>/sendMessage     → capture sent messages
- *
- * Usage:
- *   const server = createTelegramMockServer()
- *   await server.start(9876)
- *   server.pushUpdate(makeTelegramMessage("hello"))
- *   const sent = await server.waitForSend()
- *   await server.stop()
- *
- * NOTE: Requires `express` (`pnpm add -D express @types/express`) and
- * `@playwright/test` (`pnpm add -D @playwright/test`) to be installed.
- * These are not yet in the project lockfile — install them before running
- * E2E tests:
- *
- *   pnpm add -D express @types/express @playwright/test
- *
- * Installation is deferred because Playwright browser downloads require
- * network access during CI setup.
- */
-
-// Conditional import so the file can be parsed without express installed.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const createExpressApp = () => require("express")() as import("express").Application
-
-import type { Server } from "http"
-
-// ── Telegram Bot API shapes (minimal subset) ──────────────────────────────────
+import express from "express"
+import { createServer, type Server } from "node:http"
+import { closeHttpServer } from "../../../scripts/e2e/close-http-server.mjs"
 
 export interface TelegramUser {
   id: number
@@ -72,6 +40,7 @@ export interface TelegramUpdate {
 
 export interface SentMessage {
   chatId: number | string
+  messageId: number
   text: string
   params: Record<string, unknown>
 }
@@ -139,8 +108,10 @@ export interface TelegramMockServer {
   start(port: number): Promise<void>
   /** Stop the server. */
   stop(): Promise<void>
-  /** Push a synthetic update into the getUpdates queue. */
-  pushUpdate(update: TelegramUpdate): void
+  /** Queue an update and return its assigned update_id. */
+  pushUpdate(update: TelegramUpdate): number
+  /** Highest offset requested by getUpdates. Only earlier updates are confirmed. */
+  readonly confirmedOffset: number
   /** Register an inbound binary file downloadable via getFile + /file/bot<token>/<path>. */
   registerFile(fileId: string, filePath: string, bytes: Buffer): void
   /** Wait until at least one sendMessage call is captured, then return it. */
@@ -155,19 +126,44 @@ export interface TelegramMockServer {
   readonly port: number
 }
 
+function waitForCapture<T>(
+  captures: T[],
+  pending: Array<(value?: T) => void>,
+  timeoutMs: number,
+  action: string
+): Promise<T> {
+  if (captures.length) return Promise.resolve(captures[captures.length - 1])
+  return new Promise<T>((resolve, reject) => {
+    const finish = (value?: T) => {
+      clearTimeout(timer)
+      if (value === undefined) reject(new Error("Telegram mock stopped"))
+      else resolve(value)
+    }
+    const timer = setTimeout(() => {
+      const index = pending.indexOf(finish)
+      if (index !== -1) pending.splice(index, 1)
+      reject(new Error(`${action} timed out after ${timeoutMs} ms`))
+    }, timeoutMs)
+    pending.push(finish)
+  })
+}
+
 export function createTelegramMockServer(): TelegramMockServer {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const app = createExpressApp() as any
+  const app = express()
+  app.use(express.json())
   let server: Server | null = null
   let _port = 0
-  const updateQueue: TelegramUpdate[] = []
+  let updateQueue: TelegramUpdate[] = []
+  let confirmedOffset = 0
   const sentMessages: SentMessage[] = []
   const sentDocuments: SentDocument[] = []
   const registeredFilesById = new Map<string, { filePath: string; bytes: Buffer }>()
   const registeredFilesByPath = new Map<string, Buffer>()
   let nextUpdateId = 1
-  const sendResolvers: Array<(msg: SentMessage) => void> = []
-  const docResolvers: Array<(doc: SentDocument) => void> = []
+  let nextMessageId = 1
+  const polls = new Set<() => void>()
+  const sendResolvers: Array<(msg?: SentMessage) => void> = []
+  const docResolvers: Array<(doc?: SentDocument) => void> = []
 
   // Static bot identity
   const BOT_INFO: TelegramUser = {
@@ -182,155 +178,166 @@ export function createTelegramMockServer(): TelegramMockServer {
     res.json({ ok: true, result: BOT_INFO })
   })
 
-  // GET /bot<token>/getUpdates
-  app.get("/bot:token/getUpdates", (_req: unknown, res: { json: (d: unknown) => void }) => {
-    const updates = [...updateQueue]
-    updateQueue.length = 0
-    res.json({ ok: true, result: updates })
+  app.get("/bot:token/getUpdates", (req, res) => {
+    const offset = Number(req.query.offset ?? 0)
+    if (Number.isSafeInteger(offset) && offset > confirmedOffset) {
+      confirmedOffset = offset
+      updateQueue = updateQueue.filter((update) => update.update_id >= offset)
+    }
+    const reply = () => res.json({ ok: true, result: updateQueue })
+    if (updateQueue.length || !Number(req.query.timeout)) {
+      reply()
+      return
+    }
+    const finish = () => {
+      polls.delete(finish)
+      clearTimeout(timer)
+      reply()
+    }
+    const timer = setTimeout(finish, 1000)
+    polls.add(finish)
+    res.once("close", () => {
+      clearTimeout(timer)
+      polls.delete(finish)
+    })
+  })
+
+  app.post(["/bot:token/sendChatAction", "/bot:token/setMessageReaction"], (_req, res) => {
+    res.json({ ok: true, result: true })
   })
 
   // POST /bot<token>/sendMessage
-  app.post(
-    "/bot:token/sendMessage",
-    (req: { body: Record<string, unknown> }, res: { json: (d: unknown) => void }) => {
-      const { chat_id, text, ...rest } = req.body as {
-        chat_id: number | string
-        text: string
-        [k: string]: unknown
+  app.post(["/bot:token/sendMessage", "/bot:token/editMessageText"], (req, res) => {
+    const { chat_id, text, ...rest } = req.body as {
+      chat_id: number | string
+      message_id?: number
+      text: string
+      [k: string]: unknown
+    }
+    const messageId = rest.message_id ?? nextMessageId++
+    const sent: SentMessage = { chatId: chat_id, messageId, text, params: rest }
+    sentMessages.push(sent)
+
+    // Resolve any waiters
+    const resolver = sendResolvers.shift()
+    if (resolver) resolver(sent)
+
+    res.json({
+      ok: true,
+      result: {
+        message_id: messageId,
+        from: BOT_INFO,
+        chat: { id: chat_id, type: "private" },
+        date: Math.floor(Date.now() / 1000),
+        text,
+      },
+    })
+  })
+
+  // GET /bot<token>/getFile?file_id=...
+  app.get("/bot:token/getFile", (req, res) => {
+    const fileId = String(req.query?.file_id ?? "")
+    const found = registeredFilesById.get(fileId)
+    if (!found) {
+      res.status(400).json({ ok: false, description: "Bad Request: invalid file_id" })
+      return
+    }
+    res.json({
+      ok: true,
+      result: {
+        file_id: fileId,
+        file_size: found.bytes.byteLength,
+        file_path: found.filePath,
+      },
+    })
+  })
+
+  // GET /file/bot<token>/<filePath>
+  app.get("/file/bot:token/*filePath", (req, res) => {
+    const filePath = (req.params.filePath ?? []).join("/")
+    const bytes = registeredFilesByPath.get(filePath)
+    if (!bytes) {
+      res.status(404).end()
+      return
+    }
+    res.setHeader("Content-Type", "application/octet-stream")
+    res.send(bytes)
+  })
+
+  // POST /bot<token>/sendDocument (multipart/form-data)
+  app.post("/bot:token/sendDocument", (req, res) => {
+    const chunks: Buffer[] = []
+    req.on("data", (chunk?: Buffer) => {
+      if (chunk) chunks.push(chunk)
+    })
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks)
+      const parsed = parseMultipartFormData(raw, req.headers["content-type"] ?? "")
+      const doc: SentDocument = {
+        chatId: parsed.fields["chat_id"] ?? "",
+        filename: parsed.file?.filename ?? "document",
+        ...(parsed.file?.contentType ? { contentType: parsed.file.contentType } : {}),
+        ...(parsed.fields["caption"] ? { caption: parsed.fields["caption"] } : {}),
+        bytes: parsed.file?.bytes ?? Buffer.alloc(0),
+        fields: parsed.fields,
       }
-      const sent: SentMessage = { chatId: chat_id, text, params: rest }
-      sentMessages.push(sent)
-
-      // Resolve any waiters
-      const resolver = sendResolvers.shift()
-      if (resolver) resolver(sent)
-
+      sentDocuments.push(doc)
+      const resolver = docResolvers.shift()
+      if (resolver) resolver(doc)
       res.json({
         ok: true,
         result: {
           message_id: Date.now(),
           from: BOT_INFO,
-          chat: { id: chat_id, type: "private" },
+          chat: { id: doc.chatId, type: "private" },
           date: Math.floor(Date.now() / 1000),
-          text,
-        },
-      })
-    }
-  )
-
-  // GET /bot<token>/getFile?file_id=...
-  app.get(
-    "/bot:token/getFile",
-    (
-      req: { query?: { file_id?: string } },
-      res: { status: (code: number) => { json: (d: unknown) => void }; json: (d: unknown) => void }
-    ) => {
-      const fileId = String(req.query?.file_id ?? "")
-      const found = registeredFilesById.get(fileId)
-      if (!found) {
-        res.status(400).json({ ok: false, description: "Bad Request: invalid file_id" })
-        return
-      }
-      res.json({
-        ok: true,
-        result: {
-          file_id: fileId,
-          file_size: found.bytes.byteLength,
-          file_path: found.filePath,
-        },
-      })
-    }
-  )
-
-  // GET /file/bot<token>/<filePath>
-  app.get(
-    "/file/bot:token/*filePath",
-    (
-      req: { params: { filePath?: string[] } },
-      res: {
-        status: (code: number) => { end: () => void }
-        setHeader: (k: string, v: string) => void
-        send: (b: Buffer) => void
-      }
-    ) => {
-      const filePath = (req.params.filePath ?? []).join("/")
-      const bytes = registeredFilesByPath.get(filePath)
-      if (!bytes) {
-        res.status(404).end()
-        return
-      }
-      res.setHeader("Content-Type", "application/octet-stream")
-      res.send(bytes)
-    }
-  )
-
-  // POST /bot<token>/sendDocument (multipart/form-data)
-  app.post(
-    "/bot:token/sendDocument",
-    (
-      req: {
-        headers: Record<string, string | undefined>
-        on: (event: string, cb: (chunk?: Buffer) => void) => void
-      },
-      res: { json: (d: unknown) => void }
-    ) => {
-      const chunks: Buffer[] = []
-      req.on("data", (chunk?: Buffer) => {
-        if (chunk) chunks.push(chunk)
-      })
-      req.on("end", () => {
-        const raw = Buffer.concat(chunks)
-        const parsed = parseMultipartFormData(raw, req.headers["content-type"] ?? "")
-        const doc: SentDocument = {
-          chatId: parsed.fields["chat_id"] ?? "",
-          filename: parsed.file?.filename ?? "document",
-          ...(parsed.file?.contentType ? { contentType: parsed.file.contentType } : {}),
-          ...(parsed.fields["caption"] ? { caption: parsed.fields["caption"] } : {}),
-          bytes: parsed.file?.bytes ?? Buffer.alloc(0),
-          fields: parsed.fields,
-        }
-        sentDocuments.push(doc)
-        const resolver = docResolvers.shift()
-        if (resolver) resolver(doc)
-        res.json({
-          ok: true,
-          result: {
-            message_id: Date.now(),
-            from: BOT_INFO,
-            chat: { id: doc.chatId, type: "private" },
-            date: Math.floor(Date.now() / 1000),
-            document: {
-              file_id: `sent-${Date.now()}`,
-              file_name: doc.filename,
-              mime_type: doc.contentType,
-              file_size: doc.bytes.byteLength,
-            },
+          document: {
+            file_id: `sent-${Date.now()}`,
+            file_name: doc.filename,
+            mime_type: doc.contentType,
+            file_size: doc.bytes.byteLength,
           },
-        })
+        },
       })
-    }
-  )
+    })
+  })
 
   return {
     async start(port: number): Promise<void> {
-      await new Promise<void>((resolve) => {
-        server = app.listen(port, () => {
-          _port = port
+      const listener = createServer(app)
+      await new Promise<void>((resolve, reject) => {
+        listener.once("error", reject)
+        listener.listen(port, "127.0.0.1", () => {
+          listener.off("error", reject)
           resolve()
         })
       })
+      const address = listener.address()
+      if (!address || typeof address === "string") throw new Error("Expected TCP loopback listener")
+      server = listener
+      _port = address.port
     },
 
     async stop(): Promise<void> {
-      if (!server) return
-      await new Promise<void>((resolve, reject) => {
-        server!.close((err) => (err ? reject(err) : resolve()))
-      })
+      const listener = server
+      if (!listener) return
       server = null
+      for (const reply of polls) reply()
+      for (const close of [...sendResolvers.splice(0), ...docResolvers.splice(0)]) close()
+      await closeHttpServer(listener)
     },
 
-    pushUpdate(update: TelegramUpdate): void {
-      updateQueue.push({ ...update, update_id: update.update_id ?? nextUpdateId++ })
+    pushUpdate(update: TelegramUpdate): number {
+      const id = update.update_id || nextUpdateId
+      nextUpdateId = Math.max(nextUpdateId, id + 1)
+      if (id < confirmedOffset) return id
+      updateQueue.push({ ...update, update_id: id })
+      polls.values().next().value?.()
+      return id
+    },
+
+    get confirmedOffset() {
+      return confirmedOffset
     },
 
     registerFile(fileId: string, filePath: string, bytes: Buffer): void {
@@ -339,40 +346,11 @@ export function createTelegramMockServer(): TelegramMockServer {
     },
 
     waitForSend(timeoutMs = 5_000): Promise<SentMessage> {
-      // Already have a sent message waiting
-      if (sentMessages.length > 0) {
-        return Promise.resolve(sentMessages[sentMessages.length - 1])
-      }
-      return new Promise<SentMessage>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const idx = sendResolvers.indexOf(resolve)
-          if (idx !== -1) sendResolvers.splice(idx, 1)
-          reject(new Error(`waitForSend timed out after ${timeoutMs} ms`))
-        }, timeoutMs)
-
-        sendResolvers.push((msg) => {
-          clearTimeout(timer)
-          resolve(msg)
-        })
-      })
+      return waitForCapture(sentMessages, sendResolvers, timeoutMs, "waitForSend")
     },
 
     waitForDocument(timeoutMs = 5_000): Promise<SentDocument> {
-      if (sentDocuments.length > 0) {
-        return Promise.resolve(sentDocuments[sentDocuments.length - 1])
-      }
-      return new Promise<SentDocument>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const idx = docResolvers.indexOf(resolve)
-          if (idx !== -1) docResolvers.splice(idx, 1)
-          reject(new Error(`waitForDocument timed out after ${timeoutMs} ms`))
-        }, timeoutMs)
-
-        docResolvers.push((doc) => {
-          clearTimeout(timer)
-          resolve(doc)
-        })
-      })
+      return waitForCapture(sentDocuments, docResolvers, timeoutMs, "waitForDocument")
     },
 
     get sentMessages() {

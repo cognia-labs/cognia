@@ -83,6 +83,20 @@ async function run(command, args, env = process.env, onLine) {
   })
   if (code !== 0) throw new Error(`${command} exited ${code}`)
 }
+export function nativeBuildJobs(env = process.env) {
+  return env.CARGO_BUILD_JOBS ?? (env.CI ? "2" : "1")
+}
+
+export function nativeTestEnvironment({ browser, tauri, verificationUi }, parent = process.env) {
+  return {
+    ...parent,
+    ...(browser ? { PWDEBUG: "0", PLAYWRIGHT_HTML_OPEN: "never" } : {}),
+    COGNIA_IM_NATIVE: "1",
+    COGNIA_IM_TAURI: tauri ? "1" : "0",
+    COGNIA_IM_BROWSER_SUITE: verificationUi ? "matrix-verification-ui" : "matrix-browser",
+  }
+}
+
 export async function nativeMain({ browser = false, tauri = false, verificationUi = false } = {}) {
   if (verificationUi && !browser) throw new Error("--verification-ui requires --browser")
   const suite = browser
@@ -107,7 +121,7 @@ export async function nativeMain({ browser = false, tauri = false, verificationU
       "--features",
       tauri ? "native-test-fixture,tauri-host" : "native-test-fixture",
       "-j",
-      "2",
+      nativeBuildJobs(),
       "--message-format=json-render-diagnostics",
     ],
     process.env,
@@ -171,10 +185,7 @@ export async function nativeMain({ browser = false, tauri = false, verificationU
             : "cli/src/(serve/connector-(native|matrix-native|matrix-media-native|matrix-sync-native|matrix-backup-native|matrix-cross-signing-native|matrix-verification-native|ws\\.loopback|wechat\\.loopback)|test-support/connector-native)\\.test\\.ts$",
         ],
     {
-      ...process.env,
-      COGNIA_IM_NATIVE: "1",
-      COGNIA_IM_TAURI: tauri ? "1" : "0",
-      COGNIA_IM_BROWSER_SUITE: verificationUi ? "matrix-verification-ui" : "matrix-browser",
+      ...nativeTestEnvironment({ browser, tauri, verificationUi }),
       COGNIA_IM_NATIVE_BINARY: binary,
       COGNIA_IM_NATIVE_DIGEST: binaryDigest,
       COGNIA_IM_NATIVE_SOURCE: before,

@@ -5,19 +5,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — action.mcp.invokeTool — editor persistence", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded mcp invoke renders + serverId + tool + args fields render; node survives reload", async ({
     page,
@@ -28,6 +25,9 @@ test.describe("workflow node — action.mcp.invokeTool — editor persistence", 
     await expect(page.locator("#ins-serverId, [data-field=serverId]").first()).toBeVisible()
     await expect(page.locator("#ins-toolName, [data-field=toolName]").first()).toBeVisible()
     await expect(page.locator("#ins-argsJson, [data-field=argsJson]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "action.mcp.invokeTool")
+    await expectNodeEditSurvivesReload(page, wfId, "action.mcp.invokeTool", {
+      fields: { argsJson: '{"query":"saved search"}' },
+      params: { args: { query: "saved search" } },
+    })
   })
 })

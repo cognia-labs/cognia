@@ -3,14 +3,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
 
 test.describe("workflow editor — alignment overlay", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("dragging a node toward another triggers vertical / horizontal guides", async ({ page }) => {
     await seedAndOpenWorkflow(page, "multi-step")
@@ -22,21 +19,28 @@ test.describe("workflow editor — alignment overlay", () => {
     await expect(sidebar).toHaveAttribute("aria-pressed", "false")
 
     const target = page.getByTestId("wf-node-ai.prompt").first()
-    const targetBox = await target.boundingBox()
-    if (!targetBox) test.fail(true, "could not read target node bounding box")
-
-    // Use the mouse API to drag the data.transform node into vertical alignment.
     const handle = page.getByTestId("wf-node-data.transform").first()
+    await expect(target).toBeVisible()
+    await handle.click({ trial: true })
+    const targetBox = await target.boundingBox()
     const hBox = await handle.boundingBox()
-    if (!hBox || !targetBox) return
+    if (!targetBox || !hBox) throw new Error("Both workflow nodes must have measurable bounds")
 
+    const overlay = page.getByTestId("alignment-overlay")
+    await expect(overlay).toHaveCount(0)
     await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2)
     await page.mouse.down()
-    await page.mouse.move(targetBox.x + targetBox.width / 2 + 2, hBox.y + 1, { steps: 12 })
-    // A guide is a straight SVG line, a box without a width or a height, so
-    // the overlay is what counts as visible.
-    await expect(page.getByTestId("alignment-overlay")).toBeVisible({ timeout: 5_000 })
-    await expect(page.getByTestId(/^alignment-guide-/)).not.toHaveCount(0)
-    await page.mouse.up()
+    try {
+      // React Flow sets the grab offset on the first move past its drag threshold.
+      await page.mouse.move(hBox.x + hBox.width / 2 - 3, hBox.y + hBox.height / 2)
+      await page.mouse.move(targetBox.x + targetBox.width / 2, hBox.y + hBox.height, { steps: 12 })
+      await expect(overlay).toBeVisible()
+      await expect(overlay.getByTestId(/^alignment-guide-v-/)).not.toHaveCount(0)
+      await page.mouse.move(hBox.x, targetBox.y, { steps: 12 })
+      await expect(overlay.getByTestId(/^alignment-guide-h-/)).not.toHaveCount(0)
+    } finally {
+      await page.mouse.up()
+    }
+    await expect(overlay).toHaveCount(0)
   })
 })

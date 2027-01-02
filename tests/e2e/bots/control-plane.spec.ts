@@ -2,8 +2,8 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import { ensureAppMounted, resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
-import { createOwnerPairPayload } from "../mobile/companion-fixture"
+import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
+import { createOwnerPairPayload, serveCompanionEvents } from "../mobile/companion-fixture"
 import { createMockCompanionServer, type MockCompanionServer } from "../mobile/mock-v2-server"
 
 test.use({ serviceWorkers: "block" })
@@ -84,7 +84,7 @@ async function bootBotConsole(page: Page, supportsAutomation = true) {
     else update()
   }
   await page.goto("/")
-  await resetCogniaDb(page)
+  await ensureAppMounted(page)
   server.reset()
   await page.route(`${server.baseUrl}/api/_rpc/**`, async (route) => {
     const request = route.request()
@@ -163,20 +163,7 @@ async function bootBotConsole(page: Page, supportsAutomation = true) {
     }
     return route.continue()
   })
-  await page.routeWebSocket(/\/ws\/events(?:\?|$)/, async (socket) => {
-    const ticket = new URL(socket.url()).searchParams.get("ticket")
-    const redeemed = await page.request.post(`${server.baseUrl}/__control/redeem-ticket`, {
-      data: { ticket, path: "/ws/events", audience: "events" },
-    })
-    expect(redeemed.ok()).toBe(true)
-    socket.onMessage((raw) => {
-      const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
-      if (frame.type === "subscribe") {
-        socket.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
-        socket.send(JSON.stringify({ type: "stream_ready", cursor: 0 }))
-      }
-    })
-  })
+  await serveCompanionEvents(page, server.baseUrl)
   await page.evaluate(async (invitation) => {
     if (!window.__cogniaE2ECompanion) throw new Error("Companion fixture bridge unavailable")
     await window.__cogniaE2ECompanion.pair(invitation)

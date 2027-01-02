@@ -1,8 +1,9 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
+import { ensureAppMounted, readDexieRow } from "../helpers/db-reset"
 
 test.describe("performance — progressive diagnostic workspace", () => {
   test("keeps Renderer and captures available without a selected host", async ({ page }) => {
-    await page.goto("/performance", { waitUntil: "domcontentloaded" })
+    await ensureAppMounted(page, { entry: "/performance", onboarding: "completed" })
 
     await expect(page.getByTestId("performance-dashboard")).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("tab", { name: "Overview" })).toBeVisible()
@@ -26,45 +27,81 @@ test.describe("performance — progressive diagnostic workspace", () => {
   })
 
   test("deep-links to a tab and section", async ({ page }) => {
-    await page.goto("/performance?tab=resources&resource=managed", {
-      waitUntil: "domcontentloaded",
+    await ensureAppMounted(page, {
+      entry: "/performance?tab=resources&resource=managed",
+      onboarding: "completed",
     })
     await expect(page.getByTestId("perf-host-unavailable-managed")).toBeVisible({ timeout: 30_000 })
   })
 
-  test("releases live Renderer demand after leaving the workspace", async ({ page }) => {
-    await page.goto("/performance", { waitUntil: "domcontentloaded" })
-    await expect(page.getByTestId("performance-dashboard")).toBeVisible({ timeout: 30_000 })
-
-    const activeBefore = await page.evaluate(() => {
-      const collector = (
-        window as typeof window & {
-          __COGNIA_PERF_DOCUMENT_ID__?: string
-        }
-      ).__COGNIA_PERF_DOCUMENT_ID__
-      return Boolean(collector)
+  test("releases live Renderer demand when navigating to logs in the same document", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const active = new Set<PerformanceObserver>()
+      const { observe, disconnect } = PerformanceObserver.prototype
+      PerformanceObserver.prototype.observe = function (options) {
+        observe.call(this, options)
+        if (options?.entryTypes?.includes("measure")) active.add(this)
+      }
+      PerformanceObserver.prototype.disconnect = function () {
+        active.delete(this)
+        disconnect.call(this)
+      }
+      Object.defineProperty(window, "__e2eMeasureObservers", { get: () => active.size })
     })
-    expect(activeBefore).toBe(true)
+    await ensureAppMounted(page, { entry: "/performance?tab=diagnose", onboarding: "completed" })
+    const logs = page.getByTestId("perf-diagnose-logs")
+    await expect(logs).toBeVisible()
+    const sample = () =>
+      page.evaluate(() => {
+        const current = window as Window & {
+          __COGNIA_PERF_DOCUMENT_ID__?: string
+          __e2eMeasureObservers?: number
+        }
+        return { id: current.__COGNIA_PERF_DOCUMENT_ID__, observers: current.__e2eMeasureObservers }
+      })
+    await expect.poll(sample).toEqual({ id: expect.any(String), observers: 1 })
+    const { id } = await sample()
+    await logs.click()
+    await expect(page.getByTestId("logs-page-header")).toBeVisible()
+    await expect.poll(sample).toEqual({ id, observers: 0 })
+    await page.goBack()
+    await expect(logs).toBeVisible()
+    await expect.poll(sample).toEqual({ id, observers: 1 })
+  })
 
-    await page.goto("/settings", { waitUntil: "domcontentloaded" })
-    await expect(page).toHaveURL(/\/settings/)
-    // No performance frame event is produced merely by navigating around; an
-    // explicit capture would instead stay owned by the authenticated shell.
-    const frameCount = await page.evaluate(
-      () =>
-        performance
-          .getEntriesByType("measure")
-          .filter((entry) => entry.name.startsWith("cognia:perf")).length
-    )
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            performance
-              .getEntriesByType("measure")
-              .filter((entry) => entry.name.startsWith("cognia:perf")).length
-        )
-      )
-      .toBe(frameCount)
+  test("records, reopens and removes a local Renderer capture with samples", async ({ page }) => {
+    await ensureAppMounted(page, { entry: "/performance?tab=captures", onboarding: "completed" })
+    await page.getByTestId("perf-capture-start").click()
+    await expect(page.getByTestId("perf-capture-elapsed")).toHaveText(/Elapsed [1-9]\d*s/)
+    await page.getByTestId("perf-capture-stop").click()
+    const entry = page.getByTestId("perf-capture-library").getByRole("listitem")
+    await expect(entry).toContainText("Ready")
+    await expect(entry).toContainText(/\b[1-9]\d* frames?\b/)
+    const capture = await entry.getAttribute("data-testid")
+    expect(capture).toMatch(/^perf-capture-.+/)
+    const captureId = capture!.slice("perf-capture-".length)
+    const storedId = () =>
+      readDexieRow<string>(page, { table: "performanceCaptures", key: captureId, keyOnly: true })
+    await expect.poll(storedId).toBe(captureId)
+
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(entry).toHaveAttribute("data-testid", capture!)
+    await expect(entry).toContainText("Ready")
+    await entry.getByTestId(/^perf-capture-delete-/).click()
+    const dialog = page.getByRole("alertdialog")
+    await dialog.getByTestId("perf-capture-delete-confirm").click()
+    // The modal hides list items from role queries until the transaction settles.
+    await expect(dialog).toBeHidden()
+    await expect.poll(storedId).toBeUndefined()
+    const empty = page.getByText("No captures are stored for this target.", { exact: true })
+    await expect(empty).toBeVisible()
+    await expect(entry).toHaveCount(0)
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(page.getByTestId("perf-capture-start")).toBeEnabled()
+    await expect(empty).toBeVisible()
+    await expect(storedId()).resolves.toBeUndefined()
+    await expect(entry).toHaveCount(0)
   })
 })

@@ -15,7 +15,7 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import { ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
 
 const USER = "demo-user"
 const ASSISTANT = "demo-assistant"
@@ -156,11 +156,7 @@ const SCRIPT = {
 }
 
 async function openStagedSession(page: Page): Promise<{ sessionId: string; stageCount: number }> {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/", { waitUntil: "domcontentloaded" })
-  await waitForTestGlobals(page, 30_000)
+  await ensureAppMounted(page, { onboarding: "completed" })
   await setCogniaSettings(page, {
     onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-30T00:00:00.000Z" },
   })
@@ -201,10 +197,16 @@ async function advance(page: Page, sessionId: string) {
 }
 
 async function advanceTo(page: Page, sessionId: string, index: number) {
-  for (;;) {
+  let previous = -1
+  for (let attempt = 0; attempt < SCRIPT.stages.length; attempt++) {
     const step = await advance(page, sessionId)
-    if (step.index >= index || step.done) return step
+    expect(step.index, "the staged conversation must make progress").toBeGreaterThan(previous)
+    if (step.index === index) return step
+    expect(step.index).toBeLessThan(index)
+    expect(step.done, `conversation ended before stage ${index}`).toBe(false)
+    previous = step.index
   }
+  throw new Error(`Stage ${index} was never reached`)
 }
 
 test.describe("web — staged conversation seam", () => {

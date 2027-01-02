@@ -5,20 +5,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
+  expectNodeEditSurvivesReload,
   openNodeInspector,
-  reopenAndAssertNode,
-  saveWorkflow,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — retrieval.search — editor persistence", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded twin search renders query, domains and twin fields; node survives reload", async ({
     page,
@@ -34,7 +30,11 @@ test.describe("workflow node — retrieval.search — editor persistence", () =>
     await expect(page.locator("[data-field=knowledgeBaseIds]")).toHaveCount(0)
     await page.getByTestId("rs-domain-kb").click()
     await expect(page.locator("[data-field=knowledgeBaseIds]").first()).toBeVisible()
-    await saveWorkflow(page)
-    await reopenAndAssertNode(page, wfId, { kind: "retrieval.search" })
+    await expectNodeEditSurvivesReload(page, wfId, "retrieval.search", {
+      params: { domains: ["kb", "twin"] },
+    })
+    await expect(page.getByTestId("rs-domain-kb")).toBeChecked()
+    await expect(page.getByTestId("rs-domain-twin")).toBeChecked()
+    await expect(page.locator("[data-field=knowledgeBaseIds]")).toBeVisible()
   })
 })

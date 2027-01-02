@@ -7,15 +7,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
 import { seedRawWorkflow } from "../helpers/seed-workflow"
-import { readRuns } from "../helpers/workflow-spec-helpers"
+import { prepareWorkflowPage, readRuns } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — cycle validation", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("workflow with a cycle surfaces inspector + node error badges", async ({ page }) => {
     const id = await seedRawWorkflow(page, {

@@ -35,6 +35,30 @@ test("normalization orders events and removes volatile host, time and id fields"
   assert.equal(ledgerDiff(desktop, web), "Ledger projections agree")
 })
 
+test("paired summaries require Host admission identity and remain separately countable", () => {
+  const paired = { ...run("paired:request-1", 2), sourceId: "work:paired:request-1", events: [] }
+  const renderer = run("run:client", 1)
+  const rows = normalizeLedger([paired, renderer, paired])
+  assert.deepEqual(
+    rows.map((row) => row.source),
+    ["direct-chat", "paired-chat", "paired-chat"]
+  )
+  assert.deepEqual(rows[1], {
+    kind: "agent-turn",
+    source: "paired-chat",
+    status: "succeeded",
+    events: [],
+    toolCalls: [],
+  })
+  for (const row of [
+    { ...paired, sourceId: "work:paired:another" },
+    { ...paired, id: "run:client", sourceId: "work:run:client" },
+    { ...paired, kind: "workflow" },
+  ]) {
+    assert.notEqual(normalizeLedger([row])[0].source, "paired-chat")
+  }
+})
+
 test("failures, unfinished tools, duplicate runs and event ordering remain observable", () => {
   const success = normalizeLedger([run("one", 1)])
   const failed = run("two", 2)

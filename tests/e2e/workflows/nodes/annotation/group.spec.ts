@@ -3,19 +3,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectNodeEditSurvivesReload,
   openNodeInspector,
+  prepareWorkflowLibrary,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — annotation.group", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded group renders + title + color + dimensions fields render; node survives reload", async ({
     page,
@@ -26,6 +23,8 @@ test.describe("workflow node — annotation.group", () => {
     await expect(page.locator("#ins-title, [data-field=title]").first()).toBeVisible()
     await expect(page.locator("#ins-width, [data-field=width]").first()).toBeVisible()
     await expect(page.locator("#ins-height, [data-field=height]").first()).toBeVisible()
-    await expectNodeEditSurvivesReload(page, wfId, "annotation.group")
+    await expectNodeEditSurvivesReload(page, wfId, "annotation.group", {
+      fields: { title: "Review", width: 400, height: 240 },
+    })
   })
 })

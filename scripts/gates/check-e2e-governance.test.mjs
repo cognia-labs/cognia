@@ -33,6 +33,28 @@ test("auditSource flags trust-eroding Playwright patterns but ignores comments",
   )
 })
 
+test("a missing drag target cannot turn the test into an expected failure or a silent pass", () => {
+  const findings = auditSource(`
+    test("drag", async ({ page }) => {
+      const target = await page.getByRole("button").boundingBox()
+      if (!target) test.fail(true, "no box")
+      if (!target) return
+    })
+    test("branch", async ({ page }) => {
+      page.on("response", (response) => { if (!response.ok()) return })
+      if (await page.getByRole("heading").isVisible()) {
+        await expect(page.getByRole("button")).toBeDisabled()
+        return
+      }
+      await expect(page.getByRole("alert")).toBeVisible()
+    })
+  `)
+  assert.deepEqual(
+    findings.map((finding) => finding.rule),
+    ["silent-return", "expected-failure"]
+  )
+})
+
 test("browser specs must use the shared diagnostic fixture", () => {
   assert.deepEqual(
     auditSource(
@@ -132,6 +154,7 @@ test("structural trust rules can never be exempted", () => {
     "focused-test",
     "vacuous-assertion",
     "conditional-locator-guard",
+    "silent-return",
     "direct-playwright-import",
   ]) {
     const result = evaluateFindings(

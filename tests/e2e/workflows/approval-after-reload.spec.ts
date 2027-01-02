@@ -7,9 +7,8 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
 import { seedRawWorkflow } from "../helpers/seed-workflow"
-import { readRuns, triggerRun } from "../helpers/workflow-spec-helpers"
+import { prepareWorkflowPage, readRuns, triggerRun } from "../helpers/workflow-spec-helpers"
 
 const node = (id: string, type: string, y: number, params: Record<string, unknown> = {}) => ({
   id,
@@ -28,11 +27,13 @@ async function startRunThatAsks(page: Page): Promise<{ workflowId: string; runId
       node("before", "flow.set", 140, { variable: "before", value: "done" }),
       node("gate", "action.approval.request", 280, { title: "Go on?" }),
       node("after", "flow.set", 420, { variable: "after", value: "done" }),
+      node("refused", "flow.set", 560, { variable: "refused", value: "done" }),
     ],
     edges: [
       { id: "e1", source: "start", target: "before" },
       { id: "e2", source: "before", target: "gate" },
       { id: "e3", source: "gate", target: "after", sourceHandle: "approved" },
+      { id: "e4", source: "gate", target: "refused", sourceHandle: "rejected" },
     ],
   })
   await page.goto(`/workflows/editor?id=${workflowId}`)
@@ -54,33 +55,59 @@ async function approve(page: Page, runId: string): Promise<void> {
   await expect(page.getByText("Approval recorded")).toBeVisible()
 }
 
-/** The run ended, and each step was started and completed one time only. */
-async function expectFinishedOnce(page: Page, workflowId: string): Promise<void> {
+async function expectFinishedOnce(
+  page: Page,
+  workflowId: string,
+  runId: string,
+  decision: "approved" | "rejected" = "approved"
+): Promise<void> {
   await expect
-    .poll(async () => (await readRuns(page, workflowId)).map((run) => run.status))
-    .toEqual(["succeeded"])
+    .poll(async () =>
+      (await readRuns(page, workflowId)).map((run) => ({
+        id: run.id,
+        status: run.status,
+        completions: run.events.filter((event) => event.type === "run_completed").length,
+      }))
+    )
+    .toEqual([{ id: runId, status: "succeeded", completions: 1 }])
   const [run] = await readRuns(page, workflowId)
-  for (const stepId of ["before", "after"]) {
+  const chosen = decision === "approved" ? "after" : "refused"
+  const skipped = decision === "approved" ? "refused" : "after"
+  const gate = run.events.filter(
+    (event) => event.stepId === "gate" && event.type === "step_completed"
+  )
+  expect(gate).toMatchObject([
+    { payload: { output: { decision, approvalId: `apr_${runId}_gate` } } },
+  ])
+  expect(
+    run.events.filter((event) => event.stepId === skipped && event.type === "step_started")
+  ).toHaveLength(0)
+  for (const stepId of ["before", chosen]) {
     for (const type of ["step_started", "step_completed"]) {
       const count = run.events.filter((e) => e.stepId === stepId && e.type === type).length
       expect(count, `${type} of ${stepId}`).toBe(1)
     }
   }
-  expect(run.events.filter((e) => e.type === "run_completed")).toHaveLength(1)
 }
 
 test.describe("approving a run whose tab is gone", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
-  test("continues it after a reload", async ({ page }) => {
+  test("@critical continues it after a reload", async ({ page }) => {
     const { workflowId, runId } = await startRunThatAsks(page)
     await page.reload()
     await page.goto("/workflows/approvals")
     await approve(page, runId)
-    await expectFinishedOnce(page, workflowId)
+    await expectFinishedOnce(page, workflowId, runId)
+  })
+
+  test("@critical a rejection after reload runs only the rejected branch", async ({ page }) => {
+    const { workflowId, runId } = await startRunThatAsks(page)
+    await page.reload()
+    await page.goto("/workflows/approvals")
+    await page.getByTestId(`approval-reject-apr_${runId}_gate`).click()
+    await expect(page.getByText("Rejection recorded")).toBeVisible()
+    await expectFinishedOnce(page, workflowId, runId, "rejected")
   })
 
   test("continues it in a tab that was open already when its own tab closed", async ({
@@ -94,7 +121,7 @@ test.describe("approving a run whose tab is gone", () => {
     const { workflowId, runId } = await startRunThatAsks(page)
     await page.close()
     await approve(other, runId)
-    await expectFinishedOnce(other, workflowId)
+    await expectFinishedOnce(other, workflowId, runId)
   })
 
   test("leaves it to its own tab while that is open", async ({ context, page }) => {
@@ -102,7 +129,7 @@ test.describe("approving a run whose tab is gone", () => {
     const other = await context.newPage()
     await other.goto("/workflows/approvals")
     await approve(other, runId)
-    await expectFinishedOnce(page, workflowId)
+    await expectFinishedOnce(page, workflowId, runId)
     const [run] = await readRuns(page, workflowId)
     // A takeover would have been logged as a resumed attempt.
     expect(JSON.stringify(run.events)).not.toContain("Workflow run resumed")

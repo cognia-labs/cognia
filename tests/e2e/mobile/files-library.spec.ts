@@ -6,8 +6,9 @@
  */
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
-import { bootstrapCogniaMobile } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile, waitForTestGlobals } from "../helpers/db-reset"
+import { uploadLibraryFiles } from "../helpers/files-library"
+import { touchTargetSize } from "../helpers/gestures"
 
 const NOTES = { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Notes\n") }
 const BUDGET = { name: "budget.csv", mimeType: "text/csv", buffer: Buffer.from("item,cost\n") }
@@ -33,32 +34,28 @@ async function openPlace(page: Page, testId: string) {
 }
 
 test.describe("mobile — files", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await bootstrapCogniaMobile(page, "standalone", {
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-10-10T00:00:00.000Z",
-      },
-    })
-  })
-
-  test("manages the phone's own library: upload, select, favorite, trash and restore", async ({
+  test("@critical manages the phone's own library: upload, select, favorite, trash and restore", async ({
     page,
   }) => {
     test.setTimeout(120_000)
-    await page.goto("/files")
+    await bootstrapStandaloneMobile(page, undefined, "/files")
     await expect(page.getByTestId("files-mobile")).toBeVisible({ timeout: 20_000 })
 
-    await page.getByTestId("files-upload-input").setInputFiles([NOTES, BUDGET])
+    await uploadLibraryFiles(page, [NOTES, BUDGET])
     await expect(page.getByText("Uploaded 2 files.", { exact: true })).toBeVisible()
+    await page.reload()
+    await waitForTestGlobals(page, 30_000, true)
+    await expect(page.getByTestId("files-mobile")).toBeVisible()
     await expect(row(page, "notes.md")).toBeVisible()
     await expect(row(page, "budget.csv")).toBeVisible()
     // Rows are touch targets.
-    const box = await row(page, "notes.md").boundingBox()
-    expect(box!.height).toBeGreaterThanOrEqual(44)
+    const box = await row(page, "notes.md").evaluate(touchTargetSize)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    await row(page, "notes.md").tap()
+    const preview = page.getByTestId("files-mobile-preview")
+    await expect(preview.getByRole("heading", { name: "Notes", exact: true })).toBeVisible()
+    await preview.getByTestId("files-preview-close").tap()
+    await expect(preview).toBeHidden()
 
     // Selection mode: tap rows to pick them, act from the bottom bar.
     await page.getByTestId("files-mobile-select").click()
@@ -82,6 +79,11 @@ test.describe("mobile — files", () => {
     const workspace = sheet.getByTestId("files-place-group-workspace")
     await expect(workspace).toHaveAttribute("aria-disabled", "true")
     await expect(workspace).toHaveAttribute("data-held-back", "no-fs-backend")
+    const signIn = sheet
+      .getByTestId("team-files-places-signed-out")
+      .getByRole("button", { name: "Sign in" })
+    await expect(signIn).toBeVisible()
+    expect((await signIn.evaluate(touchTargetSize)).height).toBeGreaterThanOrEqual(44)
     await sheet.getByTestId("files-place-group-uploads").click()
     await expect(sheet).toBeHidden()
     await expect(page.getByTestId("files-mobile-places")).toContainText("Uploads")
@@ -105,5 +107,9 @@ test.describe("mobile — files", () => {
     await openPlace(page, "files-place-all")
     await expect(row(page, "budget.csv")).toBeVisible()
     await expect(row(page, "notes.md")).toBeVisible()
+    await page.getByTestId("files-mobile-places").click()
+    await signIn.tap()
+    await expect(page).toHaveURL(/\/me\/cloud-account\/?$/)
+    await expect(page.getByTestId("mobile-cloud-account-page")).toBeVisible()
   })
 })

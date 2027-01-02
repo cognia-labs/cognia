@@ -149,24 +149,20 @@ async function installFleetDesktop(page: Page): Promise<{
   }
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("mobile — Agent Fleet control", () => {
   test("triages a snapshot, responds, replies, focuses, and receives a live update", { annotation: { type: "playground-case", description: "mobile-fleet.triage-and-reply" } }, async ({
     page,
   }) => {
     const desktop = await installFleetDesktop(page)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-fleet"
-    )
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
-
-    await page.goto("/fleet", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", {}, "/fleet")
     await expect(page.getByTestId("mobile-fleet-screen")).toBeVisible()
     await expect(page.getByTestId("mobile-fleet-summary")).toContainText("2")
 

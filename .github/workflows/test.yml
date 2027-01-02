@@ -657,9 +657,9 @@ jobs:
   mobile-android-build:
     needs: jest-plan
     if: fromJSON(needs.jest-plan.outputs.impacts).mobile
-    name: Android native build
+    name: Android native build and emulator checks
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
 
     permissions:
       contents: read
@@ -712,13 +712,13 @@ jobs:
           NEXT_PUBLIC_E2E: "1"
           NEXT_PUBLIC_GIT_COMMIT: ${{ github.sha }}
         run: pnpm mobile:sync:android
-      - name: Compile the Android debug application
+      - name: Compile the Android application and instrumentation tests
         working-directory: mobile/android
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug :app:assembleDebugAndroidTest
       # Keep the exact mobile export produced by the sync step. The general
       # Playwright shards exercise a different, shared web/desktop export.
       - name: Install mobile browser dependencies
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
       - name: Verify navigation and sharing in the mobile export
         env:
           PLAYWRIGHT_STATIC: "1"
@@ -737,11 +737,24 @@ jobs:
         run: >-
           pnpm exec playwright test --project=mobile-pixel-7 --workers=1 --retries=0
           --reporter=list tests/e2e/mobile/chat-render-perf.spec.ts
+      - name: Verify Android onboarding, share intents and saved drafts on an isolated Pixel
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 20
+        working-directory: mobile/android
+        run: |
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          sdkmanager --install "emulator" "system-images;android-35;default;x86_64"
+          ./gradlew :app:pixel7Api35DebugAndroidTest \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          node ../../scripts/e2e/android-results.mjs app/build/outputs/androidTest-results/managedDevice/debug/pixel7Api35
 
   mobile-ios-build:
     needs: jest-plan
-    name: iOS native build (nightly)
-    runs-on: macos-14
+    name: iOS native build and simulator checks
+    runs-on: macos-26
     timeout-minutes: 90
     if: fromJSON(needs.jest-plan.outputs.impacts).mobile && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
@@ -779,7 +792,7 @@ jobs:
         run: pnpm install --frozen-lockfile --prefer-offline
       - name: Build and sync the iOS shell
         run: pnpm mobile:sync:ios
-      - name: Compile the iOS simulator application
+      - name: Compile the iOS simulator application and UI tests
         run: >-
           xcodebuild
           -workspace mobile/ios/App/App.xcworkspace
@@ -787,8 +800,13 @@ jobs:
           -configuration Debug
           -sdk iphonesimulator
           -destination 'generic/platform=iOS Simulator'
-          CODE_SIGNING_ALLOWED=NO
-          build
+          -derivedDataPath .cache/ios-ui
+          ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES
+          CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+          build-for-testing
+      - name: Exercise first launch and draft recovery on a universal iOS runtime
+        timeout-minutes: 25
+        run: node scripts/e2e/ios-simulator.mjs .cache/ios-ui --allow-build-only
 
   deepseek-runtime:
     needs: jest-plan
@@ -1103,7 +1121,7 @@ jobs:
       - name: Write E2E build stamp
         run: >-
           node scripts/ci/report/playground-manifest.mjs build-stamp
-          --out out/.playground-build-stamp.json
+          --out out/playground-build-stamp.json
           --tested-sha "$(git rev-parse HEAD)"
           --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --run-id "${{ github.run_id }}"
@@ -1167,13 +1185,11 @@ jobs:
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-playwright-
+          key: ${{ runner.os }}-${{ runner.arch }}-playwright-shell-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install Playwright browsers
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps --only-shell chromium
 
       - name: Install Playwright system deps (cached browsers)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
@@ -1228,7 +1244,7 @@ jobs:
           --project "${{ matrix.project }}"
           --shard "${{ matrix.shard }}"
           --total-shards 2
-          --build-stamp out/.playground-build-stamp.json
+          --build-stamp out/playground-build-stamp.json
           --tested-sha "$(git rev-parse HEAD)"
           --pr-head-sha "${{ github.event.pull_request.head.sha || github.sha }}"
           --selection-mode "${{ github.event_name == 'pull_request' && 'pr-gate' || 'full' }}"
@@ -1447,8 +1463,8 @@ jobs:
           overwrite: true
 
   e2e-ios-weekly:
-    name: E2E iOS (Weekly)
-    runs-on: macos-14
+    name: E2E iPhone WebKit (Weekly)
+    runs-on: macos-26
     needs: build-e2e
     timeout-minutes: 45
     # Run on schedule + manual dispatch; the workflow_call parent decides
@@ -1482,8 +1498,8 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Install Playwright (chromium + webkit)
-        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Install Playwright WebKit
+        run: pnpm exec playwright install --with-deps webkit
       - name: Download E2E static export
         uses: actions/download-artifact@v8
         with:
@@ -1570,7 +1586,7 @@ jobs:
     timeout-minutes: 120
     # Runs nightly (schedule) and on manual dispatch. Avoids paying the cargo
     # build cost on every PR.
-    if: fromJSON(needs.jest-plan.outputs.impacts).rust && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: fromJSON(needs.jest-plan.outputs.impacts).desktopE2e && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
     permissions:
       contents: read
@@ -1580,6 +1596,7 @@ jobs:
     # compiled into the bundle — not just at Playwright run time.
     env:
       NEXT_PUBLIC_E2E: "1"
+      PLAYWRIGHT_TAURI_ALLOW_WINDOW: "1"
 
     steps:
       - name: Checkout code
@@ -1626,14 +1643,13 @@ jobs:
       # over the Chrome DevTools Protocol and never spawns tauri-driver.
       - name: Build Tauri debug binary
         run: pnpm tauri build --debug --no-bundle
-      - name: Install Playwright chromium
-        run: pnpm exec playwright install --with-deps chromium
       - name: Run Playwright tauri project
         run: pnpm exec playwright test --project=tauri tests/e2e/tauri/
         env:
           CI: "true"
           NEXT_PUBLIC_E2E: "1"
           PLAYWRIGHT_TAURI: "1"
+          PLAYWRIGHT_NO_SERVER: "1"
           # PLAYWRIGHT_TAURI_BIN deliberately unset: the launcher's default
           # (target/debug/cognia-next.exe) must stay exercised by CI, or a
           # wrong default silently rots (it shipped broken for two months

@@ -24,11 +24,9 @@
  *                       that shrinks the work must not pass the same bar.
  *                       `CHAT_PERF_TIER=custom` takes every size from the
  *                       environment and has no minimum and no bar.
- *   - `jsHeapUsedBytes` the headline number. Chat images are base64 `data:`
- *                       URLs inlined into `messages.parts`, so the same bytes
- *                       live in the Dexie row, the Zustand store and the DOM
- *                       attribute at once — virtualization unmounts the DOM
- *                       but cannot reclaim the strings.
+ *   - `jsHeapUsedBytes` measures JS heap where supported. The workload counts
+ *                       input data URLs before persistence moves the images
+ *                       to the media store. Decoded pixels can live off heap.
  *   - `longTasks`       main-thread blocks >50ms during load and scroll: the
  *                       thing a user feels as jank. `{ supported: false }`
  *                       where the engine has no long-task entries, never 0.
@@ -68,7 +66,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 
-import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
+import { expect, test, type Page, type Route } from "@/tests/e2e/fixtures/test"
 import {
   CHAT_PERF_FIXTURE_VERSION,
   STREAMING_REPLY_ENDING,
@@ -86,6 +84,9 @@ import {
 } from "@/lib/dev/chat-perf-phases"
 import { bootstrapCogniaMobile, waitForPluginRuntimeReady } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
+import { openChatImage } from "../helpers/reopen-conversation"
+
+test.use({ trace: "off", video: "off" })
 
 /** The message list's scroll container. */
 const LOG = '[role="log"]'
@@ -116,8 +117,7 @@ function datasetOf(tier: ResolvedChatPerfTier) {
 
 /** Long tasks as recorded, or why there are none to read. */
 type LongTaskSummary =
-  | { supported: true; count: number; totalMs: number; worstMs: number }
-  | { supported: false }
+  { supported: true; count: number; totalMs: number; worstMs: number } | { supported: false }
 
 function summarizeLongTasks(tasks: readonly LongTask[] | null): LongTaskSummary {
   if (tasks === null) return { supported: false }
@@ -256,15 +256,15 @@ async function readBoundaryCommits(
 }
 
 /** JS heap in bytes via CDP. Chromium-only; null elsewhere. */
-async function readJsHeap(page: Page): Promise<number | null> {
+async function readJsHeap(page: Page, browserName: string): Promise<number | null> {
+  if (browserName !== "chromium") return null
+  const cdp = await page.context().newCDPSession(page)
   try {
-    const cdp = await page.context().newCDPSession(page)
     await cdp.send("Performance.enable")
     const { metrics } = await cdp.send("Performance.getMetrics")
-    await cdp.detach()
     return metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? null
-  } catch {
-    return null
+  } finally {
+    await cdp.detach()
   }
 }
 
@@ -395,7 +395,7 @@ async function openSeededConversation(
 }> {
   await page.goto("/")
   if (process.env.CHAT_PERF_SHELL !== "web") {
-    await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
+    await injectCapacitor(page, { persistSecureStorage: true })
   }
   await bootstrapCogniaMobile(page, "standalone", {
     onboardingProgress: {
@@ -432,19 +432,85 @@ async function openSeededConversation(
   return { seeded, seedMs, openMs }
 }
 
+/** Time a fresh document while preserving the seeded account and storage. */
+async function measureEditableBoot(
+  page: Page,
+  browserName: string,
+  seeded: { sessionId: string; messageIds: string[] }
+) {
+  const bypassCache = process.env.PLAYWRIGHT_PERF_CACHE === "1"
+  const network =
+    bypassCache && browserName === "chromium" ? await page.context().newCDPSession(page) : null
+  const forward = (route: Route) => route.continue()
+  const composer = page.getByRole("textbox", { name: /message/i }).first()
+  try {
+    // Routing disables the HTTP cache in WebKit, where CDP is unavailable.
+    if (network) await network.send("Network.setCacheDisabled", { cacheDisabled: true })
+    else if (bypassCache) await page.route("**/*", forward)
+    await page.goto(`/?session=${seeded.sessionId}`, { waitUntil: "domcontentloaded" })
+    await expect(page.locator(`${LOG} [data-msg-id="${seeded.messageIds.at(-1)}"]`)).toBeVisible({
+      timeout: 120_000,
+    })
+    await page.waitForFunction(() => typeof window.__cogniaStreamReply === "function")
+
+    await composer.click()
+    const boot = await page.evaluate(
+      (bypassHttpCache) => ({
+        bypassHttpCache,
+        build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
+        editableMs: performance.now(),
+        composerReadyMs:
+          performance.getEntriesByName("workflow-ai:app:composer-ready").at(-1)?.duration ?? null,
+        catalogWaitMs:
+          performance.getEntriesByName("workflow-ai:boot:catalog-wait").at(-1)?.duration ?? null,
+        interfaceMs:
+          performance.getEntriesByName("workflow-ai:boot:interface").at(-1)?.duration ?? null,
+      }),
+      bypassCache
+    )
+    return { boot, composer }
+  } finally {
+    if (network) await network.detach()
+    else if (bypassCache) await page.unroute("**/*", forward)
+  }
+}
+
+async function waitForChatBoot(page: Page) {
+  await page.waitForFunction(
+    (quietMs) => {
+      const ready = performance.getEntriesByName("workflow-ai:app:composer-ready", "measure").at(-1)
+      const task = window.__chatPerfLongTasks?.at(-1)
+      if (!ready || document.readyState !== "complete" || document.fonts.status !== "loaded") {
+        return false
+      }
+      const idleSince = Math.max(
+        ready.startTime + ready.duration,
+        task ? task.startMs + task.durationMs : 0
+      )
+      return performance.now() - idleSince >= quietMs
+    },
+    OPENING_WATCH.quietMs,
+    { timeout: 60_000 }
+  )
+}
+
 /** Open it from the list of an app that has finished starting, three times. */
 async function measureSidebarOpen(
   page: Page,
   { sessionId, messageIds }: { sessionId: string; messageIds: string[] }
 ) {
   const entry = `[data-session-row-select="${sessionId}"]`
-  const opens: Array<{ firstRowMs: number; tailMs: number; longTasks: LongTaskSummary }> = []
+  const opens: Array<{
+    firstRowMs: number
+    tailMs: number
+    fullMs: number
+    longTasks: LongTaskSummary
+  }> = []
   for (let round = 0; round < 3; round++) {
     await page.goto("/", { waitUntil: "domcontentloaded" })
     await expect(page.locator(OPENING_WATCH.input)).toBeVisible({ timeout: 60_000 })
     await expect(page.locator(entry)).toBeVisible({ timeout: 60_000 })
-    // What the app still does after that is not part of opening a conversation.
-    await page.waitForTimeout(2_000)
+    await waitForChatBoot(page)
     const { from, ...marks } = await page.evaluate(
       async ({ entry, log, tail }) => {
         const from = performance.now()
@@ -464,11 +530,23 @@ async function measureSidebarOpen(
       },
       { entry, log: LOG, tail: messageIds.at(-1)! }
     )
-    // The rest of the history arrives after the tail and may block as well.
-    await page.waitForTimeout(1_000)
+    const fullAt = await page.waitForFunction(
+      (since) => {
+        for (const kind of ["first-open", "reopen"]) {
+          const entry = performance
+            .getEntriesByName(`workflow-ai:chat:switch:${kind}:full`, "measure")
+            .at(-1)
+          if (entry && entry.startTime >= since) return entry.startTime + entry.duration
+        }
+        return 0
+      },
+      from,
+      { timeout: 60_000 }
+    )
     const tasks = await readLongTasks(page)
     opens.push({
       ...marks,
+      fullMs: Math.round((await fullAt.jsonValue()) - from),
       longTasks: summarizeLongTasks(tasks?.filter(({ startMs }) => startMs >= from) ?? null),
     })
   }
@@ -506,10 +584,11 @@ async function expectToolTurn(page: Page, sessionId: string, tier: ChatPerfTier)
 test.describe("chat render performance", () => {
   if (process.env.CHAT_PERF_BENCH !== "1") return
   const TIER = resolveChatPerfTier(process.env)
-  test.describe.configure({ mode: "serial" })
+  test.describe.configure({ mode: "default" })
 
   test(`@perf image- and chart-heavy conversation (${TIER.name} tier)`, async ({
     page,
+    browserName,
   }, testInfo) => {
     // Seeding alone encodes `images` full-noise frames in page context.
     test.setTimeout(600_000)
@@ -521,9 +600,7 @@ test.describe("chat render performance", () => {
     // Read before the sweep scrolls the target away.
     const opening = await readOpening(page)
 
-    // What the app still starts after that is in `opening`; under the sweep it
-    // reads as scroll jank, in a short conversation as in a long one.
-    await page.waitForTimeout(3_000)
+    await waitForChatBoot(page)
     // 40 screens: enough to traverse the perf tier end to end and to get well
     // into the robustness tier, at a fixed cost per step.
     const scroll = await measureScroll(page, 40, seeded.messageIds)
@@ -541,7 +618,7 @@ test.describe("chat render performance", () => {
       opening: opening.phases,
       codeOpening: null as typeof opening.phases | null,
       sidebarOpen: null as Awaited<ReturnType<typeof measureSidebarOpen>> | null,
-      jsHeapUsedBytes: await readJsHeap(page),
+      jsHeapUsedBytes: await readJsHeap(page, browserName),
       reactCommits: (await readBoundaryCommits(page, ["chat:list"]))["chat:list"],
       longTasks: summarizeLongTasks(await readLongTasks(page)),
       scroll,
@@ -584,11 +661,17 @@ test.describe("chat render performance", () => {
     await expect(page.locator(`${LOG} [data-msg-id]`).first()).toBeVisible()
     // Check both ends through the real deep-link path after recording timings.
     // This also exercises virtualizer remeasurement across fresh navigations.
-    for (const messageId of [seeded.messageIds.at(-1)!, seeded.messageIds[0]]) {
+    const anchors = new Set([seeded.messageIds.at(-1)!])
+    const imageRow = `seed-a-${TIER.config.turns - 1}`
+    if (seeded.workload.images) anchors.add(imageRow)
+    anchors.add(seeded.messageIds[0])
+    for (const messageId of anchors) {
       await page.goto(`/?session=${seeded.sessionId}&message=${messageId}`)
-      await expect(page.locator(`${LOG} [data-msg-id="${messageId}"]`)).toBeInViewport({
-        timeout: 30_000,
-      })
+      const row = page.locator(`${LOG} [data-msg-id="${messageId}"]`)
+      await expect(row).toBeInViewport({ timeout: 30_000 })
+      if (seeded.workload.images && messageId === imageRow) {
+        await openChatImage(row, TIER.config.imageLongEdge)
+      }
     }
     if (TIER.config.toolCalls >= TIER.config.turns) {
       await expectToolTurn(page, seeded.sessionId, TIER.config)
@@ -624,7 +707,10 @@ test.describe("chat render performance", () => {
     }
   })
 
-  test(`@perf streaming and typing (${TIER.name} tier)`, async ({ page }, testInfo) => {
+  test(`@perf streaming and typing (${TIER.name} tier)`, async ({
+    page,
+    browserName,
+  }, testInfo) => {
     const streamChars = Number(process.env.CHAT_PERF_STREAM_CHARS ?? 20_000)
     test.setTimeout(900_000)
 
@@ -632,29 +718,7 @@ test.describe("chat render performance", () => {
     await observeReactCommits(page)
     await observeLayoutShift(page)
     const { seeded, openMs } = await openSeededConversation(page, TIER.config)
-    // Provisioning and seeding already loaded the catalog. Keep the account
-    // and IndexedDB, but bypass this target's HTTP cache for the timed boot.
-    const bypassCache = process.env.PLAYWRIGHT_PERF_CACHE === "1"
-    const network = bypassCache ? await page.context().newCDPSession(page) : null
-    await network?.send("Network.setCacheDisabled", { cacheDisabled: true })
-    // Open at the tail, where a reply streams in.
-    await page.goto(`/?session=${seeded.sessionId}`, { waitUntil: "domcontentloaded" })
-    await expect(
-      page.locator(`${LOG} [data-msg-id="${seeded.messageIds.at(-1)}"]`)
-    ).toBeVisible({ timeout: 120_000 })
-    await page.waitForFunction(() => typeof window.__cogniaStreamReply === "function")
-
-    const composer = page.getByRole("textbox", { name: /message/i }).first()
-    await composer.click()
-    const boot = await page.evaluate((bypassHttpCache) => ({
-      bypassHttpCache,
-      build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
-      editableMs: performance.now(),
-      composerReadyMs: performance.getEntriesByName("workflow-ai:app:composer-ready").at(-1)?.duration ?? null,
-      catalogWaitMs: performance.getEntriesByName("workflow-ai:boot:catalog-wait").at(-1)?.duration ?? null,
-      interfaceMs: performance.getEntriesByName("workflow-ai:boot:interface").at(-1)?.duration ?? null,
-    }), bypassCache)
-    await network?.detach()
+    const { boot, composer } = await measureEditableBoot(page, browserName, seeded)
 
     const boundaries = ["chat:list", "chat:message", "chat:composer"]
     const longTasksBefore = (await readLongTasks(page))?.length ?? 0
@@ -667,14 +731,14 @@ test.describe("chat render performance", () => {
       async ({ selector, ...reply }) => {
         const gaps: number[] = []
         let last = performance.now()
-        let sampling = true
+        let frame: number
         const sample = () => {
           const now = performance.now()
           gaps.push(now - last)
           last = now
-          if (sampling) requestAnimationFrame(sample)
+          frame = requestAnimationFrame(sample)
         }
-        requestAnimationFrame(sample)
+        frame = requestAnimationFrame(sample)
         const inputFrames: number[] = []
         const onKey = (event: KeyboardEvent) => {
           if (event.key !== "x") return
@@ -692,11 +756,15 @@ test.describe("chat render performance", () => {
           characterData: true,
           subtree: true,
         })
-        const played = await window.__cogniaStreamReply!(reply)
-        mutations.disconnect()
-        document.removeEventListener("keydown", onKey)
-        sampling = false
-        inputFrames.sort((a,b) => a-b)
+        let played
+        try {
+          played = await window.__cogniaStreamReply!(reply)
+        } finally {
+          mutations.disconnect()
+          document.removeEventListener("keydown", onKey)
+          cancelAnimationFrame(frame)
+        }
+        inputFrames.sort((a, b) => a - b)
         const sorted = [...gaps].sort((a, b) => a - b)
         return {
           ...played,
@@ -724,7 +792,7 @@ test.describe("chat render performance", () => {
     const reply = page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)
     const typing = async () => {
       // Resolve against a real painted reply, after the fixture has started.
-      await expect(reply.first()).toBeVisible({timeout: 60_000})
+      await expect(reply.first()).toBeVisible({ timeout: 60_000 })
       const start = Date.now()
       await page.keyboard.type("x".repeat(50), { delay: 30 })
       return Date.now() - start
@@ -759,12 +827,12 @@ test.describe("chat render performance", () => {
         overlappingKeys: stream.overlappingKeys,
         p95KeyFrameMs: stream.p95KeyFrameMs,
       },
-      jsHeapUsedBytes: await readJsHeap(page),
+      jsHeapUsedBytes: await readJsHeap(page, browserName),
     }
 
     const out = resolve(
       testInfo.project.outputDir,
-      `chat-render-perf-stream-${TIER.name}-${testInfo.project.name}.json`
+      `chat-render-perf-stream-${TIER.name}-${testInfo.project.name}-${testInfo.repeatEachIndex}.json`
     )
     mkdirSync(dirname(out), { recursive: true })
     writeFileSync(out, JSON.stringify(snapshot, null, 2))

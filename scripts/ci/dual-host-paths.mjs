@@ -34,6 +34,7 @@ const exact = new Set([
   "playwright.dual-host.config.ts",
   "playwright.config.ts",
   "playwright.web-headless.config.ts",
+  "scripts/e2e/playwright-options.ts",
   "tests/e2e/mocks/anthropic/server.ts",
   "lib/dev/expose-test-globals.tsx",
   "hooks/chat/use-agent-chat-controller.ts",

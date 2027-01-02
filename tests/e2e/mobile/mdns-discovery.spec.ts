@@ -7,21 +7,16 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { openPairDiscovery } from "./companion-fixture"
 
 test.describe("mobile — mDNS discovery", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, {
-      platform: "android",
+    await openPairDiscovery(page, {
       mdnsResults: [{ host: "10.0.0.5", port: 7891, fingerprint: "abcd" }],
     })
-    await page.goto("/")
-    await resetCogniaDb(page)
   })
 
   test("step 1 shows the discovered server's host", async ({ page }) => {
-    await page.goto("/pair")
     await expect(page.getByText(/10\.0\.0\.5/).first()).toBeVisible({ timeout: 15_000 })
   })
 })

@@ -3,32 +3,49 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 test.describe("mobile — safe area", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "ios" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
-
-  test("the tab bar keeps its height above the safe-area inset", async ({ page, browserName }) => {
-    test.skip(browserName !== "chromium", "only Chromium can emulate a safe-area inset")
-    await page.goto("/")
-    const tabBar = page.getByTestId("mobile-tab-bar")
+  test("@a11y the tab bar keeps its touch targets above the safe-area inset", async ({
+    page,
+    browserName,
+  }) => {
+    await bootstrapStandaloneMobile(page)
+    const tabBar = page.getByRole("tablist", { name: "Main navigation" })
     await expect(tabBar).toBeVisible({ timeout: 15_000 })
+    await expect(tabBar.getByRole("tab").first()).toBeVisible()
     const box = () =>
       tabBar.evaluate((element) => {
         const style = getComputedStyle(element)
-        return { height: parseFloat(style.height), bottom: parseFloat(style.paddingBottom) }
+        const bottom = parseFloat(style.paddingBottom)
+        const rect = element.getBoundingClientRect()
+        const tabs = Array.from(element.querySelectorAll('[role="tab"]'))
+        return {
+          height: rect.height,
+          bottom,
+          usable: rect.height - bottom,
+          touchesInside:
+            tabs.length > 0 &&
+            tabs.every((tab) => {
+              const target = tab.getBoundingClientRect()
+              return (
+                target.width >= 44 &&
+                target.height >= 44 &&
+                target.bottom <= window.innerHeight - bottom + 1
+              )
+            }),
+        }
       })
-    const flat = await box()
-    expect(flat.bottom).toBe(0)
-
-    // A desktop browser reports no inset, so the gesture bar has to be emulated.
-    const client = await page.context().newCDPSession(page)
-    await client.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34 } })
-    await expect.poll(box).toEqual({ height: flat.height + 34, bottom: 34 })
+    await expect.poll(box).toMatchObject({ usable: 56, touchesInside: true })
+    if (browserName === "chromium") {
+      await expect.poll(box).toMatchObject({ bottom: 0 })
+      const client = await page.context().newCDPSession(page)
+      try {
+        await client.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34 } })
+        await expect.poll(box).toEqual({ height: 90, bottom: 34, usable: 56, touchesInside: true })
+      } finally {
+        await client.detach()
+      }
+    }
   })
 })

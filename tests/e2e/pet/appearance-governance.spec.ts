@@ -6,13 +6,11 @@
  * the pet's own preferences lives in tauri/pet.
  */
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { ensureAppMounted } from "../helpers/db-reset"
 
 test("an unpaired browser is refused Settings → Pet and returns to chat", async ({ page }) => {
-  await page.goto("/")
-  await resetCogniaDb(page)
   // Settings returns through browser history; enter from the completed chat shell.
-  await page.goto("/")
+  await ensureAppMounted(page, { onboarding: "completed" })
   await page.goto("/settings?section=pet", { waitUntil: "domcontentloaded" })
   await expect(page.getByText("Not available on this host", { exact: true })).toBeVisible()
   await expect(page.getByTestId("settings-pet-section")).toHaveCount(0)

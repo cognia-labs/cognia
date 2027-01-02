@@ -12,6 +12,6 @@
       "step.completed",
       "run.completed"
     ],
-    "toolCalls": [{ "name": "TodoWrite", "status": "completed" }]
+    "toolCalls": [{ "name": "Glob", "status": "completed" }]
   }
 ]

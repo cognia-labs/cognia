@@ -9,7 +9,8 @@
 
 import { readFile } from "node:fs/promises"
 import { expect, test, type Locator, type Page } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { completedOnboarding, ensureAppMounted, setCogniaSettings } from "../helpers/db-reset"
+import { createActiveWorkspace, openWorkspaceManager } from "../helpers/web-workbench"
 import {
   fillHealthCheck,
   submitHealthCheck,
@@ -18,10 +19,10 @@ import {
   TASK_DESCRIPTION,
 } from "../helpers/scheduler"
 
-async function createHealthCheck(page: Page) {
+async function createHealthCheck(page: Page, workspace?: string) {
   await page.getByTestId("scheduler-new-task-button").click()
 
-  await submitHealthCheck(page)
+  await submitHealthCheck(page, workspace)
   const taskRow = page.getByRole("button", { name: new RegExp(TASK_NAME) })
   await expect(taskRow).toHaveCount(1)
   await expect(taskRow).toContainText("0 9 * * *")
@@ -54,7 +55,7 @@ async function exportedTask(page: Page, name = TASK_NAME) {
   await dialog.getByRole("button", { name: "Export Tasks", exact: true }).click()
   const saved = JSON.parse(await readFile(await (await download).path(), "utf8")) as {
     version: number
-    tasks: Array<{ name: string; id: string; status: string }>
+    tasks: Array<{ name: string; id: string; status: string; projectId?: string }>
   }
   expect(saved.version).toBe(1)
   const matches = saved.tasks.filter((row) => row.name === name)
@@ -83,9 +84,8 @@ async function importExpiredTask(page: Page) {
 
 test.describe("scheduler — app task lifecycle", () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-    await page.goto("about:blank")
+    await ensureAppMounted(page, { onboarding: "completed" })
+    await setCogniaSettings(page, completedOnboarding)
     await page.goto("/scheduler", { waitUntil: "domcontentloaded" })
     await expect(page.locator('[data-slot="feature-page-header"]')).toHaveAttribute(
       "data-variant",
@@ -94,8 +94,12 @@ test.describe("scheduler — app task lifecycle", () => {
     await expect(page.getByTestId("scheduler-new-task-button")).toBeVisible()
   })
 
-  test("creates, pauses, restores, and resumes an armed app task", async ({ page }) => {
-    await createHealthCheck(page)
+  test("@critical creates, pauses and resumes a task, then moves it to Default on workspace removal", async ({
+    page,
+  }) => {
+    const workspace = "Release review"
+    const projectId = await createActiveWorkspace(page, workspace)
+    await createHealthCheck(page, workspace)
     await page.getByRole("button", { name: "Pause", exact: true }).click()
     await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible()
 
@@ -110,11 +114,36 @@ test.describe("scheduler — app task lifecycle", () => {
     await expect(resumeButton).toBeVisible()
     await resumeButton.click()
     await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
+    const original = await exportedTask(page)
+    expect(original.projectId).toBe(projectId)
+    const manager = await openWorkspaceManager(page)
+    const remove = manager.getByTestId("workspace-delete")
+    const affected = manager.getByTestId("workspace-delete-schedules")
+    await remove.click()
+    await expect(affected).toContainText(TASK_NAME)
+    await manager.getByTestId("workspace-delete-cancel").click()
+    await expect(affected).toHaveCount(0)
+    await remove.click()
+    await expect(affected).toContainText(TASK_NAME)
+    await manager.getByTestId("workspace-delete-detach").click()
+    await expect(page.getByText("Workspace removed — its contents moved to Default")).toBeVisible()
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await expect(restoredRow).toHaveCount(1)
+    expect(await exportedTask(page)).toMatchObject({
+      id: original.id,
+      status: original.status,
+      projectId: "project-default",
+    })
   })
 
   test("previews and saves the same one-time run beyond the next year", async ({ page }) => {
     await page.getByTestId("scheduler-new-task-button").click()
     const form = await fillHealthCheck(page)
+    const workspace = form.getByRole("combobox", { name: "Workspace", exact: true })
+    await expect(workspace).toHaveText("Default")
+    await workspace.click()
+    await page.getByRole("option", { name: "Every workspace", exact: true }).click()
+    await expect(workspace).toHaveText("Every workspace")
     await form.getByRole("button", { name: "One Time", exact: true }).click()
     const { date, instant } = await page.evaluate(() => {
       const year = new Date().getFullYear() + 2
@@ -128,7 +157,9 @@ test.describe("scheduler — app task lifecycle", () => {
     await form.getByTestId("scheduler-task-submit").click()
     await expect(form).toBeHidden()
     await expect(page.getByRole("button", { name: new RegExp(TASK_NAME) })).toBeVisible()
-    expect(await exportedTask(page)).toMatchObject({
+    const saved = await exportedTask(page)
+    expect(saved.projectId).toBeUndefined()
+    expect(saved).toMatchObject({
       trigger: { type: "once", runAt: instant },
       nextRunAt: instant,
     })

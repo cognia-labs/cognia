@@ -3,14 +3,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../helpers/db-reset"
+import { prepareWorkflowLibrary } from "../../helpers/workflow-spec-helpers"
 import { seedAndOpenWorkflow } from "../../helpers/seed-workflow"
 
 test.describe("workflow editor — auto-layout", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("clicking auto-layout moves the nodes", async ({ page }) => {
     await seedAndOpenWorkflow(page, "multi-step")

@@ -13,10 +13,12 @@ on:
   pull_request:
     paths:
       - "deploy/compose/**"
-      - "scripts/smoke/compose-smoke.mjs"
+      - "scripts/smoke/**"
       - "scripts/ci/compose-pair.mjs"
+      - "scripts/ci/compose-person-hosts*.mjs"
       - "tests/real-e2e/**"
       - "playwright.web-headless.config.ts"
+      - "scripts/e2e/playwright-options.ts"
       # The service images are built from the pinned cognia-services revision.
       - "integrations/cognia-services.json"
       - ".github/actions/checkout-cognia-services/**"
@@ -32,10 +34,17 @@ on:
     branches: [dev]
     paths:
       - "deploy/docker/Dockerfile.cognia-server"
+      - "deploy/docker/Dockerfile.collab-server"
+      - "tests/real-e2e/**"
+      - "playwright.web-headless.config.ts"
+      - "scripts/e2e/playwright-options.ts"
+      - "integrations/cognia-services.json"
+      - ".github/actions/checkout-cognia-services/**"
       - ".dockerignore"
       - "deploy/compose/**"
       - "scripts/smoke/**"
       - "scripts/ci/compose-pair.mjs"
+      - "scripts/ci/compose-person-hosts*.mjs"
       # The images take first-party plugins as the pinned release's set.
       - "integrations/cognia-plugins.json"
       - ".github/actions/plugin-artifact-set/**"
@@ -69,19 +78,22 @@ jobs:
           docker build -t cognia-share:ci .cache/cognia-services/services/share-server
 
       - name: Up + wait
+        timeout-minutes: 8
         working-directory: deploy/compose
         env:
           SHARE_UPLOAD_SECRET: ci-smoke-secret
           SIGNALING_IMAGE: cognia-signaling:ci
           SHARE_IMAGE: cognia-share:ci
-        run: docker compose up -d --wait
+        run: docker compose up -d --wait --wait-timeout 300
 
       - name: Smoke (tier services)
+        timeout-minutes: 5
         env:
           SHARE_UPLOAD_SECRET: ci-smoke-secret
         run: node scripts/smoke/compose-smoke.mjs --tier services
 
       - name: Logs on failure
+        timeout-minutes: 3
         if: failure()
         working-directory: deploy/compose
         env:
@@ -89,6 +101,7 @@ jobs:
         run: docker compose logs --no-color
 
       - name: Down
+        timeout-minutes: 5
         if: always()
         working-directory: deploy/compose
         env:
@@ -99,7 +112,7 @@ jobs:
     name: Tier 2 (cognia-server)
     # The cargo-chef cook makes this a long job — keep it off the PR path.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       SHARE_UPLOAD_SECRET: ci-smoke-secret
@@ -108,13 +121,12 @@ jobs:
       COGNIA_OIDC_MEMBER_MASTER_KEY: "0000000000000000000000000000000000000000000000000000000000000003"
       COGNIA_OIDC_OWNER_MASTER_KEY: "0000000000000000000000000000000000000000000000000000000000000004"
       COGNIA_CLOUD_MASTER_KEY: "0000000000000000000000000000000000000000000000000000000000000005"
-      # The multi-tenant Host's collab service credential (clear on the Host,
-      # SHA-256 on collab-server). Throwaway, like the keys above.
-      COGNIA_CLOUD_COLLAB_SERVICE_CREDENTIAL: "web-headless-e2e-host-service-credential"
-      COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256: "43981c35c34c974ad5b16db1004eb204b9a8b649049f95b6bb40ae0cda1e9b68"
-      # A configured credential must state its reach (A13); this throwaway
-      # Host serves whatever org the test creates, so it is deployment-wide.
-      COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES: '{"43981c35c34c974ad5b16db1004eb204b9a8b649049f95b6bb40ae0cda1e9b68":["*"]}'
+      COMPOSE_PROJECT_NAME: cognia-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROFILES: "server,tls,collab,web-headless-e2e,collab-bootstrap"
+      COGNIA_BIND_ADDRESS: "127.0.0.1"
+      SIGNALING_IMAGE: cognia-signaling:ci
+      SHARE_IMAGE: cognia-share:ci
+      COGNIA_SERVER_IMAGE: cognia-server:ci-full
       # Built from this checkout below: the published image only moves on
       # release tags, and the persons tier needs this tree's collab endpoints.
       COLLAB_IMAGE: "cognia-collab:ci"
@@ -183,148 +195,104 @@ jobs:
       - name: Build same-origin Web/Caddy image
         working-directory: deploy/compose
         env:
-          SIGNALING_IMAGE: cognia-signaling:ci
-          SHARE_IMAGE: cognia-share:ci
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
           COGNIA_PLUGIN_ARTIFACTS_CONTEXT: ${{ steps.plugins.outputs.path }}
         # caddy depends on cognia-server, so compose refuses the project unless
         # its profile is enabled too; `build caddy` still builds only caddy.
         run: docker compose --profile server --profile tls build caddy
 
       - name: Up + wait (server profile)
+        timeout-minutes: 8
         working-directory: deploy/compose
-        env:
-          SIGNALING_IMAGE: cognia-signaling:ci
-          SHARE_IMAGE: cognia-share:ci
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
-        run: docker compose --profile server up -d --wait
+        run: docker compose --profile server up -d --wait --wait-timeout 300 signaling share cognia-server
 
       - name: Smoke (tier server)
+        timeout-minutes: 10
         env:
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
+          COGNIA_SMOKE_CHAT: fixture
         run: node scripts/smoke/compose-smoke.mjs --tier server
 
-      - name: Start same-origin Caddy front door
-        id: front-door
-        working-directory: deploy/compose
-        env:
-          SIGNALING_IMAGE: cognia-signaling:ci
-          SHARE_IMAGE: cognia-share:ci
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
-        run: docker compose --profile server --profile tls --profile collab --profile web-headless-e2e up -d --wait
+      - name: Prepare isolated Host credentials and runner
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          node scripts/ci/compose-person-hosts.mjs prepare
+          sudo groupadd --gid 10001 cognia-e2e
+          sudo useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin cognia-e2e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap e2fsprogs libpipewire-0.3-0t64 libgbm1 libegl1 libwayland-client0 libwayland-server0 libxkbcommon0
+          probe=(bwrap --unshare-user --unshare-net --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 -- /usr/bin/true)
+          if ! sudo -u cognia-e2e "${probe[@]}"; then
+            cd "$RUNNER_TEMP"
+            apt-get download apparmor-profiles
+            dpkg-deb -x apparmor-profiles_*.deb profiles
+            sudo apparmor_parser -a profiles/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            sudo -u cognia-e2e "${probe[@]}"
+          fi
 
       - name: Install Playwright Chromium
+        timeout-minutes: 12
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Real Web to Headless Playwright lane
+      - name: Start same-origin Caddy front door and isolated Hosts
+        id: front-door
+        timeout-minutes: 15
         working-directory: deploy/compose
-        env:
-          SIGNALING_IMAGE: cognia-signaling:ci
-          SHARE_IMAGE: cognia-share:ci
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
         run: |
           set -euo pipefail
-          pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server web-e2e \
-            --advertise-url https://cognia.localhost)"
-          echo "::add-mask::$pair_payload"
-          test -n "$pair_payload"
-          lifecycle_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server web-e2e-lifecycle \
-            --advertise-url https://cognia.localhost)"
-          echo "::add-mask::$lifecycle_pair_payload"
-          test -n "$lifecycle_pair_payload"
-          admin_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server web-e2e-admin \
-            --advertise-url https://cognia.localhost)"
-          echo "::add-mask::$admin_pair_payload"
-          test -n "$admin_pair_payload"
-          revokee_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server web-e2e-revokee \
-            --advertise-url https://cognia.localhost)"
-          echo "::add-mask::$revokee_pair_payload"
-          test -n "$revokee_pair_payload"
-          second_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server-secondary web-e2e-secondary \
-            --advertise-url https://127.0.0.1:27891)"
-          echo "::add-mask::$second_pair_payload"
-          test -n "$second_pair_payload"
-          oidc_member_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server-oidc-member web-e2e-oidc-member \
-            --tenant-id tenant-e2e-member --advertise-url https://127.0.0.1:27892)"
-          echo "::add-mask::$oidc_member_pair_payload"
-          test -n "$oidc_member_pair_payload"
-          oidc_owner_pair_payload="$(node ../../scripts/ci/compose-pair.mjs cognia-server-oidc-owner web-e2e-oidc-owner \
-            --tenant-id tenant-e2e-owner --advertise-url https://127.0.0.1:27893)"
-          echo "::add-mask::$oidc_owner_pair_payload"
-          test -n "$oidc_owner_pair_payload"
-          cd ../..
-          COGNIA_REAL_PAIR_PAYLOAD="$pair_payload" \
-            COGNIA_REAL_LIFECYCLE_PAIR_PAYLOAD="$lifecycle_pair_payload" \
-            COGNIA_REAL_ADMIN_PAIR_PAYLOAD="$admin_pair_payload" \
-            COGNIA_REAL_REVOKEE_PAIR_PAYLOAD="$revokee_pair_payload" \
-            COGNIA_REAL_SECOND_PAIR_PAYLOAD="$second_pair_payload" \
-            COGNIA_REAL_OIDC_MEMBER_PAIR_PAYLOAD="$oidc_member_pair_payload" \
-            COGNIA_REAL_OIDC_OWNER_PAIR_PAYLOAD="$oidc_owner_pair_payload" \
-            COGNIA_REAL_COMPOSE_DIR="deploy/compose" \
-            pnpm test:e2e:web-headless
+          docker compose up -d --wait --wait-timeout 300 caddy cognia-server-secondary collab-server
+          id="$(docker compose ps -q cognia-server)"
+          test -n "$id"
+          root="$COGNIA_E2E_HOST_ROOT"
+          docker cp "$id:/usr/local/bin/cognia-server" "$root/cognia-server"
+          docker cp -L "$id:/usr/local/bin/node" "$root/node"
+          docker cp "$id:/app/brain" "$root/brain"
+          sudo chown -Rh root:root "$root/brain" "$root/cognia-server" "$root/node"
+          sudo chmod -R go-w "$root/brain" "$root/cognia-server" "$root/node"
+          "$root/cognia-server" --version
+          node ../../scripts/ci/compose-person-hosts.mjs start
 
-      # After the Playwright lane: its cloud sign-in gate claims the empty
-      # deployment, which a seeded org would already have taken. Runs even
-      # when that lane fails, as long as the stack came up.
-      - name: Seed the persons org (two people, one Logto org)
+      - name: Claim the empty deployment through the browser
+        timeout-minutes: 12
+        run: pnpm test:e2e:web-headless cloud-sign-in-gate.spec.ts
+
+      - name: Seed OIDC roles and the persons organization
+        timeout-minutes: 8
         id: persons-seed
         if: ${{ !cancelled() && steps.front-door.outcome == 'success' }}
-        working-directory: deploy/compose
+        run: node scripts/ci/compose-person-hosts.mjs seed
+
+      - name: Real Web to Headless Playwright lane
+        timeout-minutes: 30
         env:
-          SIGNALING_IMAGE: cognia-signaling:ci
-          SHARE_IMAGE: cognia-share:ci
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
-        run: |
-          set -euo pipefail
-          for person in "usr_smoke-ada Ada smoke-ada" "usr_smoke-bob Bob smoke-bob"; do
-            set -- $person
-            docker compose --profile collab --profile collab-bootstrap run --rm \
-              -e COLLAB_BOOTSTRAP_ORG_ID=org_smoke-persons \
-              -e COLLAB_BOOTSTRAP_ORG_NAME="Smoke Persons" \
-              -e COLLAB_BOOTSTRAP_LOGTO_ORG_ID=logto-smoke-persons \
-              -e COLLAB_BOOTSTRAP_USER_ID="$1" \
-              -e COLLAB_BOOTSTRAP_USER_NAME="$2" \
-              -e COLLAB_BOOTSTRAP_IDENTITY_ID="identity-$3" \
-              -e COLLAB_BOOTSTRAP_IDENTITY_SUBJECT="$3" \
-              -e COLLAB_BOOTSTRAP_WORKSPACE_ID=workspace-smoke-persons \
-              -e COLLAB_BOOTSTRAP_WORKSPACE_NAME=Main \
-              collab-bootstrap
-          done
-          # The bootstrap seeds owners; bob becomes a plain member so the tier
-          # can check that org administration refuses him (AC32).
-          docker compose --profile collab exec -T collab-postgres \
-            psql -U cognia_collab -d cognia_collab -v ON_ERROR_STOP=1 -c \
-            "UPDATE org_memberships SET role = 'member' WHERE org_id = 'org_smoke-persons' AND user_id = 'usr_smoke-bob'"
-          # Member chat routes the org key to the Anthropic fixture. The Host
-          # notices the import by itself; after a restart it surely has.
-          docker compose --profile web-headless-e2e exec -T cognia-server-cloud \
-            cognia-server profiles import /fixture/persons-provider-profiles.json
-          docker compose --profile web-headless-e2e restart cognia-server-cloud
-          for attempt in $(seq 1 30); do
-            curl -kfsS https://127.0.0.1:27894/readyz >/dev/null && exit 0
-            sleep 2
-          done
-          echo "cognia-server-cloud did not become ready after the profile import" >&2
-          exit 1
+          COGNIA_REAL_PAIR_MODE: compose
+          COGNIA_REAL_COMPOSE_DIR: deploy/compose
+        run: pnpm test:e2e:web-headless --grep-invert 'cloud-sign-in-gate[.]spec[.]ts'
 
       - name: Smoke (tier persons)
+        timeout-minutes: 12
         if: ${{ !cancelled() && steps.persons-seed.outcome == 'success' }}
         env:
           COGNIA_PERSONS_SERVER_URL: https://127.0.0.1:27894
           COGNIA_SMOKE_OIDC_E2E_TOKEN_URL: http://127.0.0.1:4020/e2e/token
           COGNIA_SMOKE_PERSONS_MEMBER: smoke-bob
+          COGNIA_SMOKE_PERSONS_UNUSED_MEMBER: usr_smoke-idle
+          COGNIA_SMOKE_PERSONS_MODEL_NAME: Cognia E2E
+          COGNIA_SMOKE_PERSONS_EXEC: node scripts/ci/compose-person-hosts.mjs exec
         run: node scripts/smoke/compose-smoke.mjs --tier persons
 
-      - name: Logs on failure
+      - name: Show service status on failure
+        timeout-minutes: 3
         if: failure()
         working-directory: deploy/compose
-        env:
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
-        run: docker compose --profile server --profile tls --profile collab --profile web-headless-e2e logs --no-color
+        run: docker compose ps -a
+
+      - name: Stop isolated Hosts and unmount partitions
+        timeout-minutes: 10
+        if: always()
+        run: node scripts/ci/compose-person-hosts.mjs stop
 
       - name: Down
+        timeout-minutes: 5
         if: always()
         working-directory: deploy/compose
-        env:
-          COGNIA_SERVER_IMAGE: cognia-server:ci-full
-        run: docker compose --profile server --profile tls --profile collab --profile web-headless-e2e down -v
+        run: docker compose down -v

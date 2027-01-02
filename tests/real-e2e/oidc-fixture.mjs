@@ -8,7 +8,7 @@ import {
 import { createServer } from "node:http"
 
 const port = Number.parseInt(process.env.PORT ?? "4020", 10)
-const issuer = process.env.ISSUER ?? `http://oidc-fixture:${port}/oidc`
+const issuer = process.env.ISSUER ?? `http://oidc-fixture.localhost:${port}/oidc`
 const allowedOrigin = process.env.ALLOWED_ORIGIN ?? "https://cognia.localhost"
 const keyId = "web-headless-e2e-rs256"
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -126,6 +126,51 @@ function issueToken(response, grant, origin) {
   )
 }
 
+const managementToken = opaque("fixture-management")
+const organizations = new Map()
+
+async function management(request, response, pathname) {
+  if (request.headers.authorization !== `Bearer ${managementToken}`) {
+    return json(response, 401, { error: "unauthorized" })
+  }
+  const user = pathname.match(/^\/api\/users\/([^/]+)$/)
+  if (request.method === "GET" && user) {
+    const profile = profiles.get(user[1])
+    if (!profile) return json(response, 404, { error: "unknown_user" })
+    return json(response, 200, { id: user[1], primaryEmail: profile.email, identities: {} })
+  }
+  if (request.method !== "POST") return json(response, 404, { error: "not_found" })
+  let raw = ""
+  request.setEncoding("utf8")
+  for await (const chunk of request) raw += chunk
+  const body = JSON.parse(raw)
+  if (pathname === "/api/organizations") {
+    if (typeof body?.name !== "string" || !body.name.trim())
+      return json(response, 400, { error: "invalid_name" })
+    const id = opaque("org")
+    organizations.set(id, { name: body.name, members: new Map() })
+    return json(response, 201, { id, name: body.name })
+  }
+  const path = pathname.match(/^\/api\/organizations\/([^/]+)\/users(?:\/([^/]+)\/roles)?$/)
+  const org = path && organizations.get(path[1])
+  if (!org) return json(response, 404, { error: "unknown_organization" })
+  const userId = path[2]
+  if (userId) {
+    if (!org.members.has(userId)) return json(response, 404, { error: "unknown_member" })
+    const roles = body?.organizationRoleNames
+    if (!Array.isArray(roles) || roles.length !== 1 || !["owner", "member"].includes(roles[0])) {
+      return json(response, 400, { error: "invalid_role" })
+    }
+    org.members.set(userId, roles[0])
+  } else {
+    const ids = body?.userIds
+    if (!Array.isArray(ids) || !ids.length || ids.some((id) => !profiles.has(id)))
+      return json(response, 400, { error: "invalid_users" })
+    for (const id of ids) if (!org.members.has(id)) org.members.set(id, null)
+  }
+  json(response, 201, {})
+}
+
 const server = createServer((request, response) => {
   const origin = request.headers.origin
   const url = new URL(request.url ?? "/", `http://${request.headers.host}`)
@@ -147,6 +192,23 @@ const server = createServer((request, response) => {
     return
   }
 
+  if (request.method === "GET" && url.pathname === "/e2e/organizations") {
+    return json(
+      response,
+      200,
+      Array.from(organizations, ([id, { name, members }]) => ({
+        id,
+        name,
+        members: Object.fromEntries(members),
+      }))
+    )
+  }
+  if (url.pathname.startsWith("/api/")) {
+    management(request, response, url.pathname).catch(() =>
+      json(response, 400, { error: "invalid_request" })
+    )
+    return
+  }
   if (request.method === "GET" && url.pathname === "/healthz") {
     response.writeHead(204)
     response.end()
@@ -275,6 +337,21 @@ const server = createServer((request, response) => {
     request.on("end", () => {
       const body = new URLSearchParams(raw)
       const grantType = body.get("grant_type")
+      if (grantType === "client_credentials") {
+        const client = Buffer.from("fixture-collab:fixture-only").toString("base64")
+        if (
+          request.headers.authorization !== "Basic " + client ||
+          body.get("scope") !== "all" ||
+          body.get("resource") !== "https://default.logto.app/api"
+        ) {
+          return json(response, 401, { error: "invalid_client" })
+        }
+        return json(response, 200, {
+          token_type: "Bearer",
+          access_token: managementToken,
+          expires_in: 3600,
+        })
+      }
       if (grantType === "authorization_code") {
         const code = body.get("code") ?? ""
         const grant = authorizationCodes.get(code)
@@ -320,8 +397,13 @@ const server = createServer((request, response) => {
   json(response, 404, { error: "not_found" }, origin)
 })
 
-server.listen(port, "0.0.0.0")
+server.listen(port, process.env.E2E_FIXTURE_HOST ?? "0.0.0.0", () => {
+  process.send?.({ port: server.address().port })
+})
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => server.close(() => process.exit(0)))
+  process.once(signal, () => {
+    server.close(() => process.exit(0))
+    server.closeAllConnections()
+  })
 }

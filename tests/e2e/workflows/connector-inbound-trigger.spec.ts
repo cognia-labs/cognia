@@ -9,13 +9,10 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { prepareWorkflowPage } from "../helpers/workflow-spec-helpers"
 
 test.describe("connector.inbound → workflow trigger", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowPage)
 
   test("the Inbox opens and asks for a host", async ({ page }) => {
     await page.goto("/inbox", { waitUntil: "domcontentloaded" })

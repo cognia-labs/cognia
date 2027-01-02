@@ -28,7 +28,7 @@ import {
 
 const ROUTES = [
   "/",
-  "/inbox",
+  "/inbox/all",
   "/workflows",
   "/memory",
   "/files",
@@ -40,7 +40,7 @@ const ROUTES = [
   "/goals",
   "/issues",
   "/templates",
-  "/agent-teams",
+  "/squads",
   "/devices",
   "/source-control",
   "/settings?section=appearance&appearanceTab=palette",
@@ -50,30 +50,52 @@ const ROUTES = [
 
 test.describe("wallpaper — legibility and surfaces across routes", () => {
   for (const route of ROUTES) {
-    for (const theme of THEMES) {
-      test(`${route} × ${theme.name}`, async ({ page }) => {
-        // One page load per test: see wallpaper-legibility.spec.ts.
-        await openRoute(page, route)
-        await page.emulateMedia({ colorScheme: theme.colorScheme })
-        await showWallpaper(page, WALLPAPERS.busy, theme)
-        await waitForCap(page)
-        // Route content mounts lazily after onboarding completes.
-        await waitForWallpaperRoute(page)
+    test(`${route} × all themes`, async ({ page }) => {
+      await openRoute(page, route)
+      const palettes = new Set<string>()
+      for (const theme of THEMES) {
+        await test.step(theme.name, async () => {
+          await page.emulateMedia({ colorScheme: theme.colorScheme })
+          await showWallpaper(page, WALLPAPERS.busy, theme)
+          await waitForCap(page)
+          await waitForWallpaperRoute(page)
+          await expect(page).toHaveURL((url) => {
+            const target = new URL(route, url)
+            return (
+              url.pathname === target.pathname &&
+              [...target.searchParams].every(([key, value]) => url.searchParams.get(key) === value)
+            )
+          })
+          const palette = await page.evaluate(() => {
+            const root = document.documentElement
+            const css = getComputedStyle(root)
+            return {
+              dark: root.classList.contains("dark"),
+              colors: ["--foreground", "--background", "--primary"]
+                .map((token) => css.getPropertyValue(token))
+                .join("|"),
+            }
+          })
+          expect(palette.dark).toBe(theme.colorScheme === "dark")
+          expect(palettes.has(palette.colors), `distinct palette for ${theme.name}`).toBe(false)
+          palettes.add(palette.colors)
 
-        const islands = await findOpaqueIslands(page)
-        expect(
-          islands.map((i) => `${i.token} ${i.width}×${i.height} ${i.label}`),
-          `solid panels over the wallpaper on ${route} × ${theme.name}`
-        ).toEqual([])
+          const islands = await findOpaqueIslands(page)
+          expect(
+            islands.map((i) => `${i.token} ${i.width}×${i.height} ${i.label}`),
+            `solid panels over the wallpaper on ${route} × ${theme.name}`
+          ).toEqual([])
 
-        const samples = await collectThemeText(page)
-        const failures = legibilityFailures(await measureTextBackdrops(page, samples))
-        expect(
-          failures.map(describeSample),
-          `text below target on ${route} × ${theme.name}`
-        ).toEqual([])
-      })
-    }
+          const samples = await collectThemeText(page)
+          expect(samples.length, `theme text on ${route} × ${theme.name}`).toBeGreaterThan(0)
+          const failures = legibilityFailures(await measureTextBackdrops(page, samples))
+          expect(
+            failures.map(describeSample),
+            `text below target on ${route} × ${theme.name}`
+          ).toEqual([])
+        })
+      }
+    })
   }
 })
 

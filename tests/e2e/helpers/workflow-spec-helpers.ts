@@ -1,14 +1,39 @@
 /**
  * Shared assertions + flow helpers used by the per-node-family specs in
  * `tests/e2e/workflows/nodes/**`. Each helper assumes the editor route is
- * already open (`/workflows/<id>`) unless otherwise noted.
+ * already open (`/workflows/editor?id=<id>`) unless otherwise noted.
  *
  * Don't add executor-specific logic here — keep this module focused on
  * editor interactions (canvas, inspector, toolbar, run-history navigation).
  */
 
 import { expect, type Locator, type Page } from "@playwright/test"
-import { waitForTestGlobals } from "./db-reset"
+import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { readFile } from "node:fs/promises"
+import { redactE2EDiagnosticText } from "@/lib/test/e2e-diagnostics"
+import {
+  completedOnboarding,
+  ensureAppMounted,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "./db-reset"
+import { openWorkflowEditor } from "./seed-workflow"
+
+async function prepareWorkflowAccount(page: Page, entry: "/" | "/workflows"): Promise<void> {
+  await ensureAppMounted(page, { entry, onboarding: "completed" })
+  if (entry === "/workflows" && new URL(page.url()).pathname !== entry) {
+    throw new Error("Account setup redirected away from the workflow library")
+  }
+  await setCogniaSettings(page, completedOnboarding)
+}
+
+export function prepareWorkflowPage({ page }: { page: Page }): Promise<void> {
+  return prepareWorkflowAccount(page, "/")
+}
+
+export function prepareWorkflowLibrary({ page }: { page: Page }): Promise<void> {
+  return prepareWorkflowAccount(page, "/workflows")
+}
 
 export interface NodeAssertion {
   /** The full kind string, e.g. "ai.prompt". */
@@ -37,10 +62,20 @@ export async function assertNodeOnCanvas(page: Page, node: NodeAssertion): Promi
 
 /** Click the first node of the given kind so the inspector opens. */
 export async function openNodeInspector(page: Page, kind: string): Promise<void> {
+  const node = canvasNode(page, kind)
   // A container's middle belongs to the nodes inside it; its header is its own.
-  await canvasNode(page, kind).click(
-    kind in CONTAINER_TEST_IDS ? { position: { x: 60, y: 16 } } : {}
-  )
+  const position = kind in CONTAINER_TEST_IDS ? { x: 60, y: 16 } : undefined
+  const reachable = await node.evaluate((element, offset) => {
+    const rect = element.getBoundingClientRect()
+    const x = rect.left + (offset?.x ?? rect.width / 2)
+    const y = rect.top + (offset?.y ?? rect.height / 2)
+    return element.contains(document.elementFromPoint(x, y))
+  }, position)
+  if (!reachable) {
+    await page.getByRole("button", { name: "Fit view", exact: true }).click()
+    await expect(node).toBeInViewport()
+  }
+  await node.click({ position })
   await expect(page.getByTestId("workflow-inspector")).toBeVisible()
 }
 
@@ -99,8 +134,7 @@ export async function expectInspectorFieldValue(
   await expect(scopedEditable).toContainText(value)
 }
 
-/** Save the unsaved change through the toolbar. Save is only offered while
- *  there is one, so a spec has to edit something before it calls this. */
+/** Edit before saving. The toolbar disables Save while the workflow is clean. */
 export async function saveWorkflow(page: Page): Promise<void> {
   await page.getByTestId("workflow-save").click()
   await expect(
@@ -114,19 +148,48 @@ export async function pickToolbarMenuItem(page: Page, itemTestId: string): Promi
   await page.getByTestId(itemTestId).click()
 }
 
-/** Edit the node whose inspector is open, save, and expect the edit back after
- *  a reload. The name is the one field every node kind has. */
+export async function exportWorkflowJson(page: Page) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    pickToolbarMenuItem(page, "workflow-export-json"),
+  ])
+  const buffer = await readFile(await download.path())
+  return { buffer, workflow: JSON.parse(buffer.toString("utf-8")) as VisualWorkflow }
+}
+
+type InspectorEdit =
+  | { fields: Record<string, string | number>; params?: Record<string, unknown> }
+  | { fields?: never; params: Record<string, unknown> }
+
+/** The caller drives custom controls. Inspect structured parameters in the
+ *  reopened editor's JSON export because IndexedDB encrypts the graph. */
 export async function expectNodeEditSurvivesReload(
   page: Page,
   workflowId: string,
-  kind: string
+  kind: string,
+  { fields = {}, params }: InspectorEdit
 ): Promise<void> {
+  for (const [field, value] of Object.entries(fields)) {
+    await fillInspectorField(page, field, String(value))
+  }
   const name = page.getByTestId("workflow-inspector").locator("#ins-label")
-  await name.fill(`${kind} edited`)
+  const label = `${kind} edited`
+  await name.fill(label)
   await saveWorkflow(page)
   await reopenAndAssertNode(page, workflowId, { kind })
+  if (params) {
+    const { workflow } = await exportWorkflowJson(page)
+    expect(workflow.id).toBe(workflowId)
+    expect(workflow.nodes.find((node) => node.type === kind)?.data).toMatchObject({
+      label,
+      params: { ...fields, ...params },
+    })
+  }
   await openNodeInspector(page, kind)
-  await expect(name).toHaveValue(`${kind} edited`)
+  await expect(name).toHaveValue(label)
+  for (const [field, value] of Object.entries(fields)) {
+    await expectInspectorFieldValue(page, field, String(value))
+  }
 }
 
 /** Click the toolbar Run button. Optionally wait for a run-status indicator. */
@@ -170,6 +233,10 @@ export async function readRuns(page: Page, workflowId: string): Promise<RunRecor
   // Routes through the `__cogniaReadRuns` bridge (runs in the app bundle),
   // which a new document wires some time after the editor is usable.
   await waitForTestGlobals(page, 30_000)
+  return readRunsFromBridge(page, workflowId)
+}
+
+async function readRunsFromBridge(page: Page, workflowId: string): Promise<RunRecord[]> {
   return page.evaluate(async (wfId) => {
     const w = window as Window & {
       __cogniaReadRuns?: (id: string) => Promise<RunRecord[]>
@@ -200,7 +267,7 @@ export async function readStepOutput(
 
 /** Publish through the editor, so the workflow has a version a formal run can use. */
 export async function publishWorkflow(page: Page, workflowId: string): Promise<void> {
-  await page.goto(`/workflows/editor?id=${workflowId}`)
+  await openWorkflowEditor(page, workflowId)
   await expect(page.getByTestId("workflow-canvas")).toBeVisible()
   await page.getByTestId("context-workbench").getByRole("button", { name: "Open panel" }).click()
   await page.getByRole("menuitem", { name: "Settings", exact: true }).click()
@@ -208,34 +275,33 @@ export async function publishWorkflow(page: Page, workflowId: string): Promise<v
   await expect(page.getByTestId("deployment-summary")).toBeVisible()
 }
 
-/** Navigate to the workflow's runs page and assert the most recent run row
- *  matches the expected status.
- *
- *  Binds to the ACTUAL latest run row read from Dexie (not "any matching pill
- *  is visible"), so a node that silently stops running — leaving a stale
- *  succeeded pill on screen — is now caught. */
+/** Wait for a newly seeded workflow's run. A terminal mismatch cannot recover. */
 export async function assertLatestRunStatus(
   page: Page,
   workflowId: string,
-  status: "succeeded" | "failed" | "running" = "succeeded"
+  status: "succeeded" | "failed" | "running" = "succeeded",
+  timeout = 30_000
 ): Promise<void> {
-  // Reads the actual latest run row from the account-scoped Dexie db via the
-  // bridge — no dependency on navigating to (and cold-compiling) the runs page,
-  // and binds to the real run status rather than "some pill is visible".
-  // On a terminal mismatch the poll surfaces the run's error so a failure
-  // reads as "failed: <executor error>" instead of a bare status diff.
+  await waitForTestGlobals(page, 30_000)
   await expect
     .poll(
       async () => {
-        const run = await readLatestRun(page, workflowId)
-        if (!run) return undefined
-        if (run.status === status) return status
-        const terminal = run.status === "succeeded" || run.status === "failed"
-        return terminal && run.error
-          ? `${run.status}: ${JSON.stringify(run.error).slice(0, 400)}`
-          : run.status
+        const run = (await readRunsFromBridge(page, workflowId)).at(-1)
+        if (
+          run &&
+          run.status !== status &&
+          ["succeeded", "failed", "cancelled"].includes(run.status)
+        ) {
+          const detail = run.error
+            ? redactE2EDiagnosticText(JSON.stringify(run.error)).slice(0, 400)
+            : ""
+          throw new Error(
+            `Workflow ${workflowId} run ${run.id} ended ${run.status}, expected ${status}. ${detail}`
+          )
+        }
+        return run?.status
       },
-      { timeout: 30_000 }
+      { timeout }
     )
     .toBe(status)
 }
@@ -246,7 +312,7 @@ export async function reopenAndAssertNode(
   workflowId: string,
   node: NodeAssertion
 ): Promise<void> {
-  await page.goto(`/workflows/editor?id=${workflowId}`)
+  await openWorkflowEditor(page, workflowId)
   await assertNodeOnCanvas(page, node)
 }
 

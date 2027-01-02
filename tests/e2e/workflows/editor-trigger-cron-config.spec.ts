@@ -8,22 +8,19 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
 import {
   addNodeFromSidebar,
   expectInspectorFieldValue,
   fillInspectorField,
   openNodeInspector,
+  prepareWorkflowLibrary,
   reopenAndAssertNode,
   saveWorkflow,
 } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — trigger.cron config", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("adding trigger.cron + saving persists its expression in the draft", async ({ page }) => {
     const id = await seedAndOpenWorkflow(page, "manual-ai")

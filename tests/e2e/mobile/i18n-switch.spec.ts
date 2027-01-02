@@ -10,20 +10,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
-import { injectCapacitor } from "../helpers/inject-capacitor"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 test.describe("mobile — i18n switching", () => {
-  test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    // Without a runtime mode the boot provider bounces /me to /welcome.
-    await setCogniaSettings(page, { mobileRuntimeMode: "standalone" })
-  })
-
   test("toggling the language tile to zh-CN renders Chinese chrome", async ({ page }) => {
-    await page.goto("/me")
+    await bootstrapStandaloneMobile(page, undefined, "/me")
     const toggle = page.getByTestId("quick-language-toggle")
     // The switcher being gone IS the regression this spec exists for.
     await expect(toggle).toBeVisible({ timeout: 15_000 })
@@ -34,15 +25,12 @@ test.describe("mobile — i18n switching", () => {
     // status re-renders that keep shifting bounding boxes, which starves
     // mouse-click actionability ("element is not stable") — focus+Enter is
     // the same activation path without the box-stability wait.
-    await toggle.focus()
-    await page.keyboard.press("Enter")
+    await toggle.press("Enter")
     await expect(toggle).toContainText(/中文/)
 
     // The switch must propagate beyond the tile: /me chrome re-renders in
     // Chinese (the page <h1> is "我" in zh-CN).
-    await expect(page.getByTestId("me-page").getByRole("heading", { level: 1 })).toContainText(
-      /我/
-    )
+    await expect(page.getByTestId("me-page").getByRole("heading", { level: 1 })).toContainText(/我/)
 
     // And it persists across navigation: the root tab bar shows 发现.
     await page.goto("/")

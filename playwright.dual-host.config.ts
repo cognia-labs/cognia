@@ -23,10 +23,7 @@ export default defineConfig({
     ["list"],
     ["html", { open: "never", outputFolder: ".cache/playwright-report/dual-host" }],
   ],
-  globalSetup: desktopEnabled ? tauriHarness.globalSetup : undefined,
-  // Native specs navigate the existing CDP page to mainConfig.use.baseURL.
-  // Reuse its server lifecycle as well as its launcher; Web + Headless uses Caddy.
-  webServer: desktopEnabled ? mainConfig.webServer : undefined,
+  globalSetup: desktopEnabled ? tauriHarness.globalSetup : webHeadlessConfig.globalSetup,
   projects: [
     ...(desktopEnabled
       ? [

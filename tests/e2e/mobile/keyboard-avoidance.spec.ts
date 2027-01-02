@@ -6,7 +6,7 @@ import { injectCapacitor } from "../helpers/inject-capacitor"
 
 test.describe("mobile — keyboard avoidance", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "ios" })
+    await injectCapacitor(page)
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "standalone")
   })

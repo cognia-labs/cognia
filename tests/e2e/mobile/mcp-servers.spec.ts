@@ -110,24 +110,20 @@ async function installMcpDesktop(page: Page): Promise<{
   }
 }
 
+test.use({ serviceWorkers: "block" })
+
 test.describe("mobile — MCP server settings", () => {
   test("mirrors a read-only server list and restores it while the desktop is offline", async ({
     page,
   }) => {
     const desktop = await installMcpDesktop(page)
-    const companionConfig = await provisionMockCompanionConfig(
-      mockV2BaseUrl(),
-      "device-e2e-mcp"
-    )
+    const companionConfig = await provisionMockCompanionConfig(mockV2BaseUrl())
     await injectCapacitor(page, {
-      platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
     })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
-
-    await page.goto("/me/mcp", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "paired", {}, "/me/mcp")
     await expect(page.getByTestId("mobile-mcp-page")).toBeVisible()
     await expect(page.getByTestId(`mcp-row-${CONTEXT_SERVER_ID}`)).toContainText("Context API")
     await expect(page.getByTestId(`mcp-row-${FILESYSTEM_SERVER_ID}`)).toContainText("Filesystem")
@@ -198,11 +194,9 @@ test.describe("mobile — MCP server settings", () => {
   })
 
   test("keeps MCP settings gated when the mobile runtime is standalone", async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page)
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "standalone")
-
-    await page.goto("/me/mcp", { waitUntil: "domcontentloaded" })
+    await bootstrapCogniaMobile(page, "standalone", {}, "/me/mcp")
     await expect(page.getByTestId("mobile-mcp-page")).toBeVisible()
     await expect(page.getByTestId("paired-only-placeholder")).toBeVisible()
     await expect(page.getByTestId("me-section-mcp")).toHaveCount(0)

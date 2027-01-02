@@ -3,22 +3,19 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../../../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../../../helpers/seed-workflow"
 import {
   assertNodeOnCanvas,
   expectInspectorFieldValue,
   fillInspectorField,
   openNodeInspector,
+  prepareWorkflowLibrary,
   reopenAndAssertNode,
   saveWorkflow,
 } from "../../../helpers/workflow-spec-helpers"
 
 test.describe("workflow node — trigger.cron", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("seeded cron trigger renders + schedule + timezone fields render; node survives reload", async ({
     page,

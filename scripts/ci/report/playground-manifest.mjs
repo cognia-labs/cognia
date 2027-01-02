@@ -3,7 +3,7 @@
  * Generate and verify compact CI run manifests for Journey Playground P2.
  *
  * Subcommands:
- *   build-stamp     Write `.playground-build-stamp.json` inside `out/` during `build-e2e`.
+ *   build-stamp     Write `out/playground-build-stamp.json` during `build-e2e`.
  *   shard-meta      Write one shard's run metadata during `e2e` matrix execution.
  *   e2e-manifest    Merge shard metadata into a verified product-e2e manifest.
  *   storybook-meta  Write Storybook quality run manifest inside the uploaded report dir.
@@ -15,6 +15,34 @@ import { fileURLToPath } from "node:url"
 import { Command } from "commander"
 
 const MANIFEST_SCHEMA_VERSION = 1
+
+function hasSha(value) {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+function readBuildSha(opts) {
+  if (!opts.buildStamp) return ""
+  let stamp
+  try {
+    stamp = JSON.parse(readFileSync(opts.buildStamp, "utf8"))
+  } catch {
+    return ""
+  }
+  if (
+    stamp?.kind !== "e2e-build-stamp" ||
+    !hasSha(stamp.buildSha) ||
+    stamp.buildSha !== stamp.testedSha ||
+    (opts.testedSha && stamp.buildSha !== opts.testedSha) ||
+    (opts.runId &&
+      (stamp.runId !== Number(opts.runId) ||
+        !Number.isSafeInteger(stamp.runAttempt) ||
+        stamp.runAttempt < 1)) ||
+    stamp.runAttempt > Number(opts.runAttempt)
+  ) {
+    return ""
+  }
+  return stamp.buildSha
+}
 
 function normalizeExpectedShards(projects, shardsPerProject) {
   const expected = []
@@ -40,8 +68,16 @@ export function evaluateE2eShards({
   for (const record of shardRecords) {
     const key = `${record.project}:${record.shard}`
     const prev = byKey.get(key)
-    if (!prev || Number(record.runAttempt ?? 1) >= Number(prev.runAttempt ?? 1)) {
+    const attempt = Number(record.runAttempt ?? 1)
+    if (!prev || attempt > Number(prev.runAttempt ?? 1)) {
       byKey.set(key, record)
+    } else if (
+      attempt === Number(prev.runAttempt ?? 1) &&
+      ["buildSha", "testedSha", "selectionMode", "totalShards"].some(
+        (field) => prev[field] !== record[field]
+      )
+    ) {
+      byKey.set(key, { ...prev, buildSha: "" })
     }
   }
 
@@ -54,32 +90,39 @@ export function evaluateE2eShards({
     else presentShards.push(found)
   }
 
-  const buildShas = [...new Set(presentShards.map((s) => s.buildSha).filter(Boolean))]
-  const testedShas = [...new Set(presentShards.map((s) => s.testedSha).filter(Boolean))]
+  const buildShas = [...new Set(presentShards.map((s) => s.buildSha).filter(hasSha))]
+  const testedShas = [...new Set(presentShards.map((s) => s.testedSha).filter(hasSha))]
   const selectionModes = [...new Set(presentShards.map((s) => s.selectionMode).filter(Boolean))]
 
-  const buildMismatch = buildShas.length > 1
-  const selectionMismatch = selectionModes.length > 1
-  const complete =
-    missingShards.length === 0 && !buildMismatch && !selectionMismatch && presentShards.length > 0
-
   const issues = []
+  if (!expected.length) issues.push("no expected shards")
   if (missingShards.length > 0) issues.push(`missing shards: ${missingShards.join(", ")}`)
-  if (buildMismatch) issues.push(`mixed buildSha across shards: ${buildShas.join(", ")}`)
-  if (selectionMismatch)
+  const invalid = presentShards.filter(
+    (s) =>
+      !hasSha(s.buildSha) ||
+      s.buildSha !== s.testedSha ||
+      !["pr-gate", "full"].includes(s.selectionMode) ||
+      Number(s.totalShards) !== shardsPerProject
+  )
+  if (invalid.length > 0) {
+    const keys = invalid.map((s) => `${s.project}:${s.shard}`)
+    issues.push(`invalid buildSha, checkout or shard metadata: ${keys.join(", ")}`)
+  }
+  if (buildShas.length > 1) issues.push(`mixed buildSha across shards: ${buildShas.join(", ")}`)
+  if (selectionModes.length > 1)
     issues.push(`mixed selectionMode across shards: ${selectionModes.join(", ")}`)
 
   return {
-    completeness: presentShards.length === 0 ? "empty" : complete ? "complete" : "partial",
+    completeness: presentShards.length === 0 ? "empty" : issues.length ? "partial" : "complete",
     completenessNote:
       issues.length === 0
-        ? `All ${expected.length} shards verified on single build (${buildShas[0] || "unknown"}).`
+        ? `All ${expected.length} shards verified on single build (${buildShas[0]}).`
         : `Partial E2E merge: ${issues.join("; ")}.`,
     expectedShardCount: expected.length,
     presentShardCount: presentShards.length,
     missingShards,
-    buildSha: buildShas.length === 1 ? buildShas[0] : "",
-    testedSha: testedShas.length === 1 ? testedShas[0] : (presentShards[0]?.testedSha ?? ""),
+    buildSha: buildShas.length === 1 && !invalid.length ? buildShas[0] : "",
+    testedSha: testedShas.length === 1 ? testedShas[0] : "",
     selectionMode: selectionModes.length === 1 ? selectionModes[0] : "mixed",
     shards: presentShards.map((s) => ({
       project: s.project,
@@ -193,7 +236,7 @@ export function createManifestCli() {
 
   program
     .command("build-stamp")
-    .requiredOption("--out <file>", "Output stamp JSON path.")
+    .requiredOption("--out <file>", "Build stamp path (out/playground-build-stamp.json in CI).")
     .requiredOption("--tested-sha <sha>", "Checked-out git HEAD SHA.")
     .option("--pr-head-sha <sha>", "PR head SHA.", "")
     .option("--run-id <id>", "Workflow run ID.")
@@ -217,7 +260,7 @@ export function createManifestCli() {
     .requiredOption("--project <name>", "Playwright project.")
     .requiredOption("--shard <n>", "1-based shard index.")
     .option("--total-shards <n>", "Total shards per project.", "2")
-    .option("--build-stamp <file>", "Path to .playground-build-stamp.json.")
+    .option("--build-stamp <file>", "Path to out/playground-build-stamp.json.")
     .option("--tested-sha <sha>", "Checked-out git HEAD SHA.", "")
     .option("--pr-head-sha <sha>", "PR head SHA.", "")
     .option("--selection-mode <mode>", "Selection mode (pr-gate | full).", "pr-gate")
@@ -225,15 +268,7 @@ export function createManifestCli() {
     .option("--run-attempt <n>", "Workflow run attempt.", "1")
     .option("--conclusion <status>", "Step/job outcome.", "unknown")
     .action((opts) => {
-      let buildSha = opts.testedSha
-      if (opts.buildStamp && existsSync(opts.buildStamp)) {
-        try {
-          const stamp = JSON.parse(readFileSync(opts.buildStamp, "utf8"))
-          if (stamp?.buildSha) buildSha = String(stamp.buildSha)
-        } catch {
-          // Fall back to testedSha
-        }
-      }
+      const buildSha = readBuildSha(opts)
       writeJson(opts.out, {
         schemaVersion: MANIFEST_SCHEMA_VERSION,
         kind: "e2e-shard-meta",

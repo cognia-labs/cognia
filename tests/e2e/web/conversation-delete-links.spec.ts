@@ -8,7 +8,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import {
+  completedOnboarding,
+  ensureAppMounted,
+  seedDexieRows,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "../helpers/db-reset"
 
 const SHARE_HOST = "https://share.e2e.invalid"
 
@@ -17,15 +23,9 @@ test.use({ serviceWorkers: "block" })
 test("@critical a combined link is revoked only when picked, and only what failed is sent again", async ({
   page,
 }) => {
-  await page.goto("/")
-  await resetCogniaDb(page)
-  await page.goto("about:blank")
-  await page.goto("/")
-  await waitForTestGlobals(page, 30_000)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
-  })
-  await page.evaluate(async (host) => {
+  await ensureAppMounted(page, { onboarding: "completed" })
+  await setCogniaSettings(page, completedOnboarding)
+  const sharedLinks = await page.evaluate(async (host) => {
     const alpha = await window.__cogniaSeedConversation!({ turns: 0, title: "Alpha" })
     const beta = await window.__cogniaSeedConversation!({ turns: 0, title: "Beta" })
     const shareOf = (code: string, title: string, sessionIds: string[]) => ({
@@ -42,28 +42,13 @@ test("@critical a combined link is revoked only when picked, and only what faile
       revoked: false,
       sessionIds,
     })
-    const rows = [
+    return [
       shareOf("own", "Alpha notes", [alpha.sessionId]),
       shareOf("batch", "Sprint notes", [alpha.sessionId, beta.sessionId]),
       shareOf("left", "Review notes", [alpha.sessionId, beta.sessionId]),
     ]
-    for (const { name } of await indexedDB.databases()) {
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const open = indexedDB.open(name!)
-        open.onsuccess = () => resolve(open.result)
-        open.onerror = () => reject(open.error)
-      })
-      if (db.objectStoreNames.contains("sharedLinks")) {
-        const tx = db.transaction("sharedLinks", "readwrite")
-        for (const row of rows) tx.objectStore("sharedLinks").put(row)
-        await new Promise((resolve, reject) => {
-          tx.oncomplete = resolve
-          tx.onerror = () => reject(tx.error)
-        })
-      }
-      db.close()
-    }
   }, SHARE_HOST)
+  await seedDexieRows(page, { sharedLinks })
 
   const revoked: string[] = []
   let refuse = true

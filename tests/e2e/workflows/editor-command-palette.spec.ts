@@ -4,15 +4,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb } from "../helpers/db-reset"
 import { seedAndOpenWorkflow } from "../helpers/seed-workflow"
-import { pickToolbarMenuItem } from "../helpers/workflow-spec-helpers"
+import { pickToolbarMenuItem, prepareWorkflowLibrary } from "../helpers/workflow-spec-helpers"
 
 test.describe("workflow editor — command palette", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto("/")
-    await resetCogniaDb(page)
-  })
+  test.beforeEach(prepareWorkflowLibrary)
 
   test("the toolbar menu opens the palette and a search adds the node", async ({ page }) => {
     await seedAndOpenWorkflow(page, "manual-ai")
