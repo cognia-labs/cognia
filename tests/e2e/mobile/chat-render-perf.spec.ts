@@ -364,6 +364,24 @@ async function measureScroll(
 }
 
 /**
+ * When the first transcript row was on screen, in milliseconds since the
+ * navigation began. The page reads its own clock on every frame: `toBeVisible`
+ * looks again only after 0.1, 0.35, 0.85 and 1.85 s, which reported a row drawn
+ * at 1.5 s as 1.9 s.
+ */
+async function firstRowShownAt(page: Page): Promise<number> {
+  const shown = await page.waitForFunction(
+    (row) => {
+      const element = document.querySelector(row)
+      return element?.checkVisibility() && element.clientHeight > 0 ? performance.now() : null
+    },
+    `${LOG} [data-msg-id]`,
+    { polling: "raf", timeout: 120_000 }
+  )
+  return Math.round((await shown.jsonValue())!)
+}
+
+/**
  * Boot the shell, seed the tier's conversation and open it. Returns once the
  * first transcript row is visible.
  */
@@ -406,16 +424,11 @@ async function openSeededConversation(
   }, tier)
   const seedMs = Date.now() - seedStart
 
-  const openStart = Date.now()
   await page.goto(`/?session=${seeded.sessionId}&message=seed-u-0`, {
     waitUntil: "domcontentloaded",
   })
-  await expect(page.locator(LOG)).toBeVisible({ timeout: 120_000 })
-  // The list is up; wait for a row so "opened" means "showed content".
-  await expect(page.locator(`${LOG} [data-msg-id]`).first()).toBeVisible({
-    timeout: 120_000,
-  })
-  const openMs = Date.now() - openStart
+  // A row, not the empty list: "opened" means "showed content".
+  const openMs = await firstRowShownAt(page)
   return { seeded, seedMs, openMs }
 }
 
