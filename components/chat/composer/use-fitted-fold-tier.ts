@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type RefObject } from "react"
+import { useRef, useState, type RefObject } from "react"
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { resolveToolbarFoldTier, type ToolbarFoldTier } from "@/lib/chat/composer-skin"
@@ -77,15 +77,20 @@ export function useFittedToolbar(
   const tier = Math.min(LAST_TIER, steps) as ToolbarFoldTier
   const exhausted = steps > LAST_TIER
 
+  const judgedRef = useRef("")
   // No dependency list on purpose: a label can be squeezed by any re-render
-  // (a chip's value changing, a plugin slot mounting), and the check is one
-  // query over a single toolbar row.
+  // (a chip's value changing, a plugin slot mounting).
   useIsomorphicLayoutEffect(() => {
     const root = rootRef.current
     // Unmeasured (`0`) renders the widest form without judging it, like the
     // threshold resolver; once exhausted the caller has changed arrangement
     // and there is no further rung to step to.
     if (!root || width <= 0 || exhausted) return
+    // Reading widths lays out the whole page, 50 ms beside a long code block
+    // that just changed, and most renders leave the row as it was.
+    const drawn = [width, signature, steps, settled, appearance(), root.outerHTML].join("\n")
+    if (drawn === judgedRef.current) return
+    if (root.clientWidth > 0) judgedRef.current = drawn
     if (isToolbarSqueezed(root)) {
       // Whatever rung this was, the one above it does not fit: never probe
       // back up to it for this width and roster.
@@ -98,6 +103,11 @@ export function useFittedToolbar(
   })
 
   return { tier, exhausted }
+}
+
+/** The settings that change how wide the same row draws: font, density, style pack, locale. */
+function appearance(): string {
+  return (document.documentElement.cloneNode(false) as HTMLElement).outerHTML
 }
 
 /** {@link useFittedToolbar}'s rung alone, for callers with no other arrangement. */

@@ -199,6 +199,27 @@ describe("useFittedFoldTier", () => {
     expect(result.current).toBe(4)
   })
 
+  it("measures again only when the row or the appearance changed", () => {
+    const root = row()
+    const span = label(root, { scroll: 40, client: 40 })
+    const measured = jest.fn(() => 400)
+    Object.defineProperty(root, "scrollWidth", { configurable: true, get: measured })
+    const { result, rerender } = renderHook(() => useFittedFoldTier({ current: root }, 792, "a"))
+    measured.mockClear()
+
+    // A streamed reply renders the composer with the same toolbar.
+    rerender()
+    expect(measured).not.toHaveBeenCalled()
+
+    // A larger font squeezes the same row.
+    box(span, { scroll: 48, client: 11 })
+    document.documentElement.style.setProperty("--font-size-base", "18px")
+    rerender()
+    expect(measured).toHaveBeenCalled()
+    expect(result.current).toBe(4)
+    document.documentElement.removeAttribute("style")
+  })
+
   it("starts again from the threshold tier when the width or the roster changes", () => {
     const root = row()
     const span = label(root, { scroll: 48, client: 11 })
@@ -212,6 +233,7 @@ describe("useFittedFoldTier", () => {
     rerender({ width: 800, signature: "a" })
     expect(result.current).toBe(0)
 
+    span.textContent = "a longer label"
     box(span, { scroll: 48, client: 11 })
     rerender({ width: 800, signature: "a" })
     expect(result.current).toBe(4)
