@@ -10,7 +10,7 @@
  *  2. WAIT for its history to hydrate out of Dexie — the message list cannot
  *     scroll to a row that does not exist yet, and a jump fired too early is a
  *     silent no-op,
- *  3. jump, then strip the params.
+ *  3. let the rows that arrived show, jump, then strip the params.
  *
  * Step 3 matters as much as the others: leaving the query in place means every
  * later re-render (and every back/forward) re-fires the jump, so the user cannot
@@ -43,6 +43,27 @@ import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
  * to appear.
  */
 export const PERMALINK_HYDRATION_TIMEOUT_MS = 10_000
+
+/** Longest wait for a paint. A tab in the background does not paint at all. */
+export const ROWS_PAINT_LIMIT_MS = 100
+
+/**
+ * Runs `jump` once the rows now in the document have been painted. Without the
+ * wait, a jump above the list's opening window mounts every row down to its
+ * target in the task that draws the first ones, and nothing shows until all
+ * are drawn. Returns the cancel.
+ */
+function afterRowsPaint(jump: () => void): () => void {
+  let timer = setTimeout(jump, ROWS_PAINT_LIMIT_MS)
+  const frame = requestAnimationFrame(() => {
+    clearTimeout(timer)
+    timer = setTimeout(jump, 0)
+  })
+  return () => {
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+  }
+}
 
 export interface UseMessagePermalinkOptions {
   /** Usually `useSearchParams()`. */
@@ -273,22 +294,25 @@ export function useMessagePermalink({
     // what owns the jump, and it can only reach a message it renders.
     if (!state.messages.some((message) => message.id === messageId)) return
 
-    // Jump BEFORE disarming, so a refusal is still a refusal of a real attempt
-    // (the row is in `messages` but the list would not take it).
-    if (jumpToMessage(messageId, undefined, { align: "center" })) {
+    return afterRowsPaint(() => {
+      if (armedKeyRef.current !== key) return
+      // Jump BEFORE disarming, so a refusal is still a refusal of a real attempt
+      // (the row is in `messages` but the list would not take it).
+      if (jumpToMessage(messageId, undefined, { align: "center" })) {
+        disarm(true)
+        reportJump("landed")
+        return
+      }
+      // Consume on refusal too, exactly as the hydration ceiling does. Leaving
+      // the query in place looks like it preserves a retry, but does the
+      // opposite: re-pushing the identical URL is a router no-op, so nothing
+      // re-renders and the arm effect's deps never change — the second
+      // "Locate in conversation" for the same tab did nothing at all. Clearing it
+      // makes the next push a genuine change the hook can observe.
       disarm(true)
-      reportJump("landed")
-      return
-    }
-    // Consume on refusal too, exactly as the hydration ceiling does. Leaving
-    // the query in place looks like it preserves a retry, but does the
-    // opposite: re-pushing the identical URL is a router no-op, so nothing
-    // re-renders and the arm effect's deps never change — the second
-    // "Locate in conversation" for the same tab did nothing at all. Clearing it
-    // makes the next push a genuine change the hook can observe.
-    disarm(true)
-    reportJump("unavailable")
-    onUnresolvedRef.current?.()
+      reportJump("unavailable")
+      onUnresolvedRef.current?.()
+    })
   }, [
     sessionId,
     messageId,

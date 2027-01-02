@@ -2,7 +2,11 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { PERMALINK_HYDRATION_TIMEOUT_MS, useMessagePermalink } from "./use-message-permalink"
+import {
+  PERMALINK_HYDRATION_TIMEOUT_MS,
+  ROWS_PAINT_LIMIT_MS,
+  useMessagePermalink,
+} from "./use-message-permalink"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -27,6 +31,9 @@ jest.mock("@/lib/sync/session-history", () => ({
   getSessionHistoryMode: (id: string) => mockGetSessionHistoryMode(id),
 }))
 
+/** A jump waits for the rows to be painted: a frame, then a task. */
+const paint = () => act(async () => void jest.advanceTimersByTime(20))
+
 async function renderPermalinkHook<Result, Props>(
   ...args: Parameters<typeof renderHook<Result, Props>>
 ) {
@@ -34,6 +41,7 @@ async function renderPermalinkHook<Result, Props>(
   await act(async () => {
     result = renderHook(...args)
   })
+  await paint()
   return {
     ...result,
     unmount: async () => {
@@ -41,6 +49,7 @@ async function renderPermalinkHook<Result, Props>(
     },
     rerender: async (props?: Props) => {
       await act(async () => result.rerender(props))
+      await paint()
     },
   }
 }
@@ -57,6 +66,13 @@ function seedSession(sessionId: string, ids: string[], loading = false) {
     })
   })
 }
+
+const seedRows = (sessionId: string, ids: string[]) =>
+  useChatStore.setState({
+    activeSessionId: sessionId,
+    messages: ids.map((id) => message(id)),
+    messagesLoading: false,
+  })
 
 let jump: jest.Mock
 
@@ -145,6 +161,47 @@ describe("useMessagePermalink", () => {
 
     expect(jump).toHaveBeenCalledWith("m1", undefined, { align: "center" })
     expect(onConsumed).toHaveBeenCalledTimes(1)
+  })
+
+  it("lets the rows that arrived show before it jumps", async () => {
+    // A jump above the opening window mounts every row down to its target; in
+    // the same task as the first rows, it held all of them back.
+    seedSession("ses_1", [], true)
+    await renderPermalinkHook(() =>
+      useMessagePermalink({ params: params("?session=ses_1&message=m1"), onConsumed: jest.fn() })
+    )
+    await act(async () => seedRows("ses_1", ["m0", "m1"]))
+    expect(jump).not.toHaveBeenCalled()
+    await paint()
+    expect(jump).toHaveBeenCalledTimes(1)
+  })
+
+  it("jumps in a tab that does not paint", async () => {
+    const frames = jest.spyOn(window, "requestAnimationFrame").mockReturnValue(0)
+    try {
+      const onConsumed = jest.fn()
+      seedSession("ses_1", ["m1"], false)
+      await renderPermalinkHook(() =>
+        useMessagePermalink({ params: params("?session=ses_1&message=m1"), onConsumed })
+      )
+      expect(jump).not.toHaveBeenCalled()
+      await act(async () => void jest.advanceTimersByTime(ROWS_PAINT_LIMIT_MS))
+      expect(jump).toHaveBeenCalledTimes(1)
+      expect(onConsumed).toHaveBeenCalledTimes(1)
+    } finally {
+      frames.mockRestore()
+    }
+  })
+
+  it("does not jump when the user opens another conversation before the paint", async () => {
+    seedSession("ses_1", [], true)
+    await renderPermalinkHook(() =>
+      useMessagePermalink({ params: params("?session=ses_1&message=m1"), onConsumed: jest.fn() })
+    )
+    await act(async () => seedRows("ses_1", ["m1"]))
+    await act(async () => seedRows("ses_2", ["m1"]))
+    await paint()
+    expect(jump).not.toHaveBeenCalled()
   })
 
   it("keeps waiting while history is loading even if the id happens to be present", async () => {
