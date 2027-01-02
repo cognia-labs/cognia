@@ -44,7 +44,10 @@ import {
   inspectPluginBrowserData,
   pluginSettingsStorageKey,
   purgePluginAccountData,
+  readPluginSettings,
+  writePluginSettings,
 } from "./storage-api"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
   activatePluginRuntimeAccount,
   clearPluginRuntimeAccount,
@@ -404,6 +407,17 @@ describe("PluginStorageAPI", () => {
   })
 
   describe("purgePluginStoredValues", () => {
+    it("also removes the plugin's ctx.settings, for this account and plugin only (L07)", async () => {
+      const account = getActiveAccountId()
+      writePluginSettings(account, "doomed", { theme: "blue" })
+      writePluginSettings(account, "kept", { theme: "red" })
+      writePluginSettings("another-account", "doomed", { theme: "green" })
+      await purgePluginStoredValues("doomed")
+      expect(readPluginSettings(account, "doomed")).toEqual({})
+      expect(readPluginSettings(account, "kept")).toEqual({ theme: "red" })
+      expect(readPluginSettings("another-account", "doomed")).toEqual({ theme: "green" })
+    })
+
     it("should remove all storage for a specific plugin", async () => {
       const api = createStorageAPI("doomed")
       await api.set("a", 1)

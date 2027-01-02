@@ -714,6 +714,37 @@ describe("plugin session store freshness", () => {
     expect(chatListeners.size).toBe(1)
   })
 
+  it("lists again after a failed load, and says it failed (S07)", async () => {
+    const { listSessions } = await import("@/lib/db/sessions")
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    jest.mocked(listSessions).mockRejectedValueOnce(new Error("database closed"))
+    await expect(useSessionStore.getState().load()).rejects.toThrow("database closed")
+    warn.mockRestore()
+    expect(useSessionStore.getState().loaded).toBe(false)
+
+    jest.mocked(listSessions).mockResolvedValueOnce([{ id: "s-1", updatedAt: 1 } as never])
+    await useSessionStore.getState().load()
+    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-1"])
+    expect(chatListeners.size).toBe(1)
+  })
+
+  it("is loaded only once the list is there, and keeps what was created meanwhile (S07)", async () => {
+    const { listSessions } = await import("@/lib/db/sessions")
+    let finish!: (rows: never[]) => void
+    jest.mocked(listSessions).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve as never
+      })
+    )
+    const loading = useSessionStore.getState().load()
+    expect(useSessionStore.getState().loaded).toBe(false)
+    useSessionStore.setState({ sessions: [{ id: "s-new", updatedAt: 900 } as never] })
+    finish([{ id: "s-old", updatedAt: 100 } as never])
+    await loading
+    expect(useSessionStore.getState().loaded).toBe(true)
+    expect(useSessionStore.getState().sessions.map((s) => s.id)).toEqual(["s-new", "s-old"])
+  })
+
   /**
    * `dbListSessions` orders by `updatedAt` descending and the plugin API hands
    * `store.sessions` back in array order for an unfiltered `listSessions()`.

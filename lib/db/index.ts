@@ -5,7 +5,7 @@
  *
  * Most call sites import directly from the per-table module (e.g.
  * `@/lib/db/workflows`); this barrel mainly exists for the schema re-export.
- * The plugin-API-shaped `db` / `messageRepository` surface lives with the
+ * The plugin-API-shaped `messageRepository` surface lives with the
  * plugin API in `lib/plugin/api/message-repository.ts`. See
  * `lib/db/CONVENTIONS.md`. Keep the namespace exports alphabetized.
  */

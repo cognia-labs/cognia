@@ -2474,6 +2474,39 @@ describe("createPluginContext", () => {
       expect(context.settings.get("theme")).toBeUndefined()
     })
 
+    it("says so when the saved settings cannot be read, and leaves them alone (S09)", async () => {
+      const { pluginSettingsStorageKey } = await import("../api/storage-api")
+      const { getActiveAccountId } = await import("@/lib/accounts/active-account-id")
+      const context = createPluginContext(createMockPlugin(), mockManager)
+      const key = pluginSettingsStorageKey(getActiveAccountId(), "test-plugin")
+      const changed = jest.fn()
+      context.settings.onChange("theme", changed)
+      for (const damaged of ['{"theme":"dark","lang', "null", "[]"]) {
+        localStorage.setItem(key, damaged)
+        expect(() => context.settings.get("theme")).toThrow("cannot be read")
+        expect(() => context.settings.set("theme", "light")).toThrow("cannot be read")
+        expect(localStorage.getItem(key)).toBe(damaged)
+      }
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it("fails a write the storage refuses, telling no listener (S09)", () => {
+      const context = createPluginContext(createMockPlugin(), mockManager)
+      context.settings.set("theme", "dark")
+      const changed = jest.fn()
+      context.settings.onChange("theme", changed)
+      const full = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError")
+      })
+      try {
+        expect(() => context.settings.set("theme", "light")).toThrow("full")
+      } finally {
+        full.mockRestore()
+      }
+      expect(changed).not.toHaveBeenCalled()
+      expect(context.settings.get("theme")).toBe("dark")
+    })
+
     it("persists across a fresh context instance (reload simulation)", () => {
       const first = createPluginContext(createMockPlugin(), mockManager)
       first.settings.set("count", 7)

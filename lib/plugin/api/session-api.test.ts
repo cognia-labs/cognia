@@ -14,9 +14,10 @@ jest.mock("./session-seed", () => ({
   startSeededSession: jest.fn(async () => ({ sessionId: "seeded" })),
 }))
 const mockSessionRead = jest.fn()
+const mockMessageRead = jest.fn()
 const mockAssertScope = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ sessions: { get: mockSessionRead } }),
+  getDb: () => ({ sessions: { get: mockSessionRead }, messages: { get: mockMessageRead } }),
   captureDatabaseScope: () => ({ assertActive: mockAssertScope }),
 }))
 import { createSession } from "@/lib/db/sessions"
@@ -40,6 +41,8 @@ const mockSessions: Session[] = []
 let mockActiveSessionId: string | null = null
 const mockSubscribers: Array<(state: unknown) => void> = []
 
+const mockLoad = jest.fn(async () => undefined)
+
 // Mock messages storage
 const mockMessages: Record<string, UIMessage[]> = {}
 
@@ -54,12 +57,6 @@ const defaultStoreUpdateSession = (id: string, updates: Record<string, unknown>)
 }
 let storeUpdateSessionImpl: (id: string, updates: Record<string, unknown>) => Promise<void> =
   defaultStoreUpdateSession
-
-const messageHooks = {
-  creating: new Set<(primaryKey: string, obj: { sessionId?: string }) => void>(),
-  updating: new Set<(mods: unknown, primaryKey: string, obj: { sessionId?: string }) => void>(),
-  deleting: new Set<(primaryKey: string, obj: { sessionId?: string }) => void>(),
-}
 
 // The active pointer now comes from the chat store — the one the rest of the
 // app treats as authoritative — because the session store only mirrors it
@@ -79,7 +76,7 @@ jest.mock("@/stores/chat/session-store", () => ({
     getState: jest.fn(() => ({
       sessions: mockSessions,
       activeSessionId: mockActiveSessionId,
-      load: jest.fn(async () => undefined),
+      load: () => mockLoad(),
       createSession: jest.fn((options = {}) => {
         const session: Session = {
           id: `session-${Date.now()}`,
@@ -116,25 +113,14 @@ jest.mock("@/stores/chat/session-store", () => ({
 }))
 
 jest.mock("./message-repository", () => ({
-  db: {
-    messages: {
-      hook: (type: "creating" | "updating" | "deleting", fn?: unknown) => {
-        if (fn) {
-          messageHooks[type].add(fn as never)
-          return fn
-        }
-        return {
-          unsubscribe: (handler: unknown) => {
-            messageHooks[type].delete(handler as never)
-          },
-        }
-      },
-    },
-  },
   messageRepository: {
     getBySessionId: jest.fn((sessionId) => {
       return Promise.resolve(mockMessages[sessionId] || [])
     }),
+    forEach: jest.fn(async (sessionId, visit) => {
+      for (const message of mockMessages[sessionId] ?? []) visit(message)
+    }),
+    observe: jest.fn(() => jest.fn()),
     create: jest.fn((sessionId, message) => {
       if (!mockMessages[sessionId]) mockMessages[sessionId] = []
       mockMessages[sessionId].push(message)
@@ -155,10 +141,10 @@ jest.mock("./message-repository", () => ({
         const idx = messages.findIndex((m) => m.id === messageId)
         if (idx >= 0) {
           mockMessages[sessionId].splice(idx, 1)
-          break
+          return Promise.resolve(true)
         }
       }
-      return Promise.resolve()
+      return Promise.resolve(false)
     }),
   },
 }))
@@ -180,9 +166,7 @@ describe("Session API", () => {
     mockSubscribers.length = 0
     Object.keys(mockMessages).forEach((key) => delete mockMessages[key])
     storeUpdateSessionImpl = defaultStoreUpdateSession
-    messageHooks.creating.clear()
-    messageHooks.updating.clear()
-    messageHooks.deleting.clear()
+    mockLoad.mockReset().mockResolvedValue(undefined)
   })
 
   describe("createSessionAPI", () => {
@@ -288,6 +272,36 @@ describe("Session API", () => {
       const result = await api.getSession("non-existent")
 
       expect(result).toBeNull()
+    })
+  })
+
+  describe("reads before the sessions are loaded (S07)", () => {
+    const row = { id: "slow", title: "Slow", createdAt: 1, updatedAt: 1 } as Session
+
+    it("waits for the list instead of reporting that there is none", async () => {
+      const api = createSessionAPI(testPluginId)
+      let finish!: () => void
+      mockLoad.mockReturnValue(
+        new Promise((resolve) => {
+          finish = () => {
+            mockSessions.push(row)
+            resolve(undefined)
+          }
+        })
+      )
+      const reads = Promise.all([api.listSessions(), api.getSession("slow")])
+      finish()
+      const [listed, found] = await reads
+      expect(listed.map(({ id }) => id)).toEqual(["slow"])
+      expect(found?.id).toBe("slow")
+    })
+
+    it("reports a failed load and reads again on the next call", async () => {
+      const api = createSessionAPI(testPluginId)
+      mockLoad.mockRejectedValueOnce(new Error("database closed"))
+      await expect(api.listSessions()).rejects.toThrow("database closed")
+      mockSessions.push(row)
+      await expect(api.listSessions()).resolves.toHaveLength(1)
     })
   })
 
@@ -631,29 +645,18 @@ describe("Session API", () => {
   })
 
   describe("onMessagesChange", () => {
-    it("should subscribe to message changes", () => {
-      const api = createSessionAPI(testPluginId)
-      const handler = jest.fn()
+    it("hands over the repository's subscription and survives a handler that throws", () => {
+      const stop = jest.fn()
+      jest.mocked(messageRepository.observe).mockReturnValueOnce(stop)
+      const handler = jest.fn(() => {
+        throw new Error("plugin bug")
+      })
 
-      const unsubscribe = api.onMessagesChange("session-1", handler)
-
-      expect(typeof unsubscribe).toBe("function")
-    })
-
-    it("should stop listening when unsubscribed", () => {
-      const api = createSessionAPI(testPluginId)
-      const handler = jest.fn()
-
-      const unsubscribe = api.onMessagesChange("session-1", handler)
-      expect(messageHooks.creating.size).toBe(1)
-      expect(messageHooks.updating.size).toBe(1)
-      expect(messageHooks.deleting.size).toBe(1)
-
-      unsubscribe()
-
-      expect(messageHooks.creating.size).toBe(0)
-      expect(messageHooks.updating.size).toBe(0)
-      expect(messageHooks.deleting.size).toBe(0)
+      expect(createSessionAPI(testPluginId).onMessagesChange("session-1", handler)).toBe(stop)
+      const [id, deliver] = jest.mocked(messageRepository.observe).mock.lastCall!
+      expect(id).toBe("session-1")
+      expect(() => deliver([])).not.toThrow()
+      expect(handler).toHaveBeenCalledWith([])
     })
   })
 
@@ -710,6 +713,13 @@ describe("Session API", () => {
       expect(stats.totalTokens).toBe(150)
       expect(stats.attachmentCount).toBe(1)
       expect(stats.branchCount).toBe(1)
+    })
+
+    it("tells a failed read from an empty conversation (S08)", async () => {
+      jest.mocked(messageRepository.forEach).mockRejectedValueOnce(new Error("database closed"))
+      await expect(createSessionAPI(testPluginId).getSessionStats("stats-session")).rejects.toThrow(
+        "database closed"
+      )
     })
 
     it("should return default stats for non-existent session", async () => {

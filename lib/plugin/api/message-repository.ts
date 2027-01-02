@@ -4,8 +4,7 @@
  * The plugin Session API was drafted against a `content`-based message
  * shape; cognia-next stores messages as `StoredMessage` (with `parts`).
  * Rather than splitting the plugin runtime in two, this module gives
- * plugins a small, classic CRUD surface (`messageRepository`) and a
- * `db` proxy that exposes Dexie tables for hook subscription.
+ * plugins a small, classic CRUD surface (`messageRepository`).
  *
  * Translation rules:
  *   StoredMessage  → UIMessage  (read):  parts[0].text  → content
@@ -18,35 +17,24 @@
 
 import Dexie from "dexie"
 
-import { personalMessageMetadata } from "@/lib/execution/personal-marks"
+import { isPendingPersonalMetadata, personalMessageMetadata } from "@/lib/execution/personal-marks"
 import { isTauri } from "@/lib/platform/detect"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { MessageQueryOptions } from "@cognia/plugin-contract/types/plugin/plugin"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { deleteStoredMessage, invalidatePersistSnapshot } from "@/lib/db/messages"
+import {
+  deleteStoredMessage,
+  invalidatePersistSnapshot,
+  refreshSessionLastMessageInTransaction,
+} from "@/lib/db/messages"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import {
   invalidateTranscriptRuntime,
   withTranscriptRuntimeLock,
 } from "@/lib/chat/transcript/revision-events"
-
-/**
- * Proxy that lazy-resolves Dexie tables. Plugin code that hooks
- * `db.messages.hook('creating', ...)` works the same way it does in
- * Cognia: get a table reference, register a hook.
- */
-export const db = new Proxy(
-  {},
-  {
-    get(_target, prop) {
-      const dexie = getDb() as unknown as Record<string, unknown>
-      return dexie[prop as string]
-    },
-  }
-) as ReturnType<typeof getDb>
 
 /**
  * Best-effort extract a single text string from a parts-based message.
@@ -135,6 +123,12 @@ async function emitMessageEvent(
   }
 }
 
+const WALK_PAGE_SIZE = 500
+
+function notFound(kind: "Session" | "Message", id: string): DOMException {
+  return new DOMException(`${kind} "${id}" not found`, "NotFoundError")
+}
+
 export const messageRepository = {
   /**
    * A session's messages, oldest first. Messages of one millisecond are ordered
@@ -180,21 +174,64 @@ export const messageRepository = {
     })
   },
 
+  /** Visit every message oldest first, a page at a time, as one consistent read. */
+  async forEach(sessionId: string, visit: (message: UIMessage) => void): Promise<void> {
+    const { messages } = getDb()
+    await messages.db.transaction("r", messages, async () => {
+      let afterId: string | undefined
+      for (;;) {
+        const page = await messageRepository.getBySessionId(sessionId, {
+          limit: WALK_PAGE_SIZE,
+          ...(afterId === undefined ? {} : { afterId }),
+        })
+        page.forEach(visit)
+        if (page.length < WALK_PAGE_SIZE) return
+        afterId = page.at(-1)!.id
+      }
+    })
+  },
+
+  /**
+   * The session's messages now, and again after each commit that changed them: a
+   * transaction of any size is one read, and one that is rolled back is none.
+   * Nothing is delivered after the returned function is called, or to another
+   * account's database.
+   */
+  observe(
+    sessionId: string,
+    onMessages: (messages: UIMessage[]) => void,
+    onError: (error: unknown) => void
+  ): () => void {
+    const scope = captureDatabaseScope()
+    const subscription = Dexie.liveQuery(() =>
+      scope.isActive() ? messageRepository.getBySessionId(sessionId) : undefined
+    ).subscribe({
+      next: (messages) => {
+        if (messages && scope.isActive()) onMessages(messages)
+      },
+      error: onError,
+    })
+    return () => subscription.unsubscribe()
+  },
+
   async create(sessionId: string, message: UIMessage): Promise<UIMessage> {
-    const session = await getDb().sessions.get(sessionId)
-    assertSessionWritable(session, "send-message")
     const row = pluginToStored(sessionId, message)
     const db = getDb()
-    await db.transaction("rw", db.messages, async () => {
+    await db.transaction("rw", db.messages, db.sessions, async () => {
+      const session = await db.sessions.get(sessionId)
+      if (!session) throw notFound("Session", sessionId)
+      assertSessionWritable(session, "send-message")
       const existing = await db.messages.get(row.id)
       const incoming = { ...row.metadata }
       delete incoming.personalMarkVersion
-      row.metadata = await personalMessageMetadata(row.id, incoming, existing?.metadata, {
+      const marked = personalMessageMetadata(row.id, incoming, existing?.metadata, {
         rowExists: !!existing,
       })
-      if (!existing && session?.platformBinding)
+      row.metadata = isPendingPersonalMetadata(marked) ? await Dexie.waitFor(marked) : marked
+      if (!existing && session.platformBinding)
         row.metadata = { ...row.metadata, personalMarkVersion: 1 }
       await db.messages.put(row)
+      await refreshSessionLastMessageInTransaction(db, sessionId)
     })
     markSessionDirty(sessionId)
     invalidatePersistSnapshot(sessionId)
@@ -202,10 +239,11 @@ export const messageRepository = {
     return storedToPlugin(row)
   },
 
+  /** Rejects with `NotFoundError` when the message is not there to be changed. */
   async update(messageId: string, updates: Partial<UIMessage>): Promise<void> {
     const dexie = getDb()
     const existing = await dexie.messages.get(messageId)
-    if (!existing) return
+    if (!existing) throw notFound("Message", messageId)
     assertSessionWritable(await dexie.sessions.get(existing.sessionId), "send-message")
 
     const patch: Partial<StoredMessage> = {}
@@ -218,19 +256,21 @@ export const messageRepository = {
     if (updates.senderId !== undefined) patch.senderId = updates.senderId
     if (updates.senderKind !== undefined) patch.senderKind = updates.senderKind
     const persistUpdate = () =>
-      dexie.transaction("rw", dexie.messages, async () => {
+      dexie.transaction("rw", dexie.messages, dexie.sessions, async () => {
         // Invalidation can await the engine. Keep provenance added by another
         // writer during that wait by reading it in the final write transaction.
         const current = await dexie.messages.get(messageId)
-        if (!current || current.sessionId !== existing.sessionId) return
+        if (current?.sessionId !== existing.sessionId) throw notFound("Message", messageId)
         const meta: Record<string, unknown> = { ...current.metadata }
         if (updates.attachments !== undefined) meta.attachments = updates.attachments
         if (updates.tokens !== undefined) meta.tokens = updates.tokens
         if (updates.branchId !== undefined) meta.branchId = updates.branchId
-        patch.metadata = await personalMessageMetadata(messageId, meta, current.metadata, {
+        const marked = personalMessageMetadata(messageId, meta, current.metadata, {
           rowExists: true,
         })
+        patch.metadata = isPendingPersonalMetadata(marked) ? await Dexie.waitFor(marked) : marked
         await dexie.messages.update(messageId, patch)
+        if (patch.parts) await refreshSessionLastMessageInTransaction(dexie, existing.sessionId)
       })
 
     if (
@@ -253,13 +293,14 @@ export const messageRepository = {
     })
   },
 
-  async delete(messageId: string): Promise<void> {
+  /** Whether the message was there to delete. */
+  async delete(messageId: string): Promise<boolean> {
     const existing = await getDb().messages.get(messageId)
-    if (!existing) return
-    await deleteStoredMessage(messageId)
+    if (!existing || !(await deleteStoredMessage(messageId))) return false
     void emitMessageEvent("deleted", {
       sessionId: existing.sessionId,
       messageId,
     })
+    return true
   },
 }

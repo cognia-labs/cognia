@@ -1,9 +1,9 @@
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import {
-  pluginSettingsStorageKey,
   PluginStorageAccountError,
   removeBrowserStorageEntry,
+  removePluginSettings,
 } from "../api/storage-api"
 import { isValidPluginId } from "../core/basic-validation"
 import { isMirroredPluginClient } from "../core/mirrored-client"
@@ -68,7 +68,7 @@ export async function resetPluginData(
       }, pluginId)
       break
     case "preferences":
-      localStorage.removeItem(pluginSettingsStorageKey(scope.accountId, pluginId))
+      removePluginSettings(scope.accountId, pluginId)
       break
     case "entry":
       try {

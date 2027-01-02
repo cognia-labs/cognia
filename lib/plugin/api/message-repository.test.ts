@@ -4,6 +4,7 @@ import { reprojectMessages } from "@/lib/db/chat-search-text"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { messageRepository } from "./message-repository"
+import { isTauri } from "@/lib/platform/detect"
 import { effectivePersonalMarks } from "@/lib/execution/personal-marks"
 import {
   invalidateTranscriptRuntime,
@@ -16,8 +17,10 @@ jest.mock("@/lib/chat/transcript/revision-events", () => ({
 }))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
-  isTauri: () => false,
+  isTauri: jest.fn(() => false),
 }))
+const emit = jest.fn()
+jest.mock("@tauri-apps/api/event", () => ({ emit: (...args: unknown[]) => emit(...args) }))
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
@@ -310,4 +313,151 @@ it("S2 persists Host producer taint on plugin updates and retains it on later cl
   expect((await getDb().messages.get("m1"))?.metadata?.personalMarks).toEqual(
     stored?.metadata?.personalMarks
   )
+})
+
+describe("subscription (S01-S04)", () => {
+  const row = (id: string, createdAt: number) =>
+    ({ id, sessionId: "s1", role: "user", parts: [], createdAt }) as never
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60))
+  const watch = async () => {
+    const seen: string[][] = []
+    const failed = jest.fn()
+    const read = jest.spyOn(messageRepository, "getBySessionId")
+    const stop = messageRepository.observe(
+      "s1",
+      (messages) => seen.push(messages.map(({ id }) => id)),
+      failed
+    )
+    await settle()
+    expect(seen).toEqual([["m1"]])
+    read.mockClear()
+    return { seen, failed, read, stop }
+  }
+  afterEach(() => jest.restoreAllMocks())
+
+  it("reads and delivers once for a write of many messages", async () => {
+    const db = getDb()
+    const { seen, read, stop } = await watch()
+    await db.transaction("rw", db.messages, () =>
+      db.messages.bulkPut(Array.from({ length: 20 }, (_, index) => row(`b${index}`, 10 + index)))
+    )
+    await settle()
+    stop()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toHaveLength(21)
+  })
+
+  it("never shows a change that was rolled back", async () => {
+    const db = getDb()
+    const { seen, stop } = await watch()
+    await expect(
+      db.transaction("rw", db.messages, async () => {
+        await db.messages.put(row("undone", 10))
+        throw new Error("rolled back")
+      })
+    ).rejects.toThrow("rolled back")
+    await settle()
+    stop()
+    expect(seen).toEqual([["m1"]])
+  })
+
+  it("leaves a write outside a transaction to succeed, and tells of it", async () => {
+    const { seen, failed, stop } = await watch()
+    await expect(getDb().messages.bulkPut([row("x", 10), row("y", 11)])).resolves.toBeDefined()
+    await settle()
+    stop()
+    expect(seen.at(-1)).toEqual(["m1", "x", "y"])
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it("says nothing after it was stopped, even with a read under way", async () => {
+    const onMessages = jest.fn()
+    messageRepository.observe("s1", onMessages, jest.fn())()
+    const { seen, stop } = await watch()
+    await getDb().messages.put(row("late", 10))
+    stop()
+    await settle()
+    expect(onMessages).not.toHaveBeenCalled()
+    expect(seen).toEqual([["m1"]])
+  })
+
+  it("does not wake for another conversation", async () => {
+    const { seen, read, stop } = await watch()
+    await getDb().messages.put({ ...(row("other", 10) as object), sessionId: "s2" } as never)
+    await settle()
+    stop()
+    expect(read).not.toHaveBeenCalled()
+    expect(seen).toHaveLength(1)
+  })
+})
+
+it("refuses a message for a conversation that is gone (S05)", async () => {
+  await getDb().sessions.delete("s1")
+  await expect(
+    messageRepository.create("s1", { id: "orphan", role: "user", content: "hi" } as never)
+  ).rejects.toMatchObject({ name: "NotFoundError" })
+  expect(await getDb().messages.get("orphan")).toBeUndefined()
+})
+
+it("keeps the sidebar preview on what was written last (S06)", async () => {
+  const session = () => getDb().sessions.get("s1")
+  await messageRepository.create("s1", {
+    id: "m2",
+    role: "assistant",
+    content: "newest",
+    createdAt: new Date(50),
+  } as never)
+  expect(await session()).toMatchObject({ lastMessagePreview: "newest", lastMessageAt: 50 })
+
+  await messageRepository.update("m2", { content: "newest, edited" })
+  expect((await session())?.lastMessagePreview).toBe("newest, edited")
+
+  await messageRepository.update("m1", { content: "an old one" })
+  await messageRepository.create("s1", {
+    id: "m0",
+    role: "user",
+    content: "imported",
+    createdAt: new Date(2),
+  } as never)
+  expect(await session()).toMatchObject({
+    lastMessagePreview: "newest, edited",
+    lastMessageAt: 50,
+  })
+})
+
+it("reports an update or delete that reached no message (S10)", async () => {
+  jest.mocked(isTauri).mockReturnValue(true)
+  emit.mockClear()
+  try {
+    await expect(messageRepository.update("gone", { content: "x" })).rejects.toMatchObject({
+      name: "NotFoundError",
+    })
+    await expect(messageRepository.delete("gone")).resolves.toBe(false)
+    // Deleted between the first read and the write.
+    jest.mocked(invalidateTranscriptRuntime).mockImplementationOnce(async () => {
+      await getDb().messages.delete("m1")
+    })
+    await expect(messageRepository.update("m1", { content: "x" })).rejects.toMatchObject({
+      name: "NotFoundError",
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(emit).not.toHaveBeenCalled()
+  } finally {
+    jest.mocked(isTauri).mockReturnValue(false)
+  }
+})
+
+it("visits every message across pages in order (S08)", async () => {
+  await getDb().messages.bulkPut(
+    Array.from({ length: 1000 }, (_, index) => ({
+      ...{ id: `w${String(index).padStart(4, "0")}`, sessionId: "s1", role: "user" },
+      ...{ parts: [], createdAt: 100 + Math.floor(index / 3) },
+    })) as never
+  )
+  const seen: string[] = []
+  await messageRepository.forEach("s1", ({ id }) => seen.push(id))
+  expect(seen).toHaveLength(1001)
+  expect(new Set(seen).size).toBe(1001)
+  expect(seen.slice(1)).toEqual(seen.slice(1).toSorted())
 })

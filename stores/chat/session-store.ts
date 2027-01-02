@@ -266,6 +266,51 @@ async function hydrateSession(
 let hookedDbs = new WeakSet<object>()
 let unsubscribeChatStore: (() => void) | null = null
 let sessionLoadGeneration = 0
+let sessionLoading: Promise<void> | null = null
+
+/** List every session into the cache. `loaded` is set only once they are there. */
+async function loadSessions(set: SetState, get: GetState): Promise<void> {
+  const generation = ++sessionLoadGeneration
+  let failure: { error: unknown } | undefined
+  try {
+    const rows = (await dbListSessions()) as Session[]
+    if (generation === sessionLoadGeneration) {
+      const listed = new Set(rows.map((row) => row.id))
+      const cached = new Map(get().sessions.map((session) => [session.id, session]))
+      let sessions = rows.map((row) => {
+        const session = cached.get(row.id)
+        return session ? mergeHydratedSession(session, row) : row
+      })
+      // A conversation started while the listing ran is not in it.
+      for (const session of cached.values())
+        if (!listed.has(session.id)) sessions = insertByRecency(sessions, session)
+      set({ sessions, loaded: true })
+    }
+  } catch (error) {
+    console.warn("session-store.load failed", error)
+    failure = { error }
+  }
+  if (generation !== sessionLoadGeneration)
+    throw new Error("The active account changed while its conversations were loading")
+  // The open conversation stays readable even when the listing failed.
+  void installSessionWriteHook(set, get)
+  // Track the chat store's active session pointer.
+  const bootId = useChatStore.getState().activeSessionId
+  set({ activeSessionId: bootId })
+  // The boot pointer needs the same re-read as every later one. A chat started
+  // at launch is minted by `useChatStore` while `dbCreateSession` is still in
+  // flight, so the listing above can miss it and a plugin would answer "no
+  // active session" for a conversation that is plainly open.
+  void hydrateSession(bootId, set, get)
+  unsubscribeChatStore?.()
+  unsubscribeChatStore = useChatStore.subscribe((state) => {
+    const current = get().activeSessionId
+    if (state.activeSessionId === current) return
+    set({ activeSessionId: state.activeSessionId })
+    void hydrateSession(state.activeSessionId, set, get)
+  })
+  if (failure) throw failure.error
+}
 
 async function installSessionWriteHook(set: SetState, get: GetState): Promise<void> {
   try {
@@ -467,40 +512,18 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   activeSessionId: null,
   loaded: false,
 
-  load: async () => {
-    if (get().loaded) return
-    const generation = ++sessionLoadGeneration
-    // Claimed BEFORE the await, not after. `createSessionAPI` calls this once
-    // per plugin context and startup activates dozens of built-ins, so a guard
-    // that only closed once Dexie answered let every one of them through and
-    // left a permanent chat-store listener behind. Each of those then re-ran the
-    // hydrate below on every conversation switch.
-    set({ loaded: true })
-    try {
-      const rows = await dbListSessions()
-      if (generation !== sessionLoadGeneration) return
-      set({ sessions: rows as Session[] })
-    } catch (err) {
-      // Non-fatal: plugin code can still operate on the empty list.
-      console.warn("session-store.load failed", err)
+  load: () => {
+    if (get().loaded) return Promise.resolve()
+    // One listing for every caller. `createSessionAPI` calls this once per plugin
+    // context and startup activates dozens of built-ins; each load of its own
+    // would leave a permanent chat-store listener behind.
+    if (!sessionLoading) {
+      const loading = loadSessions(set, get).finally(() => {
+        if (sessionLoading === loading) sessionLoading = null
+      })
+      sessionLoading = loading
     }
-    if (generation !== sessionLoadGeneration) return
-    void installSessionWriteHook(set, get)
-    // Track the chat store's active session pointer.
-    const bootId = useChatStore.getState().activeSessionId
-    set({ activeSessionId: bootId })
-    // The boot pointer needs the same re-read as every later one. A chat started
-    // at launch is minted by `useChatStore` while `dbCreateSession` is still in
-    // flight, so the listing above can miss it and a plugin would answer "no
-    // active session" for a conversation that is plainly open.
-    void hydrateSession(bootId, set, get)
-    unsubscribeChatStore?.()
-    unsubscribeChatStore = useChatStore.subscribe((state) => {
-      const current = get().activeSessionId
-      if (state.activeSessionId === current) return
-      set({ activeSessionId: state.activeSessionId })
-      void hydrateSession(state.activeSessionId, set, get)
-    })
+    return sessionLoading
   },
 
   createSession: (options = {}) => {
@@ -630,6 +653,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 if (typeof onActiveDatabaseChange === "function") {
   onActiveDatabaseChange(() => {
     sessionLoadGeneration += 1
+    sessionLoading = null
     unsubscribeChatStore?.()
     unsubscribeChatStore = null
     useSessionStore.setState({ sessions: [], activeSessionId: null, loaded: false })

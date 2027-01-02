@@ -3436,7 +3436,9 @@ export interface PluginAgentAPI {
 }
 
 export interface PluginSettingsAPI {
+  /** Throws when the stored preferences are damaged, rather than reading as unset. */
   get: <T>(key: string) => T | undefined
+  /** Throws when the value could not be saved; no listener is told then. */
   set: <T>(key: string, value: T) => void
   onChange: (key: string, handler: (value: unknown) => void) => () => void
 }
@@ -4560,30 +4562,34 @@ export interface PluginSessionAPI {
   /** Get messages for a session. Rejects when they cannot be read. */
   getMessages: (sessionId: string, options?: MessageQueryOptions) => Promise<UIMessage[]>
 
-  /** Add a message to a session */
+  /** Add a message to a session. Rejects with `NotFoundError` when the session is gone. */
   addMessage: (
     sessionId: string,
     content: string,
     options?: SendMessageOptions
   ) => Promise<UIMessage>
 
-  /** Update a message */
+  /** Update a message. Rejects with `NotFoundError` when it is not in the session any more. */
   updateMessage: (
     sessionId: string,
     messageId: string,
     updates: Partial<UIMessage>
   ) => Promise<void>
 
-  /** Delete a message */
+  /** Delete a message. One that is already gone is no error. */
   deleteMessage: (sessionId: string, messageId: string) => Promise<void>
 
   /** Subscribe to session changes */
   onSessionChange: (handler: (session: Session | null) => void) => () => void
 
-  /** Subscribe to message changes in a session */
+  /**
+   * Subscribe to message changes in a session. The handler gets the messages as
+   * they are now, then once after each saved change, however many messages that
+   * change wrote. It is not called again after you unsubscribe.
+   */
   onMessagesChange: (sessionId: string, handler: (messages: UIMessage[]) => void) => () => void
 
-  /** Get session statistics */
+  /** Get session statistics. Rejects when the messages cannot be read. */
   getSessionStats: (sessionId: string) => Promise<SessionStats>
 }
 

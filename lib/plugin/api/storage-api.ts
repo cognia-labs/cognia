@@ -16,6 +16,7 @@ import {
   purgePluginStorage,
   putPluginStorageValue,
 } from "@/lib/db/plugin-storage"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isValidPluginId } from "@cognia/plugin-contract/lib/plugin/core/basic-validation"
 import { createPluginSystemLogger } from "../core/logger"
@@ -320,11 +321,13 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
 }
 
 /**
- * Delete everything a plugin kept in `ctx.storage` for the active account:
- * uninstall with "also delete its data". The Host's table is cleared on every
- * platform, because a restored backup can carry values into any of them.
+ * Delete everything a plugin kept in `ctx.storage` and `ctx.settings` for the
+ * active account: uninstall with "also delete its data". The Host's table is
+ * cleared on every platform, because a restored backup can carry values into
+ * any of them.
  */
 export async function purgePluginStoredValues(pluginId: string): Promise<void> {
+  removePluginSettings(getActiveAccountId(), pluginId)
   await purgePluginStorage(pluginId)
   if (isHeadlessHost()) return
   const scope = browserScope(pluginId)
@@ -358,6 +361,55 @@ export function removeBrowserStorageEntry(
 
 export function pluginSettingsStorageKey(accountId: string, pluginId: string): string {
   return `cognia-plugin-settings:${accountId}:${pluginId}`
+}
+
+/** `ctx.settings` values by storage key where there is no localStorage; gone with the process. */
+const processSettings = new Map<string, Record<string, unknown>>()
+
+/** The stored `ctx.settings` of a plugin cannot be read, so nothing was replaced. */
+export class PluginSettingsUnreadableError extends Error {
+  constructor(
+    readonly pluginId: string,
+    options?: { cause?: unknown }
+  ) {
+    super(
+      `The saved settings of plugin "${pluginId}" cannot be read. Clear its preferences in the plugin data settings to start over`,
+      options
+    )
+    this.name = "PluginSettingsUnreadableError"
+  }
+}
+
+/** Everything a plugin saved through `ctx.settings` for one account. */
+export function readPluginSettings(accountId: string, pluginId: string): Record<string, unknown> {
+  const key = pluginSettingsStorageKey(accountId, pluginId)
+  if (typeof localStorage === "undefined") return { ...processSettings.get(key) }
+  let saved: unknown
+  try {
+    const raw = localStorage.getItem(key)
+    saved = raw === null ? {} : JSON.parse(raw)
+  } catch (error) {
+    throw new PluginSettingsUnreadableError(pluginId, { cause: error })
+  }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved))
+    throw new PluginSettingsUnreadableError(pluginId)
+  return saved as Record<string, unknown>
+}
+
+export function writePluginSettings(
+  accountId: string,
+  pluginId: string,
+  settings: Record<string, unknown>
+): void {
+  const key = pluginSettingsStorageKey(accountId, pluginId)
+  if (typeof localStorage === "undefined") processSettings.set(key, settings)
+  else localStorage.setItem(key, JSON.stringify(settings))
+}
+
+export function removePluginSettings(accountId: string, pluginId: string): void {
+  const key = pluginSettingsStorageKey(accountId, pluginId)
+  processSettings.delete(key)
+  if (typeof localStorage !== "undefined") localStorage.removeItem(key)
 }
 
 export interface PluginBrowserData {

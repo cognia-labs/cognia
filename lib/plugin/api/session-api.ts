@@ -8,7 +8,7 @@ import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useSessionStore } from "@/stores/chat/session-store"
-import { db, messageRepository } from "./message-repository"
+import { messageRepository } from "./message-repository"
 
 /**
  * Coerce a possibly-Date / possibly-number value into a millisecond
@@ -57,13 +57,27 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
    *
    * So: read the id from the chat store, which is the pointer everything else
    * in the app treats as authoritative, and kick the session store's load once
-   * so the row lookup below has something to find (and so the mirror's
-   * subscription is live for anything else reading it). `load()` guards on its
-   * own `loaded` flag, so repeated construction is free.
+   * so the synchronous row lookup below has something to find (and so the
+   * mirror's subscription is live for anything else reading it). The
+   * asynchronous reads wait for that load, and a failed one is tried again by
+   * the next of them.
    */
-  void useSessionStore.getState().load?.()
+  void useSessionStore
+    .getState()
+    .load()
+    .catch((error) => logger.error("Failed to load sessions:", error))
 
   const activeId = (): string | null => useChatStore.getState().activeSessionId
+  const exposedSessions = async (): Promise<Session[]> => {
+    await useSessionStore.getState().load()
+    return filterExposedSessions(useSessionStore.getState().sessions, "plugin-enumeration")
+  }
+  const assertInSession = async (messageId: string, sessionId: string): Promise<void> => {
+    const existing = await getDb().messages.get(messageId)
+    if (existing && existing.sessionId !== sessionId) {
+      throw new Error(`Message "${messageId}" does not belong to session "${sessionId}"`)
+    }
+  }
 
   const api: PluginSessionAPI = {
     getCurrentSession: () => {
@@ -74,11 +88,7 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     getCurrentSessionId: activeId,
 
-    getSession: async (id: string) => {
-      const store = useSessionStore.getState()
-      const exposed = filterExposedSessions(store.sessions, "plugin-enumeration")
-      return exposed.find((s) => s.id === id) || null
-    },
+    getSession: async (id: string) => (await exposedSessions()).find((s) => s.id === id) || null,
 
     createSession: async (options = {}) => {
       const { createSession } = await import("@/lib/db/sessions")
@@ -138,8 +148,7 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
     },
 
     listSessions: async (filter?: SessionFilter) => {
-      const store = useSessionStore.getState()
-      let sessions = filterExposedSessions(store.sessions, "plugin-enumeration")
+      let sessions = await exposedSessions()
 
       if (filter) {
         // Apply filters
@@ -236,10 +245,7 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     updateMessage: async (sessionId: string, messageId: string, updates: Partial<UIMessage>) => {
       try {
-        const existing = await db.messages?.get?.(messageId)
-        if (existing && existing.sessionId !== sessionId) {
-          throw new Error(`Message "${messageId}" does not belong to session "${sessionId}"`)
-        }
+        await assertInSession(messageId, sessionId)
         bindPersonalMessageEgressSource(messageId, pluginExecutionContext(pluginId))
         await messageRepository.update(messageId, updates)
         logger.info(`Updated message: ${messageId}`)
@@ -251,13 +257,10 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
 
     deleteMessage: async (sessionId: string, messageId: string) => {
       try {
-        const existing = await db.messages?.get?.(messageId)
-        if (existing && existing.sessionId !== sessionId) {
-          throw new Error(`Message "${messageId}" does not belong to session "${sessionId}"`)
+        await assertInSession(messageId, sessionId)
+        if (await messageRepository.delete(messageId)) {
+          logger.info(`Deleted message: ${messageId}`)
         }
-        await messageRepository.delete(messageId)
-
-        logger.info(`Deleted message: ${messageId}`)
       } catch (error) {
         logger.error("Failed to delete message:", error)
         throw error
@@ -281,126 +284,73 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
       }
     },
 
-    onMessagesChange: (sessionId: string, handler: (messages: UIMessage[]) => void) => {
-      let active = true
-      const table = db.messages
-
-      const emitMessages = async () => {
-        if (!active) return
-
-        try {
-          const messages = await messageRepository.getBySessionId(sessionId)
-          handler(messages)
-        } catch (error) {
-          logger.error("Error checking messages:", error)
-        }
-      }
-
-      const handleCreate = (_primaryKey: string, obj: { sessionId?: string }) => {
-        if (!active) return
-        if (obj.sessionId === sessionId) {
-          void emitMessages()
-        }
-      }
-
-      const handleUpdate = (_mods: unknown, _primaryKey: string, obj: { sessionId?: string }) => {
-        if (!active) return
-        if (obj?.sessionId === sessionId) {
-          void emitMessages()
-        }
-      }
-
-      const handleDelete = (_primaryKey: string, obj: { sessionId?: string }) => {
-        if (!active) return
-        if (obj?.sessionId === sessionId) {
-          void emitMessages()
-        }
-      }
-
-      void emitMessages()
-      table.hook("creating", handleCreate)
-      table.hook("updating", handleUpdate)
-      table.hook("deleting", handleDelete)
-
-      return () => {
-        active = false
-        table.hook("creating").unsubscribe(handleCreate)
-        table.hook("updating").unsubscribe(handleUpdate)
-        table.hook("deleting").unsubscribe(handleDelete)
-      }
-    },
+    onMessagesChange: (sessionId: string, handler: (messages: UIMessage[]) => void) =>
+      messageRepository.observe(
+        sessionId,
+        (messages) => {
+          try {
+            handler(messages)
+          } catch (error) {
+            logger.error("Message change handler failed:", error)
+          }
+        },
+        (error) => logger.error("Error checking messages:", error)
+      ),
 
     getSessionStats: async (sessionId: string) => {
+      const stats = {
+        messageCount: 0,
+        userMessageCount: 0,
+        assistantMessageCount: 0,
+        totalTokens: 0,
+        attachmentCount: 0,
+      }
+      let totalResponseTime = 0
+      let responseCount = 0
+      let previous: UIMessage | undefined
+
+      const count = (msg: UIMessage) => {
+        stats.messageCount += 1
+        stats.attachmentCount += msg.attachments?.length || 0
+        if (msg.role === "user") stats.userMessageCount += 1
+        if (msg.role !== "assistant") return
+        stats.assistantMessageCount += 1
+        stats.totalTokens += msg.tokens?.total || 0
+        const meta = msg.metadata as
+          { durationMs?: unknown; latencyMs?: unknown; responseTimeMs?: unknown } | undefined
+        const recorded = [meta?.responseTimeMs, meta?.latencyMs, meta?.durationMs].find(
+          (value) => typeof value === "number"
+        )
+        if (typeof recorded === "number" && recorded >= 0) {
+          totalResponseTime += recorded
+          responseCount += 1
+          return
+        }
+        // Fall back to elapsed ms from the immediately preceding user turn.
+        const prevTime = previous?.role === "user" ? toComparableTime(previous.createdAt) : null
+        const currTime = toComparableTime(msg.createdAt)
+        if (prevTime === null || currTime === null) return
+        const delta = currTime - prevTime
+        if (delta < 0 || delta > 3_600_000) return
+        totalResponseTime += delta
+        responseCount += 1
+      }
+
       try {
-        const messages = await messageRepository.getBySessionId(sessionId)
-        const store = useSessionStore.getState()
-        const session = store.sessions.find((s) => s.id === sessionId)
-
-        const userMessages = messages.filter((m) => m.role === "user")
-        const assistantMessages = messages.filter((m) => m.role === "assistant")
-
-        let totalTokens = 0
-        let totalResponseTime = 0
-        let responseCount = 0
-
-        for (let i = 0; i < messages.length; i += 1) {
-          const msg = messages[i]
-          if (msg.role !== "assistant") continue
-          if (msg.tokens) {
-            totalTokens += msg.tokens.total || 0
-          }
-          const meta = msg.metadata as
-            { durationMs?: unknown; latencyMs?: unknown; responseTimeMs?: unknown } | undefined
-          const recorded =
-            typeof meta?.responseTimeMs === "number"
-              ? meta.responseTimeMs
-              : typeof meta?.latencyMs === "number"
-                ? meta.latencyMs
-                : typeof meta?.durationMs === "number"
-                  ? meta.durationMs
-                  : null
-          if (recorded !== null && recorded >= 0) {
-            totalResponseTime += recorded
-            responseCount += 1
-          } else {
-            // Fall back to elapsed ms from the immediately preceding user turn.
-            const prev = messages[i - 1]
-            const prevTime = prev?.role === "user" ? toComparableTime(prev.createdAt) : null
-            const currTime = toComparableTime(msg.createdAt)
-            if (prevTime !== null && currTime !== null) {
-              const delta = currTime - prevTime
-              if (delta >= 0 && delta <= 3_600_000) {
-                totalResponseTime += delta
-                responseCount += 1
-              }
-            }
-          }
-        }
-
-        const attachmentCount = messages.reduce((count, msg) => {
-          return count + (msg.attachments?.length || 0)
-        }, 0)
-
-        return {
-          messageCount: messages.length,
-          userMessageCount: userMessages.length,
-          assistantMessageCount: assistantMessages.length,
-          totalTokens,
-          averageResponseTime: responseCount > 0 ? totalResponseTime / responseCount : 0,
-          branchCount: session?.branches?.length || 0,
-          attachmentCount,
-        }
+        await messageRepository.forEach(sessionId, (msg) => {
+          count(msg)
+          previous = msg
+        })
       } catch (error) {
         logger.error("Failed to get session stats:", error)
-        return {
-          messageCount: 0,
-          userMessageCount: 0,
-          assistantMessageCount: 0,
-          totalTokens: 0,
-          averageResponseTime: 0,
-          branchCount: 0,
-          attachmentCount: 0,
-        }
+        throw error
+      }
+
+      const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId)
+      return {
+        ...stats,
+        averageResponseTime: responseCount > 0 ? totalResponseTime / responseCount : 0,
+        branchCount: session?.branches?.length || 0,
       }
     },
   }

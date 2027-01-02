@@ -187,7 +187,7 @@ function sessionRowsInOrder(
  * transaction after deleting or clearing messages, so the sidebar never keeps
  * displaying deleted text.
  */
-async function refreshSessionLastMessageInTransaction(
+export async function refreshSessionLastMessageInTransaction(
   db: ReturnType<typeof getDb>,
   sessionId: string
 ): Promise<void> {

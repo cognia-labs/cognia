@@ -194,7 +194,7 @@ import {
   createTemplatesAPI,
 } from "../api"
 import { createCommandsAPI } from "../api/commands-api"
-import { pluginSettingsStorageKey } from "../api/storage-api"
+import { readPluginSettings, writePluginSettings } from "../api/storage-api"
 import { createNodeRuntimeAPI } from "../api/node-runtime-api"
 import { createEditorAPI } from "../api/editor-api"
 import { createMessagePartAPI } from "../api/message-part-api"
@@ -1831,59 +1831,31 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
 // Settings API
 // =============================================================================
 
-/** Headless fallback store keyed by account-scoped settings key when localStorage is absent. */
-const headlessPluginSettingsFallback = new Map<string, Record<string, unknown>>()
-
 /**
  * @deprecated Prefer `ctx.configuration`, which validates against `manifest.configSchema`
  * and integrates with the Host settings panel. Retained for API compatibility; storage is
  * scoped per active account and gated by `settings:read` / `settings:write`.
  */
 function createSettingsAPI(pluginId: string): PluginSettingsAPI {
-  const settingsKey = () => pluginSettingsStorageKey(getActiveAccountId(), pluginId)
   const listeners = new Map<string, Set<(value: unknown) => void>>()
-
-  const readAll = (): Record<string, unknown> => {
-    const key = settingsKey()
-    if (typeof localStorage === "undefined") {
-      return { ...(headlessPluginSettingsFallback.get(key) ?? {}) }
-    }
-    try {
-      const raw = localStorage.getItem(key)
-      return raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-    } catch {
-      return {}
-    }
-  }
 
   return {
     get: <T>(key: string): T | undefined => {
-      const data = readAll()
+      const data = readPluginSettings(getActiveAccountId(), pluginId)
       return Object.hasOwn(data, key) ? (data[key] as T) : undefined
     },
 
     set: <T>(key: string, value: T) => {
-      const data = readAll()
+      const accountId = getActiveAccountId()
+      const data = readPluginSettings(accountId, pluginId)
       Object.defineProperty(data, key, {
         value,
         enumerable: true,
         writable: true,
         configurable: true,
       })
-      const storageKey = settingsKey()
-      if (typeof localStorage === "undefined") {
-        headlessPluginSettingsFallback.set(storageKey, data)
-      } else {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(data))
-        } catch (error) {
-          createLogger(pluginId).error(
-            `Plugin ${pluginId} failed to persist setting ${key}:`,
-            error
-          )
-          return
-        }
-      }
+      // Throws when storage refuses the write, before any listener hears of it.
+      writePluginSettings(accountId, pluginId, data)
 
       // Notify same-context listeners synchronously on a real write.
       const keyListeners = listeners.get(key)
