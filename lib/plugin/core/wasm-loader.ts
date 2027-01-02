@@ -20,6 +20,7 @@ import type {
   PluginNodeDef,
   PluginTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+import { usePluginStore } from "@/stores/plugin-runtime"
 import { persistRuntimeStubWarning, RUNTIME_STUB_WARNINGS } from "./runtime-stub-warning"
 import { manifestWithGrantedPreopens } from "../security/wasm-grant"
 import {
@@ -48,6 +49,56 @@ interface WasmLoadResult {
 
 const wasmGenerations = new Map<string, string>()
 
+/**
+ * What each running guest was activated with. The host drops a guest whose call
+ * trapped, ran out of time or was cancelled, and refuses the calls after it; this
+ * is what it takes to start that guest again.
+ */
+interface WasmActivation {
+  generation: string
+  configJson: string
+  restarting?: Promise<void>
+}
+const wasmActivations = new Map<string, WasmActivation>()
+
+/** The host's refusal of a call that it did not run, because the guest is gone. */
+const INSTANCE_LOST = "INSTANCE_LOST:"
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+/**
+ * Start a dropped guest again, once for all the calls that found it gone. When
+ * that fails the plugin is in error, which is where the tool and activation paths
+ * look: its next use starts the plugin from scratch, or says why it cannot.
+ */
+async function restartWasmInstance(pluginId: string, generation: string): Promise<void> {
+  const activation = wasmActivations.get(pluginId)
+  // Stopped or replaced meanwhile: nothing here may bring it back.
+  if (activation?.generation !== generation)
+    throw new Error(`WASM plugin ${pluginId} is not running`)
+  activation.restarting ??= invokeWasmHost("plugin_wasm_activate", {
+    pluginId,
+    generation,
+    configJson: activation.configJson,
+  })
+    .then(() => {
+      wasmLoaderLogger.info("WASM plugin restarted after an interrupted call", { pluginId })
+    })
+    .catch((error: unknown) => {
+      const message = `WASM plugin ${pluginId} could not be restarted: ${messageOf(error)}`
+      if (wasmActivations.get(pluginId) === activation) {
+        wasmActivations.delete(pluginId)
+        usePluginStore.getState().setPluginError(pluginId, message)
+      }
+      throw new Error(message, { cause: error })
+    })
+    .finally(() => {
+      activation.restarting = undefined
+    })
+  await activation.restarting
+}
+
 function requireWasmGeneration(pluginId: string): string {
   const generation = wasmGenerations.get(pluginId)
   if (!generation) throw new Error(`WASM runtime generation is unavailable for ${pluginId}`)
@@ -65,11 +116,10 @@ export async function updateWasmPluginConfig(
 ): Promise<void> {
   const generation = wasmGenerations.get(pluginId)
   if (!isWasmHostAvailable() || !generation) return
-  await invokeWasmHost("plugin_wasm_activate", {
-    pluginId,
-    generation,
-    configJson: JSON.stringify(config),
-  })
+  const configJson = JSON.stringify(config)
+  await invokeWasmHost("plugin_wasm_activate", { pluginId, generation, configJson })
+  const activation = wasmActivations.get(pluginId)
+  if (activation?.generation === generation) activation.configJson = configJson
 }
 
 async function invokeWasmHost<T>(
@@ -213,11 +263,13 @@ export async function loadWasmDefinition(
       wasmLoaderLogger.info(`Activating WASM plugin ${manifest.id}`)
       try {
         const generation = requireWasmGeneration(manifest.id)
+        const configJson = JSON.stringify(context.config ?? {})
         const result = await invokeWasmHost<WasmActivateResult>("plugin_wasm_activate", {
           pluginId: manifest.id,
           generation,
-          configJson: JSON.stringify(context.config ?? {}),
+          configJson,
         })
+        wasmActivations.set(manifest.id, { generation, configJson })
         wasmLoaderLogger.debug("WASM plugin activated", {
           pluginId: manifest.id,
           exports: result?.exports ?? [],
@@ -229,6 +281,7 @@ export async function loadWasmDefinition(
       return {}
     },
     deactivate: async () => {
+      wasmActivations.delete(manifest.id)
       try {
         await invokeWasmHost("plugin_wasm_deactivate", {
           pluginId: manifest.id,
@@ -247,6 +300,7 @@ export async function loadWasmDefinition(
 /**
  * Invoke a guest export by name on a loaded WASM plugin. The payload is
  * passed as JSON; the host wraps it in a `list<u8>` for the WIT contract.
+ * A guest that an earlier call left dropped is started again first, once.
  */
 export async function callWasmExport<T = unknown>(
   pluginId: string,
@@ -260,16 +314,28 @@ export async function callWasmExport<T = unknown>(
   }
   const boundGeneration = generation ?? requireWasmGeneration(pluginId)
   signal?.throwIfAborted()
-  const result = await invokeWasmHost<string>(
-    "plugin_wasm_call",
-    {
-      pluginId,
-      generation: boundGeneration,
-      exportName,
-      payloadJson: JSON.stringify(payload ?? null),
-    },
-    signal
-  )
+  const call = () =>
+    invokeWasmHost<string>(
+      "plugin_wasm_call",
+      {
+        pluginId,
+        generation: boundGeneration,
+        exportName,
+        payloadJson: JSON.stringify(payload ?? null),
+      },
+      signal
+    )
+  let result: string
+  try {
+    result = await call()
+  } catch (error) {
+    // Only a call the host refused without running it. The one that was
+    // interrupted may have had effects and keeps its own error.
+    if (!messageOf(error).startsWith(INSTANCE_LOST)) throw error
+    await restartWasmInstance(pluginId, boundGeneration)
+    signal?.throwIfAborted()
+    result = await call()
+  }
   if (typeof result === "string" && result.length > 0) {
     return JSON.parse(result) as T
   }
@@ -380,6 +446,8 @@ export function buildWasmTriggerDefs(manifest: PluginManifest): PluginTriggerDef
 export async function unloadWasmPlugin(pluginId: string, generation?: string): Promise<void> {
   if (!isWasmHostAvailable()) return
   const boundGeneration = generation ?? requireWasmGeneration(pluginId)
+  if (wasmActivations.get(pluginId)?.generation === boundGeneration)
+    wasmActivations.delete(pluginId)
   try {
     await invokeWasmHost("plugin_wasm_unload", { pluginId, generation: boundGeneration })
     if (wasmGenerations.get(pluginId) === boundGeneration) wasmGenerations.delete(pluginId)

@@ -82,9 +82,10 @@ rustup itself is absent (e.g. distro-packaged Rust) the check is skipped rather 
 
 ### The `cognia:api-version` custom section
 
-The host routes a WASM bundle to the matching WIT linker by reading a custom section named
+The host decides whether it can load a WASM bundle by reading a custom section named
 `cognia:api-version` whose payload is the verbatim version string from
-`manifest.wasm.apiVersion`. The embed is a from-scratch encoder — no `wasm-encoder` dependency:
+`manifest.wasm.apiVersion`. Its MAJOR.MINOR must be the host's own; lint, which runs first,
+rejects any other. The embed is a from-scratch encoder — no `wasm-encoder` dependency:
 
 ```rust
 // crates/cognia-cli/src/packaging.rs:30-50

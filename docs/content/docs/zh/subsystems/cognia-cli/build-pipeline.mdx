@@ -73,7 +73,7 @@ target 检查运行 `rustup target list --installed` 并寻找完全匹配的行
 
 ### `cognia:api-version` 自定义段
 
-host 通过读取一个名为 `cognia:api-version` 的自定义段，把 WASM bundle 路由到匹配的 WIT linker，其载荷是来自 `manifest.wasm.apiVersion` 的原样版本字符串。嵌入用的是一个从零写起的编码器—— 不依赖 `wasm-encoder`：
+host 通过读取一个名为 `cognia:api-version` 的自定义段判断能否加载 WASM bundle，其载荷是来自 `manifest.wasm.apiVersion` 的原样版本字符串。它的 MAJOR.MINOR 必须与宿主一致；先行运行的 lint 会拒绝其他版本。嵌入用的是一个从零写起的编码器—— 不依赖 `wasm-encoder`：
 
 ```rust
 // crates/cognia-cli/src/packaging.rs:30-50

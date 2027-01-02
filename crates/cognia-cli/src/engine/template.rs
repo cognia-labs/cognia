@@ -59,6 +59,15 @@ pub mod wasm {
     pub const SRC_LIB_RS: &str = include_str!("../../../cognia-plugin-template/src/lib.rs");
     pub const PLUGIN_JSON: &str = include_str!("../../../cognia-plugin-template/plugin.json");
     pub const WIT_WORLD: &str = include_str!("../../../cognia-plugin-template/wit/world.wit");
+
+    /// The version of the WIT contract this CLI scaffolds and its host loads,
+    /// as the contract itself names it.
+    pub fn api_version() -> &'static str {
+        WIT_WORLD
+            .lines()
+            .find_map(|line| line.strip_prefix("package cognia:plugin@")?.strip_suffix(';'))
+            .expect("the embedded WIT names its package version")
+    }
     pub const README: &str = include_str!("../../../cognia-plugin-template/README.md");
     pub const GITIGNORE: &str = include_str!("../../../cognia-plugin-template/.gitignore");
 }

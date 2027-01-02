@@ -32,6 +32,7 @@ import {
   CANONICAL_PLUGIN_SELECTION_ORIGINS,
   CANONICAL_PLUGIN_SELECTION_OUTPUTS,
 } from "../../../types/plugin"
+import { PLUGIN_WASM_API_VERSION } from "../../../contracts/generated"
 import { hasLucideExport, hasLucideIcon } from "../../icons/lucide-icon-names"
 import { toLucideIconName } from "../../icons/lucide-icon-name"
 import { isWorkflowNodeKind } from "../../../types/workflow/visual"
@@ -2208,7 +2209,7 @@ export function validatePluginManifest(
         "wasm",
         "manifest.wasm.required",
         'WASM plugin must declare a "wasm" block with at least `apiVersion`',
-        'Example: `"wasm": { "apiVersion": "0.1.0" }`.'
+        `Example: \`"wasm": { "apiVersion": "${PLUGIN_WASM_API_VERSION}" }\`.`
       )
     } else {
       if (
@@ -2218,7 +2219,7 @@ export function validatePluginManifest(
         pushError(
           "wasm.apiVersion",
           "manifest.wasm.apiVersion.invalid",
-          'WASM `apiVersion` must be semver MAJOR.MINOR.PATCH (e.g. "0.1.0")'
+          `WASM \`apiVersion\` must be semver MAJOR.MINOR.PATCH (e.g. "${PLUGIN_WASM_API_VERSION}")`
         )
       }
       if (

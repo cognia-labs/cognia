@@ -255,9 +255,10 @@ world cognia-plugin {
     /// `err(string)` if activation should be considered failed.
     export init: func(config: list<u8>) -> result<_, string>;
 
-    /// Generic event dispatch — the host calls this for every hook the
-    /// plugin opts into (`on-message-send`, `on-session-create`, …).
-    /// `kind` carries the hook name; `payload` is JSON-encoded.
+    /// Named dispatch for handlers with no export of their own: the host calls
+    /// this for every provider the manifest declares under `ide`. `kind` is the
+    /// declared `handler`; `payload` is JSON, `{"arguments": [operation, …]}`,
+    /// and so is the answer. The host delivers no chat or session hooks here.
     export on-event: func(kind: string, payload: list<u8>) -> result<list<u8>, string>;
 
     /// Plugins that register custom workflow nodes implement this.

@@ -1,6 +1,6 @@
 ---
 title: WASM Component Plugins
-description: End-to-end guide for authoring Rust-compiled WebAssembly Component Model plugins against the cognia v0.1 WIT contract.
+description: End-to-end guide for authoring Rust-compiled WebAssembly Component Model plugins against the cognia v0.2 WIT contract.
 ---
 
 ## When to choose WASM
@@ -43,7 +43,7 @@ my-cool-plugin/
 ├── Cargo.toml          # cargo-component metadata, dependencies
 ├── plugin.json         # cognia manifest (id, type, permissions, ...)
 ├── src/lib.rs          # implements Guest
-├── wit/world.wit       # cognia v0.1 WIT contract (do not edit)
+├── wit/world.wit       # cognia v0.2 WIT contract (do not edit)
 ├── README.md
 └── .gitignore
 ```
@@ -60,10 +60,16 @@ impl Guest for Plugin {
 }
 ```
 
-`init` runs once per activation. The other three are called by the host
-when an external trigger arrives (chat hook, agent tool, workflow node).
-All payloads are JSON-encoded `Vec<u8>` — the wire format never changes
-between WIT minor versions.
+`init` runs once per activation. The host calls the other three:
+
+| Export                  | Called for                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| `tool_execute`          | an agent tool declared in `manifest.tools`; `name` is the tool                                         |
+| `workflow_node_execute` | a node declared in `manifest.workflows`; `kind` is the node                                            |
+| `on_event`              | an editor provider declared under `manifest.ide`; `kind` is its `handler`, the payload `{ "arguments": [operation, …] }` |
+
+All payloads are JSON-encoded `Vec<u8>`. Chat and session hooks are not
+delivered to WASM plugins; use `type: "frontend"` for those.
 
 ## Declare capabilities
 
@@ -135,7 +141,7 @@ in the manifest:
 ```json title="plugin.json"
 {
   "wasm": {
-    "apiVersion": "0.1.0",
+    "apiVersion": "0.2.2",
     "fs": { "preopens": ["~/Documents/cognia-output"] }
   }
 }
@@ -155,8 +161,13 @@ Every plugin instance runs under:
   `wasm.callTimeoutMs`, max 600 000)
 - **Epoch interruption** every 100 ms — runaway loops trap automatically
 
-Resource exhaustion surfaces as a wasm trap; the host returns the trap
-message to the call site, so well-behaved guests can `?` it up.
+Resource exhaustion surfaces as a wasm trap, and the host returns the trap
+message to whoever made the call. A call that traps, times out or is
+cancelled also ends the running instance: everything the guest held in
+memory is gone. The next call starts a new one, with `init` and the current
+configuration, before it runs. The interrupted call is never repeated, because
+the host cannot know what it had already done. Keep state that must survive in
+the plugin data directory.
 
 ## Build + sign
 
@@ -166,7 +177,7 @@ cognia plugin build
 ```
 
 This runs `cargo component build --release`, injects the
-`cognia:api-version = 0.1.0` custom section into the `.wasm`, and zips
+`cognia:api-version` custom section (the manifest's `wasm.apiVersion`) into the `.wasm`, and zips
 the artifact plus `plugin.json`.
 
 To sign:
@@ -221,21 +232,23 @@ in-place without a manual reinstall.
 
 ## Versioning the contract
 
-The cognia v0.1 WIT contract is locked. Breaking changes ship as
-**v0.2** with a new linker — older v0.1 plugins keep loading because
-the host routes by the `cognia:api-version` custom section embedded in
-the `.wasm`. To check what version your bundle declares:
+The host reads the `cognia:api-version` custom section embedded in the `.wasm`
+and loads the plugin when its MAJOR.MINOR is the host's own (currently
+**0.2**). A patch difference is compatible. A plugin built for v0.1 is refused
+with a message that asks for a rebuild, and `cognia plugin lint` and `build`
+refuse a manifest the host would not load. To check what version your bundle
+declares:
 
 ```bash
-cognia plugin verify path/to/bundle.zip
-# (verifies signature and prints the embedded api-version)
+cognia plugin info path/to/bundle.zip
+# prints the embedded api-version with the rest of the manifest
 ```
 
 To bump:
 
 ```json title="plugin.json"
 {
-  "wasm": { "apiVersion": "0.2.0" }
+  "wasm": { "apiVersion": "0.2.2" }
 }
 ```
 
@@ -249,7 +262,7 @@ To bump:
 | `target wasm32-wasip2 not installed`   | `rustup target add wasm32-wasip2`                                                                                                           |
 | `signature verification failed`        | The bundle bytes don't match the `.sig`. Re-run `cognia plugin sign` or re-download.                                                        |
 | `capability X not granted`             | Add the permission to `plugin.json.permissions[]`, reinstall, and grant in the sheet — or grant it now in Settings → Plugins → Permissions. |
-| `no linker registered for v0.N.x`      | Your plugin declares a contract version cognia doesn't know about. Either downgrade the plugin to v0.1 or upgrade cognia.                   |
+| `WASM api-version … incompatible`      | The plugin was built for another contract version. Rebuild it against the host's WIT, or upgrade cognia.                                     |
 | Plugin call hangs and traps after 30 s | Your guest exceeded the call timeout. Set `wasm.callTimeoutMs` higher (or split the work into smaller calls).                               |
 | `MemoryOutOfBounds` trap               | The plugin hit the 64 MiB linear-memory cap. Set `wasm.memoryLimitMb` higher (up to 4096).                                                  |
 

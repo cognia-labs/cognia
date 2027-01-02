@@ -42,6 +42,7 @@ import {
   buildWasmTriggerDefs,
   updateWasmPluginConfig,
 } from "./wasm-loader"
+import { usePluginStore } from "@/stores/plugin-runtime"
 import { TOOL_TIMEOUT_SLACK_MS, resolveResilienceConfig } from "@/lib/plugin/resilience/config"
 import type { PluginToolContext } from "@cognia/plugin-contract/types/plugin/index"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
@@ -589,6 +590,115 @@ describe("callWasmExport", () => {
   it("throws when Tauri unavailable", async () => {
     setTauri(false)
     await expect(callWasmExport("p", "f", null)).rejects.toThrow(/host unavailable/i)
+  })
+
+  /**
+   * X05. The native host drops a guest whose call trapped, timed out or was
+   * cancelled. `host` answers like it: a call kills the guest when `interrupt`
+   * says so, a call to a dead guest is refused unrun, and activating revives it.
+   */
+  describe("after an interrupted call took the guest with it", () => {
+    const pluginId = "interrupted.wasm"
+    const generation = "interrupted-generation"
+    const lost = `INSTANCE_LOST: WASM instance unavailable for ${pluginId}; reactivate the plugin`
+    let alive: boolean
+    let interrupt: string | undefined
+    let activation: () => Promise<unknown>
+    const ran: string[] = []
+    const activations: string[] = []
+    const setPluginError = jest.fn()
+    let definition: Awaited<ReturnType<typeof loadWasmDefinition>>
+
+    beforeEach(async () => {
+      ran.length = 0
+      activations.length = 0
+      alive = false
+      interrupt = undefined
+      activation = async () => ({ exports: [] })
+      setPluginError.mockReset()
+      jest
+        .spyOn(usePluginStore, "getState")
+        .mockReturnValue({ ...usePluginStore.getState(), setPluginError })
+      invokeMock.mockImplementation(async (command: string, args: Record<string, string>) => {
+        if (command === "plugin_wasm_load") return { pluginApiVersion: "0.2.2", generation }
+        if (command === "plugin_wasm_activate") {
+          activations.push(args.configJson)
+          const answer = await activation()
+          alive = true
+          return answer
+        }
+        if (command === "plugin_wasm_call") {
+          if (!alive) throw lost
+          const { name } = JSON.parse(args.payloadJson) as { name: string }
+          ran.push(name)
+          if (name === interrupt) {
+            alive = false
+            throw `WASM call timed out for ${pluginId}`
+          }
+          return JSON.stringify({ name })
+        }
+        if (command === "plugin_wasm_deactivate" || command === "plugin_wasm_unload") alive = false
+        return undefined
+      })
+      definition = await loadWasmDefinition({ ...baseManifest, id: pluginId }, "/plugins/x")
+      await definition.activate(wasmContext("desktop"))
+    })
+    afterEach(() => jest.restoreAllMocks())
+
+    const call = (name: string) => callWasmExport(pluginId, "tool-execute", { name }, generation)
+
+    it("starts the guest again for the next call, with its latest settings", async () => {
+      await updateWasmPluginConfig(pluginId, { foo: "changed" })
+      interrupt = "slow"
+      await expect(call("slow")).rejects.toThrow(/timed out/)
+      await expect(call("next")).resolves.toEqual({ name: "next" })
+      // The interrupted call may have had effects, so it is not made again.
+      expect(ran).toEqual(["slow", "next"])
+      expect(activations).toEqual(
+        [{ foo: "bar" }, { foo: "changed" }, { foo: "changed" }].map((c) => JSON.stringify(c))
+      )
+      expect(setPluginError).not.toHaveBeenCalled()
+    })
+
+    it("restarts once for every call that finds the guest gone", async () => {
+      interrupt = "slow"
+      await expect(call("slow")).rejects.toThrow(/timed out/)
+      await expect(Promise.all([call("a"), call("b"), call("c")])).resolves.toHaveLength(3)
+      expect(activations).toHaveLength(2)
+    })
+
+    it("marks the plugin failed when it cannot start again, and tries no more", async () => {
+      interrupt = "slow"
+      await expect(call("slow")).rejects.toThrow(/timed out/)
+      activation = () => Promise.reject("init refused")
+      await expect(call("a")).rejects.toThrow(/could not be restarted: init refused/)
+      expect(setPluginError).toHaveBeenCalledTimes(1)
+      expect(setPluginError).toHaveBeenCalledWith(pluginId, expect.stringMatching(/init refused/))
+      await expect(call("b")).rejects.toThrow(/not running/)
+      expect(activations).toHaveLength(2)
+      expect(ran).toEqual(["slow"])
+    })
+
+    it("does not bring back a plugin that was stopped", async () => {
+      await definition.deactivate?.(wasmContext("desktop"))
+      await expect(call("late")).rejects.toThrow(/not running/)
+      expect(activations).toHaveLength(1)
+      expect(setPluginError).not.toHaveBeenCalled()
+    })
+
+    it("does not repeat a call whose caller has left meanwhile", async () => {
+      interrupt = "slow"
+      await expect(call("slow")).rejects.toThrow(/timed out/)
+      const controller = new AbortController()
+      activation = async () => {
+        controller.abort(new Error("left"))
+        return { exports: [] }
+      }
+      await expect(
+        callWasmExport(pluginId, "tool-execute", { name: "late" }, generation, controller.signal)
+      ).rejects.toThrow("left")
+      expect(ran).toEqual(["slow"])
+    })
   })
 })
 

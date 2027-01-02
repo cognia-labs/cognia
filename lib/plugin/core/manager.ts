@@ -9443,7 +9443,7 @@ export class PluginManager {
           report.failures[0].error
         )
       }
-    }
+    } else activationTasks?.releaseWrite?.()
 
     const { clearSyncForPlugin } = await import("@/lib/plugin/api/sync-api")
     clearSyncForPlugin(pluginId)

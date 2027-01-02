@@ -2,6 +2,7 @@
  * Plugin Validation Tests
  */
 
+import { PLUGIN_WASM_API_VERSION } from "../../../contracts/generated"
 import { validatePluginManifest, validatePluginConfig } from "./validation"
 import type { PluginConfigSchema } from "../../../types/plugin"
 import type { PluginManifest } from "../../../types/plugin"
@@ -3060,6 +3061,8 @@ describe("Plugin Validation", () => {
       const result = validatePluginManifest(manifest)
       expect(result.valid).toBe(false)
       expect(result.errors.some((e) => e.includes("apiVersion"))).toBe(true)
+      // An author copies the example, so it has to be a version that loads (X08).
+      expect(result.errors.join()).toContain(`"${PLUGIN_WASM_API_VERSION}"`)
     })
 
     it("should reject wasm plugins with absurd memoryLimitMb", () => {

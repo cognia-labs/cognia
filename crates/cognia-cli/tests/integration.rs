@@ -80,7 +80,7 @@ fn write_minimal_python_manifest(dir: &Path, id: &str, version: &str) {
 
 fn write_minimal_wasm_manifest(dir: &Path, id: &str, version: &str) {
     let manifest = format!(
-        r#"{{"id":"{id}","name":"X","version":"{version}","description":"smoke","type":"wasm","capabilities":["tools"],"wasmMain":"demo.wasm","wasm":{{"apiVersion":"0.1.0"}}}}"#
+        r#"{{"id":"{id}","name":"X","version":"{version}","description":"smoke","type":"wasm","capabilities":["tools"],"wasmMain":"demo.wasm","wasm":{{"apiVersion":"0.2.0"}}}}"#
     );
     std::fs::write(dir.join("plugin.json"), manifest).unwrap();
 }

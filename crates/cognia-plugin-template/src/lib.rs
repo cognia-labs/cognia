@@ -76,9 +76,9 @@ impl Guest for Plugin {
         Ok(())
     }
 
-    /// Generic hook dispatch. `kind` carries the host hook name and `payload`
-    /// is JSON-encoded. The return value is JSON-encoded too, and the host
-    /// sends it back to whoever invoked the call.
+    /// Dispatch for the providers `manifest.ide` declares. `kind` is the declared
+    /// handler name and `payload` is JSON, `{"arguments": [operation, ...]}`. The
+    /// return value is JSON too, and goes back to the editor that asked.
     fn on_event(kind: String, payload: Vec<u8>) -> Result<Vec<u8>, String> {
         logger::log(
             logger::LogLevel::Debug,

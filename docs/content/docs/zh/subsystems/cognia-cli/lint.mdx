@@ -82,6 +82,7 @@ pub struct LintReport {
 | --- | --- |
 | `manifest.wasm.required` | wasm 插件必须声明该块，且至少包含 `apiVersion` |
 | `manifest.wasm.apiVersion.invalid` | 严格的 `^\d+\.\d+\.\d+$` —— **不含 prerelease**（`is_wasm_api_version`） |
+| `manifest.wasm.apiVersion.unsupported` | MAJOR.MINOR 必须与内嵌 WIT 一致，宿主只加载这一版本线 |
 | `manifest.wasm.memoryLimitMb.invalid` | (0, 4096] 范围内的数字 |
 | `manifest.wasm.callTimeoutMs.invalid` | (0, 600000] 范围内的数字 |
 

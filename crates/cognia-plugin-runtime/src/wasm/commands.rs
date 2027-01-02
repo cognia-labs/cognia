@@ -41,6 +41,12 @@ fn prepare_async_store(store: &mut wasmtime::Store<HostState>) {
     store.epoch_deadline_async_yield_and_update(1);
 }
 
+/// Starts the refusal of a call that never reached the guest, because an earlier
+/// one trapped, timed out or was cancelled and took the instance with it. The
+/// caller may activate the plugin again and repeat this call; the interrupted
+/// one keeps its own error. Read by `lib/plugin/core/wasm-loader.ts`.
+const INSTANCE_LOST: &str = "INSTANCE_LOST:";
+
 struct PendingActivation {
     state: WasmPluginState,
     plugin_id: String,
@@ -214,7 +220,7 @@ fn loaded_instance_parts(
     // Only a successful activation can replace its cancellation token.
     if entry.process_cancel.is_cancelled() {
         return Err(format!(
-            "WASM instance unavailable for {plugin_id}; reactivate the plugin"
+            "{INSTANCE_LOST} WASM instance unavailable for {plugin_id}; reactivate the plugin"
         ));
     }
     let plugin_pre = state
@@ -528,11 +534,14 @@ async fn dispatch_export(
                 .map_err(|e| DispatchError::Guest(format!("guest init err: {e}")))?;
             Ok(Vec::new())
         }
-        "on-event" => bindings
-            .call_on_event(store, "event", payload_bytes)
-            .await
-            .map_err(|e| DispatchError::Trap(format!("guest on-event: {e}")))?
-            .map_err(|e| DispatchError::Guest(format!("guest on-event err: {e}"))),
+        "on-event" => {
+            let (kind, payload) = event_input(payload_bytes).map_err(DispatchError::Guest)?;
+            bindings
+                .call_on_event(store, &kind, &payload)
+                .await
+                .map_err(|e| DispatchError::Trap(format!("guest on-event: {e}")))?
+                .map_err(|e| DispatchError::Guest(format!("guest on-event err: {e}")))
+        }
         "tool-execute" => {
             let (name, args) = tool_input(payload_bytes).map_err(DispatchError::Guest)?;
             bindings
@@ -688,7 +697,9 @@ pub async fn plugin_wasm_call_generation_for_state(
                 .get(&plugin_id)
                 .is_some_and(|current| Arc::ptr_eq(current, &activated))
             {
-                return Err(format!("WASM activation changed for {plugin_id}"));
+                return Err(format!(
+                    "{INSTANCE_LOST} WASM activation changed for {plugin_id}"
+                ));
             }
             let mut running = RetainedCallGuard {
                 state: state.clone(),
@@ -805,6 +816,23 @@ fn tool_input(payload: &[u8]) -> Result<(String, Vec<u8>), String> {
     }
     let args = serde_json::to_vec(&input.args).map_err(|e| e.to_string())?;
     Ok((input.kind, args))
+}
+
+/// The same split for `on-event`: the handler name the host dispatches to, and
+/// the JSON document that handler receives.
+fn event_input(payload: &[u8]) -> Result<(String, Vec<u8>), String> {
+    #[derive(serde::Deserialize)]
+    struct EventInput {
+        kind: String,
+        payload: serde_json::Value,
+    }
+    let input: EventInput =
+        serde_json::from_slice(payload).map_err(|e| format!("invalid WASM event input: {e}"))?;
+    if input.kind.trim().is_empty() {
+        return Err("WASM event kind is empty".into());
+    }
+    let payload = serde_json::to_vec(&input.payload).map_err(|e| e.to_string())?;
+    Ok((input.kind, payload))
 }
 
 /// Extract a `"kind": "..."` field from a JSON payload byte slice for the
@@ -944,6 +972,33 @@ mod tests {
         ));
         assert!(remove_instance_if_current(&entries, "plugin", &replacement));
         assert!(entries.read().is_empty());
+    }
+
+    #[test]
+    fn on_event_carries_the_name_and_the_document_of_each_handler() {
+        for (kind, payload) in [
+            (
+                "complete",
+                serde_json::json!({"arguments": ["provide", {"line": 3}]}),
+            ),
+            ("hover", serde_json::json!(null)),
+        ] {
+            let envelope = serde_json::json!({"kind": kind, "payload": payload});
+            let (name, bytes) = event_input(envelope.to_string().as_bytes()).unwrap();
+            assert_eq!(name, kind);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                payload
+            );
+        }
+        for refused in [
+            r#"{"kind":" ","payload":1}"#,
+            r#"{"payload":1}"#,
+            r#"{"kind":"x"}"#,
+            "null",
+        ] {
+            assert!(event_input(refused.as_bytes()).is_err(), "{refused}");
+        }
     }
 
     #[test]

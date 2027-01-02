@@ -90,6 +90,7 @@ sub-validators for the `wasm`, `dexie`, and `cliTools[]` blocks.
 | --- | --- |
 | `manifest.wasm.required` | wasm plugins must declare the block with at least `apiVersion` |
 | `manifest.wasm.apiVersion.invalid` | strict `^\d+\.\d+\.\d+$` — **no prerelease** (`is_wasm_api_version`) |
+| `manifest.wasm.apiVersion.unsupported` | MAJOR.MINOR must equal the embedded WIT's, the only ones the host loads |
 | `manifest.wasm.memoryLimitMb.invalid` | number in (0, 4096] |
 | `manifest.wasm.callTimeoutMs.invalid` | number in (0, 600000] |
 

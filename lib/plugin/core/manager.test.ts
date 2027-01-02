@@ -60,7 +60,7 @@ const builtinAssetFetcher: typeof fetch = async (input) => {
 }
 
 import { invoke } from "@tauri-apps/api/core"
-import { getWasmRuntimeGeneration, updateWasmPluginConfig } from "./wasm-loader"
+import { callWasmExport, getWasmRuntimeGeneration, updateWasmPluginConfig } from "./wasm-loader"
 import {
   __resetWasmLogBufferForTesting,
   getWasmLogs,
@@ -70,6 +70,7 @@ import {
 jest.mock("./wasm-loader", () => ({
   ...jest.requireActual("./wasm-loader"),
   updateWasmPluginConfig: jest.fn().mockResolvedValue(undefined),
+  callWasmExport: jest.fn(jest.requireActual("./wasm-loader").callWasmExport),
   getWasmRuntimeGeneration: jest.fn(jest.requireActual("./wasm-loader").getWasmRuntimeGeneration),
 }))
 import {
@@ -11106,6 +11107,22 @@ describe("PluginManager", () => {
       const manager = new PluginManager({ pluginDirectory: "/plugins" })
       await manager.notifyPluginConfigChanged("wasm-plugin", { rustfmtProgram: "/native/rustfmt" })
       expect(updateWasmPluginConfig).not.toHaveBeenCalled()
+    })
+
+    // X06: a guest has fixed exports, so a declared handler travels by name.
+    it("calls a WASM IDE provider through the guest's named dispatch", async () => {
+      mockGetState.mockReturnValue({
+        plugins: { "wasm-ide": createTypedPlugin("wasm-ide", "wasm", "enabled") },
+      })
+      jest.mocked(callWasmExport).mockResolvedValueOnce({ items: [] })
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      await expect(
+        manager.invokeIdeProvider("wasm-ide", "complete", ["provideCompletionItems", { line: 3 }])
+      ).resolves.toEqual({ items: [] })
+      expect(callWasmExport).toHaveBeenCalledWith("wasm-ide", "on-event", {
+        kind: "complete",
+        payload: { arguments: ["provideCompletionItems", { line: 3 }] },
+      })
     })
 
     it("binds frontend IDE providers to the Host operation through settlement", async () => {

@@ -11,6 +11,7 @@ use crate::engine::contract::{
     PLUGIN_PATH_FIELDS, RUNTIME_ENTRY_CONTRACTS, VALID_CAPABILITIES, VALID_PERMISSIONS,
     VALID_PLUGIN_TYPES,
 };
+use crate::engine::template::wasm;
 
 /// Bot executor discriminants, mirroring `PLUGIN_BOT_EXECUTORS` in
 /// `packages/plugin-contract/src/types/plugin/plugin-bot.ts`. Kept here rather than generated because the
@@ -1093,18 +1094,42 @@ fn validate_wasm_block(block: Option<&Value>, out: &mut Vec<Diagnostic>) {
                 code: "manifest.wasm.required".into(),
                 message: "WASM plugin must declare a \"wasm\" block with at least `apiVersion`"
                     .into(),
-                hint: Some("Example: `\"wasm\": { \"apiVersion\": \"0.1.0\" }`.".into()),
+                hint: Some(format!(
+                    "Example: `\"wasm\": {{ \"apiVersion\": \"{}\" }}`.",
+                    wasm::api_version()
+                )),
             });
             return;
         }
     };
     match block.get("apiVersion").and_then(Value::as_str) {
-        Some(v) if is_wasm_api_version(v) => {}
+        Some(v) if is_wasm_api_version(v) => {
+            // `cognia build` embeds this version, and the host refuses another
+            // MAJOR.MINOR than its own before it compiles the component.
+            let line = |version: &str| version.rsplit_once('.').map(|(line, _)| line.to_owned());
+            let host = wasm::api_version();
+            if line(v) != line(host) {
+                out.push(Diagnostic {
+                    severity: Severity::Error,
+                    field: "wasm.apiVersion".into(),
+                    code: "manifest.wasm.apiVersion.unsupported".into(),
+                    message: format!(
+                        "WASM `apiVersion` {v} is not loaded by this release, which has {host}"
+                    ),
+                    hint: Some(format!(
+                        "Build the plugin against the {host} WIT and set `apiVersion` to \"{host}\"."
+                    )),
+                });
+            }
+        }
         _ => out.push(Diagnostic {
             severity: Severity::Error,
             field: "wasm.apiVersion".into(),
             code: "manifest.wasm.apiVersion.invalid".into(),
-            message: "WASM `apiVersion` must be semver MAJOR.MINOR.PATCH (e.g. \"0.1.0\")".into(),
+            message: format!(
+                "WASM `apiVersion` must be semver MAJOR.MINOR.PATCH (e.g. \"{}\")",
+                wasm::api_version()
+            ),
             hint: None,
         }),
     }

@@ -253,7 +253,7 @@ mod tests {
     fn verify_succeeds_for_valid_signature_and_embedded_key() {
         let kp = Keypair::generate();
         let manifest = format!(
-            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.1.0"}},"author":{{"publicKey":"{}"}}}}"#,
+            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.2.0"}},"author":{{"publicKey":"{}"}}}}"#,
             kp.public_base64()
         );
         let bundle = make_bundle_with_manifest(&manifest);
@@ -271,7 +271,7 @@ mod tests {
     fn verify_fails_when_signature_does_not_match() {
         let kp = Keypair::generate();
         let manifest = format!(
-            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.1.0"}},"author":{{"publicKey":"{}"}}}}"#,
+            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.2.0"}},"author":{{"publicKey":"{}"}}}}"#,
             kp.public_base64()
         );
         let bundle = make_bundle_with_manifest(&manifest);
@@ -289,7 +289,7 @@ mod tests {
     fn verify_json_emits_ok_true_for_valid_signature() {
         let kp = Keypair::generate();
         let manifest = format!(
-            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.1.0"}},"author":{{"publicKey":"{}"}}}}"#,
+            r#"{{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{{"apiVersion":"0.2.0"}},"author":{{"publicKey":"{}"}}}}"#,
             kp.public_base64()
         );
         let bundle = make_bundle_with_manifest(&manifest);
@@ -345,7 +345,7 @@ mod tests {
     fn verify_errors_when_no_public_key_anywhere() {
         let kp = Keypair::generate();
         let manifest =
-            r#"{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{"apiVersion":"0.1.0"}}"#;
+            r#"{"id":"x","type":"wasm","wasmMain":"main.wasm","wasm":{"apiVersion":"0.2.0"}}"#;
         let bundle = make_bundle_with_manifest(manifest);
         let sig = sign_bundle(&kp.signing_key, &bundle);
         let tmp = tempdir().unwrap();

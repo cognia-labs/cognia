@@ -11,7 +11,7 @@ import {
   verifySdkVersion,
   parseArgs,
 } from "./generate-contract.mjs"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, test } from "node:test"
@@ -102,6 +102,13 @@ describe("plugin contract generator", () => {
     const python = renderPythonContract(catalog)
     const typescript = renderTypeScriptContract(catalog)
 
+    // The version authors are told to write is the WIT's own (X08).
+    const wit = readFileSync(
+      new URL("../../src-tauri/wit/cognia-plugin.wit", import.meta.url),
+      "utf8"
+    )
+    const wasmVersion = /PLUGIN_WASM_API_VERSION = "([^"]+)"/.exec(typescript)?.[1]
+    assert.ok(wit.includes(`package cognia:plugin@${wasmVersion};`))
     assert.match(rust, /"context-panel"/)
     assert.match(rust, /"artifact:read"/)
     assert.match(rust, /"ipc:call"/)

@@ -582,7 +582,7 @@ mod tests {
             "type": "wasm",
             "capabilities": ["tools"],
             "wasmMain": "hello.wasm",
-            "wasm": { "apiVersion": "0.1.0" }
+            "wasm": { "apiVersion": "0.2.0" }
         })
     }
 
@@ -780,8 +780,64 @@ mod tests {
     #[test]
     fn wasm_api_version_with_prerelease_is_error() {
         let mut m = minimal_wasm();
-        m["wasm"]["apiVersion"] = json!("0.1.0-beta");
+        m["wasm"]["apiVersion"] = json!("0.2.0-beta");
         assert_has_error_code(m, "manifest.wasm.apiVersion.invalid");
+    }
+
+    /// The host compares MAJOR.MINOR before it compiles the component, so a
+    /// bundle built from such a manifest could never start.
+    #[test]
+    fn wasm_api_version_the_host_does_not_load_is_error() {
+        let host = crate::engine::template::wasm::api_version();
+        let (major, minor) = {
+            let mut parts = host.split('.').map(|part| part.parse::<u32>().unwrap());
+            (parts.next().unwrap(), parts.next().unwrap())
+        };
+        for refused in [
+            "0.1.0".to_owned(),
+            format!("{major}.{}.0", minor + 1),
+            format!("{}.{minor}.0", major + 1),
+        ] {
+            let mut m = minimal_wasm();
+            m["wasm"]["apiVersion"] = json!(refused);
+            let diagnostics = validate_manifest(&m);
+            let finding = diagnostics
+                .iter()
+                .find(|d| d.code == "manifest.wasm.apiVersion.unsupported")
+                .unwrap_or_else(|| panic!("{refused} was accepted"));
+            assert!(finding.hint.as_deref().unwrap().contains(host));
+        }
+        for accepted in [host.to_owned(), format!("{major}.{minor}.99")] {
+            let mut m = minimal_wasm();
+            m["wasm"]["apiVersion"] = json!(accepted);
+            assert!(
+                !validate_manifest(&m)
+                    .iter()
+                    .any(|d| d.field == "wasm.apiVersion"),
+                "{accepted} was refused"
+            );
+        }
+    }
+
+    /// Every version the CLI tells an author to write is one the host loads.
+    #[test]
+    fn wasm_api_version_hints_name_the_embedded_contract() {
+        let host = crate::engine::template::wasm::api_version();
+        let mut missing = minimal_wasm();
+        missing.as_object_mut().unwrap().remove("wasm");
+        let mut malformed = minimal_wasm();
+        malformed["wasm"]["apiVersion"] = json!("latest");
+        for manifest in [missing, malformed] {
+            let text = validate_manifest(&manifest)
+                .iter()
+                .filter(|d| d.field.starts_with("wasm"))
+                .map(|d| format!("{} {}", d.message, d.hint.clone().unwrap_or_default()))
+                .collect::<String>();
+            assert!(text.contains(host), "{text}");
+        }
+        let scaffold: Value =
+            serde_json::from_str(crate::engine::template::wasm::PLUGIN_JSON).unwrap();
+        assert_eq!(scaffold["wasm"]["apiVersion"], host);
     }
 
     #[test]

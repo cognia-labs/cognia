@@ -353,7 +353,7 @@ Use semantic versioning. Bumps:
 | New capability / additive feature                                                            | Minor | `1.0.0` → `1.1.0` |
 | Renamed node kinds, removed permissions, changed connector interfaces, contract version bump | Major | `1.0.0` → `2.0.0` |
 
-For WASM plugins, the WIT contract version lives in `wasm.apiVersion` and the CLI embeds it as a custom section in every `.wasm`. The host routes by that section, so old plugins keep loading after a host update unless the host explicitly drops the linker for their version.
+For WASM plugins, the WIT contract version lives in `wasm.apiVersion` and the CLI embeds it as a custom section in every `.wasm`. The host loads a component whose MAJOR.MINOR equals its own and refuses any other before compiling it, so a plugin keeps loading across host updates until the contract's minor version changes. `cognia plugin lint` and `build` report a manifest version the host would not load.
 
 ## Uninstall behavior
 

@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn inspect_extracts_wasm_api_version_when_present() {
-        let manifest = r#"{"id":"hw","name":"HW","version":"0.1.0","type":"wasm","capabilities":["tools"],"wasmMain":"hw.wasm","wasm":{"apiVersion":"0.1.0"}}"#;
+        let manifest = r#"{"id":"hw","name":"HW","version":"0.1.0","type":"wasm","capabilities":["tools"],"wasmMain":"hw.wasm","wasm":{"apiVersion":"0.2.0"}}"#;
         // Minimal wasm + embed via the packaging helper.
         let min_wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
         let patched = crate::engine::packaging::embed_api_version(&min_wasm, "0.1.0").unwrap();
@@ -794,7 +794,7 @@ mod tests {
         std::fs::write(parent.path().join("outside.wasm"), outside).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.json"),
-            r#"{"id":"escape","name":"Escape","version":"0.1.0","type":"wasm","capabilities":["tools"],"wasmMain":"../outside.wasm","wasm":{"apiVersion":"0.1.0"}}"#,
+            r#"{"id":"escape","name":"Escape","version":"0.1.0","type":"wasm","capabilities":["tools"],"wasmMain":"../outside.wasm","wasm":{"apiVersion":"0.2.0"}}"#,
         )
         .unwrap();
 
