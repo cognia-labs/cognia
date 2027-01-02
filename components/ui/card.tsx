@@ -33,7 +33,7 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
         // on its own) carry the card. The transparent border keeps the box and
         // lets a caller's border colour draw; a dashed placeholder keeps its
         // dashes.
-        "flex flex-col gap-6 border border-transparent py-6 text-card-foreground shadow-(--card-shadow) [&.border-dashed]:border-border",
+        "flex flex-col gap-6 border border-cs-line py-[calc(--spacing(6)*var(--cs-pad,1))] text-card-foreground shadow-(--card-shadow) [&.border-dashed]:border-border",
         "[[data-settings-panel]_&]:min-w-0 [[data-settings-panel]_&]:gap-4",
         "[[data-settings-panel]_&]:rounded-none [[data-settings-panel]_&]:border-x-0 [[data-settings-panel]_&]:border-t-0",
         "[[data-settings-panel]_&]:border-b [[data-settings-panel]_&]:border-border/60 [[data-settings-panel]_&]:[--surface-bg:transparent]",
@@ -50,7 +50,7 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-header"
       className={cn(
-        "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6",
+        "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-[calc(--spacing(6)*var(--cs-pad,1))] has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6",
         "[[data-settings-panel]_&]:gap-1.5 [[data-settings-panel]_&]:px-0",
         className
       )}
@@ -94,7 +94,7 @@ function CardContent({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-content"
       className={cn(
-        "px-6 [[data-settings-panel]_&]:min-w-0 [[data-settings-panel]_&]:px-0",
+        "px-[calc(--spacing(6)*var(--cs-pad,1))] [[data-settings-panel]_&]:min-w-0 [[data-settings-panel]_&]:px-0",
         className
       )}
       {...props}
@@ -107,7 +107,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-footer"
       className={cn(
-        "flex items-center px-6 [.border-t]:pt-6",
+        "flex items-center px-[calc(--spacing(6)*var(--cs-pad,1))] [.border-t]:pt-6",
         "[[data-settings-panel]_&]:flex-wrap [[data-settings-panel]_&]:gap-2 [[data-settings-panel]_&]:px-0",
         className
       )}

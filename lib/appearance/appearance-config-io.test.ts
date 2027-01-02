@@ -183,6 +183,25 @@ describe("appearance-config-io", () => {
     )
   })
 
+  it("keeps the component styles this version has and leaves out the rest", () => {
+    const patch = importAppearanceConfig(
+      JSON.stringify({
+        formatVersion: "v1",
+        settings: {
+          componentStyles: {
+            card: { elevation: "2", radiusScale: 9, sparkle: true },
+            menubar: { elevation: "1" },
+            button: { choices: { main: "soft", quiet: "fill" } },
+          },
+        },
+      })
+    )
+    expect(patch.componentStyles).toEqual({
+      card: { elevation: "2", radiusScale: 2 },
+      button: { choices: { main: "soft" } },
+    })
+  })
+
   it("computes field-level diffs for import confirmation previews", () => {
     const diffs = diffAppearancePatch(
       { theme: "dark", colorTheme: "default" },

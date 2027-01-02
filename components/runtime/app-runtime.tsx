@@ -2,7 +2,7 @@
 
 import { Suspense } from "react"
 import dynamic from "next/dynamic"
-import { Toaster } from "@/components/ui/sonner"
+import { AppToaster } from "@/components/appearance/app-toaster"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { LocaleGate, FullLocaleGate } from "@/components/providers/locale-gate"
 import { LightweightProviders } from "@/components/providers/lightweight-providers"
@@ -550,7 +550,7 @@ export function AppRuntime({
                             <RuntimeInitializerBoundary name="settings-load-failed-banner">
                               <SettingsLoadFailedBanner />
                             </RuntimeInitializerBoundary>
-                            <Toaster />
+                            <AppToaster />
                             <RuntimeInitializerBoundary name="mobile-only-initializers">
                               <MobileOnlyInitializers />
                             </RuntimeInitializerBoundary>

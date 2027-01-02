@@ -239,10 +239,13 @@ function CodeSurface({
       role="region"
       aria-label={label}
       tabIndex={0}
+      data-code-body
       className={cn(
         "code-scroll-x m-0 overflow-x-auto font-mono",
         className,
-        compact ? "p-2.5 text-xs" : "p-4 text-sm",
+        compact
+          ? "p-[calc(--spacing(2.5)*var(--cs-pad,1))] text-xs"
+          : "p-[calc(--spacing(4)*var(--cs-pad,1))] text-sm",
         wordWrap && "whitespace-pre-wrap wrap-break-word",
         // globals.css: the tokens' colours, and the gutter.
         highlight && "shiki",

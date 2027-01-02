@@ -781,6 +781,7 @@ export function ChannelList(props: Props) {
     <aside
       ref={asideRef}
       id="conversation-sidebar"
+      data-slot="conversation-sidebar"
       className={cn(
         "relative hidden h-full shrink-0 flex-col bg-muted/15 md:flex",
         // The seam goes on the side facing the chat pane, which flips with the
@@ -2961,6 +2962,7 @@ function ChannelListBodyImpl({
         // edges clip anything drawn outside it.
         className="flex h-full min-h-0 flex-1 flex-col bg-background/70 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
         data-tonality="translucent"
+        data-slot="conversation-list"
         // With rows on screen the tab stop is a row (`tabStopId`); the bare
         // container only takes one when there is no row to land on.
         tabIndex={renderedOrderedIds.length > 0 ? -1 : 0}

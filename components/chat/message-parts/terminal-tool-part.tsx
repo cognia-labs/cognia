@@ -145,6 +145,7 @@ const BashOutputView = memo(function BashOutputView({
 
   return (
     <Surface
+      data-terminal-block
       className="mt-0.5 mb-1 overflow-hidden rounded-md border border-l-2 bg-muted/40 font-mono text-xs"
       data-testid="terminal-tool-output"
       data-streaming={streaming || undefined}
@@ -159,7 +160,10 @@ const BashOutputView = memo(function BashOutputView({
           />
         ) : null}
       </div>
-      <div className="max-h-56 overflow-auto px-2.5 py-1.5">
+      <div
+        data-terminal-body
+        className="max-h-56 overflow-auto px-[calc(--spacing(2.5)*var(--cs-pad,1))] py-[calc(--spacing(1.5)*var(--cs-pad,1))]"
+      >
         {command ? (
           <pre className="whitespace-pre-wrap break-words">
             <span className="select-none text-muted-foreground">$ </span>

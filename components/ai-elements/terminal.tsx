@@ -183,7 +183,11 @@ export const TerminalContent = ({ className, children, ...props }: TerminalConte
 
   return (
     <div
-      className={cn("max-h-96 overflow-auto p-4 font-mono text-sm leading-relaxed", className)}
+      data-terminal-body
+      className={cn(
+        "max-h-96 overflow-auto p-[calc(--spacing(4)*var(--cs-pad,1))] font-mono text-sm leading-relaxed",
+        className
+      )}
       ref={containerRef}
       {...props}
     >

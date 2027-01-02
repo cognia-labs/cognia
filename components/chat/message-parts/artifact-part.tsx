@@ -245,6 +245,7 @@ export const ArtifactPart = memo(function ArtifactPart({ part, className }: Arti
   return (
     <ArtifactShell
       data-testid="artifact-part"
+      data-output-card
       data-artifact-id={part.artifactId}
       data-view={view}
       className={cn(
@@ -253,7 +254,10 @@ export const ArtifactPart = memo(function ArtifactPart({ part, className }: Arti
       )}
     >
       <ArtifactHeader
-        className={cn("gap-3 bg-muted/30 px-3 py-2", !open && "border-b-0")}
+        className={cn(
+          "gap-3 bg-muted/30 px-[calc(--spacing(3)*var(--cs-pad,1))] py-[calc(--spacing(2)*var(--cs-pad,1))]",
+          !open && "border-b-0"
+        )}
         data-testid="artifact-part-header"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5">

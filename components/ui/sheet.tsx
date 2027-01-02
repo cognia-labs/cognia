@@ -57,23 +57,24 @@ function SheetContent({
       <SheetPrimitive.Content
         forceMount={forceMount}
         data-slot="sheet-content"
+        data-side={side}
         className={cn(
           // enter 500ms / exit 300ms, each scaled by the user's motion-speed
           // preference (`--motion-duration-scale`, from motion-applier).
           "fixed z-50 flex flex-col gap-4 bg-background shadow-(--overlay-shadow) transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:[animation-duration:calc(300ms*var(--motion-duration-scale,1))] data-[state=open]:animate-in data-[state=open]:[animation-duration:calc(500ms*var(--motion-duration-scale,1))]",
           side === "right" &&
-            "inset-y-0 right-0 h-full w-3/4 data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
+            "inset-y-0 right-0 h-full w-3/4 rounded-l-[var(--cs-radius,0px)] data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
           side === "left" &&
-            "inset-y-0 left-0 h-full w-3/4 data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left sm:max-w-sm",
+            "inset-y-0 left-0 h-full w-3/4 rounded-r-[var(--cs-radius,0px)] data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left sm:max-w-sm",
           side === "top" &&
-            "inset-x-0 top-0 h-auto data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top",
+            "inset-x-0 top-0 h-auto rounded-b-[var(--cs-radius,0px)] data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top",
           side === "bottom" &&
             // pb: bottom sheets sit flush against the screen edge — reserve the
             // home-indicator inset so footers/action rows stay tappable on
             // notched devices (0px on desktop). Arbitrary pb-* (not the
             // `safe-area-pb` utility) so a caller's own pb-* still wins via
             // tailwind-merge.
-            "inset-x-0 bottom-0 h-auto pb-[env(safe-area-inset-bottom)] data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
+            "inset-x-0 bottom-0 h-auto rounded-t-[var(--cs-radius,0px)] pb-[env(safe-area-inset-bottom)] data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
           className
         )}
         {...props}
@@ -100,7 +101,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-header"
-      className={cn("flex flex-col gap-1.5 p-4", className)}
+      className={cn("flex flex-col gap-1.5 p-[calc(--spacing(4)*var(--cs-pad,1))]", className)}
       {...props}
     />
   )
@@ -110,7 +111,10 @@ function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-footer"
-      className={cn("mt-auto flex flex-col gap-2 p-4", className)}
+      className={cn(
+        "mt-auto flex flex-col gap-2 p-[calc(--spacing(4)*var(--cs-pad,1))]",
+        className
+      )}
       {...props}
     />
   )

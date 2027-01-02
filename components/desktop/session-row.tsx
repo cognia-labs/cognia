@@ -648,8 +648,8 @@ function SessionRowImpl({
   // 30px row, and a compact one 24px, the smallest pointer target.
   const rowPadding =
     density === "compact"
-      ? "py-[calc(var(--density-row-padding,0.5rem)*0.25)]"
-      : "py-[calc(var(--density-row-padding,0.5rem)*0.625)]"
+      ? "py-[calc(var(--density-row-padding,0.5rem)*0.25*var(--cs-pad,1))]"
+      : "py-[calc(var(--density-row-padding,0.5rem)*0.625*var(--cs-pad,1))]"
 
   return (
     // Right-click offers the same items as the ⋯ menu (and runs the same CLI
@@ -659,6 +659,8 @@ function SessionRowImpl({
       <ContextMenuTrigger asChild disabled={editing}>
         <li
           ref={setLiRef}
+          data-slot="conversation-row"
+          data-active={active}
           style={nodeStyle}
           className={cn(
             // No padding on the `<li>` itself: the select button below owns the
@@ -729,6 +731,7 @@ function SessionRowImpl({
           ) : (
             <button
               ref={selectButtonRef}
+              data-slot="conversation-row-button"
               type="button"
               onClick={handleSelect}
               onDoubleClick={startRename}

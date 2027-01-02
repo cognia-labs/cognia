@@ -45,9 +45,9 @@ export function userBubbleClass(layout: MessageDisplayLayout): string {
     // Inside a card shell the bubble is one step tighter — it is nested, not
     // free-floating. Previously this branch returned nothing and inherited the
     // vendored `bg-secondary` treatment by accident.
-    return "group-[.is-user]:rounded-panel group-[.is-user]:bg-muted/70 group-[.is-user]:px-3 group-[.is-user]:py-2"
+    return "group-[.is-user]:rounded-panel group-[.is-user]:bg-muted/70 group-[.is-user]:px-[calc(--spacing(3)*var(--cs-pad,1))] group-[.is-user]:py-[calc(--spacing(2)*var(--cs-pad,1))]"
   }
-  return "group-[.is-user]:rounded-2xl group-[.is-user]:rounded-br-md group-[.is-user]:bg-muted/70 group-[.is-user]:px-4 group-[.is-user]:py-2.5"
+  return "group-[.is-user]:rounded-2xl group-[.is-user]:rounded-br-md group-[.is-user]:bg-muted/70 group-[.is-user]:px-[calc(--spacing(4)*var(--cs-pad,1))] group-[.is-user]:py-[calc(--spacing(2.5)*var(--cs-pad,1))]"
 }
 
 /** Classes for the assistant's bubble, applied to the message shell. */

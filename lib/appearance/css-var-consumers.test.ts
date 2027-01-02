@@ -179,7 +179,7 @@ describe("appearance custom properties have a consumer", () => {
     // `StylePackApplier` writes these onto <html>; a token nobody reads is the
     // exact failure mode ADR-0007 catalogued (a whole `scope` feature whose
     // target attribute no component ever applied).
-    expect(STYLESHEETS).toMatch(/--radius-pill:\s*var\(--pill-radius\)/)
+    expect(STYLESHEETS).toMatch(/--radius-pill:\s*var\(--cs-radius, var\(--pill-radius\)\)/)
     expect(STYLESHEETS).toMatch(/html\[data-border-tone="hairline"\]/)
     expect(STYLESHEETS).toMatch(/html\[data-border-tone="strong"\]/)
     expect(STYLESHEETS).toMatch(/html\[data-elevation-max="0"\]/)
@@ -193,7 +193,7 @@ describe("appearance custom properties have a consumer", () => {
     // zero migration.
     for (const name of ["control", "panel", "stage"]) {
       expect(STYLESHEETS).toMatch(
-        new RegExp(`--radius-${name}:\\s*max\\(0px,\\s*calc\\(var\\(--radius\\)`)
+        new RegExp(`--radius-${name}:\\s*var\\(--cs-radius, max\\(0px,\\s*calc\\(var\\(--radius\\)`)
       )
     }
   })
@@ -208,13 +208,26 @@ describe("appearance custom properties have a consumer", () => {
       ["xl", "1.4"],
     ] as const) {
       expect(STYLESHEETS).toMatch(
-        new RegExp(`--radius-${step}: max\\(0px, calc\\(var\\(--radius\\) \\* ${factor}\\)\\)`)
+        new RegExp(
+          `--radius-${step}: var\\(--cs-radius, max\\(0px, calc\\(var\\(--radius\\) \\* ${factor}\\)\\)\\)`
+        )
       )
     }
     // No step may keep an absolute offset, or it survives a 0 base.
     expect(STYLESHEETS).not.toMatch(
       /--radius-(sm|md|lg|xl|control|panel|stage):[^;]*var\(--radius\)\s*[-+]\s*\d/
     )
+  })
+
+  it("declares every hook a component style sets, and lets none of them inherit", () => {
+    // A hook is set on one component and read by its own utilities. Inherited,
+    // it would restyle whatever the component holds.
+    const readers = STYLESHEETS + css("components/ui/card.tsx", "components/ui/input.tsx")
+    for (const hook of ["--cs-radius", "--cs-line", "--cs-pad", "--cs-fill", "--cs-shadow"]) {
+      const declared = STYLESHEETS.match(new RegExp(`@property ${hook} \\{[^}]*\\}`))?.[0]
+      expect(declared).toContain("inherits: false;")
+      expect([hook, readers.includes(`var(${hook}`)]).toEqual([hook, true])
+    }
   })
 
   // ADR-0127 gave the three surfaces the density card names (chat / tables /

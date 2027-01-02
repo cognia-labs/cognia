@@ -104,7 +104,8 @@ describe("primitives re-based on Surface keep their default look", () => {
     expect(el.className).toContain("rounded-stage")
     expect(el.className).toContain("text-card-foreground")
     expect(el.className).toContain("shadow-(--card-shadow)")
-    expect(el.className).toContain("border-transparent")
+    // Transparent until Settings → Appearance → Components gives it a line.
+    expect(el.className).toContain("border-cs-line")
     expect(el.className).not.toContain("bg-card")
     expect(el.className).not.toContain("rounded-xl")
     // The data-slot the wallpaper stack and the component-style registry key

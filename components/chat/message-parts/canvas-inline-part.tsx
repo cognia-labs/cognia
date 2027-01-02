@@ -85,9 +85,13 @@ export const CanvasInlinePart = memo(function CanvasInlinePart({
   return (
     <ArtifactShell
       data-testid="canvas-inline-part"
+      data-output-card
       data-canvas-id={canvas.id}
       data-readonly={part.readonly === true ? "true" : "false"}
-      className={cn("not-prose my-2", className)}
+      className={cn(
+        "not-prose my-2 rounded-xl border-border/80 shadow-(--elevation-1) transition-shadow hover:shadow-(--elevation-2)",
+        className
+      )}
     >
       <ArtifactHeader>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">

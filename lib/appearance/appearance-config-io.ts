@@ -16,6 +16,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 import type { AutoModeSettings } from "@cognia/plugin-contract/types/appearance/index"
 import { isStylePackId } from "@cognia/plugin-contract/types/appearance/style-pack"
 import { isPaletteRecipe } from "@/lib/themes/palette-recipe"
+import { normalizeComponentStyles } from "./component-styles"
 import { pickKnownTokens } from "./theme-token-catalog"
 
 const SCHEMA_URL = "https://cognia.dev/schemas/appearance-config/v1.json"
@@ -171,8 +172,6 @@ const VALID_COLORBLIND = new Set(["off", "deuter", "protan", "tritan"])
 const VALID_CUSTOM_CSS_SCOPES = new Set(["app", "global"])
 const VALID_AUTO_TRIGGERS = new Set(["system", "schedule", "sunset", "wallpaper"])
 const VALID_DISPLAY_MODES = new Set(["simplified", "standard", "detailed"])
-const VALID_TONALITIES = new Set(["default", "solid", "translucent", "glass", "frosted"])
-const VALID_ELEVATIONS = new Set(["default", "0", "1", "2", "3"])
 const VALID_VARIANTS = new Set(["light", "dark"])
 const VALID_THEME_KINDS = new Set(["preset", "custom", "plugin"])
 const HH_MM_RE = /^\d{1,2}:\d{2}$/
@@ -612,33 +611,9 @@ function validateAppearanceKey(
         issues.push({ path, message: `expected object, got ${describeType(value)}` })
         return { ok: false }
       }
-      let ok = true
-      for (const [k, entry] of Object.entries(value)) {
-        if (!isPlainObject(entry)) {
-          issues.push({
-            path: `${path}.${k}`,
-            message: `expected object, got ${describeType(entry)}`,
-          })
-          ok = false
-          continue
-        }
-        if (entry.tonality !== undefined && !VALID_TONALITIES.has(String(entry.tonality))) {
-          issues.push({ path: `${path}.${k}.tonality`, message: "invalid tonality value" })
-          ok = false
-        }
-        if (entry.elevation !== undefined && !VALID_ELEVATIONS.has(String(entry.elevation))) {
-          issues.push({ path: `${path}.${k}.elevation`, message: "invalid elevation value" })
-          ok = false
-        }
-        if (
-          entry.radiusScale !== undefined &&
-          (typeof entry.radiusScale !== "number" || !Number.isFinite(entry.radiusScale))
-        ) {
-          issues.push({ path: `${path}.${k}.radiusScale`, message: "expected finite number" })
-          ok = false
-        }
-      }
-      return ok ? { ok: true, value } : { ok: false }
+      // Another version's component, or an option it no longer has, is left
+      // out; the rest of the file still counts.
+      return { ok: true, value: normalizeComponentStyles(value) }
     }
 
     case "cursor":

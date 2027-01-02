@@ -55473,66 +55473,477 @@
         }
       },
       "componentCustomize": {
-        "axis": {
-          "elevation": "Elevation",
-          "elevationFor": "Elevation for {name}",
-          "radius": "Radius",
-          "radiusFor": "Radius for {name}",
-          "tonality": "Tonality",
-          "tonalityFor": "Tonality for {name}"
+        "all": "All",
+        "axes": {
+          "border": {
+            "accent": "Main",
+            "follow": "As styled",
+            "none": "None",
+            "strong": "Strong",
+            "thin": "Thin",
+            "title": "Border"
+          },
+          "elevation": {
+            "0": "None",
+            "1": "Light",
+            "2": "Medium",
+            "3": "Deep",
+            "follow": "As styled",
+            "title": "Shadow"
+          },
+          "fill": {
+            "card": "Card",
+            "follow": "As styled",
+            "muted": "Grey",
+            "page": "Page",
+            "sidebar": "Sidebar",
+            "tint": "Tint",
+            "title": "Fill"
+          },
+          "motion": {
+            "fade": "Fade",
+            "follow": "Zoom",
+            "none": "None",
+            "rise": "Rise",
+            "title": "Opening"
+          },
+          "padding": {
+            "follow": "Medium",
+            "loose": "Loose",
+            "tight": "Tight",
+            "title": "Padding"
+          },
+          "radiusScale": {
+            "follow": "As styled",
+            "rows": "Row corners",
+            "title": "Corners"
+          },
+          "scrim": {
+            "blur": "Blur",
+            "dark": "Dark",
+            "follow": "Medium",
+            "light": "Light",
+            "none": "Clear",
+            "title": "Page behind it"
+          },
+          "size": {
+            "follow": "Medium",
+            "loose": "Large",
+            "tight": "Small",
+            "title": "Size"
+          },
+          "tonality": {
+            "follow": "As styled",
+            "frosted": "Frosted",
+            "glass": "Glass",
+            "solid": "Solid",
+            "title": "Over a wallpaper",
+            "translucent": "Sheer"
+          }
         },
-        "description": "Customize individual surface components. Tonality controls how the surface looks over a wallpaper; elevation and radius always apply.",
-        "elevation": {
-          "default": "Default"
+        "backToAll": "Back to all components",
+        "changed": "{count, plural, =0 {Changed} other {Changed #}}",
+        "changedEmpty": "No component is changed yet.",
+        "changedEmptyHint": "The ones you change are gathered here.",
+        "changes": "{count, plural, one {# change} other {# changes}}",
+        "components": {
+          "aiArtifact": {
+            "hint": "Files and canvases an answer makes",
+            "name": "Output card"
+          },
+          "aiCodeBlock": {
+            "hint": "Code in an answer",
+            "name": "Code block"
+          },
+          "aiMessage": {
+            "choices": {
+              "look": {
+                "fill": "Grey",
+                "line": "Outline",
+                "primary": "Main",
+                "tint": "Tint",
+                "title": "Look"
+              }
+            },
+            "hint": "The messages you send",
+            "name": "Your message"
+          },
+          "aiTerminal": {
+            "hint": "A command and what it printed",
+            "name": "Terminal"
+          },
+          "aiTool": {
+            "choices": {
+              "look": {
+                "bare": "Bare",
+                "fill": "Fill",
+                "line": "Outline",
+                "title": "Look"
+              }
+            },
+            "hint": "Each step an answer takes",
+            "name": "Tool call"
+          },
+          "alert": {
+            "choices": {
+              "look": {
+                "bar": "Side bar",
+                "fill": "Fill",
+                "line": "Outline",
+                "title": "Look"
+              }
+            },
+            "hint": "Notes and warnings on a page",
+            "name": "Alert"
+          },
+          "alertDialog": {
+            "hint": "Asks again before deleting and the like",
+            "name": "Confirmation"
+          },
+          "badge": {
+            "choices": {
+              "look": {
+                "dot": "Dot",
+                "fill": "Fill",
+                "line": "Outline",
+                "title": "Look"
+              },
+              "weight": {
+                "bold": "Bold",
+                "medium": "Medium",
+                "regular": "Regular",
+                "title": "Text"
+              }
+            },
+            "hint": "Small labels for a state, a count or a kind",
+            "name": "Badge"
+          },
+          "button": {
+            "choices": {
+              "main": {
+                "line": "Outline",
+                "soft": "Soft",
+                "solid": "Solid",
+                "title": "Main button"
+              },
+              "quiet": {
+                "bare": "Bare",
+                "fill": "Fill",
+                "line": "Outline",
+                "title": "Secondary button"
+              },
+              "weight": {
+                "bold": "Bold",
+                "medium": "Medium",
+                "regular": "Regular",
+                "title": "Text"
+              }
+            },
+            "hint": "Main, secondary and text-only buttons",
+            "name": "Button"
+          },
+          "card": {
+            "hint": "Cards in settings, lists and reports",
+            "name": "Card"
+          },
+          "checkbox": {
+            "choices": {
+              "on": {
+                "green": "Green",
+                "line": "Outline",
+                "primary": "Main",
+                "title": "When checked"
+              },
+              "shape": {
+                "round": "Round",
+                "soft": "Rounded",
+                "square": "Square",
+                "title": "Shape"
+              }
+            },
+            "hint": "Checkboxes and radio buttons",
+            "name": "Checkbox"
+          },
+          "command": {
+            "hint": "Search for chats, files and commands",
+            "name": "Command palette"
+          },
+          "dialog": {
+            "hint": "Opens in the middle of the page",
+            "name": "Dialog"
+          },
+          "drawer": {
+            "hint": "Pulled up from the bottom on a phone",
+            "name": "Drawer"
+          },
+          "dropdownMenu": {
+            "choices": {
+              "highlight": {
+                "fill": "Grey",
+                "primary": "Main",
+                "title": "Row under the pointer"
+              }
+            },
+            "hint": "Dropdown menus, right-click menus and the menu bar",
+            "name": "Menu"
+          },
+          "hoverCard": {
+            "hint": "Opens when the pointer rests on a source or a picture",
+            "name": "Hover card"
+          },
+          "input": {
+            "choices": {
+              "focus": {
+                "halo": "Halo",
+                "line": "Edge only",
+                "primary": "Main",
+                "title": "While typing"
+              },
+              "look": {
+                "fill": "Fill",
+                "line": "Outline",
+                "title": "Look",
+                "underline": "Underline"
+              }
+            },
+            "hint": "Text fields, text areas and the closed select",
+            "name": "Text field"
+          },
+          "popover": {
+            "hint": "The small panel a button opens next to it",
+            "name": "Popover"
+          },
+          "select": {
+            "choices": {
+              "highlight": {
+                "fill": "Grey",
+                "primary": "Main",
+                "title": "Row under the pointer"
+              }
+            },
+            "hint": "The list a select opens",
+            "name": "Select list"
+          },
+          "sheet": {
+            "hint": "Slides in from the edge of the window",
+            "name": "Side panel"
+          },
+          "sidebar": {
+            "choices": {
+              "edge": {
+                "line": "Line",
+                "none": "No line",
+                "title": "Next to the page"
+              },
+              "selected": {
+                "bar": "Side bar",
+                "bold": "Bold only",
+                "fill": "Fill",
+                "title": "Selected row"
+              }
+            },
+            "hint": "The chat list and the settings menu on the left",
+            "name": "Sidebar"
+          },
+          "slider": {
+            "choices": {
+              "thumb": {
+                "bar": "Bar",
+                "round": "Round",
+                "title": "Handle"
+              },
+              "track": {
+                "medium": "Medium",
+                "thick": "Thick",
+                "thin": "Thin",
+                "title": "Thickness"
+              }
+            },
+            "hint": "Drag to pick a value",
+            "name": "Slider"
+          },
+          "switch": {
+            "choices": {
+              "on": {
+                "green": "Green",
+                "primary": "Main",
+                "title": "When on"
+              },
+              "shape": {
+                "follow": "As styled",
+                "round": "Round",
+                "soft": "Rounded",
+                "square": "Square",
+                "title": "Shape"
+              },
+              "size": {
+                "large": "Large",
+                "medium": "Medium",
+                "small": "Small",
+                "title": "Size"
+              }
+            },
+            "hint": "Turns a setting on or off",
+            "name": "Switch"
+          },
+          "table": {
+            "choices": {
+              "rules": {
+                "grid": "Grid",
+                "none": "None",
+                "rows": "Lines",
+                "title": "Between rows",
+                "zebra": "Stripes"
+              }
+            },
+            "hint": "Tables in answers and on pages",
+            "name": "Table"
+          },
+          "tabs": {
+            "choices": {
+              "look": {
+                "fill": "Fill",
+                "title": "Look",
+                "track": "Track",
+                "underline": "Underline"
+              }
+            },
+            "hint": "Switch between pages in one place",
+            "name": "Tabs"
+          },
+          "toast": {
+            "choices": {
+              "position": {
+                "bottom-center": "Bottom",
+                "bottom-right": "Bottom right",
+                "title": "Position",
+                "top-center": "Top",
+                "top-right": "Top right"
+              }
+            },
+            "hint": "The message that pops up when something is done",
+            "name": "Notification"
+          },
+          "tooltip": {
+            "choices": {
+              "look": {
+                "ink": "Inverted",
+                "paper": "Plain",
+                "title": "Look"
+              }
+            },
+            "hint": "The name that shows over an icon",
+            "name": "Tooltip"
+          }
         },
+        "composerNote": "Pick the look of the message box in <link>Settings › Conversation</link>.",
+        "editGroup": "Edit together",
+        "filterLabel": "Kind",
+        "following": "As styled, {size}",
         "groups": {
-          "chat": "Conversation surfaces",
-          "modals": "Modals & sheets",
+          "chat": "Conversation",
+          "controls": "Controls",
+          "dialogs": "Dialogs",
           "overlays": "Overlays",
-          "surfaces": "Surfaces"
+          "panels": "Panels"
         },
-        "items": {
-          "aiArtifact": "Artifact panel",
-          "aiCodeBlock": "Code block",
-          "aiContext": "Context usage",
-          "aiConversation": "Scroll button",
-          "aiErrorTrace": "Error trace",
-          "aiMessage": "Message bubble",
-          "aiTask": "Task file",
-          "aiTerminal": "Terminal",
-          "aiTool": "Tool call",
-          "alert": "Alert",
-          "alertDialog": "Alert dialog",
-          "card": "Card",
-          "combobox": "Combobox",
-          "command": "Command palette",
-          "contextMenu": "Context menu",
-          "dialog": "Dialog",
-          "drawer": "Drawer",
-          "dropdownMenu": "Dropdown menu",
-          "hoverCard": "Hover card",
-          "menubar": "Menubar",
-          "navigationMenu": "Navigation menu",
-          "popover": "Popover",
-          "select": "Select",
-          "sheet": "Sheet",
-          "sidebar": "Sidebar",
-          "table": "Table",
-          "tabs": "Tabs",
-          "tooltip": "Tooltip"
-        },
-        "radius": {
-          "inherit": "Default"
-        },
+        "intro": "Corners, shadows and borders for the whole app are set in <link>Style</link>. Here you change single components. “As styled” follows the style and the palette.",
+        "mixed": "Mixed",
+        "noMatch": "No component is called “{query}”.",
+        "noWallpaper": "There is no wallpaper now, so only the preview shows this. <link>Pick a wallpaper</link>",
+        "optionsFor": "Options for {name}",
+        "pixels": "{count}px",
+        "reset": "Reset",
         "resetAll": "Reset all",
-        "tonality": {
-          "default": "Default",
-          "frosted": "Frosted",
-          "glass": "Glass",
-          "solid": "Solid",
-          "translucent": "Translucent"
+        "resetAllDone": "All components are back to default.",
+        "resetDone": "{name} is back to default.",
+        "round": "Fully round",
+        "samples": {
+          "alertBody": "It updates when you restart.",
+          "alertFailed": "One file was not saved",
+          "alertTitle": "Update ready",
+          "apply": "Apply",
+          "byDate": "By date",
+          "byName": "By name",
+          "bySize": "By size",
+          "cancel": "Cancel",
+          "confirmBody": "Its 12 messages are deleted too.",
+          "confirmTitle": "Delete this chat?",
+          "copy": "Copy",
+          "copyLink": "Copy link",
+          "count": "12 files",
+          "delete": "Delete",
+          "dialogBody": "It is saved to your files.",
+          "dialogTitle": "Export the report",
+          "done": "Done",
+          "draft": "Save draft",
+          "draftBadge": "Draft",
+          "edited": "Edited yesterday",
+          "export": "Export",
+          "failed": "Failed",
+          "fileName": "File name",
+          "files": "Files",
+          "filter": "Filter",
+          "followUp": "A bit shorter",
+          "history": "History",
+          "includeHidden": "Include hidden files",
+          "justMade": "2 pages, just now",
+          "keepCopy": "Keep a copy",
+          "more": "More",
+          "new": "New",
+          "newChat": "New chat",
+          "notify": "Tell me when it is done",
+          "open": "Open",
+          "openSettings": "Open settings",
+          "output": "Output",
+          "overview": "Overview",
+          "question": "Turn last week's notes into a one-page report",
+          "quiet": "Quiet at night",
+          "rename": "Rename",
+          "report": "First quarter report",
+          "reportNote": "3 files, updated yesterday",
+          "retry": "Try again by itself",
+          "saved": "Saved",
+          "searchAnything": "Find a chat, file or command",
+          "send": "Send",
+          "sending": "Sending",
+          "settings": "Settings",
+          "shareBody": "Anyone with the link can read it.",
+          "shareTitle": "Share this chat",
+          "size": "Size",
+          "temperature": "Temperature",
+          "title": "Title",
+          "toolGroup": "Read 3 files",
+          "toolMore": "Ran 2 commands",
+          "toolRead": "Read notes.md",
+          "tooltip": "New chat",
+          "trip": "Trip plan",
+          "typed": "Weekly report",
+          "unavailable": "Unavailable",
+          "volume": "Volume",
+          "waiting": "Waiting",
+          "weekly": "Weekly report"
         },
-        "tonalityHint": "Tonality only takes effect while a wallpaper is enabled."
+        "search": "Search",
+        "searchAria": "Search components",
+        "several": "{count} components",
+        "severalHint": "One change goes to all of them",
+        "showOriginal": "Show original",
+        "showingOriginal": "Showing original",
+        "someHave": "{count} of them have this",
+        "spread": "Use these changes for all: {group}",
+        "spreadDone": "{count, plural, one {Used for # more component.} other {Used for # more components.}}",
+        "squareStyle": "The current style has no corners to scale.",
+        "stage": {
+          "ground": "Preview background",
+          "label": "Preview",
+          "page": "Page",
+          "replay": "Play the opening again",
+          "wallpaper": "Wallpaper"
+        },
+        "undo": "Undo",
+        "wholeGroup": "All: {group}",
+        "without": "Not for {names}"
       },
       "cursor": {
         "colorHint": "Accent follows the active theme; custom pins one color across every pack.",
@@ -56017,6 +56428,18 @@
             "saveAnyway": "Save anyway",
             "warnBody": "{count, plural, one {# pair of text and background colors falls} other {# pairs of text and background colors fall}} short of the contrast target in Accessibility.",
             "warnTitle": "Some text is hard to read"
+          },
+          "controls": {
+            "destructive": "Failed",
+            "field": "Write something",
+            "label": "Real controls, {mode}",
+            "note": "Updated yesterday",
+            "primary": "Send",
+            "secondary": "Save draft",
+            "sentence": "The report is in <link>the first quarter folder</link>.",
+            "success": "Done",
+            "title": "On real controls",
+            "warning": "Waiting"
           },
           "copied": "Copied colors. Change them one by one, or start over from the main and background colors.",
           "editTitle": "Edit palette",

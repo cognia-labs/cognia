@@ -30,7 +30,11 @@ export type ArtifactHeaderProps = HTMLAttributes<HTMLDivElement>
 
 export const ArtifactHeader = ({ className, children, ...props }: ArtifactHeaderProps) => (
   <div
-    className={cn("flex items-center justify-between border-b bg-muted/50 px-4 py-3", className)}
+    data-slot="ai-artifact-header"
+    className={cn(
+      "flex items-center justify-between border-b bg-muted/50 px-[calc(--spacing(4)*var(--cs-pad,1))] py-[calc(--spacing(3)*var(--cs-pad,1))]",
+      className
+    )}
     {...props}
   >
     {children}

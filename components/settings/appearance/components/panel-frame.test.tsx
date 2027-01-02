@@ -22,6 +22,16 @@ it("names the panel next to its actions and scrolls under them", () => {
   expect(screen.getByTestId("appearance-panel-body")).toHaveClass("overflow-y-auto")
 })
 
+it("leaves the scrolling to columns that do it themselves", () => {
+  render(
+    <PanelFrame title="Components" columns>
+      body
+    </PanelFrame>
+  )
+  expect(screen.getByTestId("appearance-panel-body")).toHaveClass("min-h-0", "flex-1")
+  expect(screen.getByTestId("appearance-panel-body")).not.toHaveClass("overflow-y-auto")
+})
+
 it("has a way back when it is a sub-page", async () => {
   const onSelect = jest.fn()
   render(

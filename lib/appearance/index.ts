@@ -4,9 +4,8 @@
 export { BackgroundApplier } from "./background-applier"
 export {
   ComponentStyleApplier,
-  applyComponentStyleCss,
-  clampRadiusScale,
-  resolveComponentStyleCss,
+  previewComponentStyles,
+  useComponentStylesInEffect,
 } from "./component-style-applier"
 export {
   COMPONENT_STYLE_REGISTRY,

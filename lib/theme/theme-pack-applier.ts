@@ -44,6 +44,7 @@ import { getDensityPreset } from "@cognia/plugin-contract/lib/appearance/density
 import { pluginThemeColors } from "@/lib/appearance/resolve-app-palette"
 import { THEME_TOKEN_CSS_VARS } from "@/lib/appearance/theme-token-catalog"
 import { COMPONENT_STYLE_REGISTRY } from "@/lib/appearance/component-style-registry"
+import { normalizeComponentStyles } from "@/lib/appearance/component-styles"
 import { resolveComposerDecorationId } from "@/lib/appearance/composer-decoration-registry"
 import { resolveAmbientEffectId } from "@/lib/appearance/ambient-effect-registry"
 
@@ -294,7 +295,9 @@ function planThemePack(pack: RegisteredThemePack, deps: ThemePackApplyDeps) {
   if (a.surfaceTonality || a.componentStyles) {
     const nextComponentStyles: ComponentStyles = { ...(deps.settings.componentStyles ?? {}) }
     if (a.surfaceTonality) {
+      // Only what can let a wallpaper through: a button has no ground to thin.
       for (const entry of COMPONENT_STYLE_REGISTRY) {
+        if (!entry.axes.includes("tonality")) continue
         nextComponentStyles[entry.key] = {
           ...(nextComponentStyles[entry.key] ?? {}),
           tonality: a.surfaceTonality,
@@ -311,7 +314,8 @@ function planThemePack(pack: RegisteredThemePack, deps: ThemePackApplyDeps) {
         }
       }
     }
-    patch.componentStyles = nextComponentStyles
+    // A pack is written outside the app; keep only what the components take.
+    patch.componentStyles = normalizeComponentStyles(nextComponentStyles)
     applied.push("componentStyles")
   }
 

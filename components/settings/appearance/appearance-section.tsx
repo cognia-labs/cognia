@@ -24,13 +24,13 @@ import { AppearanceNav } from "./components/appearance-nav"
 import { AppearancePreview } from "./components/appearance-preview"
 import { PanelFrame, PanelFrameProvider } from "./components/panel-frame"
 import { APPEARANCE_NAV, resolveAppearancePanel, type AppearancePanelId } from "./nav-config"
+import { ComponentsPanel } from "./panels/components-panel"
 import { PalettePanel } from "./panels/palette-panel"
 import { PersonalizationPanel } from "./panels/personalization-panel"
 import { StylePanel } from "./panels/style-panel"
 import { AppearanceTypographyPanel } from "./panels/typography-panel"
 import { A11yTab } from "./tabs/a11y-tab"
 import { AdvancedTab } from "./tabs/advanced-tab"
-import { ComponentsTab } from "./tabs/components-tab"
 import { CursorTab } from "./tabs/cursor-tab"
 import { ThemePackTab } from "./tabs/theme-pack-tab"
 import { WallpaperTab } from "./tabs/wallpaper-tab"
@@ -38,12 +38,14 @@ import { UnsavedEditsGuard, useLeavePanel } from "./unsaved-edits"
 
 const PANEL_PARAM = "appearanceTab"
 
-/** The palette panel frames itself: its title and actions change with the editor. */
-const PANELS: Record<Exclude<AppearancePanelId, "palette">, () => React.ReactNode> = {
+/** The palette and components panels frame themselves: they have actions of their own. */
+const PANELS: Record<
+  Exclude<AppearancePanelId, "palette" | "components">,
+  () => React.ReactNode
+> = {
   style: () => <StylePanel />,
   wallpaper: () => <WallpaperTab />,
   typography: () => <AppearanceTypographyPanel />,
-  components: () => <ComponentsTab />,
   cursor: () => <CursorTab />,
   personalization: () => <PersonalizationPanel />,
   packs: () => <ThemePackTab />,
@@ -53,7 +55,7 @@ const PANELS: Record<Exclude<AppearancePanelId, "palette">, () => React.ReactNod
 }
 
 /** Panels whose changes do not show on the panel itself. */
-const PREVIEWED: ReadonlySet<AppearancePanelId> = new Set(["style", "typography", "components"])
+const PREVIEWED: ReadonlySet<AppearancePanelId> = new Set(["style", "typography"])
 
 export interface AppearanceSectionProps {
   /**
@@ -123,6 +125,8 @@ function AppearancePanels({
           >
             {active === "palette" ? (
               <PalettePanel />
+            ) : active === "components" ? (
+              <ComponentsPanel title={label} onOpenPanel={open} />
             ) : (
               <PanelFrame title={label}>
                 {PREVIEWED.has(active) ? <AppearancePreview className="mb-6" /> : null}

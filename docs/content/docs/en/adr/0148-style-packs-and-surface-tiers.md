@@ -263,6 +263,40 @@ in all four theme cases. It fails on illegible theme text and on any large
 solid theme fill painted straight over the image. Selection indicators,
 open overlays and shells that hold a wallpaper target are exempt, by design.
 
+### 10. A component is customised through what it reads
+
+*Amended 2027-01-02.* The Components page offered three select boxes for 28
+entries. Several entries matched nothing the app draws: the conversation shows
+its own tool rows and code blocks, not the vendored ones the slots named. And
+each override was written as a property on the slot, unlayered, so it also beat
+a caller that had squared a corner or removed a padding on purpose.
+
+**The registry says what is real.** `lib/appearance/component-style-registry.ts`
+lists 27 components in five groups (controls, panels, overlays, dialogs,
+conversation). An entry names its selectors, the shared options it can take
+(fill, border, shadow, corners, padding, over a wallpaper, opening, scrim) and
+the looks only it has. An option a component cannot show is not offered. The
+context menu belongs to Menu and the combobox to Select list.
+
+**Rules set what the component reads.** `component-style-css.ts` mostly sets
+tokens (`--popover`, `--primary`, `--overlay-shadow`) and non-inheriting hooks
+(`--cs-radius`, `--cs-line`, `--cs-pad`, `--cs-fill`, `--cs-shadow`) on the
+component's own element, which its Tailwind utilities read. A caller's `p-0` or
+`rounded-none` still wins, and nothing leaks into what the component holds.
+`--theme-*` keeps the palette under a second name, so a rule that replaces
+`--primary` on an element can still mix from the original.
+
+**Following is the absence of a value.** Nothing stores "default". What is stored
+is what was changed, so the page can list it, count it and take it back, and a
+new style pack or palette reaches everything else.
+`component-styles.ts` is the one place that reads, edits and validates it, for
+the page, an imported file and a plugin's theme pack.
+
+**A picture is matched by the same rules.** What cannot be mounted on a settings
+page is drawn with the real classes and marked `data-component-sample`, which
+the generated selectors include. The preview therefore cannot disagree with the
+app. A test holds every entry to having one.
+
 ## Consequences
 
 - Picking Sharp squares the app, removes shadows, tightens density and sets

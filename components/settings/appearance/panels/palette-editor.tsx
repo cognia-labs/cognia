@@ -9,7 +9,8 @@
  * set while the sliders move underneath it.
  *
  * The two pictures show light and dark together, so a change that only works in
- * one of them is seen at once. Nothing touches the app until it is saved.
+ * one of them is seen at once, and real controls below show whether their labels
+ * read. Nothing touches the app until it is saved.
  */
 import { useId, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -42,6 +43,7 @@ import type {
   ThemeChoice,
   ThemeColors,
 } from "@cognia/plugin-contract/types/plugin/plugin"
+import { PaletteControls } from "../components/palette-controls"
 import { PanelFrame } from "../components/panel-frame"
 import { ThemeScene } from "../components/theme-scene"
 import { DEFAULT_GROUP_OPEN, TOKEN_GROUPS, TokenGroup } from "../components/token-group"
@@ -143,8 +145,8 @@ export function PaletteEditor({ initial, mode, target, choices, onClose }: Palet
         </>
       }
     >
-      <div className="grid items-start gap-x-8 gap-y-5 @3xl/appearance-pane:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
-        <div className="grid grid-cols-2 gap-3 @3xl/appearance-pane:sticky @3xl/appearance-pane:top-0 @3xl/appearance-pane:grid-cols-1">
+      <div className="grid items-start gap-x-8 gap-y-6 @3xl/appearance-pane:grid-cols-[minmax(220px,300px)_minmax(0,1fr)] @6xl/appearance-pane:grid-cols-[minmax(280px,380px)_minmax(300px,400px)_minmax(0,1fr)]">
+        <div className="grid grid-cols-2 gap-3 @3xl/appearance-pane:sticky @3xl/appearance-pane:top-0 @3xl/appearance-pane:row-span-2 @3xl/appearance-pane:grid-cols-1 @6xl/appearance-pane:row-span-1">
           {MODES.map((each) => (
             <figure key={each}>
               <ThemeScene colors={colors[each]} className="rounded-lg ring-1 ring-border" />
@@ -182,7 +184,7 @@ export function PaletteEditor({ initial, mode, target, choices, onClose }: Palet
           </p>
         </div>
 
-        <div className="max-w-2xl space-y-4">
+        <div className="min-w-0 space-y-4 @6xl/appearance-pane:sticky @6xl/appearance-pane:top-0">
           <div className={ROW}>
             <Label htmlFor={nameId} className="text-[13px] font-normal">
               {t("name")}
@@ -216,14 +218,17 @@ export function PaletteEditor({ initial, mode, target, choices, onClose }: Palet
             </div>
           )}
 
-          <TokenList
-            draft={draft}
-            onChange={setDraft}
-            colors={colors}
-            audits={audits}
-            mode={mode}
-          />
+          <section className="space-y-2.5 pt-2">
+            <h3 className="text-sm font-semibold">{t("controls.title")}</h3>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(230px,1fr))] gap-3">
+              {MODES.map((each) => (
+                <PaletteControls key={each} colors={colors[each]} mode={each} />
+              ))}
+            </div>
+          </section>
         </div>
+
+        <TokenList draft={draft} onChange={setDraft} colors={colors} audits={audits} mode={mode} />
       </div>
 
       <AlertDialog open={warning} onOpenChange={setWarning}>
@@ -363,7 +368,7 @@ function TokenList({
   }
 
   return (
-    <div className="pt-2">
+    <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2 pb-2.5">
         <h3 className="mr-auto text-sm font-semibold">{t("tokensTitle")}</h3>
         <SegmentedControl<ThemeMode>

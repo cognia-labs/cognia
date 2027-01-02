@@ -10,8 +10,12 @@ import { UnsavedEditsGuard } from "../unsaved-edits"
 import { PaletteEditor } from "./palette-editor"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vals?: Record<string, unknown>) =>
-    vals ? `${key}:${Object.values(vals).join()}` : key,
+  useTranslations: () =>
+    Object.assign(
+      (key: string, vals?: Record<string, unknown>) =>
+        vals ? `${key}:${Object.values(vals).join()}` : key,
+      { rich: (key: string) => key }
+    ),
 }))
 const mockState = {
   settings: {} as { a11y?: object },
@@ -68,6 +72,17 @@ describe("a new palette", () => {
     expect(saved()).toMatchObject({ name: "Dusk", recipe: expect.any(Object) })
     expect(mockState.chooseTheme).toHaveBeenCalledWith({ kind: "custom", id: "c-new" }, "both")
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it("shows a change on real controls in both modes", async () => {
+    show()
+    const primary = (mode: string) =>
+      screen.getByTestId(`palette-controls-${mode}`).style.getPropertyValue("--primary")
+    const before = [primary("light"), primary("dark")]
+    within(screen.getByTestId("palette-slider-primaryHue")).getByRole("slider").focus()
+    await userEvent.keyboard("{Home}")
+    expect(primary("light")).not.toBe(before[0])
+    expect(primary("dark")).not.toBe(before[1])
   })
 
   it("goes to the mode being chosen for", async () => {

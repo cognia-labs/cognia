@@ -220,10 +220,11 @@ export function ToolRowShell({
       data-status={dataStatus ?? status}
     >
       <div
+        data-tool-row
         className={cn(
           // Rows stack, so a touch floor grows the row rather than reaching
           // into its neighbours with an invisible hit area.
-          "relative flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors pointer-coarse:min-h-11",
+          "relative flex items-center gap-1 rounded-md px-1.5 py-[calc(--spacing(1)*var(--cs-pad,1))] transition-colors pointer-coarse:min-h-11",
           isReasoning ? "text-muted-foreground hover:text-foreground" : "hover:bg-muted/50"
         )}
       >

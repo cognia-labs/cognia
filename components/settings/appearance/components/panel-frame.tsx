@@ -28,10 +28,12 @@ export interface PanelFrameProps {
   actions?: ReactNode
   /** Makes this a sub-page with a way back. */
   back?: { label: string; onSelect: () => void }
+  /** The children are columns that each scroll on their own. */
+  columns?: boolean
   children: ReactNode
 }
 
-export function PanelFrame({ title, actions, back, children }: PanelFrameProps) {
+export function PanelFrame({ title, actions, back, columns = false, children }: PanelFrameProps) {
   const { flow, narrowActions } = useContext(PanelFrameContext)
   // The drawer row already names the panel and has room for its actions.
   const narrow = useSettingsPaneDensity() === "sheet"
@@ -70,7 +72,8 @@ export function PanelFrame({ title, actions, back, children }: PanelFrameProps) 
           "@container/appearance-pane min-w-0",
           // Padding for what reaches past the edge (selection rings, the
           // first filter pill), which a scroll box clips.
-          !flow && "-mx-2.5 min-h-0 flex-1 overflow-y-auto px-2.5 pt-1.5 pb-10"
+          !flow && "min-h-0 flex-1",
+          !flow && !columns && "-mx-2.5 overflow-y-auto px-2.5 pt-1.5 pb-10"
         )}
         data-testid="appearance-panel-body"
       >

@@ -55473,66 +55473,477 @@
         }
       },
       "componentCustomize": {
-        "axis": {
-          "elevation": "阴影",
-          "elevationFor": "{name} 的阴影",
-          "radius": "圆角",
-          "radiusFor": "{name} 的圆角",
-          "tonality": "透明度",
-          "tonalityFor": "{name} 的透明度"
+        "all": "全部",
+        "axes": {
+          "border": {
+            "accent": "主色",
+            "follow": "跟随",
+            "none": "无",
+            "strong": "明显",
+            "thin": "细",
+            "title": "边框"
+          },
+          "elevation": {
+            "0": "无",
+            "1": "浅",
+            "2": "中",
+            "3": "深",
+            "follow": "跟随",
+            "title": "阴影"
+          },
+          "fill": {
+            "card": "卡片",
+            "follow": "跟随",
+            "muted": "灰底",
+            "page": "页面",
+            "sidebar": "侧栏",
+            "tint": "淡主色",
+            "title": "底色"
+          },
+          "motion": {
+            "fade": "只淡入",
+            "follow": "缩放",
+            "none": "不动",
+            "rise": "上浮",
+            "title": "打开时"
+          },
+          "padding": {
+            "follow": "中",
+            "loose": "松",
+            "tight": "紧",
+            "title": "内边距"
+          },
+          "radiusScale": {
+            "follow": "跟随",
+            "rows": "行圆角",
+            "title": "圆角"
+          },
+          "scrim": {
+            "blur": "虚化",
+            "dark": "深",
+            "follow": "中",
+            "light": "浅",
+            "none": "无",
+            "title": "背后遮罩"
+          },
+          "size": {
+            "follow": "中",
+            "loose": "大",
+            "tight": "小",
+            "title": "大小"
+          },
+          "tonality": {
+            "follow": "跟随",
+            "frosted": "毛玻璃",
+            "glass": "玻璃",
+            "solid": "实心",
+            "title": "壁纸上",
+            "translucent": "半透"
+          }
         },
-        "description": "逐个自定义面板类组件。透明度控制组件在壁纸之上的呈现；阴影与圆角始终生效。",
-        "elevation": {
-          "default": "默认"
+        "backToAll": "返回全部组件",
+        "changed": "{count, plural, =0 {改过的} other {改过的 #}}",
+        "changedEmpty": "还没有改过的组件。",
+        "changedEmptyHint": "改过的会集中放在这里，方便回头找。",
+        "changes": "改了 {count} 项",
+        "components": {
+          "aiArtifact": {
+            "hint": "生成的文件和画布",
+            "name": "产出卡片"
+          },
+          "aiCodeBlock": {
+            "hint": "回答里的代码",
+            "name": "代码块"
+          },
+          "aiMessage": {
+            "choices": {
+              "look": {
+                "fill": "灰底",
+                "line": "描边",
+                "primary": "主色",
+                "tint": "淡主色",
+                "title": "样子"
+              }
+            },
+            "hint": "对话里你发出的消息",
+            "name": "我的消息"
+          },
+          "aiTerminal": {
+            "hint": "命令和它的输出",
+            "name": "终端"
+          },
+          "aiTool": {
+            "choices": {
+              "look": {
+                "bare": "无框",
+                "fill": "填充",
+                "line": "描边",
+                "title": "样子"
+              }
+            },
+            "hint": "回答里的每一步操作",
+            "name": "工具调用"
+          },
+          "alert": {
+            "choices": {
+              "look": {
+                "bar": "左侧色条",
+                "fill": "填色",
+                "line": "描边",
+                "title": "样子"
+              }
+            },
+            "hint": "页面里的说明和警告",
+            "name": "提示"
+          },
+          "alertDialog": {
+            "hint": "删除等要再确认一次的操作",
+            "name": "确认框"
+          },
+          "badge": {
+            "choices": {
+              "look": {
+                "dot": "圆点",
+                "fill": "填充",
+                "line": "描边",
+                "title": "样子"
+              },
+              "weight": {
+                "bold": "加粗",
+                "medium": "中等",
+                "regular": "常规",
+                "title": "文字"
+              }
+            },
+            "hint": "状态、数量和分类的小标签",
+            "name": "标签"
+          },
+          "button": {
+            "choices": {
+              "main": {
+                "line": "描边",
+                "soft": "柔和",
+                "solid": "实心",
+                "title": "主按钮"
+              },
+              "quiet": {
+                "bare": "无底",
+                "fill": "填充",
+                "line": "描边",
+                "title": "次要按钮"
+              },
+              "weight": {
+                "bold": "加粗",
+                "medium": "中等",
+                "regular": "常规",
+                "title": "文字"
+              }
+            },
+            "hint": "主按钮、次要按钮和只有文字的按钮",
+            "name": "按钮"
+          },
+          "card": {
+            "hint": "设置、列表和统计里的卡片",
+            "name": "卡片"
+          },
+          "checkbox": {
+            "choices": {
+              "on": {
+                "green": "绿色",
+                "line": "描边打勾",
+                "primary": "主色",
+                "title": "选中时"
+              },
+              "shape": {
+                "round": "圆",
+                "soft": "圆角",
+                "square": "方",
+                "title": "外形"
+              }
+            },
+            "hint": "勾选框和单选按钮",
+            "name": "勾选框"
+          },
+          "command": {
+            "hint": "搜索对话、文件和命令",
+            "name": "命令面板"
+          },
+          "dialog": {
+            "hint": "在页面中间打开的窗口",
+            "name": "对话框"
+          },
+          "drawer": {
+            "hint": "手机上从底部拉出",
+            "name": "抽屉"
+          },
+          "dropdownMenu": {
+            "choices": {
+              "highlight": {
+                "fill": "灰底",
+                "primary": "主色",
+                "title": "悬停行"
+              }
+            },
+            "hint": "下拉菜单、右键菜单和菜单栏",
+            "name": "菜单"
+          },
+          "hoverCard": {
+            "hint": "停在引用、头像上时弹出",
+            "name": "悬浮卡片"
+          },
+          "input": {
+            "choices": {
+              "focus": {
+                "halo": "光晕",
+                "line": "只描边",
+                "primary": "主色",
+                "title": "正在输入时"
+              },
+              "look": {
+                "fill": "填充",
+                "line": "描边",
+                "title": "样子",
+                "underline": "下划线"
+              }
+            },
+            "hint": "输入框、多行输入框和下拉选择",
+            "name": "输入框"
+          },
+          "popover": {
+            "hint": "点按钮后在旁边弹出的小面板",
+            "name": "气泡"
+          },
+          "select": {
+            "choices": {
+              "highlight": {
+                "fill": "灰底",
+                "primary": "主色",
+                "title": "悬停行"
+              }
+            },
+            "hint": "下拉选择展开后的列表",
+            "name": "选择列表"
+          },
+          "sheet": {
+            "hint": "从窗口边上滑出",
+            "name": "侧拉面板"
+          },
+          "sidebar": {
+            "choices": {
+              "edge": {
+                "line": "细线",
+                "none": "不画线",
+                "title": "与内容之间"
+              },
+              "selected": {
+                "bar": "左侧色条",
+                "bold": "只加粗",
+                "fill": "填充",
+                "title": "选中行"
+              }
+            },
+            "hint": "左侧的对话列表和设置目录",
+            "name": "侧边栏"
+          },
+          "slider": {
+            "choices": {
+              "thumb": {
+                "bar": "竖条",
+                "round": "圆",
+                "title": "滑钮"
+              },
+              "track": {
+                "medium": "中",
+                "thick": "粗",
+                "thin": "细",
+                "title": "粗细"
+              }
+            },
+            "hint": "拖动来选一个数值",
+            "name": "滑块"
+          },
+          "switch": {
+            "choices": {
+              "on": {
+                "green": "绿色",
+                "primary": "主色",
+                "title": "打开时"
+              },
+              "shape": {
+                "follow": "跟随",
+                "round": "圆",
+                "soft": "圆角",
+                "square": "方",
+                "title": "外形"
+              },
+              "size": {
+                "large": "大",
+                "medium": "中",
+                "small": "小",
+                "title": "大小"
+              }
+            },
+            "hint": "打开或关闭一项设置",
+            "name": "开关"
+          },
+          "table": {
+            "choices": {
+              "rules": {
+                "grid": "网格",
+                "none": "不分隔",
+                "rows": "横线",
+                "title": "分隔",
+                "zebra": "隔行底色"
+              }
+            },
+            "hint": "回答和页面里的表格",
+            "name": "表格"
+          },
+          "tabs": {
+            "choices": {
+              "look": {
+                "fill": "填色",
+                "title": "样子",
+                "track": "滑块",
+                "underline": "下划线"
+              }
+            },
+            "hint": "在同一处切换几页内容",
+            "name": "标签页"
+          },
+          "toast": {
+            "choices": {
+              "position": {
+                "bottom-center": "下方居中",
+                "bottom-right": "右下",
+                "title": "位置",
+                "top-center": "上方居中",
+                "top-right": "右上"
+              }
+            },
+            "hint": "角落里弹出的结果提示",
+            "name": "通知"
+          },
+          "tooltip": {
+            "choices": {
+              "look": {
+                "ink": "反色",
+                "paper": "浅底",
+                "title": "样子"
+              }
+            },
+            "hint": "停在图标上时出现的名称",
+            "name": "工具提示"
+          }
         },
+        "composerNote": "发送框的样子在 <link>设置 › 对话</link> 里选。",
+        "editGroup": "整组一起改",
+        "filterLabel": "分类",
+        "following": "跟随 {size}",
         "groups": {
-          "chat": "对话界面",
-          "modals": "弹窗与抽屉",
+          "chat": "对话",
+          "controls": "控件",
+          "dialogs": "弹窗",
           "overlays": "浮层",
-          "surfaces": "面板"
+          "panels": "面板"
         },
-        "items": {
-          "aiArtifact": "工件面板 Artifact",
-          "aiCodeBlock": "代码块 Code block",
-          "aiContext": "上下文用量 Context",
-          "aiConversation": "滚动按钮 Scroll button",
-          "aiErrorTrace": "错误堆栈 Error trace",
-          "aiMessage": "消息气泡 Message",
-          "aiTask": "任务文件 Task",
-          "aiTerminal": "终端 Terminal",
-          "aiTool": "工具调用 Tool",
-          "alert": "提示 Alert",
-          "alertDialog": "警告对话框 Alert dialog",
-          "card": "卡片 Card",
-          "combobox": "组合框 Combobox",
-          "command": "命令面板 Command",
-          "contextMenu": "右键菜单 Context menu",
-          "dialog": "对话框 Dialog",
-          "drawer": "抽屉 Drawer",
-          "dropdownMenu": "下拉菜单 Dropdown",
-          "hoverCard": "悬浮卡片 Hover card",
-          "menubar": "菜单栏 Menubar",
-          "navigationMenu": "导航菜单 Navigation",
-          "popover": "气泡 Popover",
-          "select": "选择器 Select",
-          "sheet": "侧拉面板 Sheet",
-          "sidebar": "侧边栏 Sidebar",
-          "table": "表格 Table",
-          "tabs": "标签页 Tabs",
-          "tooltip": "工具提示 Tooltip"
+        "intro": "整体的圆角、阴影和边框在 <link>样式</link> 里定，这里改单个组件。标着「跟随」的会跟着样式和配色变。",
+        "mixed": "各不相同",
+        "noMatch": "没有叫「{query}」的组件。",
+        "noWallpaper": "现在没有壁纸，只在上面的预览里能看到。<link>去选壁纸</link>",
+        "optionsFor": "{name}的选项",
+        "pixels": "{count}px",
+        "reset": "恢复默认",
+        "resetAll": "全部恢复",
+        "resetAllDone": "所有组件已恢复默认。",
+        "resetDone": "{name}已恢复默认。",
+        "round": "全圆",
+        "samples": {
+          "alertBody": "重新启动后就会更新。",
+          "alertFailed": "有一个文件没能保存",
+          "alertTitle": "有新版本可用",
+          "apply": "应用",
+          "byDate": "按日期",
+          "byName": "按名称",
+          "bySize": "按大小",
+          "cancel": "取消",
+          "confirmBody": "里面的 12 条消息会一起删掉。",
+          "confirmTitle": "删除这次对话？",
+          "copy": "复制",
+          "copyLink": "复制链接",
+          "count": "12 个",
+          "delete": "删除",
+          "dialogBody": "选好格式后存到「产出」。",
+          "dialogTitle": "导出报告",
+          "done": "已完成",
+          "draft": "存草稿",
+          "draftBadge": "草稿",
+          "edited": "昨天改过",
+          "export": "导出",
+          "failed": "失败",
+          "fileName": "文件名",
+          "files": "文件",
+          "filter": "筛选",
+          "followUp": "再短一点",
+          "history": "历史",
+          "includeHidden": "包含隐藏文件",
+          "justMade": "2 页，刚刚生成",
+          "keepCopy": "保留一份副本",
+          "more": "更多操作",
+          "new": "新建",
+          "newChat": "新建对话",
+          "notify": "完成后通知我",
+          "open": "打开",
+          "openSettings": "打开设置",
+          "output": "输出",
+          "overview": "概览",
+          "question": "把上周的笔记整理成一页周报",
+          "quiet": "夜间不打扰",
+          "rename": "重命名",
+          "report": "第一季度报告",
+          "reportNote": "3 个文件，昨天更新",
+          "retry": "自动重试",
+          "saved": "已保存",
+          "searchAnything": "找对话、文件或命令",
+          "send": "发送",
+          "sending": "发送中",
+          "settings": "设置",
+          "shareBody": "拿到链接的人可以看，不能改。",
+          "shareTitle": "分享这次对话",
+          "size": "大小",
+          "temperature": "温度",
+          "title": "标题",
+          "toolGroup": "读了 3 个文件",
+          "toolMore": "运行了 2 条命令",
+          "toolRead": "读取 notes.md",
+          "tooltip": "新建对话",
+          "trip": "旅行计划",
+          "typed": "周报",
+          "unavailable": "不可用",
+          "volume": "音量",
+          "waiting": "等待中",
+          "weekly": "整理周报"
         },
-        "radius": {
-          "inherit": "默认"
+        "search": "搜索",
+        "searchAria": "搜索组件",
+        "several": "{count} 个组件",
+        "severalHint": "改一项，选中的一起变",
+        "showOriginal": "看原样",
+        "showingOriginal": "正在看原样",
+        "someHave": "其中 {count} 个有这项",
+        "spread": "把这些改动用到全部{group}",
+        "spreadDone": "已用到另外 {count} 个组件。",
+        "squareStyle": "现在的样式没有圆角，调大也不会变圆。",
+        "stage": {
+          "ground": "预览背景",
+          "label": "预览",
+          "page": "页面",
+          "replay": "再播一次打开动画",
+          "wallpaper": "壁纸"
         },
-        "resetAll": "全部重置",
-        "tonality": {
-          "default": "默认",
-          "frosted": "毛玻璃",
-          "glass": "玻璃",
-          "solid": "实心",
-          "translucent": "半透明"
-        },
-        "tonalityHint": "透明度仅在启用壁纸时生效。"
+        "undo": "撤销",
+        "wholeGroup": "全部{group}",
+        "without": "{names}没有这项"
       },
       "cursor": {
         "colorHint": "主题强调色会跟随当前主题；自定义颜色则在所有光标包上固定为同一种颜色。",
@@ -56017,6 +56428,18 @@
             "saveAnyway": "仍然保存",
             "warnBody": "有 {count} 组文字和底色没达到「无障碍」里设定的对比度。",
             "warnTitle": "有些文字看不清"
+          },
+          "controls": {
+            "destructive": "失败",
+            "field": "写点什么",
+            "label": "{mode}下的真实控件",
+            "note": "昨天更新",
+            "primary": "发送",
+            "secondary": "存草稿",
+            "sentence": "报告在 <link>第一季度文件夹</link> 里。",
+            "success": "已完成",
+            "title": "用在真实控件上",
+            "warning": "等待中"
           },
           "copied": "这些颜色是复制来的，可以逐项改，也可以用主色和底色重新生成。",
           "editTitle": "编辑配色",

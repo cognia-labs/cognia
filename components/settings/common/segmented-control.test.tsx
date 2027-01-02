@@ -44,6 +44,24 @@ describe("SegmentedControl", () => {
     expect(onValueChange).not.toHaveBeenCalledWith("")
   })
 
+  it.each(["inline", "cards", "track", "chips"] as const)(
+    "marks none of them for null and still takes a choice (%s)",
+    (variant) => {
+      const onValueChange = jest.fn()
+      render(
+        <SegmentedControl<Depth>
+          value={null}
+          variant={variant}
+          onValueChange={onValueChange}
+          options={OPTIONS}
+        />
+      )
+      for (const item of screen.getAllByRole("radio")) expect(item).not.toBeChecked()
+      fireEvent.click(screen.getByText("Basic"))
+      expect(onValueChange).toHaveBeenCalledWith("basic")
+    }
+  )
+
   it("renders descriptions in the cards variant", () => {
     render(
       <SegmentedControl<Depth>

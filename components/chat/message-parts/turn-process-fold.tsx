@@ -91,10 +91,11 @@ export function TurnProcessFold({
     >
       <button
         type="button"
+        data-tool-row
         onClick={() => (onOpen ? onOpen() : setRemembered(!open))}
         aria-expanded={open}
         aria-label={open ? t("collapse", { label }) : t("expand", { label })}
-        className="group -mx-1.5 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="group -mx-1.5 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1.5 py-[calc(--spacing(0.5)*var(--cs-pad,1))] text-left text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         data-testid="turn-process-fold-toggle"
       >
         <span className="min-w-0 truncate" data-testid="turn-process-fold-label">

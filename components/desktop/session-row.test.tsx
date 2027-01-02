@@ -258,7 +258,7 @@ test("compact density tightens the row padding", () => {
   // and follows the appearance density's row padding: at its default 0.5rem a
   // quarter either side of the 20px line, which is a 24px row.
   expect(screen.getByRole("button", { name: /Hello/ }).className).toContain(
-    "py-[calc(var(--density-row-padding,0.5rem)*0.25)]"
+    "py-[calc(var(--density-row-padding,0.5rem)*0.25*var(--cs-pad,1))]"
   )
   expect(container.querySelector("li")?.className).not.toMatch(/\bpy-/)
 })
@@ -268,7 +268,7 @@ test("comfortable density keeps the taller row padding on the select button", ()
   expect(container.querySelector("li")).toHaveAttribute("data-density", "comfortable")
   // 5px either side at the default: a 30px row.
   expect(screen.getByRole("button", { name: /Hello/ }).className).toContain(
-    "py-[calc(var(--density-row-padding,0.5rem)*0.625)]"
+    "py-[calc(var(--density-row-padding,0.5rem)*0.625*var(--cs-pad,1))]"
   )
 })
 
@@ -1486,4 +1486,11 @@ describe("row actions, keys and state", () => {
     expect(screen.getByRole("button", { name: /Hello/ })).toHaveFocus()
     expect(onRowFocus).toHaveBeenCalledWith("s-1")
   })
+})
+
+test("carries the marks the component styles find a row and its state by", () => {
+  const { container } = setup({ active: true })
+  const row = container.querySelector('[data-slot="conversation-row"]')
+  expect(row).toHaveAttribute("data-active", "true")
+  expect(row?.querySelector('[data-slot="conversation-row-button"]')).toBeInTheDocument()
 })

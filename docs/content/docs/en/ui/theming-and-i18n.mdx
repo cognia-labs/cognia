@@ -130,6 +130,19 @@ A VS Code theme covers one mode; `lib/appearance/derive-variant.ts` works out th
 
 `accentColor` lays one colour over whichever palette is on. `withAccentColor` fits it to the palette and mode, so the same choice stays readable in all of them.
 
+### Single components
+
+Settings → Appearance → Components changes one component at a time, or a few together: its fill, border, shadow, corners, padding, and the looks only it has. `settings.componentStyles` holds what was changed and nothing else, so an untouched option keeps following the style pack and the palette.
+
+| File | What it does |
+| --- | --- |
+| `lib/appearance/component-style-registry.ts` | The components, their selectors, and the options each one can use |
+| `lib/appearance/component-styles.ts` | Reads, edits and validates `settings.componentStyles` |
+| `lib/appearance/component-style-css.ts` | Turns it into CSS |
+| `lib/appearance/component-style-applier.tsx` | Puts that CSS on the page |
+
+The rules set hooks on the component's element, such as `--cs-radius` and `--cs-pad`, and the component's own classes read them. To make a component customizable, have its classes read the hooks, add a registry entry, and add a picture in `components/settings/appearance/components/component-samples.tsx`. [ADR-0148](../adr/0148-style-packs-and-surface-tiers) has the reasons.
+
 ## Dark mode toggle
 
 The dark mode toggle is wired through `next-themes`:

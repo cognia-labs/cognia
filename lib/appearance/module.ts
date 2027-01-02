@@ -30,10 +30,12 @@ export default defineHostModule({
   // helpers, and the VS Code theme parsers the extension installer reads.
   api: [
     "components/appearance/ambient-effect-layer.tsx",
+    "components/appearance/app-toaster.tsx",
     "components/appearance/composer-decoration-layer.tsx",
     "lib/appearance/ambient-effect-registry.ts",
     "lib/appearance/background-fit.ts",
     "lib/appearance/component-style-registry.ts",
+    "lib/appearance/component-styles.ts",
     "lib/appearance/composer-decoration-registry.ts",
     "lib/appearance/contrast.ts",
     "lib/appearance/cursor/effects/effect-renderer.ts",

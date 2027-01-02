@@ -319,6 +319,26 @@ describe("applyThemePack", () => {
     )
   })
 
+  it("gives a surface tonality to what a wallpaper can show through, and a component what it takes", async () => {
+    const deps = makeDeps({ settings: { componentStyles: { card: { elevation: "2" } } } })
+    await applyThemePack(
+      makePack({
+        surfaceTonality: "glass",
+        componentStyles: {
+          tooltip: { elevation: "0", tonality: "glass" },
+          gone: { elevation: "1" },
+        } as never,
+      }),
+      deps
+    )
+    const { componentStyles } = deps.persist.mock.calls[0][0]
+    expect(componentStyles.card).toEqual({ elevation: "2", tonality: "glass" })
+    expect(componentStyles.dialog).toEqual({ tonality: "glass" })
+    expect(componentStyles.tooltip).toEqual({ elevation: "0" })
+    expect(componentStyles).not.toHaveProperty("button")
+    expect(componentStyles).not.toHaveProperty("gone")
+  })
+
   it("applies Glacier Winter built-in pack fields: palette, paired wallpapers, frosted tonality, seasonal effects, cursor, and codeTheme", async () => {
     const deps = makeDeps()
     const res = await applyThemePack(

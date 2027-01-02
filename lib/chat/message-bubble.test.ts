@@ -25,8 +25,8 @@ describe("userBubbleClass", () => {
   })
 
   it("tightens the bubble when it is nested inside a card", () => {
-    expect(userBubbleClass("cards")).toContain("px-3")
-    expect(userBubbleClass("hybrid")).toContain("px-4")
+    expect(userBubbleClass("cards")).toContain("px-[calc(--spacing(3)*")
+    expect(userBubbleClass("hybrid")).toContain("px-[calc(--spacing(4)*")
   })
 
   it("keeps the default layout's geometry byte-for-byte", () => {
@@ -34,7 +34,8 @@ describe("userBubbleClass", () => {
     // review and obvious on screen.
     expect(userBubbleClass("hybrid")).toBe(
       "group-[.is-user]:rounded-2xl group-[.is-user]:rounded-br-md " +
-        "group-[.is-user]:bg-muted/70 group-[.is-user]:px-4 group-[.is-user]:py-2.5"
+        "group-[.is-user]:bg-muted/70 group-[.is-user]:px-[calc(--spacing(4)*var(--cs-pad,1))] " +
+        "group-[.is-user]:py-[calc(--spacing(2.5)*var(--cs-pad,1))]"
     )
   })
 })

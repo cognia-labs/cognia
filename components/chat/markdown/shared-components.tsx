@@ -610,7 +610,7 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
           colSpan={colSpan}
           rowSpan={rowSpan}
           style={textAlign ? { textAlign } : undefined}
-          className="border-b bg-muted/60 px-(--rich-cell-px) py-(--rich-cell-py) text-left text-xs font-semibold whitespace-nowrap text-foreground/90"
+          className="border-b bg-muted/60 px-(--rich-cell-px) py-[calc(var(--rich-cell-py)*var(--cs-pad,1))] text-left text-xs font-semibold whitespace-nowrap text-foreground/90"
         >
           {children}
         </th>
@@ -625,7 +625,7 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
           colSpan={colSpan}
           rowSpan={rowSpan}
           style={textAlign ? { textAlign } : undefined}
-          className="border-b border-border/60 px-(--rich-cell-px) py-(--rich-cell-py) align-top"
+          className="border-b border-border/60 px-(--rich-cell-px) py-[calc(var(--rich-cell-py)*var(--cs-pad,1))] align-top"
         >
           {children}
         </td>

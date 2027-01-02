@@ -129,6 +129,19 @@ VS Code 主题只覆盖一种模式，另一种由 `lib/appearance/derive-varian
 
 `lib/appearance/custom-theme-applier.tsx` 把解析好的颜色写成 `<html>` 上的 CSS 变量。换配色不会重新挂载任何组件。
 
+### 单个组件
+
+「设置 → 外观 → 组件」一次改一个组件，也可以几个一起改：底色、边框、阴影、圆角、内边距，以及它独有的样子。`settings.componentStyles` 只存改过的部分，没动的选项继续跟随风格包和配色。
+
+| 文件 | 作用 |
+| --- | --- |
+| `lib/appearance/component-style-registry.ts` | 有哪些组件、它们的选择器、各自能用哪些选项 |
+| `lib/appearance/component-styles.ts` | 读取、编辑和校验 `settings.componentStyles` |
+| `lib/appearance/component-style-css.ts` | 生成 CSS |
+| `lib/appearance/component-style-applier.tsx` | 把 CSS 放到页面上 |
+
+规则在组件的元素上设置钩子，例如 `--cs-radius` 和 `--cs-pad`，由组件自己的类去读。要让一个组件可以自定义：让它的类读取这些钩子，在注册表里加一条，再到 `components/settings/appearance/components/component-samples.tsx` 画一张预览图。原因见 [ADR-0148](../adr/0148-style-packs-and-surface-tiers)。
+
 ## 暗色模式开关
 
 暗色模式开关接 `next-themes`：

@@ -133,7 +133,37 @@
   --ease-ink: cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
+/* Component style hooks (Settings → Appearance → Components).
+
+   The generated sheet changes one kind of component by setting these ON it; the
+   component's own utilities read them: every `rounded-*` reads `--cs-radius`,
+   `border-cs-line` reads `--cs-line`, paddings multiply by `--cs-pad`. Unset
+   they are invalid and each reader falls back to what it always was. None of
+   them inherits, so a menu's corners never reach a button inside it. */
+@property --cs-radius {
+  syntax: "*";
+  inherits: false;
+}
+@property --cs-line {
+  syntax: "*";
+  inherits: false;
+}
+@property --cs-pad {
+  syntax: "*";
+  inherits: false;
+}
+@property --cs-fill {
+  syntax: "*";
+  inherits: false;
+}
+@property --cs-shadow {
+  syntax: "*";
+  inherits: false;
+}
+
 @theme inline {
+  /* The border of a component that draws none until the user asks for one. */
+  --color-cs-line: var(--cs-line, transparent);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-sidebar-ring: var(--sidebar-ring);
@@ -197,11 +227,15 @@
      named one below. Multipliers land on exactly the same 6 / 8 / 10 / 14px at
      the default 0.625rem base, and collapse to 0 with it. The ramp's shape only
      differs from before at a hand-set base, where scaling proportionally is
-     what a radius *scale* should do anyway. */
-  --radius-sm: max(0px, calc(var(--radius) * 0.6));
-  --radius-md: max(0px, calc(var(--radius) * 0.8));
-  --radius-lg: max(0px, var(--radius));
-  --radius-xl: max(0px, calc(var(--radius) * 1.4));
+     what a radius *scale* should do anyway.
+
+     `--cs-radius` first: a component whose corners the user set rounds to that
+     whichever step its markup asks for. */
+  --radius-sm: var(--cs-radius, max(0px, calc(var(--radius) * 0.6)));
+  --radius-md: var(--cs-radius, max(0px, calc(var(--radius) * 0.8)));
+  --radius-lg: var(--cs-radius, max(0px, var(--radius)));
+  --radius-xl: var(--cs-radius, max(0px, calc(var(--radius) * 1.4)));
+  --radius-2xl: var(--cs-radius, 1rem);
   /* ADR-0148 — named radius scale. These ALIAS the derived chain above rather
      than replacing it, so the ~1,777 existing `rounded-sm/md/lg/xl` sites keep
      tracking `--radius` with zero migration. The values are exact at the
@@ -210,13 +244,13 @@
      scale `cognia-labs/cognia-website:app/globals.css` pins for the marketing site. Multipliers rather
      than ±px offsets so a 0 base really does square every step; `max(0px, …)`
      stays as a guard against a plugin theme writing a negative `--radius`. */
-  --radius-control: max(0px, calc(var(--radius) * 0.8));
-  --radius-panel: max(0px, calc(var(--radius) * 1.2));
-  --radius-stage: max(0px, calc(var(--radius) * 1.4));
+  --radius-control: var(--cs-radius, max(0px, calc(var(--radius) * 0.8)));
+  --radius-panel: var(--cs-radius, max(0px, calc(var(--radius) * 1.2)));
+  --radius-stage: var(--cs-radius, max(0px, calc(var(--radius) * 1.4)));
   /* Pills are their own axis: `--radius` going to 0 must not square a status
      dot or a spinner. Only surfaces that opt into `rounded-pill` follow the
      style pack. */
-  --radius-pill: var(--pill-radius);
+  --radius-pill: var(--cs-radius, var(--pill-radius));
   --color-effort-ultra: var(--effort-ultra);
   --color-effort-ultra-muted: var(--effort-ultra-muted);
   --color-brand-action: var(--brand-action);
@@ -445,6 +479,28 @@
      and wash derivations above are alpha-only, so they follow automatically. */
   --brand-action: #4fdcea;
   --brand-approval: #e5ac57;
+}
+
+/* The palette under a second name. A component style refills an element by
+   setting `--popover` or `--primary` on it, and a value that reads the palette
+   there has to reach past what it is replacing. An element that brings its own
+   palette (a preview) sets these along with it. */
+:root,
+.light,
+.dark,
+.a2ui-widget-theme-light,
+.a2ui-widget-theme-dark {
+  --theme-background: var(--background);
+  --theme-foreground: var(--foreground);
+  --theme-card: var(--card);
+  --theme-popover: var(--popover);
+  --theme-popover-foreground: var(--popover-foreground);
+  --theme-primary: var(--primary);
+  --theme-primary-foreground: var(--primary-foreground);
+  --theme-muted: var(--muted);
+  --theme-muted-foreground: var(--muted-foreground);
+  --theme-sidebar: var(--sidebar);
+  --theme-link: var(--link);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1993,13 +2049,18 @@ body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="command"] {
   -webkit-backdrop-filter: blur(var(--surface-blur-regular));
 }
 
-/* Modal content — near-opaque --background, strong blur. It covers live UI,
- * so it takes the modal tier rather than `frosted`: a sheet or dialog at 40%
- * let the page beneath read through every field. */
+/* Modal content — near-opaque, strong blur, on the fill each has without a
+ * wallpaper: a dialog's --popover, a side panel's --background. It covers live
+ * UI, so it takes the modal tier rather than `frosted`: a sheet or dialog at
+ * 40% let the page beneath read through every field. */
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="dialog-content"],
 body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="dialog-content"],
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="alert-dialog-content"],
-body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="alert-dialog-content"],
+body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="alert-dialog-content"] {
+  background-color: color-mix(in oklch, var(--popover) var(--surface-tonality-modal), transparent);
+  backdrop-filter: blur(var(--surface-blur-strong));
+  -webkit-backdrop-filter: blur(var(--surface-blur-strong));
+}
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="sheet-content"],
 body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="sheet-content"],
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-slot="drawer-content"],
@@ -2043,14 +2104,15 @@ body[data-bg-enabled="true"][data-bg-scope="global"] [data-slot="tooltip-content
 }
 
 /* Sonner toast — no data-slot; consumes --normal-bg from sonner.tsx:29.
- * Override the var on body so Sonner picks it up; attach the blur via
- * Sonner's own emitted [data-sonner-toast] element. */
-body[data-bg-enabled="true"][data-bg-scope="all"],
-body[data-bg-enabled="true"][data-bg-scope="global"] {
-  --normal-bg: color-mix(in oklch, var(--popover) var(--surface-tonality-overlay), transparent);
-}
+ * Set on the toast: the toaster carries the variable inline, so a value from
+ * any higher up never arrives. */
 body[data-bg-enabled="true"][data-bg-scope="all"] [data-sonner-toast],
 body[data-bg-enabled="true"][data-bg-scope="global"] [data-sonner-toast] {
+  --normal-bg: color-mix(
+    in oklch,
+    var(--cs-fill, var(--popover)) var(--surface-tonality-overlay),
+    transparent
+  );
   backdrop-filter: blur(var(--surface-blur-regular));
   -webkit-backdrop-filter: blur(var(--surface-blur-regular));
 }
@@ -2660,17 +2722,22 @@ body[data-bg-enabled="true"] [data-tonality="frosted"] {
    larger step, since equal alpha reads flatter on a dark ground. Inside a
    wallpaper scope `--control-bg` (translucent background) still wins, so
    controls stay legible over an image. */
-:root {
-  /* Durations the spring easings were sampled over (`--ease-spring-*`). */
-  --duration-spring-pop: calc(600ms * var(--motion-duration-scale, 1));
-  --duration-spring-drag: calc(300ms * var(--motion-duration-scale, 1));
+:root,
+.light {
   --control-fill: color-mix(in oklab, var(--foreground) 4.5%, transparent);
   --control-fill-hover: color-mix(in oklab, var(--foreground) 7.5%, transparent);
   --control-edge-focus: color-mix(in oklab, var(--foreground) 24%, transparent);
   --control-halo: color-mix(in oklab, var(--foreground) 6%, transparent);
-  --overlay-shadow:
-    0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent),
-    0 12px 32px -6px oklch(0 0 0 / 0.14), 0 4px 10px -4px oklch(0 0 0 / 0.08);
+}
+:root {
+  /* Durations the spring easings were sampled over (`--ease-spring-*`). */
+  --duration-spring-pop: calc(600ms * var(--motion-duration-scale, 1));
+  --duration-spring-drag: calc(300ms * var(--motion-duration-scale, 1));
+  /* The edge and the depth of an overlay apart, so a component style can trade
+     one and keep the other. */
+  --overlay-ring: 0 0 0 1px color-mix(in oklab, var(--foreground) 6%, transparent);
+  --overlay-drop: 0 12px 32px -6px oklch(0 0 0 / 0.14), 0 4px 10px -4px oklch(0 0 0 / 0.08);
+  --overlay-shadow: var(--overlay-ring), var(--overlay-drop);
   --card-shadow: 0 1px 2px 0 oklch(0 0 0 / 0.04), 0 2px 8px -2px oklch(0 0 0 / 0.04);
 }
 .dark {
@@ -2678,9 +2745,9 @@ body[data-bg-enabled="true"] [data-tonality="frosted"] {
   --control-fill-hover: color-mix(in oklab, var(--foreground) 10%, transparent);
   --control-edge-focus: color-mix(in oklab, var(--foreground) 28%, transparent);
   --control-halo: color-mix(in oklab, var(--foreground) 7%, transparent);
-  --overlay-shadow:
-    0 0 0 1px color-mix(in oklab, var(--foreground) 8%, transparent),
-    0 16px 40px -8px oklch(0 0 0 / 0.6), 0 4px 12px -4px oklch(0 0 0 / 0.4);
+  --overlay-ring: 0 0 0 1px color-mix(in oklab, var(--foreground) 8%, transparent);
+  --overlay-drop: 0 16px 40px -8px oklch(0 0 0 / 0.6), 0 4px 12px -4px oklch(0 0 0 / 0.4);
+  --overlay-shadow: var(--overlay-ring), var(--overlay-drop);
   --card-shadow: none;
 }
 
@@ -2755,9 +2822,11 @@ html[data-elevation-max="0"] {
    `box-shadow: none` would also erase focus-visible rings, which compile to
    box-shadow — so only Tailwind's shadow channel is zeroed and
    `--tw-ring-shadow` is left alone. `--tw-shadow` is registered with
-   `inherits: false`, hence the descendant selector rather than a bare :root. */
+   `inherits: false`, hence the descendant selector rather than a bare :root.
+   A shadow the user gave one component (`--cs-shadow`) is not the pack's to
+   take. */
 html[data-elevation-max="0"] * {
-  --tw-shadow: 0 0 #0000;
+  --tw-shadow: var(--cs-shadow, 0 0 #0000);
   --tw-inset-shadow: 0 0 #0000;
 }
 
@@ -2773,7 +2842,7 @@ html[data-style-pack="studio"] .rounded-2xl,
 html[data-style-pack="studio"] .rounded-3xl,
 html[data-style-pack="sharp"] .rounded-2xl,
 html[data-style-pack="sharp"] .rounded-3xl {
-  border-radius: var(--radius-stage);
+  border-radius: var(--cs-radius, var(--radius-stage));
 }
 
 /* Micro-labels — timestamps, counts, status words. Opt-in per element via a
@@ -5164,7 +5233,7 @@ html[data-reduce-motion="true"] [data-sd-animate-marker]::marker {
   overflow: hidden;
   /* `rounded-lg`'s value; `--radius-lg` is an inline theme token, not a
    * runtime variable. */
-  border-radius: max(0px, var(--radius));
+  border-radius: var(--cs-radius, max(0px, var(--radius)));
   /* Same tonal step as `RichBlockFrame`'s fill. */
   background: color-mix(in oklab, var(--muted) 60%, var(--card));
 }
@@ -5208,7 +5277,7 @@ html[data-reduce-motion="true"] [data-sd-animate-marker]::marker {
 [data-streamdown="code-block-body"] {
   max-height: var(--rich-code-max-h);
   overflow-y: auto;
-  padding: 1rem;
+  padding: calc(1rem * var(--cs-pad, 1));
   border: 0;
   border-radius: 0;
   background: color-mix(in oklab, var(--muted) 40%, transparent);
@@ -5767,9 +5836,7 @@ html[data-reduce-motion="true"] [data-sd-animate-marker]::marker {
   padding: 12px 14px;
   border-left-width: 3px;
   border-left-color: var(--toast-rail);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.05),
-    0 8px 24px -8px rgb(0 0 0 / 0.18);
+  box-shadow: var(--cs-shadow, 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px -8px rgb(0 0 0 / 0.18));
 }
 
 [data-sonner-toaster][data-y-position] [data-sonner-toast][data-styled="true"] [data-icon] {

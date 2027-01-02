@@ -84,7 +84,6 @@
     "lib/ai/eval/import/foreign/openai-evals.ts",
     "lib/ai/eval/import/foreign/promptfoo.ts",
     "lib/ai/providers/openrouter-catalog-sync.ts",
-    "lib/appearance/component-style-registry.ts",
     "lib/attention/types.ts",
     "lib/claude/computer-use-tools.ts",
     "lib/connectivity/lan-classify.ts",

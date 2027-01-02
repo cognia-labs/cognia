@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { AppearanceSection } from "./appearance-section"
+import type { ComponentsPanelProps } from "./panels/components-panel"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 const mockReplace = jest.fn()
@@ -25,6 +26,16 @@ jest.mock("./panels/palette-panel", () => {
     },
   }
 })
+jest.mock("./panels/components-panel", () => {
+  const { PanelFrame } = jest.requireActual("./components/panel-frame")
+  return {
+    ComponentsPanel: ({ title, onOpenPanel }: ComponentsPanelProps) => (
+      <PanelFrame title={title}>
+        <button onClick={() => onOpenPanel("wallpaper")}>components panel</button>
+      </PanelFrame>
+    ),
+  }
+})
 jest.mock("./panels/style-panel", () => ({ StylePanel: () => <p>style panel</p> }))
 jest.mock("./panels/typography-panel", () => ({
   AppearanceTypographyPanel: () => <p>typography panel</p>,
@@ -33,7 +44,6 @@ jest.mock("./panels/personalization-panel", () => ({
   PersonalizationPanel: () => <p>personalization panel</p>,
 }))
 jest.mock("./tabs/wallpaper-tab", () => ({ WallpaperTab: () => <p>wallpaper panel</p> }))
-jest.mock("./tabs/components-tab", () => ({ ComponentsTab: () => <p>components panel</p> }))
 jest.mock("./tabs/cursor-tab", () => ({ CursorTab: () => <p>cursor panel</p> }))
 jest.mock("./tabs/theme-pack-tab", () => ({ ThemePackTab: () => <p>packs panel</p> }))
 jest.mock("./tabs/a11y-tab", () => ({ A11yTab: () => <p>a11y panel</p> }))
@@ -103,7 +113,7 @@ describe("the preview", () => {
     for (const [id, previewed] of [
       ["style", true],
       ["typography", true],
-      ["components", true],
+      ["components", false],
       ["palette", false],
       ["wallpaper", false],
       ["a11y", false],
@@ -122,6 +132,12 @@ describe("going to another panel", () => {
     expect(mockReplace).toHaveBeenCalledWith("?section=appearance&appearanceTab=packs", {
       scroll: false,
     })
+  })
+
+  it("works from inside a panel too", async () => {
+    show("appearanceTab=components")
+    await userEvent.click(screen.getByRole("button", { name: "components panel" }))
+    expect(mockReplace).toHaveBeenCalledWith("?appearanceTab=wallpaper", { scroll: false })
   })
 
   it("does nothing for the one that is open", async () => {

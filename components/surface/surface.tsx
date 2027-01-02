@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils"
 /**
  * Which tier of the interface a surface belongs to (ADR-0148).
  *
- * Translucency used to be configured per component — 28 `data-slot` entries in
+ * Translucency used to be configured per component — one `data-slot` at a time in
  * `component-style-registry.ts`, each picking its own tonality — which is why
  * neighbouring panels sat at visibly different opacities over a wallpaper, and
  * why every bespoke surface (page shells, rails, feature cards) was simply

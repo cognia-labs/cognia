@@ -425,7 +425,7 @@ describe("createSharedMarkdownComponents — lists and inline", () => {
       "border-b",
       "bg-muted/60",
       "px-(--rich-cell-px)",
-      "py-(--rich-cell-py)"
+      "py-[calc(var(--rich-cell-py)*var(--cs-pad,1))]"
     )
     expect(screen.getByText("cell")).toHaveClass("border-b", "px-(--rich-cell-px)")
     expect(screen.getByText("cell")).not.toHaveClass("border")

@@ -14,7 +14,8 @@ export interface SegmentedOption<T extends string> {
 }
 
 interface SegmentedControlProps<T extends string> {
-  value: T
+  /** `null` while the things it sets disagree, so that none is marked. */
+  value: T | null
   onValueChange: (value: T) => void
   options: SegmentedOption<T>[]
   /**
@@ -66,7 +67,7 @@ export function SegmentedControl<T extends string>({
     return (
       <ToggleGroup
         type="single"
-        value={value}
+        value={value ?? ""}
         onValueChange={handleChange}
         disabled={disabled}
         variant="outline"
@@ -103,7 +104,7 @@ export function SegmentedControl<T extends string>({
     return (
       <ToggleGroup
         type="single"
-        value={value}
+        value={value ?? ""}
         onValueChange={handleChange}
         disabled={disabled}
         spacing={1}
@@ -132,7 +133,7 @@ export function SegmentedControl<T extends string>({
   return (
     <ToggleGroup
       type="single"
-      value={value}
+      value={value ?? ""}
       onValueChange={handleChange}
       disabled={disabled}
       variant="outline"

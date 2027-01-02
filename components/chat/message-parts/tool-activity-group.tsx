@@ -197,7 +197,10 @@ export function ToolActivityGroup({
       data-status={status}
     >
       {/* Reserve the bulk button's height while collapsed so the header stays put. */}
-      <div className="flex min-h-8 items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/50">
+      <div
+        data-tool-row
+        className="flex min-h-[calc(--spacing(6)+--spacing(2)*var(--cs-pad,1))] items-center gap-1 rounded-md px-1.5 py-[calc(--spacing(1)*var(--cs-pad,1))] transition-colors hover:bg-muted/50"
+      >
         <button
           type="button"
           onClick={() => setOverride(!groupOpen)}

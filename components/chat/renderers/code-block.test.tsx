@@ -530,7 +530,9 @@ describe("CodeBlock", () => {
       // The glyph size is set from the button (`[&_svg]:size-*`), which also
       // outranks Button's own 16px svg default.
       expect(button.className).toContain("[&_svg]:size-3")
-      expect(container.querySelector("pre")?.className).toContain("p-2.5")
+      expect(container.querySelector("pre")?.className).toContain(
+        "p-[calc(--spacing(2.5)*var(--cs-pad,1))]"
+      )
       expect(container.querySelector("pre")?.className).toContain("text-xs")
     })
 
@@ -541,7 +543,9 @@ describe("CodeBlock", () => {
       expect(figure.className).toContain("my-(--rich-block-gap)")
       expect(figure).toHaveAttribute("data-rich-block", "code")
       expect(figure.querySelector("[data-rich-block-header]")?.className).toContain("h-8")
-      expect(container.querySelector("pre")?.className).toContain("p-4")
+      expect(container.querySelector("pre")?.className).toContain(
+        "p-[calc(--spacing(4)*var(--cs-pad,1))]"
+      )
     })
   })
 

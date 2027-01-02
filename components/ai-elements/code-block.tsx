@@ -299,8 +299,9 @@ const CodeBlockBody = memo(
 
     return (
       <pre
+        data-code-body
         className={cn(
-          "dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)] m-0 p-4 text-sm",
+          "dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)] m-0 p-[calc(--spacing(4)*var(--cs-pad,1))] text-sm",
           className
         )}
         style={preStyle}

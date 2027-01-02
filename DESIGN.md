@@ -402,6 +402,11 @@ parallel button, input, card, dialog, tab, tooltip, or sidebar language.
 Honor disabled opacity, invalid-state rings, keyboard focus, touch targets,
 and reduced-motion behavior supplied by the primitives.
 
+People can restyle single components in Appearance. A component listed in
+`lib/appearance/component-style-registry.ts` reads its corner, border, padding,
+fill and shadow from the `--cs-*` hooks. Keep those classes when editing one,
+and add a registry entry and a picture for a new shared component.
+
 ## Do's and Don'ts
 
 ### Do

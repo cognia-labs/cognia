@@ -248,68 +248,89 @@ export interface AppearanceSettingsSlice {
 }
 
 // ----------------------------------------------------------------------------
-// Per-component surface customization
+// Per-component customization
 //
-// Lets the user tune individual shadcn surface components (Card, Dialog,
-// Popover, Sidebar, …) on three axes:
-//   - tonality   — how opaque the surface is over an active wallpaper. Reuses
-//                  the `--surface-tonality-*` / `--surface-blur-*` token tiers
-//                  the wallpaper-aware layer in globals.css already defines.
-//                  Only has a visible effect while a wallpaper is enabled.
-//   - elevation  — drop-shadow depth. Mirrors the `[data-elevation]` scale.
-//                  Applies regardless of wallpaper.
-//   - radiusScale — multiplier on the base `--radius`. Applies regardless of
-//                  wallpaper.
+// Lets the user change one kind of control or surface (the buttons, the menus,
+// the dialogs…) without touching the rest. Every field is optional, and a
+// missing one means "follow the style and the palette".
 //
-// The `ComponentStyleApplier` projects these into a single injected
-// `<style id="cognia-component-styles">`, keyed off each component's
-// `data-slot` attribute, so re-installing a primitive from the shadcn
-// registry never breaks the integration.
+// `lib/appearance/component-style-registry.ts` says which fields and which
+// `choices` a component takes. A field it does not take, a key it does not
+// list and a choice it does not offer are ignored.
 // ----------------------------------------------------------------------------
 
-/** `"default"` means "no override — inherit the built-in behaviour". */
+/**
+ * How opaque the surface is over a wallpaper. `"default"` is the same as
+ * leaving it out.
+ */
 export type ComponentTonality = "default" | "solid" | "translucent" | "glass" | "frosted"
 
-/** `"default"` means "no override". `"0"`..`"3"` mirror the `[data-elevation]` scale. */
+/** Shadow depth, none to deep. `"default"` is the same as leaving it out. */
 export type ComponentElevation = "default" | "0" | "1" | "2" | "3"
 
-/** Stable keys for the curated set of customizable surface components. */
+/** Which colour of the palette fills the surface; `tint` is a wash of the primary colour. */
+export type ComponentFill = "page" | "card" | "muted" | "sidebar" | "tint"
+
+export type ComponentBorder = "none" | "thin" | "strong" | "accent"
+
+/** Room inside a surface. On a control it is the size of the control. */
+export type ComponentPadding = "tight" | "loose"
+
+/** What an overlay does as it opens, in place of the slight zoom. */
+export type ComponentMotion = "fade" | "rise" | "none"
+
+/** What lies behind an open dialog. */
+export type ComponentScrim = "none" | "light" | "dark" | "blur"
+
+/** Stable keys of the customizable components. */
 export type ComponentStyleKey =
+  // Controls
+  | "button"
+  | "input"
+  | "switch"
+  | "checkbox"
+  | "badge"
+  | "tabs"
+  | "slider"
+  // Panels
   | "card"
   | "alert"
-  | "tabs"
-  | "menubar"
-  | "sidebar"
   | "table"
-  | "popover"
+  | "sidebar"
+  // Overlays
+  /** Dropdown menus, context menus and the menus of a menu bar. */
   | "dropdownMenu"
-  | "contextMenu"
+  /** The open list of a select or a combobox. */
   | "select"
-  | "combobox"
+  | "popover"
   | "hoverCard"
   | "command"
-  | "navigationMenu"
   | "tooltip"
+  | "toast"
+  // Dialogs
   | "dialog"
   | "alertDialog"
   | "sheet"
   | "drawer"
-  // ── ai-elements chat surfaces ─────────────────────────────────────────────
+  // Conversation
   | "aiMessage"
   | "aiTool"
-  | "aiArtifact"
   | "aiCodeBlock"
-  | "aiContext"
-  | "aiTask"
-  | "aiErrorTrace"
-  | "aiConversation"
+  | "aiArtifact"
   | "aiTerminal"
 
 export interface ComponentStyleOverride {
   tonality?: ComponentTonality
   elevation?: ComponentElevation
-  /** Multiplier on `--radius`, clamped to 0.5..2. `undefined`/`1` = inherit. */
+  /** Corner radius as a multiple of `--radius`, 0 (square) to 2. */
   radiusScale?: number
+  fill?: ComponentFill
+  border?: ComponentBorder
+  padding?: ComponentPadding
+  motion?: ComponentMotion
+  scrim?: ComponentScrim
+  /** The component's own options by id, e.g. `{ main: "soft" }` on the buttons. */
+  choices?: Record<string, string>
 }
 
 export type ComponentStyles = Partial<Record<ComponentStyleKey, ComponentStyleOverride>>
