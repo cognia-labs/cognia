@@ -11,9 +11,11 @@
  *   of the always-on set, since the user just said it should not run;
  * - editing a member's settings stores its non-secret config on the member.
  *
- * Changes the reconciliation makes itself are ignored: toggles carry the
- * `"cogset"` reason, and config applied during an activation happens while
- * `isCogsetReconciling()` is true.
+ * Only what the user changes is recorded. An activation's own toggles carry the
+ * `"cogset"` reason, and its config writes are known by their content
+ * (`config-writes.ts`). What the user changes while an activation runs is
+ * recorded too, on the cogset it belongs to by then
+ * (`cogsetForChangeDuringSwitch`).
  */
 
 import { loggers } from "@cognia/logging"
@@ -26,7 +28,8 @@ import type {
   CogsetStateRow,
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
-import { COGSET_TOGGLE_REASON } from "./reconcile"
+import { isUnrecordedConfigWrite } from "./config-writes"
+import { cogsetForChangeDuringSwitch, COGSET_TOGGLE_REASON } from "./reconcile"
 
 export interface CogsetWriteThroughDeps {
   subscribeIntent: (listener: (change: PluginIntentChange) => void) => () => void
@@ -38,7 +41,12 @@ export interface CogsetWriteThroughDeps {
   getCogset: (id: string) => Promise<CogsetRow | undefined>
   updateCogset: (id: string, patch: { members: CogsetMember[] }) => Promise<unknown>
   getPluginManifest: (pluginId: string) => Promise<Record<string, unknown> | undefined>
-  isReconciling: () => boolean
+  /** The cogset a change made during an activation belongs to; null for the applied one. */
+  cogsetDuringSwitch: (pluginId: string, change: "toggle" | "config") => string | null
+  /** True for a config write that is not the user's edit. */
+  isUnrecordedConfigWrite: (pluginId: string, config: Record<string, unknown>) => boolean
+  /** Runs `work` as one database change, so a cogset written elsewhere is not overwritten. */
+  transaction: (work: () => Promise<void>) => Promise<void>
 }
 
 export interface CogsetWriteThrough {
@@ -50,18 +58,20 @@ export interface CogsetWriteThrough {
 export function startCogsetWriteThrough(deps: CogsetWriteThroughDeps): CogsetWriteThrough {
   let chain: Promise<void> = Promise.resolve()
   const enqueue = (work: () => Promise<void>) => {
-    chain = chain.then(work).catch((error) => {
-      loggers.plugin.warn("cogset write-through failed", {
-        error: error instanceof Error ? error.message : String(error),
+    chain = chain
+      .then(() => deps.transaction(work))
+      .catch((error) => {
+        loggers.plugin.warn("cogset write-through failed", {
+          error: error instanceof Error ? error.message : String(error),
+        })
       })
-    })
   }
 
-  async function onIntent(change: PluginIntentChange): Promise<void> {
-    if (change.reason === COGSET_TOGGLE_REASON || change.intent === "auto") return
+  async function onIntent(change: PluginIntentChange, switchingTo: string | null): Promise<void> {
     const state = await deps.getState()
-    if (!state.appliedCogsetId) return
-    const cogset = await deps.getCogset(state.appliedCogsetId)
+    const cogsetId = switchingTo ?? state.appliedCogsetId
+    if (!cogsetId) return
+    const cogset = await deps.getCogset(cogsetId)
     if (!cogset) return
     const isMember = cogset.members.some((member) => member.pluginId === change.pluginId)
 
@@ -82,11 +92,21 @@ export function startCogsetWriteThrough(deps: CogsetWriteThroughDeps): CogsetWri
     }
   }
 
-  async function onConfig(pluginId: string, config: Record<string, unknown>): Promise<void> {
-    const state = await deps.getState()
-    if (!state.appliedCogsetId) return
-    const cogset = await deps.getCogset(state.appliedCogsetId)
-    if (!cogset?.members.some((member) => member.pluginId === pluginId)) return
+  async function memberCogset(id: string | null | undefined, pluginId: string) {
+    const cogset = id ? await deps.getCogset(id) : undefined
+    return cogset?.members.some((member) => member.pluginId === pluginId) ? cogset : undefined
+  }
+
+  async function onConfig(
+    pluginId: string,
+    config: Record<string, unknown>,
+    switchingTo: string | null
+  ): Promise<void> {
+    // A plugin only the outgoing cogset has keeps its edit there.
+    const cogset =
+      (await memberCogset(switchingTo, pluginId)) ??
+      (await memberCogset((await deps.getState()).appliedCogsetId, pluginId))
+    if (!cogset) return
     const plain = stripSecretConfig(config, await deps.getPluginManifest(pluginId))
     await deps.updateCogset(cogset.id, {
       members: cogset.members.map((member) => {
@@ -97,14 +117,19 @@ export function startCogsetWriteThrough(deps: CogsetWriteThroughDeps): CogsetWri
     })
   }
 
-  const offIntent = deps.subscribeIntent((change) => enqueue(() => onIntent(change)))
+  // Both read where the change belongs now: by the time the queued work runs the
+  // activation may have moved on.
+  const offIntent = deps.subscribeIntent((change) => {
+    if (change.reason === COGSET_TOGGLE_REASON || change.intent === "auto") return
+    const switchingTo = deps.cogsetDuringSwitch(change.pluginId, "toggle")
+    enqueue(() => onIntent(change, switchingTo))
+  })
   let offConfig: () => void
   try {
     offConfig = deps.subscribeConfig((pluginId, config) => {
-      // Read the flag now: by the time the queued work runs the activation may
-      // have finished, and its own config writes would then look manual.
-      if (deps.isReconciling()) return
-      enqueue(() => onConfig(pluginId, config))
+      if (deps.isUnrecordedConfigWrite(pluginId, config)) return
+      const switchingTo = deps.cogsetDuringSwitch(pluginId, "config")
+      enqueue(() => onConfig(pluginId, config, switchingTo))
     })
   } catch (error) {
     offIntent()
@@ -125,13 +150,12 @@ export function startCogsetWriteThrough(deps: CogsetWriteThroughDeps): CogsetWri
 export async function startDefaultCogsetWriteThrough(
   assertCurrent?: () => void
 ): Promise<CogsetWriteThrough> {
-  const [intentEvents, configApi, cogsets, plugins, reconcile, { setActiveCogsetWriteThrough }] =
+  const [intentEvents, configApi, cogsets, plugins, { setActiveCogsetWriteThrough }] =
     await Promise.all([
       import("@/lib/plugin/core/plugin-intent-events"),
       import("@/lib/plugin/api/config-api"),
       import("@/lib/db/plugin-cogsets"),
       import("@/lib/db/plugins"),
-      import("./reconcile"),
       import("./follower-registry"),
     ])
   assertCurrent?.()
@@ -143,7 +167,9 @@ export async function startDefaultCogsetWriteThrough(
     getCogset: cogsets.getCogset,
     updateCogset: (id, patch) => cogsets.updateCogset(id, patch),
     getPluginManifest: async (pluginId) => (await plugins.getPlugin(pluginId))?.manifest,
-    isReconciling: reconcile.isCogsetReconciling,
+    cogsetDuringSwitch: cogsetForChangeDuringSwitch,
+    isUnrecordedConfigWrite,
+    transaction: cogsets.cogsetTransaction,
   })
   const unregister = setActiveCogsetWriteThrough(writeThrough)
   return {

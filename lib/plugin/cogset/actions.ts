@@ -9,7 +9,7 @@
  * UI says so (`isMirroredPluginClient`).
  */
 
-import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
+import { getInstallOrigins } from "@/lib/db/plugin-install-origins"
 import {
   createCogset,
   deleteCogset,
@@ -36,6 +36,8 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { getActiveCogsetFollower } from "./follower-registry"
+import { hostPlanContext, installedPluginView } from "./host-plan"
+import { planCogsetActivation } from "./plan"
 import {
   activateCogset,
   COGSET_TOGGLE_REASON,
@@ -240,27 +242,36 @@ export async function removeCogset(id: string): Promise<void> {
 }
 
 /**
- * Installed plugins that only `cogsetId` uses: no other cogset lists them, they
- * are not always-on, and they did not ship with the app. These are the ones the
- * UI offers to uninstall when the cogset goes.
+ * Installed plugins that only `cogsetId` uses: no other cogset and not the
+ * always-on set lists them or relies on them, as a dependency or for a service
+ * (one that could be picked to provide it included), and they did not ship
+ * with the app. These are the ones the UI offers to uninstall when the cogset
+ * goes.
  */
 export async function listPluginsOnlyIn(cogsetId: string): Promise<string[]> {
-  const [cogsets, state, rows] = await Promise.all([listCogsets(), getCogsetState(), listPlugins()])
+  const [cogsets, state, rows, host] = await Promise.all([
+    listCogsets(),
+    getCogsetState(),
+    listPlugins(),
+    hostPlanContext(),
+  ])
   const target = cogsets.find((cogset) => cogset.id === cogsetId)
   if (!target) return []
-  const usedElsewhere = new Set<string>(state.alwaysOn)
-  for (const cogset of cogsets) {
-    if (cogset.id === cogsetId) continue
-    for (const member of cogset.members) usedElsewhere.add(member.pluginId)
+  const installed = rows.map(installedPluginView)
+  const usedElsewhere = new Set<string>()
+  const others = cogsets.filter((cogset) => cogset.id !== cogsetId)
+  // The always-on set runs without any of them as well.
+  for (const members of [[], ...others.map((cogset) => cogset.members)]) {
+    const plan = planCogsetActivation({ members, alwaysOn: state.alwaysOn, installed, ...host })
+    for (const id of plan.uses) usedElsewhere.add(id)
+    for (const problem of plan.problems)
+      for (const id of problem.serviceProviders ?? []) usedElsewhere.add(id)
   }
-  const installed = new Map(rows.map((row) => [row.id, row]))
-  const result: string[] = []
-  for (const member of target.members) {
-    const row = installed.get(member.pluginId)
-    if (!row || usedElsewhere.has(member.pluginId) || row.source === "builtin") continue
-    const origin = await getInstallOrigin(member.pluginId)
-    if (origin?.origin.kind === "builtin") continue
-    result.push(member.pluginId)
-  }
-  return result
+  const shipped = new Set(rows.filter((row) => row.source === "builtin").map((row) => row.id))
+  const present = new Set(rows.map((row) => row.id))
+  const candidates = target.members
+    .map((member) => member.pluginId)
+    .filter((id) => present.has(id) && !usedElsewhere.has(id) && !shipped.has(id))
+  const origins = await getInstallOrigins(candidates)
+  return candidates.filter((_id, index) => origins[index]?.origin.kind !== "builtin")
 }

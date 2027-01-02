@@ -19,6 +19,20 @@ import { recordTombstones } from "./tombstones"
 
 import { getDb } from "./schema"
 
+/**
+ * Run `work` as one change over the cogsets, the host's cogset state, the
+ * cogpack import records and the plugin rows: it all lands or none of it does,
+ * and nothing read in it goes stale before it is written.
+ */
+export async function cogsetTransaction<T>(work: () => Promise<T>): Promise<T> {
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    [db.pluginCogsets, db.pluginCogsetState, db.cogpackInstalls, db.plugins],
+    work
+  )
+}
+
 function newId(): string {
   return "cogset_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }

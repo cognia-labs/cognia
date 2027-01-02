@@ -78,12 +78,15 @@ flowchart LR
 
 `planCogsetActivation`（`lib/plugin/cogset/plan.ts`）在任何变更之前决定一切：
 
-- **目标：**成员 ∪ 常驻集 ∪ 必需依赖闭包，按 `resolveLoadOrder` 排序。
+- **目标：**成员 ∪ 常驻集 ∪ 两者所需的一切。包括它们的包依赖，以及宿主自身不提供的每个必需服务对应的一个提供者：已在运行的提供者优先，否则取唯一的已安装候选。有多个候选时由用户选择，结果中会列出它们。
+- **顺序：**由 `resolveLoadOrder` 分层。插件所依赖的内容在更早的层启动、在更晚的层停止。同一层的插件互不依赖，因此最多四个同时进行。
 - **停用：**目标之外的已启用插件，先停用依赖方。
-- **问题：**未安装、在此宿主的运行时档位上被阻止；依赖缺失（`dependency-missing`）、无法在此运行（`dependency-disabled`）、版本不符（`dependency-version`）或形成循环（`dependency-cycle`）；版本与成员的 `expectedVersion` 不一致。每项都带有由界面翻译的结构化字段，每个未满足的依赖各占一条结果。
+- **问题：**未安装、在此宿主的运行时档位上被阻止；依赖缺失（`dependency-missing`）、无法在此运行（`dependency-disabled`）、版本不符（`dependency-version`）或形成循环（`dependency-cycle`）；版本与成员的 `expectedVersion` 不一致。没有提供者的必需服务（`waiting-for-service`）不会把插件移出目标：它会被启用并等待。每项都带有由界面翻译的结构化字段，每个未满足的依赖各占一条结果。
 - **配置：**与插件当前配置不同的成员配置。插件自身的机密信息始终保留。
 
-然后 `activateCogset`（`reconcile.ts`）保存正在离开的 Cogset 的当前配置，依次停用、应用配置、启用。开关通过 `togglePluginEnabled` 进行，原因标记为 `cogset`。每个插件的结果保存为 `lastApplied`；任何非可选成员失败都会使结果变为 `partial`，“重试”会重新执行。
+然后 `activateCogset`（`reconcile.ts`）保存正在离开的 Cogset 的当前配置，依次停用、应用配置、启用。开关通过 `togglePluginEnabled` 进行，原因标记为 `cogset`。每个插件的结果保存为 `lastApplied`；任何非可选成员失败都会使结果变为 `partial`，“重试”会重新执行。已启用但仍在等待服务的插件记录为等待中，不算应用成功；服务到达、插件自行启动后，`currentResult`（`outcomes.ts`）会去掉这条结果。依赖启动失败的插件不会再尝试启动（`dependency-failed`）。
+
+激活过程中 Cogset 被删除时，激活以 `CogsetDeletedError` 结束，不会把任何 Cogset 记为已应用。
 
 配置未能应用的成员不会带着其他 Cogset 的配置启动。直接依赖它的插件，或通过仍在运行的插件间接依赖它的插件，也不会新启动（`dependency-config-failed`）；与它无关的成员照常进行。因配置步骤失败或无法在此运行而没有得到 Cogset 配置的成员，记录在 `lastApplied.configNotApplied` 中。切换离开时，它们在 Cogset 中的配置保持原样，下次激活会再次尝试。
 
@@ -126,7 +129,10 @@ Cogset 处于应用状态时，`write-through.ts` 会让它保持最新：
 
 安装时同样遵守这些锁定值。注册表或 Open VSX 成员的来源版本与成员版本不一致时，整个文件会被拒绝；来源实际提供的插件或版本与锁定值不符时，该成员标为不可用（`pin-mismatch`）。注册表的插件详情只描述最新版本，因此审核读取的是锁定版本自己的安装包：为审核暂存，读取后丢弃。按校验和锁定的注册表成员，如果注册表现在为该版本发布了其他校验和，就会标为不可用（`pin-mismatch`），安装器在暂存前还会再次检查。Open VSX 成员只会暂存锁定的那个构建：其他平台的构建或其他 VSIX 哈希会在提交任何内容之前被拒绝。
 
-`applyCogpackImport` 安装用户批准的内容，把用户输入的机密信息写入插件配置，然后创建或更新 Cogset，并在 `cogpackInstalls` 中记录此次导入。特殊情况：
+`applyCogpackImport` 安装用户批准的内容，把用户输入的机密信息写入插件配置，最后一步在同一个事务中创建或更新 Cogset，并在 `cogpackInstalls` 中记录此次导入。特殊情况：
+
+- **更新会与 Cogset 的当前状态核对**，在安装任何内容之前核对一次，在该事务中再核对一次。如果 Cogpack 携带的某个插件在审核之后被改动，或 Cogset 已被删除，导入以 `CogpackImportConflictError` 停止，不覆盖任何内容。
+- **已安装部分内容后中断的导入**会抛出 `CogpackImportIncompleteError`，并列出已安装的内容。再次导入会识别这些插件，不会重复安装。
 
 - **WASM 成员**按审核中展示的授权安装。
 - **git 成员**无法预览，因此在安装完成后立即审核其能力。

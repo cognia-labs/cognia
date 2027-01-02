@@ -24,6 +24,9 @@ jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
   isMirroredPluginClient: () => mirrored,
   setPluginEnabledForHost: (...args: unknown[]) => setPluginEnabledForHost(...args),
 }))
+jest.mock("@/lib/plugin/core/runtime-compatibility", () => ({
+  collectPluginRuntimeProfileDiagnostics: () => [],
+}))
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => projectState },
 }))
@@ -317,5 +320,40 @@ describe("removing a cogset", () => {
     await updateCogsetState({ alwaysOn: ["pinned"] })
     await expect(listPluginsOnlyIn(target.id)).resolves.toEqual(["only-here"])
     await expect(listPluginsOnlyIn("missing")).resolves.toEqual([])
+  })
+
+  it("keeps what other cogsets and always-on plugins rely on (C10)", async () => {
+    const manifest = (extra: Record<string, unknown>) => ({ manifest: extra })
+    await plugin("reader", false, manifest({ dependencies: { engine: "*" } }))
+    await plugin("engine", false, manifest({ dependencies: { codec: "*" } }))
+    await plugin("codec", false, manifest({}))
+    await plugin("meetings", false, manifest({ requiresServices: { auth: "^1.0.0" } }))
+    await plugin("auth-only", false, manifest({ providesServices: { auth: "1.0.0" } }))
+    await plugin("sync", false, manifest({ requiresServices: { store: "*" } }))
+    await plugin("store-a", false, manifest({ providesServices: { store: "1.0.0" } }))
+    await plugin("store-b", false, manifest({ providesServices: { store: "1.0.0" } }))
+    await plugin("core", false, manifest({ dependencies: { kernel: "*" } }))
+    await plugin("kernel", false, manifest({}))
+    await plugin("free-a", false)
+    await plugin("free-b", false)
+    const of = (...ids: string[]) => ids.map((pluginId) => ({ pluginId }))
+    const target = await createCogset({
+      name: "T",
+      members: of("codec", "auth-only", "store-a", "store-b", "kernel", "free-a", "free-b"),
+      source: manual,
+    })
+    await createCogset({ name: "Read", members: of("reader"), source: manual })
+    await createCogset({ name: "Meet", members: of("meetings", "sync"), source: manual })
+    await updateCogsetState({ alwaysOn: ["core"] })
+
+    const origins = getDb().pluginInstallOrigins
+    const batch = jest.spyOn(Object.getPrototypeOf(origins), "bulkGet")
+    const single = jest.spyOn(Object.getPrototypeOf(origins), "get")
+    await expect(listPluginsOnlyIn(target.id)).resolves.toEqual(["free-a", "free-b"])
+    expect(batch).toHaveBeenCalledTimes(1)
+    expect(batch).toHaveBeenCalledWith(["free-a", "free-b"])
+    expect(single.mock.contexts.some((table) => table === origins)).toBe(false)
+    batch.mockRestore()
+    single.mockRestore()
   })
 })

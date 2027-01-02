@@ -30,6 +30,7 @@ import {
   useCogsets,
   useInstalledPluginSummaries,
 } from "@/hooks/plugins/use-cogsets"
+import { currentResult } from "@/lib/plugin/cogset/outcomes"
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { CogpackExportDialog } from "@/components/plugins/cogpacks/cogpack-export-dialog"
@@ -43,7 +44,8 @@ import { useCogsetSwitch } from "./use-cogset-switch"
 /**
  * The cogset control in the Plugins toolbar (ADR-0209): which cogset runs,
  * whether that is a session override or a workspace binding, whether the last
- * switch was partial or a switch is waiting on agent runs — and the way to
+ * switch was partial, a plugin waits for a service or a switch is waiting on
+ * agent runs — and the way to
  * switch, create, save and manage cogsets.
  */
 export function CogsetSwitcher() {
@@ -52,7 +54,11 @@ export function CogsetSwitcher() {
   const displayName = useCogsetDisplayName()
   const { byId } = useInstalledPluginSummaries()
   const pluginName = useCallback((pluginId: string) => byId.get(pluginId)?.name ?? pluginId, [byId])
-  const switcher = useCogsetSwitch({ displayName, pluginName })
+  const isWaiting = useCallback(
+    (pluginId: string) => byId.get(pluginId)?.row.lifecycle?.actual === "waiting",
+    [byId]
+  )
+  const switcher = useCogsetSwitch({ displayName, pluginName, isWaiting })
   const [editor, setEditor] = useState<CogsetEditorMode | null>(null)
   const [managerOpen, setManagerOpen] = useState(false)
   const [deleting, setDeleting] = useState<CogsetRow | null>(null)
@@ -60,7 +66,8 @@ export function CogsetSwitcher() {
   const cogpackImport = useCogpackImport()
 
   const effective = view.effective?.cogset
-  const partial = view.applied?.lastApplied?.status === "partial"
+  const lastApplied = view.applied?.lastApplied
+  const runState = lastApplied ? currentResult(lastApplied, isWaiting).status : "applied"
   const pendingCogset = view.state?.pending
     ? view.cogsets.find((cogset) => cogset.id === view.state?.pending?.cogsetId)
     : undefined
@@ -115,9 +122,14 @@ export function CogsetSwitcher() {
                     {t("scopeWorkspace")}
                   </Badge>
                 )}
-                {partial && (
+                {runState === "partial" && (
                   <Badge variant="destructive" className="ml-1.5">
                     {t("partial")}
+                  </Badge>
+                )}
+                {runState === "waiting" && (
+                  <Badge variant="outline" className="ml-1.5">
+                    {t("waiting")}
                   </Badge>
                 )}
                 <ChevronDownIcon className="ml-1 size-3.5 opacity-60" aria-hidden="true" />
@@ -220,6 +232,7 @@ export function CogsetSwitcher() {
         displayName={displayName}
         pluginName={pluginName}
         isInstalled={(pluginId) => byId.has(pluginId)}
+        isWaiting={isWaiting}
         onSwitch={switcher.request}
         onRetry={() => {
           if (view.applied) switcher.retry(displayName(view.applied))

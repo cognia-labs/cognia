@@ -1,14 +1,16 @@
-jest.mock("@cognia/logging", () => ({ loggers: { plugin: { warn: jest.fn() } } }))
-
 import type { PluginIntentChange } from "@/lib/plugin/core/plugin-intent-events"
 import type { CogsetRow, CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import { isUnrecordedConfigWrite, writeConfigUnrecorded } from "./config-writes"
 import { startCogsetWriteThrough, type CogsetWriteThroughDeps } from "./write-through"
 
 function setup(options: {
   state?: Partial<CogsetStateRow>
   members?: CogsetRow["members"]
-  reconciling?: boolean
+  /** Cogsets besides the applied one. */
+  others?: CogsetRow[]
+  /** Where a change made now belongs, when an activation is under way. */
+  switchingTo?: (pluginId: string, change: "toggle" | "config") => string | null
   configure?: (deps: CogsetWriteThroughDeps) => void
 }) {
   let intentListener: ((change: PluginIntentChange) => void) | undefined
@@ -28,6 +30,7 @@ function setup(options: {
     createdAt: 0,
     updatedAt: 0,
   }
+  const others = new Map((options.others ?? []).map((row) => [row.id, row]))
   const deps: CogsetWriteThroughDeps = {
     subscribeIntent: (listener) => {
       intentListener = listener
@@ -41,14 +44,17 @@ function setup(options: {
     updateState: async (patch) => {
       state = { ...state, ...patch }
     },
-    getCogset: async (id) => (id === cogset.id ? cogset : undefined),
-    updateCogset: async (_id, patch) => {
-      cogset = { ...cogset, ...patch }
+    getCogset: async (id) => (id === cogset.id ? cogset : others.get(id)),
+    updateCogset: async (id, patch) => {
+      if (id === cogset.id) cogset = { ...cogset, ...patch }
+      else others.set(id, { ...others.get(id)!, ...patch })
     },
     getPluginManifest: async () => ({
       configSchema: { properties: { token: { type: "string", secret: true } } },
     }),
-    isReconciling: () => !!options.reconciling,
+    cogsetDuringSwitch: options.switchingTo ?? (() => null),
+    isUnrecordedConfigWrite,
+    transaction: (work) => work(),
   }
   options.configure?.(deps)
   const handle = startCogsetWriteThrough(deps)
@@ -58,6 +64,7 @@ function setup(options: {
     config: (pluginId: string, config: Record<string, unknown>) =>
       configListener?.(pluginId, config),
     cogset: () => cogset,
+    other: (id: string) => others.get(id),
     state: () => state,
     listening: () => !!intentListener && !!configListener,
   }
@@ -106,11 +113,63 @@ describe("cogset write-through", () => {
     expect(t.cogset().members).toEqual([{ pluginId: "gh" }])
   })
 
-  it("ignores config applied by an activation", async () => {
-    const t = setup({ members: [{ pluginId: "gh" }], reconciling: true })
-    t.config("gh", { org: "from-activation" })
+  it("ignores config an activation writes, and nothing else at that time (C08)", async () => {
+    const t = setup({ members: [{ pluginId: "gh" }, { pluginId: "pdf" }] })
+    const manifest = { configSchema: { properties: { token: { type: "string", secret: true } } } }
+    await writeConfigUnrecorded(
+      "gh",
+      { org: "from-activation", token: "x" },
+      manifest,
+      async () => {
+        // The store hands back the secret as a keychain reference.
+        t.config("gh", { token: "$KEYCHAIN", org: "from-activation" })
+        t.config("pdf", { dpi: 300 })
+      }
+    )
     await t.handle.settled()
-    expect(t.cogset().members).toEqual([{ pluginId: "gh" }])
+    expect(t.cogset().members).toEqual([
+      { pluginId: "gh" },
+      { pluginId: "pdf", config: { dpi: 300 } },
+    ])
+
+    // The same plugin, edited while the activation writes it.
+    await writeConfigUnrecorded("gh", { org: "from-activation" }, manifest, async () => {
+      t.config("gh", { org: "mine" })
+    })
+    await t.handle.settled()
+    expect(t.cogset().members[0]).toEqual({ pluginId: "gh", config: { org: "mine" } })
+  })
+
+  it("records a change made during a switch on the cogset it belongs to (C08)", async () => {
+    const next: CogsetRow = {
+      id: "next",
+      name: "Next",
+      members: [{ pluginId: "both" }],
+      source: { kind: "manual" },
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const t = setup({
+      members: [{ pluginId: "both" }, { pluginId: "leaving" }, { pluginId: "held" }],
+      others: [{ ...next, members: [{ pluginId: "both" }, { pluginId: "held" }] }],
+      // `held` still has the outgoing cogset's config.
+      switchingTo: (id, change) => (change === "config" && id === "held" ? null : "next"),
+    })
+    t.config("both", { a: 1 })
+    t.config("leaving", { b: 2 })
+    t.config("held", { c: 3 })
+    t.intent({ pluginId: "new", intent: "enabled", reason: "manual" })
+    await t.handle.settled()
+    expect(t.cogset().members).toEqual([
+      { pluginId: "both" },
+      { pluginId: "leaving", config: { b: 2 } },
+      { pluginId: "held", config: { c: 3 } },
+    ])
+    expect(t.other("next")!.members).toEqual([
+      { pluginId: "both", config: { a: 1 } },
+      { pluginId: "held" },
+      { pluginId: "new" },
+    ])
   })
 
   it("drains writes already observed before releasing the database", async () => {

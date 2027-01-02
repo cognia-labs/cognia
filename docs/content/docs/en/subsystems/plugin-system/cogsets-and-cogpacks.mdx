@@ -78,12 +78,15 @@ Browser built-ins are recognized by their `builtin://` path. A missing record ne
 
 `planCogsetActivation` (`lib/plugin/cogset/plan.ts`) decides everything before anything changes:
 
-- **Target:** members ∪ always-on ∪ required-dependency closure, ordered by `resolveLoadOrder`.
+- **Target:** members ∪ always-on ∪ what both require. That is their package dependencies and, for each required service the host does not provide itself, one plugin that does: the running provider when there is one, otherwise the only installed candidate. When several could provide it, the choice is the user's and the outcome names them.
+- **Order:** layers from `resolveLoadOrder`. What a plugin relies on starts in an earlier layer and stops in a later one. Plugins in one layer do not rely on each other, so up to four go at once.
 - **Disable:** enabled plugins outside the target, dependents first.
-- **Problems:** not installed, blocked on this host's runtime profile, a dependency that is missing (`dependency-missing`), cannot run here (`dependency-disabled`), is at the wrong version (`dependency-version`) or forms a loop (`dependency-cycle`), and a version other than the member's `expectedVersion`. Each carries structured fields the UI translates, one outcome per unmet dependency.
+- **Problems:** not installed, blocked on this host's runtime profile, a dependency that is missing (`dependency-missing`), cannot run here (`dependency-disabled`), is at the wrong version (`dependency-version`) or forms a loop (`dependency-cycle`), and a version other than the member's `expectedVersion`. A required service nothing provides (`waiting-for-service`) does not take the plugin out: it is turned on and waits. Each carries structured fields the UI translates, one outcome per unmet dependency.
 - **Config:** member config that differs from the plugin's current config. The plugin's own secrets are always kept.
 
-`activateCogset` (`reconcile.ts`) then saves the outgoing cogset's current config, disables, applies config, and enables. Toggles go through `togglePluginEnabled` with the reason `cogset`. Each plugin's outcome is stored as `lastApplied`; any non-optional failure makes the result `partial`, and Retry runs it again.
+`activateCogset` (`reconcile.ts`) then saves the outgoing cogset's current config, disables, applies config, and enables. Toggles go through `togglePluginEnabled` with the reason `cogset`. Each plugin's outcome is stored as `lastApplied`; any non-optional failure makes the result `partial`, and Retry runs it again. A plugin that is on but waits for a service is recorded as waiting, not as applied; `currentResult` (`outcomes.ts`) drops that entry once the service arrives and the plugin starts by itself. A plugin whose dependency failed to start is not attempted (`dependency-failed`).
+
+A cogset deleted while its activation runs ends it with `CogsetDeletedError`, and no cogset is recorded as applied.
 
 A member whose config cannot be applied is not started on another cogset's values. Nothing new starts on top of it either, directly or through a plugin that keeps running (`dependency-config-failed`); independent members carry on. Members that did not get the cogset's config, because that step failed or because they cannot run here, are listed in `lastApplied.configNotApplied`. Switching away leaves their config in the cogset as it was, so the next activation tries it again.
 
@@ -126,7 +129,10 @@ It then previews each member at its pinned revision with the installer that alre
 
 The pins also hold at install time. A registry or Open VSX member whose source names another version than the member is refused with the file, and a source that turns out to hold another plugin or version than the pin is unavailable (`pin-mismatch`). A registry member is reviewed from the pinned version's own package, staged for the review and discarded, because the registry's plugin details only describe the latest version. A registry member pinned by checksum is unavailable (`pin-mismatch`) when the registry now publishes another checksum for that version, and the installer checks it again before staging. An Open VSX member is staged only as the pinned build: another platform's build or another VSIX hash is refused before anything is committed.
 
-`applyCogpackImport` installs what the user approved and writes the typed secrets to the plugin config. It then creates or updates the cogset and records the import in `cogpackInstalls`. Specific cases:
+`applyCogpackImport` installs what the user approved and writes the typed secrets to the plugin config. Its last step creates or updates the cogset and records the import in `cogpackInstalls`, in one transaction. Specific cases:
+
+- **An update is checked against the cogset as it is now**, before anything installs and again in that transaction. If a plugin the cogpack carries changed since the review, or the cogset is gone, the import stops with `CogpackImportConflictError` and overwrites nothing.
+- **An import that stops after installing something** throws `CogpackImportIncompleteError`, which names what is installed. Importing again finds those plugins and does not repeat them.
 
 - **WASM members** are installed with the grant the review showed.
 - **Git members** get their capability review right after they install, since they cannot be previewed.

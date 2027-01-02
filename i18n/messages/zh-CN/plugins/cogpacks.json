@@ -126,6 +126,7 @@
     "dependency": "{plugin} 需要 {dependency} {constraint}",
     "dependencyVersion": "{plugin} 需要 {dependency} {constraint}，但已安装的是 {installed}",
     "dependencyPinned": "{plugin} 需要 {dependency} {constraint}，但 Cogpack 安装的是 {version}",
+    "missingServices": "切换到它之后，以下插件会等待服务",
     "disabledOnActivation": "切换到它会关闭：{names}",
     "submit": "导入",
     "cancel": "取消",
@@ -138,6 +139,13 @@
     "doneWithMissing": "已导入{name}，缺少 {count, plural, other {# 个插件}}",
     "doneWithUnappliedSecrets": "已导入 {name}，部分密钥未保存。",
     "failed": "无法导入 Cogpack",
+    "conflict": {
+      "changed": "Cogset 在本次检查之后发生了变更，请重新检查后再导入。",
+      "deleted": "本次导入要更新的 Cogset 已被删除，可以将其导入为新的 Cogset。",
+      "plugins": "检查之后有变更的插件：{names}"
+    },
+    "stoppedTitle": "导入在完成之前停止了",
+    "stoppedInstalled": "以下内容已经安装，再次导入时不会重复安装：{names}",
     "switchNow": "立即切换",
     "close": "关闭",
     "resultTitle": "{name}已导入",

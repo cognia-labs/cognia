@@ -26,9 +26,11 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import { retryAppliedCogset, switchCogset } from "@/lib/plugin/cogset/actions"
-import type {
-  CogsetActivationProgress,
-  CogsetActivationResult,
+import { currentResult } from "@/lib/plugin/cogset/outcomes"
+import {
+  CogsetDeletedError,
+  type CogsetActivationProgress,
+  type CogsetActivationResult,
 } from "@/lib/plugin/cogset/reconcile"
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
@@ -57,11 +59,14 @@ export interface CogsetSwitchController {
  * The switch flow shared by the toolbar switcher and the manager: confirm when
  * agents are running (disabling plugins under a live turn breaks its tools),
  * show progress while plugins turn on and off, then either a toast or — when
- * the switch was partial — the per-plugin result with Retry.
+ * the switch was partial or plugins wait for a service — the per-plugin result
+ * with Retry.
  */
 export function useCogsetSwitch(options: {
   displayName: (cogset: Pick<CogsetRow, "name" | "source">) => string
   pluginName: (pluginId: string) => string
+  /** Whether a plugin that is on waits for a service right now. */
+  isWaiting: (pluginId: string) => boolean
 }): CogsetSwitchController {
   const t = useTranslations("plugins.cogsets")
   const [confirming, setConfirming] = useState<CogsetRow | null>(null)
@@ -74,6 +79,25 @@ export function useCogsetSwitch(options: {
       if (!result) return
       if (result.applied.status === "applied") toast.success(t("switcher.switched", { name }))
       else setFinished({ name, result })
+    },
+    [t]
+  )
+
+  const fail = useCallback(
+    (name: string, error: unknown) => {
+      setRunning(null)
+      const changed =
+        error instanceof CogsetDeletedError
+          ? error.outcomes.filter((outcome) => outcome.ok && outcome.action !== "keep").length
+          : 0
+      toast.error(t("switcher.switchFailed", { name }), {
+        description:
+          error instanceof CogsetDeletedError
+            ? t("switcher.deletedMeanwhile", { count: changed })
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      })
     },
     [t]
   )
@@ -94,13 +118,10 @@ export function useCogsetSwitch(options: {
         }
         settle(name, outcome.result)
       } catch (error) {
-        setRunning(null)
-        toast.error(t("switcher.switchFailed", { name }), {
-          description: error instanceof Error ? error.message : String(error),
-        })
+        fail(name, error)
       }
     },
-    [options, settle, t]
+    [options, settle, fail, t]
   )
 
   const retry = useCallback(
@@ -114,13 +135,10 @@ export function useCogsetSwitch(options: {
           await retryAppliedCogset({ onProgress: (progress) => setRunning({ name, progress }) })
         )
       } catch (error) {
-        setRunning(null)
-        toast.error(t("switcher.switchFailed", { name }), {
-          description: error instanceof Error ? error.message : String(error),
-        })
+        fail(name, error)
       }
     },
-    [finished, settle, t]
+    [finished, settle, fail]
   )
 
   const request = useCallback(
@@ -131,6 +149,8 @@ export function useCogsetSwitch(options: {
     [run]
   )
 
+  // A service can arrive while the result is on screen; it reads as it is now.
+  const shown = finished ? currentResult(finished.result.applied, options.isWaiting) : null
   const percent =
     running && running.progress.total > 0
       ? Math.round((running.progress.done / running.progress.total) * 100)
@@ -186,25 +206,39 @@ export function useCogsetSwitch(options: {
         <DialogContent className="flex max-h-[85dvh] w-[95vw] max-w-lg flex-col">
           <DialogHeader className="shrink-0">
             <DialogTitle>
-              {t("activation.partialTitle", { name: finished?.name ?? "" })}
+              {t(
+                shown?.status === "applied"
+                  ? "switcher.switched"
+                  : shown?.status === "waiting"
+                    ? "activation.waitingTitle"
+                    : "activation.partialTitle",
+                { name: finished?.name ?? "" }
+              )}
             </DialogTitle>
-            <DialogDescription>{t("activation.partialDescription")}</DialogDescription>
+            <DialogDescription>
+              {t(
+                shown?.status === "applied"
+                  ? "activation.settledDescription"
+                  : shown?.status === "waiting"
+                    ? "activation.waitingDescription"
+                    : "activation.partialDescription"
+              )}
+            </DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {finished && (
-              <CogsetOutcomeList
-                outcomes={finished.result.applied.outcomes}
-                pluginName={options.pluginName}
-              />
+            {shown && (
+              <CogsetOutcomeList outcomes={shown.outcomes} pluginName={options.pluginName} />
             )}
           </div>
           <DialogFooter className="shrink-0">
             <Button variant="outline" onClick={() => setFinished(null)}>
               {t("activation.close")}
             </Button>
-            <Button onClick={() => void retry()} data-testid="cogset-retry">
-              {t("activation.retry")}
-            </Button>
+            {shown?.status === "partial" && (
+              <Button onClick={() => void retry()} data-testid="cogset-retry">
+                {t("activation.retry")}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

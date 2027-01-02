@@ -6,11 +6,12 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import { planCogsetActivation, type InstalledPluginView } from "@/lib/plugin/cogset/plan"
+import { PluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 
 import {
-  disabledByImportedCogset,
   importedCogsetMembers,
   leftOutCogpackMembers,
+  previewImportedCogset,
   selectedCogpackInstalls,
 } from "./effective-plan"
 import type { CogpackImportMemberPlan, CogpackImportPlan } from "./import"
@@ -61,6 +62,7 @@ function plan(input: {
       installed: input.installed,
       alwaysOn: input.alwaysOn ?? [],
       isBlocked: () => false,
+      services: new PluginServiceRegistry(),
     },
     ...(input.previous
       ? {
@@ -218,6 +220,7 @@ describe("what switching to the import turns off (I04)", () => {
       alwaysOn: [],
       installed: [...landed.values()],
       isBlocked: () => false,
+      services: new PluginServiceRegistry(),
     }).disable
   }
 
@@ -234,10 +237,10 @@ describe("what switching to the import turns off (I04)", () => {
     })
     const on = { ...review("new"), install: new Set(["item"]) }
     const off = { ...review("new"), install: new Set<string>() }
-    expect(disabledByImportedCogset(p, on)).toEqual(afterInstall(p, installed, on))
-    expect(disabledByImportedCogset(p, off)).toEqual(afterInstall(p, installed, off))
-    expect(disabledByImportedCogset(p, on)).toEqual(ticked)
-    expect(disabledByImportedCogset(p, off)).toEqual(unticked)
+    expect(previewImportedCogset(p, on).turnsOff).toEqual(afterInstall(p, installed, on))
+    expect(previewImportedCogset(p, off).turnsOff).toEqual(afterInstall(p, installed, off))
+    expect(previewImportedCogset(p, on).turnsOff).toEqual(ticked)
+    expect(previewImportedCogset(p, off).turnsOff).toEqual(unticked)
   })
 
   it("plans the updated cogset, its own additions and removals included", () => {
@@ -248,13 +251,48 @@ describe("what switching to the import turns off (I04)", () => {
       cogset: [{ pluginId: "kept", expectedVersion: "1.0.0" }, { pluginId: "mine" }],
     })
     const install = new Set(["kept"])
-    expect(disabledByImportedCogset(p, { ...review("update"), install })).toEqual(["gone"])
-    expect(disabledByImportedCogset(p, { ...review("new"), install })).toEqual(["mine"])
+    expect(previewImportedCogset(p, { ...review("update"), install }).turnsOff).toEqual(["gone"])
+    expect(previewImportedCogset(p, { ...review("new"), install }).turnsOff).toEqual(["mine"])
+  })
+
+  it("keeps the only provider of a service a member needs, and names a missing one (C01)", () => {
+    const meetings = { ...member("meetings", "1.0.0") }
+    const withServices = (provider?: InstalledPluginView) => {
+      const p = plan({
+        members: [{ member: meetings }],
+        installed: provider ? [provider] : [],
+      })
+      p.members[0].manifest = {
+        id: "meetings",
+        requiresServices: { "auth.feishu": "^1.0.0" },
+      } as never
+      return previewImportedCogset(p, { ...review("new"), install: new Set(["meetings"]) })
+    }
+    const auth = (version: string): InstalledPluginView => ({
+      ...plugin("feishu-auth", "1.0.0"),
+      manifest: { id: "feishu-auth", providesServices: { "auth.feishu": version } },
+    })
+    expect(withServices(auth("1.0.0"))).toEqual({ turnsOff: [], waiting: [] })
+    expect(withServices(auth("2.0.0"))).toMatchObject({
+      turnsOff: ["feishu-auth"],
+      waiting: [{ pluginId: "meetings", serviceId: "auth.feishu", dependencyFound: "2.0.0" }],
+    })
+    expect(withServices().waiting).toEqual([
+      {
+        pluginId: "meetings",
+        action: "enable",
+        ok: false,
+        reason: "waiting-for-service",
+        serviceId: "auth.feishu",
+        dependencyConstraint: "^1.0.0",
+        optional: false,
+      },
+    ])
   })
 
   it("turns nothing off for a cogpack that creates no cogset", () => {
     const p = { ...plan({ members: [], installed: [plugin("a", "1.0.0")] }) }
     delete p.activation
-    expect(disabledByImportedCogset(p, { ...review("new"), install: new Set() })).toEqual([])
+    expect(previewImportedCogset(p, { ...review("new"), install: new Set() }).turnsOff).toEqual([])
   })
 })

@@ -42052,6 +42052,11 @@
         "close": "Close",
         "cogpackCopy": "The cogpack's:",
         "compatibility": "Made with Cognia {required}. This app is {current}, so plugins that ship with the app may be missing.",
+        "conflict": {
+          "changed": "The cogset changed after this review. Check it again before importing.",
+          "deleted": "The cogset this import would update was deleted. You can import it as a new cogset.",
+          "plugins": "Changed since the review: {names}"
+        },
         "conflicts": "Conflicts with installed plugins",
         "dependency": "{plugin} needs {dependency} {constraint}",
         "dependencyPinned": "{plugin} needs {dependency} {constraint}, but the cogpack installs {version}",
@@ -42087,6 +42092,7 @@
         "missingBinaries": "Needs on this computer: {names}",
         "missingDependencies": "Required plugins that will be missing or at another version",
         "missingFeatureBinaries": "Some of its features need on this computer: {names}",
+        "missingServices": "After switching to it, these plugins will wait for a service",
         "openFailed": "Could not read {file}",
         "optional": "Optional",
         "permissions": "Permissions {name} asks for",
@@ -42128,6 +42134,8 @@
           "same": "Installed",
           "unavailable": "Not available"
         },
+        "stoppedInstalled": "Already installed. Importing again does not install these twice: {names}",
+        "stoppedTitle": "The import stopped before it was finished",
         "submit": "Import",
         "switchNow": "Switch to it now",
         "title": "Import cogpack",
@@ -42170,7 +42178,10 @@
         "partialTitle": "{name} was applied partly",
         "progress": "{done} of {total} changes",
         "retry": "Retry",
-        "title": "Switching to {name}"
+        "settledDescription": "The plugins that were waiting have started.",
+        "title": "Switching to {name}",
+        "waitingDescription": "These plugins are on and start by themselves once the service they need is available.",
+        "waitingTitle": "{name} is on, but some plugins are waiting"
       },
       "alwaysOn": {
         "add": "Keep always on",
@@ -42238,6 +42249,7 @@
         "global": "Default choice",
         "lastApplied": "Last switched {time}",
         "lastPartial": "The last switch was partial",
+        "lastWaiting": "On, but these plugins are waiting for a service",
         "listAria": "Cogsets",
         "madeDefault": "{name} is now the default cogset",
         "makeDefault": "Make default",
@@ -42265,15 +42277,18 @@
         "dependency-config-failed": "Needs {dependency}, whose settings could not be applied",
         "dependency-cycle": "Its dependencies form a loop: {cycle}",
         "dependency-disabled": "Needs {dependency}, which cannot run on this device",
+        "dependency-failed": "Needs {dependency}, which could not be turned on",
         "dependency-missing": "Needs {dependency}{constraint, select, any {} other { {constraint}}}, which is not installed",
         "dependency-version": "Needs {dependency}{constraint, select, any {} other { {constraint}}}, but {found} is installed",
         "disable-failed": "Could not be turned off",
         "enable-failed": "Could not be turned on",
         "not-installed": "Not installed",
-        "version-mismatch": "Version {installed} is installed; the cogset expects {expected}"
+        "version-mismatch": "Version {installed} is installed; the cogset expects {expected}",
+        "waiting-for-service": "{wait, select, unknown {Waits for a plugin or service it needs} choose {Waits for the service {service}. Several installed plugins can provide it. Turn on one of these: {providers}} behind {Waits for {dependency}, which waits for the service {service}} version {Waits for the service {service}{constraint, select, any {} other { {constraint}}}, but only {found} is available} other {Waits for the service {service}{constraint, select, any {} other { {constraint}}}, which nothing on this device provides now}}"
       },
       "switcher": {
         "aria": "Cogset: {name}. Switch cogset",
+        "deletedMeanwhile": "It was deleted during the switch. {count, plural, =0 {No plugin had changed} =1 {1 change was already made} other {# changes were already made}}.",
         "exportCogpack": "Export {name} as a cogpack…",
         "importCogpack": "Import cogpack…",
         "manage": "Manage cogsets…",
@@ -42293,7 +42308,8 @@
         "switched": "Switched to {name}",
         "triggerLabel": "Cogset",
         "triggerTooltip": "Running Cogset: {name} ({members}). Switch, manage or share",
-        "triggerTooltipNone": "No Cogset applied. Switch, manage or share"
+        "triggerTooltipNone": "No Cogset applied. Switch, manage or share",
+        "waiting": "Waiting for a service"
       }
     },
     "comparison": {

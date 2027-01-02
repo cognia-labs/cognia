@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { CogsetOutcomeList } from "@/components/plugins/cogsets/cogset-outcome-list"
 import { PermissionListCard } from "@/components/plugins/dialogs/plugin-pre-install-dialog"
 import { useWorkspaceRoot } from "@/hooks/plugins/use-workspace-root"
 import { useWasmCapabilityGrant } from "@/hooks/plugins/use-wasm-capability-grant"
@@ -32,12 +33,14 @@ import { shortFingerprint } from "@/lib/plugin/security/signature"
 import { unmetCogpackDependencies } from "@/lib/plugin/cogpack/dependencies"
 import {
   canInstallCogpackMember,
-  disabledByImportedCogset,
   leftOutCogpackMembers,
+  previewImportedCogset,
   selectedCogpackInstalls,
 } from "@/lib/plugin/cogpack/effective-plan"
 import {
   applyCogpackImport,
+  CogpackImportConflictError,
+  CogpackImportIncompleteError,
   planCogpackImport,
   type CogpackImportPlan,
   type CogpackImportProgress,
@@ -61,9 +64,16 @@ export interface CogpackImportDialogProps {
   onSwitch: (cogsetId: string) => void
 }
 
+/** Why an import is back at its review. */
+interface ReviewNotice {
+  conflict?: { reason: CogpackImportConflictError["reason"]; pluginIds: string[] }
+  /** What it had installed by then, by name. */
+  installed: string[]
+}
+
 type Stage =
   | { kind: "planning" }
-  | { kind: "review"; plan: CogpackImportPlan }
+  | { kind: "review"; plan: CogpackImportPlan; notice?: ReviewNotice }
   | {
       kind: "installing"
       plan: CogpackImportPlan
@@ -278,14 +288,68 @@ export function CogpackImportDialog({
         plan.installedPlugins,
         install
       ),
-      turnsOff: disabledByImportedCogset(plan, { mode, useNext, install }),
+      ...previewImportedCogset(plan, { mode, useNext, install }),
     }
   }, [plan, mode, useNext, picked])
+  // A plugin the cogpack brings has no installed name yet.
+  const memberName = (id: string) => {
+    const installedName = pluginName(id)
+    if (installedName !== id) return installedName
+    return plan?.members.find(({ member }) => member.id === id)?.member.name ?? id
+  }
   const importedCogsetId = stage.kind === "result" ? stage.result.cogsetId : null
   const names = useMemo(
     () => (ids: readonly string[]) => ids.map(pluginName).join(", "),
     [pluginName]
   )
+
+  /**
+   * Plan again from what is on this host now, after an import that stopped.
+   * The user's choices stay, except for the plugins that changed since, and
+   * those it installed are not picked again.
+   */
+  const reviewAgain = async (stopped: CogpackImportPlan, error: unknown) => {
+    const incomplete = error instanceof CogpackImportIncompleteError ? error : null
+    const cause = incomplete ? incomplete.cause : error
+    const conflict = cause instanceof CogpackImportConflictError ? cause : undefined
+    const installed = incomplete?.installed ?? []
+    const memberNames = new Map(stopped.members.map(({ member }) => [member.id, member.name]))
+    const packageNames = new Map(stopped.agentPackages.map(({ key, entry }) => [key, entry.name]))
+    const notice: ReviewNotice = {
+      ...(conflict ? { conflict } : {}),
+      installed: [
+        ...installed.map((id) => memberNames.get(id) ?? id),
+        ...(incomplete?.agentPackages ?? []).map((key) => packageNames.get(key) ?? key),
+      ],
+    }
+    if (!conflict && notice.installed.length === 0) {
+      setStage({ kind: "review", plan: stopped })
+      return
+    }
+    try {
+      const plan = await planCogpackImport(stopped.inspected, undefined, {
+        workspaceRoot: plannedRoot,
+      })
+      setPicked(
+        (now) =>
+          new Map([
+            ...[...now].filter(([id]) => !conflict?.pluginIds.includes(id)),
+            // Installed once already: only the user's own tick installs it again.
+            ...installed.map((id): [string, boolean] => [id, false]),
+          ])
+      )
+      setUseNext((now) => new Set([...now].filter((id) => !conflict?.pluginIds.includes(id))))
+      if (!plan.update) setMode("new")
+      setStage({ kind: "review", plan, notice })
+    } catch (failure) {
+      setStage({
+        kind: "error",
+        fileName: file?.name ?? "",
+        code: packageFormatErrorCode(failure) ?? "unknown",
+        message: failure instanceof Error ? failure.message : String(failure),
+      })
+    }
+  }
 
   const submit = async () => {
     if (stage.kind !== "review" || !effective) return
@@ -347,12 +411,15 @@ export function CogpackImportDialog({
       else toast.success(t("done", { name }))
       setStage({ kind: "result", plan: current, result })
     } catch (error) {
+      const cause = error instanceof CogpackImportIncompleteError ? error.cause : error
       if (error instanceof PluginInstallCancelledError) toast.info(t("cancelled"))
+      else if (cause instanceof CogpackImportConflictError)
+        toast.warning(t(`conflict.${cause.reason}`))
       else
         toast.error(t("failed"), {
           description: error instanceof Error ? error.message : String(error),
         })
-      setStage({ kind: "review", plan: current })
+      await reviewAgain(current, error)
     }
   }
 
@@ -483,6 +550,28 @@ export function CogpackImportDialog({
 
             {stage.kind === "review" && plan && manifest && effective && (
               <>
+                {stage.notice && (
+                  <Alert data-testid="cogpack-import-notice">
+                    <ShieldAlertIcon className="size-4" />
+                    <AlertTitle>
+                      {stage.notice.conflict
+                        ? t(`conflict.${stage.notice.conflict.reason}`)
+                        : t("stoppedTitle")}
+                    </AlertTitle>
+                    <AlertDescription>
+                      {stage.notice.conflict && stage.notice.conflict.pluginIds.length > 0 && (
+                        <span className="block break-words">
+                          {t("conflict.plugins", { names: names(stage.notice.conflict.pluginIds) })}
+                        </span>
+                      )}
+                      {stage.notice.installed.length > 0 && (
+                        <span className="block break-words">
+                          {t("stoppedInstalled", { names: stage.notice.installed.join(", ") })}
+                        </span>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
                 <TrustBanner plan={plan} />
                 {plan.trust.trust === "signed-unknown" && !plan.trust.refusedBy && (
                   <label className="flex items-center gap-2 text-sm">
@@ -746,6 +835,12 @@ export function CogpackImportDialog({
                         </li>
                       ))}
                     </ul>
+                  </div>
+                )}
+                {effective.waiting.length > 0 && (
+                  <div className="space-y-1 text-sm" data-testid="cogpack-import-services">
+                    <h3 className="font-medium">{t("missingServices")}</h3>
+                    <CogsetOutcomeList outcomes={effective.waiting} pluginName={memberName} />
                   </div>
                 )}
                 {effective.turnsOff.length > 0 && (

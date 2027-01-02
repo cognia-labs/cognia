@@ -4,12 +4,15 @@
  * The review offers two choices that both move a member's version: installing
  * the cogpack's copy, and, when an earlier import is updated, taking the new
  * version over a local edit. What installs, what the cogset pins and what
- * switching to it turns off all follow from the pair, so they are worked out
- * here, once, for the review and for the import itself.
+ * switching to it does all follow from the pair, so they are worked out here,
+ * once, for the review and for the import itself.
  */
 
 import { planCogsetActivation } from "@/lib/plugin/cogset/plan"
-import type { CogsetMember } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
+import type {
+  CogsetMember,
+  CogsetPluginOutcome,
+} from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 import type { CogpackImportChoices, CogpackImportMemberPlan, CogpackImportPlan } from "./import"
 import { cogsetMemberFromCogpack, mergeCogpackUpdate, type CogpackUpdateEntry } from "./update-diff"
@@ -107,12 +110,22 @@ export function importedCogsetMembers(
   })
 }
 
+export interface ImportedCogsetPreview {
+  /** The enabled plugins switching turns off. */
+  turnsOff: string[]
+  /** Plugins it turns on that would wait for a service nothing here provides. */
+  waiting: CogsetPluginOutcome[]
+}
+
 /**
- * The enabled plugins that switching to the imported cogset turns off, planned
- * from the members, versions and manifests the import leaves installed.
+ * What switching to the imported cogset does, planned from the members,
+ * versions and manifests the import leaves installed.
  */
-export function disabledByImportedCogset(plan: ReviewedPlan, selection: Selection): string[] {
-  if (!plan.activation) return []
+export function previewImportedCogset(
+  plan: ReviewedPlan,
+  selection: Selection
+): ImportedCogsetPreview {
+  if (!plan.activation) return { turnsOff: [], waiting: [] }
   const installed = new Map(plan.activation.installed.map((plugin) => [plugin.id, plugin]))
   for (const { member, manifest } of plan.members) {
     if (!selection.install.has(member.id)) continue
@@ -126,10 +139,15 @@ export function disabledByImportedCogset(plan: ReviewedPlan, selection: Selectio
       ...(now?.config ? { config: now.config } : {}),
     })
   }
-  return planCogsetActivation({
+  const { disable, problems } = planCogsetActivation({
     members: importedCogsetMembers(plan, selection),
     alwaysOn: plan.activation.alwaysOn,
     installed: [...installed.values()],
     isBlocked: plan.activation.isBlocked,
-  }).disable
+    services: plan.activation.services,
+  })
+  return {
+    turnsOff: disable,
+    waiting: problems.filter((problem) => problem.reason === "waiting-for-service"),
+  }
 }

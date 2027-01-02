@@ -130,7 +130,9 @@ Every install path writes it through `recordInstallOrigin`:
 - cogpack imports, which add the cogpack's id, version and fingerprint.
 
 Recording an origin never causes an install to fail. A plugin without an
-origin record exports as embedded. On a
+origin record exports as embedded. A new origin also replaces what the plugin
+row says about its source, so a plugin installed from another place is not
+checked for updates at the repository it came from before. On a
 mirrored client the install runs on the host, so the record is sent there
 (`plugin_install_origin_record`). A record that did not come from an install on
 this host, whether forwarded by a paired client or restored from a backup, is
@@ -149,8 +151,9 @@ the path every manual toggle takes, never a write to the column.
 
 Switching is **exclusive**:
 
-- The target set is the cogset's members ∪ the always-on set ∪ the required
-  dependency closure of both, planned up front by `lib/plugin/cogset/plan.ts`.
+- The target set is the cogset's members ∪ the always-on set ∪ what both
+  require: package dependencies, and one provider for each required service the
+  host does not provide itself. `lib/plugin/cogset/plan.ts` plans it up front.
 - Plugins outside the target set are disabled, dependents first. Nothing is
   uninstalled.
 - Before anything changes, the outgoing cogset's members' current non-secret
@@ -164,12 +167,16 @@ Switching is **exclusive**:
   manager left it and marks the cogset "partial"; nothing that switched
   successfully is rolled back, and Retry re-runs the reconciliation. A missing
   optional member does not make a cogset partial.
-- Activations are serialized.
+- A plugin that is on but waits for a service is recorded as waiting, not as
+  applied. A plugin whose dependency failed to start is not attempted.
+- Activations are serialized. Within one, plugins that do not rely on each
+  other go a few at a time.
 
 While a cogset is applied, manual enables, disables and settings edits write
 through to it (`write-through.ts`, driven by a plugin-intent event that
 `setPluginIntent` now emits and a host-wide config-change subscription). The
-reconciliation's own changes are ignored. On first run the host creates a
+reconciliation's own changes are ignored, and an edit made while one runs is
+still recorded. On first run the host creates a
 **Default** cogset from what is enabled, so turning the feature on changes
 nothing visible.
 
@@ -219,7 +226,7 @@ cogset now: upstream changes apply, and where the user changed a member locally
 their version wins unless they pick the new one, per plugin. Deleting a cogset
 also deletes the import records that point at it, so a later import starts a
 new cogset instead of updating a missing one. It never uninstalls; it offers to uninstall the plugins no other cogset or the
-always-on set uses.
+always-on set uses, directly, as a dependency or for a service.
 
 ### 6. Cogpacks are signed by default; unsigned ones import with a warning
 

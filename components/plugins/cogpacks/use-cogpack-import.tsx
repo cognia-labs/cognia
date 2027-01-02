@@ -27,7 +27,11 @@ export function useCogpackImport(): CogpackImportController {
   const displayName = useCogsetDisplayName()
   const { byId } = useInstalledPluginSummaries()
   const pluginName = useCallback((pluginId: string) => byId.get(pluginId)?.name ?? pluginId, [byId])
-  const switcher = useCogsetSwitch({ displayName, pluginName })
+  const isWaiting = useCallback(
+    (pluginId: string) => byId.get(pluginId)?.row.lifecycle?.actual === "waiting",
+    [byId]
+  )
+  const switcher = useCogsetSwitch({ displayName, pluginName, isWaiting })
   const [file, setFile] = useState<CogpackImportFile | null>(null)
 
   const pick = useCallback(() => {

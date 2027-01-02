@@ -56,21 +56,57 @@ describe("CogsetOutcomeList", () => {
     expect(screen.getByText("name:pdf")).toBeTruthy()
     expect(
       screen.getByText(
-        'reason.version-mismatch:{"installed":"1.0.0","expected":"2.0.0","dependency":"","constraint":"any","found":"","cycle":""}'
+        'reason.version-mismatch:{"installed":"1.0.0","expected":"2.0.0","dependency":"","constraint":"any","found":"","cycle":"","wait":"unknown","service":"","providers":""}'
       )
     ).toBeTruthy()
     expect(
       screen.getByText(
-        'reason.dependency-missing:{"installed":"","expected":"","dependency":"name:docs","constraint":"^1","found":"","cycle":""}'
+        'reason.dependency-missing:{"installed":"","expected":"","dependency":"name:docs","constraint":"^1","found":"","cycle":"","wait":"unknown","service":"","providers":""}'
       )
     ).toBeTruthy()
     expect(
       screen.getByText(
-        'reason.dependency-cycle:{"installed":"","expected":"","dependency":"","constraint":"any","found":"","cycle":"name:loop → name:back"}'
+        'reason.dependency-cycle:{"installed":"","expected":"","dependency":"","constraint":"any","found":"","cycle":"name:loop → name:back","wait":"unknown","service":"","providers":""}'
       )
     ).toBeTruthy()
     expect(screen.getByText("activate() threw")).toBeTruthy()
     expect(screen.getByText("activation.optional")).toBeTruthy()
+  })
+
+  it("shows a wait for a service apart from a failure, worded by what can be done (C02)", () => {
+    const wait = (pluginId: string, extra: object) => ({
+      pluginId,
+      action: "enable" as const,
+      ok: false,
+      reason: "waiting-for-service" as const,
+      ...extra,
+    })
+    const { container } = render(
+      <CogsetOutcomeList
+        pluginName={(id) => `name:${id}`}
+        outcomes={[
+          wait("none", { serviceId: "auth", dependencyConstraint: "^1" }),
+          wait("version", { serviceId: "auth", dependencyConstraint: "^1", dependencyFound: "2.0.0" }),
+          wait("choose", { serviceId: "auth", serviceProviders: ["a", "b"] }),
+          wait("behind", { serviceId: "auth", dependencyId: "none" }),
+          wait("unknown", {}),
+        ]}
+      />
+    )
+    const texts = screen.getAllByText(/^reason\.waiting-for-service/).map((node) => {
+      const args = node.textContent!.slice("reason.waiting-for-service:".length)
+      const { wait: kind, service, providers, dependency, constraint, found } = JSON.parse(args)
+      return [kind, service, providers, dependency, constraint, found]
+    })
+    expect(texts).toEqual([
+      ["none", "auth", "", "", "^1", ""],
+      ["version", "auth", "", "", "^1", "2.0.0"],
+      ["choose", "auth", "name:a, name:b", "", "any", ""],
+      ["behind", "auth", "", "name:none", "any", ""],
+      ["unknown", "", "", "", "any", ""],
+    ])
+    expect(container.querySelectorAll("svg.lucide-hourglass")).toHaveLength(5)
+    expect(container.querySelector("svg.lucide-circle-alert")).toBeNull()
   })
 
   it("renders nothing without problems", () => {

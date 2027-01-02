@@ -31,6 +31,7 @@ import {
   setGlobalCogset,
   setPluginAlwaysOn,
 } from "@/lib/plugin/cogset/actions"
+import { currentResult } from "@/lib/plugin/cogset/outcomes"
 import { cn } from "@/lib/utils"
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
@@ -43,6 +44,8 @@ export interface CogsetManagerDialogProps {
   displayName: (cogset: Pick<CogsetRow, "name" | "source">) => string
   pluginName: (pluginId: string) => string
   isInstalled: (pluginId: string) => boolean
+  /** Whether a plugin that is on waits for a service right now. */
+  isWaiting: (pluginId: string) => boolean
   onSwitch: (cogset: CogsetRow) => void
   onRetry: () => void
   onCreate: () => void
@@ -62,6 +65,9 @@ export function CogsetManagerDialog(props: CogsetManagerDialogProps) {
     view.effective?.cogset ??
     view.cogsets[0]
   const editable = !view.mirrored
+  const lastResult = selected?.lastApplied
+    ? currentResult(selected.lastApplied, props.isWaiting)
+    : null
 
   const guard = async (work: () => Promise<unknown>) => {
     try {
@@ -233,22 +239,23 @@ export function CogsetManagerDialog(props: CogsetManagerDialogProps) {
                 )}
               </div>
 
-              {selected.lastApplied && (
+              {selected.lastApplied && lastResult && (
                 <div className="space-y-2 text-sm">
                   <p className="text-muted-foreground">
-                    {selected.lastApplied.status === "partial"
+                    {lastResult.status === "partial"
                       ? t("lastPartial")
-                      : t("lastApplied", {
-                          time: ago(new Date(selected.lastApplied.at)),
-                        })}
+                      : lastResult.status === "waiting"
+                        ? t("lastWaiting")
+                        : t("lastApplied", {
+                            time: ago(new Date(selected.lastApplied.at)),
+                          })}
                   </p>
-                  {selected.lastApplied.status === "partial" && (
+                  {lastResult.status !== "applied" && (
                     <>
-                      <CogsetOutcomeList
-                        outcomes={selected.lastApplied.outcomes}
-                        pluginName={pluginName}
-                      />
-                      {editable && view.applied?.id === selected.id && (
+                      <CogsetOutcomeList outcomes={lastResult.outcomes} pluginName={pluginName} />
+                      {lastResult.status === "partial" &&
+                        editable &&
+                        view.applied?.id === selected.id && (
                         <Button size="sm" variant="outline" onClick={props.onRetry}>
                           <RefreshCcwIcon className="mr-1.5 size-3.5" />
                           {t("retry")}

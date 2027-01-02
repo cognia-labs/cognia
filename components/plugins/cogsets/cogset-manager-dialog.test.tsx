@@ -87,6 +87,7 @@ function props(overrides: Partial<CogsetManagerDialogProps> = {}, view: Partial<
     displayName: (c) => c.name,
     pluginName: (id) => `n:${id}`,
     isInstalled: (id) => id !== "gone",
+    isWaiting: () => false,
     onSwitch: jest.fn(),
     onRetry: jest.fn(),
     onCreate: jest.fn(),
@@ -111,6 +112,29 @@ describe("CogsetManagerDialog", () => {
     expect(screen.getByText("lastPartial")).toBeTruthy()
     fireEvent.click(screen.getByText("retry"))
     expect(screen.queryByTestId("cogset-manager-switch")).toBeNull()
+  })
+
+  it("lists the plugins that wait for a service, until they start (C02)", () => {
+    const waiting: CogsetRow = {
+      ...writing,
+      lastApplied: {
+        status: "partial",
+        at: 1,
+        outcomes: [
+          { pluginId: "pdf", action: "enable", ok: false, reason: "waiting-for-service", serviceId: "s" },
+        ],
+      },
+    }
+    const view = { cogsets: [waiting], applied: waiting, effective: null }
+    const { rerender } = render(
+      <CogsetManagerDialog {...props({ isWaiting: (id) => id === "pdf" }, view)} />
+    )
+    expect(screen.getByText("lastWaiting")).toBeTruthy()
+    expect(screen.getByTestId("cogset-outcome-list").textContent).toContain("n:pdf")
+    expect(screen.queryByText("retry")).toBeNull()
+    rerender(<CogsetManagerDialog {...props({}, view)} />)
+    expect(screen.getByText(/^lastApplied/)).toBeTruthy()
+    expect(screen.queryByTestId("cogset-outcome-list")).toBeNull()
   })
 
   it("switches, edits, exports, deletes and makes another cogset the default", async () => {

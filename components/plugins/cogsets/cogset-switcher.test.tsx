@@ -50,10 +50,20 @@ const dev: CogsetRow = {
   updatedAt: 1,
 }
 let view: CogsetsView
+let lifecycles: Record<string, string> = {}
 jest.mock("@/hooks/plugins/use-cogsets", () => ({
   useCogsets: () => view,
   useCogsetDisplayName: () => (c: { name: string }) => c.name,
-  useInstalledPluginSummaries: () => ({ plugins: [], byId: new Map(), loading: false }),
+  useInstalledPluginSummaries: () => ({
+    plugins: [],
+    byId: new Map(
+      Object.entries(lifecycles).map(([id, actual]) => [
+        id,
+        { name: id, row: { lifecycle: { actual } } },
+      ])
+    ),
+    loading: false,
+  }),
 }))
 
 import { fireEvent, render as rtlRender, screen } from "@testing-library/react"
@@ -71,6 +81,7 @@ function open() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  lifecycles = {}
   view = {
     cogsets: [dev, writing],
     state: { id: "host", alwaysOn: [], appliedCogsetId: "d", globalCogsetId: "d", updatedAt: 1 },
@@ -90,6 +101,29 @@ describe("CogsetSwitcher", () => {
     expect(trigger.textContent).toContain("Dev")
     expect(trigger.textContent).toContain("partial")
     expect(trigger.getAttribute("aria-label")).toBe('aria:{"name":"Dev"}')
+  })
+
+  it("marks a cogset whose plugins wait for a service until they start (C02)", () => {
+    const waiting: CogsetRow = {
+      ...dev,
+      lastApplied: {
+        status: "partial",
+        at: 1,
+        outcomes: [
+          { pluginId: "m", action: "enable", ok: false, reason: "waiting-for-service", serviceId: "s" },
+        ],
+      },
+    }
+    view = { ...view, applied: waiting, effective: { cogset: waiting, source: "global" } }
+    lifecycles = { m: "waiting" }
+    const { rerender } = render(<CogsetSwitcher />)
+    const badges = () => screen.getByTestId("cogset-switcher").textContent
+    expect(badges()).toContain("waiting")
+    expect(badges()).not.toContain("partial")
+    lifecycles = { m: "active" }
+    rerender(<CogsetSwitcher />)
+    expect(badges()).not.toContain("waiting")
+    expect(badges()).not.toContain("partial")
   })
 
   it("shows how many plugins the running cogset holds and draws a menu chevron", () => {

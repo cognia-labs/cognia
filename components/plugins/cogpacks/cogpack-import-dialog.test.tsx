@@ -24,6 +24,7 @@ jest.mock("@/hooks/plugins/use-workspace-root", () => ({
 const planCogpackImport = jest.fn()
 const applyCogpackImport = jest.fn()
 jest.mock("@/lib/plugin/cogpack/import", () => ({
+  ...jest.requireActual("@/lib/plugin/cogpack/import"),
   planCogpackImport: (...a: unknown[]) => planCogpackImport(...a),
   applyCogpackImport: (...a: unknown[]) => applyCogpackImport(...a),
 }))
@@ -37,6 +38,11 @@ jest.mock("@/lib/plugin/python/prepare-prompt-requests", () => ({
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import {
+  CogpackImportConflictError,
+  CogpackImportIncompleteError,
+} from "@/lib/plugin/cogpack/import"
+import { PluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 
 import { CogpackImportDialog } from "./cogpack-import-dialog"
@@ -103,6 +109,7 @@ function plan(overrides: Record<string, unknown> = {}) {
       ],
       alwaysOn: [],
       isBlocked: () => false,
+      services: new PluginServiceRegistry(),
     },
     ...overrides,
   }
@@ -357,7 +364,8 @@ describe("CogpackImportDialog", () => {
         onSwitch={jest.fn()}
       />
     )
-    fireEvent.click(await screen.findByTestId("cogpack-import-submit"))
+    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("cogpack-import-submit"))
     const { signal, onProgress } = applyCogpackImport.mock.calls[0][2] as {
       signal: AbortSignal
       onProgress: (progress: { done: number; total: number }) => void
@@ -421,7 +429,7 @@ describe("CogpackImportDialog", () => {
         onSwitch={jest.fn()}
       />
     )
-    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeEnabled())
     fireEvent.click(screen.getByTestId("cogpack-import-submit"))
     const section = await screen.findByTestId("cogpack-import-unapplied-secrets")
     expect(section.textContent).toContain("n:gh: token")
@@ -743,6 +751,7 @@ describe("CogpackImportDialog", () => {
             })),
             alwaysOn: [],
             isBlocked: () => false,
+            services: new PluginServiceRegistry(),
           },
           update: {
             cogset: { id: "c1", name: "My writer" },
@@ -829,6 +838,105 @@ describe("CogpackImportDialog", () => {
     })
   })
 
+  it("names the service a plugin will wait for before anything installs (C01)", async () => {
+    const base = plan()
+    planCogpackImport.mockResolvedValue({
+      ...base,
+      members: [
+        { ...base.members[0], manifest: { id: "gh", requiresServices: { "auth.gh": "^1.0.0" } } },
+      ],
+    })
+    render(
+      <CogpackImportDialog
+        file={file}
+        onOpenChange={jest.fn()}
+        pluginName={(id) => id}
+        onSwitch={jest.fn()}
+      />
+    )
+    const section = await screen.findByTestId("cogpack-import-services")
+    expect(section.textContent).toContain("missingServices")
+    // The name the cogpack gives it: nothing installed is called that yet.
+    expect(section.textContent).toContain("GH")
+    expect(section.textContent).toContain('"service":"auth.gh"')
+    // The installed 1.0.0 needs no service.
+    fireEvent.click(screen.getByLabelText('installPinned:{"version":"2.0.0"}'))
+    expect(screen.queryByTestId("cogpack-import-services")).toBeNull()
+  })
+
+  describe("an import that stopped (C03, C04, C05)", () => {
+    const update = {
+      cogset: { id: "c1", name: "My writer" },
+      install: {},
+      entries: [{ pluginId: "gh", change: "repinned", next: { id: "gh", version: "2.0.0" } }],
+    }
+    const stop = async (error: unknown, next: unknown) => {
+      planCogpackImport.mockResolvedValueOnce(plan({ update })).mockResolvedValueOnce(next)
+      applyCogpackImport.mockRejectedValueOnce(error)
+      render(
+        <CogpackImportDialog
+          file={file}
+          onOpenChange={jest.fn()}
+          pluginName={(id) => `n:${id}`}
+          onSwitch={jest.fn()}
+        />
+      )
+      fireEvent.change(await screen.findByLabelText("token"), { target: { value: "s3cret" } })
+      fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+      return screen.findByTestId("cogpack-import-notice")
+    }
+
+    it("shows the new differences when the cogset changed, and imports nothing by itself", async () => {
+      const notice = await stop(
+        new CogpackImportConflictError("changed", ["gh"]),
+        plan({
+          update: {
+            ...update,
+            entries: [
+              {
+                ...update.entries[0],
+                current: { pluginId: "gh", config: { mine: 1 } },
+                localEdited: true,
+              },
+            ],
+          },
+        })
+      )
+      expect(notice.textContent).toContain("conflict.changed")
+      expect(notice.textContent).toContain('conflict.plugins:{"names":"n:gh"}')
+      expect(notice.textContent).not.toContain("stoppedInstalled")
+      expect(toast.warning).toHaveBeenCalledWith("conflict.changed")
+      expect(planCogpackImport).toHaveBeenCalledTimes(2)
+      expect(applyCogpackImport).toHaveBeenCalledTimes(1)
+      // The user's own version is the choice offered, and not replaced unasked.
+      expect(screen.getByRole("checkbox", { name: /useNext/ })).not.toBeChecked()
+      expect(screen.getByLabelText('installPinned:{"version":"2.0.0"}')).not.toBeChecked()
+      expect(screen.getByLabelText("token")).toHaveValue("s3cret")
+    })
+
+    it("offers a new cogset when the one it updates was deleted", async () => {
+      const notice = await stop(new CogpackImportConflictError("deleted"), plan())
+      expect(notice.textContent).toContain("conflict.deleted")
+      expect(screen.queryByTestId("cogpack-import-update")).toBeNull()
+      applyCogpackImport.mockRejectedValueOnce(new Error("stop here"))
+      fireEvent.click(screen.getByTestId("cogpack-import-submit"))
+      await waitFor(() => expect(applyCogpackImport).toHaveBeenCalledTimes(2))
+      expect(applyCogpackImport.mock.calls[1][1].mode).toBe("new")
+    })
+
+    it("names what is installed already and does not pick it again", async () => {
+      const notice = await stop(
+        new CogpackImportIncompleteError(["gh"], [], new Error("quota")),
+        // Discovery has not listed it yet, so the plan would install it again.
+        plan({ update })
+      )
+      expect(notice.textContent).toContain("stoppedTitle")
+      expect(notice.textContent).toContain('stoppedInstalled:{"names":"GH"}')
+      expect(toast.error).toHaveBeenCalledWith("failed", { description: "quota" })
+      expect(screen.getByLabelText('installPinned:{"version":"2.0.0"}')).not.toBeChecked()
+    })
+  })
+
   it("shows why a file could not be read, and toasts a failed import", async () => {
     planCogpackImport.mockRejectedValueOnce(new Error("Cogpack manifest is missing"))
     const { unmount } = render(
@@ -854,7 +962,7 @@ describe("CogpackImportDialog", () => {
         onSwitch={jest.fn()}
       />
     )
-    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId("cogpack-import-submit")).toBeEnabled())
     fireEvent.click(screen.getByTestId("cogpack-import-submit"))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("failed", { description: "boom" }))
     expect(screen.getByTestId("cogpack-import-submit")).toBeTruthy()

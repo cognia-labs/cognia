@@ -15896,7 +15896,9 @@ describe("PluginManager", () => {
           members = patch.members as typeof members
         },
         getPluginManifest: async () => undefined,
-        isReconciling: () => false,
+        cogsetDuringSwitch: () => null,
+        isUnrecordedConfigWrite: () => false,
+        transaction: (work) => work(),
       })
       const changes: unknown[] = []
       const off = subscribePluginIntentChanges((change) => changes.push(change))
@@ -15988,7 +15990,9 @@ describe("PluginManager", () => {
           updateState,
           updateCogset,
           getPluginManifest: async () => undefined,
-          isReconciling: () => false,
+          cogsetDuringSwitch: () => null,
+          isUnrecordedConfigWrite: () => false,
+          transaction: (work) => work(),
         })
         const plugins: Record<string, Plugin> = {
           leaf: mkPlugin("leaf", "enabled", { dependencies: { middle: "*" } }),

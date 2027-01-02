@@ -1,5 +1,6 @@
 import type { CogsetAppliedState } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
+  cogsetTransaction,
   createCogset,
   deleteCogset,
   getCogset,
@@ -10,6 +11,7 @@ import {
   updateCogsetState,
   withConfigNotApplied,
 } from "./plugin-cogsets"
+import { putCogpackInstall } from "./cogpack-installs"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -101,6 +103,31 @@ describe("cogsets", () => {
     expect((await getDb().cogpackInstalls.toArray()).map((row) => row.id)).toEqual(["i2"])
     const tombstones = await getDb().syncTombstones.where("table").equals("pluginCogsets").toArray()
     expect(tombstones.map((row) => row.id)).toEqual([doomed.id])
+  })
+})
+
+describe("cogsetTransaction", () => {
+  it("keeps every write in it or none", async () => {
+    const install = { id: "i9", cogpackId: "pack", installedAt: 1 } as never
+    await expect(
+      cogsetTransaction(async () => {
+        const row = await createCogset({ name: "Half", members: [], source: { kind: "manual" } })
+        await updateCogsetState({ appliedCogsetId: row.id })
+        await putCogpackInstall(install)
+        throw new Error("stop")
+      })
+    ).rejects.toThrow("stop")
+    expect(await listCogsets()).toEqual([])
+    expect(await getCogsetState()).not.toHaveProperty("appliedCogsetId")
+    expect(await getDb().cogpackInstalls.toArray()).toEqual([])
+
+    const kept = await cogsetTransaction(async () => {
+      const row = await createCogset({ name: "Whole", members: [], source: { kind: "manual" } })
+      await putCogpackInstall({ ...(install as object), cogsetId: row.id } as never)
+      return row.id
+    })
+    expect((await getCogset(kept))?.name).toBe("Whole")
+    expect(await getDb().cogpackInstalls.count()).toBe(1)
   })
 })
 

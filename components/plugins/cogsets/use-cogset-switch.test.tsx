@@ -28,6 +28,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import { CogsetDeletedError } from "@/lib/plugin/cogset/reconcile"
+
 import { useCogsetSwitch, type CogsetSwitchController } from "./use-cogset-switch"
 
 const cogset: CogsetRow = {
@@ -40,8 +42,12 @@ const cogset: CogsetRow = {
 }
 
 const holder: { current?: CogsetSwitchController } = {}
-function Harness() {
-  const controller = useCogsetSwitch({ displayName: (c) => c.name, pluginName: (id) => `n:${id}` })
+function Harness({ waiting = [] }: { waiting?: string[] }) {
+  const controller = useCogsetSwitch({
+    displayName: (c) => c.name,
+    pluginName: (id) => `n:${id}`,
+    isWaiting: (id) => waiting.includes(id),
+  })
   useEffect(() => {
     holder.current = controller
   })
@@ -112,6 +118,58 @@ describe("useCogsetSwitch", () => {
     fireEvent.click(screen.getByTestId("cogset-retry"))
     await waitFor(() =>
       expect(toastSuccess).toHaveBeenCalledWith('switcher.switched:{"name":"Writing"}')
+    )
+  })
+
+  it("does not call a switch done while a plugin waits, and follows the service (C02)", async () => {
+    switchCogset.mockResolvedValueOnce({
+      queued: false,
+      result: {
+        cogsetId: "w",
+        plan: {},
+        applied: {
+          status: "partial",
+          at: 1,
+          outcomes: [
+            {
+              pluginId: "meetings",
+              action: "enable",
+              ok: false,
+              reason: "waiting-for-service",
+              serviceId: "auth.feishu",
+            },
+          ],
+        },
+      },
+    })
+    const { rerender } = render(<Harness waiting={["meetings"]} />)
+    act(() => holder.current!.request(cogset))
+    await waitFor(() =>
+      expect(screen.getByText('activation.waitingTitle:{"name":"Writing"}')).toBeTruthy()
+    )
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(screen.getByText("n:meetings")).toBeTruthy()
+    // It starts by itself; there is nothing to retry.
+    expect(screen.queryByTestId("cogset-retry")).toBeNull()
+    rerender(<Harness />)
+    expect(screen.getByText('switcher.switched:{"name":"Writing"}')).toBeTruthy()
+    expect(screen.queryByText("n:meetings")).toBeNull()
+  })
+
+  it("says what a switch had changed when its cogset was deleted (C04)", async () => {
+    switchCogset.mockRejectedValueOnce(
+      new CogsetDeletedError("w", [
+        { pluginId: "a", action: "disable", ok: true },
+        { pluginId: "b", action: "keep", ok: true },
+        { pluginId: "c", action: "enable", ok: false, reason: "enable-failed" },
+      ])
+    )
+    render(<Harness />)
+    act(() => holder.current!.request(cogset))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith('switcher.switchFailed:{"name":"Writing"}', {
+        description: 'switcher.deletedMeanwhile:{"count":1}',
+      })
     )
   })
 

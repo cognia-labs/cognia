@@ -126,6 +126,7 @@
     "dependency": "{plugin} needs {dependency} {constraint}",
     "dependencyVersion": "{plugin} needs {dependency} {constraint}, but {installed} is installed",
     "dependencyPinned": "{plugin} needs {dependency} {constraint}, but the cogpack installs {version}",
+    "missingServices": "After switching to it, these plugins will wait for a service",
     "disabledOnActivation": "Switching to it turns off: {names}",
     "submit": "Import",
     "cancel": "Cancel",
@@ -138,6 +139,13 @@
     "doneWithMissing": "{name} was imported without {count, plural, =1 {1 plugin} other {# plugins}}",
     "doneWithUnappliedSecrets": "Imported {name}. Some secrets were not saved.",
     "failed": "Could not import the cogpack",
+    "conflict": {
+      "changed": "The cogset changed after this review. Check it again before importing.",
+      "deleted": "The cogset this import would update was deleted. You can import it as a new cogset.",
+      "plugins": "Changed since the review: {names}"
+    },
+    "stoppedTitle": "The import stopped before it was finished",
+    "stoppedInstalled": "Already installed. Importing again does not install these twice: {names}",
     "switchNow": "Switch to it now",
     "close": "Close",
     "resultTitle": "{name} is imported",

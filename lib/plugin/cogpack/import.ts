@@ -11,10 +11,19 @@
  * turns off) is `effective-plan.ts`, which the import below follows too.
  *
  * `applyCogpackImport` installs what the user approved through the existing
- * per-source installers, writes the secrets the user typed, and creates (or
- * updates) the cogset. It never activates: switching is offered separately.
- * A member that could not be installed stays in the cogset and is listed as
- * missing, so the cogset is never quietly smaller than the cogpack.
+ * per-source installers, writes the secrets the user typed, and as its last
+ * step records the import: the cogset it creates (or updates) and the install
+ * record, together or not at all. It never activates: switching is offered
+ * separately. A member that could not be installed stays in the cogset and is
+ * listed as missing, so the cogset is never quietly smaller than the cogpack.
+ *
+ * Installed plugins cannot be rolled back. An import that stops after some
+ * were installed throws {@link CogpackImportIncompleteError}, which names them;
+ * a new plan finds them installed, so importing again does not repeat them. An
+ * update is checked against the cogset as it is now, before anything installs
+ * and again in the change that records it: a plugin of the cogpack changed
+ * since the review, or a deleted cogset, is a
+ * {@link CogpackImportConflictError}, never overwritten.
  *
  * A cogpack that carries only agent packages creates no cogset (ADR-0271 §9):
  * switching to an empty cogset would turn every plugin off. Its install record
@@ -44,6 +53,8 @@ import {
 } from "@/lib/pi-packages/mutate"
 import { piPackageSourceString } from "@/lib/pi-packages/types"
 import { detectOsFamily } from "@/lib/platform/os"
+import { writeConfigUnrecorded } from "@/lib/plugin/cogset/config-writes"
+import { installedPluginView, type HostPlanContext } from "@/lib/plugin/cogset/host-plan"
 import type { InstalledPluginView } from "@/lib/plugin/cogset/plan"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import { listSecretConfigFields } from "@/lib/plugin/core/config-secrets"
@@ -91,7 +102,7 @@ import type { InspectedCogpack } from "./package"
 import type { EmbeddedPluginInstall, EmbeddedPluginOutcome } from "./plugin-tree"
 import type { CogpackUnavailableReason, MemberResolution, StagedWasmReview } from "./resolvers"
 import type { CogpackTrustResult } from "./trust"
-import { diffCogpackUpdate, type CogpackUpdateEntry } from "./update-diff"
+import { diffCogpackUpdate, sameJson, type CogpackUpdateEntry } from "./update-diff"
 
 /**
  * - `same`: the pinned revision is installed.
@@ -171,14 +182,10 @@ export interface CogpackImportPlan {
   missingDependencies: CogpackMissingDependency[]
   /**
    * @internal This host's side of the activation preview
-   * (`disabledByImportedCogset`). Absent for an agent-only cogpack, which
+   * (`previewImportedCogset`). Absent for an agent-only cogpack, which
    * creates no cogset.
    */
-  activation?: {
-    installed: InstalledPluginView[]
-    alwaysOn: string[]
-    isBlocked: (plugin: InstalledPluginView) => boolean
-  }
+  activation?: HostPlanContext & { installed: InstalledPluginView[]; alwaysOn: string[] }
   /**
    * Present when this cogpack was imported before and its cogset still exists.
    * Never for an agent-only cogpack: it has no members to update a cogset with.
@@ -208,7 +215,8 @@ export interface CogpackImportPlanDeps {
    */
   installedRevision: (member: CogpackMember, row: PluginRow) => Promise<InstalledRevision | null>
   getState: () => Promise<CogsetStateRow>
-  isBlocked: (plugin: InstalledPluginView) => boolean
+  isBlocked: HostPlanContext["isBlocked"]
+  services: HostPlanContext["services"]
   detectConflicts: (
     pluginId: string,
     manifest: PluginManifest
@@ -262,9 +270,8 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     cogsets,
     installFlow,
     { findProgramGaps },
-    { collectPluginRuntimeProfileDiagnostics },
-    { currentRuntimeProfile },
     { listCogpackInstallsFor },
+    { hostPlanContext },
   ] = await Promise.all([
     import("./package"),
     import("./trust"),
@@ -273,22 +280,17 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     import("@/lib/db/plugin-cogsets"),
     import("@/lib/plugin/marketplace/install-flow"),
     import("@/lib/plugin/cli-tools/binary-status"),
-    import("@/lib/plugin/core/runtime-compatibility"),
-    import("@/lib/plugin/character-pack/platform-availability"),
     import("@/lib/db/cogpack-installs"),
+    import("@/lib/plugin/cogset/host-plan"),
   ])
-  const profile = currentRuntimeProfile()
   return {
+    ...(await hostPlanContext()),
     inspect: inspectCogpack,
     resolveTrust: (signature) => resolveCogpackTrust(signature),
     resolveMember: resolveCogpackMember,
     listInstalled: listPlugins,
     installedRevision: readInstalledRevision,
     getState: cogsets.getCogsetState,
-    isBlocked: (plugin) =>
-      collectPluginRuntimeProfileDiagnostics(plugin.manifest as never, profile).some(
-        (diagnostic) => diagnostic.severity === "error"
-      ),
     detectConflicts: installFlow.detectConflicts,
     missingBinaries: async (manifest) => {
       const { required, features } = await findProgramGaps(manifest)
@@ -355,16 +357,6 @@ function planAgentPackage(
     command: mutation.command ?? null,
     degraded: mutation.strategy === "settings-edit",
     installByDefault: true,
-  }
-}
-
-function viewOf(row: PluginRow): InstalledPluginView {
-  return {
-    id: row.id,
-    version: row.version,
-    enabled: row.enabled,
-    manifest: row.manifest,
-    config: row.config,
   }
 }
 
@@ -469,9 +461,10 @@ export async function planCogpackImport(
   if (!agentOnly) {
     const state = await d.getState()
     activation = {
-      installed: installedRows.map(viewOf),
+      installed: installedRows.map(installedPluginView),
       alwaysOn: state.alwaysOn,
       isBlocked: d.isBlocked,
+      services: d.services,
     }
 
     // The newest earlier import whose cogset still exists. An agent-only
@@ -613,6 +606,41 @@ export class CogpackRefusedError extends Error {
   }
 }
 
+/**
+ * The cogset the review offered to update is not what it was. `changed`: the
+ * user (or another import) changed plugins the cogpack carries since.
+ * `deleted`: it is gone. Nothing was written to it; planning again shows the
+ * difference as it is now.
+ */
+export class CogpackImportConflictError extends Error {
+  constructor(
+    readonly reason: "changed" | "deleted",
+    /** The plugins whose entry in the cogset changed since the review. */
+    readonly pluginIds: string[] = []
+  ) {
+    super(
+      reason === "deleted"
+        ? "The cogset this import updates was deleted"
+        : "The cogset this import updates changed since it was reviewed"
+    )
+    this.name = "CogpackImportConflictError"
+  }
+}
+
+/** The import stopped after some of it was installed, and recorded nothing. */
+export class CogpackImportIncompleteError extends Error {
+  constructor(
+    /** The plugins it installed, which stay installed. */
+    readonly installed: string[],
+    /** Plan keys of the agent packages it installed. */
+    readonly agentPackages: string[],
+    cause: unknown
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = "CogpackImportIncompleteError"
+  }
+}
+
 export interface CogpackImportApplyDeps {
   /** Install the chosen embedded members together; each reports as its files land. */
   installEmbedded: (
@@ -625,6 +653,11 @@ export interface CogpackImportApplyDeps {
   rescan: () => Promise<void>
   getPlugin: (id: string) => Promise<PluginRow | undefined>
   applyConfig: (pluginId: string, config: Record<string, unknown>) => Promise<void>
+  getCogset: (id: string) => Promise<CogsetRow | undefined>
+  /** Runs `work` as one database change over the cogsets and the install records. */
+  transaction: <T>(work: () => Promise<T>) => Promise<T>
+  /** Resolves once the user's queued changes are written into the applied cogset. */
+  settleWriteThrough: () => Promise<void>
   createCogset: (draft: {
     name: string
     description?: string
@@ -648,15 +681,23 @@ export interface CogpackImportApplyDeps {
 }
 
 async function defaultApplyDeps(): Promise<CogpackImportApplyDeps> {
-  const [cogsets, installs, plugins, { applyPluginConfig }, { trustCogpackSigner }, wasmGrant] =
-    await Promise.all([
-      import("@/lib/db/plugin-cogsets"),
-      import("@/lib/db/cogpack-installs"),
-      import("@/lib/db/plugins"),
-      import("@/lib/plugin/core/apply-plugin-config"),
-      import("./trust"),
-      import("@/lib/plugin/security/wasm-grant"),
-    ])
+  const [
+    cogsets,
+    installs,
+    plugins,
+    { applyPluginConfig },
+    { trustCogpackSigner },
+    wasmGrant,
+    { getActiveCogsetWriteThrough },
+  ] = await Promise.all([
+    import("@/lib/db/plugin-cogsets"),
+    import("@/lib/db/cogpack-installs"),
+    import("@/lib/db/plugins"),
+    import("@/lib/plugin/core/apply-plugin-config"),
+    import("./trust"),
+    import("@/lib/plugin/security/wasm-grant"),
+    import("@/lib/plugin/cogset/follower-registry"),
+  ])
   return {
     installEmbedded: async (...args) =>
       (await import("./plugin-tree")).installEmbeddedPlugins(...args),
@@ -666,6 +707,11 @@ async function defaultApplyDeps(): Promise<CogpackImportApplyDeps> {
     },
     getPlugin: plugins.getPlugin,
     applyConfig: (pluginId, config) => applyPluginConfig(pluginId, config),
+    getCogset: cogsets.getCogset,
+    transaction: cogsets.cogsetTransaction,
+    settleWriteThrough: async () => {
+      await getActiveCogsetWriteThrough()?.settled()
+    },
     createCogset: (draft) => cogsets.createCogset(draft),
     updateCogset: (id, patch) => cogsets.updateCogset(id, patch),
     putInstall: installs.putCogpackInstall,
@@ -695,27 +741,76 @@ function keepsInstalled(member: CogpackImportMemberPlan, install: ReadonlySet<st
   )
 }
 
+type PlannedUpdate = NonNullable<CogpackImportPlan["update"]>
+
+/**
+ * The reviewed update against the cogset as it is now. What the user changed
+ * outside the cogpack since the review (their own plugins, the name) carries
+ * over; a change the update would touch is a conflict.
+ */
+function updateOfCurrent(
+  plan: CogpackImportPlan,
+  reviewed: PlannedUpdate,
+  current: CogsetRow | undefined
+): PlannedUpdate {
+  if (!current) throw new CogpackImportConflictError("deleted")
+  const entries = diffCogpackUpdate(reviewed.install.manifest, plan.inspected.manifest, current)
+  const seen = new Map(reviewed.entries.map((entry) => [entry.pluginId, entry.current]))
+  const changed = entries
+    .filter(
+      (entry) => entry.change !== "local-only" && !sameJson(entry.current, seen.get(entry.pluginId))
+    )
+    .map((entry) => entry.pluginId)
+  // Another import may have moved the version this update starts from.
+  if (changed.length > 0 || !sameJson(current.source, reviewed.cogset.source))
+    throw new CogpackImportConflictError("changed", changed)
+  return { ...reviewed, cogset: current, entries }
+}
+
+export interface ApplyCogpackImportOptions {
+  deps?: CogpackImportApplyDeps
+  onProgress?: (progress: CogpackImportProgress) => void
+  /** Reviews a git member's staged capabilities; without it git members fail. */
+  reviewStagedWasm?: (staged: StagedWasmReview) => Promise<WasmCapabilityGrantDecision | null>
+  /**
+   * Cancels what is not installed yet. Installed members stay, and the
+   * import records them as it does after a partial failure. With nothing
+   * installed it throws `PluginInstallCancelledError` and changes nothing.
+   */
+  signal?: AbortSignal
+}
+
 export async function applyCogpackImport(
   plan: CogpackImportPlan,
   choices: CogpackImportChoices,
-  options: {
-    deps?: CogpackImportApplyDeps
-    onProgress?: (progress: CogpackImportProgress) => void
-    /** Reviews a git member's staged capabilities; without it git members fail. */
-    reviewStagedWasm?: (staged: StagedWasmReview) => Promise<WasmCapabilityGrantDecision | null>
-    /**
-     * Cancels what is not installed yet. Installed members stay, and the
-     * import records them as it does after a partial failure. With nothing
-     * installed it throws `PluginInstallCancelledError` and changes nothing.
-     */
-    signal?: AbortSignal
-  } = {}
+  options: ApplyCogpackImportOptions = {}
 ): Promise<CogpackImportResult> {
   if (plan.trust.refusedBy) throw new CogpackRefusedError(plan.trust.refusedBy)
-  if (choices.mode === "update" && !plan.update) {
+  const update = choices.mode === "update" ? plan.update : undefined
+  if (choices.mode === "update" && !update) {
     throw new Error("This cogpack was not imported before, so there is nothing to update")
   }
   const d = options.deps ?? (await defaultApplyDeps())
+  throwIfInstallCancelled(options.signal)
+  if (update) updateOfCurrent(plan, update, await d.getCogset(update.cogset.id))
+  const landed = { plugins: [] as string[], agentPackages: [] as string[] }
+  try {
+    return await importCogpack(plan, choices, update, d, options, landed)
+  } catch (error) {
+    if (landed.plugins.length + landed.agentPackages.length === 0) throw error
+    throw new CogpackImportIncompleteError(landed.plugins, landed.agentPackages, error)
+  }
+}
+
+/** The import itself. `landed` holds what is installed so far, for when it stops early. */
+async function importCogpack(
+  plan: CogpackImportPlan,
+  choices: CogpackImportChoices,
+  update: PlannedUpdate | undefined,
+  d: CogpackImportApplyDeps,
+  options: ApplyCogpackImportOptions,
+  landed: { plugins: string[]; agentPackages: string[] }
+): Promise<CogpackImportResult> {
   const { manifest, fingerprint } = plan.inspected
   const installId = d.newInstallId()
   const viaCogpack: CogpackProvenance = {
@@ -738,7 +833,7 @@ export async function applyCogpackImport(
   const total = toInstall.length + piInstalls.length
   let done = 0
   options.onProgress?.({ done, total })
-  const installed: string[] = []
+  const installed = landed.plugins
   const failed: CogpackImportResult["failed"] = []
   const cancelledIds = new Set<string>()
   const { signal } = options
@@ -818,6 +913,7 @@ export async function applyCogpackImport(
         { kind: "install", spec: item.entry.source.spec, scope: item.entry.scope },
         plan.piContext
       )
+      if (outcome.ok) landed.agentPackages.push(item.key)
       agentResults.push({
         key: item.key,
         outcome: outcome.ok ? "installed" : "failed",
@@ -840,11 +936,8 @@ export async function applyCogpackImport(
   }
 
   const cancelled = cancelledIds.size > 0 || piCancelled
-  if (
-    cancelled &&
-    installed.length === 0 &&
-    !agentResults.some((item) => item.outcome === "installed")
-  )
+  // The last point where stopping leaves nothing behind.
+  if ((cancelled || signal?.aborted) && installed.length + landed.agentPackages.length === 0)
     throw installCancellation(signal) ?? new PluginInstallCancelledError()
 
   // Secrets go to the plugin, never into the cogset, and only to the version
@@ -882,7 +975,10 @@ export async function applyCogpackImport(
       unappliedSecrets.push({ pluginId, fields: refused.sort(), reason: "not-secret" })
     }
     if (accepted.length === 0) continue
-    await d.applyConfig(pluginId, { ...(row.config ?? {}), ...Object.fromEntries(accepted) })
+    const config = { ...(row.config ?? {}), ...Object.fromEntries(accepted) }
+    await writeConfigUnrecorded(pluginId, config, row.manifest, () =>
+      d.applyConfig(pluginId, config)
+    )
   }
 
   const missing: CogpackImportResult["missing"] = []
@@ -899,9 +995,12 @@ export async function applyCogpackImport(
       missing.push({ pluginId: id, reason: "skipped" })
     }
   }
-  const members = importedCogsetMembers(plan, { ...choices, install }, installedIds)
 
-  let cogsetId: string | null = null
+  // Before the record, so nothing can fail once the import is recorded.
+  if (choices.trustSigner && manifest.signature && !cancelled)
+    await d.trustSigner(manifest.signature)
+
+  const selection = { ...choices, install }
   const source = {
     kind: "cogpack" as const,
     cogpackId: manifest.id,
@@ -909,47 +1008,55 @@ export async function applyCogpackImport(
     fingerprint,
     installId,
   }
-  // An agent-only cogpack gets no cogset: switching to an empty one would
-  // turn every plugin off.
-  if (choices.mode === "update" && plan.update) {
-    const { cogset } = plan.update
-    cogsetId = cogset.id
-    await d.updateCogset(cogsetId, {
-      members,
-      source,
-      // This cogset may be the one that runs. The plugins do not have the
-      // config it now asks for until it is activated again.
-      ...(cogset.lastApplied
-        ? { lastApplied: withConfigNotApplied(cogset, cogset.lastApplied, members) }
-        : {}),
-    })
-  } else if (!isAgentOnlyCogpack(manifest)) {
-    const created = await d.createCogset({
+  // A change the user made during the installs counts as well.
+  await d.settleWriteThrough()
+  const cogsetId = await d.transaction(async () => {
+    let id: string | null = null
+    if (update) {
+      const current = updateOfCurrent(plan, update, await d.getCogset(update.cogset.id))
+      const members = importedCogsetMembers({ ...plan, update: current }, selection, installedIds)
+      const { lastApplied } = current.cogset
+      id = current.cogset.id
+      await d.updateCogset(id, {
+        members,
+        source,
+        // This cogset may be the one that runs. The plugins do not have the
+        // config it now asks for until it is activated again.
+        ...(lastApplied
+          ? { lastApplied: withConfigNotApplied(current.cogset, lastApplied, members) }
+          : {}),
+      })
+    } else if (!isAgentOnlyCogpack(manifest)) {
+      // An agent-only cogpack gets no cogset: switching to an empty one would
+      // turn every plugin off.
+      const created = await d.createCogset({
+        name: manifest.name,
+        ...(manifest.description ? { description: manifest.description } : {}),
+        members: importedCogsetMembers(plan, selection, installedIds),
+        source,
+      })
+      id = created.id
+    }
+    await d.putInstall({
+      id: installId,
+      cogpackId: manifest.id,
+      version: manifest.version,
       name: manifest.name,
-      ...(manifest.description ? { description: manifest.description } : {}),
-      members,
-      source,
+      fingerprint,
+      trust: plan.trust.trust,
+      ...(manifest.signature
+        ? {
+            signerPublicKey: manifest.signature.publicKey,
+            signerName: manifest.signature.publisher,
+          }
+        : {}),
+      manifest,
+      ...(id ? { cogsetId: id } : {}),
+      missing,
+      installedAt: d.now(),
     })
-    cogsetId = created.id
-  }
-
-  await d.putInstall({
-    id: installId,
-    cogpackId: manifest.id,
-    version: manifest.version,
-    name: manifest.name,
-    fingerprint,
-    trust: plan.trust.trust,
-    ...(manifest.signature
-      ? { signerPublicKey: manifest.signature.publicKey, signerName: manifest.signature.publisher }
-      : {}),
-    manifest,
-    ...(cogsetId ? { cogsetId } : {}),
-    missing,
-    installedAt: d.now(),
+    return id
   })
-  if (choices.trustSigner && manifest.signature && !cancelled)
-    await d.trustSigner(manifest.signature)
 
   return {
     installId,

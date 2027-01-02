@@ -42052,6 +42052,11 @@
         "close": "关闭",
         "cogpackCopy": "Cogpack 中的：",
         "compatibility": "它由 Cognia {required} 制作，而本应用为 {current}，随应用提供的插件可能缺失。",
+        "conflict": {
+          "changed": "Cogset 在本次检查之后发生了变更，请重新检查后再导入。",
+          "deleted": "本次导入要更新的 Cogset 已被删除，可以将其导入为新的 Cogset。",
+          "plugins": "检查之后有变更的插件：{names}"
+        },
         "conflicts": "与已安装插件冲突",
         "dependency": "{plugin} 需要 {dependency} {constraint}",
         "dependencyPinned": "{plugin} 需要 {dependency} {constraint}，但 Cogpack 安装的是 {version}",
@@ -42087,6 +42092,7 @@
         "missingBinaries": "本机需要：{names}",
         "missingDependencies": "需要的插件将缺失或版本不符",
         "missingFeatureBinaries": "其中部分功能在本机需要：{names}",
+        "missingServices": "切换到它之后，以下插件会等待服务",
         "openFailed": "无法读取 {file}",
         "optional": "可选",
         "permissions": "{name}请求的权限",
@@ -42128,6 +42134,8 @@
           "same": "已安装",
           "unavailable": "不可用"
         },
+        "stoppedInstalled": "以下内容已经安装，再次导入时不会重复安装：{names}",
+        "stoppedTitle": "导入在完成之前停止了",
         "submit": "导入",
         "switchNow": "立即切换",
         "title": "导入 Cogpack",
@@ -42170,7 +42178,10 @@
         "partialTitle": "{name}只应用了一部分",
         "progress": "已完成 {done}/{total} 项变更",
         "retry": "重试",
-        "title": "正在切换到{name}"
+        "settledDescription": "之前在等待的插件均已启动。",
+        "title": "正在切换到{name}",
+        "waitingDescription": "以下插件已开启，所需服务可用后会自动启动。",
+        "waitingTitle": "{name}已开启，但有插件仍在等待"
       },
       "alwaysOn": {
         "add": "设为常驻",
@@ -42238,6 +42249,7 @@
         "global": "默认选择",
         "lastApplied": "上次切换于{time}",
         "lastPartial": "上次切换只应用了一部分",
+        "lastWaiting": "已开启，但以下插件正在等待服务",
         "listAria": "Cogset",
         "madeDefault": "{name}已设为默认 Cogset",
         "makeDefault": "设为默认",
@@ -42265,15 +42277,18 @@
         "dependency-config-failed": "需要 {dependency}，但它的设置未能应用",
         "dependency-cycle": "它的依赖形成了循环：{cycle}",
         "dependency-disabled": "需要 {dependency}，但它无法在此设备上运行",
+        "dependency-failed": "需要 {dependency}，但它未能开启",
         "dependency-missing": "需要 {dependency}{constraint, select, any {} other { {constraint}}}，但它未安装",
         "dependency-version": "需要 {dependency}{constraint, select, any {} other { {constraint}}}，但已安装的是 {found}",
         "disable-failed": "关闭失败",
         "enable-failed": "开启失败",
         "not-installed": "未安装",
-        "version-mismatch": "已安装版本为 {installed}，Cogset 要求 {expected}"
+        "version-mismatch": "已安装版本为 {installed}，Cogset 要求 {expected}",
+        "waiting-for-service": "{wait, select, unknown {正在等待所需的插件或服务} choose {正在等待服务 {service}。有多个已安装的插件可以提供它，请开启其中一个：{providers}} behind {正在等待 {dependency}，而它在等待服务 {service}} version {正在等待服务 {service}{constraint, select, any {} other { {constraint}}}，但当前只有 {found}} other {正在等待服务 {service}{constraint, select, any {} other { {constraint}}}，此设备上目前没有插件提供它}}"
       },
       "switcher": {
         "aria": "Cogset：{name}。切换 Cogset",
+        "deletedMeanwhile": "切换过程中它已被删除。{count, plural, =0 {没有插件发生变更} other {已完成 # 项变更}}。",
         "exportCogpack": "将{name}导出为 Cogpack…",
         "importCogpack": "导入 Cogpack…",
         "manage": "管理 Cogset…",
@@ -42293,7 +42308,8 @@
         "switched": "已切换到{name}",
         "triggerLabel": "Cogset",
         "triggerTooltip": "正在运行的 Cogset：{name}（{members}）。切换、管理或分享",
-        "triggerTooltipNone": "未应用 Cogset。切换、管理或分享"
+        "triggerTooltipNone": "未应用 Cogset。切换、管理或分享",
+        "waiting": "等待服务"
       }
     },
     "comparison": {

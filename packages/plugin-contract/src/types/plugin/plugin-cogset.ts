@@ -119,6 +119,10 @@ export const COGSET_OUTCOME_REASONS = [
   "dependency-cycle",
   /** A required dependency could not get the config the cogset asks for. */
   "dependency-config-failed",
+  /** A required dependency, or the provider of a required service, did not start. */
+  "dependency-failed",
+  /** Turned on, but its runtime waits for a service nothing here provides yet. */
+  "waiting-for-service",
   "blocked",
   "enable-failed",
   "disable-failed",
@@ -141,10 +145,23 @@ export interface CogsetPluginOutcome {
   installedVersion?: string
   /** For the `dependency-*` reasons: the dependency this plugin cannot get. */
   dependencyId?: string
-  /** For `dependency-missing` / `dependency-version`: the range it requires. */
+  /**
+   * For `dependency-missing` / `dependency-version`: the range it requires;
+   * for `waiting-for-service`: the service version range.
+   */
   dependencyConstraint?: string
-  /** For `dependency-version`: the version that is installed instead. */
+  /**
+   * For `dependency-version`: the version that is installed instead; for
+   * `waiting-for-service`: the version found instead.
+   */
   dependencyFound?: string
+  /** For `waiting-for-service`: the service it waits for. */
+  serviceId?: string
+  /**
+   * For `waiting-for-service`: installed plugins that could provide it, when
+   * the user has to choose one.
+   */
+  serviceProviders?: string[]
   /** For `dependency-cycle`: the plugin ids in the cycle, in order. */
   cycle?: string[]
   /** An optional member's problem does not make the cogset partial. */

@@ -9,10 +9,24 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+import { putCogpackInstall } from "@/lib/db/cogpack-installs"
+import {
+  cogsetTransaction,
+  createCogset,
+  deleteCogset,
+  getCogset,
+  updateCogset,
+} from "@/lib/db/plugin-cogsets"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { isUnrecordedConfigWrite } from "@/lib/plugin/cogset/config-writes"
 import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
-import { disabledByImportedCogset } from "./effective-plan"
+import { PluginServiceRegistry } from "@/lib/plugin/core/service-registry"
+import { previewImportedCogset } from "./effective-plan"
 import {
   applyCogpackImport,
+  CogpackImportConflictError,
+  CogpackImportIncompleteError,
   CogpackRefusedError,
   planCogpackImport,
   type CogpackImportApplyDeps,
@@ -189,6 +203,7 @@ function planDeps(overrides: Partial<CogpackImportPlanDeps> = {}): CogpackImport
           },
     getState: async () => ({ id: "host", alwaysOn: [], updatedAt: 1 }),
     isBlocked: () => false,
+    services: new PluginServiceRegistry(),
     detectConflicts: async (pluginId) =>
       pluginId === "older"
         ? {
@@ -248,12 +263,11 @@ describe("planCogpackImport", () => {
     // `older` 2.0.0 needs a newer `too-old`, so installing it takes itself out.
     const selection = { mode: "new" as const, useNext: new Set<string>() }
     expect(
-      disabledByImportedCogset(plan, { ...selection, install: new Set(["older"]) }).sort()
+      previewImportedCogset(plan, { ...selection, install: new Set(["older"]) }).turnsOff.sort()
     ).toEqual(["games", "older"])
-    expect(disabledByImportedCogset(plan, { ...selection, install: new Set() }).sort()).toEqual([
-      "games",
-      "too-old",
-    ])
+    expect(
+      previewImportedCogset(plan, { ...selection, install: new Set() }).turnsOff.sort()
+    ).toEqual(["games", "too-old"])
     expect(plan.compatibility).toEqual({
       minHostVersion: "0.1.0",
       hostVersion: "0.4.0",
@@ -311,7 +325,8 @@ beforeEach(() => {
   }
 })
 
-function applyDeps() {
+/** `cogset` is the one an update finds when it reads it again. */
+function applyDeps(cogset?: CogsetRow) {
   const created: Array<{ name: string; members: CogsetMember[]; source: CogsetRow["source"] }> = []
   const updated: Array<{ id: string; patch: unknown }> = []
   const installs: CogpackInstallRow[] = []
@@ -326,6 +341,9 @@ function applyDeps() {
     rescan: jest.fn(async () => undefined),
     getPlugin: jest.fn(async (id: string) => rowsAfterImport[id]),
     applyConfig: jest.fn(async () => undefined),
+    getCogset: async () => cogset,
+    transaction: (work) => work(),
+    settleWriteThrough: async () => undefined,
     createCogset: async (draft) => {
       created.push(draft)
       return { id: "new-cogset", createdAt: 1, updatedAt: 1, ...draft }
@@ -554,7 +572,7 @@ describe("applyCogpackImport", () => {
       publicKey: "K",
       signature: "S",
     }
-    const a = applyDeps()
+    const a = applyDeps(cogset)
     const result = await applyCogpackImport(
       plan,
       { install: new Set(), secrets: {}, trustSigner: true, mode: "update", useNext: new Set() },
@@ -598,7 +616,7 @@ describe("updating a cogset the user changed (I03)", () => {
   }
   const apply = async (current: CogsetRow, install: string[], useNext: string[] = []) => {
     const plan = await updatePlan(current)
-    const a = applyDeps()
+    const a = applyDeps(current)
     const result = await applyCogpackImport(
       plan,
       {
@@ -647,6 +665,194 @@ describe("updating a cogset the user changed (I03)", () => {
     // Nothing changed for the running plugins: they hold what the cogset asks for.
     expect((await apply(running, ["older"])).patch.lastApplied).toEqual(lastApplied)
     expect((await apply(cogset([edited]), [], ["older"])).patch).not.toHaveProperty("lastApplied")
+  })
+})
+
+describe("recording an import (C03, C04, C05)", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
+
+  const upstream = { pluginId: "older", expectedVersion: "1.0.0", config: { mode: "fast" } }
+  const choices = (install: string[] = ["older"]) => ({
+    install: new Set(install),
+    secrets: {},
+    trustSigner: false,
+    mode: "update" as const,
+    useNext: new Set<string>(),
+  })
+  /** The import's own writes, against the database. */
+  function dbDeps() {
+    const a = applyDeps()
+    return {
+      ...a.deps,
+      getCogset,
+      transaction: cogsetTransaction,
+      createCogset: (draft: Parameters<typeof createCogset>[0]) => createCogset(draft),
+      updateCogset: (id: string, patch: Parameters<typeof updateCogset>[1]) =>
+        updateCogset(id, patch),
+      putInstall: putCogpackInstall,
+    }
+  }
+  /** The cogset an earlier import made, and the plan that updates it to the file's version. */
+  async function reviewed() {
+    const bytes = await cogpackBytes()
+    const previous = structuredClone((await inspectCogpack(bytes)).manifest)
+    previous.members.find((item) => item.id === "older")!.version = "1.0.0"
+    const cogset = await createCogset({
+      name: "Deep writer",
+      members: [upstream, { pluginId: "mine" }],
+      source: { kind: "manual" },
+    })
+    await putCogpackInstall({
+      id: "i1",
+      cogpackId: "deep-writer",
+      cogsetId: cogset.id,
+      manifest: previous,
+      installedAt: 1,
+    } as CogpackInstallRow)
+    const plan = await planCogpackImport(
+      bytes,
+      planDeps({
+        listPreviousInstalls: () => getDb().cogpackInstalls.toArray(),
+        getCogset,
+      })
+    )
+    return { cogset, plan }
+  }
+  const older = async (id: string) =>
+    (await getCogset(id))?.members.find((member) => member.pluginId === "older")
+  const installIds = async () => (await getDb().cogpackInstalls.toArray()).map((row) => row.id)
+
+  it("installs nothing when a plugin it updates changed since the review", async () => {
+    const { cogset, plan } = await reviewed()
+    const mine = { ...upstream, config: { mode: "new-local" } }
+    await updateCogset(cogset.id, { members: [mine, { pluginId: "mine" }] })
+    const error = await applyCogpackImport(plan, choices(), { deps: dbDeps() }).catch((e) => e)
+    expect(error).toBeInstanceOf(CogpackImportConflictError)
+    expect(error).toMatchObject({ reason: "changed", pluginIds: ["older"] })
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(await older(cogset.id)).toEqual(mine)
+    expect(await installIds()).toEqual(["i1"])
+  })
+
+  it("does not overwrite an edit made while it installs, and says what it installed", async () => {
+    const { cogset, plan } = await reviewed()
+    const mine = { ...upstream, config: { mode: "new-local" } }
+    installers.older.mockImplementationOnce(async () => {
+      await updateCogset(cogset.id, { members: [mine, { pluginId: "mine" }] })
+    })
+    const error = await applyCogpackImport(plan, choices(), { deps: dbDeps() }).catch((e) => e)
+    expect(error).toBeInstanceOf(CogpackImportIncompleteError)
+    expect(error.installed).toEqual(["older"])
+    expect(error.cause).toMatchObject({ reason: "changed", pluginIds: ["older"] })
+    expect(await older(cogset.id)).toEqual(mine)
+    expect(await installIds()).toEqual(["i1"])
+  })
+
+  it("carries over what changed outside the cogpack", async () => {
+    const { cogset, plan } = await reviewed()
+    const lastApplied = { status: "applied" as const, at: 7, outcomes: [] }
+    installers.older.mockImplementationOnce(async () => {
+      await updateCogset(cogset.id, {
+        name: "Renamed",
+        members: [upstream, { pluginId: "mine", config: { a: 1 } }, { pluginId: "added" }],
+        lastApplied,
+      })
+    })
+    const result = await applyCogpackImport(plan, choices(), { deps: dbDeps() })
+    const stored = (await getCogset(cogset.id))!
+    expect(stored).toMatchObject({ name: "Renamed", source: { installId: result.installId } })
+    expect(stored.lastApplied).toEqual(lastApplied)
+    expect(stored.members).toEqual(
+      expect.arrayContaining([
+        { pluginId: "added" },
+        { pluginId: "mine", config: { a: 1 } },
+        { ...upstream, expectedVersion: "2.0.0" },
+      ])
+    )
+    expect((await installIds()).sort()).toEqual(["i1", "install-1"])
+  })
+
+  it("never records an import for a cogset that was deleted", async () => {
+    const before = await reviewed()
+    await deleteCogset(before.cogset.id)
+    await expect(
+      applyCogpackImport(before.plan, choices(), { deps: dbDeps() })
+    ).rejects.toMatchObject({ name: "CogpackImportConflictError", reason: "deleted" })
+    expect(installers.older).not.toHaveBeenCalled()
+
+    const during = await reviewed()
+    installers.older.mockImplementationOnce(() => deleteCogset(during.cogset.id))
+    await expect(
+      applyCogpackImport(during.plan, choices(), { deps: dbDeps() })
+    ).rejects.toMatchObject({ installed: ["older"], cause: { reason: "deleted" } })
+    expect(await getDb().pluginCogsets.toArray()).toEqual([])
+    expect(await installIds()).toEqual([])
+  })
+
+  it("keeps the cogset and its record together, and imports again without installing twice", async () => {
+    const bytes = await cogpackBytes()
+    const plan = await planCogpackImport(bytes, planDeps())
+    const create = { ...choices(), mode: "new" as const }
+    const error = await applyCogpackImport(plan, create, {
+      deps: {
+        ...dbDeps(),
+        putInstall: async () => {
+          throw new Error("quota")
+        },
+      },
+    }).catch((e) => e)
+    expect(error).toBeInstanceOf(CogpackImportIncompleteError)
+    expect(error).toMatchObject({ message: "quota", installed: ["older"] })
+    expect(await getDb().pluginCogsets.toArray()).toEqual([])
+
+    // Planned again, the plugin is there at the cogpack's revision.
+    const again = await planCogpackImport(
+      bytes,
+      planDeps({ listInstalled: async () => [row("same", "1.0.0"), row("older", "2.0.0")] })
+    )
+    expect(again.members.find((item) => item.member.id === "older")).toMatchObject({
+      status: "same",
+      installByDefault: false,
+    })
+    const result = await applyCogpackImport(
+      again,
+      { ...create, install: new Set() },
+      { deps: dbDeps() }
+    )
+    expect(installers.older).not.toHaveBeenCalled()
+    expect(await getCogset(result.cogsetId!)).toMatchObject({
+      source: { installId: result.installId },
+    })
+    expect(await installIds()).toEqual([result.installId])
+  })
+
+  it("names what it installed when discovery fails afterwards", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const deps = dbDeps()
+    deps.rescan.mockRejectedValueOnce(new Error("no discovery"))
+    await expect(
+      applyCogpackImport(plan, { ...choices(), mode: "new" }, { deps })
+    ).rejects.toMatchObject({ message: "no discovery", installed: ["older"] })
+    expect(await getDb().pluginCogsets.toArray()).toEqual([])
+    expect(await installIds()).toEqual([])
+  })
+
+  it("saves secrets without it reading as an edit of the running cogset (C08)", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const deps = dbDeps()
+    let own: boolean | undefined
+    deps.applyConfig.mockImplementationOnce(async (id, config) => {
+      own = isUnrecordedConfigWrite(id, config)
+    })
+    await applyCogpackImport(
+      plan,
+      { ...choices(), mode: "new", secrets: { older: { token: "s3cret" } } },
+      { deps }
+    )
+    expect(own).toBe(true)
   })
 })
 
@@ -731,6 +937,59 @@ describe("cancelling an import (ADR-0258)", () => {
     expect(a.deps.applyConfig).not.toHaveBeenCalled()
     expect(a.deps.trustSigner).not.toHaveBeenCalled()
     expect([a.created, a.updated, a.installs]).toEqual([[], [], []])
+  })
+
+  it("writes nothing when it was cancelled before it began, without installs too (C06)", async () => {
+    const cogset: CogsetRow = {
+      id: "c1",
+      name: "Deep writer",
+      members: [],
+      source: { kind: "manual" },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const bytes = await cogpackBytes()
+    const { manifest } = await inspectCogpack(bytes)
+    const plan = await planCogpackImport(
+      bytes,
+      planDeps({
+        listPreviousInstalls: async () => [
+          { id: "i1", cogsetId: "c1", manifest } as CogpackInstallRow,
+        ],
+        getCogset: async () => cogset,
+      })
+    )
+    for (const mode of ["new", "update"] as const) {
+      const a = applyDeps(cogset)
+      await expect(
+        applyCogpackImport(
+          plan,
+          { ...choices, install: new Set(), mode },
+          { deps: a.deps, signal: AbortSignal.abort() }
+        )
+      ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+      expect(a.deps.applyConfig).not.toHaveBeenCalled()
+      expect(a.deps.trustSigner).not.toHaveBeenCalled()
+      expect([a.created, a.updated, a.installs]).toEqual([[], [], []])
+    }
+  })
+
+  it("writes nothing when every install failed before the cancel (C06)", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps())
+    const a = applyDeps()
+    const controller = new AbortController()
+    installers.older.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error("disk full")
+    })
+    await expect(
+      applyCogpackImport(
+        plan,
+        { ...choices, install: new Set(["older"]) },
+        { deps: a.deps, signal: controller.signal }
+      )
+    ).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect([a.created, a.installs]).toEqual([[], []])
   })
 
   it("keeps and records what was installed, and lists the rest as cancelled", async () => {
