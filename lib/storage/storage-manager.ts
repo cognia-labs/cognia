@@ -176,6 +176,22 @@ async function estimateTableFootprint(
   }
   const count = await table.count()
   if (count <= 0) return { count: 0, bytes: 0 }
+  // The parent pack already counts every frame, including split directories.
+  if (table.name === "petMediaPackFiles") return { count, bytes: 0 }
+  if (table.name === "petMediaPacks" || table.name === "petSpritePacks") {
+    const index =
+      table.name === "petMediaPacks"
+        ? "[createdAt+id+displayName+totalBytes]"
+        : "[createdAt+id+displayName+totalBytes+description+spriteVersionNumber]"
+    let bytes = 0
+    let measured = 0
+    await table.orderBy(index).eachKey((key) => {
+      bytes += (key as [number, string, string, number])[3]
+      measured++
+    })
+    // Older atlases without all catalog fields are absent from the compound index.
+    if (measured === count) return { count, bytes }
+  }
   const half = STATS_SAMPLE_LIMIT / 2
   const sample =
     count <= STATS_SAMPLE_LIMIT

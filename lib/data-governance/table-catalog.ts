@@ -325,6 +325,7 @@ export const CORE_TABLE_NAMES = [
   "petCharacterBindings",
   "petModelFiles",
   "petModels",
+  "petMediaPackFiles",
   "petMediaPacks",
   "petSpritePacks",
   "petState",
@@ -616,7 +617,7 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // user's styling. `petModels` carries the metadata around the Live2D files,
   // which is where the user's own transform tuning lives. The files themselves, Sprite
   // atlases and Media Packs (`petModelFiles`, `petSpritePacks`,
-  // `petMediaPacks`) are Blobs, which JSON.stringify turns into `{}`, so they
+  // `petMediaPacks`, `petMediaPackFiles`) hold Blobs or ArrayBuffers that JSON.stringify turns into `{}`, so they
   // are not payload tables: the stream backup carries them as the pet module's
   // `petAssets` descriptors and `petAssetChunks` bytes (ADR-0058), the way
   // it carries message media, and a v3 package leaves them behind.
@@ -1451,6 +1452,7 @@ const VERY_LARGE_TABLES = new Set<CoreTableName>([
 ])
 
 const LARGE_TABLES = new Set<CoreTableName>([
+  "petMediaPackFiles",
   "petMediaPacks",
   // Every row of a plugin's tables, twice at most per plugin.
   "pluginDataSnapshotRows",
@@ -1503,6 +1505,7 @@ const STORAGE_CATEGORY_OVERRIDES: Partial<Record<CoreTableName, StorageCategory>
   petModels: "pet",
   petModelFiles: "pet",
   petSpritePacks: "pet",
+  petMediaPackFiles: "pet",
   petMediaPacks: "pet",
   sessions: "session",
   messages: "chat",

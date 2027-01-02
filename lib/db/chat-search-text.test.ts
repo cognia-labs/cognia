@@ -12,6 +12,7 @@ import {
   deleteChatSearchTextForMessages,
   deleteChatSearchTextForSession,
   getChatSearchState,
+  getLastIndexDrainAt,
   listSessionIdsUpdatedSince,
   loadNewestChatSearchText,
   mentionAwareSearchText,
@@ -40,6 +41,7 @@ import {
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import { createRecreatedDbTestFixture } from "./test-fixture"
+import { __resetSearchIndexerForTesting, drainSearchIndex } from "@/lib/chat/search/indexer"
 import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
 import { purgeRevokedSharedSession } from "@/lib/collab/shared-chat-sync"
 import {
@@ -347,6 +349,80 @@ describe("backfillChatSearchTextStep", () => {
     const result = await backfillChatSearchTextStep()
     expect(result).toEqual({ projected: 0, complete: true })
     expect((await getChatSearchState()).complete).toBe(true)
+  })
+
+  it.each(["empty", "existing", "partial"])(
+    "recovers the first reply on reload with an index in the %s state",
+    async (start) => {
+      __resetSearchIndexerForTesting()
+      invalidateResidentCorpus()
+      try {
+        if (start === "existing") {
+          await setChatSearchState({ complete: true })
+        } else {
+          if (start === "partial") await seedMessages([message({ id: "older", sessionId: "old" })])
+          await backfillChatSearchTextStep({ batchSize: 1 })
+        }
+        const now = Date.now()
+        await getDb().sessions.put({
+          id: "s1",
+          title: "First conversation",
+          createdAt: now,
+          updatedAt: now,
+          lastMessageAt: now,
+        } as never)
+        await seedMessages([message({ id: "reply", role: "assistant", createdAt: now })])
+        expect(await countChatSearchText()).toBe(start === "partial" ? 1 : 0)
+
+        __resetSearchIndexerForTesting()
+        await drainSearchIndex({ schedule: () => {} }, { backfill: false })
+
+        const hits = await searchChatHistory({ query: "hello world" })
+        expect(hits.results.map((hit) => hit.messageId)).toEqual(["reply"])
+      } finally {
+        __resetSearchIndexerForTesting()
+        invalidateResidentCorpus()
+      }
+    }
+  )
+
+  it("repairs a message missed between old checkpoints in bounded newest-first batches", async () => {
+    await seedMessages([
+      message({ id: "older", createdAt: 10 }),
+      message({ id: "missed", createdAt: 20 }),
+    ])
+    await getDb().chatSearchState.put({
+      id: "singleton",
+      complete: true,
+      oldestProjectedAt: 10,
+      oldestProjectedId: "older",
+      updatedAt: 30,
+    })
+    await putChatSearchText([row({ messageId: "older", createdAt: 10 })])
+
+    expect(await backfillChatSearchTextStep({ batchSize: 1 })).toEqual({
+      projected: 1,
+      complete: false,
+    })
+    expect(await getDb().chatSearchText.get("missed")).toBeDefined()
+    expect(await getDb().chatSearchText.get("older")).toBeDefined()
+    expect((await getChatSearchState()).oldestProjectedId).toBe("missed")
+    await backfillChatSearchTextStep()
+    expect((await getChatSearchState()).complete).toBe(true)
+  })
+
+  it("keeps the initial recovery time across backfill batches and preserves an explicit drain", async () => {
+    await seedMessages([message()])
+    expect(await getLastIndexDrainAt()).toBeNull()
+    const before = Date.now()
+    await backfillChatSearchTextStep({ batchSize: 1 })
+    const initial = (await getChatSearchState()).lastDrainAt
+    expect(initial).toBeGreaterThanOrEqual(before)
+    await backfillChatSearchTextStep()
+    expect(await getLastIndexDrainAt()).toBe(initial)
+    await setChatSearchState({ lastDrainAt: 50, complete: false })
+    await backfillChatSearchTextStep()
+    expect(await getLastIndexDrainAt()).toBe(50)
   })
 
   it("walks newest-first so recent history becomes searchable first", async () => {
@@ -698,14 +774,16 @@ describe("reprojectMessages (incremental)", () => {
     expect((await listMentionLinksFor("entity", "memory:inc_2")).length).toBe(0)
   })
 
-  it("lists sessions updated after a timestamp via either updatedAt or lastMessageAt", async () => {
+  it("lists sessions updated at or after a timestamp via either updatedAt or lastMessageAt", async () => {
     await getDb().sessions.bulkPut([
+      { id: "s-eq", title: "Same", createdAt: 1, updatedAt: 25, lastMessageAt: 10 } as never,
+      { id: "s-at", title: "Message", createdAt: 1, updatedAt: 10, lastMessageAt: 25 } as never,
       { id: "s-old", title: "Old", createdAt: 1, updatedAt: 10, lastMessageAt: 10 } as never,
       { id: "s-upd", title: "Upd", createdAt: 1, updatedAt: 50, lastMessageAt: 10 } as never,
       { id: "s-msg", title: "Msg", createdAt: 1, updatedAt: 10, lastMessageAt: 60 } as never,
     ])
     const ids = await listSessionIdsUpdatedSince(25)
-    expect(ids.sort()).toEqual(["s-msg", "s-upd"])
+    expect(ids.sort()).toEqual(["s-at", "s-eq", "s-msg", "s-upd"])
   })
 
   it("scans same-millisecond siblings below a composite (createdAt, messageId) boundary (F14)", async () => {

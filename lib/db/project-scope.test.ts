@@ -26,6 +26,11 @@ import {
 import { libraryPinOwner } from "./files-library-items"
 import { LIBRARY_REF_SESSION_ID } from "./message-media-refs"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "./schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "./test-fixture"
 import { getSettings, saveSettings } from "./settings"
 import { loggers } from "@cognia/logging"
@@ -72,6 +77,65 @@ describe("project-scope helper", () => {
       await saveSettings({ activeProjectId: "proj-active" })
       expect(await resolveScopeProjectId()).toBe("proj-active")
     })
+
+    it("resolves a supplied settings snapshot without overriding explicit or expired scope", async () => {
+      await saveSettings({ activeProjectId: "later" })
+      const snapshot = { activeProjectId: "earlier" }
+      expect(await resolveScopeProjectId(undefined, undefined, snapshot)).toBe("earlier")
+      expect(await resolveScopeProjectId("chosen", undefined, snapshot)).toBe("chosen")
+      const expired = {
+        db: getDb(),
+        assertActive: () => {
+          throw new Error("Scope changed")
+        },
+      }
+      await expect(resolveScopeProjectId(null, expired, snapshot)).rejects.toThrow("Scope changed")
+    })
+
+    it.each(["settings read", "project insert"] as const)(
+      "leaves another account's active project intact after switching during the %s",
+      async (step) => {
+        const source = getDb()
+        const changeAccount = async () => {
+          const account = "during-default-project"
+          activateAccountDatabase(account, "web-standalone")
+          activateAccountContentCipher(
+            await AccountContentCipher.createForTesting(account, getDb().name)
+          )
+          await saveSettings({ activeProjectId: "other-project" })
+        }
+        const read = source.settings.get.bind(source.settings)
+        const write = source.projects.put.bind(source.projects)
+        const operation =
+          step === "settings read"
+            ? jest.spyOn(source.settings, "get").mockImplementationOnce(() =>
+                read("singleton").then(async (row) => {
+                  await changeAccount()
+                  return row
+                })
+              )
+            : jest.spyOn(source.projects, "put").mockImplementationOnce((project) =>
+                write(project).then(async (id) => {
+                  await changeAccount()
+                  return id
+                })
+              )
+        try {
+          const result = await Promise.allSettled([resolveScopeProjectId()])
+          expect(getDb().name).not.toBe(source.name)
+          expect((await getSettings()).activeProjectId).toBe("other-project")
+          expect(await getDb().projects.get(DEFAULT_PROJECT_ID)).toBeUndefined()
+          expect(result).toMatchObject([
+            { status: "rejected", reason: { name: "DatabaseScopeChangedError" } },
+          ])
+        } finally {
+          operation.mockRestore()
+          if (getDb().name !== source.name) await getDb().delete()
+          lockAccountContentCipher()
+          clearAccountDatabaseSelection()
+        }
+      }
+    )
 
     it("auto-creates + activates a Default workspace when none is active", async () => {
       const id = await resolveScopeProjectId()

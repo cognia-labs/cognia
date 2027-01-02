@@ -43,7 +43,7 @@ import { purgeOrphanedSessionSideChats } from "@/lib/db/session-aside-orphans"
 import { pruneNotificationDelivery } from "@/lib/db/notification-delivery-retention"
 import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
-import { activeDatabaseName, getDb, type CogniaDB } from "@/lib/db/schema"
+import { activeDatabaseName, getDb, runBackgroundRetention, type CogniaDB } from "@/lib/db/schema"
 import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
 import { sweepUnreferencedMessageMedia } from "@/lib/db/message-media-refs"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
@@ -107,12 +107,22 @@ export interface RetentionOutcome {
 }
 
 function retentionScope(db: CogniaDB): RetentionScope {
+  let connection = db.backendDB()
   return {
     db,
     assertActive() {
-      if (getDb() !== db) throw new Error("retention_owner_changed")
+      const current = db.backendDB()
+      if (getDb() !== db || (connection && current !== connection)) {
+        throw new Error("retention_owner_changed")
+      }
+      connection ??= current
     },
   }
+}
+
+function resumeRetention<T>(scope: RetentionScope, run: () => Promise<T>): Promise<T> {
+  scope.assertActive()
+  return runBackgroundRetention(scope.db, run)
 }
 
 function completed(removed: number): RetentionOutcome {
@@ -198,11 +208,13 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   managedDesktopDeletion: {
     policy: "row-expiry",
-    prune: async (_cutoff, { db }) => {
+    prune: async (_cutoff, scope) => {
       const { retryManagedDesktopResultDeletions } =
         await import("@/lib/automation/managed-desktop-result-deletion")
       const report = { blocked: 0, failed: 0 }
-      const removed = await retryManagedDesktopResultDeletions(report, db)
+      const removed = await resumeRetention(scope, () =>
+        retryManagedDesktopResultDeletions(report, scope.db)
+      )
       if (report.blocked) return { removed, status: "blocked", reason: "vault-locked" }
       if (report.failed)
         return {
@@ -226,9 +238,9 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // so they compute their own cutoffs and this is `row-expiry`.
   memoryGovernance: {
     policy: "row-expiry",
-    prune: async (_cutoff, { db }) => {
-      const report = await pruneMemoryGovernanceData(Date.now(), undefined, db)
-      const positions = await pruneLearningProgress(db)
+    prune: async (_cutoff, scope) => {
+      const report = await pruneMemoryGovernanceData(Date.now(), undefined, scope.db)
+      const positions = await resumeRetention(scope, () => pruneLearningProgress(scope.db))
       return report.jobsDeleted + report.auditsDeleted + report.orphanEvidenceDeleted + positions
     },
   },
@@ -236,19 +248,22 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // settle. The window is the catalog's, not the user's trace slider.
   mediaGenerationJobs: {
     policy: "row-expiry",
-    prune: async (_cutoff, { db, assertActive }) => {
+    prune: async (_cutoff, scope) => {
+      const { db, assertActive } = scope
       // A workflow job's video is a file under AppData; it goes with its row.
       const { removeAppDataFile } = await import("@/lib/tauri/app-data-files")
       const rowReport = { failed: 0 }
-      const pruned = await pruneSettledVideoJobs(
-        Date.now() -
-          (policyForTable("mediaGenerationJobs")?.retentionPolicy.days ?? 30) * MS_PER_DAY,
-        async (path) => {
-          assertActive()
-          await removeAppDataFile(path)
-        },
-        rowReport,
-        db
+      const pruned = await resumeRetention(scope, () =>
+        pruneSettledVideoJobs(
+          Date.now() -
+            (policyForTable("mediaGenerationJobs")?.retentionPolicy.days ?? 30) * MS_PER_DAY,
+          async (path) => {
+            assertActive()
+            await removeAppDataFile(path)
+          },
+          rowReport,
+          db
+        )
       )
       const stages: NonNullable<RetentionOutcome["stages"]> = [
         {
@@ -264,6 +279,7 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
         },
       ]
       // A file sweep that fails must not report the row prune as failed.
+      assertActive()
       stages.push(await pruneUnownedVideoFiles(db))
       const removed = stages.reduce((total, stage) => total + stage.removed, 0)
       const incomplete = stages.find((stage) =>
@@ -313,10 +329,12 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
     prune: async (_cutoff, scope) => {
       const settings = await getSettings(scope)
       const policy = settings.behaviorTelemetry ?? getBehaviorTelemetrySettings()
-      return pruneBehaviorEvents(
-        { maxAgeDays: policy.retentionDays, maxEntries: policy.maxStoredEvents },
-        Date.now(),
-        scope.db
+      return resumeRetention(scope, () =>
+        pruneBehaviorEvents(
+          { maxAgeDays: policy.retentionDays, maxEntries: policy.maxStoredEvents },
+          Date.now(),
+          scope.db
+        )
       )
     },
   },
@@ -330,11 +348,13 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
       if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0)
         return { removed: 0, status: "off", reason: "configured-off" }
       const now = Date.now()
-      const report = await pruneNotificationDelivery({
-        db: scope.db,
-        cutoff: now - maxAgeMs,
-        now,
-      })
+      const report = await resumeRetention(scope, () =>
+        pruneNotificationDelivery({
+          db: scope.db,
+          cutoff: now - maxAgeMs,
+          now,
+        })
+      )
       return (
         report.intentsCompacted +
         report.attemptsDeleted +
@@ -367,11 +387,10 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   workflowAppData: {
     policy: "row-expiry",
-    prune: async (_cutoff, scope) =>
-      (await import("@/lib/workflow/apps/retention-service")).pruneExpiredWorkflowAppData(
-        Date.now(),
-        scope
-      ),
+    prune: async (_cutoff, scope) => {
+      const { pruneExpiredWorkflowAppData } = await import("@/lib/workflow/apps/retention-service")
+      return resumeRetention(scope, () => pruneExpiredWorkflowAppData(Date.now(), scope))
+    },
   },
   // Online-evaluation bookkeeping. Each of the three tables has its
   // own window, and the windows are READ FROM THE CATALOG rather than restated
@@ -560,7 +579,7 @@ export async function pruneRetainedTables(
     }
     let outcome: RetentionOutcome | undefined
     try {
-      const removed = await target.prune(cutoff, scope)
+      const removed = await runBackgroundRetention(scope.db, () => target.prune(cutoff, scope))
       outcome = typeof removed === "number" ? completed(removed) : removed
     } catch {
       // The old connection closes with the account, so a cancelled target

@@ -1,6 +1,6 @@
 {
-  "latestVersion": 311,
-  "staticTableCount": 407,
+  "latestVersion": 312,
+  "staticTableCount": 408,
   "companionSyncTableCount": 61,
   "companionSyncTables": [
     "adapterInstances",
@@ -318,11 +318,12 @@
     "petConversation": null,
     "petConversationV2": null,
     "petInventory": null,
-    "petMediaPacks": "id, createdAt, displayName",
+    "petMediaPackFiles": "[packId+path], packId",
+    "petMediaPacks": "id, [createdAt+id+displayName+totalBytes], clipCount, createdAt, displayName",
     "petModelFiles": "id, [modelId+path], modelId",
     "petModels": "id, createdAt, name, source",
     "petProfile": null,
-    "petSpritePacks": "id, createdAt, displayName",
+    "petSpritePacks": "id, [createdAt+id+displayName+totalBytes+description+spriteVersionNumber], createdAt, displayName",
     "petState": "id",
     "platformIdentities": "id, [adapterId+remoteUserId], [platform+remoteUserId], lastSeenAt, platform, remoteUserId",
     "pluginAnalytics": "[pluginId+key], key, lastEventAt, pluginId",

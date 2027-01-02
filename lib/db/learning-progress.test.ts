@@ -47,6 +47,20 @@ describe("a learner's position", () => {
     ])
   })
 
+  it("finishes cleanup when WebKit refuses the empty session index cursor", async () => {
+    const table = getDb().learningProgress
+    const failure = Object.assign(new Error("Unable to open cursor"), { name: "UnknownError" })
+    const cursor = jest
+      .spyOn(Object.getPrototypeOf(table.toCollection()), "uniqueKeys")
+      .mockRejectedValueOnce(failure)
+    try {
+      await expect(pruneLearningProgress()).resolves.toBe(0)
+      expect(cursor).toHaveBeenCalled()
+    } finally {
+      cursor.mockRestore()
+    }
+  })
+
   it("goes with its conversation", async () => {
     await getDb().sessions.put({ id: "alive" } as never)
     await moveLearningProgress("alive", "facts", message(1))

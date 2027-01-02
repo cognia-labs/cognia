@@ -23,6 +23,7 @@ import {
   HISTORY_PREVIEW_TAIL,
   visibleTail,
 } from "@/lib/chat/history-preview"
+import { readPetDelivery } from "@/lib/chat/pet-turns"
 import { closeEndedTurnToolParts } from "@/lib/chat/phantom-run"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
@@ -695,6 +696,25 @@ export function listColdHistory(
  */
 export function listRecentMessages(sessionId: string, limit: number): Promise<UIMessage[]> {
   return measureOperation("storage.messages.load", () => listRecentMessagesNow(sessionId, limit))
+}
+
+export async function getLatestReplyPreview(sessionId: string) {
+  const row = await getDb()
+    .messages.where("[sessionId+createdAt]")
+    .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+    .reverse()
+    .filter(
+      (message) =>
+        message.role === "assistant" ||
+        (message.role === "system" && readPetDelivery(message.metadata) !== null)
+    )
+    .first()
+  if (!row) return undefined
+  const delivery = row.role === "system" && readPetDelivery(row.metadata)
+  const text = delivery
+    ? previewOf([{ type: "text", text: delivery.title ?? delivery.text }])
+    : previewOf(row.parts)
+  return { id: row.id, at: row.createdAt, text }
 }
 
 async function listRecentMessagesNow(sessionId: string, limit: number): Promise<UIMessage[]> {

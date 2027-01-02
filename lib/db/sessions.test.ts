@@ -68,7 +68,11 @@ import { saveSettings } from "./settings"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
 import { createPreset, setDefaultPreset } from "./prompt-presets"
 import { activateAccountDatabase, clearAccountDatabaseSelection, CogniaDB, getDb } from "./schema"
-import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
 import {
   ensureSessionListReady,
   projectSessionListRow,
@@ -152,6 +156,40 @@ it("does not create a session after the scope changes while defaults are read", 
     write.mockRestore()
   }
 })
+
+it.each([undefined, "explicit"])(
+  "keeps a chat with project %s out of an account activated while defaults are read",
+  async (projectId) => {
+    const source = getDb()
+    await saveSettings({ activeProjectId: "own-project", defaultThinkingLevel: "high" })
+    const get = source.settings.get.bind(source.settings)
+    const read = jest.spyOn(source.settings, "get").mockImplementationOnce(() =>
+      get("singleton").then(async (settings) => {
+        const account = "other-during-create"
+        activateAccountDatabase(account, "web-standalone")
+        activateAccountContentCipher(
+          await AccountContentCipher.createForTesting(account, getDb().name)
+        )
+        return settings
+      })
+    )
+    try {
+      const result = await Promise.allSettled([
+        createSession({ projectId, title: "Private draft" }),
+      ])
+      expect(getDb().name).not.toBe(source.name)
+      expect(await getDb().sessions.count()).toBe(0)
+      expect(result).toMatchObject([
+        { status: "rejected", reason: { name: "DatabaseScopeChangedError" } },
+      ])
+    } finally {
+      read.mockRestore()
+      if (getDb().name !== source.name) await getDb().delete()
+      lockAccountContentCipher()
+      clearAccountDatabaseSelection()
+    }
+  }
+)
 
 it("keeps session rows when scope changes during external cleanup", async () => {
   const db = getDb()
@@ -701,6 +739,56 @@ describe("createSession — without default preset", () => {
 })
 
 describe("createSession — default thinking level", () => {
+  it("takes the active project and defaults from one settings read per new chat", async () => {
+    const db = getDb()
+    const choices = { "pi-local": { kind: "native" as const, modelId: "first-model" } }
+    await saveSettings({
+      activeProjectId: "project-one",
+      defaultThinkingLevel: "high",
+      externalAgentModelDefaults: choices,
+    })
+    const get = db.settings.get.bind(db.settings)
+    const read = jest.spyOn(db.settings, "get").mockImplementationOnce(() =>
+      get("singleton").then(async (settings) => {
+        if (!settings) throw new Error("Expected saved settings")
+        await db.settings.put({
+          ...settings,
+          activeProjectId: "project-two",
+          defaultThinkingLevel: "low",
+          externalAgentModelDefaults: {},
+        })
+        return settings
+      })
+    )
+    try {
+      const first = await createSession({ title: "First" })
+      expect(first).toMatchObject({
+        projectId: "project-one",
+        thinkingLevel: "high",
+        externalAgentModels: choices,
+      })
+      expect(read).toHaveBeenCalledTimes(1)
+      const second = await createSession({ title: "Second" })
+      expect(second).toMatchObject({ projectId: "project-two", thinkingLevel: "low" })
+      expect(second.externalAgentModels).toBeUndefined()
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it("reads the defaults once when the project is explicit", async () => {
+    await saveSettings({ activeProjectId: "active", defaultThinkingLevel: "high" })
+    const read = jest.spyOn(getDb().settings, "get")
+    try {
+      const session = await createSession({ projectId: "chosen" })
+      expect(session).toMatchObject({ projectId: "chosen", thinkingLevel: "high" })
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it("leaves a new session without a tier when no default is configured", async () => {
     const session = await createSession({ title: "t" })
     expect(session.thinkingLevel).toBeUndefined()

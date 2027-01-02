@@ -21,6 +21,7 @@ import { botDeliveryResourceKeys, type BotEventDeliveryRow } from "./bot-types"
 import Dexie, { type DBCore, type Middleware, type Table, type Transaction } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import { declareVersions } from "./declare-versions"
+import { installMessageMediaStorage } from "./message-media-storage"
 import { keepUndeclaredStores } from "./undeclared-stores"
 import { upgradeEnvironmentOwnership } from "./environment-ownership-upgrade"
 import { upgradeRunTargets } from "./run-target-upgrade"
@@ -381,6 +382,7 @@ import {
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import { isBackgroundSmoke } from "@/lib/platform/window-role"
 import {
   createEncryptedContentMiddleware,
   decryptStoredIdPage,
@@ -461,7 +463,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 311
+export const CURRENT_SCHEMA_VERSION = 312
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1231,7 +1233,6 @@ const SCHEMA_V247: Record<string, string | null> = {
   ...HARNESS_EVOLUTION_SCHEMA,
 }
 
-const MEDIA_PACK_SCHEMA = { petMediaPacks: "&id, displayName, createdAt" }
 // v249 — the outbound authorization keys (ADR-0239): fence entries and
 // instruction grants, one per target, as a multiEntry index on the receipts.
 const ACTION_REVIEW_AUTH_SCHEMA = {
@@ -1245,7 +1246,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   messages: `${SCHEMA_V247.messages}, [platformMessageId+platformConversationKey]`,
   // v311: a conversation's canvases, which follow it between workspaces.
   canvasDocuments: `${SCHEMA_V247.canvasDocuments}, sessionId`,
-  ...MEDIA_PACK_SCHEMA,
+  petSpritePacks: `${SCHEMA_V247.petSpritePacks}, [createdAt+id+displayName+totalBytes+description+spriteVersionNumber]`,
+  petMediaPacks: "&id, displayName, createdAt, [createdAt+id+displayName+totalBytes], clipCount",
+  petMediaPackFiles: "[packId+path], packId",
   ...ACTION_REVIEW_AUTH_SCHEMA,
   authConnections: "&id, &identityKey, lineageId, providerId, status",
   connectionBindings: "&[consumerPluginId+providerId], connectionRef",
@@ -1493,11 +1496,21 @@ function orderedStoreRequests(encrypted: boolean): Middleware<DBCore> {
   ])
   return createOrderedStoreRequestsMiddleware(
     (name) =>
+      name === "messageMedia" ||
       Object.hasOwn(SYNC_REVISION_CLOCK_OF, name) ||
       sideTables.has(name) ||
       isSyncedTable(name) ||
       (encrypted && policyForTable(name)?.contentProtection === "encrypted-content")
   )
+}
+
+const transactionZones = Dexie.Promise as unknown as {
+  readonly PSD: { backgroundRetention?: CogniaDB }
+  newPSD<T>(fn: () => T, properties: { backgroundRetention: CogniaDB }): T
+}
+
+export function runBackgroundRetention<T>(database: CogniaDB, sweep: () => Promise<T>): Promise<T> {
+  return transactionZones.newPSD(sweep, { backgroundRetention: database })
 }
 
 let databaseConnectionSequence = 0
@@ -2090,17 +2103,23 @@ export class CogniaDB extends Dexie {
         ),
       }
     )
+    const observeSmokeWrites = isTauri() && isBackgroundSmoke()
     this.use({
       stack: "dbcore",
-      name: "DocumentReadTransactionLifetime",
+      name: "DocumentTransactionLifetime",
       level: -1,
       create: (down) => ({
         ...down,
         transaction: (stores, mode, options) => {
           const transaction = down.transaction(stores, mode, options) as IDBTransaction
-          if (mode === "readonly") {
-            _documentReadTransactions.add(transaction)
-            const settled = () => _documentReadTransactions.delete(transaction)
+          const maintenance =
+            mode === "readwrite" && transactionZones.PSD.backgroundRetention === this
+          if (observeSmokeWrites && mode === "readwrite" && !maintenance) {
+            observeDesktopSmokeWrite(transaction)
+          }
+          if (mode === "readonly" || maintenance) {
+            _documentTransactions.add(transaction)
+            const settled = () => _documentTransactions.delete(transaction)
             transaction.addEventListener("complete", settled, { once: true })
             transaction.addEventListener("abort", settled, { once: true })
           }
@@ -2147,6 +2166,7 @@ export class CogniaDB extends Dexie {
       this.on("populate", scheduledRunIndex.markReady)
       this.on("ready", scheduledRunIndex.ready)
     }
+    installMessageMediaStorage(this)
     this.on("ready", async (db) => {
       if (!db.backendDB().objectStoreNames.contains("evalExperiments")) return
       if ((await db.table("evalExperiments").count()) > 0) await promptEvidenceIndex.ready(db)
@@ -2402,8 +2422,9 @@ export class CogniaDB extends Dexie {
   petModels!: Table<PetModelRow, string>
   petModelFiles!: Table<PetModelFileRow, string>
   // v119 — Codex-compatible v2 sprite pet packs. See `lib/db/pet-sprite-packs.ts`.
-  petSpritePacks!: Table<import("./pet-sprite-packs").PetSpritePackRow, string>
-  petMediaPacks!: Table<import("./pet-media-packs").PetMediaPackRow, string>
+  petSpritePacks!: Table<import("./pet-sprite-packs").StoredPetSpritePack, string>
+  petMediaPacks!: Table<import("./pet-media-packs").StoredPetMediaPack, string>
+  petMediaPackFiles!: Table<import("./pet-media-packs").PetMediaPackFolder, [string, string]>
   // v74 — Terminal durable history + unattended-exec audit.
   terminalHistory!: Table<TerminalHistoryRow, string>
   unattendedExecAudit!: Table<UnattendedExecAuditRow, string>
@@ -2586,7 +2607,22 @@ export type {
 
 let _db: CogniaDB | null = null
 const _knownConnections = new Map<string, Set<CogniaDB>>()
-const _documentReadTransactions = new Set<IDBTransaction>()
+const _documentTransactions = new Set<IDBTransaction>()
+const SMOKE_WRITES_IDLE = "cognia:desktop-smoke:writes-idle"
+let pendingSmokeWrites = 0
+
+// WebKit can freeze a writer in the previous document and block the next
+// account open. The private runner can wait before navigating without
+// cancelling a save. Retention writes are released by pagehide itself.
+function observeDesktopSmokeWrite(transaction: IDBTransaction): void {
+  if (pendingSmokeWrites++ === 0) performance.clearMarks(SMOKE_WRITES_IDLE)
+  const settled = () => {
+    if (--pendingSmokeWrites === 0) performance.mark(SMOKE_WRITES_IDLE)
+  }
+  transaction.addEventListener("complete", settled, { once: true })
+  transaction.addEventListener("abort", settled, { once: true })
+}
+
 let _pageHideListening = false
 let _seedPromise: Promise<void> | null = null
 let _activeDatabaseName: string | null = null
@@ -2618,18 +2654,19 @@ function registerKnownConnection(database: CogniaDB): void {
   connections.add(database)
 }
 
-function closeDocumentConnections(): void {
-  // close() alone waits for readers whose crypto awaits cannot resume in a
-  // frozen document. Include retired handles' readers too. Leave readwrite
-  // transactions and existing exit-save handlers free to finish their writes.
-  for (const transaction of _documentReadTransactions) {
+function closeDocumentConnections(event: PageTransitionEvent): void {
+  // A frozen document cannot finish a crypto read or a retention pass. Its
+  // writer blocks the next document's first write, even on a different table.
+  // Foreground saves and exit handlers stay outside the sweep's Dexie zone.
+  for (const transaction of _documentTransactions) {
+    if (transaction.mode === "readwrite" && !event.persisted) continue
     try {
       transaction.abort()
     } catch {
       // A committed transaction can still be awaiting its completion event.
     }
   }
-  _documentReadTransactions.clear()
+  _documentTransactions.clear()
   const databases = [..._knownConnections.values()].flatMap((connections) => [...connections])
   for (const database of databases) database.close({ disableAutoOpen: false })
 }

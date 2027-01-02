@@ -15,6 +15,8 @@ import {
   invalidateStorageStatsCache,
 } from "./storage-manager"
 import { appendBackupHistory } from "@/lib/db/backup-history"
+import { getPetMediaPackInfo } from "@/lib/db/pet-media-packs"
+import { addPetSpritePack } from "@/lib/db/pet-sprite-packs"
 import { getDb } from "@/lib/db/schema"
 
 const restoreDb = setupDbTestFixture()
@@ -478,6 +480,57 @@ describe("the native vector store", () => {
 })
 
 describe("row size estimation", () => {
+  it("counts pet bytes once before and after splitting a pack without loading the artwork", async () => {
+    const db = getDb()
+    const petStats = async () =>
+      (await StorageManager.getStats({ force: true })).byCategory.find(
+        (bucket) => bucket.category === "pet"
+      )!
+    const before = await petStats()
+    const paths = ["idle/1.webp", "wave/1.webp"]
+    await db.petMediaPacks.add({
+      id: "mp_measure",
+      displayName: "Test",
+      createdAt: 1,
+      totalBytes: 256,
+      entries: paths.map((path) => ({ path, blob: new Blob([new Uint8Array(128)]) })),
+      manifest: {
+        version: 1,
+        displayName: "Test",
+        source: "dsh-frames",
+        width: 64,
+        height: 64,
+        clips: { idle: { kind: "frames", frames: paths, frameMs: 42, loop: true } },
+        states: { idle: ["idle"] },
+        ambient: [],
+      },
+    })
+    await addPetSpritePack({
+      id: "atlas",
+      displayName: "Atlas",
+      description: "Test",
+      spriteVersionNumber: 2,
+      spritesheet: new Blob([new Uint8Array(512)], { type: "image/webp" }),
+    })
+    const artworkRead = jest.fn((value) => value)
+    const tables = [db.petMediaPacks, db.petMediaPackFiles, db.petSpritePacks]
+    const measure = async () => {
+      tables.forEach((table) => table.hook("reading", artworkRead))
+      try {
+        return await petStats()
+      } finally {
+        tables.forEach((table) => table.hook("reading").unsubscribe(artworkRead))
+      }
+    }
+    const inline = await measure()
+    expect(inline.totalSize - before.totalSize).toBe(768)
+    await getPetMediaPackInfo("mp_measure")
+    const split = await measure()
+    expect(split.itemCount - inline.itemCount).toBe(2)
+    expect(split.totalSize).toBe(inline.totalSize)
+    expect(artworkRead).not.toHaveBeenCalled()
+  })
+
   it("believes a row that declares its own byte count", async () => {
     // JSON.stringify turns a Blob into `{}`, so a 25 MiB sprite atlas measured
     // that way reported about two bytes: the largest thing on disk was the one

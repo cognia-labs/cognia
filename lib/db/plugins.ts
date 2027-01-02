@@ -336,7 +336,8 @@ export async function compareAndSetPluginLifecycle(
     const row = await db.plugins.get(id)
     const currentRevision = row?.lifecycle?.revision ?? 0
     if (!row || currentRevision !== expectedRevision) return false
-    await db.plugins.update(id, {
+    await db.plugins.put({
+      ...row,
       lifecycle,
       enabled: lifecycle.intent === "enabled",
       updatedAt: Date.now(),

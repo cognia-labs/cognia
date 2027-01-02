@@ -1623,6 +1623,10 @@ export async function listByStatus(
     .sortBy("createdAt")
 }
 
+export async function hasOutboundRows(): Promise<boolean> {
+  return (await getDb().mobileOutboundQueue.count()) > 0
+}
+
 export async function listAll(): Promise<MobileOutboundJobRow[]> {
   return getDb().mobileOutboundQueue.orderBy("createdAt").toArray()
 }

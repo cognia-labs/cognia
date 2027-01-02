@@ -20,6 +20,7 @@ import {
   listColdHistory,
   rowToUIMessage,
   listRecentMessages,
+  getLatestReplyPreview,
   countMessages,
   persistMessages,
   persistStreamingMessages,
@@ -2202,6 +2203,48 @@ describe("listRecentMessages", () => {
     await seed("tie", 4)
     await getDb().messages.where("sessionId").equals("tie").modify({ createdAt: 42 })
     expect(await listRecentMessages("tie", 3)).toEqual((await listMessages("tie")).slice(-3))
+  })
+
+  it("reads the reply id, timestamp and preview from the same row, even across ties and user sends", async () => {
+    await seed("tie", 5)
+    await seed("other", 4)
+    await getDb().messages.where("sessionId").equals("tie").modify({ createdAt: 42 })
+    expect(await getLatestReplyPreview("tie")).toEqual({ id: id("tie", 3), at: 42, text: "t3" })
+    expect(await getLatestReplyPreview("empty")).toBeUndefined()
+  })
+
+  it("targets a pet delivery ahead of an older reply without previewing other system or user rows", async () => {
+    const sessionId = "pet-unread"
+    const source = { kind: "plugin", id: "news", name: "News" }
+    await putSession(sessionId)
+    await commitMessageDelta(sessionId, {
+      upserts: [
+        msg("a", "assistant", "old reply", { createdAt: 10 }),
+        {
+          id: "d",
+          role: "system",
+          parts: [{ type: "pet-delivery" } as never],
+          metadata: {
+            createdAt: 20,
+            turnKey: "turn:d",
+            petDelivery: { source, title: "News title", text: "News body" },
+          },
+        },
+        msg("s", "system", "internal", { createdAt: 30, petDelivery: { text: "missing source" } }),
+        msg("u", "user", "hidden trigger", { createdAt: 40 }),
+      ],
+    })
+    expect(await getLatestReplyPreview(sessionId)).toEqual({ id: "d", at: 20, text: "News title" })
+    await getDb().messages.update("d", {
+      metadata: { petDelivery: { source, text: " News\n  " + "x".repeat(200) } },
+    })
+    expect(await getLatestReplyPreview(sessionId)).toEqual({
+      id: "d",
+      at: 20,
+      text: "News " + "x".repeat(115),
+    })
+    await getDb().messages.update("a", { createdAt: 50 })
+    expect(await getLatestReplyPreview(sessionId)).toEqual({ id: "a", at: 50, text: "old reply" })
   })
 
   it("returns the newest messages, still in ascending order", async () => {

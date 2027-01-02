@@ -67,6 +67,14 @@ describe("bindings with characters", () => {
 })
 
 describe("pet state", () => {
+  const inactiveDelivery = {
+    pushLedger: { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null },
+    watchList: [],
+    declinedTopics: [],
+    deliveryLedger: { day: "", counts: {} },
+    stoppedSources: [],
+  }
+
   it("reads an empty row before anything is written", async () => {
     expect(await getPetState()).toEqual(emptyPetState(0))
     expect(await getDb().petState.count()).toBe(0)
@@ -78,6 +86,7 @@ describe("pet state", () => {
       id: "pet",
       characterId: null,
       conversationId: null,
+      ...inactiveDelivery,
       dndUntil: 5_000,
       updatedAt: 1_000,
     })
@@ -97,6 +106,7 @@ describe("pet state", () => {
       id: "pet",
       characterId: null,
       conversationId: null,
+      ...inactiveDelivery,
       dndUntil: 7,
       updatedAt: 3,
     })

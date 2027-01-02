@@ -267,6 +267,38 @@ describe("plugins CRUD", () => {
     })
   })
 
+  it("uses the row inspected by the revision check without looking it up again", async () => {
+    const original = await upsertPlugin(makeDraft({ enabled: false, config: { tone: "cool" } }))
+    const lifecycle = {
+      intent: "enabled" as const,
+      actual: "activating" as const,
+      revision: 1,
+      updatedAt: 123,
+    }
+    const core = getDb().plugins.core
+    const read = jest.spyOn(core, "get")
+    const query = jest.spyOn(core, "query")
+    const readMany = jest.spyOn(core, "getMany")
+    try {
+      await expect(compareAndSetPluginLifecycle("p1", 0, lifecycle)).resolves.toBe(true)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(query).not.toHaveBeenCalled()
+      expect(readMany).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+      query.mockRestore()
+      readMany.mockRestore()
+    }
+    expect(await getPlugin("p1")).toEqual({
+      ...original,
+      enabled: true,
+      lifecycle,
+      updatedAt: expect.any(Number),
+    })
+    await expect(compareAndSetPluginLifecycle("missing", 0, lifecycle)).resolves.toBe(false)
+    expect(await getPlugin("missing")).toBeUndefined()
+  })
+
   it("atomically rejects a stale lifecycle revision", async () => {
     await upsertPlugin(makeDraft())
     const first = {

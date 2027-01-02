@@ -3,6 +3,7 @@ import { decryptEvalArtifact } from "@/lib/ai/eval/artifact-crypto"
 import { ingestEvalAsset } from "@/lib/ai/eval/assets"
 import { deleteCase } from "@/lib/db/eval-datasets"
 import { getDb } from "@/lib/db/schema"
+import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
 import { putSessionAsset, getSessionAsset } from "@/lib/db/session-assets"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import { buildBackupStream, buildBackupSections } from "./build-stream"
@@ -1305,6 +1306,9 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
     includeLocalStorage: false,
   }
 
+  const live2dSettings =
+    '{"Version":3,"FileReferences":{"Moc":"hiyori.moc3","Textures":["tex/0.png"]}}'
+
   async function seedPetAppearance(): Promise<void> {
     const db = getDb()
     await db.petModels.put({
@@ -1323,8 +1327,15 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
         id: "pm_hiyori:hiyori.model3.json",
         modelId: "pm_hiyori",
         path: "hiyori.model3.json",
-        blob: new Blob(['{"Version":3}'], { type: "application/json" }),
+        blob: new Blob([live2dSettings], { type: "application/json" }),
         mime: "application/json",
+      },
+      {
+        id: "pm_hiyori:hiyori.moc3",
+        modelId: "pm_hiyori",
+        path: "hiyori.moc3",
+        blob: new Blob(["moc"]),
+        mime: "application/octet-stream",
       },
       {
         id: "pm_hiyori:tex/0.png",
@@ -1394,9 +1405,10 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
     expect(texture?.blob.size).toBe(70_000)
     expect(new Uint8Array(await readBlobAsArrayBuffer(texture!.blob))[69_999]).toBe(7)
     expect(await (await db.petModelFiles.get("pm_hiyori:hiyori.model3.json"))!.blob.text()).toBe(
-      '{"Version":3}'
+      live2dSettings
     )
-    expect(await (await db.petSpritePacks.get("pack-cat"))!.spritesheet.text()).toBe("atlas")
+    expect(await (await db.petModelFiles.get("pm_hiyori:hiyori.moc3"))!.blob.text()).toBe("moc")
+    expect(await (await getPetSpritePack("pack-cat"))!.spritesheet.text()).toBe("atlas")
   }
 
   it("writes the files with the backup and reads them back as a binary section", async () => {
@@ -1407,11 +1419,11 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
     expect(names.indexOf("petAssets")).toBeGreaterThan(models)
     expect(names).toContain("petAssetChunks")
     const restored = await readStreamPackage(streamOf(sections))
-    expect(restored.pkg.payload.petAssets).toHaveLength(3)
+    expect(restored.pkg.payload.petAssets).toHaveLength(4)
     // Bytes stay out of the JSON payload.
     expect(restored.pkg.payload.petAssetChunks).toBeUndefined()
     const sizes = [...restored.extras.petAssetSources!.values()].map((blob) => blob.size)
-    expect(sizes.sort((a, b) => a - b)).toEqual([5, 13, 70_000])
+    expect(sizes.sort((a, b) => a - b)).toEqual([3, 5, live2dSettings.length, 70_000])
   })
 
   it("restores every file in a streaming restore on a device that has none", async () => {
@@ -1422,7 +1434,7 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
 
     const summary = await restoreStreaming(records)
     await expectRestored()
-    expect(summary.added).toMatchObject({ petModels: 1, petModelFiles: 2, petSpritePacks: 1 })
+    expect(summary.added).toMatchObject({ petModels: 1, petModelFiles: 3, petSpritePacks: 1 })
     expect(summary.missingPetAssets).toBeUndefined()
   })
 
@@ -1482,7 +1494,7 @@ describe("the pet's appearance files (ADR-0058 D20)", () => {
       { ...preview.extras, storage: null }
     )
     await expectRestored()
-    expect(summary.added).toMatchObject({ petModelFiles: 2, petSpritePacks: 1 })
+    expect(summary.added).toMatchObject({ petModelFiles: 3, petSpritePacks: 1 })
     expect(summary.missingPetAssets).toBeUndefined()
   })
 

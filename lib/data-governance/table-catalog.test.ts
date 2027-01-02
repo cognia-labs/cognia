@@ -90,7 +90,7 @@ describe("DataTableCatalog", () => {
     const catalog = DATA_TABLE_CATALOG.map((entry) => entry.name).sort()
 
     expect(catalog).toEqual(actual)
-    expect(new Set(CORE_TABLE_NAMES).size).toBe(407)
+    expect(new Set(CORE_TABLE_NAMES).size).toBe(408)
     db.close()
   })
 
@@ -171,6 +171,7 @@ describe("DataTableCatalog", () => {
       "petModels",
       "petModelFiles",
       "petSpritePacks",
+      "petMediaPackFiles",
       "petMediaPacks",
     ]) {
       expect(policyForTable(table)?.syncPolicy.mode).toBe("none")
@@ -591,6 +592,7 @@ describe("desktop pet", () => {
       "petModels",
       "petModelFiles",
       "petSpritePacks",
+      "petMediaPackFiles",
       "petMediaPacks",
     ] as const) {
       expect(policyForTable(table)?.storageCategory).toBe("pet")
@@ -602,6 +604,7 @@ describe("desktop pet", () => {
     // default they were budgeted like rows of metadata.
     expect(policyForTable("petModelFiles")?.expectedScale).toBe("large")
     expect(policyForTable("petSpritePacks")?.expectedScale).toBe("large")
+    expect(policyForTable("petMediaPackFiles")?.expectedScale).toBe("large")
   })
 
   it("does not mirror any pet table to a paired phone", () => {
@@ -614,6 +617,7 @@ describe("desktop pet", () => {
       "petModels",
       "petModelFiles",
       "petSpritePacks",
+      "petMediaPackFiles",
       "petMediaPacks",
     ] as const) {
       expect(COMPANION_SYNC_TABLES.has(table)).toBe(false)

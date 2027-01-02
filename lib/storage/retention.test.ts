@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/schema"
 import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
 import { saveSettings, getSettings, DEFAULTS } from "@/lib/db/settings"
 import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/types/notifications"
@@ -33,6 +34,15 @@ import zh from "@/i18n/messages/zh-CN.json"
 jest.mock("@/lib/db/settings", () => {
   const actual = jest.requireActual("@/lib/db/settings")
   return { __esModule: true, ...actual, getSettings: jest.fn(actual.getSettings) }
+})
+
+jest.mock("@/lib/db/memory-governance", () => {
+  const actual = jest.requireActual("@/lib/db/memory-governance")
+  return {
+    __esModule: true,
+    ...actual,
+    pruneMemoryGovernanceData: jest.fn(actual.pruneMemoryGovernanceData),
+  }
 })
 
 jest.mock("@/lib/ai/media/video-jobs/app-data-sweep", () => ({
@@ -486,6 +496,33 @@ describe("pruneRetainedTables", () => {
   })
 })
 
+async function seedSettledIntent(updatedAt: number, id = "i1") {
+  await getDb().notificationDeliveryIntents.put({
+    id,
+    scopeKey: "scope",
+    scope: { namespaceId: "n", accountId: "a", authorityHostId: "h" },
+    operationKey: "op-1",
+    targetId: "t",
+    targetAddress: { kind: "feishu-webhook", endpointSecretRef: "ref", region: "feishu" },
+    targetVersion: 1,
+    purpose: "result-summary",
+    category: "run.result",
+    status: "accepted",
+    payload: {
+      title: "Deploy finished",
+      body: "body",
+      level: "info",
+      disclosureLevel: "internal",
+      clippedFactCount: 0,
+      contentHash: "h",
+    },
+    attemptCount: 1,
+    maxAttempts: 3,
+    createdAt: updatedAt,
+    updatedAt,
+  })
+}
+
 describe("one pass belongs to one account", () => {
   const TEN_DAYS_AGO = Date.now() - 10 * MS_PER_DAY
   const actualGetSettings =
@@ -515,13 +552,7 @@ describe("one pass belongs to one account", () => {
   beforeEach(async () => {
     await openAccount("retention-b")
     await getDb().behaviorEvents.put(event("b"))
-    await getDb().notificationDeliveryIntents.put({
-      id: "b",
-      status: "accepted",
-      payload: { title: "t", contentHash: "h" },
-      targetAddress: { kind: "connector" },
-      updatedAt: TEN_DAYS_AGO,
-    } as never)
+    await seedSettledIntent(TEN_DAYS_AGO, "b")
     await openAccount("retention-a")
     await saveSettings({
       storageRetention: { traceRetentionDays: 7 },
@@ -557,6 +588,27 @@ describe("one pass belongs to one account", () => {
       expect(intent?.compactedAt).toBeUndefined()
       await openAccount("retention-a")
       expect(await getDb().behaviorEvents.count()).toBe(1)
+    }
+  )
+
+  it.each(["behaviorEvents", "notificationDelivery"])(
+    "cancels %s before pruning if the connection changed while loading its policy",
+    async (id) => {
+      const db = getDb()
+      const target = RETENTION_TARGETS.find((candidate) => candidate.id === id)!
+      await seedSettledIntent(TEN_DAYS_AGO, "a")
+      jest.mocked(getSettings).mockImplementationOnce(async (scope) => {
+        const settings = await actualGetSettings(scope)
+        db.close({ disableAutoOpen: false })
+        await db.open()
+        return settings
+      })
+      const results = await pruneRetainedTables(0, [target])
+      expect(await db.behaviorEvents.count()).toBe(1)
+      expect(await db.notificationDeliveryIntents.get("a")).toMatchObject({
+        payload: { title: "Deploy finished" },
+      })
+      expect(results).toEqual([{ id, removed: 0, status: "cancelled", reason: "database-changed" }])
     }
   )
 
@@ -787,6 +839,72 @@ describe("startStorageRetentionSweeper", () => {
       setSpy.mockRestore()
     }
   })
+  it("cancels a lazy sweep when the same instance reopens between targets", async () => {
+    const db = getDb()
+    db.close({ disableAutoOpen: false })
+    const results = await pruneRetainedTables(1, [
+      { id: "open", prune: () => db.behaviorEvents.count() },
+      {
+        id: "reopen",
+        prune: async () => {
+          db.close({ disableAutoOpen: false })
+          await db.open()
+          return 0
+        },
+      },
+    ])
+    expect(results.at(-1)).toMatchObject({ id: "reopen", status: "cancelled" })
+  })
+
+  it("cancels an old sweep when its database closes and the same instance reopens", async () => {
+    const db = getDb()
+    const target = RETENTION_TARGETS.find((candidate) => candidate.id === "behaviorEvents")!
+    const prune = jest.spyOn(target, "prune").mockImplementationOnce(async () => {
+      db.close({ disableAutoOpen: false })
+      await db.open()
+      return 0
+    })
+    let stop: (() => void) | undefined
+    try {
+      stop = await startStorageRetentionSweeper()
+      expect(prune).toHaveBeenCalledTimes(1)
+      expect(getStorageRetentionSnapshot()?.results.at(-1)).toEqual({
+        id: target.id,
+        status: "cancelled",
+        removed: 0,
+        reason: "database-changed",
+      })
+    } finally {
+      stop?.()
+      prune.mockRestore()
+    }
+  })
+
+  it("leaves learning positions after the memory sweep loses its connection", async () => {
+    const db = getDb()
+    const target = RETENTION_TARGETS.find((candidate) => candidate.id === "memoryGovernance")!
+    const original = jest.requireActual<typeof import("@/lib/db/memory-governance")>(
+      "@/lib/db/memory-governance"
+    )
+    jest.mocked(pruneMemoryGovernanceData).mockImplementationOnce(async (...args) => {
+      const report = await original.pruneMemoryGovernanceData(...args)
+      db.close({ disableAutoOpen: false })
+      await db.open()
+      return report
+    })
+    await db.learningProgress.put({
+      sessionId: "orphan",
+      kind: "facts",
+      lastMessageId: null,
+      lastMessageAt: 0,
+      updatedAt: 0,
+    })
+    expect(await pruneRetainedTables(0, [target])).toEqual([
+      { id: target.id, removed: 0, status: "cancelled", reason: "database-changed" },
+    ])
+    expect(await db.learningProgress.get(["orphan", "facts"])).toBeDefined()
+  })
+
   it("purges orphaned side chats on each sweep and survives that purge failing", async () => {
     mockPurgeOrphanedSessionSideChats.mockClear()
     const stop = await startStorageRetentionSweeper()
@@ -1040,33 +1158,6 @@ it("uses safe fallback windows when legacy settings and optional defaults omit r
 describe("notification delivery retention", () => {
   const target = () => RETENTION_TARGETS.find((t) => t.id === "notificationDelivery")!
   const pruneTarget = () => target().prune(Date.now(), scope())
-
-  async function seedSettledIntent(updatedAt: number) {
-    await getDb().notificationDeliveryIntents.put({
-      id: "i1",
-      scopeKey: "scope",
-      scope: { namespaceId: "n", accountId: "a", authorityHostId: "h" },
-      operationKey: "op-1",
-      targetId: "t",
-      targetAddress: { kind: "feishu-webhook", endpointSecretRef: "ref", region: "feishu" },
-      targetVersion: 1,
-      purpose: "result-summary",
-      category: "run.result",
-      status: "accepted",
-      payload: {
-        title: "Deploy finished",
-        body: "body",
-        level: "info",
-        disclosureLevel: "internal",
-        clippedFactCount: 0,
-        contentHash: "h",
-      },
-      attemptCount: 1,
-      maxAttempts: 3,
-      createdAt: updatedAt,
-      updatedAt,
-    })
-  }
 
   afterEach(async () => {
     await getDb().notificationDeliveryIntents.clear()

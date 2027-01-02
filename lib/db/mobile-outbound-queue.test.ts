@@ -27,6 +27,7 @@ import {
   HostStateChannelUnavailableError,
   awaitHostStateIntentSettlement,
   watchHostStateIntentSettlement,
+  hasOutboundRows,
   hostOwnsSessionState,
   hostStateEnqueueAfterTurnNegotiatedIn,
   hostStateMessageBranchNegotiatedIn,
@@ -96,6 +97,15 @@ describe("mobile outbound queue target isolation", () => {
     await getDb().delete()
     __resetDbForTesting()
     __resetRuntimeSnapshotForTesting()
+  })
+
+  it("keeps a sent-only queue eligible for receipt cleanup", async () => {
+    expect(await hasOutboundRows()).toBe(false)
+    await enqueue({ command: "connector_send", payload: {}, id: "old", nowMs: 1 })
+    await markSent("old")
+    expect(await hasOutboundRows()).toBe(true)
+    expect(await vacuumSent(0)).toBe(1)
+    expect(await hasOutboundRows()).toBe(false)
   })
 
   it("does not restore another discarded reply after the last relay is withdrawn", async () => {

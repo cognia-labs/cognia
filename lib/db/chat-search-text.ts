@@ -108,13 +108,13 @@ export interface ChatSearchStateRow {
   complete: boolean
   updatedAt: number
   /**
-   * When the last drain that processed work STARTED. Epoch ms; absent until the
-   * first such drain.
+   * Start of the last drain that processed work, or the first backfill pass,
+   * in Unix milliseconds.
    *
    * The dirty-session queue is in memory, so a reload between a write and the
    * next drain used to lose it — and the backfill cannot recover those messages
    * once it has latched `complete`. A boot pass re-queues every session updated
-   * after this instant. Not indexed, so adding it needed no schema bump.
+   * at or after this instant.
    */
   lastDrainAt?: number
 }
@@ -403,9 +403,16 @@ export async function reprojectMessages(messageIds: readonly string[]): Promise<
   })
 }
 
+function searchCheckpoint(row: ChatSearchStateRow | undefined): ChatSearchStateRow {
+  if (!row) return DEFAULT_CHAT_SEARCH_STATE
+  if (row.lastDrainAt != null || row.oldestProjectedId === null) return row
+  // Older walks had no recovery time. Replay in idle batches without clearing
+  // searchable rows or synchronously reprojecting every session on boot.
+  return { ...DEFAULT_CHAT_SEARCH_STATE, updatedAt: row.updatedAt, lastDrainAt: row.updatedAt }
+}
+
 export async function getChatSearchState(): Promise<ChatSearchStateRow> {
-  const row = await getDb().chatSearchState.get("singleton")
-  return row ?? DEFAULT_CHAT_SEARCH_STATE
+  return searchCheckpoint(await getDb().chatSearchState.get("singleton"))
 }
 
 export async function setChatSearchState(
@@ -420,10 +427,13 @@ export async function setChatSearchState(
   })
 }
 
-/** See {@link ChatSearchStateRow.lastDrainAt}. `null` before the first drain. */
+/** Before the first index pass, the walk itself still covers all messages. */
 export async function getLastIndexDrainAt(): Promise<number | null> {
-  const { lastDrainAt } = await getChatSearchState()
-  return typeof lastDrainAt === "number" && Number.isFinite(lastDrainAt) ? lastDrainAt : null
+  const state = await getChatSearchState()
+  if (typeof state.lastDrainAt === "number" && Number.isFinite(state.lastDrainAt)) {
+    return state.lastDrainAt
+  }
+  return state.complete ? state.updatedAt : null
 }
 
 export async function setLastIndexDrainAt(at: number): Promise<void> {
@@ -431,7 +441,7 @@ export async function setLastIndexDrainAt(at: number): Promise<void> {
 }
 
 /**
- * Sessions touched after `since` — the ones a lost in-memory queue may have held.
+ * Include writes sharing a millisecond with the start of the last pass.
  *
  * Two clocks, because persisting a message does not move `updatedAt`
  * (`lib/db/messages.ts` bumps `lastMessageAt` and `transcriptRevision`), while a
@@ -444,7 +454,7 @@ export async function listSessionIdsUpdatedSince(since: number): Promise<string[
   const verified = await readVerifiedSessionListRows(db)
   if (verified) {
     return verified
-      .filter((row) => (row.updatedAt ?? 0) > since || (row.lastMessageAt ?? 0) > since)
+      .filter((row) => (row.updatedAt ?? 0) >= since || (row.lastMessageAt ?? 0) >= since)
       .map((row) => row.id)
   }
   return (await db.sessions
@@ -452,7 +462,7 @@ export async function listSessionIdsUpdatedSince(since: number): Promise<string[
       const row = s as { updatedAt?: unknown; lastMessageAt?: unknown }
       const updated = typeof row.updatedAt === "number" ? row.updatedAt : 0
       const lastMessage = typeof row.lastMessageAt === "number" ? row.lastMessageAt : 0
-      return updated > since || lastMessage > since
+      return updated >= since || lastMessage >= since
     })
     .primaryKeys()) as string[]
 }
@@ -476,6 +486,7 @@ export async function backfillChatSearchTextStep({
   if (state.complete) return { projected: 0, complete: true }
 
   const db = getDb()
+  const startedAt = Date.now()
   const ordered =
     state.oldestProjectedAt === null || state.oldestProjectedId === null
       ? db.messages.orderBy("[createdAt+id]")
@@ -491,11 +502,12 @@ export async function backfillChatSearchTextStep({
    * checkpoint belong to a walk that no longer exists.
    */
   const stillHere = async () => {
-    const now = (await db.chatSearchState.get("singleton")) ?? DEFAULT_CHAT_SEARCH_STATE
+    const now = searchCheckpoint(await db.chatSearchState.get("singleton"))
     return (
       now.oldestProjectedAt === state.oldestProjectedAt &&
       now.oldestProjectedId === state.oldestProjectedId &&
-      now.complete === state.complete
+      now.complete === state.complete &&
+      now.lastDrainAt === state.lastDrainAt
     )
   }
 
@@ -504,7 +516,12 @@ export async function backfillChatSearchTextStep({
     const finished = await db.transaction("rw", db.chatSearchState, async () => {
       if (!(await stillHere())) return false
       const current = (await db.chatSearchState.get("singleton")) ?? DEFAULT_CHAT_SEARCH_STATE
-      await db.chatSearchState.put({ ...current, complete: true, updatedAt: Date.now() })
+      await db.chatSearchState.put({
+        ...current,
+        lastDrainAt: current.lastDrainAt ?? startedAt,
+        complete: true,
+        updatedAt: Date.now(),
+      })
       return true
     })
     if (!finished) return { projected: 0, complete: false }
@@ -547,7 +564,11 @@ export async function backfillChatSearchTextStep({
       updatedAt: Date.now(),
     }
     const current = await db.chatSearchState.get("singleton")
-    await db.chatSearchState.put({ ...current, ...checkpoint })
+    await db.chatSearchState.put({
+      ...current,
+      ...checkpoint,
+      lastDrainAt: current?.lastDrainAt ?? startedAt,
+    })
     await db.chatResultIndexState.put(checkpoint)
     await db.mentionLinkState.put(checkpoint)
     return live

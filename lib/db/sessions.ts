@@ -357,9 +357,10 @@ export async function createSession(
   creation?:
     { id: string; initialMessage?: UIMessage } | { id?: undefined; initialMessage: UIMessage }
 ): Promise<ChatSession> {
-  scope?.assertActive()
+  const ownerScope = scope ?? captureDatabaseScope()
+  ownerScope.assertActive()
   await waitForModelSelection(null)
-  scope?.assertActive()
+  ownerScope.assertActive()
   if (partial && Object.prototype.hasOwnProperty.call(partial, "workingSet")) {
     throw new Error("Working set changes must use mutateSessionWorkingSet")
   }
@@ -399,14 +400,18 @@ export async function createSession(
       // but production flows continue without a default applied.
       console.warn("createSession: default preset auto-apply failed", err)
     }
-    scope?.assertActive()
+    ownerScope.assertActive()
   }
 
   // Stamp the owning workspace (Workspace isolation, Dexie v86). An explicit
   // `partial.projectId` wins (e.g. a connector inbound that resolved the
   // conversation's workspace); otherwise the active project — never null.
-  const projectId = await resolveScopeProjectId(partial?.projectId, scope)
-  scope?.assertActive()
+  // Keep the workspace and model choices from the same settings revision.
+  // With an explicit workspace the remaining lookups are best effort.
+  let defaults = partial?.projectId ? undefined : await getSettings(scope)
+  ownerScope.assertActive()
+  const projectId = await resolveScopeProjectId(partial?.projectId, scope, defaults)
+  ownerScope.assertActive()
 
   // The app-wide thinking tier is stamped onto the row. Stamping is what makes the composer's control able to SHOW the default: a
   // send-time fallback never reaches the session row, so the chip would read
@@ -422,7 +427,7 @@ export async function createSession(
   const inheritThinking = partial?.thinkingLevel === undefined && partial?.effort === undefined
   if (!isForkedSeed && (partial?.model === undefined || inheritThinking)) {
     try {
-      const settings = await getSettings(scope)
+      const settings = (defaults ??= await getSettings(scope))
       const appHasDefault =
         (settings.autoRouting?.enabled && settings.autoRouting.defaultSelection === "auto") ||
         resolveAppDefaultModel(settings).model !== undefined
@@ -448,7 +453,7 @@ export async function createSession(
     } catch (err) {
       console.warn("createSession: default model/thinking level lookup failed", err)
     }
-    scope?.assertActive()
+    ownerScope.assertActive()
   }
 
   // The per-agent model choices made before this conversation existed.
@@ -472,7 +477,7 @@ export async function createSession(
   let agentModels: ChatSession["externalAgentModels"] | undefined
   if (!isForkedSeed && partial?.externalAgentModels === undefined) {
     try {
-      const settings = await getSettings(scope)
+      const settings = defaults ?? (await getSettings(scope))
       const legacyModel = settings?.defaultModel?.trim()
       const legacyAgentId = externalAgentIdFromProviderId(settings?.defaultProvider)
       const inherited: NonNullable<ChatSession["externalAgentModels"]> = {
@@ -485,7 +490,7 @@ export async function createSession(
     } catch (err) {
       console.warn("createSession: external-agent default model lookup failed", err)
     }
-    scope?.assertActive()
+    ownerScope.assertActive()
   }
 
   const session: ChatSession = {
@@ -520,7 +525,7 @@ export async function createSession(
     createdAt: now,
     updatedAt: now,
   }
-  scope?.assertActive()
+  ownerScope.assertActive()
   // A host-derived identity is insert-only: concurrent creators must never
   // overwrite the winner's transcript/runtime fields or publish another create.
   const db = scope?.db ?? getDb()
@@ -532,12 +537,13 @@ export async function createSession(
   const prepared = initial
     ? await prepareMessageDelta(session.id, { upserts: [initial], requireSession: true, scope })
     : undefined
-  scope?.assertActive()
+  ownerScope.assertActive()
   const write = async () => {
     if (session.integrationThreadKey) {
       threadHolder = await findIntegrationSession(session.integrationThreadKey, db)
       if (threadHolder) return
     }
+    ownerScope.assertActive()
     await (creation ? db.sessions.add(session) : db.sessions.put(session))
     if (prepared && initial) {
       await commitMessageDelta(session.id, prepared)
@@ -545,7 +551,7 @@ export async function createSession(
       if (!message) throw new Error("The initial message was not stored")
       await stampSessionLastMessage(session.id, message, { scope })
       Object.assign(session, await db.sessions.get(session.id))
-      scope?.assertActive()
+      ownerScope.assertActive()
     }
   }
   const includeProjects = canJoinProjects(db)
@@ -567,7 +573,7 @@ export async function createSession(
       await write()
     })
   } else await write()
-  scope?.assertActive()
+  ownerScope.assertActive()
   if (threadHolder) return threadHolder
   publishChatLifecycleEvent(
     { type: "session-created", sessionId: session.id },
@@ -578,7 +584,7 @@ export async function createSession(
     // this session immediately. The cost is one extra Dexie update per
     // creation; it's bounded and not on the chat hot path.
     await recordPresetUsage(autoAppliedPresetId, scope).catch(() => undefined)
-    scope?.assertActive()
+    ownerScope.assertActive()
   }
   return session
 }

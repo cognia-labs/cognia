@@ -14,7 +14,8 @@
  * reactively via `useLiveQuery` over `getDb().petModels`.
  */
 
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import type {
   Live2dMotionOverrides,
   Live2dParameterMapping,
@@ -50,8 +51,6 @@ export async function listPetModels(): Promise<PetModelRow[]> {
 
 /** Fetch a single model's metadata. Returns undefined if absent. */
 export async function getPetModel(id: string): Promise<PetModelRow | undefined> {
-  const row = await getDb().petModels.get(id)
-  if (!row || row.compatibility?.version === 1) return row
   return revalidatePetModelCompatibility(id)
 }
 
@@ -60,12 +59,17 @@ export async function revalidatePetModelCompatibility(
   id: string
 ): Promise<PetModelRow | undefined> {
   const db = getDb()
+  const scope = captureDatabaseScope()
+  const runtime = getPetSkinRuntime()
+  const key = `live2d:${id}`
+  const generation = runtime.retryGeneration(key)
   const row = await db.petModels.get(id)
   if (!row || row.compatibility?.version === 1) return row
   const files = await db.petModelFiles.where("modelId").equals(id).toArray()
   const result = await validateLive2dImport(
     files.map((file) => ({ path: file.path, blob: file.blob }))
   )
+  if (!scope.isActive() || generation !== runtime.retryGeneration(key)) return undefined
   if (!result.ok) {
     const compatibility: Live2dCompatibilitySummary = {
       version: 1,

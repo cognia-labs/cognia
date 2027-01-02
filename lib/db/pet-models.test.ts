@@ -10,11 +10,11 @@ import {
   updatePetModelCustomization,
   revalidatePetModelCompatibility,
 } from "./pet-models"
-import type { PetModelRow } from "./pet-models"
+import type { PetModelFileRow, PetModelRow } from "./pet-models"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
-import { resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
+import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 
 const dbFixture = createDbTestFixture()
 
@@ -218,7 +218,14 @@ describe("pet-models CRUD", () => {
   })
 
   it("reads saved customization after the same model's files have been cached", async () => {
-    const row = await addPetModel(meta({ transform: { scale: 1, offsetX: 0, offsetY: 0 } }), [])
+    const row = await addPetModel(meta({ transform: { scale: 1, offsetX: 0, offsetY: 0 } }), [
+      file(
+        "Hiyori.model3.json",
+        JSON.stringify({ FileReferences: { Moc: "Hiyori.moc3", Textures: ["0.png"] } })
+      ),
+      file("Hiyori.moc3", "moc"),
+      file("0.png", "texture"),
+    ])
     expect((await loadLive2dSkinAsset(row.id))?.row.transform?.scale).toBe(1)
     const patch = {
       transform: { scale: 2, offsetX: 0.2, offsetY: -0.1 },
@@ -228,6 +235,22 @@ describe("pet-models CRUD", () => {
     await updatePetModelCustomization(row.id, patch)
     expect(await getPetModel(row.id)).toMatchObject(patch)
     expect((await loadLive2dSkinAsset(row.id))?.row).toMatchObject(patch)
+  })
+
+  it("does not persist an obsolete compatibility result after the model was replaced", async () => {
+    const row = await addPetModel(meta(), [file("old.txt", "stale")])
+    const files = getDb().petModelFiles
+    const replaceDuringRead = (file: PetModelFileRow) => {
+      getPetSkinRuntime().replaceAsset(`live2d:${row.id}`)
+      return file
+    }
+    files.hook("reading", replaceDuringRead)
+    try {
+      await getPetModel(row.id)
+    } finally {
+      files.hook("reading").unsubscribe(replaceDuringRead)
+    }
+    expect((await getDb().petModels.get(row.id))?.compatibility).toBeUndefined()
   })
 
   it("lazily persists an invalid compatibility summary for a legacy row once", async () => {

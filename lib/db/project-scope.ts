@@ -6,9 +6,9 @@
 // changes to the per-table accessors. See `docs/.../adr` Subsystem Map.
 
 import Dexie, { type Collection, type Table } from "dexie"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { captureProjectRemovalScope } from "./projects"
 import { libraryItemKey } from "./files-library-types"
 import { resolveProjectLibraryItemOrigins } from "./files-library-items"
@@ -42,27 +42,30 @@ export async function ensureDefaultProject(scope?: {
   db: ReturnType<typeof getDb>
   assertActive(): void
 }): Promise<Project> {
-  scope?.assertActive()
+  const owner = scope ?? captureDatabaseScope()
+  owner.assertActive()
   const db = scope?.db ?? getDb()
   const existing = await db.projects.get(DEFAULT_PROJECT_ID)
-  scope?.assertActive()
+  owner.assertActive()
   if (existing) {
     const active = (await getSettings(scope)).activeProjectId
-    scope?.assertActive()
+    owner.assertActive()
     if (!active)
       await saveSettings(
         { activeProjectId: existing.id },
         scope ? { scope, mirrorToHost: false } : undefined
       )
+    owner.assertActive()
     return existing
   }
   const def = buildDefaultProject()
   await db.projects.put(def)
-  scope?.assertActive()
+  owner.assertActive()
   await saveSettings(
     { activeProjectId: def.id },
     scope ? { scope, mirrorToHost: false } : undefined
   )
+  owner.assertActive()
   return def
 }
 
@@ -77,12 +80,14 @@ export async function ensureDefaultProject(scope?: {
  */
 export async function resolveScopeProjectId(
   explicit?: string | null,
-  scope?: { db: ReturnType<typeof getDb>; assertActive(): void }
+  scope?: { db: ReturnType<typeof getDb>; assertActive(): void },
+  snapshot?: Pick<AppSettings, "activeProjectId">
 ): Promise<string> {
   scope?.assertActive()
   if (explicit) return explicit
-  const active = (await getSettings(scope)).activeProjectId
-  scope?.assertActive()
+  const owner = scope ?? captureDatabaseScope()
+  const active = (snapshot ?? (await getSettings(scope))).activeProjectId
+  owner.assertActive()
   if (active) return active
   return (await ensureDefaultProject(scope)).id
 }

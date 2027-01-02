@@ -1,9 +1,12 @@
+import type { IndexableType } from "dexie"
+import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import {
   isValidSpritePackId,
   type SpriteV2InstallPayload,
   type SpriteVersionNumber,
 } from "@/lib/pet/sprite-v2/import"
-import { getDb } from "./schema"
+import { PET_STATE_ID } from "@cognia/plugin-contract/types/pet/index"
+import { captureDatabaseScope, getDb } from "./schema"
 
 /** One installed Codex/ChatGPT-compatible sprite atlas and its manifest metadata. */
 export interface PetSpritePackRow {
@@ -23,14 +26,54 @@ export interface PetSpritePackRow {
   createdAt: number
 }
 
+export type StoredPetSpritePack = Omit<PetSpritePackRow, "spritesheet"> & {
+  spritesheet: Blob | { type: string; bytes: ArrayBuffer }
+}
+
+// Private WebKit accepts binary buffers in IndexedDB but rejects Blob writes.
+export async function encodePetSpritePack(row: PetSpritePackRow): Promise<StoredPetSpritePack> {
+  const { spritesheet, ...info } = row
+  return {
+    ...info,
+    spritesheet: { type: spritesheet.type, bytes: await readBlobAsArrayBuffer(spritesheet) },
+  }
+}
+
 /** Installed packs, ordered oldest-first. */
-export async function listPetSpritePacks(): Promise<PetSpritePackRow[]> {
-  return getDb().petSpritePacks.orderBy("createdAt").toArray()
+export async function listPetSpritePacks(): Promise<Omit<PetSpritePackRow, "spritesheet">[]> {
+  const keys = await getDb()
+    .petSpritePacks.orderBy("[createdAt+id+displayName+totalBytes+description+spriteVersionNumber]")
+    .keys()
+  return keys.map((key: IndexableType) => {
+    const [createdAt, id, displayName, totalBytes, description, spriteVersionNumber] = key as [
+      number,
+      string,
+      string,
+      number,
+      string,
+      SpriteVersionNumber,
+    ]
+    return { createdAt, id, displayName, totalBytes, description, spriteVersionNumber }
+  })
+}
+
+export async function getPetSpritePackInfo(id: string) {
+  return (await listPetSpritePacks()).find((pack) => pack.id === id)
 }
 
 /** Get one installed pack, or undefined when absent. */
-export async function getPetSpritePack(id: string): Promise<PetSpritePackRow | undefined> {
-  return getDb().petSpritePacks.get(id)
+export async function getPetSpritePack(
+  id: string,
+  db = getDb()
+): Promise<PetSpritePackRow | undefined> {
+  const row = await db.petSpritePacks.get(id)
+  if (!row) return undefined
+  const { spritesheet, ...info } = row
+  const atlas =
+    spritesheet instanceof Blob
+      ? spritesheet
+      : new Blob([spritesheet.bytes], { type: spritesheet.type })
+  return { ...info, spritesheet: atlas }
 }
 
 /** Persist one previously validated v2 import without replacing an existing id. */
@@ -45,16 +88,16 @@ export async function addPetSpritePack(
     throw new Error("Pet sprite pack spriteVersionNumber must be 1 or 2")
   }
   const db = getDb()
-  if (await db.petSpritePacks.get(input.id)) {
-    throw new Error(`Pet sprite pack '${input.id}' is already installed`)
-  }
+  const scope = captureDatabaseScope()
   const row: PetSpritePackRow = {
     ...input,
     totalBytes: input.spritesheet.size,
     createdAt,
   }
+  const stored = await encodePetSpritePack(row)
+  scope.assertActive()
   try {
-    await db.petSpritePacks.add(row)
+    await db.petSpritePacks.add(stored)
   } catch (error) {
     if (error instanceof Error && error.name === "ConstraintError") {
       throw new Error(`Pet sprite pack '${input.id}' is already installed`)
@@ -62,6 +105,29 @@ export async function addPetSpritePack(
     throw error
   }
   return row
+}
+
+export async function bindCurrentPetSpritePack(characterId: string, packId: string): Promise<void> {
+  const db = getDb()
+  await db.transaction(
+    "rw",
+    [db.petState, db.petSpritePacks, db.petCharacterBindings],
+    async () => {
+      const state = await db.petState.get(PET_STATE_ID)
+      if (state?.characterId !== characterId) throw new Error("The current pet character changed")
+      if (!(await db.petSpritePacks.where(":id").equals(packId).count())) {
+        throw new Error("The installed sprite pack is no longer available")
+      }
+      const binding = await db.petCharacterBindings.get(characterId)
+      await db.petCharacterBindings.put({
+        ...binding,
+        characterId,
+        skin: { skinId: "sprite-v2", packId },
+        live2dModelId: undefined,
+        updatedAt: new Date().toISOString(),
+      })
+    }
+  )
 }
 
 /** Delete one pack. A missing id is intentionally a no-op. */
@@ -103,7 +169,7 @@ export async function getPetSpritePackStorageUsage(): Promise<{
   packs: number
   totalBytes: number
 }> {
-  const rows = await getDb().petSpritePacks.toArray()
+  const rows = await listPetSpritePacks()
   return {
     packs: rows.length,
     totalBytes: rows.reduce((sum, row) => sum + row.totalBytes, 0),

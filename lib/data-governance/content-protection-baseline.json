@@ -241,6 +241,7 @@
   "performanceCaptures": "metadata-only",
   "petCharacterBindings": "metadata-only",
   "petModelFiles": "metadata-only",
+  "petMediaPackFiles": "metadata-only",
   "petMediaPacks": "metadata-only",
   "petModels": "metadata-only",
   "petSpritePacks": "metadata-only",

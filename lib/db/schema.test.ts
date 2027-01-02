@@ -13,6 +13,8 @@ import {
   __resetAccountContentCipherForTesting,
 } from "@/lib/accounts/content-cipher"
 import { createEncryptedContentMiddleware } from "./encrypted-content-middleware"
+import { getPetSpritePack } from "./pet-sprite-packs"
+import { writeStorageLayoutMarker } from "./storage-layout"
 import {
   ensureSessionListReady,
   readVerifiedSessionListRows,
@@ -37,6 +39,7 @@ import {
   getDb,
   getOpenDatabaseConnectionOwners,
   getDatabaseUpgradeBlockerOwners,
+  runBackgroundRetention,
   startBlockedYieldRetry,
   whenSeeded,
   withDbReadRetry,
@@ -1486,6 +1489,49 @@ it("v255 adds empty external sync stores without backfilling or changing v254 da
   }
 })
 
+it("upgrades v309 media packs and indexes old sprite metadata without rewriting bytes", async () => {
+  const name = "cognia-pet-pack-index-upgrade"
+  const old = new Dexie(name)
+  const { petMediaPackFiles: _files, ...previous } = CURRENT_SCHEMA
+  old.version(309).stores({
+    ...previous,
+    petSpritePacks: "&id, displayName, createdAt",
+    petMediaPacks: "&id, displayName, createdAt",
+  })
+  await old.open()
+  const existing = { id: "old", displayName: "Pet", createdAt: 10, totalBytes: 3 }
+  await old.table("petSpritePacks").put({
+    ...existing,
+    description: "Old",
+    spriteVersionNumber: 2,
+    spritesheet: new Blob(["png"]),
+  })
+  await old.table("petMediaPacks").put({
+    ...existing,
+    entries: [{ path: "a.webp", blob: new Blob(["old"]) }],
+  })
+  old.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.petMediaPackFiles.count()).toBe(0)
+    expect(
+      await current.petMediaPacks.orderBy("[createdAt+id+displayName+totalBytes]").keys()
+    ).toEqual([[10, "old", "Pet", 3]])
+    expect(
+      await current.petSpritePacks
+        .orderBy("[createdAt+id+displayName+totalBytes+description+spriteVersionNumber]")
+        .keys()
+    ).toEqual([[10, "old", "Pet", 3, "Old", 2]])
+    expect(await (await current.petMediaPacks.get("old"))?.entries?.[0]?.blob.text()).toBe("old")
+    expect((await current.petSpritePacks.get("old"))?.spritesheet).toBeInstanceOf(Blob)
+    expect(await (await getPetSpritePack("old", current))?.spritesheet.text()).toBe("png")
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v248 adds media packs while preserving the v247 store shape and existing data", async () => {
   const name = "cognia-media-v248-upgrade"
   const old = new Dexie(name)
@@ -1509,6 +1555,107 @@ import { emit, listen } from "@tauri-apps/api/event"
 import { isTauri } from "@/lib/platform/detect"
 
 describe("document database lifetime", () => {
+  it("signals idle only after all private desktop writes commit or abort", async () => {
+    const name = "cognia:desktop-smoke:writes-idle"
+    const mark = jest.fn()
+    const clearMarks = jest.fn()
+    const saved = ["mark", "clearMarks"].map(
+      (key) => [key, Object.getOwnPropertyDescriptor(performance, key)] as const
+    )
+    const tauri = jest.mocked(isTauri)
+    const original = tauri.getMockImplementation()
+    const databases: CogniaDB[] = []
+    const open = async (id: string) => {
+      const database = new CogniaDB(`cognia-smoke-writes-${id}`)
+      databases.push(database)
+      await database.open()
+      return database
+    }
+    Object.defineProperties(performance, {
+      mark: { configurable: true, value: mark },
+      clearMarks: { configurable: true, value: clearMarks },
+    })
+    try {
+      tauri.mockReturnValue(true)
+      await writeStorageLayoutMarker(await open("interactive"))
+      Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", {
+        configurable: true,
+        value: true,
+      })
+      tauri.mockReturnValue(false)
+      await writeStorageLayoutMarker(await open("web"))
+      expect(mark).not.toHaveBeenCalled()
+      expect(clearMarks).not.toHaveBeenCalled()
+
+      tauri.mockReturnValue(true)
+      const main = await open("main")
+      const first = main.table("storageLayout")
+      const second = (await open("other")).table("storageLayout")
+      await writeStorageLayoutMarker(main)
+      expect(mark).toHaveBeenCalledWith(name)
+      mark.mockClear()
+      clearMarks.mockClear()
+      await main.transaction("rw", first, async () => {
+        await first.put({ id: "pending" })
+        await Dexie.waitFor(Dexie.ignoreTransaction(() => second.put({ id: "finished" })))
+        expect(clearMarks).toHaveBeenCalledWith(name)
+        expect(mark).not.toHaveBeenCalled()
+      })
+      expect(mark.mock.calls).toEqual([[name]])
+      await first.get("pending")
+      await runBackgroundRetention(main, () => first.delete("expired"))
+      expect(mark).toHaveBeenCalledTimes(1)
+      expect(clearMarks).toHaveBeenCalledTimes(1)
+      await expect(first.add({ id: "pending" })).rejects.toMatchObject({ name: "ConstraintError" })
+      await expect(second.get("finished")).resolves.toBeDefined()
+      expect(mark.mock.calls).toEqual([[name], [name]])
+    } finally {
+      Reflect.deleteProperty(window, "__COGNIA_BACKGROUND_SMOKE__")
+      if (original) tauri.mockImplementation(original)
+      else tauri.mockReset()
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(performance, key, descriptor)
+        else Reflect.deleteProperty(performance, key)
+      }
+      for (const db of databases) await db.delete()
+    }
+  })
+
+  it.each([false, true])(
+    "releases only a frozen background sweep (persisted=%s)",
+    async (persisted) => {
+      const name = `cognia-pagehide-sweep-${persisted}`
+      const db = new CogniaDB(name, "pagehide-retention")
+      try {
+        await db.open()
+        const table = db.table("storageLayout")
+        await table.put({ id: "expired" })
+        const sweep = runBackgroundRetention(db, () =>
+          db.transaction("rw", table, async () => {
+            await table.count()
+            await table.delete("expired")
+            window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted }))
+          })
+        )
+        expect(Dexie.currentTransaction).toBeNull()
+        const save = table.put({ id: "foreground" })
+        if (persisted) {
+          await expect(sweep).rejects.toMatchObject({ name: "AbortError" })
+          expect(await table.get("expired")).toBeDefined()
+        } else {
+          await expect(sweep).resolves.toBeUndefined()
+          expect(await table.get("expired")).toBeUndefined()
+        }
+        await expect(save).resolves.toBe("foreground")
+        await runBackgroundRetention(db, () => table.delete("expired"))
+        expect(await table.toArray()).toEqual([{ id: "foreground" }])
+      } finally {
+        db.close()
+        await Dexie.delete(name)
+      }
+    }
+  )
+
   it.each([false, true])(
     "preserves pending writes and later exit saves (persisted=%s)",
     async (persisted) => {
@@ -4428,6 +4575,7 @@ describe("getDb", () => {
     expect(db.petSpritePacks.schema.indexes.map((index) => index.name)).toEqual([
       "displayName",
       "createdAt",
+      "[createdAt+id+displayName+totalBytes+description+spriteVersionNumber]",
     ])
   })
 

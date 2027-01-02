@@ -13,6 +13,7 @@ import type { MemoryJob } from "@cognia/memory/types"
 import { enqueueMemoryJob, type MemoryJobDraft } from "./memory-governance"
 import { listRecentMessages, rowToUIMessage } from "./messages"
 import { getDb } from "./schema"
+import { uniqueIndexKeys } from "./unique-keys"
 
 /**
  * One position per learner: each reads the conversation at its own time and
@@ -162,7 +163,8 @@ export async function enqueueLearningJob(
 /** Drop the positions of conversations that are gone. */
 export async function pruneLearningProgress(db = getDb()): Promise<number> {
   return db.transaction("rw", db.learningProgress, db.sessions, async () => {
-    const sessionIds = (await db.learningProgress.orderBy("sessionId").uniqueKeys()) as string[]
+    const sessionIds = (await uniqueIndexKeys(db.learningProgress.orderBy("sessionId"))) as string[]
+    if (!sessionIds.length) return 0
     const alive = new Set(await db.sessions.where("id").anyOf(sessionIds).primaryKeys())
     return db.learningProgress
       .where("sessionId")
