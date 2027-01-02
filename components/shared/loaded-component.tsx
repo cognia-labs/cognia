@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore, type ComponentType } from "react"
 
+import { yieldToMain } from "@/lib/sync/scheduling"
+
 interface LoadState<Props> {
   component?: ComponentType<Props>
   /** Wrapped, so a rejection without a reason is a failure too. */
@@ -43,7 +45,12 @@ export function loadedComponent<Props extends object>(
     if (load && !state.component && !loading) {
       loading = true
       void load().then(
-        (component) => settle({ component }),
+        async (component) => {
+          // A task of its own. Code that was there already would be drawn
+          // together with the providers above it, in one long block.
+          await yieldToMain()
+          settle({ component })
+        },
         (cause: unknown) => settle({ failure: { cause } })
       )
     }

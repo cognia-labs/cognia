@@ -53,6 +53,7 @@ import {
   whenStartupContentShown,
 } from "@/lib/boot/startup-content"
 import { useProjectStore } from "@/stores/project/project-store"
+import { publishUnlockStage } from "@/lib/accounts/unlock-progress"
 import Home from "./page"
 
 beforeEach(() => {
@@ -131,7 +132,7 @@ describe("Home", () => {
     ["/?session=s1&message=m1", 1],
     ["/", 0],
   ])(
-    "fetches the link handler with the page only when it opens at a link (%s)",
+    "fetches the link handler while the password is checked, only at a link (%s)",
     async (url, times) => {
       const load = jest.fn()
       jest.resetModules()
@@ -139,14 +140,26 @@ describe("Home", () => {
         load()
         return {}
       })
+      // The page's own script is evaluated before the check can begin.
+      const loadStore = jest.fn()
+      jest.doMock("@/stores/project/project-store", () => {
+        loadStore()
+        return {}
+      })
       window.history.replaceState(null, "", url)
       try {
         await import("./page")
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        // Sooner would hold up the check.
+        expect(load).not.toHaveBeenCalled()
+        expect(loadStore).not.toHaveBeenCalled()
+        publishUnlockStage("account-a", "verifying")
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(load).toHaveBeenCalledTimes(times)
       } finally {
         window.history.replaceState(null, "", "/")
         jest.dontMock("./page.session-links")
+        jest.dontMock("@/stores/project/project-store")
         jest.resetModules()
       }
     }

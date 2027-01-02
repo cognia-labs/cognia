@@ -4,14 +4,14 @@ import dynamic from "next/dynamic"
 import { Suspense, useCallback, useEffect } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { loadedComponent } from "@/components/shared/loaded-component"
+import { subscribeUnlockProgress } from "@/lib/accounts/unlock-progress"
 import { holdStartupContent } from "@/lib/boot/startup-content"
-import { PERMALINK_MESSAGE_PARAM, PERMALINK_SESSION_PARAM } from "@/lib/chat/message-permalink"
+import { PERMALINK_SESSION_PARAM } from "@/lib/chat/message-permalink"
 import RouteBody from "./route-body"
 import {
   readTargetedInviteLink,
   withoutTargetedInviteParams,
 } from "@/lib/collab/targeted-invite-link"
-import { useProjectStore } from "@/stores/project/project-store"
 
 // Loaded only when a `chat.invited` notification link is actually in the URL:
 // it pulls in the collaboration client and the shared-chat mirror, which the
@@ -25,35 +25,29 @@ const TargetedInviteAccept = dynamic(
 )
 
 // Keep chat history, viewport and shell subscriptions off ordinary visits.
-// The two handlers share a chunk and only the matching one mounts.
-const loadSessionLinks = typeof window !== "undefined" && (() => import("./page.session-links"))
-const MessagePermalinkConsumer = loadedComponent(
-  loadSessionLinks && (() => loadSessionLinks().then((module) => module.MessagePermalinkConsumer))
-)
-const SessionLinkConsumer = loadedComponent(
-  loadSessionLinks && (() => loadSessionLinks().then((module) => module.SessionLinkConsumer))
-)
+const loadConversationLink =
+  typeof window !== "undefined" &&
+  (() => import("./page.conversation-link").then((module) => module.ConversationLinkConsumer))
+const ConversationLinkConsumer = loadedComponent(loadConversationLink)
 
-// A page opened from a link fetches its handler while the account is still
-// being opened, not after the shell is drawn. A failed fetch is retried there.
-if (loadSessionLinks && new URLSearchParams(window.location.search).has(PERMALINK_SESSION_PARAM)) {
-  void loadSessionLinks().catch(() => undefined)
+// A page opened from a link fetches its handler while the password is checked,
+// as route-body.tsx does with the shell, not after the shell is drawn. A failed
+// fetch is retried there.
+if (
+  loadConversationLink &&
+  new URLSearchParams(window.location.search).has(PERMALINK_SESSION_PARAM)
+) {
+  const stop = subscribeUnlockProgress(() => {
+    stop()
+    void loadConversationLink().catch(() => undefined)
+  })
 }
 
 function ConversationLink() {
-  const params = useSearchParams()
-  const pending = Boolean(params?.get(PERMALINK_SESSION_PARAM))
+  const pending = Boolean(useSearchParams()?.get(PERMALINK_SESSION_PARAM))
   // The link names what this page was opened for; its param goes once it is followed.
   useEffect(() => (pending ? holdStartupContent() : undefined), [pending])
-  // Following it opens the conversation's workspace, and only the stored list
-  // knows whether that one is archived.
-  const workspacesRead = useProjectStore((state) => state.loaded)
-  if (!pending || !workspacesRead) return null
-  return params?.get(PERMALINK_MESSAGE_PARAM) ? (
-    <MessagePermalinkConsumer />
-  ) : (
-    <SessionLinkConsumer />
-  )
+  return pending ? <ConversationLinkConsumer /> : null
 }
 
 /**

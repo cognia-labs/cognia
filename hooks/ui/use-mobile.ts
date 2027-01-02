@@ -7,6 +7,11 @@ import { getQuerySnapshot, subscribeToQuery } from "@/lib/platform/viewport-stor
 
 const MOBILE_QUERY = "(max-width: 767.98px)"
 
+/** What {@link useIsMobile} answers right now, for code that runs before anything renders. */
+export function isMobileLayout(): boolean {
+  return isNativeMobile() || getQuerySnapshot(MOBILE_QUERY)
+}
+
 /**
  * True when the UI should use its mobile layout.
  *
@@ -24,6 +29,5 @@ export function useIsMobile(): boolean {
     (onChange: () => void) => subscribeToQuery(MOBILE_QUERY, onChange),
     []
   )
-  const getSnapshot = useCallback(() => isNativeMobile() || getQuerySnapshot(MOBILE_QUERY), [])
-  return useSyncExternalStore(subscribe, getSnapshot, () => false)
+  return useSyncExternalStore(subscribe, isMobileLayout, () => false)
 }

@@ -4,7 +4,7 @@
 import { act, renderHook } from "@testing-library/react"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import { useIsMobile } from "./use-mobile"
+import { isMobileLayout, useIsMobile } from "./use-mobile"
 
 interface MQ {
   matches: boolean
@@ -108,5 +108,20 @@ describe("useIsMobile", () => {
     installMatchMedia(400) // narrow viewport, but SSR must ignore it
     const Probe = () => String(useIsMobile())
     expect(renderToStaticMarkup(createElement(Probe))).toBe("false")
+  })
+})
+
+describe("isMobileLayout", () => {
+  afterEach(() => setCapacitorNative(false))
+
+  it.each([
+    [500, false, true],
+    [1280, false, false],
+    [1280, true, true],
+  ])("answers as the hook does at %i px (native shell: %s)", (width, native, mobile) => {
+    installMatchMedia(width)
+    setCapacitorNative(native)
+    expect(isMobileLayout()).toBe(mobile)
+    expect(renderHook(() => useIsMobile()).result.current).toBe(mobile)
   })
 })

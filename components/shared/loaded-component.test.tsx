@@ -32,7 +32,7 @@ class Boundary extends Component<{ children: ReactNode }, { error: unknown }> {
   }
 }
 
-it("draws the part in the same turn its chunk arrives, without a pause after the loading screen", async () => {
+it("draws the part in the next task once its chunk arrives, without a pause after the loading screen", async () => {
   jest.useFakeTimers()
   try {
     const chunk = deferred<typeof Part>()
@@ -40,7 +40,10 @@ it("draws the part in the same turn its chunk arrives, without a pause after the
     render(<Loaded name="a" />)
     expect(screen.getByText("loading")).toBeInTheDocument()
     await act(async () => chunk.resolve(Part))
-    // No timer was run: Suspense would still show the loading screen here.
+    // Not in the task that is already drawing the providers above.
+    expect(screen.getByText("loading")).toBeInTheDocument()
+    await act(() => jest.advanceTimersByTimeAsync(0))
+    // Suspense would hold the loading screen here for 300 ms.
     expect(screen.getByText("part a")).toBeInTheDocument()
     expect(screen.queryByText("loading")).not.toBeInTheDocument()
   } finally {
