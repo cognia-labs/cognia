@@ -3,6 +3,7 @@
 // draws it (ADR-0273).
 
 import type { ReactNode } from "react"
+import type { PetMotionPreference } from "../agent-config/pet-settings"
 import type { PetBones } from "./bones"
 import type { PetOneShot, PetVisualState } from "./visual-state"
 
@@ -36,6 +37,8 @@ export interface PetSkinCapabilities {
   semanticStates: boolean
   oneShots: boolean
   locomotion: boolean
+  walking?: boolean
+  actions?: readonly PetOneShot[]
   facing: boolean
   heldPose: boolean
   speaking: boolean
@@ -70,26 +73,60 @@ export interface PetAssetDiagnostic {
   recoverable: boolean
 }
 
-/**
- * Pet-figure motion descriptor, parallel to (NOT part of) `PetVisualState`:
- * the figure only moves when it is thrown, so skins treat an absent value as
- * "resting, facing right".
- */
+/** Walking plays one step. Falling tracks the native throw until landing. */
 export interface PetLocomotion {
-  mode: "resting" | "falling"
+  mode: "resting" | "falling" | "walking"
   facing: PetFacing
 }
 
+export type PetFigureActivity =
+  | "idle"
+  | "thinking"
+  | "speaking"
+  | "waiting"
+  | "error"
+  | "listening"
+  | "needs-you"
+  | "review"
+  | "working"
+  | "searching"
+  | "commanding"
+  | "editing"
+  | "testing"
+  | "using-tool"
+
+export type PetHitZone = "head" | "body" | "belly" | "tail"
+/** Coordinates are normalized to the displayed square. A transparent pixel has no hit. */
+export type PetHitTest = (x: number, y: number) => PetHitZone | null
+
+export interface PetPlaybackInfo {
+  clip: string
+  clipKind?: "pose" | "asset"
+  atlasRow?: number
+  durationMs?: number
+  stillFrame?: number
+  substitute?: boolean
+  hitZones?: Partial<Record<PetHitZone, readonly number[]>>
+}
+
 export interface PetSkinRenderProps {
+  onHitTestChange?: (hitTest: PetHitTest | null) => void
+  activity?: PetFigureActivity
+  motionPreference?: PetMotionPreference
+  /** Call once when a one-shot or a walking step ends, including a still substitute. */
+  onActionEnd?: () => void
+  onCapabilitiesChange?: (capabilities: PetSkinCapabilities, interactionCooldownMs?: number) => void
+  onPlaybackChange?: (playback: PetPlaybackInfo) => void
+  previewClip?: string
   bones: PetBones
   state: PetVisualState
-  /** Active one-shot, or null when only the resting state animates. */
+  /** Walking uses locomotion with a null oneShot and still requires onActionEnd. */
   oneShot: PetOneShot | null
   /** When true, disable looping motion (reduced-motion / paused). */
   reducedMotion: boolean
   /** Pixel size of the square render box. */
   size: number
-  /** Pet-figure motion (a throw's fall + facing). Absent = resting. */
+  /** Absent means resting and facing right. */
   locomotion?: PetLocomotion
   /** Render a still frame (window hidden). */
   paused?: boolean

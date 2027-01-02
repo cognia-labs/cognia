@@ -36,7 +36,10 @@ import type { PetControlsProps } from "./pet-appearance-controls"
 
 export function PetDesktopControls({ pet }: PetControlsProps) {
   const t = useTranslations("settings.pet")
-  const desktopPet: PetDesktopOverlaySettings = pet.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+  const desktopPet: PetDesktopOverlaySettings = {
+    ...DEFAULT_PET_DESKTOP_OVERLAY,
+    ...pet.desktopPet,
+  }
   const [resetting, setResetting] = useState(false)
   // The size slider shows a local draft while it is dragged and persists once,
   // on release: every persisted size resizes the live desktop window natively,
@@ -72,8 +75,8 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
   const resetPosition = async () => {
     setResetting(true)
     try {
-      await resetDesktopPetPosition()
-      toast.success(t("desktopPet.resetPosition.done"))
+      if (await resetDesktopPetPosition()) toast.success(t("desktopPet.resetPosition.done"))
+      else toast.error(t("desktopPet.resetPosition.failed"))
     } catch {
       toast.error(t("desktopPet.resetPosition.failed"))
     } finally {

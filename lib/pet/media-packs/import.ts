@@ -1,4 +1,6 @@
 import JSZip from "jszip"
+import { sha256Hex } from "@/lib/perf/digest"
+import catalog from "@/public/pets/catalog.json"
 import { parseJsonc } from "@/lib/jsonc"
 import { readBlobText } from "@/lib/pet/live2d/read-blob-text"
 import {
@@ -10,6 +12,7 @@ import {
   type MediaClip,
   type MediaFileEntry,
   type MediaPackAsset,
+  type MediaPackManifest,
 } from "./manifest"
 
 export type MediaPackImportErrorCode =
@@ -96,9 +99,20 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
     for (const dir of dirs) if (paths.has(dir + reference)) return dir + reference
     return fail("missingFiles")
   }
-  let displayName: string, width: number, height: number, source: "dsh-frames" | "dsh-video"
+  let displayName: string, width: number, height: number, source: MediaPackManifest["source"]
   let ambient: string[] = []
-  if (raw.formatVersion === 1 && raw.clips) {
+  let ambientWeights: number[] | undefined
+  let policy: Record<string, unknown> = {}
+  if (raw.source === "cognia") {
+    const parsed = mediaManifestSchema.safeParse(raw)
+    if (!parsed.success) return fail("invalid")
+    const manifest = parsed.data
+    for (const clip of Object.values(manifest.clips)) {
+      if (clip.kind === "frames") clip.frames = clip.frames.map((path) => resolve(path, [base]))
+      else clip.file = resolve(clip.file, [base])
+    }
+    return collectMedia(manifest, paths)
+  } else if (raw.formatVersion === 1 && raw.clips) {
     source = "dsh-frames"
     displayName =
       typeof raw.characterId === "string"
@@ -121,13 +135,14 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
         ),
         frameMs: Number(clip.frameMs),
         loop: clip.loop === true,
+        noMirror: clip.noMirror === true || undefined,
       }
     }
     const mapping = raw.stateMap ? object(raw.stateMap) : {}
     const stateKeys: Record<string, string> = {
       IDLE: "idle",
       THINKING: "thinking",
-      WORKING: "interacting",
+      WORKING: "working",
       WAITING: "waiting",
       SUCCESS: "happy",
       ERROR: "error",
@@ -137,20 +152,56 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
       const id = mapping[from]
       if (typeof id === "string" && !states[to]) states[to] = [id]
     }
+    const work = raw.workingActivityMap ? object(raw.workingActivityMap) : {}
+    for (const action of [
+      "working",
+      "searching",
+      "commanding",
+      "editing",
+      "testing",
+      "using-tool",
+    ]) {
+      const id = work[action]
+      if (typeof id === "string") states[action] = [id]
+    }
+    const size = Math.max(width, height)
+    const headEnd = (size - height + height * 0.45) / size
+    policy = {
+      idleMicroIntervalsMs: raw.idleMicroIntervalsMs,
+      interactionCooldownMs: raw.interactionCooldownMs,
+      hitZones: raw.hitZones ?? {
+        head: [0, 0, 1, headEnd],
+        ...(clips.tail && { tail: [0.72, headEnd, 1, 1] }),
+        ...(clips.tickle && { belly: [0.3, Math.max(headEnd, 0.62), 0.7, 1] }),
+      },
+    }
     for (const [to, id] of Object.entries({
       idle: "idle",
       thinking: "thinking",
-      interacting: "working",
+      working: "working",
+      searching: "working_search",
+      commanding: "working_command",
+      listening: "listening",
+      speaking: "speaking",
+      review: "review",
+      sleeping: "sleeping",
+      sleepStart: "sleep_start",
+      sleepEnd: "sleep_end",
       waiting: "waiting",
       happy: "success",
       error: "error",
       held: "dragging",
       land: "dragging_release",
-      wave: "poke",
+      wave: "wave",
+      petted: "poke",
+      surprised: "tail",
+      tickle: "tickle",
+      love: "head_pat",
       fed: "eat_token",
       pet: "head_pat",
     }))
       if (!states[to] && clips[id]) states[to] = [id]
+    if (!states.pet && states.petted) states.pet = states.petted
     ambient = names(raw.idleMicroClips)
   } else if (raw.animations) {
     source = "dsh-video"
@@ -162,23 +213,37 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
         ? first.name
         : (config.path.split("/").at(-2) ?? config.path)
     const animations = object(raw.animations)
+    const videoFile = (id: string) =>
+      resolve(`${id}.webm`, [
+        base + "webm/",
+        base + "main-animation/webm/",
+        "main-animation/webm/",
+        base,
+      ])
     const addPool = (state: string, value: unknown, loop: boolean) => {
       const pool = names(value)
       if (!pool.length) return
-      states[state] = pool
+      states[state] = [...(states[state] ?? []), ...pool]
       for (const id of pool) {
-        const file = resolve(`${id}.webm`, [
-          base + "webm/",
-          base + "main-animation/webm/",
-          "main-animation/webm/",
-          base,
-        ])
+        const file = videoFile(id)
         clips[id] ??= { kind: "video", file, loop }
       }
     }
     addPool("idle", animations.idle, true)
     addPool("held", animations.drag, true)
     addPool("pet", animations.clicks, false)
+    addPool("land", animations.impacts, false)
+    addPool("turn", animations.turn, false)
+    addPool("baifan", animations.baifan, false)
+    if (animations.sleep !== undefined) {
+      if (!Array.isArray(animations.sleep) || animations.sleep.length > 64) return fail("invalid")
+      for (const value of animations.sleep) {
+        const sleep = object(value)
+        addPool("sleepStart", sleep.start, false)
+        addPool("sleeping", sleep.loop, true)
+        addPool("sleepEnd", sleep.end, false)
+      }
+    }
     const moves = animations.moves ? object(animations.moves) : {}
     if (Array.isArray(moves.actions))
       addPool(
@@ -187,25 +252,26 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
         true
       )
     const events = animations.events ? object(animations.events) : {}
+    addPool("whisper", events.whisper, false)
+    addPool("balance", events.balance, false)
     if (events.workStatus !== undefined) {
       if (!Array.isArray(events.workStatus) || events.workStatus.length > 16) return fail("invalid")
-      ;["thinking", "interacting", "review", "waiting", "happy", "error"].forEach((state, i) =>
+      ;["thinking", "working", "review", "waiting", "happy", "error"].forEach((state, i) =>
         addPool(state, (events.workStatus as unknown[])[i], i < 4)
       )
     }
     if (animations.categories !== undefined) {
       if (!Array.isArray(animations.categories) || animations.categories.length > 64)
         return fail("invalid")
+      ambientWeights = []
       for (const category of animations.categories) {
         const settings = object(category)
         const pool = names(settings.actions)
+        const weight = settings.weight ?? pool.length
+        if (typeof weight !== "number") return fail("invalid")
+        ambientWeights.push(...pool.map(() => weight / pool.length))
         for (const id of pool) {
-          const file = resolve(`${id}.webm`, [
-            base + "webm/",
-            base + "main-animation/webm/",
-            "main-animation/webm/",
-            base,
-          ])
+          const file = videoFile(id)
           clips[id] ??= { kind: "video", file, loop: false }
           if (settings.noMirror === true) clips[id].noMirror = true
         }
@@ -222,18 +288,68 @@ export async function importMediaPack(entries: MediaFileEntry[]): Promise<MediaP
     clips,
     states,
     ambient,
+    ambientWeights,
+    ...policy,
   })
   if (!parsed.success) return fail("invalid")
+  return collectMedia(parsed.data, paths)
+}
+
+async function collectMedia(
+  manifest: MediaPackManifest,
+  paths: Map<string, MediaFileEntry>
+): Promise<MediaPackAsset> {
   const media: MediaFileEntry[] = []
-  for (const path of referencedMediaFiles(parsed.data))
-    media.push(await checkMedia(paths.get(path)!))
+  for (const clip of Object.values(manifest.clips)) {
+    if (
+      clip.kind === "video"
+        ? !/\.webm$/i.test(clip.file)
+        : (clip.kind === "frames" ? clip.frames : [clip.file]).some(
+            (file) => !/\.(webp|png)$/i.test(file)
+          )
+    )
+      return fail("unsupported")
+  }
+  const files = referencedMediaFiles(manifest)
+  for (let start = 0; start < files.length; start += 32) {
+    media.push(
+      ...(await Promise.all(
+        files.slice(start, start + 32).map((path) => checkMedia(paths.get(path)!))
+      ))
+    )
+  }
   return {
     id: `mp_${crypto.randomUUID()}`,
-    manifest: parsed.data,
+    manifest,
     entries: media,
     totalBytes: media.reduce((sum, e) => sum + e.blob.size, 0),
     createdAt: Date.now(),
   }
+}
+
+export const BUILTIN_MEDIA_PACKS = catalog.media
+export type BundledMediaPack = (typeof BUILTIN_MEDIA_PACKS)[number]
+
+export function mediaPackUrl(pack: BundledMediaPack) {
+  return `/pets/${pack.folder}/${pack.archive}`
+}
+
+export async function resolveBundledMediaPack(
+  archive: Blob
+): Promise<BundledMediaPack | undefined> {
+  const candidates = BUILTIN_MEDIA_PACKS.filter((pack) => pack.archiveBytes === archive.size)
+  if (!candidates.length) return
+  const digest = await sha256Hex(new Uint8Array(await archive.arrayBuffer()))
+  return candidates.find((pack) => pack.sha256 === digest)
+}
+
+export async function readBundledMediaPack(pack: BundledMediaPack): Promise<MediaPackAsset> {
+  const response = await fetch(mediaPackUrl(pack))
+  if (!response.ok) return fail("missingFiles")
+  const archive = await response.blob()
+  if ((await resolveBundledMediaPack(archive))?.id !== pack.id) return fail("invalid")
+  const asset = await importMediaPack(await extractMediaPackZip(archive))
+  return { ...asset, id: pack.id }
 }
 
 /** Bound decompression as it happens; never extract source, scripts or unrelated package payloads. */

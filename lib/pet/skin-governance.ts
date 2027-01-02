@@ -1,9 +1,15 @@
 import type {
   PetAssetDiagnostic,
+  PetOneShot,
   PetSkinCapabilities,
   PetSkinId,
   PetSkinSelection,
 } from "@cognia/plugin-contract/types/pet/index"
+import { ONE_SHOT_KEYS } from "./live2d/state-keys"
+
+export function petOneShotsFor(capabilities: PetSkinCapabilities): readonly PetOneShot[] {
+  return capabilities.oneShots ? (capabilities.actions ?? ONE_SHOT_KEYS) : []
+}
 
 export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabilities>> = {
   media: {
@@ -12,7 +18,7 @@ export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabiliti
     locomotion: true,
     facing: true,
     heldPose: true,
-    speaking: false,
+    speaking: true,
     gaze: false,
     pause: true,
     reducedMotion: true,
@@ -20,6 +26,7 @@ export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabiliti
   },
   svg: {
     semanticStates: true,
+    walking: true,
     oneShots: true,
     locomotion: true,
     facing: true,
@@ -44,6 +51,7 @@ export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabiliti
   },
   "sprite-v2": {
     semanticStates: true,
+    walking: true,
     oneShots: true,
     locomotion: true,
     facing: true,
@@ -54,6 +62,13 @@ export const PET_SKIN_CAPABILITIES: Readonly<Record<PetSkinId, PetSkinCapabiliti
     reducedMotion: true,
     lowPower: true,
   },
+}
+
+export function petSkinAssetKey(selection: PetSkinSelection): string {
+  if (selection.skinId === "svg") return selection.skinId
+  return selection.skinId === "live2d"
+    ? `live2d:${selection.modelId}`
+    : `${selection.skinId}:${selection.packId}`
 }
 
 export interface NormalizeSelectionAssets {

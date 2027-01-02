@@ -4,6 +4,7 @@ import {
   OVERLAY_CHROME_H,
   OVERLAY_CHROME_W,
   overlayWindowSize,
+  overlayWindowBounds,
   releaseVelocityFromSamples,
   resolveCssToDesktopScale,
   resolveGroundTop,
@@ -12,6 +13,10 @@ import {
 } from "./overlay-geometry"
 
 describe("overlayWindowSize", () => {
+  it("uses the default figure size for a missing legacy measurement", () => {
+    expect(overlayWindowSize()).toEqual({ width: 352, height: 416 })
+  })
+
   it("adds the chrome margins around the pet box", () => {
     expect(overlayWindowSize(128)).toEqual({
       width: 128 + OVERLAY_CHROME_W,
@@ -52,6 +57,16 @@ describe("resolveCssToDesktopScale", () => {
 })
 
 const AREA: WorkAreaRect = { x: 100, y: 50, width: 1000, height: 800 }
+
+it("constrains visible content and leaves transparent headroom outside the monitor", () => {
+  expect(overlayWindowBounds(AREA, 128, 2)).toEqual({
+    minX: 100,
+    maxX: 652,
+    minY: -270,
+    maxY: 274,
+  })
+  expect(overlayWindowBounds(AREA, 512, 2)).toMatchObject({ minY: -270, maxY: -270 })
+})
 
 describe("resolveGroundTop", () => {
   it("rests the window bottom on the work-area bottom", () => {

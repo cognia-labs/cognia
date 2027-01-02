@@ -25,6 +25,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { formatBytes } from "@/lib/agent/utils"
 import type { DiscoveredModel } from "@/lib/pet/live2d/discover-models"
 import { importModelFromEntries } from "./pet-model-import"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 
 export interface PetModelImportDialogProps {
   /** Discovered models from the picked bundle (valid + invalid). */
@@ -32,7 +33,8 @@ export interface PetModelImportDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Called after import with the first successfully imported id (for auto-activate). */
-  onImported: (firstId?: string) => void
+  onImported: (firstId?: string) => void | Promise<void>
+  scope?: DatabaseScopeSnapshot
 }
 
 export function PetModelImportDialog({
@@ -40,6 +42,7 @@ export function PetModelImportDialog({
   open,
   onOpenChange,
   onImported,
+  scope,
 }: PetModelImportDialogProps) {
   const t = useTranslations("settings.pet.live2d.importDialog")
   const tErr = useTranslations("settings.pet.live2d.errors")
@@ -67,6 +70,7 @@ export function PetModelImportDialog({
   const handleImport = async () => {
     // The import button is disabled while `selected` is empty, so `chosen` is
     // always non-empty here (selection only ever holds valid keys).
+    const account = scope ?? captureDatabaseScope()
     const chosen = models.filter((m) => m.valid && selected.has(m.key))
     setImporting(true)
     setProgress(0)
@@ -76,7 +80,7 @@ export function PetModelImportDialog({
     try {
       for (let i = 0; i < chosen.length; i++) {
         const m = chosen[i]
-        const outcome = await importModelFromEntries(m.entries, { source: "import" })
+        const outcome = await importModelFromEntries(m.entries, { source: "import" }, account)
         if (outcome.ok) {
           ok += 1
           if (!firstId) firstId = outcome.id
@@ -85,10 +89,13 @@ export function PetModelImportDialog({
         }
         setProgress(Math.round(((i + 1) / chosen.length) * 100))
       }
+      account.assertActive()
       toast.success(t("summary", { ok, fail: failed.length }))
       if (failed.length > 0) toast.warning(failed.join("; "))
-      onImported(firstId)
+      await onImported(firstId)
       onOpenChange(false)
+    } catch {
+      toast.error(tErr("installFailed"))
     } finally {
       setImporting(false)
     }

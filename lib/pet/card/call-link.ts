@@ -19,6 +19,8 @@ const SESSION_TIMEOUT_MS = MINUTE
 /** The person has ten minutes to answer (`DEFAULT_APPROVAL_TTL_MS`). */
 const DECIDE_TIMEOUT_MS = 11 * MINUTE
 const TOOL_TIMEOUT_MS = 15 * MINUTE
+/** The model that is asked has 15 seconds. */
+const HAND_OVER_TIMEOUT_MS = 20_000
 const SAVE_TIMEOUT_MS = 30_000
 
 export interface PetCardCallLinkDeps {
@@ -80,6 +82,8 @@ export function createPetCardCallLink(deps: PetCardCallLinkDeps): PetCardCallLin
       void ask("callCancelTool", { callId, toolCallId }).catch(() => {
         // The call is over there: its tool calls went with it.
       }),
+    decideHandOver: (request) =>
+      ask("callHandOver", { callId, request }, { timeoutMs: HAND_OVER_TIMEOUT_MS }),
     report: (report) =>
       void ask("callReport", { callId, report }).catch(() => {
         // The main window is gone, or its call is: nobody there wants to know.

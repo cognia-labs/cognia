@@ -20,25 +20,19 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
 import { FieldDescription } from "@/components/ui/field"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
-import { PetRenderer } from "@/components/pet/pet-renderer"
-import { resolveEffectiveSkinSelection } from "@/components/pet/skins/resolve-effective-skin"
+import { PetMotionPreview } from "./pet-motion-preview"
+import { petSkinAssetKey } from "@/lib/pet/skin-governance"
 import { PetAppearanceControls } from "@/components/pet/settings/pet-appearance-controls"
 import { PetBindingEditor } from "@/components/pet/settings/pet-binding-editor"
 import { PetLive2dLookControls } from "@/components/pet/settings/pet-live2d-look-controls"
 import { PetSkinStatus } from "@/components/pet/settings/pet-skin-status"
-import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
-import { useActiveSpritePack } from "@/hooks/pet/use-active-sprite-pack"
+import { usePetReducedMotion } from "@/hooks/pet/use-pet-reduced-motion"
 import { usePetLook } from "@/hooks/pet/use-pet-look"
-import { toPetAssetDiagnostics } from "@/lib/pet/live2d/compatibility-diagnostics"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { settingsHref } from "@/lib/settings/deep-link"
-import {
-  DEFAULT_PET_SETTINGS,
-  type PetAssetDiagnostic,
-  type PetSettings,
-} from "@cognia/plugin-contract/types/pet/index"
+import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export function PetAppearancePane() {
   const t = useTranslations("settings.pet.appearance")
@@ -48,126 +42,133 @@ export function PetAppearancePane() {
   // this render's copy: the figure writes its resting position from its own
   // window, and a write replaces `petSettings` whole.
   const patch = (next: Partial<PetSettings>) =>
-    void updatePetSettings((latest) => ({ ...latest, ...next }))
+    updatePetSettings((latest) => ({ ...latest, ...next }))
 
-  const { look } = usePetLook(settings)
-  const { modelId, row: activeModel, coreReady } = useActiveLive2dModel(pet)
-  const { row: activeSpritePack } = useActiveSpritePack(pet)
-  const skinResolution = resolveEffectiveSkinSelection(
-    pet.skinId,
-    {
-      coreReady,
-      hasActiveModel: Boolean(modelId),
-      modelReady: activeModel?.compatibility?.status !== "invalid",
-      hasActiveSpritePack: Boolean(activeSpritePack),
-    },
-    { modelId, packId: activeSpritePack?.id, mediaPackId: pet.activeMediaPackId }
-  )
+  const {
+    look,
+    preferred,
+    requestedSkinId,
+    diagnostics: selectionDiagnostics,
+    overridden,
+  } = usePetLook(settings)
+  const reducedMotion = usePetReducedMotion(pet.motion)
   const runtime = getPetSkinRuntime()
   useSyncExternalStore(runtime.subscribe, runtime.snapshotRevision, runtime.snapshotRevision)
-  const skinId = pet.skinId ?? "svg"
-  const assetKey =
-    skinId === "live2d" && modelId
-      ? `live2d:${modelId}`
-      : skinId === "sprite-v2" && activeSpritePack?.id
-        ? `sprite-v2:${activeSpritePack.id}`
-        : skinId === "media" && pet.activeMediaPackId
-          ? `media:${pet.activeMediaPackId}`
-          : undefined
-  const diagnostics: PetAssetDiagnostic[] = [
-    ...skinResolution.diagnostics,
-    ...(activeModel?.compatibility
-      ? toPetAssetDiagnostics(activeModel.compatibility.diagnostics)
-      : []),
-  ]
-  const runtimeDiagnostic = assetKey ? runtime.assetDiagnostic(assetKey) : undefined
-  if (runtimeDiagnostic) diagnostics.push(runtimeDiagnostic)
+  const assetKey = preferred.skinId === "svg" ? undefined : petSkinAssetKey(preferred)
+  const effectiveSkinId = look?.selection.skinId ?? "svg"
+  const previewFailure = assetKey ? runtime.assetDiagnostic(assetKey) : undefined
+  const overlayFailure = assetKey ? runtime.overlayDiagnostic(assetKey) : undefined
+  const diagnostics = [...selectionDiagnostics]
+  if (previewFailure) diagnostics.push(previewFailure)
+  if (overlayFailure && overlayFailure.code !== previewFailure?.code)
+    diagnostics.push(overlayFailure)
 
   return (
-    <div
-      data-testid="pet-appearance-pane"
-      className="@container/pet-appearance grid min-w-0 gap-6 @4xl/pet-appearance:grid-cols-[minmax(0,1fr)_16rem]"
-    >
-      <SettingsStack className="min-w-0">
-        <SettingsBlock
-          settingId="pet-skin"
-          icon={<BrushIcon />}
-          title={t("skin.title")}
-          description={t("skin.description")}
-        >
-          <PetAppearanceControls pet={pet} patch={patch} />
-        </SettingsBlock>
-
-        {skinId === "live2d" ? (
+    <div className="@container/pet-appearance min-w-0">
+      <div
+        data-testid="pet-appearance-pane"
+        className="grid min-w-0 gap-6 @4xl/pet-appearance:grid-cols-[minmax(0,1fr)_19rem]"
+      >
+        <SettingsStack className="min-w-0">
           <SettingsBlock
-            settingId="pet-live2d-look"
-            icon={<PawPrintIcon />}
-            title={t("live2dLook.title")}
-            description={t("live2dLook.description")}
+            settingId="pet-skin"
+            icon={<BrushIcon />}
+            title={t("skin.title")}
+            description={t("skin.description")}
           >
-            <PetLive2dLookControls pet={pet} />
+            <PetAppearanceControls pet={pet} patch={patch} />
           </SettingsBlock>
-        ) : null}
 
-        <SettingsBlock
-          settingId="pet-binding"
-          icon={<UsersIcon />}
-          title={t("binding.title")}
-          description={t("binding.description")}
-        >
-          <PetBindingEditor />
-        </SettingsBlock>
+          {pet.skinId === "live2d" ? (
+            <SettingsBlock
+              settingId="pet-live2d-look"
+              icon={<PawPrintIcon />}
+              title={t("live2dLook.title")}
+              description={t("live2dLook.description")}
+            >
+              <PetLive2dLookControls pet={pet} />
+            </SettingsBlock>
+          ) : null}
 
-        <SettingsBlock
-          settingId="pet-backup"
-          icon={<ArchiveIcon />}
-          title={t("backup.title")}
-          description={t("backup.description")}
-        >
-          <Button asChild size="sm" variant="outline">
-            <Link href={settingsHref("data", { params: { dataTab: "backup" } })}>
-              {t("backup.action")}
-            </Link>
-          </Button>
-        </SettingsBlock>
-      </SettingsStack>
-
-      <aside className="order-first min-w-0 @4xl/pet-appearance:order-last">
-        <div className="flex min-h-56 flex-col gap-4 @4xl/pet-appearance:sticky @4xl/pet-appearance:top-0">
-          <div
-            data-testid="pet-appearance-preview"
-            className="flex flex-1 items-center justify-center rounded-xl bg-muted/30 p-5"
+          <SettingsBlock
+            settingId="pet-binding"
+            icon={<UsersIcon />}
+            title={t("binding.title")}
+            description={t("binding.description")}
           >
-            {look ? (
-              <PetRenderer
-                bones={look.bones}
-                state="idle"
-                size={176}
-                skinId={skinResolution.selection.skinId}
-                selection={skinResolution.selection}
-                renderPriority="configuration"
-                lowPower={pet.lowPower}
-              />
-            ) : (
-              <Empty className="border-0 p-4">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <PawPrintIcon />
-                  </EmptyMedia>
-                  <EmptyDescription>{t("preview.unavailable")}</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            )}
+            <PetBindingEditor />
+          </SettingsBlock>
+
+          <SettingsBlock
+            settingId="pet-backup"
+            icon={<ArchiveIcon />}
+            title={t("backup.title")}
+            description={t("backup.description")}
+          >
+            <Button asChild size="sm" variant="outline">
+              <Link href={settingsHref("data", { params: { dataTab: "backup" } })}>
+                {t("backup.action")}
+              </Link>
+            </Button>
+          </SettingsBlock>
+        </SettingsStack>
+
+        <aside className="order-first min-w-0 @4xl/pet-appearance:order-last">
+          <div className="flex min-h-56 flex-col gap-4 @4xl/pet-appearance:sticky @4xl/pet-appearance:top-0 @4xl/pet-appearance:max-h-[80dvh] @4xl/pet-appearance:overflow-y-auto">
+            <div
+              data-testid="pet-appearance-preview"
+              className="flex flex-1 items-start justify-center rounded-xl bg-muted/30 p-4"
+            >
+              {look ? (
+                <PetMotionPreview
+                  key={`${petSkinAssetKey(look.selection)}-${reducedMotion}`}
+                  look={look}
+                  reducedMotion={reducedMotion}
+                  lowPower={pet.lowPower}
+                  motionPreference={pet.motion}
+                />
+              ) : (
+                <Empty className="border-0 p-4">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <PawPrintIcon />
+                    </EmptyMedia>
+                    <EmptyDescription>{t("preview.unavailable")}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              )}
+            </div>
+            <p className="text-sm font-medium">
+              {overridden ? t("preview.override") : t("preview.default")}
+            </p>
+            <PetSkinStatus
+              requestedSkinId={requestedSkinId}
+              effectiveSkinId={effectiveSkinId}
+              previewSkinId={
+                previewFailure
+                  ? "svg"
+                  : assetKey && runtime.hasRenderedAsset(assetKey)
+                    ? effectiveSkinId
+                    : undefined
+              }
+              overlaySkinId={
+                overlayFailure
+                  ? "svg"
+                  : assetKey && runtime.hasOverlayRenderedAsset(assetKey)
+                    ? effectiveSkinId
+                    : undefined
+              }
+              diagnostics={diagnostics}
+              onRetry={
+                assetKey && diagnostics.some((item) => item.recoverable)
+                  ? () => runtime.retryAssetEverywhere(assetKey)
+                  : undefined
+              }
+            />
+            <FieldDescription>{t("preview.hint")}</FieldDescription>
           </div>
-          <PetSkinStatus
-            requestedSkinId={skinId}
-            effectiveSkinId={skinResolution.selection.skinId}
-            diagnostics={diagnostics}
-            onRetry={runtimeDiagnostic && assetKey ? () => runtime.retryAsset(assetKey) : undefined}
-          />
-          <FieldDescription>{t("preview.hint")}</FieldDescription>
-        </div>
-      </aside>
+        </aside>
+      </div>
     </div>
   )
 }

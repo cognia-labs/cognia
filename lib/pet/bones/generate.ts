@@ -16,8 +16,15 @@ import { pick, seededRng } from "./prng"
 /** Salt binding the pet to "this app, this era" — never change it. */
 export const PET_BONES_SALT = "cognia-pet-2026"
 
-const EYES: PetEyes[] = ["dot", "sleepy", "wide", "wink", "star", "spiral"]
-const BODY_TYPES: PetBodyType[] = ["round", "tall", "wide"]
+export const PET_EYE_STYLES: readonly PetEyes[] = [
+  "dot",
+  "sleepy",
+  "wide",
+  "wink",
+  "star",
+  "spiral",
+]
+export const PET_BODY_TYPES: readonly PetBodyType[] = ["round", "tall", "wide"]
 
 /** Rarity cumulative weights (common→legendary): 60 / 25 / 10 / 4 / 1 %. */
 const RARITY_TABLE: { rarity: PetRarity; cumulative: number; stars: number }[] = [
@@ -35,6 +42,15 @@ const HATS_BY_RARITY: Record<PetRarity, PetHat[]> = {
   rare: ["none", "beanie", "propeller", "tophat"],
   epic: ["none", "beanie", "propeller", "tophat", "wizard", "halo"],
   legendary: ["none", "crown", "tophat", "wizard", "halo", "tinyduck"],
+}
+
+export function availablePetHats(rarity: PetRarity): PetHat[] {
+  const hats = new Set<PetHat>()
+  for (const tier of RARITY_TABLE) {
+    for (const hat of HATS_BY_RARITY[tier.rarity]) hats.add(hat)
+    if (tier.rarity === rarity) break
+  }
+  return [...hats]
 }
 
 function rollRarity(roll: number): (typeof RARITY_TABLE)[number] {
@@ -58,10 +74,10 @@ export function generateBones(accountId: string): PetBones {
 
   const species = pick(rng, ALL_PET_SPECIES)
   const rarityEntry = rollRarity(rng())
-  const eyes = pick(rng, EYES)
+  const eyes = pick(rng, PET_EYE_STYLES)
   const shiny = rng() < 0.01
   const hat = pick(rng, HATS_BY_RARITY[rarityEntry.rarity])
-  const bodyType = pick(rng, BODY_TYPES)
+  const bodyType = pick(rng, PET_BODY_TYPES)
   const hue = Math.floor(rng() * 360)
   // Nurture stats were the last draws; dropping them (ADR-0273) leaves every
   // draw above, and so everyone's look, unchanged.

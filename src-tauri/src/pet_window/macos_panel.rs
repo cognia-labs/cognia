@@ -663,6 +663,63 @@ where
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn set_sprite_click_through<R: Runtime>(
+    window: &WebviewWindow<R>,
+    ignore: bool,
+) -> Result<bool, String> {
+    use tauri_nspanel::ManagerExt;
+
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    run_on_appkit_thread(window, "sprite click-through", move || {
+        let panel = app
+            .get_webview_panel(&label)
+            .map_err(|err| format!("pet: sprite panel is unavailable: {err:?}"))?;
+        let native = panel.as_panel();
+        native.setIgnoresMouseEvents(ignore);
+        Ok(native.ignoresMouseEvents())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn sprite_top_left(x: i32, y: i32, primary_height: f64) -> objc2_foundation::NSPoint {
+    objc2_foundation::NSPoint::new(f64::from(x), primary_height - f64::from(y))
+}
+
+// Tao queues both size and origin writes. Apply one frame on the AppKit
+// thread so the next frame read sees the placement this command confirmed.
+#[cfg(target_os = "macos")]
+pub(crate) fn place_sprite<R: Runtime>(
+    window: &WebviewWindow<R>,
+    x: i32,
+    y: i32,
+    size: Option<(f64, f64)>,
+) -> Result<(), String> {
+    use core_graphics::display::CGDisplay;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use tauri_nspanel::ManagerExt;
+
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    run_on_appkit_thread(window, "sprite placement", move || {
+        let panel = app
+            .get_webview_panel(&label)
+            .map_err(|err| format!("pet: sprite panel is unavailable: {err:?}"))?;
+        let top = sprite_top_left(x, y, CGDisplay::main().pixels_high() as f64);
+        if let Some((width, height)) = size {
+            let frame = NSRect::new(
+                NSPoint::new(top.x, top.y - height),
+                NSSize::new(width, height),
+            );
+            panel.as_panel().setFrame_display(frame, true);
+        } else {
+            panel.as_panel().setFrameTopLeftPoint(top);
+        }
+        Ok(())
+    })
+}
+
 /// Reclass a freshly-built pet window into a non-activating NSPanel and apply the
 /// float-over-everything collection behavior. macOS only; a no-op elsewhere.
 #[cfg(target_os = "macos")]
@@ -975,6 +1032,15 @@ pub(crate) fn detach_pet_panel<R: Runtime>(_window: &WebviewWindow<R>) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sprite_top_left_keeps_negative_headroom_and_secondary_screen_points() {
+        let top = super::sprite_top_left(-820, -127, 1117.0);
+        assert_eq!((top.x, top.y), (-820.0, 1244.0));
+        let resized = super::sprite_top_left(326, 61, 1117.0);
+        assert_eq!(resized.y - 368.0, 1117.0 - 109.0 - 320.0);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn only_the_sprite_class_overrides_native_frame_constraints() {

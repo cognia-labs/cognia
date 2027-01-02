@@ -1,49 +1,54 @@
-// Pure pointer-to-body-zone resolution for the overlay pet. A tap on a different
-// part of the pet plays a different visual reaction (head → love, belly → happy,
-// tail → surprised, body → petted). Zones are simple normalized bands derived
-// from the 100×100 SVG body geometry (`components/pet/skins/svg/pet-body.tsx`:
-// body centered at CX=50, BODY_CY≈58, tail anchored lower-right). The art faces
-// right by default and mirrors horizontally when facing left, so the resolver
-// flips X for a left facing. The reaction is local to the figure: it records
-// nothing and tells no one.
+import type { PetFacing, PetHitZone, PetOneShot } from "@cognia/plugin-contract/types/pet/index"
 
-import type { PetFacing, PetOneShot } from "@cognia/plugin-contract/types/pet/index"
+export type { PetHitZone } from "@cognia/plugin-contract/types/pet/index"
 
-export type PetHitZone = "head" | "body" | "belly" | "tail"
+export type PetHitRegions = Partial<Record<PetHitZone, readonly number[]>>
 
-function clamp01(v: number): number {
-  if (!Number.isFinite(v)) return 0.5
-  return Math.max(0, Math.min(1, v))
+const DEFAULT_REGIONS: PetHitRegions = {
+  head: [0, 0, 1, 0.4],
+  belly: [0.3, 0.62, 0.7, 1],
 }
 
-/** Classify a local pointer offset (px, relative to the pet box top-left). */
 export function resolveHitZone(
   localX: number,
   localY: number,
   boxSize: number,
-  facing: PetFacing = "right"
-): PetHitZone {
-  const rawX = boxSize > 0 ? localX / boxSize : 0.5
-  const ny = clamp01(boxSize > 0 ? localY / boxSize : 0.5)
-  // Mirror X when the art faces left so the tail/head stay on the right body part.
-  const nx = facing === "left" ? 1 - clamp01(rawX) : clamp01(rawX)
-
-  if (ny < 0.4) return "head"
-  if (nx > 0.68 && ny > 0.55) return "tail"
-  if (ny >= 0.62 && nx > 0.3 && nx < 0.7) return "belly"
+  facing: PetFacing = "right",
+  regions: PetHitRegions = DEFAULT_REGIONS
+): PetHitZone | null {
+  if (boxSize <= 0 || localX < 0 || localY < 0 || localX >= boxSize || localY >= boxSize)
+    return null
+  const x = facing === "left" ? 1 - localX / boxSize : localX / boxSize
+  const y = localY / boxSize
+  for (const zone of ["tail", "belly", "head"] as const) {
+    const rect = regions[zone]
+    if (rect && x >= rect[0] && x <= rect[2] && y >= rect[1] && y < rect[3]) return zone
+  }
   return "body"
 }
 
-/** The one-shot reaction a zone tap plays. */
-export function reactionForZone(zone: PetHitZone): PetOneShot {
-  switch (zone) {
-    case "head":
-      return "love"
-    case "belly":
-      return "happy"
-    case "tail":
-      return "surprised"
-    case "body":
-      return "petted"
-  }
+/** SVG pointer dispatch already accounts for animated joints, occlusion, body dimensions and direction. */
+export function resolveSvgHit(target: Element): PetHitZone | null {
+  if (!target.closest('[data-pet-part="body"]')) return null
+  if (target.closest('[data-joint="tail"],[data-pet-part="tail"]')) return "tail"
+  if (target.closest('[data-pet-part="belly"]')) return "belly"
+  if (target.closest('[data-joint="head"],[data-pet-part="face"],[data-pet-part="hat"]'))
+    return "head"
+  return "body"
+}
+
+const REACTIONS: Record<PetHitZone, PetOneShot> = {
+  head: "love",
+  belly: "tickle",
+  tail: "surprised",
+  body: "petted",
+}
+
+export function reactionForZone(
+  zone: PetHitZone,
+  available?: readonly PetOneShot[]
+): PetOneShot | null {
+  const reaction = REACTIONS[zone]
+  if (!available || available.includes(reaction)) return reaction
+  return available.includes("petted") ? "petted" : null
 }

@@ -21,7 +21,7 @@ description: 由一个 Character 支撑的桌面立绘，它的一条桌宠对�
 <StatGrid>
   <Stat label="桌宠窗口" value="2" hint="pet · /pet-overlay 与 pet-card · /pet-card" />
   <Stat label="受治理渲染器" value="4" hint="svg · live2d · sprite-v2 · media" />
-  <Stat label="桌宠数据表" value="6" hint="petState + 五张皮肤表" />
+  <Stat label="桌宠数据表" value="7" hint="petState、角色绑定和五张资产表" />
   <Stat label="远程命令" value="2" hint="pet_get · pet_dnd_set" />
 </StatGrid>
 
@@ -38,7 +38,7 @@ ADR-0273 分阶段交付（计划：`docs/plans/2026-12-20-pet-conversation-comp
 | 身份 | 首次打开时选择已有 Agent，或用内置桌宠模板新建；设置 → 桌宠 → 桌宠里可以更换 | 已完成（§1） |
 | 对话 | 主聊天里的一条桌宠对话，置顶在列表最前，在轻点立绘打开的毛玻璃桌宠卡片里显示和继续 | 已完成（§2、§5），卡片里可以附加文件、截屏和听写（§7） |
 | 窗口 | 立绘和它旁边的毛玻璃桌宠卡片：卡片跟随立绘、收起而不关闭、可钉住，毛玻璃按平台降级；立绘默认在全屏应用上方隐藏 | 已完成（§4、§6） |
-| 右键 | 原生菜单：打开桌宠卡片、勿扰、隐藏桌宠、设置 → 桌宠 | 已完成（§4） |
+| 右键 | 打开卡片、试用互动、控制勿扰、隐藏桌宠或打开设置 → 桌宠 | 已完成（§4） |
 | 待办提醒 | 立绘的表情、未读角标和气泡跟随桌宠对话；卡片的活动托盘列出别处的工作，立绘显示其最高状态 | 已完成（§8） |
 | 主动消息 | 问候、关注列表简报、日程提醒 | 已完成（§9） |
 | 插件、工作流、Agent | 带 `deliver` 的 `ctx.pet`；Agent 工具 `pet_show` 与 `pet_deliver`；`action.pet.deliver` | 插件订阅桌宠状态（§10） |
@@ -90,9 +90,9 @@ flowchart LR
 - **`PetMount`**（`components/pet/pet-mount.tsx`）由模块 effects 宿主挂载到每个窗口，但只在桌面主窗口里起作用。它读取桌宠设置，按 `resolvePetAvailability`（`lib/pet/access/availability.ts`）决定是否运行，持久化生成骨骼所用的账户种子，注册桌宠命令，并管理立绘窗口的生命周期：冷启动时的对账、尺寸、点击穿透以及是否显示在全屏应用上方的实时同步、桌宠经任何途径被关闭时的销毁，以及账户锁定或切换数据库时的销毁。这两种销毁同样销毁桌宠卡片（`destroyPetCard`）。Capacitor 构建使用返回 `null` 的变体（`pet-mount.mobile.tsx`）。
 - **`PetMainRuntime`**（`components/pet/pet-main-runtime.tsx`）不渲染任何内容。它通过 `usePetLook` 解析外观，在立绘桥上发布 `PetFigureSnapshot`（外观、`dndUntil`、桌宠对话的 `activity` 与 `unread`），执行立绘发回的勿扰、打开设置和卡片请求（轻点切换卡片，菜单和未读气泡打开卡片，都聚焦它的输入框），让 `card.lastPosition` 与 `card.pinned` 跟随原生卡片（`startPetCardWindowSync`），在 Tauri 里挂载 `PetCardHost`，并启动三条资源桥。
 - **立绘桥**（`lib/pet/figure/bridge.ts`，频道 `"cognia-pet-figure"`，消息带版本 `v: 1`）：主窗口发往立绘的是 `snapshot`（桌宠离开时为 null）；立绘发往主窗口的是连接时的 `request-snapshot`、`dnd`（带时长开始，或结束）、`open-settings` 和 `card`（`open` 或 `toggle`）。格式不对的消息直接丢弃。没有 `BroadcastChannel` 时两端都是空操作。在立绘窗口里，快照落在 `stores/pet/pet-store.ts`，旁边是一次性动作的队列。
-- **资源桥**（`lib/pet/live2d/asset-bridge.ts`、`lib/pet/sprite-v2/asset-bridge.ts`、`lib/pet/media-packs/asset-bridge.ts`）只把当前选中皮肤的文件从主窗口投影到立绘窗口，全程在内存中，不共享账户密钥。选择变化时重新同步。
+- **资源桥**（`lib/pet/live2d/asset-bridge.ts`、`lib/pet/sprite-v2/asset-bridge.ts`、`lib/pet/media-packs/asset-bridge.ts`）只把当前选中皮肤的文件从主窗口投影到立绘窗口，全程在内存中，不共享账户密钥。媒体按当前片段请求。更换同一编号的素材时，预览和立绘都会刷新。设置面板分别报告两个窗口的加载失败。
 - **`pet.status`**（`types/pet/topics.ts`）携带 `enabled`、`figureVisible` 和 `dndUntil`。`PetStatusPublisher`（`components/pet/pet-status-publisher.tsx`）只在打开了账户数据库的地方发布（桌面主窗口，或浏览器的单一上下文），勿扰结束的那一刻再发布一次，卸载时撤回。托盘菜单（`lib/tray/state-snapshot.ts`）和 `ctx.pet`（`lib/plugin/api/pet-api.ts`）读取这个话题，而不导入桌宠模块。
-- **设置写入**经过 `updatePetSettings`（`lib/pet/settings-sync.ts`）。主窗口在 Web Lock 下重新读取已持久化的记录再应用更新函数。立绘窗口通过 `updateDesktopPetSettings` 把窄范围的桌面补丁（停靠位置、点击穿透）委托给主窗口并等待确认；主窗口广播一份白名单内的展示快照，立绘窗口跟随它。
+- **设置写入**经过 `updatePetSettings`（`lib/pet/settings-sync.ts`）。主窗口在 Web Lock 内重新读取已持久化的记录，再应用更新。立绘通过 `updateDesktopPetSettings` 提交偏好，通过 `savePetRestingPosition` 提交停靠位置。主窗口在同一把锁内核对原生坐标与代次，确认后才保存。立绘收到回执和展示设置快照。
 
 ## 桌宠和它的对话
 
@@ -307,7 +307,7 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 | 显示器或缩放变化 | `ScaleFactorChanged` 与跨显示器的 `Moved` 发出 `pet://work-area-changed` |
 | 实时尺寸变化 | `pet_window_set_size`，以底部中心为锚点并限制在工作区内，从不显示隐藏的窗口 |
 | CSS 到桌面单位的指针增量 | `resolveCssToDesktopScale` / `petBoxScreenRect`（`lib/pet/overlay-geometry.ts`） |
-| 任一窗口的桌宠设置写入 | `updatePetSettings` / `updateDesktopPetSettings`（`lib/pet/settings-sync.ts`） |
+| 任一窗口的桌宠设置写入 | `lib/pet/settings-sync.ts` 中的 `updatePetSettings`、`updateDesktopPetSettings` 和 `savePetRestingPosition` |
 | 立绘窗口读不到的皮肤文件 | 三条资源桥，只投影当前皮肤 |
 | 右键菜单 | `showPetFigureMenu`（`lib/pet/figure/context-menu.ts`），基于 `@tauri-apps/api/menu`；`core:default` 已授权菜单命令 |
 | 全屏应用 | `desktopPet.showOverFullscreen` 默认关，经 `pet_window_set_show_over_fullscreen` 实时生效（`src-tauri/src/pet_window/fullscreen.rs`）：macOS 上立绘的集合行为去掉 `FullScreenAuxiliary`，AppKit 便不把它放到全屏应用的 Space 上；Windows 上立绘打开期间每 2 秒读一次 `SHQueryUserNotificationState`，有全屏、演示模式或 Direct3D 独占应用时隐藏立绘，结束后恢复；Linux 不检测，设置里如实说明 |
@@ -329,14 +329,14 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 
 `PetOverlayView`（`components/pet/pet-overlay-view.tsx`）在窗口内以底部对齐渲染立绘。
 
-- **视觉状态。** `packages/plugin-contract/src/types/pet/visual-state.ts` 定义了 `PetVisualState`（`idle`、`thinking`、`waiting`、`review`、`happy`、`error`、`sleeping`、`greeting`、`interacting`）和 `PetOneShot`（`wave`、`happy`、`petted`、`surprised`、`love`、`land`）。桌宠对话驱动 `idle`、`thinking`、`waiting`、`error` 和 `sleeping`；活动托盘用 `review` 表示有未读的工作。
-- **表情。** `PetMainRuntime` 把桌宠对话的聊天切片归结为一个 `PetFigureActivity`（`lib/pet/figure/activity.ts`），随快照发出：一轮在跑而还没有回复文字流入时（推理、工具调用、等待首个 token）为 `thinking`；最后一个助手片段是仍在流入的文字时为 `speaking`；这一轮等待批准时为 `waiting`；对话的运行处于出错状态时为 `error`（持续到下一次发送，与其他运行状态界面的报告方式一致）；否则为 `idle`。立绘用 `petFigureExpressionOf` 换算（`hooks/pet/use-pet-figure-expression.ts`）：`speaking` 保持待机身体并打开渲染器的 `speaking`（SVG 嘴巴开合，Live2D 口型同步并保持满帧率，精灵包提亮），所以眼睛仍跟随指针；其余三种就是同名视觉状态。勿扰压过所有这些。立绘的无障碍名称也说明同样的状态（「桌宠（正在回复）」）。未读不是表情：新到的未读消息会播放一次 `wave`（立绘连上时已经未读的消息不算，勿扰期间也不播放），之后由角标和气泡保留，所以有消息待读的立绘仍会跟随指针。桌宠对话安静时，立绘显示活动托盘的最高状态：`needs-you` 画成 `waiting`，`review` 用自己的状态，`working` 画成 `thinking`。语音通话优先于这两者：`listening` 画成 `review` 的歪头，桌宠自己说话时画成 `speaking`。
-- **轻点。** 轻点会解析出身体部位（`lib/pet/interaction/hit-zones.ts`：头 → `love`，肚子 → `happy`，尾巴 → `surprised`，身体 → `petted`）在本地播放对应动作，然后请主窗口切换桌宠卡片（经立绘桥发送 `card`）。拖动从不算作轻点。
-- **拖拽与投掷。** 超过一个小的移动阈值后开始拖动系统窗口，按 rAF 节流并换算成桌面单位（macOS 为点，其他平台为物理像素）。快速甩出会投掷它：`lib/pet/behavior/ballistics.ts` 逐帧计算重力、逐次衰减的地面弹跳、墙面弹跳和地面摩擦，由 `hooks/pet/use-pet-locomotion.ts` 驱动；落地时播放 `land`。`PetLocomotion` 只有 `resting` 和 `falling` 两种。轻柔的拖动则把窗口放在松手的地方，停靠位置持久化到 `PetSettings.desktopPet.position`。自主游走和攀爬窗口都已删除。
-- **原生菜单。** 打开桌宠卡片、勿扰（预设，或结束正在进行的勿扰）、隐藏桌宠、设置 → 桌宠（`lib/pet/figure/context-menu.ts`）。
-- **未读。** 立绘快照带着 `unread`（`PetFigureUnread`）：桌宠对话 `sessionState` 里的未读数，以及未读不为零时会话行的 `lastMessagePreview` / `lastMessageAt`（截到 200 个字符）。`PetMainRuntime` 对 `pet.conversation` 话题指明的对话实时跟随这两行。立绘把未读数画成角上的角标（超过 9 显示「9+」），把预览画成头顶留白处的气泡（`components/pet/pet-figure-unread.tsx`）。点气泡打开桌宠卡片；气泡上的 × 把它收起，直到有更新的消息。勿扰期间气泡暂不显示，角标保留。读过对话后两者都消失。
+- **表情。** `PetMainRuntime` 将对话的 `PetFigureActivity` 传给立绘。审批优先于语音通话。生成回复时，根据助手消息的最新片段区分说话、思考、搜索、执行命令、编辑、测试和其他工具调用。对话空闲时，活动托盘可以显示 `needs-you`、`review` 或 `working`。`lib/pet/figure/activity.ts` 将活动映射到基础姿势，并把原始语义留给皮肤。减弱动效时仍显示相应姿势或状态标识，勿扰时显示睡姿。
+- **动作。** 皮肤报告实际支持的反馈。每个 `PetOneShot` 或单步行走结束时调用一次 `onActionEnd`。行走使用 `locomotion.mode = "walking"`，此时 `oneShot` 为空。切换角色会清除旧队列。审批、错误和勿扰能打断新回复触发的挥手。
+- **轻点。** SVG 关节、当前帧的透明度或模型实际绘制区域决定哪里可以点。头部对应 `love`，肚子对应 `tickle`，尾巴对应 `surprised`，身体对应 `petted`。缺少对应动作时，可以用已支持的 `petted`。轻点立绘仍然切换桌宠卡片。拖动或点击透明角落都不会切换卡片。
+- **拖拽与投掷。** 释放速度取松手前 140 毫秒的样本，包含松手本身。停住再松手会放下立绘。甩出时按重力、反弹和摩擦计算轨迹。物理运动使用 CSS 像素，原生窗口使用桌面坐标单位，落地保留朝向。坐标样本携带代次，重置、调整尺寸或重开窗口后，旧手势随之失效。
+- **原生菜单。** 右键可打开卡片、试用当前皮肤支持的互动、控制勿扰、隐藏桌宠或打开设置 → 桌宠。左右步行动作在原地播放，移动窗口可用键盘。
+- **未读。** 立绘上方的气泡携带回复预览、对话编号和消息编号。点击后卡片定位到这条消息，卡片已打开时也能定位。可以用 × 关闭气泡，或等待约五秒自动收起。未读徽标保留到已读，勿扰期间仍然可见。立绘不可用时可由托盘显示未读点。
 - **键盘。** 焦点落在立绘上时，Enter 或空格打开菜单，方向键挪动窗口（按住 Shift 挪得更远），限制在工作区内并持久化。`pet.move-*` 命令可以从已绑定的快捷键做同样的事。
-- **视线。** `hooks/pet/use-pet-look-target.ts` 通过原生光标命令跟随光标，只在本地进行。关闭视线跟随、减少动效或勿扰期间它不工作；窗口隐藏或挂起、开启点击穿透时它暂停。
+- **视线。** `hooks/pet/use-pet-look-target.ts` 只在本地读取光标。只有支持且启用视线跟随的皮肤才会采样。隐藏、减少动效、勿扰或点击穿透时暂停采样。光标不动时只延长有效期，无需重新渲染。
 - **勿扰**让立绘安静下来：没有待机动作，也没有视线跟随；但用户对它做的事（拖动、轻点的动作）照样显示。
 - **渲染开销。** `lib/pet/animation/idle-quiescence.ts` 让无事可表的立绘静止：普通 `idle` 在 12 秒后（低功耗下 6 秒），等用户处理的状态（`waiting`、`review`、`error`，可能持续数小时）在 30 秒后（15 秒），并保留面部表情。会自行结束的状态（`thinking`、`greeting` 等）保持动作。之后 SVG 皮肤停在一帧静止画面上，Live2D 把 ticker 降到 12 fps。窗口隐藏时经 `pet://suspend` 与 `document.hidden` 暂停。被遮挡的情况：立绘总在最上层，只有另一个置顶窗口或全屏应用能盖住它。macOS 上 WebKit 自己跟踪窗口遮挡（wry 没有关闭 `_windowOcclusionDetectionEnabled`）：被盖住或位于另一个 Space 的立绘读到 `document.hidden` 并停止绘制。Windows 上的 WebView2 不会这样做；在那里立绘在全屏应用上方时隐藏（见窗口管线）。`src-tauri/src/pet_window/surfaces.rs` 给出的窗口几何看不到 z 序，所以没有接入基于几何的遮挡判断；这份窗口枚举留给灵动岛判断全屏 Space。
 
@@ -362,17 +362,57 @@ Cognia 的所有窗口同一时间只有一处听写，实时语音优先。
 
 `lib/pet/sprite-v2/import.ts` 校验 Codex 图集契约：8 列 192×208 的单元格，v1 桌宠为九行状态（1536×1872），v2 桌宠再加两行视线方向（1536×2288），版本须与图集尺寸一致。没有 `pet.json` 的单张 1536×1872 图集（ChatGPT 导出的形式）按 v1 桌宠导入，以文件名命名。`lib/pet/sprite-v2/install.ts` 是唯一的安装路径，外观设置和孵化对话里的一键导入共用它。v2 图集最后两行提供顺时针 16 个视线方向，按 22.5° 量化，并带中心死区、迟滞和输入陈旧后回到 idle（`quantizeSpriteLookDirection`，`lib/pet/skin-governance.ts`）。
 
-`lib/pet/media-packs/` 负责校验并预处理 DSH 视频包（`config.jsonc` + WebM 片段）与帧动画包（`pet-manifest.json` + WebP/PNG 帧）。
+内置目录 `public/pets/catalog.json` 记录每套官方精灵图的摘要、姿势、时长、命中区域和静帧。精灵图与媒体皮肤都遵循低功耗设置，长时间等待时保持姿势。媒体循环复用已解码的帧和缩略图，按片段的帧时长安排下次绘制。
 
-Character 绑定可以继承全局选择，也可以选择 SVG、某个 Live2D 模型、Sprite v2 包或 Media 包，还可以覆盖骨骼的物种、眼睛、帽子、体型和配色。旧的 `live2dModelId` 行会被惰性解释为类型化的 Live2D 选择。删除资源时会在事务中清除匹配引用，仅当该皮肤类型正是当前启用的皮肤时才回退到 SVG。
+### 导入和试播外观
+
+在**设置 → 桌宠 → 外观**中选择内置精灵 Nia 或 Luma。想要 Luma 的摸头、挠肚子和碰尾巴等不同反馈，可以在**视频 / 帧动画**中安装 Luma。精灵图版支持跟随指针。角色专属皮肤优先于默认皮肤。要使用默认皮肤，在角色外观里选择继承即可。SVG 的眼睛、帽子、体型和配色可以单独调整。
+
+展开**动作试播**，选择状态或点播片段。可以查看实际播放的片段名、时长、静帧和触摸区域。动作支持情况会区分直接支持、使用替代动作、未提供和仅可手动点播。试播只影响预览，桌宠会话和动效偏好保持不变。
+
+### 制作可直接导入的 ZIP
+
+制作精灵图包时，把 `pet.json` 和它指定的图集放在同一个目录。制作帧动画包时，可以从 `public/pets/luma/luma.zip` 开始，也可以自行准备 `pet-manifest.json` 和同级的 `idle` 目录。在目录中放入两张 336 × 336 的透明 WebP 图像，分别命名为 `open.webp` 和 `closed.webp`。清单内容如下。
+
+```json
+{
+  "version": 1,
+  "source": "cognia",
+  "displayName": "Sample",
+  "width": 336,
+  "height": 336,
+  "clips": {
+    "blink": {
+      "kind": "frames",
+      "frames": ["idle/open.webp", "idle/closed.webp", "idle/open.webp"],
+      "frameMs": 180,
+      "frameDurationsMs": [1800, 90, 400],
+      "stillFrame": 0,
+      "loop": true
+    }
+  },
+  "states": { "idle": ["blink"] }
+}
+```
+
+将清单和 `idle` 目录一起压缩，在**视频 / 帧动画**中选择**导入动画 ZIP**，直接选取压缩包。示例先睁眼 1.8 秒，闭眼 90 毫秒，再睁开眼睛。`stillFrame` 从 0 开始。要测试第二个动作，在 `clips` 中添加片段，再把它的编号放进 `searching` 或 `tickle` 等状态。每个状态对应一个列表，必须提供 `idle`。
+
+- 帧路径相对于清单，支持 WebP 或 PNG。`frameDurationsMs` 需要为每一帧指定时长。
+- `ambient` 列出待机小动作，`ambientWeights` 为每项指定权重。带文字的片段可以设置 `noMirror`。
+- `hitZones.head`、`hitZones.belly` 和 `hitZones.tail` 按左、上、右、下填写 0 到 1 之间的相对边界。`interactionCooldownMs` 设置两次互动的间隔。
+- 完整格式见 `lib/pet/media-packs/manifest.ts`。也可导入 DSH 帧清单或带 `config.jsonc` 的 DSH 视频包。WebM 在桌面端转换。安装只保留声明引用的媒体与受支持的设置，包内脚本不会注册渲染器。
+
+导入归发起操作的账号所有。导入期间改选皮肤时，会保留较新的选择。删除前的确认框列出受影响的角色，确认后在同一事务清理匹配的引用。使用同一编号还原资产后，预览和立绘都会刷新。
+
+角色可以继承默认皮肤，也可以单独指定 SVG、Live2D、精灵图或媒体包。读取旧记录时，`live2dModelId` 会被解释为 Live2D 选择。删除当前使用的资源后，无法再解析的外观会显示为 SVG。
 
 ## 让 Agent 孵化一只桌宠
 
-外观设置里的「AI 外观孵化室」（`components/settings/pet/pet-sprite-pack-manager.tsx`）会预置一条对话（`lib/pet/hatch/seed-hatch-chat.ts`）来运行 `$hatch-pet` 技能；其提示词注册在 Prompt Center（`lib/pet/prompts.ts`）。当这个 Agent 完成、且最后一条回复指明了它产出的 `pet.json` 和精灵图集时，桌宠在 `chat.footer` 插槽的贡献（`components/pet/hatch-import-offer.tsx`）会提供一键导入，走 `lib/pet/sprite-v2/install.ts`。在其他对话里、非桌面端、或 Agent 仍在工作时，它什么都不显示。
+外观设置里的「AI 外观孵化室」（`components/settings/pet/pet-sprite-pack-manager.tsx`）会预置一条对话（`lib/pet/hatch/seed-hatch-chat.ts`）来运行 `$hatch-pet` 技能；其提示词注册在 Prompt Center（`lib/pet/prompts.ts`）。当 Agent 完成任务并在最后一条回复中列出 `pet.json` 和图集时，`components/pet/hatch-import-offer.tsx` 通过 `chat.footer` 提供导入选项，沿用 `lib/pet/sprite-v2/install.ts` 安装。可以将结果用于当前角色或设为默认。入口仅在已完成的桌面端孵化对话中出现。
 
 ## 数据与备份
 
-桌宠模块（`lib/pet/module.ts`）声明了六张在用的表。访问层在 `lib/db/pet.ts`、`lib/db/pet-models.ts`、`lib/db/pet-sprite-packs.ts` 和 `lib/db/pet-media-packs.ts`。
+桌宠模块（`lib/pet/module.ts`）声明了七张在用的表。访问层在 `lib/db/pet.ts`、`lib/db/pet-models.ts`、`lib/db/pet-sprite-packs.ts` 和 `lib/db/pet-media-packs.ts`。
 
 | 表 | 内容 |
 | --- | --- |
@@ -380,7 +420,8 @@ Character 绑定可以继承全局选择，也可以选择 SVG、某个 Live2D �
 | `petCharacterBindings` | 各 Character 的皮肤与骨骼覆盖（`PetCharacterBinding`） |
 | `petModels`、`petModelFiles` | 导入的 Live2D 模型及其文件 |
 | `petSpritePacks` | 导入的 Sprite v2 图集 |
-| `petMediaPacks` | 导入的媒体包 |
+| `petMediaPacks` | 媒体包元数据与片段清单 |
+| `petMediaPackFiles` | 按包和目录分组、按需读取的媒体文件 |
 
 偏好存放在 `AppSettings.petSettings`（`PetSettings`）：总开关、动效偏好、皮肤选择、低功耗、视线跟随，立绘窗口的 `desktopPet` 块（是否显示、点击穿透、尺寸、位置、是否显示在全屏应用上方），以及卡片的 `card` 块（是否钉住、上次位置、快捷键提示是否已回答）。
 

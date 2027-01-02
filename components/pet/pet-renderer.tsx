@@ -5,15 +5,29 @@
 
 "use client"
 
-import { memo, useEffect, useId, useState, useSyncExternalStore } from "react"
+import { memo, useCallback, useEffect, useId, useState, useSyncExternalStore } from "react"
 import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 import Image from "next/image"
+import {
+  AlertTriangle,
+  BookOpen,
+  CircleHelp,
+  Ear,
+  Hourglass,
+  Moon,
+  Search,
+  SquareTerminal,
+  Volume2,
+  Wrench,
+} from "lucide-react"
 import type {
   PetBones,
   PetLocomotion,
   PetOneShot,
   PetLookTarget,
   PetSkinSelection,
+  PetSkinRenderProps,
+  PetPlaybackInfo,
   PetVisualState,
 } from "@cognia/plugin-contract/types/pet/index"
 import { getSkin } from "./skins/registry"
@@ -23,9 +37,39 @@ import {
   type PetRenderPriority,
   type PetRuntimeLease,
 } from "@/lib/pet/skin-runtime"
-import { PET_SKIN_CAPABILITIES, resolvePetBehaviorLayer } from "@/lib/pet/skin-governance"
+import {
+  PET_SKIN_CAPABILITIES,
+  petSkinAssetKey,
+  resolvePetBehaviorLayer,
+} from "@/lib/pet/skin-governance"
 
-export interface PetRendererProps {
+const CUES = {
+  waiting: CircleHelp,
+  "needs-you": CircleHelp,
+  error: AlertTriangle,
+  review: BookOpen,
+  sleeping: Moon,
+  thinking: Hourglass,
+  searching: Search,
+  commanding: SquareTerminal,
+  editing: Wrench,
+  testing: SquareTerminal,
+  "using-tool": Wrench,
+  listening: Ear,
+  speaking: Volume2,
+  working: Wrench,
+}
+
+export interface PetRendererProps extends Pick<
+  PetSkinRenderProps,
+  | "activity"
+  | "motionPreference"
+  | "onPlaybackChange"
+  | "onHitTestChange"
+  | "onActionEnd"
+  | "onCapabilitiesChange"
+  | "previewClip"
+> {
   bones: PetBones
   state: PetVisualState
   oneShot?: PetOneShot | null
@@ -41,7 +85,7 @@ export interface PetRendererProps {
   lookTarget?: PetLookTarget | null
   /** Explicit low-power mode, never read by a skin from global settings. */
   lowPower?: boolean
-  /** Figure-only locomotion (a throw's fall + facing). Absent = resting. */
+  /** Walking completes a single step. Falling follows a throw. Defaults to resting facing right. */
   locomotion?: PetLocomotion | null
   /** Render a still frame (window hidden / widget minimized). */
   paused?: boolean
@@ -54,6 +98,13 @@ export interface PetRendererProps {
 export const PetRenderer = memo(function PetRenderer({
   bones,
   state,
+  activity,
+  motionPreference,
+  onActionEnd,
+  onHitTestChange,
+  onPlaybackChange,
+  onCapabilitiesChange,
+  previewClip,
   oneShot = null,
   reducedMotion,
   size = 96,
@@ -74,15 +125,9 @@ export const PetRenderer = memo(function PetRenderer({
   // registry seam for in-memory/custom renderers, but never treat an unknown
   // string as a durable asset selection.
   const skin = selection ? getSkin(selection.skinId) : getSkin(skinId)
-  const capabilities = skin.capabilities ?? PET_SKIN_CAPABILITIES.svg
   const runtime = getPetSkinRuntime()
   const ownerId = useId()
-  const assetKey =
-    resolvedSelection.skinId === "live2d"
-      ? `live2d:${resolvedSelection.modelId}`
-      : "packId" in resolvedSelection
-        ? `${resolvedSelection.skinId}:${resolvedSelection.packId}`
-        : "svg"
+  const assetKey = petSkinAssetKey(resolvedSelection)
   const [lease, setLease] = useState<PetRuntimeLease | null>(null)
   useSyncExternalStore(runtime.subscribe, runtime.snapshotRevision, runtime.snapshotRevision)
   useEffect(() => {
@@ -102,15 +147,42 @@ export const PetRenderer = memo(function PetRenderer({
     gaze: Boolean(lookTarget),
   })
 
-  const renderProps = {
+  const [substitute, setSubstitute] = useState(false)
+  const report = useCallback(
+    (info: PetPlaybackInfo) => {
+      setSubstitute(!!info.substitute)
+      onPlaybackChange?.(info)
+    },
+    [onPlaybackChange]
+  )
+  const failed = Boolean(runtime.assetDiagnostic(assetKey))
+  const capabilities = (!failed && skin.capabilities) || PET_SKIN_CAPABILITIES.svg
+  useEffect(() => {
+    if ((failed && previewClip) || (oneShot && !capabilities.oneShots)) onActionEnd?.()
+  }, [failed, capabilities.oneShots, oneShot, previewClip, onActionEnd])
+  useEffect(() => {
+    if (resolvedSelection.skinId === "svg" || failed)
+      onCapabilitiesChange?.(PET_SKIN_CAPABILITIES.svg)
+  }, [resolvedSelection.skinId, failed, onCapabilitiesChange])
+
+  const renderProps: PetSkinRenderProps = {
     bones,
-    state: behaviorLayer === "semanticState" ? state : ("idle" as const),
+    state,
+    activity,
+    motionPreference,
+    onActionEnd,
+    onHitTestChange,
+    onPlaybackChange: report,
+    onCapabilitiesChange,
+    previewClip,
     oneShot: behaviorLayer === "oneShot" && capabilities.oneShots ? oneShot : null,
     reducedMotion: reduced,
     size,
     locomotion:
-      behaviorLayer === "locomotion" && capabilities.locomotion
-        ? (locomotion ?? undefined)
+      locomotion && capabilities.facing
+        ? !held && !oneShot && capabilities.locomotion
+          ? locomotion
+          : { mode: "resting", facing: locomotion.facing }
         : undefined,
     paused: Boolean(paused || (resolvedSelection.skinId === "svg" && renderMode !== "live")),
     speaking: capabilities.speaking ? speaking : false,
@@ -128,7 +200,6 @@ export const PetRenderer = memo(function PetRenderer({
         height={size}
         alt=""
         aria-hidden
-        unoptimized
         data-pet-render-mode="snapshot"
       />
     )
@@ -136,5 +207,21 @@ export const PetRenderer = memo(function PetRenderer({
   if (renderMode === "placeholder" && resolvedSelection.skinId !== "svg") {
     return <>{svgSkin.render({ ...renderProps, selection: { skinId: "svg" }, paused: true })}</>
   }
-  return <>{skin.render(renderProps)}</>
+  const cue = activity ?? (speaking ? "speaking" : state)
+  const Icon = Object.hasOwn(CUES, cue) ? CUES[cue as keyof typeof CUES] : undefined
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      {skin.render(renderProps)}
+      {Icon && !oneShot && !previewClip && (substitute || reduced || paused) && (
+        <span
+          aria-hidden
+          data-pet-cue={cue}
+          className="pointer-events-none absolute bottom-1 left-1 grid place-items-center rounded-full border bg-background text-foreground shadow-sm"
+          style={{ width: "22%", height: "22%" }}
+        >
+          <Icon className="size-2/3" />
+        </span>
+      )}
+    </div>
+  )
 })

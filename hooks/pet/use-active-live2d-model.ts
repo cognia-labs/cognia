@@ -11,6 +11,7 @@ import { useEffect, useState, useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getPetModel, type PetModelRow } from "@/lib/db/pet-models"
 import { ensureCubismCore, resetCubismCoreLoaderForTests } from "@/lib/pet/live2d/core-loader"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import type { PetSettings, PetSkinSelection } from "@cognia/plugin-contract/types/pet/index"
 import {
   getMirroredLive2dRow,
@@ -62,6 +63,12 @@ export function resetCubismCoreProbe(): void {
  * pass `true` only when the Live2D skin is actually selected / in use.
  */
 export function useCubismCoreAvailable(enabled = true): boolean | undefined {
+  const runtime = getPetSkinRuntime()
+  const attempt = useSyncExternalStore(
+    runtime.subscribe,
+    runtime.coreRetryGeneration,
+    runtime.coreRetryGeneration
+  )
   const [ready, setReady] = useState<boolean | undefined>(undefined)
   // When the gate turns off (skin switched away), reset readiness to "unknown"
   // during render so a stale `true` can't leak across the switch — React's
@@ -82,7 +89,7 @@ export function useCubismCoreAvailable(enabled = true): boolean | undefined {
     return () => {
       active = false
     }
-  }, [enabled])
+  }, [enabled, attempt])
   return ready
 }
 

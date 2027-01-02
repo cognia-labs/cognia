@@ -5,9 +5,12 @@ import {
   BackupSourceCollector,
   type SessionAssetSourceChunk,
 } from "@/lib/data/session-assets-backup"
-import type { PetModelRow } from "@/lib/db/pet-models"
-import type { PetMediaPackRow } from "@/lib/db/pet-media-packs"
-import type { PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
+import { getPetModel, type PetModelRow } from "@/lib/db/pet-models"
+import { getPetMediaPack, type PetMediaPackRow } from "@/lib/db/pet-media-packs"
+import { importModelFromEntries } from "@/components/settings/pet/pet-model-import"
+import { loadLive2dSkinAsset, loadSpriteSkinAsset } from "@/lib/pet/skin-assets"
+import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
+import { getPetSpritePack, type PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
 import type {
   PetAssetBackupRecord,
   PetAssetBackupRow,
@@ -25,6 +28,7 @@ const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
+afterEach(resetPetSkinRuntimeForTests)
 
 const model = (id: string, name = id): PetModelRow => ({
   id,
@@ -69,7 +73,7 @@ const media = (id: string): PetMediaPackRow => ({
   createdAt: 3,
 })
 
-const file = (modelId: string, path: string, bytes: string, mime = "image/png") => ({
+const file = (modelId: string, path: string, bytes: BlobPart, mime = "image/png") => ({
   id: `${modelId}:${path}`,
   modelId,
   path,
@@ -109,6 +113,7 @@ async function clearPetAssets() {
   await db.petModelFiles.clear()
   await db.petSpritePacks.clear()
   await db.petMediaPacks.clear()
+  await db.petMediaPackFiles.clear()
 }
 
 describe("exportPetAssetRecords", () => {
@@ -193,14 +198,18 @@ describe("restorePetAssetRows", () => {
     const texture = await db.petModelFiles.get("pm_a:tex/0.png")
     expect(await texture!.blob.text()).toBe("png-bytes-long-enough")
     expect(texture).toMatchObject({ mime: "image/png", modelId: "pm_a", path: "tex/0.png" })
-    const pack = await db.petSpritePacks.get("pack-a")
+    expect((await db.petSpritePacks.get("pack-a"))?.spritesheet).toMatchObject({
+      type: "image/webp",
+      bytes: { byteLength: 11 },
+    })
+    const pack = await getPetSpritePack("pack-a")
     expect(await pack!.spritesheet.text()).toBe("atlas-bytes")
     expect(pack).toMatchObject({
       displayName: "Sprite pack-a",
       spriteVersionNumber: 2,
       totalBytes: 11,
     })
-    const whale = await db.petMediaPacks.get("mp_whale")
+    const whale = await getPetMediaPack("mp_whale")
     expect(whale!.entries.map((entry) => entry.path)).toEqual(["a.webp", "b.webp"])
     expect(await whale!.entries[1]!.blob.text()).toBe("frame")
     expect(whale).toMatchObject({ displayName: "Media mp_whale", totalBytes: 10 })
@@ -213,15 +222,31 @@ describe("restorePetAssetRows", () => {
 
     const skipped = await restorePetAssetRows({ rows, sources, mergeStrategy: "skip" })
     expect(skipped.skipped).toEqual({ petSpritePacks: 1 })
-    expect(await (await getDb().petSpritePacks.get("pack-a"))!.spritesheet.text()).toBe(
-      "local-atlas!"
-    )
+    expect(await (await getPetSpritePack("pack-a"))!.spritesheet.text()).toBe("local-atlas!")
 
     const replaced = await restorePetAssetRows({ rows, sources, mergeStrategy: "overwrite" })
     expect(replaced.overwritten).toEqual({ petSpritePacks: 1 })
-    expect(await (await getDb().petSpritePacks.get("pack-a"))!.spritesheet.text()).toBe(
-      "backup-atlas"
+    expect(await (await getPetSpritePack("pack-a"))!.spritesheet.text()).toBe("backup-atlas")
+  })
+
+  it("allows exactly one of two concurrent skip restores to install the same sprite ID", async () => {
+    const db = getDb()
+    const inputs = []
+    for (const bytes of ["first", "second"]) {
+      await db.petSpritePacks.put(sprite("same-id", bytes))
+      inputs.push({ bytes, ...split(await exportAll()) })
+    }
+    await db.petSpritePacks.clear()
+    const outcomes = await Promise.all(
+      inputs.map(({ rows, sources }) =>
+        restorePetAssetRows({ rows, sources, mergeStrategy: "skip" })
+      )
     )
+    expect(outcomes.filter((outcome) => outcome.added.petSpritePacks === 1)).toHaveLength(1)
+    expect(outcomes.filter((outcome) => outcome.skipped.petSpritePacks === 1)).toHaveLength(1)
+    const winner = outcomes.findIndex((outcome) => outcome.added.petSpritePacks === 1)
+    const stored = await getPetSpritePack("same-id")
+    expect(await stored!.spritesheet.text()).toBe(inputs[winner].bytes)
   })
 
   it("reports an asset whose bytes are missing or do not match their hash", async () => {
@@ -335,7 +360,10 @@ describe("findMissingPetAssets", () => {
   it("lists a model without files and skins a setting or binding selects but lacks", async () => {
     const db = getDb()
     await db.petModels.bulkPut([model("pm_empty", "Empty"), model("pm_full", "Full")])
-    await db.petModelFiles.put(file("pm_full", "a", "a"))
+    await db.petModelFiles.bulkPut([
+      file("pm_full", "model.model3.json", '{"FileReferences":{"Moc":"a"}}'),
+      file("pm_full", "a", "a"),
+    ])
     await db.petSpritePacks.put(sprite("pack-here"))
     await db.settings.put({
       id: "singleton",
@@ -358,7 +386,16 @@ describe("findMissingPetAssets", () => {
   it("keeps a failure's reason while the device still lacks the asset, and drops it otherwise", async () => {
     const db = getDb()
     await db.petModels.bulkPut([model("pm_a", "Hiyori"), model("pm_b", "Mao")])
-    await db.petModelFiles.bulkPut([file("pm_a", "a.png", "a"), file("pm_b", "x.png", "x")])
+    await db.petModelFiles.bulkPut([
+      file(
+        "pm_a",
+        "model.model3.json",
+        '{"FileReferences":{"Moc":"a.png","Textures":["tex/0.png"]}}'
+      ),
+      file("pm_b", "model.model3.json", '{"FileReferences":{"Moc":"x.png"}}'),
+      file("pm_a", "a.png", "a"),
+      file("pm_b", "x.png", "x"),
+    ])
     await db.petSpritePacks.put(sprite("pack-here"))
 
     const missing = await findMissingPetAssets([
@@ -375,5 +412,145 @@ describe("findMissingPetAssets", () => {
       { kind: "live2d", id: "pm_a", path: "tex/0.png", reason: "bytes-incomplete", name: "Hiyori" },
       { kind: "mediaPack", id: "mp_bad", name: "Rain", reason: "invalid" },
     ])
+  })
+})
+
+describe("account appearance restore integrity", () => {
+  it("round-trips deeply nested Live2D entries and reports missing required files on every restore", async () => {
+    const base = "desktop-character-variant/".repeat(10)
+    const settings = JSON.stringify({
+      FileReferences: { Moc: "sky.moc3", Textures: ["tex/0.png"] },
+    })
+    const entries = [
+      { path: base + "sky.model3.json", blob: new Blob([settings]) },
+      { path: base + "sky.moc3", blob: new Blob(["moc"]) },
+      { path: base + "tex/0.png", blob: new Blob(["png"]) },
+    ]
+    const imported = await importModelFromEntries(entries, { source: "import" })
+    if (!imported.ok) throw new Error(imported.code)
+    const db = getDb()
+    const full = split(await exportAll(32))
+    await clearPetAssets()
+    const restored = await restorePetAssetRows({ ...full, mergeStrategy: "overwrite" })
+    expect(restored.failed).toEqual([])
+    expect(await findMissingPetAssets()).toEqual([])
+    expect((await db.petModels.get(imported.id))?.settingsPath).toBe(entries[0].path)
+    for (const entry of entries) {
+      const row = await db.petModelFiles.get(`${imported.id}:${entry.path}`)
+      expect(await row?.blob.text()).toBe(await entry.blob.text())
+    }
+    await db.petModelFiles.delete(`${imported.id}:${entries[2].path}`)
+    for (let round = 0; round < 2; round++) {
+      const incomplete = split(await exportAll(32))
+      await clearPetAssets()
+      const result = await restorePetAssetRows({ ...incomplete, mergeStrategy: "overwrite" })
+      expect(await findMissingPetAssets(result.failed)).toEqual([
+        expect.objectContaining({
+          id: imported.id,
+          path: entries[2].path,
+          reason: "not-in-backup",
+        }),
+      ])
+    }
+  })
+
+  it("reports the missing or unreadable settings entry even with other files present", async () => {
+    const db = getDb()
+    await db.petModels.put(model("broken"))
+    await db.petModelFiles.put(file("broken", "other.png", "x"))
+    expect(await findMissingPetAssets()).toEqual([
+      expect.objectContaining({ id: "broken", path: "model.model3.json", reason: "not-in-backup" }),
+    ])
+    await db.petModelFiles.put(file("broken", "model.model3.json", "{}"))
+    expect(await findMissingPetAssets()).toEqual([
+      expect.objectContaining({ id: "broken", path: "model.model3.json", reason: "invalid" }),
+    ])
+  })
+
+  it("revalidates a legacy Live2D model after missing files are restored", async () => {
+    const db = getDb()
+    await db.petModels.put(model("pm_repaired"))
+    await db.petModelFiles.bulkPut([
+      file(
+        "pm_repaired",
+        "model.model3.json",
+        JSON.stringify({ FileReferences: { Moc: "a.moc3", Textures: ["face.png"] } }),
+        "application/json"
+      ),
+      file("pm_repaired", "a.moc3", "moc", "application/octet-stream"),
+      file(
+        "pm_repaired",
+        "face.png",
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64"
+        )
+      ),
+    ])
+    const records = split(await exportAll())
+    await clearPetAssets()
+    expect((await getPetModel("pm_repaired"))?.compatibility?.status).toBe("invalid")
+    const result = await restorePetAssetRows({ ...records, mergeStrategy: "overwrite" })
+    expect(result.failed).toEqual([])
+    expect(result.writtenModelFileIds).toHaveLength(3)
+    expect((await db.petModels.get("pm_repaired"))?.compatibility).toBeUndefined()
+    const repaired = await getPetModel("pm_repaired")
+    expect(
+      repaired?.compatibility?.diagnostics.filter((item) => item.severity === "error")
+    ).toEqual([])
+    expect(repaired?.compatibility?.status).not.toBe("invalid")
+    expect(repaired?.compatibility?.resourceCost.fileCount).toBe(3)
+    expect((await loadLive2dSkinAsset("pm_repaired"))?.entries).toHaveLength(3)
+  })
+
+  it("reloads committed replacements when the next asset runs out of storage", async () => {
+    const db = getDb()
+    await db.petSpritePacks.bulkPut([sprite("pack-a", "new"), sprite("pack-b", "new")])
+    const records = split(await exportAll())
+    await db.petSpritePacks.bulkPut([sprite("pack-a", "old"), sprite("pack-b", "old")])
+    await loadSpriteSkinAsset("pack-a")
+    await loadSpriteSkinAsset("pack-b")
+    const reloaded = jest.fn()
+    getPetSkinRuntime().onAssetReload(reloaded)
+    const refuseSecond = (_changes: unknown, key: string) => {
+      if (key === "pack-b") throw new Error("QuotaExceededError")
+    }
+    db.petSpritePacks.hook("updating", refuseSecond)
+    try {
+      await expect(restorePetAssetRows({ ...records, mergeStrategy: "overwrite" })).rejects.toThrow(
+        "QuotaExceededError"
+      )
+    } finally {
+      db.petSpritePacks.hook("updating").unsubscribe(refuseSecond)
+    }
+    expect(await (await getPetSpritePack("pack-a"))?.spritesheet.text()).toBe("new")
+    expect(await (await loadSpriteSkinAsset("pack-a"))?.spritesheet.text()).toBe("new")
+    expect(await (await loadSpriteSkinAsset("pack-b"))?.spritesheet.text()).toBe("old")
+    expect(reloaded.mock.calls).toEqual([["sprite-v2:pack-a"]])
+  })
+
+  it("evicts cached same-ID sprites, empty model files and media after commit only", async () => {
+    await seedAll()
+    const records = split(await exportAll())
+    await clearPetAssets()
+    await getDb().petSpritePacks.put(sprite("pack-a", "old"))
+    expect(await (await loadSpriteSkinAsset("pack-a"))?.spritesheet.text()).toBe("old")
+    expect(await loadLive2dSkinAsset("pm_a")).toBeUndefined()
+    const runtime = getPetSkinRuntime()
+    const reloaded = jest.fn()
+    runtime.onAssetReload(reloaded)
+    await runtime.loadAsset("media:mp_whale", async () => "old")
+    await restorePetAssetRows({ ...records, mergeStrategy: "overwrite" })
+    expect(await (await loadSpriteSkinAsset("pack-a"))?.spritesheet.text()).toBe("atlas-bytes")
+    expect((await loadLive2dSkinAsset("pm_a"))?.entries).toHaveLength(2)
+    expect(await runtime.loadAsset("media:mp_whale", async () => "fresh")).toBe("fresh")
+    await restorePetAssetRows({ ...records, mergeStrategy: "skip" })
+    expect(await runtime.loadAsset("media:mp_whale", async () => "skipped")).toBe("fresh")
+    expect(reloaded.mock.calls.map(([key]) => key).sort()).toEqual([
+      "live2d:pm_a",
+      "media:mp_whale",
+      "sprite-v2:pack-a",
+    ])
+    expect(split(await exportAll()).rows).toEqual(records.rows)
   })
 })

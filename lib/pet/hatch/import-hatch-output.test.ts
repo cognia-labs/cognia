@@ -1,3 +1,8 @@
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+} from "@/lib/db/schema"
 import { SpriteV2ImportError } from "@/lib/pet/sprite-v2/import"
 import {
   HatchImportError,
@@ -11,22 +16,24 @@ const output = { dir: "/pets/fox", manifestName: "pet.json", atlasName: "sprites
 const labels = { fallbackName: "Imported pet", description: "From a sheet." }
 const toBase64 = (text: string) => Buffer.from(text, "utf8").toString("base64")
 
-function deps(overrides: Partial<ImportHatchOutputDeps> = {}): jest.Mocked<ImportHatchOutputDeps> {
+function deps(
+  overrides: Partial<ImportHatchOutputDeps> = {}
+): jest.Mocked<Required<ImportHatchOutputDeps>> {
   return {
     readBase64: jest.fn(async (_root: string, relPath: string) =>
       toBase64(relPath === "pet.json" ? '{"id":"fox"}' : "PNGDATA")
     ),
     install: jest.fn(async () => ({ id: "fox", displayName: "Fox" }) as never),
-    activate: jest.fn(async () => undefined),
+    activate: jest.fn(async () => true),
     ...overrides,
-  } as jest.Mocked<ImportHatchOutputDeps>
+  } as jest.Mocked<Required<ImportHatchOutputDeps>>
 }
 
 describe("importHatchOutput", () => {
   it("reads both files inside the reported directory, installs them and selects the pack", async () => {
     const d = deps()
     const installed = await importHatchOutput(output, labels, d)
-    expect(installed).toMatchObject({ id: "fox" })
+    expect(installed).toMatchObject({ id: "fox", applied: true })
     expect(d.readBase64).toHaveBeenCalledWith("/pets/fox", "pet.json", MAX_HATCH_MANIFEST_BYTES)
     expect(d.readBase64).toHaveBeenCalledWith(
       "/pets/fox",
@@ -81,4 +88,38 @@ describe("importHatchOutput", () => {
     await importHatchOutput({ ...output, atlasName: "spritesheet.webp" }, labels, d)
     expect(d.install.mock.calls[0]![0].spritesheet.type).toBe("image/webp")
   })
+})
+
+it("keeps the installation result distinct from a failed selection", async () => {
+  const d = deps()
+  d.activate.mockRejectedValueOnce(new Error("Quota exceeded"))
+  await expect(importHatchOutput(output, labels, d)).resolves.toMatchObject({
+    id: "fox",
+    displayName: "Fox",
+    applied: false,
+  })
+  expect(d.install).toHaveBeenCalledTimes(1)
+})
+
+it.each(["read", "install"])("does not carry a delayed %s into another account", async (step) => {
+  const d = deps()
+  if (step === "read")
+    d.readBase64.mockImplementationOnce(async () => {
+      activateAccountDatabase("acct_hatch_other")
+      return toBase64('{"id":"fox"}')
+    })
+  else
+    d.install.mockImplementationOnce(async () => {
+      activateAccountDatabase("acct_hatch_other")
+      return { id: "fox" } as never
+    })
+  try {
+    await expect(importHatchOutput(output, labels, d)).rejects.toBeInstanceOf(
+      DatabaseScopeChangedError
+    )
+    if (step === "read") expect(d.install).not.toHaveBeenCalled()
+    expect(d.activate).not.toHaveBeenCalled()
+  } finally {
+    clearAccountDatabaseSelection()
+  }
 })

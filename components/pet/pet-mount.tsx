@@ -19,13 +19,14 @@ import {
 } from "@cognia/plugin-contract/types/pet/index"
 import { ensurePetAccountId } from "@/lib/pet/bones/account-id"
 import { registerPetCommands } from "@/lib/pet/commands"
-import { getWindowRole } from "@/lib/platform/window-role"
+import { getWindowRole, isBackgroundSmoke } from "@/lib/platform/window-role"
 import { isPetAvailable } from "@/lib/pet/access/availability"
-import { overlayWindowSize } from "@/lib/pet/overlay-geometry"
+import { overlayWindowOptions, overlayWindowSize } from "@/lib/pet/overlay-geometry"
 import {
   closePetWindow,
   destroyPetWindow,
   isPetWindowOpen,
+  onPetClickThroughRecovery,
   onPetNativeStateChanged,
   openPetWindow,
   setPetClickThrough,
@@ -74,11 +75,10 @@ export function PetMount() {
   // command must still summon the pet when it is currently off, so
   // this asks the predicate with the setting held on.
   const isMainDesktopWindow = isPetAvailable({ enabled: true, role, platform }) && isTauri()
-  const desktopPet = pet.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+  const desktopPet = { ...DEFAULT_PET_DESKTOP_OVERLAY, ...pet.desktopPet }
 
-  // The figure writes pet settings from its own webview (the resting
-  // position, click-through); follow those writes so this window's copy, and
-  // everything it persists next, never reverts them.
+  // Only the main window can persist the figure's position and preferences
+  // in the active account. Keep the bridge available while the pet is off.
   useEffect(() => {
     if (!isMainDesktopWindow) return
     return startPetSettingsFollower()
@@ -151,24 +151,13 @@ export function PetMount() {
   // `pet` webview exists. Probe first and open ONLY when nothing is there:
   // `open_pet_window_claimed`'s existing-window branch reveals the panel and
   // emits `pet://resume`, so calling it unconditionally would re-raise the
-  // figure and restart its animation loops on every settings write. It also
-  // ignores `opts.x`/`opts.y` (it re-derives placement from the window's own
-  // position), so re-opening on a position change raises the pet without even
-  // applying the change that triggered it — hence `position` is an input to
-  // the FIRST open only and is deliberately not a dependency here.
+  // figure and restart its animation loops on every settings write.
   useEffect(() => {
-    if (!isMainDesktopWindow || !petEnabled || !desktopPet.enabled) return
+    if (!isMainDesktopWindow || !petEnabled || !desktopPet.enabled || isBackgroundSmoke()) return
     let cancelled = false
     void isPetWindowOpen().then((open) => {
       if (cancelled || open) return
-      void openPetWindow({
-        ...overlayWindowSize(desktopPet.size),
-        x: desktopPet.position?.x,
-        y: desktopPet.position?.y,
-        positionSpace: desktopPet.position?.space,
-        clickThrough: desktopPet.clickThrough,
-        showOverFullscreen: Boolean(desktopPet.showOverFullscreen),
-      })
+      void openPetWindow(overlayWindowOptions(desktopPet))
     })
     return () => {
       cancelled = true
@@ -187,22 +176,56 @@ export function PetMount() {
 
   // Size reaches an open figure live through a native resize that keeps the
   // pet's feet where they stood and never reveals a hidden window. The first
-  // render only records the size the window was opened (or will open) with.
-  const appliedSizeRef = useRef(desktopPet.size)
+  // hydrated size belongs to the saved frame and is never itself a resize.
+  const hydratedSize = settings ? desktopPet.size : null
+  const appliedSizeRef = useRef(hydratedSize)
   useEffect(() => {
-    if (!isMainDesktopWindow || !petEnabled || !desktopPet.enabled) return
-    if (appliedSizeRef.current === desktopPet.size) return
-    appliedSizeRef.current = desktopPet.size
+    if (!isMainDesktopWindow) return
+    const oldSize = appliedSizeRef.current
+    if (oldSize === hydratedSize) return
+    if (hydratedSize === null || oldSize === null || accountCutoverPending) {
+      appliedSizeRef.current = hydratedSize
+      return
+    }
+    const previous = petSettingsView.get()?.petSettings?.desktopPet?.position
+    if (!previous) appliedSizeRef.current = hydratedSize
+    if (!petEnabled && !previous) return
     let cancelled = false
-    void isPetWindowOpen().then((open) => {
-      if (cancelled || !open) return
-      const { width, height } = overlayWindowSize(desktopPet.size)
-      void setPetWindowSize(width, height)
-    })
+    void isPetWindowOpen()
+      .then(async (open) => {
+        if (cancelled || (!open && !previous)) return
+        const { width, height } = overlayWindowSize(hydratedSize)
+        const position =
+          previous?.space === "desktop"
+            ? await setPetWindowSize(width, height, {
+                x: previous.x,
+                y: previous.y,
+                ...overlayWindowSize(oldSize),
+              })
+            : await setPetWindowSize(width, height)
+        if (cancelled || !position || !previous) return
+        await updatePetSettings((latest) => {
+          const desktop = latest.desktopPet
+          if (
+            cancelled ||
+            desktop?.size !== hydratedSize ||
+            desktop.position?.x !== previous.x ||
+            desktop.position.y !== previous.y ||
+            desktop.position.space !== previous.space
+          )
+            return latest
+          return {
+            ...latest,
+            desktopPet: { ...desktop, position: { ...position, space: "desktop" } },
+          }
+        })
+        if (!cancelled) appliedSizeRef.current = hydratedSize
+      })
+      .catch((error) => console.warn("pet figure resized position could not be saved", error))
     return () => {
       cancelled = true
     }
-  }, [desktopPet.enabled, desktopPet.size, isMainDesktopWindow, petEnabled])
+  }, [hydratedSize, isMainDesktopWindow, petEnabled])
 
   // Tear the figure and the card down when the pet is switched off by ANY
   // route, not only the switches that call `destroyPetWindow` themselves: a
@@ -355,18 +378,31 @@ export function PetMount() {
     settings,
   ])
 
+  useEffect(() => {
+    if (!isMainDesktopWindow) return
+    return onPetClickThroughRecovery((outcome) => {
+      if (outcome === "rejected") toast.error(t("figure.clickThroughFailed"))
+      if (outcome === "unconfirmed") toast.error(t("figure.clickThroughUnconfirmed"))
+      void updatePetSettings((latest) => {
+        const desktop = latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+        if (!desktop.clickThrough) return latest
+        return { ...latest, desktopPet: { ...desktop, clickThrough: false } }
+      }).catch((error) => {
+        console.warn("pet click-through recovery could not be saved", error)
+        toast.error(t("figure.clickThroughFailed"))
+      })
+    })
+  }, [isMainDesktopWindow, t])
+
   // Keep PetSettings in sync with NATIVE window mutations the renderer didn't
-  // initiate (a native close, the tray's click-through recovery): the Rust
+  // initiate (such as a native close): the Rust
   // side broadcasts `pet://state-changed` on every open/close/click-through
   // change; patch only on real drift so renderer-initiated changes (which
   // already persisted) don't loop. Independent of `enabled` — a native change
   // must land in settings even while the pet is off.
   //
-  // A hidden window always reports `clickThrough: false`, because hiding
-  // resets the native flag so a hidden window can never strand the pointer.
-  // That is window state, not the user's preference: only an OPEN window's
-  // flag is synced, or every hide would erase the preference and the next
-  // summon would come back solid.
+  // Hiding resets mouse handling. Only a confirmed flag from an open
+  // window can replace the preference that the next summon will use.
   useEffect(() => {
     if (!isMainDesktopWindow) return
     return onPetNativeStateChanged((native) => {
@@ -376,7 +412,8 @@ export function PetMount() {
       if (!petSettingsView.get()) return
       void updatePetSettings((latest) => {
         const desktop = latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
-        const clickThrough = native.open ? native.clickThrough : desktop.clickThrough
+        const clickThrough =
+          native.open && native.clickThrough !== null ? native.clickThrough : desktop.clickThrough
         if (desktop.enabled === native.open && desktop.clickThrough === clickThrough) return latest
         return { ...latest, desktopPet: { ...desktop, enabled: native.open, clickThrough } }
       })

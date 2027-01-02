@@ -7,6 +7,7 @@ import {
 } from "./use-active-live2d-model"
 import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 import type { PetModelRow } from "@/lib/db/pet-models"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 
 let mirrored = false
 let mirroredRow: PetModelRow | undefined
@@ -137,6 +138,15 @@ describe("useCubismCoreAvailable", () => {
 })
 
 describe("useActiveLive2dModel", () => {
+  it("rechecks a failed Core gate for a retry without changing selection", async () => {
+    ensureCubismCore.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const { result } = renderHook(() => useActiveLive2dModel(live2dSettings))
+    await waitFor(() => expect(result.current.coreReady).toBe(false))
+    act(() => getPetSkinRuntime().retryAssetEverywhere("live2d:m1"))
+    await waitFor(() => expect(result.current.coreReady).toBe(true))
+    expect(ensureCubismCore).toHaveBeenCalledTimes(2)
+  })
+
   it("returns no model and never probes the core when no active id is set", async () => {
     const { result } = renderHook(() => useActiveLive2dModel(DEFAULT_PET_SETTINGS))
     // Nothing async to await meaningfully; assert the steady state.

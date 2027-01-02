@@ -8,6 +8,7 @@ it("gives each species its own resting gesture and closes every loop", () => {
     for (const action of [
       "idle",
       "falling",
+      "walking",
       "sleeping",
       "held",
       "greeting",
@@ -19,6 +20,7 @@ it("gives each species its own resting gesture and closes every loop", () => {
       "interacting",
       "wave",
       "petted",
+      "tickle",
       "surprised",
       "love",
       "land",

@@ -152,6 +152,21 @@ describe("svgSkin", () => {
     )
   })
 
+  it("starts a new step track only when the walking direction changes", () => {
+    const step = (facing: "left" | "right") => (
+      <>{svgSkin.render(props({ locomotion: { mode: "walking", facing } }))}</>
+    )
+    const view = render(step("left"))
+    const body = () => view.container.querySelector('[data-pet-part="body"]')
+    const left = body()
+    expect(left).toHaveAttribute("data-pet-pose", "walking")
+    view.rerender(step("left"))
+    expect(body()).toBe(left)
+    view.rerender(step("right"))
+    expect(body()).toHaveAttribute("data-pet-pose", "walking")
+    expect(body()).not.toBe(left)
+  })
+
   it("animates the mouth while speaking outside a one-shot", () => {
     const { container } = render(<>{svgSkin.render(props({ speaking: true }))}</>)
     expect(container.querySelector('[data-pet-part="lip-flap"]')).not.toBeNull()
@@ -175,4 +190,39 @@ describe("svgSkin", () => {
     )
     expect(container.querySelector('[data-pet-oneshot="wave"]')).not.toBeNull()
   })
+})
+
+it("reports the actual SVG pose and timing without claiming the loading fallback", () => {
+  const onPlaybackChange = jest.fn()
+  const view = render(
+    <>{svgSkin.render(props({ state: "sleeping", reducedMotion: true, onPlaybackChange }))}</>
+  )
+  expect(onPlaybackChange).toHaveBeenCalledWith(
+    expect.objectContaining({ clip: "sleeping", stillFrame: 0 })
+  )
+  view.rerender(<>{svgSkin.render(props({ oneShot: "tickle", onPlaybackChange }))}</>)
+  expect(onPlaybackChange).toHaveBeenLastCalledWith(
+    expect.objectContaining({ clip: "tickle", durationMs: 720 })
+  )
+  onPlaybackChange.mockClear()
+  view.rerender(
+    <>
+      {svgSkin.render(
+        props({ selection: { skinId: "media", packId: "pending" }, onPlaybackChange })
+      )}
+    </>
+  )
+  expect(onPlaybackChange).not.toHaveBeenCalled()
+})
+
+it("uses a single short step instead of the idle loop when nudged", () => {
+  const onPlaybackChange = jest.fn()
+  render(
+    <>
+      {svgSkin.render(props({ locomotion: { mode: "walking", facing: "left" }, onPlaybackChange }))}
+    </>
+  )
+  expect(onPlaybackChange).toHaveBeenCalledWith(
+    expect.objectContaining({ clip: "walking", durationMs: 760 })
+  )
 })

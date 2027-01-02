@@ -30,6 +30,7 @@ export interface PetFigureMenuLabels {
 }
 
 export interface PetFigureMenuActions {
+  interact?: { label: string; choices: { id: string; text: string; action: () => void }[] }
   openCard: () => void
   startDnd: (durationMs: number) => void
   endDnd: () => void
@@ -59,8 +60,20 @@ export function buildPetFigureMenuItems(
           action: () => actions.startDnd(preset.ms),
         })),
       }
+  const gestures: PetFigureMenuItem[] = []
+  if (actions.interact?.choices.length) {
+    gestures.push({
+      id: "pet.interact",
+      text: actions.interact.label,
+      items: actions.interact.choices.map(({ id, ...item }) => ({
+        ...item,
+        id: `pet.interact.${id}`,
+      })),
+    })
+  }
   return [
     { id: "pet.card", text: labels.card, action: actions.openCard },
+    ...gestures,
     { item: "Separator" },
     dnd,
     { item: "Separator" },

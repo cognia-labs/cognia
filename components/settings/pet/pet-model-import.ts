@@ -7,6 +7,7 @@
 import { extractModelZip } from "@/lib/pet/live2d/zip"
 import { validateLive2dImport } from "@/lib/pet/live2d/import-validate"
 import { deriveModelName } from "@/lib/pet/live2d/discover-models"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { addPetModel } from "@/lib/db/pet-models"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import type { Live2dImportError, ModelFileEntry } from "@/lib/pet/live2d/types"
@@ -49,12 +50,14 @@ export async function filesToEntries(
 /** Validate entries and, on success, persist a model row + its files. */
 export async function importModelFromEntries(
   entries: ModelFileEntry[],
-  meta: { source: "import" | "sample"; sampleId?: string }
+  meta: { source: "import" | "sample"; sampleId?: string },
+  scope = captureDatabaseScope()
 ): Promise<ImportOutcome> {
   const validated = await validateLive2dImport(entries)
   if (!validated.ok) return { ok: false, code: validated.code }
 
   const { manifest, totalBytes } = validated.model
+  scope.assertActive()
   const row = await addPetModel(
     {
       name: deriveModelName(manifest.settingsPath),
@@ -79,6 +82,7 @@ export async function downloadSampleModel(
   entry: SampleModelEntry,
   deps: { fetchImpl?: typeof fetch } = {}
 ): Promise<ImportOutcome> {
+  const scope = captureDatabaseScope()
   const fetchImpl = deps.fetchImpl ?? proxyFetch
   let entries: ModelFileEntry[]
   try {
@@ -92,5 +96,5 @@ export async function downloadSampleModel(
   } catch {
     return { ok: false, code: "downloadFailed" }
   }
-  return importModelFromEntries(entries, { source: "sample", sampleId: entry.id })
+  return importModelFromEntries(entries, { source: "sample", sampleId: entry.id }, scope)
 }

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { Character, PendingApproval } from "@cognia/agent-config-types"
 import type { PetCardSession } from "@/hooks/pet/use-pet-card-session"
 import { PetCardBridgeError } from "@/lib/pet/card/bridge"
+import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import type { PetCardConversationState } from "@/lib/pet/card/protocol"
 
 const transcript = {
@@ -159,23 +160,111 @@ beforeEach(() => {
   call = { active: false, start: jest.fn() } as unknown as PetCardCall
 })
 
-const renderCard = (value: PetCardSession) =>
-  render(
-    <PetCardConversation
-      session={value}
-      pet={pet}
-      conversationId="c1"
-      dndUntil={null}
-      dictation={dictation}
-      callAvailability="ready"
-    />
-  )
+const card = (value: PetCardSession, focusRequest?: number) => (
+  <PetCardConversation
+    session={value}
+    pet={pet}
+    conversationId="c1"
+    dndUntil={null}
+    dictation={dictation}
+    callAvailability="ready"
+    focusRequest={focusRequest}
+  />
+)
+
+const renderCard = (value: PetCardSession) => render(card(value))
 
 beforeEach(() => {
   renderContexts.length = 0
   for (const fn of Object.values(toast)) fn.mockReset()
   transcript.snapshot.items = []
   transcript.snapshot.revision = 1
+})
+
+it("waits for the timeline and jumps to the selected message again on a repeated reveal", async () => {
+  const request = jest
+    .fn()
+    .mockResolvedValueOnce({ messageId: "m1" })
+    .mockResolvedValueOnce({ messageId: "m2" })
+  const value = session({ request })
+  const { rerender, unmount } = render(card(value, 1))
+  expect(request).not.toHaveBeenCalled()
+  const jump = jest.fn(async () => true)
+  let remove: () => void = () => {}
+  act(() => {
+    remove = useChatViewportStore.getState().registerSessionAsyncJump("c1", jump)
+  })
+  try {
+    await waitFor(() => expect(jump).toHaveBeenCalledWith("m1"))
+    expect(request).toHaveBeenCalledWith("takeMessageTarget", { conversationId: "c1" })
+    rerender(card(value, 2))
+    await waitFor(() => expect(jump).toHaveBeenCalledWith("m2"))
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    unmount()
+    remove()
+  }
+})
+
+it("defers the selected message and its read watermark while a call covers the timeline", async () => {
+  const request = jest.fn().mockResolvedValue({ messageId: "delivery" })
+  const value = session({ request, state: state({ unread: { count: 1, readThrough: 40 } }) })
+  const jump = jest.fn(async () => true)
+  const remove = useChatViewportStore.getState().registerSessionAsyncJump("c1", jump)
+  call = { ...call, active: true }
+  const { rerender, unmount } = render(card(value, 1))
+  try {
+    expect(request).not.toHaveBeenCalled()
+    call = { ...call, active: false }
+    rerender(card(value, 1))
+    await waitFor(() => expect(jump).toHaveBeenCalledWith("delivery"))
+    expect(request).toHaveBeenCalledWith("markRead", { conversationId: "c1", readThrough: 40 })
+  } finally {
+    unmount()
+    remove()
+  }
+})
+
+it("keeps the latest selected message when a previous reveal answers late", async () => {
+  const first = Promise.withResolvers<{ messageId: string }>()
+  const request = jest
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ messageId: "new" })
+  const value = session({ request })
+  const jump = jest.fn(async () => true)
+  const remove = useChatViewportStore.getState().registerSessionAsyncJump("c1", jump)
+  const { rerender, unmount } = render(card(value, 1))
+  try {
+    rerender(card(value, 2))
+    await waitFor(() => expect(jump).toHaveBeenCalledWith("new"))
+    await act(async () => first.resolve({ messageId: "old" }))
+    expect(jump).toHaveBeenCalledTimes(1)
+  } finally {
+    unmount()
+    remove()
+  }
+})
+
+it("retains a taken target while its timeline remounts", async () => {
+  const target = Promise.withResolvers<{ messageId: string }>()
+  const request = jest.fn().mockReturnValue(target.promise)
+  const jump = jest.fn(async () => true)
+  let remove = useChatViewportStore.getState().registerSessionAsyncJump("c1", jump)
+  const { unmount } = render(card(session({ request }), 1))
+  try {
+    act(remove)
+    await act(async () => target.resolve({ messageId: "chosen" }))
+    expect(jump).not.toHaveBeenCalled()
+    act(() => {
+      remove = useChatViewportStore.getState().registerSessionAsyncJump("c1", jump)
+    })
+    await waitFor(() => expect(jump).toHaveBeenCalledWith("chosen"))
+    expect(request).toHaveBeenCalledTimes(1)
+  } finally {
+    unmount()
+    remove()
+  }
 })
 
 describe("PetCardConversation", () => {

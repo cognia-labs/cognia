@@ -9,7 +9,7 @@
 
 "use client"
 
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { UsersIcon } from "lucide-react"
@@ -34,7 +34,9 @@ import {
   ComboboxInput,
   ComboboxItem,
   ComboboxList,
+  ComboboxTrigger,
 } from "@/components/ui/combobox"
+import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty"
 import {
   Item,
@@ -56,6 +58,11 @@ import { deletePetBinding, listPetBindingsWithCharacters, upsertPetBinding } fro
 import { listPetModels } from "@/lib/db/pet-models"
 import { listPetSpritePacks } from "@/lib/db/pet-sprite-packs"
 import { listPetMediaPacks } from "@/lib/db/pet-media-packs"
+import { usePetSettingsView } from "@/lib/pet/settings"
+import { petAccountIdFrom } from "@/lib/pet/bones/account-id"
+import { generateBones } from "@/lib/pet/bones/generate"
+import { migrateLegacyPetBinding } from "@/lib/pet/binding/resolve-skin"
+import { petSkinAssetKey } from "@/lib/pet/skin-governance"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import type {
   PetCharacterBinding,
@@ -64,24 +71,92 @@ import type {
 } from "@cognia/plugin-contract/types/pet/index"
 import { Skeleton } from "@/components/ui/skeleton"
 
+import { PetBindingStyle } from "./pet-binding-style"
+
 const INHERIT = "__inherit__"
 const GLOBAL_SPECIES = "__global__"
 
-function selectionValue(binding: PetCharacterBinding | undefined): string {
-  if (binding?.skin?.skinId === "svg") return "svg"
-  if (binding?.skin?.skinId === "live2d") return `live2d:${binding.skin.modelId}`
-  if (binding?.skin?.skinId === "sprite-v2") return `sprite-v2:${binding.skin.packId}`
-  if (binding?.skin?.skinId === "media") return `media:${binding.skin.packId}`
-  return binding?.live2dModelId ? `live2d:${binding.live2dModelId}` : INHERIT
+interface SkinOption {
+  key: string
+  label: string
+  skin?: PetSkinSelection
 }
 
-function parseSelection(value: string | null): PetSkinSelection | undefined {
-  if (!value || value === INHERIT) return undefined
-  if (value === "svg") return { skinId: "svg" }
-  if (value.startsWith("live2d:")) return { skinId: "live2d", modelId: value.slice(7) }
-  if (value.startsWith("sprite-v2:")) return { skinId: "sprite-v2", packId: value.slice(10) }
-  if (value.startsWith("media:")) return { skinId: "media", packId: value.slice(6) }
-  return undefined
+function skinOption(label: string, skin?: PetSkinSelection): SkinOption {
+  return { key: skin ? petSkinAssetKey(skin) : INHERIT, label, skin }
+}
+
+function SkinPicker({
+  name,
+  binding,
+  options,
+  disabled,
+  onSelect,
+}: {
+  name: string
+  binding: PetCharacterBinding | undefined
+  options: SkinOption[]
+  disabled: boolean
+  onSelect: (skin: PetSkinSelection | undefined) => void
+}) {
+  const t = useTranslations("pet.binding")
+  const [query, setQuery] = useState<string | null>(null)
+  const input = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (query === null && input.current?.matches(":focus")) input.current.select()
+  }, [query])
+  const skin = binding && migrateLegacyPetBinding(binding).skin
+  const key = skin ? petSkinAssetKey(skin) : INHERIT
+  const selected = options.find((item) => item.key === key) ?? skinOption(t("missingSkin"), skin)
+  const search = query?.trim().toLocaleLowerCase()
+  const matches = search
+    ? options.filter(({ label }) => label.toLocaleLowerCase().includes(search))
+    : options
+
+  return (
+    <Combobox<SkinOption>
+      disabled={disabled}
+      items={options}
+      filteredItems={matches}
+      value={selected}
+      isItemEqualToValue={(a, b) => a.key === b.key}
+      itemToStringLabel={(option) => option.label}
+      itemToStringValue={(option) => option.key}
+      inputValue={query ?? selected.label}
+      onInputValueChange={(value, details) => {
+        if (details.reason === "input-change") setQuery(value)
+      }}
+      onOpenChange={(open) => setQuery((current) => (open ? (current ?? "") : null))}
+      onValueChange={(option, details) => {
+        if (option && details.reason === "item-press") onSelect(option.skin)
+      }}
+    >
+      <ComboboxInput
+        ref={input}
+        aria-label={t("skinFor", { name })}
+        className="min-w-48"
+        showTrigger={false}
+        placeholder={selected.label}
+        onFocus={(event) => event.currentTarget.select()}
+      >
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton size="icon-xs" variant="ghost" asChild disabled={disabled}>
+            <ComboboxTrigger aria-label={t("showSkins", { name })} />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </ComboboxInput>
+      <ComboboxContent>
+        <ComboboxEmpty>{t("noMatches")}</ComboboxEmpty>
+        <ComboboxList>
+          {(item: SkinOption) => (
+            <ComboboxItem key={item.key} value={item}>
+              {item.label}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
+  )
 }
 
 /** The editor's own loading state, shaped like its rows. */
@@ -109,6 +184,8 @@ function PetBindingSkeleton({ label }: { label: string }) {
 
 export function PetBindingEditor() {
   const t = useTranslations("pet")
+  const accountId = usePetSettingsView(petAccountIdFrom)
+  const bones = accountId ? generateBones(accountId) : null
   const data = useLiveQuery(() => listPetBindingsWithCharacters(), [])
   const models = useLiveQuery(() => listPetModels(), [])
   const packs = useLiveQuery(() => listPetSpritePacks(), [])
@@ -125,14 +202,32 @@ export function PetBindingEditor() {
   }
 
   const { characters, bindings } = data
+  const options = [
+    skinOption(t("binding.inheritAppearance")),
+    skinOption(t("binding.useSvg"), { skinId: "svg" }),
+    ...models.map(({ id, name }) =>
+      skinOption(t("binding.live2dOption", { name }), { skinId: "live2d", modelId: id })
+    ),
+    ...packs.map(({ id, displayName }) =>
+      skinOption(t("binding.spriteOption", { name: displayName }), {
+        skinId: "sprite-v2",
+        packId: id,
+      })
+    ),
+    ...mediaPacks.map(({ id, displayName }) =>
+      skinOption(t("binding.mediaOption", { name: displayName }), { skinId: "media", packId: id })
+    ),
+  ]
   const byCharacter = new Map(bindings.map((binding) => [binding.characterId, binding]))
 
   const track = async (characterId: string, write: () => Promise<unknown>) => {
     setPending((prev) => new Set(prev).add(characterId))
     try {
       await write()
+      return true
     } catch {
       toast.error(t("binding.saveFailed"))
+      return false
     } finally {
       setPending((prev) => {
         const next = new Set(prev)
@@ -151,11 +246,18 @@ export function PetBindingEditor() {
       updatedAt: new Date().toISOString(),
     }
     // Nothing left to override: the binding goes rather than lingering empty.
-    if (!next.species && !next.eyes && !next.hat && !next.bodyType && !next.palette && !next.skin) {
-      void track(characterId, () => deletePetBinding(characterId))
-      return
+    if (
+      !next.species &&
+      !next.eyes &&
+      !next.hat &&
+      !next.bodyType &&
+      !next.palette &&
+      !next.skin &&
+      !next.live2dModelId
+    ) {
+      return track(characterId, () => deletePetBinding(characterId))
     }
-    void track(characterId, () => upsertPetBinding(next))
+    return track(characterId, () => upsertPetBinding(next))
   }
 
   const clear = (characterId: string, name: string) =>
@@ -182,17 +284,6 @@ export function PetBindingEditor() {
       {characters.map((character, index) => {
         const binding = byCharacter.get(character.id)
         const busy = pending.has(character.id)
-        const skinValue = selectionValue(binding)
-        const skinLabel =
-          skinValue === INHERIT
-            ? t("binding.inheritAppearance")
-            : skinValue === "svg"
-              ? t("binding.useSvg")
-              : (models.find((model) => `live2d:${model.id}` === skinValue)?.name ??
-                packs.find((pack) => `sprite-v2:${pack.id}` === skinValue)?.displayName ??
-                mediaPacks.find((pack) => `media:${pack.id}` === skinValue)?.displayName ??
-                t("binding.inheritAppearance"))
-
         return (
           <div key={character.id} className="contents">
             {index > 0 ? <ItemSeparator /> : null}
@@ -229,72 +320,52 @@ export function PetBindingEditor() {
                   </SelectContent>
                 </Select>
 
-                <Combobox
+                <SkinPicker
+                  name={character.name}
+                  binding={binding}
+                  options={options}
                   disabled={busy}
-                  value={skinValue}
-                  onValueChange={(value: string | null) =>
-                    save(character.id, {
-                      skin: parseSelection(value),
-                      live2dModelId: undefined,
-                    })
-                  }
-                >
-                  <ComboboxInput
-                    aria-label={t("binding.skinFor", { name: character.name })}
-                    placeholder={skinLabel}
-                    className="min-w-48"
-                  />
-                  <ComboboxContent>
-                    <ComboboxList>
-                      <ComboboxEmpty>{t("binding.inheritAppearance")}</ComboboxEmpty>
-                      <ComboboxItem value={INHERIT}>{t("binding.inheritAppearance")}</ComboboxItem>
-                      <ComboboxItem value="svg">{t("binding.useSvg")}</ComboboxItem>
-                      {models.map((model) => (
-                        <ComboboxItem key={model.id} value={`live2d:${model.id}`}>
-                          {t("binding.live2dOption", { name: model.name })}
-                        </ComboboxItem>
-                      ))}
-                      {packs.map((pack) => (
-                        <ComboboxItem key={pack.id} value={`sprite-v2:${pack.id}`}>
-                          {t("binding.spriteOption", { name: pack.displayName })}
-                        </ComboboxItem>
-                      ))}
-                      {mediaPacks.map((pack) => (
-                        <ComboboxItem key={pack.id} value={`media:${pack.id}`}>
-                          {t("binding.mediaOption", { name: pack.displayName })}
-                        </ComboboxItem>
-                      ))}
-                    </ComboboxList>
-                  </ComboboxContent>
-                </Combobox>
-                {binding ? (
-                  <AlertDialog>
-                    <AlertDialogTrigger asChild>
-                      <Button size="sm" variant="ghost" disabled={busy}>
-                        {t("binding.clear")}
-                      </Button>
-                    </AlertDialogTrigger>
-                    <AlertDialogContent>
-                      <AlertDialogHeader>
-                        <AlertDialogTitle>
-                          {t("binding.clearConfirm.title", { name: character.name })}
-                        </AlertDialogTitle>
-                        <AlertDialogDescription>
-                          {t("binding.clearConfirm.description")}
-                        </AlertDialogDescription>
-                      </AlertDialogHeader>
-                      <AlertDialogFooter>
-                        <AlertDialogCancel>{t("binding.clearConfirm.cancel")}</AlertDialogCancel>
-                        <AlertDialogAction
-                          variant="destructive"
-                          onClick={() => clear(character.id, character.name)}
-                        >
-                          {t("binding.clearConfirm.confirm")}
-                        </AlertDialogAction>
-                      </AlertDialogFooter>
-                    </AlertDialogContent>
-                  </AlertDialog>
-                ) : null}
+                  onSelect={(skin) => save(character.id, { skin, live2dModelId: undefined })}
+                />
+                <div className="flex items-center gap-2">
+                  {bones ? (
+                    <PetBindingStyle
+                      name={character.name}
+                      bones={bones}
+                      binding={binding}
+                      disabled={busy}
+                      onSave={(override) => save(character.id, override)}
+                    />
+                  ) : null}
+                  {binding ? (
+                    <AlertDialog>
+                      <AlertDialogTrigger asChild>
+                        <Button size="sm" variant="ghost" disabled={busy}>
+                          {t("binding.clear")}
+                        </Button>
+                      </AlertDialogTrigger>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            {t("binding.clearConfirm.title", { name: character.name })}
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {t("binding.clearConfirm.description")}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>{t("binding.clearConfirm.cancel")}</AlertDialogCancel>
+                          <AlertDialogAction
+                            variant="destructive"
+                            onClick={() => clear(character.id, character.name)}
+                          >
+                            {t("binding.clearConfirm.confirm")}
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  ) : null}
+                </div>
               </ItemActions>
             </Item>
           </div>

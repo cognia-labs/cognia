@@ -20,6 +20,7 @@ export type PetOneShot =
   | "wave"
   | "happy"
   | "petted"
+  | "tickle"
   // tap flourishes by body zone (`lib/pet/interaction/hit-zones.ts`)
   | "surprised"
   | "love"

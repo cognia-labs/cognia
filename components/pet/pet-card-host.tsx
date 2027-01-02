@@ -50,7 +50,11 @@ import {
   type PetCardSnapshot,
 } from "@/lib/pet/card/protocol"
 import { createPetCardService, type PetCardServiceDeps } from "@/lib/pet/card/service"
-import { patchPetCardSettings, petCardShortcutOfferPending } from "@/lib/pet/card/window"
+import {
+  patchPetCardSettings,
+  petCardShortcutOfferPending,
+  takePetCardMessageTarget,
+} from "@/lib/pet/card/window"
 import {
   choosePet,
   clearPetConversation,
@@ -146,6 +150,11 @@ export function livePetCardServiceDeps(
     async readTimeline(request) {
       const { readTranscriptTimeline } = await import("@/lib/companion/desktop-message-source")
       return readTranscriptTimeline(request)
+    },
+    takeMessageTarget: takePetCardMessageTarget,
+    async locateMessage(request) {
+      const { locateTranscriptMessage } = await import("@/lib/companion/desktop-message-source")
+      return locateTranscriptMessage(request)
     },
     async readTurnMessages(request) {
       const { readTranscriptTurnMessages } = await import("@/lib/companion/desktop-message-source")

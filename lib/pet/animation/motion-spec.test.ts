@@ -12,7 +12,7 @@ const STATES: PetVisualState[] = [
   "greeting",
   "interacting",
 ]
-const SHOTS: PetOneShot[] = ["wave", "happy", "petted", "surprised", "love", "land"]
+const SHOTS: PetOneShot[] = ["wave", "happy", "petted", "tickle", "surprised", "love", "land"]
 
 describe("resolvePetMotion", () => {
   it("returns a well-formed spec for every visual state", () => {

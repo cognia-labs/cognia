@@ -104,3 +104,19 @@ describe("showPetFigureMenu", () => {
     await expect(showPetFigureMenu(false, labels, actions())).resolves.toBe(false)
   })
 })
+
+it("adds only the supported local gestures without changing the card action", () => {
+  const play = jest.fn(),
+    other = actions()
+  const items = buildPetFigureMenuItems(false, labels, {
+    ...other,
+    interact: { label: "Interact", choices: [{ id: "runLeft", text: "Run left", action: play }] },
+  })
+  const menu = items.find((item) => "id" in item && item.id === "pet.interact") as {
+    items: Array<{ id: string; action: () => void }>
+  }
+  expect(menu.items.map((i) => i.id)).toEqual(["pet.interact.runLeft"])
+  menu.items[0].action()
+  expect(play).toHaveBeenCalledTimes(1)
+  expect(other.openCard).not.toHaveBeenCalled()
+})

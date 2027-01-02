@@ -16,7 +16,7 @@ import type { UIMessage } from "ai"
 import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
 import type { PetActivitySection } from "@/lib/pet/activity/tray"
 import type { LiveVoiceCallPhase } from "@/lib/runtime/live-voice-call"
-import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
+import type { PetVisualState, PetFigureActivity } from "@cognia/plugin-contract/types/pet/index"
 
 /**
  * What the pet conversation is doing, as the figure shows it.
@@ -33,16 +33,7 @@ import type { PetVisualState } from "@cognia/plugin-contract/types/pet/index"
  * - `needs-you`, `review`, `working`: nothing of the above; work elsewhere
  *   needs the person, is unread, or runs.
  */
-export type PetFigureActivity =
-  | "idle"
-  | "thinking"
-  | "speaking"
-  | "waiting"
-  | "error"
-  | "listening"
-  | "needs-you"
-  | "review"
-  | "working"
+export type { PetFigureActivity }
 
 export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze([
   "idle",
@@ -54,6 +45,11 @@ export const PET_FIGURE_ACTIVITIES: readonly PetFigureActivity[] = Object.freeze
   "needs-you",
   "review",
   "working",
+  "searching",
+  "commanding",
+  "editing",
+  "testing",
+  "using-tool",
 ])
 
 export function isPetFigureActivity(value: unknown): value is PetFigureActivity {
@@ -72,6 +68,20 @@ function replyTextStreaming(messages: readonly UIMessage[]): boolean {
   if (!last || last.role !== "assistant") return false
   const part = last.parts?.at(-1)
   return part?.type === "text" && part.state === "streaming"
+}
+
+function activeTool(messages: readonly UIMessage[]): PetFigureActivity | undefined {
+  const last = messages.at(-1)
+  if (last?.role !== "assistant") return
+  const part = last.parts.findLast((p) => "state" in p && p.state === "input-available")
+  if (!part) return
+  const name = part.type === "dynamic-tool" ? part.toolName : part.type.slice(5)
+  if (/^(web_?search|search|grep|glob|web_?fetch|search_files)$/i.test(name)) return "searching"
+  if (/^(run_tests|test|run_test)$/i.test(name)) return "testing"
+  if (/^(bash|shell|run_command|execute_command|terminal|powershell|exec_command)$/i.test(name))
+    return "commanding"
+  if (/^(write|edit|multiedit|apply_patch|write_file|edit_file)$/i.test(name)) return "editing"
+  return "using-tool"
 }
 
 function trayActivity(top: PetActivitySection | null): PetFigureActivity {
@@ -122,7 +132,9 @@ export function petFigureActivityOf(
   if (!slice) return trayActivity(trayTop)
   switch (slice.status) {
     case "streaming":
-      return replyTextStreaming(slice.messages) ? "speaking" : "thinking"
+      return replyTextStreaming(slice.messages)
+        ? "speaking"
+        : (activeTool(slice.messages) ?? "thinking")
     case "awaiting_approval":
       return "waiting"
     case "error":
@@ -152,6 +164,11 @@ export function petFigureExpressionOf(input: {
   switch (input.activity) {
     case "thinking":
     case "working":
+    case "searching":
+    case "commanding":
+    case "editing":
+    case "testing":
+    case "using-tool":
       return { state: "thinking", speaking: false }
     case "speaking":
       return { state: "idle", speaking: true }

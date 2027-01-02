@@ -103,6 +103,62 @@ afterEach(() => {
   for (const stop of cleanups.splice(0)) stop()
 })
 
+it("propagates an overlay failure, retries the same selection, and waits for a rendered frame", async () => {
+  const { main, mirror } = setup()
+  await mirror.request("m1")
+  const key = "live2d:m1"
+  const runtime = getPetSkinRuntime()
+  runtime.recordAssetFailure(key, "coreMissing")
+  await flush()
+  expect(runtime.overlayDiagnostic(key)?.code).toBe("runtimeUnavailable")
+  const last = () =>
+    main.messages.filter((msg) => (msg as { t: string }).t === "metadata").at(-1) as {
+      session: string
+    }
+  const previous = last().session
+  runtime.retryAssetEverywhere(key)
+  await flush()
+  expect(last().session).not.toBe(previous)
+  expect(runtime.overlayDiagnostic(key)?.code).toBe("runtimeUnavailable")
+  runtime.markAssetRendered(key)
+  await flush()
+  expect(runtime.overlayDiagnostic(key)).toBeUndefined()
+  main.deliver({ v: 1, t: "outcome", session: previous, modelId: "m1", outcome: "renderFailed" })
+  expect(runtime.overlayDiagnostic(key)).toBeUndefined()
+})
+
+it("settles missing asset replies once without remounting an active lease in a loop", async () => {
+  const { mirror } = setup({ read: async () => undefined })
+  const runtime = getPetSkinRuntime()
+  const lease = runtime.acquireLease("pet", "interactive", "live2d:m1")
+  expect(await mirror.request("m1")).toBeUndefined()
+  expect(runtime.retryGeneration("live2d:m1")).toBe(0)
+  lease.release()
+})
+
+it("retires a successful overlay outcome when the selection is revoked", async () => {
+  const { mirror, select } = setup()
+  const runtime = getPetSkinRuntime()
+  await mirror.request("m1")
+  runtime.markAssetRendered("live2d:m1")
+  await flush()
+  expect(runtime.hasOverlayRenderedAsset("live2d:m1")).toBe(true)
+  select()
+  expect(runtime.hasOverlayRenderedAsset("live2d:m1")).toBe(false)
+})
+
+it("withdraws a failed model result when the fallback leaves the overlay", async () => {
+  const { mirror } = setup()
+  await mirror.request("m1")
+  const runtime = getPetSkinRuntime()
+  runtime.recordAssetFailure("live2d:m1", "coreMissing")
+  await flush()
+  expect(runtime.overlayDiagnostic("live2d:m1")?.code).toBe("runtimeUnavailable")
+  mirror.dispose()
+  await flush()
+  expect(runtime.overlayDiagnostic("live2d:m1")).toBeUndefined()
+})
+
 it("catches up a late overlay's metadata before it requests model blobs", async () => {
   const { mirror, read } = setup()
   await flush()
@@ -434,4 +490,14 @@ it("keeps the production mirror alive across multiple consumers and StrictMode r
     globalThis.BroadcastChannel = original
     jest.mocked(getWindowRole).mockReturnValue("web")
   }
+})
+
+it("projects picked model files as plain Blob bytes", async () => {
+  const file = new File(["moc"], "Hiyori.moc3", { type: "application/octet-stream" })
+  const { mirror } = setup({
+    read: async () => ({ row, entries: [{ path: "Hiyori.moc3", blob: file }] }),
+  })
+  const result = await mirror.request("m1")
+  expect(result?.entries[0].blob).not.toBeInstanceOf(File)
+  expect(result?.entries[0].blob).toMatchObject({ type: "application/octet-stream", size: 3 })
 })

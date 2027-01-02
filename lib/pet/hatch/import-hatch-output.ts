@@ -11,7 +11,7 @@
 
 import { readWorkspaceFileBase64 } from "@/lib/files/workspace-fs"
 import type { PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
-import { updatePetSettings } from "@/lib/pet/settings-sync"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { SpriteV2ImportError, type SpriteV2ImportErrorCode } from "@/lib/pet/sprite-v2/import"
 import { installSpritePack, type SpritePackFiles } from "@/lib/pet/sprite-v2/install"
 import type { HatchOutput } from "./hatch-output"
@@ -44,16 +44,9 @@ export class HatchImportError extends Error {
 }
 
 export interface ImportHatchOutputDeps {
-  readBase64: (root: string, relPath: string, maxBytes: number) => Promise<string>
-  install: (files: SpritePackFiles) => Promise<PetSpritePackRow>
-  activate: (packId: string) => Promise<unknown>
-}
-
-const DEFAULT_DEPS: ImportHatchOutputDeps = {
-  readBase64: (root, relPath, maxBytes) => readWorkspaceFileBase64(root, relPath, maxBytes),
-  install: installSpritePack,
-  activate: (packId) =>
-    updatePetSettings((latest) => ({ ...latest, skinId: "sprite-v2", activeSpritePackId: packId })),
+  readBase64?: (root: string, relPath: string, maxBytes: number) => Promise<string>
+  install?: (files: SpritePackFiles) => Promise<PetSpritePackRow>
+  activate: (packId: string) => Promise<boolean>
 }
 
 function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
@@ -74,23 +67,29 @@ function atlasMime(name: string): string {
 export async function importHatchOutput(
   output: HatchOutput,
   sheetLabels: SpritePackFiles["sheetLabels"],
-  deps: ImportHatchOutputDeps = DEFAULT_DEPS
-): Promise<PetSpritePackRow> {
+  {
+    readBase64 = readWorkspaceFileBase64,
+    install = installSpritePack,
+    activate,
+  }: ImportHatchOutputDeps
+): Promise<PetSpritePackRow & { applied: boolean }> {
+  const scope = captureDatabaseScope()
   let manifestText: string
   let atlasBytes: Uint8Array<ArrayBuffer>
   try {
     manifestText = new TextDecoder().decode(
-      decodeBase64(await deps.readBase64(output.dir, output.manifestName, MAX_HATCH_MANIFEST_BYTES))
+      decodeBase64(await readBase64(output.dir, output.manifestName, MAX_HATCH_MANIFEST_BYTES))
     )
     atlasBytes = decodeBase64(
-      await deps.readBase64(output.dir, output.atlasName, MAX_HATCH_ATLAS_READ_BYTES)
+      await readBase64(output.dir, output.atlasName, MAX_HATCH_ATLAS_READ_BYTES)
     )
   } catch (error) {
     throw new HatchImportError({ code: "unreadable" }, { cause: error })
   }
+  scope.assertActive()
   let installed: PetSpritePackRow
   try {
-    installed = await deps.install({
+    installed = await install({
       manifestText,
       spritesheet: new File([atlasBytes], output.atlasName, { type: atlasMime(output.atlasName) }),
       sheetLabels,
@@ -101,6 +100,8 @@ export async function importHatchOutput(
       { cause: error }
     )
   }
-  await deps.activate(installed.id)
-  return installed
+  scope.assertActive()
+  const applied = await activate(installed.id).catch(() => false)
+  scope.assertActive()
+  return { ...installed, applied }
 }

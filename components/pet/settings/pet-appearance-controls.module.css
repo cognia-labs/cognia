@@ -99,50 +99,31 @@
   width: 38%;
   aspect-ratio: 192 / 208;
   overflow: hidden;
-  --row: 30%;
-  --cycle: 704ms;
-  --frames: 4;
-  --travel: -50%;
 }
 .sprite::before {
   content: "";
   display: block;
   width: 800%;
   height: 100%;
-  background: url("/pets/nia/spritesheet.webp") 0 var(--row) / 100% 1100% no-repeat;
-}
-.sprite[data-pose="run"] {
-  --row: 10%;
-  --cycle: 960ms;
-  --frames: 8;
-  --travel: -100%;
-}
-.sprite:is([data-pose="work"], [data-pose="read"]) {
-  --frames: 6;
-  --travel: -75%;
-  --cycle: 1.15s;
-  --row: 70%;
-}
-.sprite[data-pose="read"] {
-  --row: 80%;
-}
-.sprite[data-pose="sleep"]::before {
-  background-position: 0 0;
-  transform: translateX(-75%);
+  background: var(--sheet) 0 var(--row) / 100% var(--sheet-height) no-repeat;
+  transform: translateX(var(--still-frame));
 }
 .sprite[data-motion="full"]:not([data-pose="sleep"])::before {
-  animation: play var(--cycle) steps(var(--frames), end) 2;
+  animation: play var(--cycle) var(--frames) 2;
 }
 @media (prefers-reduced-motion: no-preference) {
   .art[data-motion="auto"] .trail {
     animation: comet 1.15s ease-out;
   }
   .sprite[data-motion="auto"]:not([data-pose="sleep"])::before {
-    animation: play var(--cycle) steps(var(--frames), end) 2;
+    animation: play var(--cycle) var(--frames) 2;
   }
 }
 @keyframes play {
+  from {
+    transform: translateX(0);
+  }
   to {
-    transform: translateX(var(--travel));
+    transform: translateX(-100%);
   }
 }

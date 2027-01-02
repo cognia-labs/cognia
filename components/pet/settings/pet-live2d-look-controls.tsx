@@ -70,6 +70,7 @@ export function PetLive2dLookControls({ pet }: PetLive2dLookControlsProps) {
           // seeds its draft from the row at mount — no reseed effect).
           key={row.id}
           model={row}
+          motion={pet.motion}
           open
           onOpenChange={(open) => {
             if (!open) setConfigOpen(false)

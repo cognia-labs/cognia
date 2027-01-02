@@ -1,5 +1,5 @@
 import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
-import { resolveLive2dPlan } from "./state-mapping"
+import { resolveLive2dFigureGroups, resolveLive2dPlan } from "./state-mapping"
 import type { Live2dCapabilities } from "./types"
 
 const ALL_STATES: PetVisualState[] = [
@@ -14,7 +14,7 @@ const ALL_STATES: PetVisualState[] = [
   "interacting",
 ]
 
-const ALL_SHOTS: PetOneShot[] = ["wave", "happy", "petted", "surprised", "love", "land"]
+const ALL_SHOTS: PetOneShot[] = ["wave", "happy", "petted", "tickle", "surprised", "love", "land"]
 
 const RICH: Live2dCapabilities = {
   motionGroups: ["Idle", "Tap", "TapBody", "Tap@Body", "Flick", "TapHead", "Special", "Greeting"],
@@ -23,7 +23,53 @@ const RICH: Live2dCapabilities = {
 
 const EMPTY: Live2dCapabilities = { motionGroups: [], expressionIds: [] }
 
+describe("resolveLive2dFigureGroups", () => {
+  it("chooses authored movement groups by intent and preserves their original spelling", () => {
+    expect(resolveLive2dFigureGroups(["Drag", "HELD", "fall-ing", "Run", "Walking"])).toEqual({
+      held: "HELD",
+      falling: "fall-ing",
+      walking: "Walking",
+    })
+    expect(resolveLive2dFigureGroups(["Dragging", "Fall", "Walk"])).toEqual({
+      held: "Dragging",
+      falling: "Fall",
+      walking: "Walk",
+    })
+  })
+
+  it("never treats Idle, unrelated tap groups, or a landing as authored movement", () => {
+    expect(resolveLive2dFigureGroups(["Idle", "TapBody", "Land"])).toEqual({
+      held: undefined,
+      falling: undefined,
+      walking: undefined,
+    })
+  })
+})
+
 describe("resolveLive2dPlan — resting states", () => {
+  it("uses author-provided semantic motions before an idle substitute", () => {
+    const caps = {
+      motionGroups: ["Idle", "Waiting", "Review", "Sleeping", "Thinking", "Searching"],
+      expressionIds: [],
+    }
+    for (const state of ["waiting", "review", "sleeping", "thinking"] as const) {
+      expect(resolveLive2dPlan(state, null, caps, false).motionGroup?.toLowerCase()).toBe(state)
+    }
+    expect(
+      resolveLive2dPlan("thinking", null, caps, false, undefined, "searching").motionGroup
+    ).toBe("Searching")
+    expect(
+      resolveLive2dPlan(
+        "thinking",
+        null,
+        caps,
+        false,
+        { thinking: { motionGroup: "Review" } },
+        "searching"
+      ).motionGroup
+    ).toBe("Review")
+  })
+
   it("plays idle at idle priority", () => {
     const plan = resolveLive2dPlan("idle", null, RICH, false)
     expect(plan).toMatchObject({ motionGroup: "Idle", motionIndex: 0, priority: "idle" })
@@ -91,6 +137,16 @@ describe("resolveLive2dPlan — one-shots", () => {
   it("routes petted / happy one-shots to TapBody", () => {
     expect(resolveLive2dPlan("idle", "petted", RICH, false).motionGroup).toBe("TapBody")
     expect(resolveLive2dPlan("happy", "happy", RICH, false).motionGroup).toBe("TapBody")
+  })
+
+  it("prefers the model's belly action and falls back to a body tap", () => {
+    const caps = { motionGroups: ["Tap@Belly", "TapBody"], expressionIds: ["smile"] }
+    expect(resolveLive2dPlan("idle", "tickle", caps, false)).toMatchObject({
+      motionGroup: "Tap@Belly",
+      expressionId: "smile",
+      priority: "force",
+    })
+    expect(resolveLive2dPlan("idle", "tickle", RICH, false).motionGroup).toBe("TapBody")
   })
 
   it("routes the landing impact to Flick with a surprised face", () => {

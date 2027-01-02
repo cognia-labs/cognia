@@ -2,6 +2,24 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { PetSkinStatus } from "./pet-skin-status"
 
 describe("PetSkinStatus", () => {
+  it("does not present an error code as a missing file path", () => {
+    render(
+      <PetSkinStatus
+        requestedSkinId="live2d"
+        effectiveSkinId="live2d"
+        diagnostics={[
+          {
+            code: "missingOptionalResource",
+            detail: "missingMotion",
+            severity: "warning",
+            recoverable: true,
+          },
+        ]}
+      />
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("unknown resource")
+    expect(screen.getByRole("status")).not.toHaveTextContent("missingMotion")
+  })
   it("names the animation family and offers recovery when imported bytes fail", () => {
     const retry = jest.fn()
     render(
@@ -63,4 +81,19 @@ describe("PetSkinStatus", () => {
     )
     expect(container.firstChild).toBeNull()
   })
+})
+
+it("distinguishes an overlay failure from the successfully rendered preview", () => {
+  render(
+    <PetSkinStatus
+      requestedSkinId="media"
+      effectiveSkinId="media"
+      previewSkinId="media"
+      overlaySkinId="svg"
+      diagnostics={[{ code: "renderFailed", severity: "error", recoverable: true }]}
+    />
+  )
+  expect(screen.getByText(/desktop figure.*vector mascot/i)).toBeVisible()
+  expect(screen.getByText(/preview.*animation/i)).toBeVisible()
+  expect(screen.getByText(/fallback/i)).toBeVisible()
 })

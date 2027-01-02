@@ -3,7 +3,7 @@
 // BroadcastChannel; never share account keys or writable database handles.
 
 import { getPetSpritePack, type PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
-import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
+import { getPetSkinRuntime, petAssetBlob } from "@/lib/pet/skin-runtime"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { isValidSpritePackId, MAX_SPRITE_V2_ATLAS_BYTES } from "./import"
 
@@ -103,6 +103,7 @@ export interface MainSpriteAssetsDeps {
 /** Main alone reads account storage. Only the active pack is projected in memory. */
 export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
   const wire = deps.channel ?? openChannel()
+  const runtime = getPetSkinRuntime()
   const readPack = deps.readPack ?? getPetSpritePack
   let disposed = false
   let packId: string | undefined
@@ -118,18 +119,23 @@ export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
     unwatch?.()
     unwatch = undefined
     if (packId) {
-      getPetSkinRuntime().invalidateAsset(`sprite-v2:${packId}`)
+      runtime.clearOverlayAsset(`sprite-v2:${packId}`)
+      runtime.invalidateAsset(`sprite-v2:${packId}`)
       post({ t: "revoke", session, packId })
     }
     packId = undefined
     meta = undefined
   }
 
-  const sync = () => {
+  const sync = (reload = false) => {
     if (disposed || !wire) return
     const next = deps.selectedPack()
-    if (next === packId) return
-    revoke()
+    if (next === packId) {
+      if (!reload) return
+      unwatch?.()
+      seenRequests.clear()
+      meta = undefined
+    } else revoke()
     packId = next
     if (next) {
       session = crypto.randomUUID()
@@ -144,6 +150,9 @@ export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
     post({ t: "ready", session, packId })
   }
 
+  const stopReload = runtime.onAssetReload((key) => {
+    if (packId && key === `sprite-v2:${packId}`) sync(true)
+  })
   if (wire) {
     wire.onmessage = (event) => {
       const msg = event.data
@@ -151,6 +160,16 @@ export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
       if (msg.t === "hello") {
         sync()
         if (packId && meta) post({ t: "metadata", session, packId, meta })
+        return
+      }
+      if (msg.t === "outcome") {
+        if (
+          packId &&
+          packId === msg.packId &&
+          msg.session === session &&
+          deps.selectedPack() === packId
+        )
+          runtime.acceptOverlayOutcome(`sprite-v2:${packId}`, msg.outcome)
         return
       }
       if (
@@ -178,7 +197,10 @@ export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
             session,
             packId: id,
             requestId: msg.requestId,
-            row: valid && valid.id === id ? valid : null,
+            row:
+              valid && valid.id === id
+                ? { ...valid, spritesheet: petAssetBlob(valid.spritesheet) }
+                : null,
           })
         })
         .catch(() => {
@@ -197,6 +219,7 @@ export function startMainSpriteAssets(deps: MainSpriteAssetsDeps) {
     dispose() {
       if (disposed) return
       disposed = true
+      stopReload()
       revoke()
       if (wire) {
         wire.onmessage = null
@@ -217,11 +240,17 @@ export class SpriteAssetMirror {
     { id: string; finish: (row: PetSpritePackRow | undefined) => void }
   >()
   private disposed = false
+  private readonly stopOutcomes: () => void
 
   constructor(
     private readonly wire: SpriteAssetChannel | undefined = openChannel(),
     private readonly timeoutMs = 15_000
   ) {
+    this.stopOutcomes = getPetSkinRuntime().onAssetOutcome((key, outcome) => {
+      for (const [packId, session] of this.sessions)
+        if (key === `sprite-v2:${packId}`)
+          wire?.postMessage({ v: 1, t: "outcome", packId, session, outcome })
+    })
     if (wire) {
       wire.onmessage = (event) => this.receive(event.data)
       wire.postMessage({ v: 1, t: "hello" })
@@ -312,9 +341,18 @@ export class SpriteAssetMirror {
         }
         return
       }
+      const previous = this.metas.get(id)
+      const replaced =
+        previous &&
+        (previous.createdAt !== meta.createdAt || previous.totalBytes !== meta.totalBytes)
       this.metas.set(id, meta)
       const retry = this.retryIds.delete(id)
-      if (changedSession || retry || getPetSkinRuntime().assetDiagnostic(`sprite-v2:${id}`)) {
+      if (
+        changedSession ||
+        replaced ||
+        retry ||
+        getPetSkinRuntime().assetDiagnostic(`sprite-v2:${id}`)
+      ) {
         getPetSkinRuntime().retryAsset(`sprite-v2:${id}`)
       }
       this.emit()
@@ -343,7 +381,8 @@ export class SpriteAssetMirror {
   dispose() {
     this.disposed = true
     for (const pending of [...this.pending.values()]) pending.finish(undefined)
-    for (const id of this.metas.keys()) getPetSkinRuntime().invalidateAsset(`sprite-v2:${id}`)
+    for (const id of this.sessions.keys()) getPetSkinRuntime().invalidateAsset(`sprite-v2:${id}`)
+    this.stopOutcomes()
     this.metas.clear()
     this.listeners.clear()
     this.sessions.clear()
@@ -359,14 +398,14 @@ export class SpriteAssetMirror {
 let mirror: SpriteAssetMirror | undefined
 let subscribers = 0
 
-export function subscribeSpriteMirror(listener: () => void): () => void {
+export function subscribeSpriteMirror(listener?: () => void): () => void {
   if (!isSpriteAssetMirror()) return () => {}
   mirror ??= new SpriteAssetMirror()
   subscribers += 1
   const current = mirror
-  const unsubscribe = current.subscribe(listener)
+  const unsubscribe = listener && current.subscribe(listener)
   return () => {
-    unsubscribe()
+    unsubscribe?.()
     subscribers -= 1
     queueMicrotask(() => {
       if (subscribers === 0 && mirror === current) {

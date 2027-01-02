@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
+import { getPetSpritePackInfo } from "@/lib/db/pet-sprite-packs"
 import {
   getMirroredSpriteMeta,
   isSpriteAssetMirror,
@@ -32,7 +32,7 @@ export function useActiveSpritePack(
         : settings.activeSpritePackId
   const mirrored = isSpriteAssetMirror()
   const local = useLiveQuery(
-    () => (!mirrored && packId ? getPetSpritePack(packId) : Promise.resolve(undefined)),
+    () => (!mirrored && packId ? getPetSpritePackInfo(packId) : Promise.resolve(undefined)),
     [mirrored, packId],
     undefined
   )

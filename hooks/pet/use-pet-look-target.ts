@@ -29,11 +29,12 @@ function normalizeTarget(
   bounds: PetLookBounds,
   source: PetLookTarget["source"]
 ): PetLookTarget {
-  const halfWidth = Math.max(1, bounds.width / 2)
-  const halfHeight = Math.max(1, bounds.height / 2)
+  const dx = x - bounds.left - bounds.width / 2
+  const dy = y - bounds.top - bounds.height / 2
+  const radius = Math.max(1, Math.min(bounds.width, bounds.height) / 2, Math.hypot(dx, dy))
   return {
-    x: Math.max(-1, Math.min(1, (x - (bounds.left + halfWidth)) / halfWidth)),
-    y: Math.max(-1, Math.min(1, (y - (bounds.top + halfHeight)) / halfHeight)),
+    x: dx / radius,
+    y: dy / radius,
     updatedAt: Date.now(),
     source,
   }
@@ -50,19 +51,34 @@ export function usePetLookTarget(options: UsePetLookTargetOptions): PetLookTarge
   useEffect(() => {
     if (!options.enabled || options.suspended) return
     const runtime = getPetSkinRuntime()
+    let current: PetLookTarget | null = null
     let staleTimer: number | null = null
+    let expiresAt = 0
     let releaseStaleTimer: (() => void) | null = null
-    const update = (x: number, y: number, source: PetLookTarget["source"]) => {
-      setTarget(normalizeTarget(x, y, boundsRef.current(), source))
+    const clear = () => {
       if (staleTimer !== null) window.clearTimeout(staleTimer)
       releaseStaleTimer?.()
-      releaseStaleTimer = runtime.track("timers")
-      staleTimer = window.setTimeout(() => {
-        releaseStaleTimer?.()
-        releaseStaleTimer = null
-        staleTimer = null
-        setTarget(null)
-      }, STALE_MS)
+      releaseStaleTimer = null
+      staleTimer = null
+      current = null
+      setTarget(null)
+    }
+    const expire = () => {
+      const remaining = expiresAt - Date.now()
+      if (remaining > 0) staleTimer = window.setTimeout(expire, remaining)
+      else clear()
+    }
+    const update = (x: number, y: number, source: PetLookTarget["source"]) => {
+      const next = normalizeTarget(x, y, boundsRef.current(), source)
+      if (current?.x !== next.x || current.y !== next.y) {
+        current = next
+        setTarget(next)
+      }
+      expiresAt = next.updatedAt + STALE_MS
+      if (staleTimer === null) {
+        releaseStaleTimer = runtime.track("timers")
+        staleTimer = window.setTimeout(expire, STALE_MS)
+      }
     }
 
     if (!options.native) {
@@ -70,8 +86,7 @@ export function usePetLookTarget(options: UsePetLookTargetOptions): PetLookTarge
       window.addEventListener("pointermove", onPointerMove)
       return () => {
         window.removeEventListener("pointermove", onPointerMove)
-        if (staleTimer !== null) window.clearTimeout(staleTimer)
-        releaseStaleTimer?.()
+        clear()
       }
     }
 
@@ -94,8 +109,7 @@ export function usePetLookTarget(options: UsePetLookTargetOptions): PetLookTarge
       disposed = true
       window.clearInterval(interval)
       releasePollTimer()
-      if (staleTimer !== null) window.clearTimeout(staleTimer)
-      releaseStaleTimer?.()
+      clear()
     }
   }, [options.enabled, options.native, options.suspended])
 

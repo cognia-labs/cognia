@@ -48,6 +48,8 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       dictation: { source: "browser" as const, language: "en-US", ready: true, autoFormat: false },
     })),
     readTimeline: jest.fn(async () => ({ items: [] }) as never),
+    takeMessageTarget: jest.fn(() => "m"),
+    locateMessage: jest.fn(async () => ({ found: true, revision: 2 })),
     readTurnMessages: jest.fn(async () => ({ messages: [] }) as never),
     readMedia: jest.fn(async () => null),
     send: jest.fn(async () => "accepted" as const),
@@ -65,6 +67,7 @@ function makeDeps(overrides: Partial<PetCardServiceDeps> = {}) {
       decideTool: jest.fn(async () => ({ approved: true })),
       runTool: jest.fn(async () => ({ result: 1 })),
       cancelTool: jest.fn(async () => undefined),
+      decideHandOver: jest.fn(async () => ({ say: "Ready." })),
       save: jest.fn(async () => undefined),
       report: jest.fn(async () => undefined),
       end: jest.fn(async () => undefined),
@@ -417,6 +420,29 @@ describe("createPetCardService", () => {
     })
   })
 
+  it("scopes a one-time target and its transcript lookup to the pet's current conversation", async () => {
+    const { deps } = makeDeps()
+    const service = createPetCardService(deps)
+    const take = { kind: "takeMessageTarget", conversationId: "c1" } as const
+    const locate = { kind: "locateMessage", conversationId: "c1", messageId: "m" } as const
+    for (const request of [take, locate]) {
+      await expect(
+        service.handle(req({ ...request, conversationId: "wrong" }, request.kind))
+      ).resolves.toMatchObject({ ok: false, error: "conversation-changed" })
+    }
+    expect(deps.takeMessageTarget).not.toHaveBeenCalled()
+    expect(deps.locateMessage).not.toHaveBeenCalled()
+    const first = req(take, "take")
+    await expect(service.handle(first)).resolves.toEqual({ ok: true, value: { messageId: "m" } })
+    await service.handle(first)
+    expect(deps.takeMessageTarget).toHaveBeenCalledTimes(1)
+    await expect(service.handle(req(locate, "locate"))).resolves.toEqual({
+      ok: true,
+      value: { found: true, revision: 2 },
+    })
+    expect(deps.locateMessage).toHaveBeenCalledWith({ sessionId: "c1", messageId: "m" })
+  })
+
   it("passes a transcript read's code through, and fails other errors", async () => {
     const { deps } = makeDeps({
       readTimeline: jest
@@ -653,6 +679,7 @@ describe("a voice call", () => {
         { kind: "callDecide", callId: "k", tool },
         { kind: "callTool", callId: "k", toolCallId: "t" },
         { kind: "callCancelTool", callId: "k", toolCallId: "t" },
+        { kind: "callHandOver", callId: "k", request: { conversation: "User: hi", done: [] } },
         { kind: "callSave", callId: "k", transcript },
         { kind: "callReport", callId: "k", report },
       ].map((body, index) => service.handle(ask(body, `q${index}`)))
@@ -661,6 +688,7 @@ describe("a voice call", () => {
       { approved: true },
       { result: 1 },
       { cancelled: true },
+      { say: "Ready." },
       { saved: true },
       { taken: true },
     ])

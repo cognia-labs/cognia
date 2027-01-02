@@ -19,6 +19,9 @@ jest.mock("pixi.js", () => {
 jest.mock("@/lib/pet/live2d/register-plugin", () => ({
   ensureLive2dPluginRegistered: jest.fn(async () => {}),
 }))
+jest.mock("@/lib/pet/live2d/core-loader", () => ({
+  ensureCubismCore: jest.fn(async () => true),
+}))
 jest.mock("@/lib/pet/live2d/loader", () => ({
   createLive2dLoader: jest.fn(),
 }))
@@ -74,7 +77,7 @@ it("updates the mounted canvas after a real Dexie save without a rerender or mod
         resourceCost: { totalBytes: 0, fileCount: 0, textureBytes: 0 },
       },
     },
-    []
+    [{ path: "fixture.model3.json", blob: new Blob(["{}"]) }]
   )
   render(
     <Live2dCanvas

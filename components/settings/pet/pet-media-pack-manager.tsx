@@ -1,6 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import Image from "next/image"
+import { Download } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -10,12 +12,23 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Item, ItemActions, ItemContent, ItemTitle, ItemGroup } from "@/components/ui/item"
 import { addPetMediaPack, deletePetMediaPack, listPetMediaPacks } from "@/lib/db/pet-media-packs"
 import {
+  BUILTIN_MEDIA_PACKS,
+  type BundledMediaPack,
+  readBundledMediaPack,
+  resolveBundledMediaPack,
+  mediaPackUrl,
   extractMediaPackZip,
   importMediaPack,
   MediaPackImportError,
   type MediaPackImportErrorCode,
 } from "@/lib/pet/media-packs/import"
 import { prepareMediaPackForDesktop } from "@/lib/pet/media-packs/prepare"
+import {
+  usePetSkinIntent,
+  type PetAppearancePatch,
+  type PetInstallResult,
+} from "@/hooks/pet/use-pet-skin-intent"
+import { PetAssetDeleteDialog } from "./pet-asset-delete-dialog"
 import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export function PetMediaPackManager({
@@ -23,46 +36,87 @@ export function PetMediaPackManager({
   onPatch,
 }: {
   settings: PetSettings
-  onPatch(patch: Partial<PetSettings>): void
+  onPatch: PetAppearancePatch
 }) {
   const t = useTranslations("settings.pet.mediaPack")
   const packs = useLiveQuery(() => listPetMediaPacks(), [], [])
-  const [busy, setBusy] = useState(false),
-    [status, setStatus] = useState<"installed" | MediaPackImportErrorCode>()
-  async function install(files: FileList | null) {
-    if (!files?.length) return
+  const { beginImport, select } = usePetSkinIntent(settings, onPatch)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<
+    PetInstallResult | MediaPackImportErrorCode | "alreadyInstalled" | "storage"
+  >()
+  const installed = status === "installed" || status === "stored"
+  async function install(source: FileList | BundledMediaPack | null) {
+    if (!source || ("length" in source && !source.length)) return
+    const intent = beginImport()
     setBusy(true)
     setStatus(undefined)
     try {
-      const selected = Array.from(files)
-      const entries =
-        selected.length === 1 && /\.zip$/i.test(selected[0].name)
-          ? await extractMediaPackZip(selected[0])
-          : selected.map((file) => ({ path: file.webkitRelativePath || file.name, blob: file }))
-      const asset = await prepareMediaPackForDesktop(await importMediaPack(entries))
-      await addPetMediaPack(asset)
-      onPatch({ skinId: "media", activeMediaPackId: asset.id })
-      setStatus("installed")
+      const archive =
+        !("archive" in source) && source.length === 1 && /\.zip$/i.test(source[0].name)
+          ? source[0]
+          : undefined
+      const bundled = archive ? await resolveBundledMediaPack(archive) : undefined
+      if (bundled && packs.some((row) => row.id === bundled.id)) {
+        setStatus("alreadyInstalled")
+        return
+      }
+      const prepared = await prepareMediaPackForDesktop(
+        "archive" in source
+          ? await readBundledMediaPack(source)
+          : await importMediaPack(
+              archive
+                ? await extractMediaPackZip(archive)
+                : Array.from(source, (file) => ({
+                    path: file.webkitRelativePath || file.name,
+                    blob: file,
+                  }))
+            ),
+        undefined,
+        intent.scope
+      )
+      intent.scope.assertActive()
+      const asset = bundled ? { ...prepared, id: bundled.id } : prepared
+      try {
+        await addPetMediaPack(asset)
+      } catch {
+        setStatus("storage")
+        return
+      }
+      setStatus(await intent.apply({ skinId: "media", activeMediaPackId: asset.id }))
     } catch (error) {
       setStatus(error instanceof MediaPackImportError ? error.code : "invalid")
     } finally {
       setBusy(false)
     }
   }
-  async function remove(id: string) {
-    try {
-      await deletePetMediaPack(id)
-      if (settings.activeMediaPackId === id)
-        onPatch({
-          ...(settings.skinId === "media" ? { skinId: "svg" as const } : {}),
-          activeMediaPackId: undefined,
-        })
-    } catch {
-      setStatus("invalid")
-    }
-  }
   return (
     <FieldGroup>
+      {BUILTIN_MEDIA_PACKS.map((pack) => (
+        <Item key={pack.id} variant="outline" className="flex-wrap bg-muted/20">
+          <Image src={`/pets/${pack.folder}/${pack.cover}`} alt="" width={72} height={72} />
+          <ItemContent>
+            <ItemTitle>{pack.displayName}</ItemTitle>
+            <FieldDescription>{t("bundledHelp")}</FieldDescription>
+          </ItemContent>
+          <ItemActions className="flex-wrap">
+            {!packs.some((row) => row.id === pack.id) && (
+              <Button type="button" size="sm" disabled={busy} onClick={() => void install(pack)}>
+                {t("bundled", { name: pack.displayName })}
+              </Button>
+            )}
+            <Button asChild variant="outline" size="icon-sm">
+              <a
+                href={mediaPackUrl(pack)}
+                download={pack.archive}
+                aria-label={t("packDownload", { name: pack.displayName })}
+              >
+                <Download aria-hidden />
+              </a>
+            </Button>
+          </ItemActions>
+        </Item>
+      ))}
       <Field>
         <FieldLabel htmlFor="pet-media-zip">{t("importZip")}</FieldLabel>
         <Input
@@ -89,9 +143,12 @@ export function PetMediaPackManager({
         />
         <FieldDescription>{busy ? t("importing") : t("hint")}</FieldDescription>
         {status && (
-          <Alert variant={status === "installed" ? "default" : "destructive"}>
+          <Alert
+            variant={installed ? "default" : "destructive"}
+            role={installed ? "status" : "alert"}
+          >
             <AlertDescription>
-              {status === "installed" ? t("installed") : t(`errors.${status}`)}
+              {installed || status === "applyFailed" ? t(status) : t(`errors.${status}`)}
             </AlertDescription>
           </Alert>
         )}
@@ -103,35 +160,41 @@ export function PetMediaPackManager({
             <ItemContent>
               <ItemTitle>{pack.displayName}</ItemTitle>
               <FieldDescription>
-                {t("details", {
-                  count: Object.keys(pack.manifest.clips).length,
-                  size: (pack.totalBytes / 1024 / 1024).toFixed(1),
-                })}
+                {pack.clipCount === undefined
+                  ? t("size", { size: (pack.totalBytes / 1024 / 1024).toFixed(1) })
+                  : t("details", {
+                      count: pack.clipCount,
+                      size: (pack.totalBytes / 1024 / 1024).toFixed(1),
+                    })}
               </FieldDescription>
             </ItemContent>
             <ItemActions>
               <Button
                 type="button"
                 size="sm"
-                disabled={
-                  busy || (settings.skinId === "media" && settings.activeMediaPackId === pack.id)
-                }
-                onClick={() => onPatch({ skinId: "media", activeMediaPackId: pack.id })}
+                disabled={settings.skinId === "media" && settings.activeMediaPackId === pack.id}
+                onClick={() => void select({ skinId: "media", activeMediaPackId: pack.id })}
               >
                 {settings.skinId === "media" && settings.activeMediaPackId === pack.id
                   ? t("active")
                   : t("activate")}
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                aria-label={t("deleteNamed", { name: pack.displayName })}
-                onClick={() => void remove(pack.id)}
+              <PetAssetDeleteDialog
+                name={pack.displayName}
+                selection={{ skinId: "media", packId: pack.id }}
+                settings={settings}
+                remove={() => deletePetMediaPack(pack.id)}
               >
-                {t("delete")}
-              </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("deleteNamed", { name: pack.displayName })}
+                >
+                  {t("delete")}
+                </Button>
+              </PetAssetDeleteDialog>
             </ItemActions>
           </Item>
         ))}

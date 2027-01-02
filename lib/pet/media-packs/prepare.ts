@@ -1,5 +1,6 @@
 import { localTransport } from "@/lib/tauri/transport-instance"
 import { isTauri } from "@/lib/platform/detect"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import {
   activeDatabaseAppDataDir,
   PET_MEDIA_STAGING_APP_DATA_DIR,
@@ -42,12 +43,21 @@ const defaults: MediaPrepareDeps = {
   },
 }
 
+function decodeFailure(error: unknown): never {
+  if (error instanceof MediaPackImportError) throw error
+  if (error && typeof error === "object" && "code" in error && error.code === "MISSING_DEPENDENCY")
+    throw new MediaPackImportError("decoderMissing")
+  throw new MediaPackImportError("invalid")
+}
+
 /** Decode once at import, preserving alpha on WebViews that cannot composite WebM alpha. */
 export async function prepareMediaPackForDesktop(
   asset: MediaPackAsset,
-  deps?: MediaPrepareDeps
+  deps?: MediaPrepareDeps,
+  scope = captureDatabaseScope()
 ): Promise<MediaPackAsset> {
   if (!Object.values(asset.manifest.clips).some((clip) => clip.kind === "video")) return asset
+  scope.assertActive()
   if (!deps && !isTauri()) throw new MediaPackImportError("unsupported")
   const io = deps ?? defaults
   const clips = { ...asset.manifest.clips },
@@ -68,17 +78,19 @@ export async function prepareMediaPackForDesktop(
     }
     const staged = await io.stage(files.get(clip.file)!)
     try {
-      const info = await io.probe(staged.path)
+      scope.assertActive()
+      const info = await io.probe(staged.path).catch(decodeFailure)
+      scope.assertActive()
       const fps = 24,
-        frameCount = Math.max(1, Math.floor((info.durationMs * fps) / 1000))
-      if (!Number.isFinite(info.durationMs) || info.durationMs <= 0 || frameCount > 360)
+        maxFrames = 360,
+        samples = (info.durationMs * fps) / 1000
+      if (!Number.isFinite(samples) || samples <= 0 || Math.floor(samples) > maxFrames)
         throw new MediaPackImportError("tooLarge")
-      const bytes = await io.sheet(info.sourceToken, {
-        fps,
-        frameCount,
-        maxEdge: 256,
-        format: "webp",
-      })
+      const frameCount = Math.min(maxFrames, Math.max(1, Math.round(samples)))
+      const bytes = await io
+        .sheet(info.sourceToken, { fps, frameCount, maxEdge: 256, format: "webp" })
+        .catch(decodeFailure)
+      scope.assertActive()
       // Compressed sheets carry an eight-byte little-endian dimension header.
       // The native encoder is bundled, independent of FFmpeg's optional codecs.
       if (
@@ -113,25 +125,16 @@ export async function prepareMediaPackForDesktop(
         frameHeight,
         columns,
         frameCount,
-        frameMs: 1000 / fps,
+        frameMs: Math.max(16, info.durationMs / frameCount),
         loop: clip.loop,
         noMirror: clip.noMirror,
       }
       clips[id] = atlas
       converted.set(clip.file, atlas)
-    } catch (error) {
-      if (error instanceof MediaPackImportError) throw error
-      if (
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "MISSING_DEPENDENCY"
-      )
-        throw new MediaPackImportError("decoderMissing")
-      throw new MediaPackImportError("invalid")
     } finally {
       await staged.remove().catch(() => {})
     }
+    scope.assertActive()
   }
   const manifest = { ...asset.manifest, clips }
   const entries = referencedMediaFiles(manifest).map((path) => ({ path, blob: files.get(path)! }))

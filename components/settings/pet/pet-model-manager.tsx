@@ -48,10 +48,12 @@ import {
 } from "./pet-model-import"
 import { PetModelConfigDialog } from "./pet-model-config-dialog"
 import { PetModelImportDialog } from "./pet-model-import-dialog"
+import { usePetSkinIntent, type PetAppearancePatch } from "@/hooks/pet/use-pet-skin-intent"
+import { PetAssetDeleteDialog } from "./pet-asset-delete-dialog"
 
 export interface PetModelManagerProps {
   settings: PetSettings
-  onPatch: (patch: Partial<PetSettings>) => void
+  onPatch: PetAppearancePatch
   coreReady?: boolean
 }
 
@@ -73,7 +75,11 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
   const [configModelId, setConfigModelId] = useState<string | null>(null)
   const configModel = models.find((m) => m.id === configModelId) ?? null
   // Set when a picked bundle holds >1 model — opens the selection dialog.
-  const [importModels, setImportModels] = useState<DiscoveredModel[] | null>(null)
+  const { beginImport, select } = usePetSkinIntent(settings, onPatch)
+  type ImportIntent = ReturnType<typeof beginImport>
+  const [bundle, setBundle] = useState<{ models: DiscoveredModel[]; intent: ImportIntent } | null>(
+    null
+  )
 
   const activeId = settings.activeLive2dModelId
   const activeModel = models.find((model) => model.id === activeId)
@@ -98,24 +104,19 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
       ? "live2d"
       : "svg"
 
-  function applyOutcome(outcome: ImportOutcome): void {
-    if (outcome.ok) {
-      setErrorCode(null)
-      // Auto-activate the first model when none is set yet.
-      if (!activeId) onPatch({ activeLive2dModelId: outcome.id })
-    } else {
+  async function applyOutcome(outcome: ImportOutcome, intent: ImportIntent) {
+    if (!outcome.ok) {
       setErrorCode(outcome.code)
+      return
     }
-  }
-
-  // Auto-activate the first imported model from the multi-select dialog when no
-  // model is active yet (mirrors the single-import path).
-  function handleImported(firstId?: string): void {
-    if (firstId && !activeId) onPatch({ activeLive2dModelId: firstId })
+    if (activeId) return
+    const result = await intent.apply({ activeLive2dModelId: outcome.id })
+    if (result === "applyFailed") setErrorCode("applyFailed")
   }
 
   async function handleFiles(files: FileList | null): Promise<void> {
     if (!files || files.length === 0) return
+    const intent = beginImport()
     setBusy(true)
     setErrorCode(null)
     try {
@@ -133,10 +134,16 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
         return
       }
       if (discovered.length === 1) {
-        applyOutcome(await importModelFromEntries(discovered[0].entries, { source: "import" }))
+        await applyOutcome(
+          await importModelFromEntries(discovered[0].entries, { source: "import" }, intent.scope),
+          intent
+        )
         return
       }
-      setImportModels(discovered)
+      intent.scope.assertActive()
+      setBundle({ models: discovered, intent })
+    } catch {
+      setErrorCode("installFailed")
     } finally {
       setBusy(false)
     }
@@ -149,18 +156,16 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
       setErrorCode("downloadFailed")
       return
     }
+    const intent = beginImport()
     setDownloadingId(id)
     setErrorCode(null)
     try {
-      applyOutcome(await downloadSampleModel(entry))
+      await applyOutcome(await downloadSampleModel(entry), intent)
+    } catch {
+      setErrorCode("installFailed")
     } finally {
       setDownloadingId(null)
     }
-  }
-
-  async function handleDelete(id: string): Promise<void> {
-    await deletePetModel(id)
-    if (activeId === id) onPatch({ activeLive2dModelId: undefined })
   }
 
   return (
@@ -189,7 +194,7 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
         <RadioGroup
           value={activeId}
           aria-label={t("title")}
-          onValueChange={(id) => onPatch({ activeLive2dModelId: id })}
+          onValueChange={(id) => void select({ activeLive2dModelId: id })}
         >
           {models.map((m) => (
             <Item key={m.id} className="min-w-0 px-0">
@@ -236,14 +241,16 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
                 >
                   <AnimatedActionIcon icon={AnimatedSettingsIcon} size={16} />
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("delete")}
-                  onClick={() => void handleDelete(m.id)}
+                <PetAssetDeleteDialog
+                  settings={settings}
+                  selection={{ skinId: "live2d", modelId: m.id }}
+                  name={m.name}
+                  remove={() => deletePetModel(m.id)}
                 >
-                  <Trash2Icon className="size-4" />
-                </Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label={t("delete")}>
+                    <Trash2Icon className="size-4" aria-hidden />
+                  </Button>
+                </PetAssetDeleteDialog>
               </ItemActions>
             </Item>
           ))}
@@ -256,6 +263,7 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
           // dialog seeds its draft from the row at mount (no reseed effect).
           key={configModel.id}
           model={configModel}
+          motion={settings.motion}
           open
           onOpenChange={(open) => {
             if (!open) setConfigModelId(null)
@@ -263,14 +271,15 @@ export function PetModelManager({ settings, onPatch, coreReady }: PetModelManage
         />
       )}
 
-      {importModels && (
+      {bundle && (
         <PetModelImportDialog
-          models={importModels}
+          models={bundle.models}
+          scope={bundle.intent.scope}
           open
           onOpenChange={(open) => {
-            if (!open) setImportModels(null)
+            if (!open) setBundle(null)
           }}
-          onImported={handleImported}
+          onImported={(id) => (id ? applyOutcome({ ok: true, id }, bundle.intent) : undefined)}
         />
       )}
 

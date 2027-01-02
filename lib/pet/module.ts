@@ -65,6 +65,7 @@ export default defineHostModule({
   // `tableAccess` entry in the module baseline (ADR-0250 §14, G4).
   tables: [
     "petCharacterBindings",
+    "petMediaPackFiles",
     "petMediaPacks",
     "petModelFiles",
     "petModels",

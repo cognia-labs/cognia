@@ -50,6 +50,7 @@ import {
 } from "@/components/chat/composer/live-voice/messages"
 import { PendingDecisionSurface } from "@/components/chat/decisions/pending-decision-surface"
 import { TranscriptTimelineSurface } from "@/components/chat/transcript-timeline-surface"
+import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
 import {
   AlertDialog,
@@ -234,6 +235,38 @@ export function PetCardConversation({
     [transcript.snapshot.items, tail]
   )
   const timelineRevision = transcript.snapshot.revision
+  const timelineReady =
+    !call.active &&
+    transcript.snapshot.mode === "timeline" &&
+    !transcript.snapshot.loading &&
+    !transcript.snapshot.error
+  const jump = useChatViewportStore((s) => s.sessionAsyncJumps[conversationId])
+  const requested = useRef<number | undefined>(undefined)
+  const revealed = useRef<number | undefined>(undefined)
+  const [target, setTarget] = useState<{ count: number; messageId: string } | null>(null)
+  useEffect(() => {
+    if (!timelineReady || !jump || focusRequest === undefined || requested.current === focusRequest)
+      return
+    requested.current = focusRequest
+    void request("takeMessageTarget", { conversationId })
+      .then(({ messageId }) => {
+        if (!messageId) return
+        setTarget((current) =>
+          current && current.count > focusRequest ? current : { count: focusRequest, messageId }
+        )
+      })
+      .catch(report)
+  }, [conversationId, focusRequest, jump, report, request, timelineReady])
+  useEffect(() => {
+    if (!timelineReady || !jump || !target || revealed.current === target.count) return
+    revealed.current = target.count
+    void jump(target.messageId)
+      .then((found) => {
+        if (!found && revealed.current === target.count) toast.error(t("errors.replyUnavailable"))
+      })
+      .catch(report)
+  }, [jump, report, t, target, timelineReady])
+
   useEffect(() => {
     if (transcript.snapshot.mode !== "timeline" || timelineRevision === null) return
     reconcileTail()
@@ -254,7 +287,7 @@ export function PetCardConversation({
   const readThrough = state?.unread.readThrough ?? 0
   const lastMarked = useRef<number | null>(null)
   useEffect(() => {
-    if (unreadCount === 0) return
+    if (!timelineReady || unreadCount === 0) return
     const mark = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return
       if (lastMarked.current === readThrough) return
@@ -267,7 +300,7 @@ export function PetCardConversation({
     if (typeof document === "undefined") return
     document.addEventListener("visibilitychange", mark)
     return () => document.removeEventListener("visibilitychange", mark)
-  }, [conversationId, readThrough, request, unreadCount])
+  }, [conversationId, readThrough, request, timelineReady, unreadCount])
 
   const { add: stage } = attachments
   const addFiles = useCallback(
@@ -766,6 +799,7 @@ export function PetCardConversation({
                   void transcript.expandTurn(turnKey, revision, detailRevision)
                 }}
                 onCollapse={transcript.collapseTurn}
+                onLocateMessage={transcript.locateMessage}
                 onLoadOlder={() => void transcript.loadOlder()}
                 onRetry={() => void transcript.retry()}
                 hasMore={transcript.snapshot.hasMore}

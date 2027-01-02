@@ -2,11 +2,15 @@
 // travel while the illustration animates its joints on the same cadence.
 // Pause and reduced motion suppress both layers.
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { motion } from "motion/react"
 import type { PetBones, PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
-import { resolveFallMotion, resolvePetMotion } from "@/lib/pet/animation/motion-spec"
+import {
+  resolveFallMotion,
+  resolveStepMotion,
+  resolvePetMotion,
+} from "@/lib/pet/animation/motion-spec"
 import { resolveBlink } from "@/lib/pet/animation/blink-spec"
 import { useIdleQuiescence } from "@/hooks/pet/use-idle-quiescence"
 import { PetBody } from "./svg/pet-body"
@@ -45,6 +49,10 @@ function PetSvgContent({
   held,
   lookTarget,
   lowPower = false,
+  onActionEnd,
+  onPlaybackChange,
+  selection,
+  activity,
 }: PetSkinRenderProps) {
   // After a stretch of plain idle the breathing loop has nothing to express;
   // quiescing collapses it to a still frame (zero rAF) until something changes.
@@ -56,12 +64,25 @@ function PetSvgContent({
   const suspended = reducedMotion || Boolean(paused)
   const still = suspended || quiescent
   const baseSpec = resolvePetMotion(state, oneShot, still, bones.eyes, { lowPower, held })
-  // A throw's fall replaces the resting body motion; one-shots keep priority,
-  // and the held pose (already resolved above) beats the fall.
+  const isSvg = !selection || selection.skinId === "svg"
+  const pose = oneShot ?? (held ? "held" : mode === "resting" ? state : mode)
   const spec =
-    oneShot === null && !still && !held && mode === "falling"
+    pose === "falling"
       ? resolveFallMotion(baseSpec, still)
-      : baseSpec
+      : pose === "walking" && !still
+        ? resolveStepMotion(baseSpec)
+        : baseSpec
+  const substitute = !!activity && !oneShot && activity !== state && !speaking
+  useEffect(() => {
+    if (isSvg)
+      onPlaybackChange?.({
+        clip: pose,
+        clipKind: "pose",
+        durationMs: spec.durationSec * 1000,
+        stillFrame: 0,
+        substitute,
+      })
+  }, [isSvg, onPlaybackChange, pose, spec.durationSec, substitute])
   const blink = resolveBlink(spec.eyes, still || oneShot !== null, blinkSeed(bones))
 
   // Motion resolves the leading null to the pose at interruption. Repeating
@@ -104,7 +125,9 @@ function PetSvgContent({
     mode === "resting" &&
     !held &&
     !suspended
-  const gazeX = gazeActive ? Math.max(-1, Math.min(1, lookTarget?.x ?? 0)) * 2.2 : 0
+  const gazeX = gazeActive
+    ? Math.max(-1, Math.min(1, lookTarget?.x ?? 0)) * (locomotion?.facing === "left" ? -2.2 : 2.2)
+    : 0
   const gazeY = gazeActive ? Math.max(-1, Math.min(1, lookTarget?.y ?? 0)) * 1.4 : 0
 
   return (
@@ -153,9 +176,16 @@ function PetSvgContent({
       />
 
       <motion.g
+        key={pose === "walking" ? locomotion?.facing : undefined}
         animate={bodyAnimate}
         transition={bodyTransition}
-        onAnimationComplete={entering ? () => setSettled(cycle) : undefined}
+        onAnimationComplete={
+          entering
+            ? () => setSettled(cycle)
+            : isSvg && (oneShot || pose === "walking") && !still
+              ? onActionEnd
+              : undefined
+        }
         style={{ originY: 0.5 }}
       >
         <PetBody
@@ -164,7 +194,7 @@ function PetSvgContent({
             still
               ? undefined
               : {
-                  pose: oneShot ?? (held ? "held" : mode === "resting" ? state : mode),
+                  pose,
                   durationSec: spec.durationSec,
                   loop: spec.loop,
                 }

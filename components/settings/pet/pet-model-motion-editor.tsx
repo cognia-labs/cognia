@@ -59,7 +59,7 @@ function MappingSelect({
         size="sm"
         aria-label={label}
         data-testid={testId}
-        className="w-full @xl/pet-motion-editor:w-36"
+        className="col-span-full min-w-0 w-full @xl/pet-motion-editor:col-span-1"
       >
         <SelectValue />
       </SelectTrigger>
@@ -149,7 +149,7 @@ export function PetModelMotionEditor({
           <div
             key={row.key}
             data-testid={`pet-mapping-row-${row.key}`}
-            className="grid min-w-0 gap-2 border-b py-3 last:border-b-0 @xl/pet-motion-editor:grid-cols-[minmax(7rem,1fr)_9rem_7rem_9rem_2rem] @xl/pet-motion-editor:items-center"
+            className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b py-3 last:border-b-0 @xl/pet-motion-editor:grid-cols-[minmax(7rem,1fr)_9rem_7rem_9rem_2rem]"
           >
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate text-sm" title={label(row)}>
@@ -200,6 +200,7 @@ export function PetModelMotionEditor({
             <Button
               variant="ghost"
               size="icon-sm"
+              className="col-start-2 row-start-1 @xl/pet-motion-editor:col-start-auto @xl/pet-motion-editor:row-start-auto"
               aria-label={`${t("test")}: ${label(row)}`}
               data-testid={`pet-mapping-test-${row.key}`}
               onClick={() => onTest(row)}

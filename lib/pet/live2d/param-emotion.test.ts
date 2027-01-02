@@ -1,4 +1,30 @@
-import { emotionParamsAt, PARAM_EMOTION_STATES } from "./param-emotion"
+import { emotionParamsAt, PARAM_EMOTION_STATES, stillEmotionParams } from "./param-emotion"
+
+describe("stillEmotionParams", () => {
+  it("holds distinct non-neutral poses and rests with eyes shut during sleep", () => {
+    const poses = (
+      [
+        "thinking",
+        "waiting",
+        "review",
+        "happy",
+        "error",
+        "sleeping",
+        "greeting",
+        "interacting",
+      ] as const
+    ).map(stillEmotionParams)
+    expect(new Set(poses.map((writes) => JSON.stringify(writes))).size).toBe(poses.length)
+    for (const pose of poses) expect(pose.some((write) => write.value !== 0)).toBe(true)
+    expect(stillEmotionParams("idle")).toEqual([])
+    expect(stillEmotionParams("sleeping")).toEqual(
+      expect.arrayContaining([
+        { id: "ParamEyeLOpen", value: 0 },
+        { id: "ParamEyeROpen", value: 0 },
+      ])
+    )
+  })
+})
 
 describe("emotionParamsAt", () => {
   it("covers exactly the three idle-collapsed AI states", () => {

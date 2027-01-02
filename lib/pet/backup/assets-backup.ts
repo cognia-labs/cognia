@@ -10,6 +10,7 @@
 // or broken asset never fails the restore: it is reported, with re-import as
 // the recovery.
 
+import type { Table } from "dexie"
 import type {
   MissingPetAsset,
   PetAssetBackupRecord,
@@ -24,11 +25,24 @@ import type {
   PetSkinSelection,
 } from "@cognia/plugin-contract/types/pet/index"
 import { encodeSourceChunks } from "@/lib/data/session-assets-backup"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { hashSessionAssetSource } from "@/lib/db/session-assets"
 import type { PetModelFileRow } from "@/lib/db/pet-models"
-import type { PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
-import type { PetMediaPackRow } from "@/lib/db/pet-media-packs"
+import {
+  encodePetSpritePack,
+  getPetSpritePack,
+  type PetSpritePackRow,
+} from "@/lib/db/pet-sprite-packs"
+import {
+  getPetMediaPack,
+  restorePetMediaPack,
+  type PetMediaPackRow,
+} from "@/lib/db/pet-media-packs"
+import { canonicalLive2dEntryPath } from "@/lib/pet/live2d/import-validate"
+import { parseLive2dManifest } from "@/lib/pet/live2d/manifest"
+import { readBlobText } from "@/lib/pet/live2d/read-blob-text"
+import { normalizePath } from "@/lib/pet/live2d/url-resolver"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { resolveCharacterSkinSelection } from "@/lib/pet/binding/resolve-skin"
 import { MAX_MODEL_BYTES } from "@/lib/pet/live2d/constants"
 import { validateMediaAsset, type MediaPackAsset } from "@/lib/pet/media-packs/manifest"
@@ -85,8 +99,9 @@ export async function* exportPetAssetRecords(options: {
       yield* chunkRecords(file.blob, ref, options.chunkBytes, new Set())
     }
   }
-  for (const pack of await db.petSpritePacks.orderBy("createdAt").toArray()) {
-    if (!(pack.spritesheet instanceof Blob)) continue
+  for (const id of await db.petSpritePacks.orderBy("createdAt").primaryKeys()) {
+    const pack = await getPetSpritePack(id, db)
+    if (!pack) continue
     const ref = await blobRef(pack.spritesheet, pack.spritesheet.type)
     yield {
       section: "petAssets",
@@ -104,9 +119,11 @@ export async function* exportPetAssetRecords(options: {
     }
     yield* chunkRecords(pack.spritesheet, ref, options.chunkBytes, new Set())
   }
-  for (const pack of await db.petMediaPacks.orderBy("createdAt").toArray()) {
+  for (const id of await db.petMediaPacks.orderBy("createdAt").primaryKeys()) {
+    const pack = await getPetMediaPack(id, db)
+    if (!pack) continue
     const refs: Array<{ path: string; blob: PetAssetBlobRef; bytes: Blob }> = []
-    for (const entry of pack.entries ?? []) {
+    for (const entry of pack.entries) {
       if (!(entry.blob instanceof Blob)) continue
       refs.push({
         path: entry.path,
@@ -157,25 +174,19 @@ function parseRef(value: unknown, maxBytes: number): PetAssetBlobRef | null {
   return { contentHash, size, mime: text(mime, 200) ? mime : "application/octet-stream" }
 }
 
-function safeRelativePath(path: unknown): path is string {
-  return (
-    typeof path === "string" &&
-    path.length > 0 &&
-    path.length <= 1024 &&
-    !path.startsWith("/") &&
-    !path.includes("\\") &&
-    !path.includes("\0") &&
-    !path.split("/").some((part) => part === ".." || part === "." || !part)
-  )
-}
-
 /** Structurally validate one descriptor; null when it is not one this build writes. */
 export function parsePetAssetRow(value: unknown): PetAssetBackupRow | null {
-  if (!isRecord(value) || !text(value.id, 260) || !value.id) return null
+  if (!isRecord(value) || typeof value.id !== "string" || !value.id) return null
   switch (value.kind) {
     case "live2dFile": {
       const blob = parseRef(value.blob, MAX_MODEL_BYTES)
-      if (!blob || !text(value.modelId, 200) || !value.modelId || !safeRelativePath(value.path)) {
+      if (
+        !blob ||
+        !text(value.modelId, 200) ||
+        !value.modelId ||
+        typeof value.path !== "string" ||
+        canonicalLive2dEntryPath(value.path) !== value.path
+      ) {
         return null
       }
       if (value.id !== `${value.modelId}:${value.path}`) return null
@@ -206,6 +217,7 @@ export function parsePetAssetRow(value: unknown): PetAssetBackupRow | null {
     }
     case "mediaPack": {
       if (
+        !text(value.id, 260) ||
         !Array.isArray(value.entries) ||
         !text(value.displayName) ||
         typeof value.totalBytes !== "number" ||
@@ -305,11 +317,11 @@ function count(result: PetAssetRestoreResult, outcome: Outcome, table: string): 
 }
 
 async function writeKeyed<T extends { id: string }>(
-  table: { get: (id: string) => Promise<T | undefined>; put: (row: T) => Promise<unknown> },
+  table: Table<T, string>,
   row: T,
   mergeStrategy: MergeStrategy
 ): Promise<Outcome> {
-  const existing = await table.get(row.id)
+  const existing = await table.where(":id").equals(row.id).count()
   if (existing && mergeStrategy === "skip") return "skipped"
   await table.put(row)
   return existing ? "overwritten" : "added"
@@ -326,6 +338,8 @@ export async function restorePetAssetRows(input: {
   mergeStrategy: MergeStrategy
 }): Promise<PetAssetRestoreResult> {
   const db = getDb()
+  const scope = captureDatabaseScope()
+  const changed = new Set<string>()
   const result: PetAssetRestoreResult = {
     added: {},
     overwritten: {},
@@ -333,70 +347,93 @@ export async function restorePetAssetRows(input: {
     failed: [],
     writtenModelFileIds: [],
   }
-  for (const value of input.rows) {
-    const row = parsePetAssetRow(value)
-    if (!row) {
-      result.failed.push(failureFor(value, "invalid"))
-      continue
-    }
-    const bytes = await resolveBytes(refsOf(row), input.sources)
-    if (!bytes) {
-      result.failed.push(failureFor(value, "bytes-incomplete"))
-      continue
-    }
-    if (row.kind === "live2dFile") {
-      const file: PetModelFileRow = {
-        id: row.id,
-        modelId: row.modelId,
-        path: row.path,
-        blob: typed(bytes.get(row.blob.contentHash)!, row.blob.mime),
-        mime: row.blob.mime,
+  try {
+    for (const value of input.rows) {
+      const row = parsePetAssetRow(value)
+      if (!row) {
+        result.failed.push(failureFor(value, "invalid"))
+        continue
       }
-      const outcome = await writeKeyed(db.petModelFiles, file, input.mergeStrategy)
-      if (outcome !== "skipped") result.writtenModelFileIds.push(row.id)
-      count(result, outcome, "petModelFiles")
-      continue
-    }
-    if (row.kind === "spritePack") {
-      const pack: PetSpritePackRow = {
+      const bytes = await resolveBytes(refsOf(row), input.sources)
+      scope.assertActive()
+      if (!bytes) {
+        result.failed.push(failureFor(value, "bytes-incomplete"))
+        continue
+      }
+      if (row.kind === "live2dFile") {
+        const file: PetModelFileRow = {
+          id: row.id,
+          modelId: row.modelId,
+          path: row.path,
+          blob: typed(bytes.get(row.blob.contentHash)!, row.blob.mime),
+          mime: row.blob.mime,
+        }
+        const outcome = await db.transaction("rw", db.petModelFiles, db.petModels, async () => {
+          const written = await writeKeyed(db.petModelFiles, file, input.mergeStrategy)
+          if (written !== "skipped" && (await db.petModels.get(file.modelId))?.compatibility) {
+            await db.petModels.update(file.modelId, { compatibility: undefined })
+          }
+          return written
+        })
+        if (outcome !== "skipped") {
+          result.writtenModelFileIds.push(row.id)
+          changed.add(`live2d:${row.modelId}`)
+        }
+        count(result, outcome, "petModelFiles")
+        continue
+      }
+      if (row.kind === "spritePack") {
+        const pack: PetSpritePackRow = {
+          id: row.id,
+          displayName: row.displayName,
+          description: row.description,
+          spriteVersionNumber: row.spriteVersionNumber,
+          spritesheet: typed(bytes.get(row.blob.contentHash)!, row.blob.mime),
+          totalBytes: row.blob.size,
+          createdAt: row.createdAt,
+        }
+        const stored = await encodePetSpritePack(pack)
+        scope.assertActive()
+        const outcome = await db.transaction("rw", db.petSpritePacks, () =>
+          writeKeyed(db.petSpritePacks, stored, input.mergeStrategy)
+        )
+        count(result, outcome, "petSpritePacks")
+        if (outcome !== "skipped") changed.add(`sprite-v2:${row.id}`)
+        continue
+      }
+      const asset: MediaPackAsset = {
         id: row.id,
-        displayName: row.displayName,
-        description: row.description,
-        spriteVersionNumber: row.spriteVersionNumber,
-        spritesheet: typed(bytes.get(row.blob.contentHash)!, row.blob.mime),
-        totalBytes: row.blob.size,
+        manifest: row.manifest as MediaPackAsset["manifest"],
+        entries: row.entries.map((entry) => ({
+          path: entry.path,
+          blob: typed(bytes.get(entry.blob.contentHash)!, entry.blob.mime),
+        })),
+        totalBytes: row.totalBytes,
         createdAt: row.createdAt,
       }
-      count(
-        result,
-        await writeKeyed(db.petSpritePacks, pack, input.mergeStrategy),
-        "petSpritePacks"
-      )
-      continue
+      if (!validateMediaAsset(asset)) {
+        result.failed.push({
+          kind: kindOf(row),
+          id: row.id,
+          name: row.displayName,
+          reason: "invalid",
+        })
+        continue
+      }
+      const pack: PetMediaPackRow = { ...asset, displayName: row.displayName }
+      const outcome = await restorePetMediaPack(db, pack, input.mergeStrategy === "skip")
+      count(result, outcome, "petMediaPacks")
+      if (outcome !== "skipped") changed.add(`media:${row.id}`)
     }
-    const asset: MediaPackAsset = {
-      id: row.id,
-      manifest: row.manifest as MediaPackAsset["manifest"],
-      entries: row.entries.map((entry) => ({
-        path: entry.path,
-        blob: typed(bytes.get(entry.blob.contentHash)!, entry.blob.mime),
-      })),
-      totalBytes: row.totalBytes,
-      createdAt: row.createdAt,
+    scope.assertActive()
+    return result
+  } finally {
+    // Each asset commits independently. A later failure cannot roll back an
+    // earlier replacement, so its consumers must still refresh.
+    if (scope.isActive()) {
+      for (const key of changed) getPetSkinRuntime().replaceAsset(key)
     }
-    if (!validateMediaAsset(asset)) {
-      result.failed.push({
-        kind: kindOf(row),
-        id: row.id,
-        name: row.displayName,
-        reason: "invalid",
-      })
-      continue
-    }
-    const pack: PetMediaPackRow = { ...asset, displayName: row.displayName }
-    count(result, await writeKeyed(db.petMediaPacks, pack, input.mergeStrategy), "petMediaPacks")
   }
-  return result
 }
 
 /** Delete Live2D files among `fileIds` whose model row did not land. */
@@ -420,7 +457,7 @@ export async function pruneOrphanPetModelFiles(fileIds: readonly string[]): Prom
 
 /**
  * Appearance assets the pet references on this device but does not have: a
- * Live2D model with no files, or a skin selection (the global setting or a
+ * Live2D model missing its manifest or required files, or a skin selection (the global setting or a
  * character binding) naming a model or pack that is not installed.
  */
 export async function findMissingPetAssets(
@@ -435,11 +472,33 @@ export async function findMissingPetAssets(
 
   const models = await db.petModels.toArray()
   const modelNames = new Map(models.map((model) => [model.id, model.name]))
-  const modelsWithFiles = new Set<string>()
+  const incomplete = new Map<string, MissingPetAsset>()
   for (const model of models) {
-    if ((await db.petModelFiles.where("modelId").equals(model.id).count()) > 0) {
-      modelsWithFiles.add(model.id)
+    const { id, name, settingsPath } = model
+    const keys = await db.petModelFiles.where("modelId").equals(id).primaryKeys()
+    const missing: MissingPetAsset = { kind: "live2d", id, name, reason: "not-in-backup" }
+    if (keys.length === 0) {
+      incomplete.set(id, missing)
+      continue
     }
+    const settings = await db.petModelFiles.get(`${id}:${settingsPath}`)
+    if (!settings) {
+      incomplete.set(id, { ...missing, path: settingsPath })
+      continue
+    }
+    const parsed = parseLive2dManifest(
+      settingsPath,
+      await readBlobText(settings.blob).catch(() => "")
+    )
+    if (!parsed.ok) {
+      incomplete.set(id, { ...missing, path: settingsPath, reason: "invalid" })
+      continue
+    }
+    const files = new Set(keys.map((key) => normalizePath(key.slice(id.length + 1))))
+    const path = [parsed.manifest.mocPath, ...parsed.manifest.texturePaths].find(
+      (required) => !files.has(normalizePath(required))
+    )
+    if (path) incomplete.set(id, { ...missing, path })
   }
   const spriteIds = new Set((await db.petSpritePacks.toCollection().primaryKeys()) as string[])
   const mediaIds = new Set((await db.petMediaPacks.toCollection().primaryKeys()) as string[])
@@ -455,7 +514,7 @@ export async function findMissingPetAssets(
         !modelNames.has(asset.id) ||
         (asset.path !== undefined
           ? Boolean(await db.petModelFiles.get(`${asset.id}:${asset.path}`))
-          : modelsWithFiles.has(asset.id))
+          : !incomplete.has(asset.id))
     } else {
       present = asset.kind === "spritePack" ? spriteIds.has(asset.id) : mediaIds.has(asset.id)
     }
@@ -465,11 +524,7 @@ export async function findMissingPetAssets(
     }
   }
 
-  for (const model of models) {
-    if (!modelsWithFiles.has(model.id)) {
-      add({ kind: "live2d", id: model.id, name: model.name, reason: "not-in-backup" })
-    }
-  }
+  for (const asset of incomplete.values()) add(asset)
 
   const settings = ((await db.settings.get("singleton"))?.petSettings ?? {}) as Partial<PetSettings>
   const bindings = (await db.petCharacterBindings.toArray()) as PetCharacterBinding[]

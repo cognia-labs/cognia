@@ -39,6 +39,17 @@ describe("validateLive2dImport", () => {
     expect(result.model.entries).toHaveLength(6)
   })
 
+  it.each(["bad\0path", "x".repeat(1025)])(
+    "refuses paths a backup cannot represent",
+    async (path) => {
+      expect(await validateLive2dImport([entry(path)])).toEqual({
+        ok: false,
+        code: "pathTraversal",
+        detail: path,
+      })
+    }
+  )
+
   it("flags noSettings when nothing looks like a model", async () => {
     const result = await validateLive2dImport([entry("readme.txt")])
     expect(result).toEqual({ ok: false, code: "noSettings" })

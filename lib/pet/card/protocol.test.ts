@@ -36,6 +36,12 @@ describe("decodePetCardRequest", () => {
         limit: 5,
       })
     ).toEqual({ ...base, kind: "timeline", conversationId: "c", cursor: "k", limit: 5 })
+    const target = { ...base, kind: "takeMessageTarget", conversationId: "c" }
+    expect(decodePetCardRequest(target)).toEqual(target)
+    const locate = { ...base, kind: "locateMessage", conversationId: "c", messageId: "m" }
+    expect(decodePetCardRequest(locate)).toEqual(locate)
+    expect(decodePetCardRequest({ ...target, conversationId: "" })).toBeNull()
+    expect(decodePetCardRequest({ ...locate, messageId: "" })).toBeNull()
     expect(
       decodePetCardRequest({
         ...base,
@@ -577,6 +583,22 @@ describe("a voice call on the wire", () => {
     expect(ask({ kind: "callDecide", tool: { ...decide, args: "x" } })).toBeNull()
     expect(ask({ kind: "callTool", toolCallId: "t" })).toMatchObject({ toolCallId: "t" })
     expect(ask({ kind: "callCancelTool" })).toBeNull()
+  })
+
+  it("takes a hand-over with what it has done so far, and refuses a malformed one", () => {
+    const step = { call: { tool: "start_task", arguments: { title: "a" } }, output: "task 1" }
+    const request = { conversation: "User: hi", done: [step] }
+    expect(ask({ kind: "callHandOver", request })).toMatchObject({ callId: "k", request })
+    expect(ask({ kind: "callHandOver", request: { ...request, done: [] } })).not.toBeNull()
+    for (const bad of [
+      undefined,
+      { done: [] },
+      { conversation: "User: hi" },
+      { ...request, done: [{ ...step, output: 1 }] },
+      { ...request, done: [{ ...step, call: { tool: "start_task" } }] },
+    ]) {
+      expect(ask({ kind: "callHandOver", request: bad })).toBeNull()
+    }
   })
 
   it("loses no turn silently", () => {

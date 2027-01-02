@@ -53,7 +53,7 @@ describe("PetLive2dLookControls", () => {
     fireEvent.click(screen.getByRole("button", { name: /adjust size & motion/i }))
     expect(screen.getByTestId("pet-model-config-dialog")).toBeInTheDocument()
     expect(configProps).toHaveBeenCalledWith(
-      expect.objectContaining({ model: { id: "m1", name: "Mochi" }, open: true })
+      expect.objectContaining({ model: { id: "m1", name: "Mochi" }, motion: "auto", open: true })
     )
     // Closing it from within unmounts the dialog (onOpenChange → setConfigOpen).
     fireEvent.click(screen.getByTestId("pet-model-config-dialog"))

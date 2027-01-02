@@ -1,4 +1,4 @@
-import { generateBones } from "./generate"
+import { availablePetHats, generateBones } from "./generate"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 
 describe("generateBones", () => {
@@ -46,4 +46,26 @@ describe("generateBones", () => {
     for (let i = 0; i < 3000; i++) if (generateBones(`shiny-${i}`).shiny) shinies++
     expect(shinies).toBeGreaterThan(0)
   })
+})
+
+it("offers unlocked hats for styling without changing the weighted generation tables", () => {
+  expect(availablePetHats("common")).toEqual(["none", "beanie"])
+  expect(availablePetHats("epic")).toEqual([
+    "none",
+    "beanie",
+    "propeller",
+    "tophat",
+    "wizard",
+    "halo",
+  ])
+  expect(availablePetHats("legendary")).toEqual([
+    "none",
+    "beanie",
+    "propeller",
+    "tophat",
+    "wizard",
+    "halo",
+    "crown",
+    "tinyduck",
+  ])
 })

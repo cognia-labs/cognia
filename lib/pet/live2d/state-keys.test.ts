@@ -19,10 +19,11 @@ describe("state-keys", () => {
     }
   })
 
-  it("covers all 9 states and 6 one-shots", () => {
+  it("covers all 9 states and 7 one-shots", () => {
     expect(STATE_KEYS).toHaveLength(9)
-    expect(ONE_SHOT_KEYS).toHaveLength(6)
-    expect(ALL_MAPPING_ROWS).toHaveLength(15)
+    expect(ONE_SHOT_KEYS).toHaveLength(7)
+    expect(ALL_MAPPING_ROWS).toHaveLength(16)
+    expect(ONE_SHOT_KEYS).toContain("tickle")
     expect(ONE_SHOT_KEYS).toContain("land")
   })
 

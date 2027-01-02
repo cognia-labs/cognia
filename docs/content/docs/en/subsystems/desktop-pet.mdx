@@ -28,7 +28,7 @@ description: A figure on the desktop backed by a Character, with one pet convers
 <StatGrid>
   <Stat label="Pet windows" value="2" hint="pet · /pet-overlay and pet-card · /pet-card" />
   <Stat label="Governed renderers" value="4" hint="svg · live2d · sprite-v2 · media" />
-  <Stat label="Pet tables" value="6" hint="petState + five skin tables" />
+  <Stat label="Pet tables" value="7" hint="petState, bindings and five asset tables" />
   <Stat label="Remote commands" value="2" hint="pet_get · pet_dnd_set" />
 </StatGrid>
 
@@ -46,7 +46,7 @@ what the code does today.
 | Identity | First open asks for an existing Agent or one made from the built-in pet template; Settings → Pet → Pet changes it | Done (§1) |
 | Conversation | One pet conversation in the main chat, pinned at the head of the lists, shown and continued in the glass pet card that a tap on the figure opens | Done (§2, §5), with attachments, screenshots and dictation in the card (§7) |
 | Windows | The figure and the glass pet card beside it: the card follows the figure, collapses instead of closing, can be pinned, and its glass falls back by platform; the figure hides over full-screen apps unless asked | Done (§4, §6) |
-| Right-click | Native menu: open the pet card, do not disturb, hide the pet, Settings → Pet | Done (§4) |
+| Right-click | Open the card, try an interaction, set do not disturb, hide the pet or open Settings → Pet | Done (§4) |
 | Attention | The figure's expression, unread badge and bubble follow the pet conversation; the card's activity tray lists work elsewhere, and the figure shows its highest state | Done (§8) |
 | Proactive messages | Greetings, watch-list briefs, schedule reminders | Done (§9) |
 | Plugins, workflows, agents | `ctx.pet` with `deliver`; the agent tools `pet_show` and `pet_deliver`; `action.pet.deliver` | A plugin subscription to the pet's state (§10) |
@@ -119,16 +119,18 @@ flowchart LR
   one-shot flourishes.
 - **The asset bridges** (`lib/pet/live2d/asset-bridge.ts`, `lib/pet/sprite-v2/asset-bridge.ts`,
   `lib/pet/media-packs/asset-bridge.ts`) project only the selected skin's files from the main window to the figure,
-  in memory and without sharing account keys. A selection change re-syncs them.
+  in memory and without sharing account keys. Media requests are scoped to the active clip. Replacing the same
+  asset invalidates the preview and the figure. The settings panel reports failures in each window separately.
 - **`pet.status`** (`types/pet/topics.ts`) carries `enabled`, `figureVisible` and `dndUntil`. `PetStatusPublisher`
   (`components/pet/pet-status-publisher.tsx`) publishes it only where the account database is open (the main desktop
   window, or the browser's single context), publishes again the moment do not disturb ends, and withdraws it on
   unmount. The tray menu (`lib/tray/state-snapshot.ts`) and `ctx.pet` (`lib/plugin/api/pet-api.ts`) read it instead of
   importing the pet.
 - **Settings writes** go through `updatePetSettings` (`lib/pet/settings-sync.ts`). The main window re-reads the
-  persisted record under a Web Lock and applies the updater. The figure window delegates narrow desktop patches (its
-  resting spot, click-through) through `updateDesktopPetSettings` and awaits the main window's ack; the main window
-  broadcasts an allowlisted presentation snapshot that the figure follows.
+  persisted record under a Web Lock and applies the updater. The figure sends preference changes through
+  `updateDesktopPetSettings` and landings through `savePetRestingPosition`. The owner checks the current native
+  position and generation under that same lock before saving coordinates. The figure receives an acknowledgement
+  and a projection of the display settings.
 
 ## The pet and its conversation
 
@@ -486,7 +488,7 @@ capability, `src-tauri/capabilities/pet.json`, covers the `pet` window only; the
 | Monitor or scale changes | `ScaleFactorChanged` and a cross-monitor `Moved` emit `pet://work-area-changed` |
 | Live size changes | `pet_window_set_size`, anchored at the bottom centre and clamped to the work area; it never reveals a hidden window |
 | CSS to desktop-unit pointer deltas | `resolveCssToDesktopScale` / `petBoxScreenRect` (`lib/pet/overlay-geometry.ts`) |
-| Pet settings writes from either window | `updatePetSettings` / `updateDesktopPetSettings` (`lib/pet/settings-sync.ts`) |
+| Pet settings writes from either window | `updatePetSettings`, `updateDesktopPetSettings` and `savePetRestingPosition` in `lib/pet/settings-sync.ts` |
 | Skin files the figure cannot read | The three asset bridges, selected skin only |
 | The right-click menu | `showPetFigureMenu` (`lib/pet/figure/context-menu.ts`) over `@tauri-apps/api/menu`; `core:default` already grants the menu commands |
 | Full-screen apps | `desktopPet.showOverFullscreen`, off by default, applied live through `pet_window_set_show_over_fullscreen` (`src-tauri/src/pet_window/fullscreen.rs`): on macOS the figure's collection behavior drops `FullScreenAuxiliary`, so AppKit keeps it off a full-screen app's Space; on Windows `SHQueryUserNotificationState` is read every 2 s while the figure is open and hides it over a full-screen, presentation-mode or Direct3D exclusive app until that ends; Linux does not detect it, and Settings says so |
@@ -517,47 +519,35 @@ while that Agent is the pet.
 
 `PetOverlayView` (`components/pet/pet-overlay-view.tsx`) renders the figure bottom-anchored in its window.
 
-- **Visual states.** `packages/plugin-contract/src/types/pet/visual-state.ts` defines `PetVisualState` (`idle`,
-  `thinking`, `waiting`, `review`, `happy`, `error`, `sleeping`, `greeting`, `interacting`) and `PetOneShot` (`wave`,
-  `happy`, `petted`, `surprised`, `love`, `land`). The pet conversation drives `idle`, `thinking`, `waiting`, `error`
-  and `sleeping`; the activity tray adds `review` for unread work.
-- **Expression.** `PetMainRuntime` reduces the pet conversation's chat slice to one `PetFigureActivity`
-  (`lib/pet/figure/activity.ts`) and sends it in the snapshot: `thinking` while a turn runs and no reply text arrives
-  (reasoning, a tool call, the wait for the first token), `speaking` while the last assistant part is text still
-  streaming, `waiting` while the turn waits on an approval, `error` while the conversation's run is in error (until the
-  next send, as every other run surface reports it), else `idle`. The figure maps it with `petFigureExpressionOf`
-  (`hooks/pet/use-pet-figure-expression.ts`): `speaking` keeps the idle body and sets the renderer's `speaking` (the
-  SVG mouth flaps, Live2D lip-syncs and keeps its full frame rate, sprite packs brighten), so the eyes still follow the
-  pointer; the other three are the visual states of the same names. Do not disturb wins over all of them. The figure's
-  accessible name says the same ("Desktop pet, replying"). Unread is not an expression: a newly arrived unread message
-  plays the `wave` one-shot (never the messages already unread when the figure connects, and not during do not
-  disturb), and the badge and bubble hold it, so a figure with something to read keeps following the pointer.
-  While the conversation is quiet the figure shows the activity tray's highest state: `needs-you` draws `waiting`,
-  `review` its own state, `working` draws `thinking`. A voice call comes before both: `listening` draws the tilted
-  head of `review`, and the pet's own turns draw `speaking`.
-- **Taps.** A tap resolves a body zone (`lib/pet/interaction/hit-zones.ts`: head → `love`, belly → `happy`, tail →
-  `surprised`, body → `petted`), plays that flourish locally, then asks the main window to toggle the pet card
-  (`card` over the figure bridge). A drag never counts as a tap.
-- **Drag and throw.** A small movement threshold starts a drag of the OS window, rAF-throttled and converted to desktop
-  units (points on macOS, physical pixels elsewhere). A flick throws it: `lib/pet/behavior/ballistics.ts` steps
-  gravity, diminishing ground bounces, wall bounces and ground friction, driven by `hooks/pet/use-pet-locomotion.ts`;
-  landing plays `land`. `PetLocomotion` is `resting` or `falling`. A gentle drag places the window where it is let go,
-  and the resting spot persists into `PetSettings.desktopPet.position`. Wandering and window climbing are gone.
-- **Native menu.** Open the pet card, do not disturb (presets, or end a running session), hide the pet, and
-  Settings → Pet (`lib/pet/figure/context-menu.ts`).
-- **Unread.** The figure snapshot carries `unread` (`PetFigureUnread`): the pet conversation's `sessionState` unread
-  count and, while it is non-zero, the session row's `lastMessagePreview` / `lastMessageAt` clipped to 200 characters.
-  `PetMainRuntime` follows both rows live for the conversation the `pet.conversation` topic names. The figure draws the
-  count as a badge on its corner (capped at "9+") and the preview as a bubble in the headroom above it
-  (`components/pet/pet-figure-unread.tsx`). The bubble opens the pet card; its × puts it away until a newer message
-  arrives. Do not disturb holds the bubble back and keeps the badge. Reading the conversation clears
-  both.
+- **Expression.** `PetMainRuntime` sends the conversation's `PetFigureActivity` to the figure. Approval takes
+  precedence over a voice call. While a reply streams, the latest assistant part distinguishes speech, thinking,
+  search, command execution, editing, testing and other tool use. When the conversation is idle, the activity tray
+  can show `needs-you`, `review` or `working`. `lib/pet/figure/activity.ts` maps each activity to a resting pose and
+  keeps its original meaning available to the skin. Reduced motion keeps the pose or its status indicator visible.
+  Do not disturb selects the sleeping pose.
+- **Actions.** The skin reports supported reactions and calls `onActionEnd` once for a completed `PetOneShot` or
+  one walking step. The latter uses `locomotion.mode = "walking"` with a null `oneShot`. A change of character
+  retires the prior queue. Approval, errors and do not disturb can interrupt a wave triggered by a new reply.
+- **Taps.** The SVG joints, the current frame's alpha or the model's painted area decide which parts respond.
+  The head uses `love`, the belly `tickle`, the tail `surprised` and the body `petted`. An unsupported reaction can
+  use `petted` if available. Tapping the figure still toggles the pet card. Dragging and clicking a transparent
+  corner leave the card alone.
+- **Drag and throw.** Release velocity uses the final 140 ms including the release itself. Holding still before
+  letting go places the figure. A flick starts a fall with gravity, bounces and friction. Physics runs in CSS pixels
+  and the native window uses desktop units. The landing keeps the direction the figure faced. A position sample
+  carries its own generation so a reset, resize or reopen can retire an older gesture.
+- **Native menu.** Right-click to open the pet card, try a supported action, control do not disturb, hide the pet
+  or open Settings → Pet. A left or right step plays in place. Use the keyboard to move the window.
+- **Unread.** The bubble above the figure carries a reply preview and its conversation and message identifiers.
+  Open it to reveal that message in the card, including when the card is already open. Close it with × or wait
+  about five seconds. The badge stays until the reply is read, including during do not disturb. The tray can
+  display a dot while the figure is unavailable.
 - **Keyboard.** When focus reaches the figure, Enter or Space opens the menu and the arrow keys nudge the window
   (Shift moves farther), clamped to the work area and persisted. The `pet.move-*` commands do the same from a bound
   shortcut.
 - **Gaze.** `hooks/pet/use-pet-look-target.ts` follows the cursor through the native cursor command, locally only.
-  It is off when gaze following is off, motion is reduced or do not disturb runs, and suspended while the window is
-  hidden or suspended or click-through is on.
+  It runs only for a skin with gaze support. Hidden windows, reduced motion, do not disturb and click-through
+  suspend sampling. A stationary cursor renews the sample without another React render.
 - **Do not disturb** rests the figure: no idle motion and no gaze, while what the person does to it (a drag, a tap's
   flourish) still shows.
 - **Rendering cost.** `lib/pet/animation/idle-quiescence.ts` stills a figure that has nothing to show: plain `idle`
@@ -616,13 +606,67 @@ size. A bare 1536×1872 sheet without `pet.json` (as ChatGPT exports it) imports
 one-click import. A v2 atlas's final two rows provide 16 clockwise gaze directions in 22.5° buckets with a dead zone,
 hysteresis, and stale-input return to idle (`quantizeSpriteLookDirection`, `lib/pet/skin-governance.ts`).
 
-`lib/pet/media-packs/` validates and prepares DSH video packs (`config.jsonc` + WebM clips) and frame packs
-(`pet-manifest.json` + WebP/PNG frames).
+The built-in catalogue in `public/pets/catalog.json` associates each official sheet with its digest, poses,
+timing, hit regions and still frames. Sprite and Media skins honor low power and retain long waiting poses.
+A media loop reuses decoded frames and a thumbnail. The player schedules its next frame from the clip's timing.
 
-Character bindings may inherit the global selection or choose SVG, a Live2D model, a Sprite v2 pack, or a Media pack,
-and may override the bones' species, eyes, hat, body type and palette. Legacy `live2dModelId` rows are interpreted
-lazily as typed Live2D selections. Deleting an asset transactionally clears matching references and falls back to SVG
-only when that skin type is currently active.
+### Import and test an appearance
+
+In **Settings → Pet → Appearance**, choose Nia or Luma from the built-in sprites. For Luma's separate head,
+belly and tail reactions, select **Video / frame animation** and install Luma there. The sprite version follows
+the pointer. A character's own skin takes priority over the default. To use the default, choose inheritance
+in the character's appearance settings. You can also edit its SVG eyes, hat, body and colors independently.
+
+Expand **Try animations** to inspect a state or play one clip. Check the reported clip name, timing, still frame
+and touch regions. Pack coverage distinguishes direct matches, substitutions, unavailable states and clips
+that only play on request. A trial affects the preview. It leaves the desktop conversation and motion preference intact.
+
+### Make a portable ZIP
+
+For a sprite, put `pet.json` and the sheet it names in the same folder. For a frame animation, start with
+`public/pets/luma/luma.zip` or create a `pet-manifest.json` beside an `idle` folder with two transparent
+336 × 336 WebP images named `open.webp` and `closed.webp`. Use this manifest.
+
+```json
+{
+  "version": 1,
+  "source": "cognia",
+  "displayName": "Sample",
+  "width": 336,
+  "height": 336,
+  "clips": {
+    "blink": {
+      "kind": "frames",
+      "frames": ["idle/open.webp", "idle/closed.webp", "idle/open.webp"],
+      "frameMs": 180,
+      "frameDurationsMs": [1800, 90, 400],
+      "stillFrame": 0,
+      "loop": true
+    }
+  },
+  "states": { "idle": ["blink"] }
+}
+```
+
+Zip the manifest and the `idle` folder together. In **Video / frame animation**, select **Import animation ZIP**
+and choose the archive directly. The example holds the open pose for 1.8 seconds, blinks for 90 ms and returns
+to the open pose. `stillFrame` starts at zero. To test a second animation, add it to `clips` and put its ID under
+a state such as `searching` or `tickle`. Each state takes a list. The `idle` state is required.
+
+- Frame paths are relative to the manifest. Use WebP or PNG. `frameDurationsMs` needs one entry for each frame.
+- `ambient` lists idle variations. `ambientWeights` gives each one a weight. Use `noMirror` for clips with lettering.
+- `hitZones.head`, `hitZones.belly` and `hitZones.tail` take normalized bounds in left, top, right, bottom order.
+  `interactionCooldownMs` sets the interval between reactions.
+- `lib/pet/media-packs/manifest.ts` defines the full format. Cognia also imports DSH frame manifests and DSH
+  `config.jsonc` video packs. WebM conversion runs on the desktop. Only declared media and supported settings
+  enter the installed pack. Packaging a script does not register a renderer.
+
+Imports belong to the account that started them. Choosing another skin while an import runs keeps the newer
+choice. The confirmation dialog lists affected characters before deleting an asset. A deletion clears matching
+references in one transaction. A restore with the same asset ID refreshes the preview and figure.
+
+Characters can inherit the default skin or select SVG, Live2D, Sprite or Media individually. A legacy
+`live2dModelId` is interpreted as a Live2D selection when read. A missing selection falls back to SVG.
 
 ## Hatching a pet with an agent
 
@@ -630,13 +674,13 @@ The AI Hatch Studio in the appearance settings (`components/settings/pet/pet-spr
 conversation (`lib/pet/hatch/seed-hatch-chat.ts`) that runs the `$hatch-pet` skill; its prompt is registered with the
 Prompt Center (`lib/pet/prompts.ts`). When that agent has
 finished and its last reply names the `pet.json` and sprite sheet it produced, the pet's `chat.footer` slot
-contribution (`components/pet/hatch-import-offer.tsx`) offers to import them in one click through
-`lib/pet/sprite-v2/install.ts`. It shows nothing in any other conversation, off the desktop, or while the agent is
-still working.
+contribution (`components/pet/hatch-import-offer.tsx`) uses `lib/pet/sprite-v2/install.ts`. Choose whether to
+apply the result to the current character or make it the default. The offer is limited to the completed desktop
+hatch conversation.
 
 ## Data and backup
 
-The pet module (`lib/pet/module.ts`) declares six live tables. Access is in `lib/db/pet.ts`,
+The pet module (`lib/pet/module.ts`) declares seven live tables. Access is in `lib/db/pet.ts`,
 `lib/db/pet-models.ts`, `lib/db/pet-sprite-packs.ts` and `lib/db/pet-media-packs.ts`.
 
 | Table | Holds |
@@ -645,7 +689,8 @@ The pet module (`lib/pet/module.ts`) declares six live tables. Access is in `lib
 | `petCharacterBindings` | Per-Character skin and bones overrides (`PetCharacterBinding`) |
 | `petModels`, `petModelFiles` | Imported Live2D models and their files |
 | `petSpritePacks` | Imported Sprite v2 atlases |
-| `petMediaPacks` | Imported Media Packs |
+| `petMediaPacks` | Media metadata and clip manifests |
+| `petMediaPackFiles` | Files grouped by pack and folder for on-demand reads |
 
 Preferences live in `AppSettings.petSettings` (`PetSettings`): the master switch, motion preference, skin pick, low
 power, gaze following, the figure window's `desktopPet` block (shown, click-through, size, position, over full-screen

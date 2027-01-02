@@ -20,6 +20,7 @@ import {
 import type { PetSkin, PetSkinRenderProps } from "@cognia/plugin-contract/types/pet/index"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
+import { subscribeLive2dMirror } from "@/lib/pet/live2d/asset-bridge"
 // Import the SVG skin directly (not via the registry) — the registry imports
 // this module, so going through `getSkin` would form an init-time cycle.
 import { svgSkin } from "./svg-skin"
@@ -28,7 +29,7 @@ const Live2dCanvas = lazy(() => import("./live2d/live2d-canvas"))
 
 /** SVG-skin content used as the universal fallback. */
 function svgFallback(props: PetSkinRenderProps): ReactNode {
-  return svgSkin.render(props)
+  return svgSkin.render({ ...props, selection: { skinId: "svg" } })
 }
 
 interface BoundaryProps {
@@ -72,6 +73,10 @@ function Live2dSkinBoundary(props: PetSkinRenderProps) {
   const assetKey = modelId ? `live2d:${modelId}` : "live2d:missing"
   const attemptKey = `${assetKey}:${runtime.retryGeneration(assetKey)}`
 
+  useEffect(() => {
+    if (modelId) return subscribeLive2dMirror()
+  }, [modelId])
+
   // Async load failures (missing row, bad blob, engine/core init failure) report
   // a typed code through the canvas's `onError`; without this flag the canvas
   // would keep rendering an empty transparent surface instead of degrading.
@@ -106,22 +111,17 @@ function Live2dSkinBoundary(props: PetSkinRenderProps) {
       data-pet-skin="live2d"
       data-pet-held={props.held || undefined}
       data-pet-speaking={props.speaking || undefined}
-      style={{
-        width: props.size,
-        height: props.size,
-        transform: props.held ? "rotate(7deg) translateY(3%)" : undefined,
-      }}
+      style={{ width: props.size, height: props.size }}
     >
       <Live2dErrorBoundary
         key={attemptKey}
         fallback={fallback}
         onError={() => runtime.recordAssetFailure(assetKey, "renderFailed")}
       >
-        <Suspense fallback={fallback}>
+        <Suspense fallback={svgSkin.render({ ...props, oneShot: null, paused: true })}>
           <Live2dCanvas
             key={`${modelId}:${loadFailed ? "failed" : "ready"}`}
             {...props}
-            paused={Boolean(props.paused || props.held)}
             modelId={modelId}
             onError={(code) => {
               if (code === "contextLost") {

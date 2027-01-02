@@ -56,7 +56,7 @@ export function resolveLive2dParameterMapping(
 
 export interface Live2dCoreParameterReader {
   getParameterCount?: () => number
-  getParameterId?: (index: number) => string | { getString?: () => string }
+  getParameterId?: (index: number) => string | { getString: () => string | { s: string } }
 }
 
 export function readLive2dParameterIds(core: Live2dCoreParameterReader | undefined): string[] {
@@ -66,8 +66,8 @@ export function readLive2dParameterIds(core: Live2dCoreParameterReader | undefin
     const count = core.getParameterCount()
     for (let index = 0; index < count; index += 1) {
       const raw = core.getParameterId(index)
-      const id = typeof raw === "string" ? raw : raw.getString?.()
-      if (id) ids.push(id)
+      const id = typeof raw === "string" ? raw : raw.getString()
+      ids.push(typeof id === "string" ? id : id.s)
     }
   } catch {
     return []

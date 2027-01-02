@@ -34,6 +34,34 @@ describe("createUrlResolver", () => {
     toDataUrl: stubDataUrl,
   }
 
+  it.each(["texture", "url"])("releases partial object URLs on %s failure", async (failure) => {
+    const revoke = jest.fn()
+    const create = jest
+      .fn()
+      .mockReturnValueOnce("blob:settings")
+      .mockReturnValueOnce("blob:moc")
+      .mockImplementation(() => {
+        throw new Error("url failed")
+      })
+    await expect(
+      createUrlResolver(
+        [
+          entry("pet.model3.json"),
+          entry("pet.moc3"),
+          entry(failure === "texture" ? "face.png" : "pose.json"),
+        ],
+        {
+          createObjectURL: create,
+          revokeObjectURL: revoke,
+          toDataUrl: async () => {
+            throw new Error("texture failed")
+          },
+        }
+      )
+    ).rejects.toThrow(`${failure} failed`)
+    expect(revoke.mock.calls).toEqual([["blob:settings"], ["blob:moc"]])
+  })
+
   it("makes images data URLs and other files blob URLs, resolved case-insensitively", async () => {
     let n = 0
     const created: string[] = []

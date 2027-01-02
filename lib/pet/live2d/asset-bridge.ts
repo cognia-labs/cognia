@@ -3,7 +3,7 @@
 import { z } from "zod"
 import type { PetModelRow } from "@/lib/db/pet-models"
 import type { Live2dSkinAsset } from "@/lib/pet/skin-assets"
-import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
+import { getPetSkinRuntime, petAssetBlob } from "@/lib/pet/skin-runtime"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { MAX_MODEL_BYTES } from "./constants"
 
@@ -108,6 +108,7 @@ interface ResponderDeps {
 
 export function startMainLive2dAssets(deps: ResponderDeps) {
   const wire = deps.channel ?? channel()
+  const runtime = getPetSkinRuntime()
   let disposed = false
   let modelId: string | undefined
   let session = ""
@@ -121,18 +122,24 @@ export function startMainLive2dAssets(deps: ResponderDeps) {
     unwatch?.()
     unwatch = undefined
     if (modelId) {
-      getPetSkinRuntime().invalidateAsset(`live2d:${modelId}`)
+      runtime.clearOverlayAsset(`live2d:${modelId}`)
+      runtime.invalidateAsset(`live2d:${modelId}`)
       post({ t: "revoke", session, modelId })
     }
     modelId = undefined
     row = undefined
     rowObserved = false
   }
-  const sync = () => {
+  const sync = (reload = false) => {
     if (disposed || !wire) return
     const next = deps.selectedModel()
-    if (next === modelId) return
-    revoke()
+    if (next === modelId) {
+      if (!reload) return
+      unwatch?.()
+      seenRequests.clear()
+      row = undefined
+      rowObserved = false
+    } else revoke()
     modelId = next
     if (next) {
       session = crypto.randomUUID()
@@ -147,6 +154,9 @@ export function startMainLive2dAssets(deps: ResponderDeps) {
     }
     post({ t: "ready" })
   }
+  const stopReload = runtime.onAssetReload((key) => {
+    if (modelId && key === `live2d:${modelId}`) sync(true)
+  })
   if (wire)
     wire.onmessage = (event) => {
       const msg = event.data
@@ -154,6 +164,16 @@ export function startMainLive2dAssets(deps: ResponderDeps) {
       if (msg.t === "hello") {
         sync()
         if (modelId && row) post({ t: "metadata", session, modelId, row })
+        return
+      }
+      if (msg.t === "outcome") {
+        if (
+          modelId &&
+          modelId === msg.modelId &&
+          msg.session === session &&
+          deps.selectedModel() === modelId
+        )
+          runtime.acceptOverlayOutcome(`live2d:${modelId}`, msg.outcome)
         return
       }
       if (
@@ -182,7 +202,7 @@ export function startMainLive2dAssets(deps: ResponderDeps) {
             modelId: id,
             requestId: msg.requestId,
             row: entries ? (metadata ?? null) : null,
-            entries: entries ?? [],
+            entries: entries?.map(({ path, blob }) => ({ path, blob: petAssetBlob(blob) })) ?? [],
           })
         })
         .catch(() => {
@@ -204,6 +224,7 @@ export function startMainLive2dAssets(deps: ResponderDeps) {
     dispose: () => {
       if (disposed) return
       disposed = true
+      stopReload()
       revoke()
       if (wire) {
         wire.onmessage = null
@@ -224,10 +245,16 @@ export class Live2dAssetMirror {
     { id: string; finish: (asset: Live2dSkinAsset | undefined) => void }
   >()
   private disposed = false
+  private readonly stopOutcomes: () => void
   constructor(
     private readonly wire: AssetChannel | undefined = channel(),
     private readonly timeoutMs = 10_000
   ) {
+    this.stopOutcomes = getPetSkinRuntime().onAssetOutcome((key, outcome) => {
+      for (const [modelId, session] of this.sessions)
+        if (key === `live2d:${modelId}`)
+          wire?.postMessage({ v: 1, t: "outcome", modelId, session, outcome })
+    })
     if (wire) {
       wire.onmessage = (event) => this.receive(event.data)
       wire.postMessage({ v: 1, t: "hello" })
@@ -303,7 +330,7 @@ export class Live2dAssetMirror {
     }
     this.sessions.set(id, session)
     if (row?.id !== id) {
-      if (value.row === null) {
+      if (value.t === "metadata") {
         this.rows.delete(id)
         this.retryIds.add(id)
         if (changedSession) getPetSkinRuntime().retryAsset(`live2d:${id}`)
@@ -315,8 +342,7 @@ export class Live2dAssetMirror {
     }
     this.rows.set(id, row)
     const retry = this.retryIds.delete(id)
-    if (changedSession || retry || getPetSkinRuntime().assetDiagnostic(`live2d:${id}`))
-      getPetSkinRuntime().retryAsset(`live2d:${id}`)
+    if (changedSession || retry) getPetSkinRuntime().retryAsset(`live2d:${id}`)
     this.emit()
     if (value.t === "asset") {
       const entries = decodeEntries(value.entries)
@@ -326,7 +352,8 @@ export class Live2dAssetMirror {
   dispose() {
     this.disposed = true
     for (const pending of [...this.pending.values()]) pending.finish(undefined)
-    for (const id of this.rows.keys()) getPetSkinRuntime().invalidateAsset(`live2d:${id}`)
+    for (const id of this.sessions.keys()) getPetSkinRuntime().invalidateAsset(`live2d:${id}`)
+    this.stopOutcomes()
     this.rows.clear()
     this.listeners.clear()
     this.sessions.clear()
@@ -339,14 +366,14 @@ export class Live2dAssetMirror {
 
 let mirror: Live2dAssetMirror | undefined
 let subscribers = 0
-export function subscribeLive2dMirror(listener: () => void): () => void {
+export function subscribeLive2dMirror(listener?: () => void): () => void {
   if (!isLive2dAssetMirror()) return () => {}
   mirror ??= new Live2dAssetMirror()
   subscribers += 1
   const current = mirror
-  const unsubscribe = current.subscribe(listener)
+  const unsubscribe = listener && current.subscribe(listener)
   return () => {
-    unsubscribe()
+    unsubscribe?.()
     subscribers -= 1
     queueMicrotask(() => {
       if (subscribers === 0 && mirror === current) {

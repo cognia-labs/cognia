@@ -1,4 +1,5 @@
 import { act, render, waitFor } from "@testing-library/react"
+import type { PetClickThroughRecovery } from "@/lib/tauri/pet-window"
 
 const ensurePetAccountId = jest.fn().mockResolvedValue("acct-1")
 const getWindowRole = jest.fn<"main" | "overlay" | "web", []>()
@@ -14,7 +15,7 @@ const petCommandsDispose = jest.fn()
 const openPetWindow = jest.fn().mockResolvedValue(true)
 const isPetWindowOpen = jest.fn().mockResolvedValue(false)
 const setPetClickThrough = jest.fn().mockResolvedValue(true)
-const setPetWindowSize = jest.fn().mockResolvedValue(true)
+const setPetWindowSize = jest.fn().mockResolvedValue(null)
 const closePetWindow = jest.fn().mockResolvedValue(true)
 const destroyPetWindow = jest.fn().mockResolvedValue(true)
 const startPetSettingsFollower = jest.fn<() => void, []>()
@@ -30,6 +31,7 @@ jest.mock("@/lib/pet/bones/account-id", () => ({
 }))
 jest.mock("@/stores/settings/view", () => ({ saveInstallUuid: jest.fn() }))
 jest.mock("@/lib/platform/window-role", () => ({
+  isBackgroundSmoke: jest.requireActual("@/lib/platform/window-role").isBackgroundSmoke,
   getWindowRole: () => getWindowRole(),
   isSecondaryOverlayRole: (role: string) => role === "overlay" || role === "island",
 }))
@@ -41,12 +43,17 @@ jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => usePlatform() }))
 // Mocked at the module boundary: the real module pulls in `@/lib/tauri`,
 // whose transport probe calls the mocked `isTauri()` at import time (TDZ).
 const onPetNativeStateChanged = jest.fn((_handler: unknown) => () => {})
+const onPetClickThroughRecovery = jest.fn(
+  (_handler: (outcome: PetClickThroughRecovery) => void) => () => {}
+)
 jest.mock("@/lib/tauri/pet-window", () => ({
+  onPetClickThroughRecovery: (handler: (outcome: PetClickThroughRecovery) => void) =>
+    onPetClickThroughRecovery(handler),
   onPetNativeStateChanged: (handler: unknown) => onPetNativeStateChanged(handler),
   openPetWindow: (opts: unknown) => openPetWindow(opts),
   isPetWindowOpen: () => isPetWindowOpen(),
   setPetClickThrough: (ignore: boolean) => setPetClickThrough(ignore),
-  setPetWindowSize: (w: number, h: number) => setPetWindowSize(w, h),
+  setPetWindowSize: (...args: unknown[]) => setPetWindowSize(...args),
   setPetShowOverFullscreen: (show: boolean) => setPetShowOverFullscreen(show),
   closePetWindow: () => closePetWindow(),
   destroyPetWindow: () => destroyPetWindow(),
@@ -177,6 +184,7 @@ describe("PetMount", () => {
     expect(container.firstChild).toBeNull()
     expect(petMainRuntimeProps).not.toHaveBeenCalled()
     expect(ensurePetAccountId).not.toHaveBeenCalled()
+    expect(startPetSettingsFollower).not.toHaveBeenCalled()
   })
 
   it("hands the main-window runtime the settings, rendering nothing itself", () => {
@@ -265,6 +273,27 @@ describe("PetMount", () => {
       requestPetSettings()
     })
     expect(routerPush).not.toHaveBeenCalled()
+  })
+
+  it("keeps the pet runtime without opening the overlay during background smoke reloads", async () => {
+    settingsValue = desktopSettings({ showOverFullscreen: true })
+    isTauri.mockReturnValue(true)
+    Object.defineProperty(window, "__COGNIA_BACKGROUND_SMOKE__", {
+      configurable: true,
+      value: true,
+    })
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { unmount } = render(<PetMount />)
+        await act(async () => {})
+        expect(petMainRuntimeProps).toHaveBeenCalledWith({ settings: settingsValue })
+        expect(openPetWindow).not.toHaveBeenCalled()
+        unmount()
+        petMainRuntimeProps.mockClear()
+      }
+    } finally {
+      Reflect.deleteProperty(window, "__COGNIA_BACKGROUND_SMOKE__")
+    }
   })
 
   it("restores a persisted desktop-pet window when the Tauri main window starts", async () => {
@@ -407,12 +436,14 @@ describe("PetMount", () => {
     expect(petCommandsDispose).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps the commands registered while the pet is off so a bound hotkey stays live", () => {
+  it("keeps the desktop commands and settings bridge available while the pet is off", () => {
     settingsValue = DISABLED_SETTINGS
     getWindowRole.mockReturnValue("main")
     isTauri.mockReturnValue(true)
     render(<PetMount />)
     expect(registerPetCommands).toHaveBeenCalledTimes(1)
+    expect(startPetSettingsFollower).toHaveBeenCalledTimes(1)
+    expect(petMainRuntimeProps).not.toHaveBeenCalled()
   })
 
   it("localizes the command titles the tray and keybinding sheet show", () => {
@@ -510,7 +541,7 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("follows pet-settings writes from the other windows and stops on unmount", () => {
+  it("owns the desktop settings bridge while mounted and disposes it on unmount", () => {
     settingsValue = ENABLED_SETTINGS
     const { unmount } = render(<PetMount />)
     expect(startPetSettingsFollower).toHaveBeenCalledTimes(1)
@@ -536,6 +567,69 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     rerender(<PetMount />)
     await waitFor(() => expect(setPetWindowSize).toHaveBeenCalledWith(192 + 96, 192 + 160))
     expect(openPetWindow).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    "does not re-anchor the first hydrated saved frame (enabled %s)",
+    async (enabled) => {
+      settingsValue = null
+      const { rerender } = render(<PetMount />)
+      const position = { x: 500, y: 420, space: "desktop" }
+      settingsValue = desktopSettings({ enabled, size: 128, position })
+      rerender(<PetMount />)
+      await act(async () => {})
+      expect(setPetWindowSize).not.toHaveBeenCalled()
+      if (enabled) {
+        expect(openPetWindow).toHaveBeenCalledWith(
+          expect.objectContaining({ width: 224, height: 288, x: 500, y: 420 })
+        )
+      } else expect(openPetWindow).not.toHaveBeenCalled()
+    }
+  )
+
+  it("projects the saved frame from its previous size when no native overlay remains", async () => {
+    const position = { x: 500, y: 420, space: "desktop" }
+    settingsValue = desktopSettings({ enabled: false, size: 128, position })
+    setPetWindowSize.mockResolvedValueOnce({ x: 436, y: 292 })
+    const { rerender } = render(<PetMount />)
+    const next = desktopSettings({ enabled: false, size: 256, position })
+    settingsValue = next
+    rerender(<PetMount />)
+    await waitFor(() => expect(updatePetSettings).toHaveBeenCalled())
+    expect(setPetWindowSize).toHaveBeenCalledWith(352, 416, {
+      x: 500,
+      y: 420,
+      width: 224,
+      height: 288,
+    })
+    const patch = updatePetSettings.mock.calls.at(-1)![0]
+    expect(patch(next.petSettings).desktopPet.position).toEqual({
+      x: 436,
+      y: 292,
+      space: "desktop",
+    })
+    expect(openPetWindow).not.toHaveBeenCalled()
+  })
+
+  it("persists the native resized anchor without undoing newer placements", async () => {
+    const position = { x: 500, y: 420, space: "desktop" }
+    settingsValue = desktopSettings({ size: 128, position })
+    isPetWindowOpen.mockResolvedValue(true)
+    setPetWindowSize.mockResolvedValueOnce({ x: 436, y: 292 })
+    const { rerender } = render(<PetMount />)
+    const next = desktopSettings({ size: 256, position })
+    settingsValue = next
+    rerender(<PetMount />)
+    await waitFor(() => expect(updatePetSettings).toHaveBeenCalled())
+    const patch = updatePetSettings.mock.calls.at(-1)![0]
+    expect(patch(next.petSettings).desktopPet).toMatchObject({
+      size: 256,
+      position: { x: 436, y: 292, space: "desktop" },
+    })
+    const moved = desktopSettings({ size: 256, position: { ...position, y: 50 } }).petSettings
+    expect(patch(moved)).toBe(moved)
+    const reset = desktopSettings({ size: 256, position: null }).petSettings
+    expect(patch(reset)).toBe(reset)
   })
 
   it("applies the full-screen setting to an open figure live, never on first render", async () => {
@@ -616,8 +710,38 @@ describe("PetMount — desktop surfaces and window lifecycle", () => {
     expect(destroyPetWindow).not.toHaveBeenCalled()
   })
 
-  type NativeHandler = (state: { open: boolean; clickThrough: boolean }) => void
+  type NativeHandler = (state: { open: boolean; clickThrough: boolean | null }) => void
   type Updater = (latest: Record<string, unknown>) => Record<string, unknown>
+
+  it.each(["applied", "rejected", "absent", "unconfirmed"] as const)(
+    "remembers a tray recovery with native result %s while hidden",
+    async (applied) => {
+      settingsValue = desktopSettings({ enabled: false, clickThrough: true })
+      render(<PetMount />)
+      const handler = onPetClickThroughRecovery.mock.calls.at(-1)![0]
+      await act(async () => handler(applied))
+      const updater = updatePetSettings.mock.calls[0][0] as Updater
+      const latest = desktopSettings({ enabled: false, clickThrough: true }).petSettings
+      expect(updater(latest)).toEqual({
+        ...latest,
+        desktopPet: { ...latest.desktopPet, clickThrough: false },
+      })
+      expect(openPetWindow).not.toHaveBeenCalled()
+      expect(toastError).toHaveBeenCalledTimes(
+        applied === "rejected" || applied === "unconfirmed" ? 1 : 0
+      )
+    }
+  )
+
+  it("keeps click-through intent when the platform cannot confirm the applied flag", () => {
+    settingsValue = desktopSettings({ enabled: false, clickThrough: true })
+    render(<PetMount />)
+    const handler = onPetNativeStateChanged.mock.calls.at(-1)![0] as NativeHandler
+    handler({ open: true, clickThrough: null })
+    const updater = updatePetSettings.mock.calls[0][0] as Updater
+    const latest = desktopSettings({ enabled: false, clickThrough: true }).petSettings
+    expect(updater(latest)).toMatchObject({ desktopPet: { enabled: true, clickThrough: true } })
+  })
 
   it("syncs a native open/close and an open window's click-through", () => {
     settingsValue = desktopSettings({ enabled: false, clickThrough: false })

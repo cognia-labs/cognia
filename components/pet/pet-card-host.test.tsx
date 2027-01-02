@@ -118,11 +118,13 @@ jest.mock("@/lib/pet/conversation", () => ({
 jest.mock("@/lib/pet/open-conversation", () => ({ requestPetConversation: jest.fn() }))
 jest.mock("@/lib/pet/settings-panes", () => ({ requestPetSettings: jest.fn() }))
 jest.mock("@/lib/pet/card/window", () => ({
+  takePetCardMessageTarget: jest.fn(() => "m"),
   patchPetCardSettings: jest.fn(async () => undefined),
   petCardShortcutOfferPending: jest.fn(() => true),
 }))
 jest.mock("@/lib/tauri/overlay-windows", () => ({ showMainWindow: jest.fn(async () => true) }))
 jest.mock("@/lib/companion/desktop-message-source", () => ({
+  locateTranscriptMessage: jest.fn(async () => ({ found: true, revision: 3 })),
   readTranscriptTimeline: jest.fn(),
   readTranscriptTurnMessages: jest.fn(),
 }))
@@ -319,6 +321,11 @@ describe("livePetCardServiceDeps", () => {
       revision: 2,
     })
     expect(readTranscriptTimeline).toHaveBeenCalledWith({ sessionId: "c1" })
+    expect(live.takeMessageTarget("c1")).toBe("m")
+    await expect(live.locateMessage({ sessionId: "c1", messageId: "m" })).resolves.toEqual({
+      found: true,
+      revision: 3,
+    })
   })
 
   it("serves only media the conversation references", async () => {

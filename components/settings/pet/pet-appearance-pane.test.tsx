@@ -1,7 +1,11 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react"
 import { generateBones } from "@/lib/pet/bones/generate"
-import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
+import type {
+  PetAssetDiagnostic,
+  PetSettings,
+  PetSkinSelection,
+} from "@cognia/plugin-contract/types/pet/index"
 
 let mockPet: PetSettings = { enabled: true, motion: "auto", skinId: "svg" }
 jest.mock("@/lib/pet/settings", () => ({
@@ -21,18 +25,30 @@ jest.mock("@/lib/pet/settings-sync", () => ({
   },
 }))
 const bones = generateBones("install-1")
-let mockLook: { bones: typeof bones } | null = { bones }
-jest.mock("@/hooks/pet/use-pet-look", () => ({ usePetLook: () => ({ look: mockLook }) }))
-let mockModel = { modelId: undefined as string | undefined, row: undefined, coreReady: true }
-jest.mock("@/hooks/pet/use-active-live2d-model", () => ({ useActiveLive2dModel: () => mockModel }))
-jest.mock("@/hooks/pet/use-active-sprite-pack", () => ({
-  useActiveSpritePack: () => ({ row: undefined }),
+let mockLook: { bones: typeof bones; selection: PetSkinSelection } | null = {
+  bones,
+  selection: { skinId: "svg" },
+}
+let overridden = false
+let diagnostics: PetAssetDiagnostic[] = []
+let requested: PetSkinSelection | undefined
+jest.mock("@/hooks/pet/use-pet-look", () => ({
+  usePetLook: () => ({
+    look: mockLook,
+    overridden,
+    diagnostics,
+    requestedSkinId: requested?.skinId ?? mockPet.skinId,
+    preferred: requested ?? mockLook?.selection ?? { skinId: "svg" },
+  }),
 }))
 const runtime = {
   subscribe: () => () => {},
   snapshotRevision: () => 0,
   assetDiagnostic: jest.fn((): unknown => undefined),
-  retryAsset: jest.fn(),
+  overlayDiagnostic: jest.fn((): unknown => undefined),
+  retryAssetEverywhere: jest.fn(),
+  hasRenderedAsset: jest.fn(() => true),
+  hasOverlayRenderedAsset: jest.fn(() => false),
 }
 jest.mock("@/lib/pet/skin-runtime", () => ({ getPetSkinRuntime: () => runtime }))
 const rendered = jest.fn()
@@ -67,13 +83,16 @@ import { PetAppearancePane } from "./pet-appearance-pane"
 
 beforeEach(() => {
   mockPet = { enabled: true, motion: "auto", skinId: "svg" }
-  mockLook = { bones }
-  mockModel = { modelId: undefined, row: undefined, coreReady: true }
+  mockLook = { bones, selection: { skinId: "svg" } }
+  overridden = false
+  requested = undefined
+  diagnostics = []
   writes.length = 0
   rendered.mockClear()
   status.mockClear()
   runtime.assetDiagnostic.mockReset().mockReturnValue(undefined)
-  runtime.retryAsset.mockReset()
+  runtime.overlayDiagnostic.mockReset().mockReturnValue(undefined)
+  runtime.retryAssetEverywhere.mockReset()
 })
 
 describe("PetAppearancePane", () => {
@@ -83,6 +102,9 @@ describe("PetAppearancePane", () => {
       expect.objectContaining({ bones, selection: { skinId: "svg" }, state: "idle" })
     )
     expect(screen.getByTestId("stub-binding-editor")).toBeInTheDocument()
+    const pane = screen.getByTestId("pet-appearance-pane")
+    expect(pane.parentElement).toHaveClass("@container/pet-appearance")
+    expect(pane).toHaveClass("@4xl/pet-appearance:grid-cols-[minmax(0,1fr)_19rem]")
     expect(screen.queryByTestId("stub-live2d-look")).toBeNull()
   })
 
@@ -107,7 +129,8 @@ describe("PetAppearancePane", () => {
 
   it("surfaces a runtime asset failure with a retry", () => {
     mockPet = { enabled: true, motion: "auto", skinId: "live2d", activeLive2dModelId: "m1" }
-    mockModel = { modelId: "m1", row: undefined, coreReady: true }
+    requested = { skinId: "live2d", modelId: "m1" }
+    mockLook = { bones, selection: requested }
     const failure = { code: "renderFailed", severity: "error", recoverable: true }
     runtime.assetDiagnostic.mockReturnValue(failure)
     render(<PetAppearancePane />)
@@ -117,7 +140,7 @@ describe("PetAppearancePane", () => {
     }
     expect(props.diagnostics).toContainEqual(failure)
     props.onRetry?.()
-    expect(runtime.retryAsset).toHaveBeenCalledWith("live2d:m1")
+    expect(runtime.retryAssetEverywhere).toHaveBeenCalledWith("live2d:m1")
   })
 
   it("says the skin files travel with a full backup, and links to it", () => {
@@ -136,4 +159,54 @@ describe("PetAppearancePane", () => {
       screen.getByText("The preview appears once your account has loaded.")
     ).toBeInTheDocument()
   })
+})
+
+it.each([
+  ["sprite-v2", { skinId: "svg" }],
+  ["svg", { skinId: "sprite-v2", packId: "nia" }],
+] as const)(
+  "uses the character override instead of the global %s and respects reduced motion",
+  (skinId, selection) => {
+    mockPet = { enabled: true, motion: "reduced", skinId, activeSpritePackId: "nia" }
+    overridden = true
+    requested = selection
+    mockLook = { bones, selection }
+    render(<PetAppearancePane />)
+    expect(rendered).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        selection,
+        skinId: selection.skinId,
+        reducedMotion: true,
+      })
+    )
+    expect(screen.getByText(/using this character/i)).toBeVisible()
+  }
+)
+
+it("reports a desktop fallback separately from a working preview and retries both windows", () => {
+  requested = { skinId: "media", packId: "mp_ocean" }
+  mockLook = { bones, selection: requested }
+  runtime.overlayDiagnostic.mockReturnValue({
+    code: "renderFailed",
+    severity: "error",
+    recoverable: true,
+  })
+  render(<PetAppearancePane />)
+  const props = status.mock.calls.at(-1)?.[0]
+  expect(props).toMatchObject({
+    requestedSkinId: "media",
+    effectiveSkinId: "media",
+    previewSkinId: "media",
+    overlaySkinId: "svg",
+  })
+  props.onRetry()
+  expect(runtime.retryAssetEverywhere).toHaveBeenCalledWith("media:mp_ocean")
+})
+
+it("allows a failed core probe to retry before a canvas has mounted", () => {
+  requested = { skinId: "live2d", modelId: "model" }
+  diagnostics = [{ code: "runtimeUnavailable", severity: "error", recoverable: true }]
+  render(<PetAppearancePane />)
+  status.mock.calls.at(-1)?.[0].onRetry()
+  expect(runtime.retryAssetEverywhere).toHaveBeenCalledWith("live2d:model")
 })

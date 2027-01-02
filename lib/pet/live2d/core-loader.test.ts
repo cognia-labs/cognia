@@ -46,6 +46,22 @@ describe("ensureCubismCore", () => {
     expect(ready).toBe(false)
   })
 
+  it.each(["rejected", "absent"])("retries a %s Core load on the next request", async (failure) => {
+    let present = false
+    const injectScript = jest
+      .fn(async () => {
+        present = true
+      })
+      .mockImplementationOnce(async () => {
+        if (failure === "rejected") throw new Error("script error")
+      })
+    const deps = { injectScript, getCore: () => present }
+    expect(await ensureCubismCore(deps)).toBe(false)
+    const pending = ensureCubismCore(deps)
+    expect(await pending).toBe(true)
+    expect(injectScript).toHaveBeenCalledTimes(2)
+  })
+
   it("caches the in-flight promise so concurrent callers share one injection", async () => {
     let present = false
     const inject = jest.fn(async () => {

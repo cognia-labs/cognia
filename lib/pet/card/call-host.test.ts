@@ -10,6 +10,7 @@ const deps = {
 const host = () => ({
   prepare: jest.fn(async () => ({ candidates: [] })),
   save: jest.fn(async () => undefined),
+  decideHandOver: jest.fn(async () => ({ calls: [] })),
   drop: jest.fn(),
 })
 
@@ -21,6 +22,9 @@ it("loads the call host with the first call, once", async () => {
   expect(load).not.toHaveBeenCalled()
   await calls.prepare("c1", { sessionId: "s1" })
   await calls.save("c1", { turns: [], tools: [] })
+  const request = { conversation: "User: hi", done: [] }
+  await expect(calls.decideHandOver("c1", request)).resolves.toEqual({ calls: [] })
+  expect(live.decideHandOver).toHaveBeenCalledWith("c1", request)
   expect(load.mock.calls).toEqual([[deps]])
   expect(live.prepare).toHaveBeenCalledWith("c1", { sessionId: "s1" })
   calls.drop()

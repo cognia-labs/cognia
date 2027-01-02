@@ -16,26 +16,51 @@ export const mediaPathSchema = z
       !path.includes("\0") &&
       !path.split("/").some((part) => part === ".." || part === "." || !part)
   )
+const ratio = z.number().min(0).max(1)
+const region = z
+  .tuple([ratio, ratio, ratio, ratio])
+  .refine(([x, y, right, bottom]) => x < right && y < bottom)
+export const hitRegionsSchema = z.object({
+  head: region.optional(),
+  belly: region.optional(),
+  tail: region.optional(),
+})
+const interval = z.number().int().min(250).max(3600000)
+const intervalRange = z.tuple([interval, interval]).refine(([min, max]) => min <= max)
 const clipBase = { loop: z.boolean(), noMirror: z.boolean().optional() }
-export const mediaClipSchema = z.discriminatedUnion("kind", [
-  z.object({ ...clipBase, kind: z.literal("video"), file: mediaPathSchema }),
-  z.object({
-    ...clipBase,
-    kind: z.literal("frames"),
-    frames: z.array(mediaPathSchema).min(1).max(MAX_MEDIA_FRAMES),
-    frameMs: z.number().min(16).max(2000),
-  }),
-  z.object({
-    ...clipBase,
-    kind: z.literal("atlas"),
-    file: mediaPathSchema,
-    frameWidth: z.number().int().min(1).max(1024),
-    frameHeight: z.number().int().min(1).max(1024),
-    columns: z.number().int().min(1).max(32),
-    frameCount: z.number().int().min(1).max(360),
-    frameMs: z.number().min(16).max(2000),
-  }),
-])
+const timedClip = {
+  ...clipBase,
+  stillFrame: z.number().int().nonnegative().optional(),
+  frameDurationsMs: z.array(z.number().min(16).max(60000)).max(MAX_MEDIA_FRAMES).optional(),
+}
+export const mediaClipSchema = z
+  .discriminatedUnion("kind", [
+    z.object({ ...clipBase, kind: z.literal("video"), file: mediaPathSchema }),
+    z.object({
+      ...timedClip,
+      kind: z.literal("frames"),
+      frames: z.array(mediaPathSchema).min(1).max(MAX_MEDIA_FRAMES),
+      frameMs: z.number().min(16).max(2000),
+    }),
+    z.object({
+      ...timedClip,
+      kind: z.literal("atlas"),
+      file: mediaPathSchema,
+      frameWidth: z.number().int().min(1).max(1024),
+      frameHeight: z.number().int().min(1).max(1024),
+      columns: z.number().int().min(1).max(32),
+      frameCount: z.number().int().min(1).max(360),
+      frameMs: z.number().min(16).max(2000),
+    }),
+  ])
+  .refine((clip) => {
+    if (clip.kind === "video") return true
+    const count = clip.kind === "frames" ? clip.frames.length : clip.frameCount
+    return (
+      (clip.stillFrame ?? 0) < count &&
+      (!clip.frameDurationsMs || clip.frameDurationsMs.length === count)
+    )
+  }, "Timing must match the frame count")
 export const mediaManifestSchema = z
   .object({
     version: z.literal(1),
@@ -47,9 +72,21 @@ export const mediaManifestSchema = z
       .record(z.string().min(1).max(256), mediaClipSchema)
       .refine((clips) => Object.keys(clips).length > 0 && Object.keys(clips).length <= 256),
     states: z.record(z.string().max(64), z.array(z.string().max(256)).min(1).max(256)),
+    hitZones: hitRegionsSchema.optional(),
+    interactionCooldownMs: z.number().int().min(0).max(60000).optional(),
+    idleMicroIntervalsMs: z
+      .object({
+        normal: intervalRange,
+        quiet: intervalRange.optional(),
+        lively: intervalRange.optional(),
+      })
+      .optional(),
+    ambientWeights: z.array(z.number().min(0).max(1000000)).max(256).optional(),
     ambient: z.array(z.string().max(256)).max(256).default([]),
   })
   .superRefine((value, ctx) => {
+    if (value.ambientWeights && value.ambientWeights.length !== value.ambient.length)
+      ctx.addIssue({ code: "custom", message: "Expected a weight per ambient animation" })
     if (!value.states.idle?.length)
       ctx.addIssue({ code: "custom", message: "Missing idle animation" })
     for (const id of [...Object.values(value.states).flat(), ...value.ambient])

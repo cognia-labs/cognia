@@ -17,18 +17,52 @@ jest.mock("@/components/settings/pet/pet-media-pack-manager", () => ({
 let niaVerified = false
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => niaVerified }))
 jest.mock("@/lib/db/pet-sprite-packs", () => ({ getPetSpritePack: jest.fn() }))
-jest.mock("@/lib/pet/sprite-v2/install", () => ({ installNia: jest.fn() }))
-import { installNia } from "@/lib/pet/sprite-v2/install"
+jest.mock("@/lib/pet/sprite-v2/install", () => ({ installCatalogSprite: jest.fn() }))
+import { installCatalogSprite } from "@/lib/pet/sprite-v2/install"
 import { PetAppearanceControls } from "./pet-appearance-controls"
 import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 beforeEach(() => {
   coreAvailable = true
   niaVerified = false
-  jest.mocked(installNia).mockReset()
+  jest.mocked(installCatalogSprite).mockReset()
 })
 
 describe("PetAppearanceControls", () => {
+  it("plays only the authored atlas cells for Luma's working and reading samples", () => {
+    render(
+      <PetAppearanceControls
+        pet={{ ...DEFAULT_PET_SETTINGS, activeSpritePackId: "cognia-luma", motion: "full" }}
+        patch={jest.fn()}
+      />
+    )
+    const preview = screen.getByRole("button", { name: "Preview Luma" })
+    const scene = () => preview.querySelector<HTMLElement>("[data-pose]")!
+    const frames = () => scene().style.getPropertyValue("--frames")
+    fireEvent.click(preview)
+    fireEvent.click(preview)
+    expect(scene()).toHaveAttribute("data-pose", "work")
+    expect(scene().style.getPropertyValue("--cycle")).toBe("1285ms")
+    expect(frames()).toContain("0.25")
+    expect(frames()).not.toContain("0.5 ")
+    fireEvent.click(preview)
+    expect(scene()).toHaveAttribute("data-pose", "read")
+    expect(scene().style.getPropertyValue("--cycle")).toBe("3190ms")
+    expect(frames()).toMatch(/,\s*0 [^,]+100%\)$/)
+    fireEvent.click(preview)
+    expect(scene().style.getPropertyValue("--still-frame")).toBe("-75%")
+  })
+  it("shows an obsolete saved skin by name and the actual vector fallback", () => {
+    render(
+      <PetAppearanceControls
+        pet={{ ...DEFAULT_PET_SETTINGS, skinId: "retired" as PetSettings["skinId"] }}
+        patch={jest.fn()}
+      />
+    )
+    const status = screen.getByTestId("pet-effective-skin")
+    expect(status).toHaveTextContent(/retired.*effective skin:\s*vector mascot/i)
+    expect(status).not.toHaveTextContent("skin.options.")
+  })
   it("keeps the illustrated scene in sync across a full preview cycle without installing", () => {
     const patch = jest.fn()
     render(
@@ -42,19 +76,19 @@ describe("PetAppearanceControls", () => {
       fireEvent.click(preview)
     }
     expect(patch).not.toHaveBeenCalled()
-    expect(installNia).not.toHaveBeenCalled()
+    expect(installCatalogSprite).not.toHaveBeenCalled()
   })
 
   it("lets the user try Nia without replacing their current skin until installation succeeds", async () => {
     const patch = jest.fn()
     jest
-      .mocked(installNia)
+      .mocked(installCatalogSprite)
       .mockRejectedValueOnce(new Error("unavailable"))
       .mockResolvedValueOnce({ id: "cognia-nia" } as never)
     const { rerender } = render(<PetAppearanceControls pet={DEFAULT_PET_SETTINGS} patch={patch} />)
     fireEvent.click(screen.getByRole("button", { name: "Preview Nia" }))
     expect(patch).not.toHaveBeenCalled()
-    expect(installNia).not.toHaveBeenCalled()
+    expect(installCatalogSprite).not.toHaveBeenCalled()
     const use = screen.getByRole("button", { name: "Use Nia" })
     fireEvent.click(use)
     expect(use).toBeDisabled()
@@ -78,10 +112,23 @@ describe("PetAppearanceControls", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
+  it("selects any bundled profile without writing during preview", async () => {
+    const patch = jest.fn()
+    jest.mocked(installCatalogSprite).mockResolvedValueOnce({ id: "cognia-luma" } as never)
+    render(<PetAppearanceControls pet={DEFAULT_PET_SETTINGS} patch={patch} />)
+    fireEvent.click(screen.getByText("Luma"))
+    fireEvent.click(screen.getByRole("button", { name: "Preview Luma" }))
+    expect(patch).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Use Luma" }))
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith({ skinId: "sprite-v2", activeSpritePackId: "cognia-luma" })
+    )
+  })
+
   it("does not label unrelated or missing same-id artwork as Nia", async () => {
     const patch = jest.fn()
     jest
-      .mocked(installNia)
+      .mocked(installCatalogSprite)
       .mockRejectedValueOnce(Object.assign(new Error("collision"), { code: "already-installed" }))
     render(
       <PetAppearanceControls
@@ -97,7 +144,7 @@ describe("PetAppearanceControls", () => {
   it("does not replace a newer choice when installation finishes late", async () => {
     const patch = jest.fn()
     let finish!: () => void
-    jest.mocked(installNia).mockReturnValueOnce(
+    jest.mocked(installCatalogSprite).mockReturnValueOnce(
       new Promise((resolve) => {
         finish = () => resolve({ id: "cognia-nia" } as never)
       })
@@ -232,4 +279,13 @@ describe("PetAppearanceControls", () => {
     const status = screen.getByTestId("pet-effective-skin")
     expect(status).toHaveTextContent(/effective skin:\s*vector mascot/i)
   })
+})
+
+it("keeps Nia available for selection if saving the default fails", async () => {
+  jest.mocked(installCatalogSprite).mockResolvedValueOnce({ id: "cognia-nia" } as never)
+  const patch = jest.fn().mockRejectedValue(new Error("quota"))
+  render(<PetAppearanceControls pet={DEFAULT_PET_SETTINGS} patch={patch} />)
+  fireEvent.click(screen.getByRole("button", { name: "Use Nia" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Nia is installed/i)
+  expect(screen.getByRole("button", { name: "Use Nia" })).toBeEnabled()
 })

@@ -1,4 +1,4 @@
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import { useLive2dMotion, type Live2dModelLike } from "./use-live2d-motion"
 import type { Live2dCapabilities } from "@/lib/pet/live2d/types"
 import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
@@ -34,17 +34,26 @@ const caps: Live2dCapabilities = {
 }
 
 interface Args {
+  previewStateOnce?: boolean
+  previewClip?: string
+  figureMode?: "held" | "falling" | "walking"
+  figureGroup?: string
   model: Live2dModelLike | null
   state: PetVisualState
   oneShot: PetOneShot | null
   caps: Live2dCapabilities
   reducedMotion: boolean
   overrides?: import("@cognia/plugin-contract/types/pet/index").Live2dMotionOverrides
+  onActionEnd?: () => void
+  onPlaybackChange?: (
+    playback: import("@cognia/plugin-contract/types/pet/index").PetPlaybackInfo
+  ) => void
 }
 
 function setup(initial: Args) {
   return renderHook(
-    (p: Args) => useLive2dMotion(p.model, p.state, p.oneShot, p.caps, p.reducedMotion, p.overrides),
+    (p: Args) =>
+      useLive2dMotion(p.model, p.state, p.oneShot, p.caps, p.reducedMotion, p.overrides, p),
     {
       initialProps: initial,
     }
@@ -52,6 +61,258 @@ function setup(initial: Args) {
 }
 
 describe("useLive2dMotion", () => {
+  it("lets a forced preview restart a group already playing as a semantic state", () => {
+    const { model, stopAllMotions } = makeModel()
+    Object.assign(model.internalModel!.motionManager!, { state: { currentGroup: "TapBody" } })
+    setup({
+      model,
+      state: "happy",
+      oneShot: "wave",
+      previewClip: "TapBody",
+      caps,
+      reducedMotion: false,
+    })
+    expect(stopAllMotions).toHaveBeenCalledTimes(1)
+    expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 3, { loop: false })
+    expect(stopAllMotions.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(model.motion).mock.invocationCallOrder[0]
+    )
+  })
+
+  it("plays an explicit resting-state trial once with its authored motion index", async () => {
+    const { model, finishMotion } = makeModel()
+    const end = jest.fn()
+    jest.mocked(model.motion).mockResolvedValue(true)
+    setup({
+      model,
+      caps,
+      state: "error",
+      oneShot: null,
+      reducedMotion: false,
+      overrides: { error: { motionGroup: "TapBody", motionIndex: 2 } },
+      previewStateOnce: true,
+      onActionEnd: end,
+    })
+    expect(model.motion).toHaveBeenCalledWith("TapBody", 2, 3, { loop: false })
+    await Promise.resolve()
+    finishMotion()
+    await Promise.resolve()
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(model.motion).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps an expression-only gesture visible after its actual expression loads", async () => {
+    jest.useFakeTimers()
+    try {
+      const { model } = makeModel()
+      const end = jest.fn(),
+        onPlaybackChange = jest.fn()
+      let ready!: (ok: boolean) => void
+      jest.mocked(model.expression).mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          ready = resolve
+        })
+      )
+      const args: Args = {
+        model,
+        caps: { motionGroups: ["Idle"], expressionIds: ["heart"] },
+        state: "idle",
+        oneShot: "love",
+        reducedMotion: false,
+        onActionEnd: end,
+        onPlaybackChange,
+      }
+      const view = setup(args)
+      jest.advanceTimersByTime(3000)
+      expect(end).not.toHaveBeenCalled()
+      ready(true)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(onPlaybackChange).toHaveBeenCalledWith(
+        expect.objectContaining({ clip: "heart", substitute: false, durationMs: 1000 })
+      )
+      jest.advanceTimersByTime(999)
+      expect(end).not.toHaveBeenCalled()
+      jest.advanceTimersByTime(1)
+      expect(end).toHaveBeenCalledTimes(1)
+      jest.mocked(model.expression).mockReturnValueOnce(Promise.resolve(true))
+      view.rerender({ ...args, onActionEnd: jest.fn() })
+      await jest.advanceTimersByTimeAsync(0)
+      expect(jest.getTimerCount()).toBe(1)
+      view.unmount()
+      expect(jest.getTimerCount()).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("reports a failed expression as an idle substitute without holding it", async () => {
+    const { model } = makeModel()
+    const end = jest.fn(),
+      report = jest.fn()
+    jest.mocked(model.expression).mockReturnValueOnce(Promise.resolve(false))
+    setup({
+      model,
+      caps: { motionGroups: [], expressionIds: ["heart"] },
+      state: "idle",
+      oneShot: "love",
+      reducedMotion: false,
+      onActionEnd: end,
+      onPlaybackChange: report,
+    })
+    await act(async () => {})
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clip: "idle", substitute: true })
+    )
+  })
+
+  it("ends a missing walk once and marks a static pose as a substitute", () => {
+    const { model } = makeModel()
+    const onActionEnd = jest.fn()
+    const onPlaybackChange = jest.fn()
+    const initial: Args = {
+      model,
+      state: "waiting",
+      oneShot: null,
+      caps,
+      reducedMotion: true,
+      figureMode: "walking",
+      onActionEnd,
+      onPlaybackChange,
+    }
+    const view = setup(initial)
+    expect(onPlaybackChange).toHaveBeenCalledWith({
+      clip: "waiting",
+      clipKind: "pose",
+      stillFrame: 0,
+      substitute: true,
+    })
+    expect(onActionEnd).toHaveBeenCalledTimes(1)
+    view.rerender({ ...initial, figureMode: "held" })
+    expect(onActionEnd).toHaveBeenCalledTimes(1)
+    expect(model.motion).not.toHaveBeenCalled()
+  })
+
+  it("auditions only an available group, exactly once, and qualifies idle substitutes", async () => {
+    const { model, finishMotion } = makeModel()
+    const onPlaybackChange = jest.fn(),
+      onActionEnd = jest.fn()
+    jest.mocked(model.motion).mockResolvedValue(true)
+    const initial: Args = {
+      model,
+      state: "waiting",
+      oneShot: null,
+      caps,
+      reducedMotion: false,
+      onActionEnd,
+      onPlaybackChange,
+    }
+    const view = setup(initial)
+    await Promise.resolve()
+    expect(onPlaybackChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clip: "Idle", substitute: true })
+    )
+    view.rerender({ ...initial, previewClip: "TapBody" })
+    await Promise.resolve()
+    expect(model.motion).toHaveBeenLastCalledWith("TapBody", 0, 3, { loop: false })
+    expect(onPlaybackChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clip: "TapBody", substitute: false })
+    )
+    finishMotion()
+    finishMotion()
+    expect(onActionEnd).toHaveBeenCalledTimes(1)
+    view.rerender({ ...initial, previewClip: "not-present" })
+    expect(model.motion).toHaveBeenCalledTimes(2)
+    expect(onActionEnd).toHaveBeenCalledTimes(2)
+    expect(onPlaybackChange).toHaveBeenLastCalledWith(expect.objectContaining({ substitute: true }))
+  })
+
+  it("waits for the started motion's finish and plays consecutive matching requests", async () => {
+    const { model, finishMotion } = makeModel()
+    const onPlaybackChange = jest.fn()
+    const first = jest.fn(),
+      second = jest.fn()
+    Object.assign(model.internalModel!.motionManager!, {
+      motionGroups: { TapBody: [{ getDuration: () => 3.55 }] },
+    })
+    jest.mocked(model.motion).mockResolvedValue(true)
+    const initial: Args = {
+      model,
+      state: "idle",
+      oneShot: "petted",
+      caps,
+      reducedMotion: false,
+      onPlaybackChange,
+      onActionEnd: first,
+    }
+    const view = setup(initial)
+    finishMotion()
+    expect(first).not.toHaveBeenCalled()
+    await Promise.resolve()
+    expect(onPlaybackChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clip: "TapBody", durationMs: 3550 })
+    )
+    finishMotion()
+    finishMotion()
+    expect(first).toHaveBeenCalledTimes(1)
+    view.rerender({ ...initial, onActionEnd: second })
+    await Promise.resolve()
+    finishMotion()
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(model.motion).toHaveBeenCalledTimes(2)
+  })
+
+  it("finishes unsupported, rejected and failed requests without waiting for an idle motion", async () => {
+    const { model, finishMotion } = makeModel()
+    const complete = jest.fn(),
+      onPlaybackChange = jest.fn()
+    const initial: Args = {
+      model,
+      state: "idle",
+      oneShot: "petted",
+      caps,
+      reducedMotion: false,
+      onActionEnd: complete,
+      onPlaybackChange,
+    }
+    const view = setup({ ...initial, caps: { motionGroups: ["Idle"], expressionIds: [] } })
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(onPlaybackChange).toHaveBeenLastCalledWith(expect.objectContaining({ substitute: true }))
+    jest.mocked(model.motion).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("load"))
+    view.rerender(initial)
+    await Promise.resolve()
+    expect(complete).toHaveBeenCalledTimes(2)
+    view.rerender({ ...initial, oneShot: "happy" })
+    await Promise.resolve()
+    finishMotion()
+    expect(complete).toHaveBeenCalledTimes(3)
+  })
+
+  it("stops an interrupted force motion and cancels its late callback", async () => {
+    const { model, stopAllMotions, finishMotion } = makeModel()
+    const complete = jest.fn()
+    let settle!: (started: boolean) => void
+    jest.mocked(model.motion).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    const view = setup({
+      model,
+      state: "idle",
+      oneShot: "petted",
+      caps,
+      reducedMotion: false,
+      onActionEnd: complete,
+    })
+    view.rerender({ model, state: "waiting", oneShot: null, caps, reducedMotion: false })
+    expect(stopAllMotions).toHaveBeenCalledTimes(1)
+    settle(false)
+    await Promise.resolve()
+    finishMotion()
+    expect(complete).not.toHaveBeenCalled()
+  })
+
   it("clears the previous expression when saved overrides reset to engine defaults", () => {
     const { model } = makeModel()
     const resetExpression = jest.fn()
@@ -95,6 +356,19 @@ describe("useLive2dMotion", () => {
     expect(model.motion).toHaveBeenCalledWith("Tap", 0, 2)
   })
 
+  it("releases a looping semantic motion before requesting a lower-priority resting state", () => {
+    const { model, stopAllMotions } = makeModel()
+    const initial: Args = { model, state: "happy", oneShot: null, caps, reducedMotion: false }
+    const view = setup(initial)
+    expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 2)
+    view.rerender({ ...initial, state: "idle" })
+    expect(stopAllMotions).toHaveBeenCalledTimes(1)
+    expect(model.motion).toHaveBeenLastCalledWith("Idle", 0, 1)
+    expect(stopAllMotions.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(model.motion).mock.invocationCallOrder[1]
+    )
+  })
+
   it("does not re-apply the resting motion when state is unchanged", () => {
     const { model } = makeModel()
     const view = setup({ model, state: "idle", oneShot: null, caps, reducedMotion: false })
@@ -103,15 +377,31 @@ describe("useLive2dMotion", () => {
     expect(model.motion).not.toHaveBeenCalled()
   })
 
-  it("replays a non-Idle resting plan when its motion finishes (loop)", () => {
+  it("replays a non-Idle resting plan after Cubism releases the finished reservation", async () => {
     const { model, finishMotion } = makeModel()
     const view = setup({ model, state: "idle", oneShot: null, caps, reducedMotion: false })
     view.rerender({ model, state: "greeting", oneShot: null, caps, reducedMotion: false })
+    await Promise.resolve()
     ;(model.motion as jest.Mock).mockClear()
     finishMotion()
+    expect(model.motion).not.toHaveBeenCalled()
+    await Promise.resolve()
     // greeting mapped to the Tap group → re-fires on finish so the persistent
     // state keeps animating instead of degrading to Idle after one play.
     expect(model.motion).toHaveBeenCalledWith("Tap", 0, 2)
+  })
+
+  it("drops a pending replay when the user starts a different group", async () => {
+    const { model, finishMotion } = makeModel()
+    const initial: Args = { model, state: "greeting", oneShot: null, caps, reducedMotion: false }
+    const view = setup(initial)
+    await Promise.resolve()
+    jest.mocked(model.motion).mockClear()
+    finishMotion()
+    view.rerender({ ...initial, oneShot: "petted" })
+    await Promise.resolve()
+    expect(model.motion).toHaveBeenCalledTimes(1)
+    expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 3, { loop: false })
   })
 
   it("hands Idle-group plans to the engine's own idle loop (no replay)", () => {
@@ -144,7 +434,7 @@ describe("useLive2dMotion", () => {
     const view = setup({ model, state: "idle", oneShot: null, caps, reducedMotion: false })
     ;(model.motion as jest.Mock).mockClear()
     view.rerender({ model, state: "idle", oneShot: "petted", caps, reducedMotion: false })
-    expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 3)
+    expect(model.motion).toHaveBeenCalledWith("TapBody", 0, 3, { loop: false })
     ;(model.motion as jest.Mock).mockClear()
     // Same shot still active on the next render → must NOT replay.
     view.rerender({ model, state: "idle", oneShot: "petted", caps, reducedMotion: false })
@@ -253,7 +543,7 @@ describe("useLive2dMotion", () => {
         reducedMotion: false,
         overrides,
       })
-      expect(model.motion).toHaveBeenCalledWith("Special", 1, 3)
+      expect(model.motion).toHaveBeenCalledWith("Special", 1, 3, { loop: false })
     })
 
     it("draws a random in-range index when the override leaves it unset", () => {

@@ -1,8 +1,133 @@
 /** @jest-environment jsdom */
 
-import { getPetSkinRuntime, PetSkinRuntime, resetPetSkinRuntimeForTests } from "./skin-runtime"
+import {
+  petAssetBlob,
+  getPetSkinRuntime,
+  PetSkinRuntime,
+  resetPetSkinRuntimeForTests,
+} from "./skin-runtime"
 
 describe("PetSkinRuntime", () => {
+  it("preserves immutable blobs and only projects file data for transport", () => {
+    const blob = new Blob(["abc"], { type: "image/webp" })
+    expect(petAssetBlob(blob)).toBe(blob)
+    const result = petAssetBlob(new File([blob], "puppy.webp", { type: blob.type }))
+    expect(result).not.toBeInstanceOf(File)
+    expect(result).toMatchObject({ size: blob.size, type: blob.type })
+  })
+  it("publishes independent local and overlay results only after a first frame", () => {
+    const runtime = new PetSkinRuntime()
+    const key = "live2d:m1"
+    const update = jest.fn()
+    runtime.subscribe(update)
+    runtime.markAssetLoaded(key)
+    expect(runtime.hasRenderedAsset(key)).toBe(false)
+    expect(runtime.hasOverlayRenderedAsset(key)).toBe(false)
+    runtime.markAssetRendered(key)
+    runtime.markAssetRendered(key)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(runtime.hasRenderedAsset(key)).toBe(true)
+    expect(runtime.hasOverlayRenderedAsset(key)).toBe(false)
+    runtime.acceptOverlayOutcome(key, "rendered")
+    runtime.acceptOverlayOutcome(key, "rendered")
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(runtime.hasOverlayRenderedAsset(key)).toBe(true)
+    runtime.acceptOverlayOutcome(key, "runtimeUnavailable")
+    expect(runtime.hasOverlayRenderedAsset(key)).toBe(false)
+    expect(runtime.hasRenderedAsset(key)).toBe(true)
+    runtime.retryAssetEverywhere(key)
+    expect(runtime.hasRenderedAsset(key)).toBe(false)
+    expect(runtime.overlayDiagnostic(key)?.code).toBe("runtimeUnavailable")
+    runtime.acceptOverlayOutcome(key, "rendered")
+    expect(runtime.overlayDiagnostic(key)).toBeUndefined()
+    runtime.replaceAsset(key)
+    expect(runtime.hasOverlayRenderedAsset(key)).toBe(false)
+    runtime.markAssetRendered(key)
+    runtime.recordContextLoss(key)
+    expect(runtime.hasRenderedAsset(key)).toBe(false)
+  })
+
+  it("withdraws active frame and failure results when a WebView closes", () => {
+    const runtime = new PetSkinRuntime()
+    const notify = jest.fn()
+    runtime.onAssetOutcome(notify)
+    runtime.markAssetRendered("sprite-v2:cloud")
+    runtime.recordAssetFailure("live2d:m1", "engineFailed")
+    runtime.destroy()
+    expect(notify).toHaveBeenCalledWith("sprite-v2:cloud", "released")
+    expect(notify).toHaveBeenCalledWith("live2d:m1", "released")
+  })
+
+  it("attempts a thumbnail once per asset without publishing a failed capture", () => {
+    const runtime = new PetSkinRuntime()
+    const key = "media:mp_demo"
+    runtime.acquireLease("desktop", "interactive")
+    const preview = runtime.acquireLease("preview", "thumbnail", key)
+    const capture = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("encode")
+      })
+      .mockReturnValue("data:image/png;base64,frame")
+    runtime.captureSnapshotOnce(key, capture)
+    runtime.captureSnapshotOnce(key, capture)
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(preview.mode()).toBe("placeholder")
+    expect(runtime.hasSnapshot(key)).toBe(false)
+    runtime.replaceAsset(key)
+    runtime.captureSnapshotOnce(key, capture)
+    expect(preview.mode()).toBe("snapshot")
+    expect(preview.snapshot()).toBe("data:image/png;base64,frame")
+  })
+
+  it("drops cached snapshots when the same media id gets new bytes", () => {
+    const runtime = new PetSkinRuntime()
+    const key = "media:mp_demo"
+    expect(runtime.hasSnapshot(key)).toBe(false)
+    runtime.publishSnapshot(key, "data:image/png;base64,abc")
+    expect(runtime.hasSnapshot(key)).toBe(true)
+    runtime.replaceAsset(key)
+    expect(runtime.hasSnapshot(key)).toBe(false)
+  })
+
+  it("discards a successful stale load after replacing the same asset id", async () => {
+    const runtime = new PetSkinRuntime()
+    const key = "sprite-v2:cloud"
+    let settle!: (value: string) => void
+    const first = runtime.loadAsset(
+      key,
+      () =>
+        new Promise<string>((resolve) => {
+          settle = resolve
+        })
+    )
+    runtime.replaceAsset(key)
+    const fresh = jest.fn(async () => "new")
+    expect(await runtime.loadAsset(key, fresh)).toBe("new")
+    settle("old")
+    expect(await first).toBeUndefined()
+    expect(await runtime.loadAsset(key, fresh)).toBe("new")
+    expect(fresh).toHaveBeenCalledTimes(1)
+    expect(runtime.retryGeneration(key)).toBe(1)
+  })
+
+  it("releases a single frame without revoking a different pack or frame", () => {
+    const revokeObjectURL = jest.fn()
+    const createObjectURL = jest
+      .fn()
+      .mockReturnValueOnce("blob:first")
+      .mockReturnValueOnce("blob:second")
+    const runtime = new PetSkinRuntime({ createObjectURL, revokeObjectURL })
+    const blob = new Blob(["frame"])
+    runtime.objectUrl("media:mp_a", blob, "first")
+    runtime.objectUrl("media:mp_a", blob, "second")
+    runtime.releaseObjectUrl("media:mp_a", "first")
+    runtime.releaseObjectUrl("media:mp_a", "first")
+    expect(revokeObjectURL.mock.calls).toEqual([["blob:first"]])
+    expect(runtime.diagnostics().objectUrls).toBe(1)
+    expect(runtime.objectUrl("media:mp_a", blob, "second")).toBe("blob:second")
+  })
+
   it("grants one live lease using the documented priority order", () => {
     const runtime = new PetSkinRuntime()
     const card = runtime.acquireLease("card", "thumbnail")

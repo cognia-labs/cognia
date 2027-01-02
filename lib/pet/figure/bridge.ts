@@ -22,14 +22,16 @@ import { isPetBones, parsePetSkinSelection, type PetFigureLook } from "./look"
 /** Longest reply preview the figure's bubble carries. */
 export const PET_FIGURE_REPLY_MAX = 200
 
+export interface PetFigureMessageTarget {
+  conversationId: string
+  messageId: string
+}
+
 /** What is unread in the pet conversation, for the figure's badge and bubble. */
 export interface PetFigureUnread {
   /** Unread messages in the pet conversation. */
   count: number
-  /**
-   * The conversation's latest message while something is unread: when it was
-   * written (epoch ms, also what a dismissed bubble remembers) and its text.
-   */
+  target?: PetFigureMessageTarget
   reply: { at: number; text: string } | null
 }
 
@@ -37,6 +39,7 @@ export const NO_PET_FIGURE_UNREAD: PetFigureUnread = Object.freeze({ count: 0, r
 
 /** What the figure window draws. */
 export interface PetFigureSnapshot {
+  characterId?: string
   look: PetFigureLook
   /** When do not disturb ends (epoch ms), or null. */
   dndUntil: number | null
@@ -45,12 +48,9 @@ export interface PetFigureSnapshot {
   unread: PetFigureUnread
 }
 
-/**
- * The figure's unread view of the pet conversation from its session row's
- * last-message preview and its `sessionState` unread count.
- */
 export function petFigureUnreadOf(input: {
   unreadCount: number | undefined
+  target?: PetFigureMessageTarget
   lastMessagePreview: string | undefined
   lastMessageAt: number | undefined
 }): PetFigureUnread {
@@ -60,6 +60,7 @@ export function petFigureUnreadOf(input: {
   const at = input.lastMessageAt
   return {
     count,
+    ...(input.target && { target: input.target }),
     reply: text && typeof at === "number" && Number.isFinite(at) ? { at, text } : null,
   }
 }
@@ -68,6 +69,8 @@ export function petFigureUnreadOf(input: {
 export function samePetFigureUnread(a: PetFigureUnread, b: PetFigureUnread): boolean {
   return (
     a.count === b.count &&
+    a.target?.conversationId === b.target?.conversationId &&
+    a.target?.messageId === b.target?.messageId &&
     (a.reply === b.reply ||
       (a.reply !== null &&
         b.reply !== null &&
@@ -84,8 +87,9 @@ export type PetFigureCardAction = "open" | "toggle"
 export type PetFigureMessage =
   | { v: 1; t: "snapshot"; snapshot: PetFigureSnapshot | null }
   | { v: 1; t: "request-snapshot" }
+  | { v: 1; t: "visibility"; hidden: boolean }
   | ({ v: 1; t: "dnd" } & PetFigureDndRequest)
-  | { v: 1; t: "card"; action: PetFigureCardAction }
+  | { v: 1; t: "card"; action: PetFigureCardAction; target?: PetFigureMessageTarget }
   | { v: 1; t: "open-settings" }
 
 /** The `BroadcastChannel` name both window sides share. */
@@ -102,11 +106,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 512 && value.trim().length > 0
+}
+
+function isMessageTarget(value: unknown): value is PetFigureMessageTarget {
+  return isRecord(value) && isId(value.conversationId) && isId(value.messageId)
+}
+
 function decodeUnread(value: unknown): PetFigureUnread | undefined {
   if (!isRecord(value)) return undefined
-  const { count, reply } = value
+  const { count, reply, target } = value
   if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return undefined
-  if (reply === null) return { count, reply: null }
+  if (target !== undefined && !isMessageTarget(target)) return undefined
+  const badge = { count, ...(target && { target }) }
+  if (reply === null) return { ...badge, reply: null }
   if (
     !isRecord(reply) ||
     typeof reply.at !== "number" ||
@@ -117,12 +131,14 @@ function decodeUnread(value: unknown): PetFigureUnread | undefined {
   ) {
     return undefined
   }
-  return { count, reply: { at: reply.at, text: reply.text } }
+  return { ...badge, reply: { at: reply.at, text: reply.text } }
 }
 
 function decodeSnapshot(value: unknown): PetFigureSnapshot | null | undefined {
   if (value === null) return null
   if (!isRecord(value) || !isRecord(value.look)) return undefined
+  const { characterId } = value
+  if (characterId !== undefined && !isId(characterId)) return undefined
   const selection: PetSkinSelection | null = parsePetSkinSelection(value.look.selection)
   if (!selection || !isPetBones(value.look.bones)) return undefined
   const dndUntil = value.dndUntil
@@ -133,6 +149,7 @@ function decodeSnapshot(value: unknown): PetFigureSnapshot | null | undefined {
   const unread = decodeUnread(value.unread)
   if (!unread) return undefined
   return {
+    ...(characterId && { characterId }),
     look: { bones: value.look.bones, selection },
     dndUntil,
     activity: value.activity,
@@ -150,9 +167,16 @@ export function decodePetFigureMessage(raw: unknown): PetFigureMessage | null {
     }
     case "request-snapshot":
       return { v: 1, t: "request-snapshot" }
+    case "visibility":
+      return typeof raw.hidden === "boolean" ? { v: 1, t: "visibility", hidden: raw.hidden } : null
     case "open-settings":
       return { v: 1, t: "open-settings" }
     case "card":
+      if (raw.target !== undefined) {
+        return raw.action === "open" && isMessageTarget(raw.target)
+          ? { v: 1, t: "card", action: raw.action, target: raw.target }
+          : null
+      }
       return raw.action === "open" || raw.action === "toggle"
         ? { v: 1, t: "card", action: raw.action }
         : null
@@ -189,7 +213,8 @@ export interface MainFigureBridgeDeps {
   /** The latest snapshot, answered to a figure that connects late. */
   current: () => PetFigureSnapshot | null
   onDnd: (request: PetFigureDndRequest) => void
-  onCard: (action: PetFigureCardAction) => void
+  onVisibility: (hidden: boolean) => void
+  onCard: (action: PetFigureCardAction, target?: PetFigureMessageTarget) => void
   onOpenSettings: () => void
 }
 
@@ -203,14 +228,17 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
     const message = decodePetFigureMessage(event.data)
     if (!message) return
     if (message.t === "request-snapshot") post(deps.current())
+    else if (message.t === "visibility") deps.onVisibility(message.hidden)
     else if (message.t === "dnd") {
       deps.onDnd(
         message.action === "start"
           ? { action: "start", durationMs: message.durationMs }
           : { action: "end" }
       )
-    } else if (message.t === "card") deps.onCard(message.action)
-    else if (message.t === "open-settings") deps.onOpenSettings()
+    } else if (message.t === "card") {
+      if (message.target) deps.onCard(message.action, message.target)
+      else deps.onCard(message.action)
+    } else if (message.t === "open-settings") deps.onOpenSettings()
   }
   post(deps.current())
   return {
@@ -224,9 +252,10 @@ export function startMainFigureBridge(deps: MainFigureBridgeDeps): MainFigureBri
 }
 
 export interface FigureBridge {
+  setHidden(hidden: boolean): void
   requestDnd(request: PetFigureDndRequest): void
   /** Open the pet card, or bring it forward (the bubble, the menu). */
-  openCard(): void
+  openCard(target?: PetFigureMessageTarget): void
   /** Collapse the pet card when it shows, open it otherwise (a tap). */
   toggleCard(): void
   openSettings(): void
@@ -241,6 +270,7 @@ export function startFigureBridge(deps: {
   const channel = openChannel(deps.channel)
   if (!channel) {
     return {
+      setHidden: () => {},
       requestDnd: () => {},
       openCard: () => {},
       toggleCard: () => {},
@@ -254,10 +284,12 @@ export function startFigureBridge(deps: {
   }
   channel.postMessage({ v: 1, t: "request-snapshot" } satisfies PetFigureMessage)
   return {
+    setHidden: (hidden) =>
+      channel.postMessage({ v: 1, t: "visibility", hidden } satisfies PetFigureMessage),
     requestDnd: (request) =>
       channel.postMessage({ v: 1, t: "dnd", ...request } satisfies PetFigureMessage),
-    openCard: () =>
-      channel.postMessage({ v: 1, t: "card", action: "open" } satisfies PetFigureMessage),
+    openCard: (target) =>
+      channel.postMessage({ v: 1, t: "card", action: "open", target } satisfies PetFigureMessage),
     toggleCard: () =>
       channel.postMessage({ v: 1, t: "card", action: "toggle" } satisfies PetFigureMessage),
     openSettings: () =>

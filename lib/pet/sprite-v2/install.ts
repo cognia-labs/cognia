@@ -3,7 +3,7 @@
 // D21). The files are untrusted; `validateSpriteV2Import` decides what a pack
 // may be, and `addPetSpritePack` stores it.
 
-import nia from "@/public/pets/nia/pet.json"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import {
   addPetSpritePack,
   getPetSpritePack,
@@ -12,7 +12,8 @@ import {
 } from "@/lib/db/pet-sprite-packs"
 import {
   bareSpritesheetManifest,
-  isNiaAtlas,
+  resolveSpriteProfile,
+  type SpriteProfile,
   SpriteV2ImportError,
   validateSpriteV2Import,
 } from "./import"
@@ -41,7 +42,11 @@ export interface SpritePackFiles {
  * Validate and store a sprite pet. Throws `SpriteV2ImportError` for anything
  * the importer refuses (`bad-manifest` for a `pet.json` that is not JSON).
  */
-export async function installSpritePack(files: SpritePackFiles): Promise<PetSpritePackRow> {
+export async function installSpritePack(
+  files: SpritePackFiles,
+  scope = captureDatabaseScope()
+): Promise<PetSpritePackRow> {
+  scope.assertActive()
   const existingIds = files.existingIds ?? (await listPetSpritePacks()).map((pack) => pack.id)
   let manifest: unknown
   if (files.manifestText === undefined) {
@@ -65,28 +70,55 @@ export async function installSpritePack(files: SpritePackFiles): Promise<PetSpri
     readImageDimensions,
     existingIds: [...existingIds],
   })
-  return addPetSpritePack(payload)
+  scope.assertActive()
+  try {
+    return await addPetSpritePack(payload)
+  } catch (cause) {
+    throw new SpriteV2ImportError("storage", "Could not store the sprite pack", { cause })
+  }
 }
 
 /** Install from the static export. Re-select a previously imported copy only
  * when it contains the same artwork, never replace a user's same-id pack. */
-export async function installNia(description: string): Promise<PetSpritePackRow> {
-  const existing = await getPetSpritePack(nia.id)
+export async function installCatalogSprite(
+  profile: SpriteProfile,
+  description = profile.description
+): Promise<PetSpritePackRow> {
+  const scope = captureDatabaseScope()
+  const existing = await getPetSpritePack(profile.id)
   if (existing) {
-    if (await isNiaAtlas(existing)) return existing
-    throw new SpriteV2ImportError("already-installed", "Nia's pack ID is in use")
+    if (await resolveSpriteProfile(existing)) {
+      scope.assertActive()
+      return existing
+    }
+    throw new SpriteV2ImportError("already-installed", "The catalog pack ID is in use")
   }
-  const response = await fetch(`/pets/nia/${nia.spritesheetPath}`)
-  if (!response.ok) throw new SpriteV2ImportError("bad-format", "Nia atlas unavailable")
+  const response = await fetch(`/pets/${profile.folder}/${profile.spritesheetPath}`)
+  if (!response.ok) throw new SpriteV2ImportError("bad-format", "Catalog atlas unavailable")
   const sheet = await response.blob()
-  if (!(await isNiaAtlas({ id: nia.id, spriteVersionNumber: 2, spritesheet: sheet }))) {
-    throw new SpriteV2ImportError("bad-format", "Unexpected Nia artwork")
+  if (
+    !(await resolveSpriteProfile({
+      id: profile.id,
+      spriteVersionNumber: profile.spriteVersionNumber === 1 ? 1 : 2,
+      spritesheet: sheet,
+    }))
+  ) {
+    throw new SpriteV2ImportError("bad-format", "Unexpected catalog artwork")
   }
-  return installSpritePack({
-    manifestText: JSON.stringify({ ...nia, description }),
-    spritesheet: new File([sheet], nia.spritesheetPath, { type: "image/webp" }),
-    // The targeted lookup above avoids reading all the other atlas blobs.
-    existingIds: [],
-    sheetLabels: { fallbackName: nia.displayName, description },
-  })
+  return installSpritePack(
+    {
+      manifestText: JSON.stringify({
+        id: profile.id,
+        displayName: profile.displayName,
+        spriteVersionNumber: profile.spriteVersionNumber,
+        spritesheetPath: profile.spritesheetPath,
+        description,
+      }),
+      spritesheet: new File([sheet], profile.spritesheetPath, { type: "image/webp" }),
+      // The targeted lookup above avoids reading all the other atlas blobs.
+      existingIds: [],
+      sheetLabels: { fallbackName: profile.displayName, description },
+    },
+    scope
+  )
 }

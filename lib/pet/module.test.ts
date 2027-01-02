@@ -27,6 +27,7 @@ describe("pet module manifest", () => {
   it("claims the skin tables and its state row, and none of the dropped nurture tables", () => {
     expect(petModule.tables).toEqual([
       "petCharacterBindings",
+      "petMediaPackFiles",
       "petMediaPacks",
       "petModelFiles",
       "petModels",

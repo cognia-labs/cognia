@@ -24,6 +24,7 @@ import {
   petCardShortcutOfferPending,
   PET_CARD_POSITION_SETTLE_MS,
   startPetCardWindowSync,
+  takePetCardMessageTarget,
   togglePetCardWindow,
   type PetCardWindowDeps,
   type PetCardWindowSyncDeps,
@@ -52,7 +53,7 @@ function windowDeps(record: ReturnType<typeof store>, open = false) {
     settings: record.get,
     update: record.update,
     isOpen: jest.fn(async () => open),
-    open: jest.fn(async () => true),
+    open: jest.fn(async (): Promise<boolean> => true),
     hide: jest.fn(async () => true),
   } satisfies PetCardWindowDeps
 }
@@ -120,6 +121,33 @@ describe("petCardShortcutOfferPending", () => {
 })
 
 describe("openPetCardWindow", () => {
+  it("delivers a figure's target once on either a cold or repeated open", async () => {
+    const deps = windowDeps(store({ ...DEFAULT_PET_SETTINGS, enabled: true }))
+    const target = { conversationId: "c", messageId: "m1" }
+    deps.open.mockImplementationOnce(async () => {
+      expect(takePetCardMessageTarget("c")).toBe("m1")
+      return true
+    })
+    await openPetCardWindow({ focus: true, target }, deps)
+    expect(takePetCardMessageTarget("c")).toBeNull()
+    await openPetCardWindow({ target: { ...target, messageId: "m2" } }, deps)
+    expect(takePetCardMessageTarget("c")).toBe("m2")
+    expect(takePetCardMessageTarget("c")).toBeNull()
+  })
+
+  it("never replays a target after a failed open, ordinary reopen or change of conversation", async () => {
+    const deps = windowDeps(store(DEFAULT_PET_SETTINGS))
+    const target = { conversationId: "c", messageId: "m" }
+    deps.open.mockResolvedValueOnce(false)
+    await openPetCardWindow({ target }, deps)
+    expect(takePetCardMessageTarget("c")).toBeNull()
+    await openPetCardWindow({ target }, deps)
+    await openPetCardWindow({}, deps)
+    expect(takePetCardMessageTarget("c")).toBeNull()
+    await openPetCardWindow({ target }, deps)
+    expect(takePetCardMessageTarget("other")).toBeNull()
+    expect(takePetCardMessageTarget("c")).toBeNull()
+  })
   it("opens with the remembered pin and spot", async () => {
     const record = store({
       ...DEFAULT_PET_SETTINGS,

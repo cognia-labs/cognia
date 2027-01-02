@@ -1,6 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
 import type { PetBones } from "@cognia/plugin-contract/types/pet/index"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
+import { getWindowRole } from "@/lib/platform/window-role"
+
+jest.mock("@/lib/platform/window-role", () => ({ getWindowRole: jest.fn(() => "web") }))
 
 // The lazy canvas is replaced with a probe that can optionally throw (sync error
 // boundary path) or report a typed code through `onError` (async load-failure
@@ -51,6 +54,60 @@ beforeEach(() => {
 })
 
 describe("live2dSkin", () => {
+  it("keeps accepting main-window retries while showing the fallback", async () => {
+    const original = globalThis.BroadcastChannel
+    const channel = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      postMessage: jest.fn(),
+      close: jest.fn(),
+    }
+    globalThis.BroadcastChannel = jest.fn(() => channel) as unknown as typeof BroadcastChannel
+    jest.mocked(getWindowRole).mockReturnValue("overlay")
+    const metadata = (session: string) =>
+      channel.onmessage?.({
+        data: {
+          v: 1,
+          t: "metadata",
+          modelId: "m1",
+          session,
+          row: {
+            id: "m1",
+            name: "demo",
+            source: "import",
+            settingsPath: "demo.model3.json",
+            motionGroups: [],
+            expressionIds: [],
+            createdAt: 0,
+            totalBytes: 2,
+          },
+        },
+      })
+    canvasErrorCode = "engineFailed"
+    const { unmount } = render(<>{live2dSkin.render(baseProps)}</>)
+    try {
+      expect(channel.postMessage).toHaveBeenCalledWith({ v: 1, t: "hello" })
+      act(() => metadata("initial"))
+      await waitFor(() =>
+        expect(getPetSkinRuntime().assetDiagnostic("live2d:m1")?.code).toBe("runtimeUnavailable")
+      )
+      expect(channel.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ t: "outcome", session: "initial", outcome: "runtimeUnavailable" })
+      )
+      expect(channel.close).not.toHaveBeenCalled()
+      canvasErrorCode = null
+      act(() => metadata("initial"))
+      expect(screen.queryByTestId("live2d-canvas")).toBeNull()
+      act(() => metadata("replacement"))
+      expect(await screen.findByTestId("live2d-canvas")).toHaveTextContent("m1")
+    } finally {
+      unmount()
+      await Promise.resolve()
+      globalThis.BroadcastChannel = original
+      jest.mocked(getWindowRole).mockReturnValue("web")
+    }
+    expect(channel.close).toHaveBeenCalledTimes(1)
+  })
+
   it("has the live2d id", () => {
     expect(live2dSkin.id).toBe("live2d")
   })
@@ -77,6 +134,7 @@ describe("live2dSkin", () => {
           lowPower: true,
           speaking: true,
           held: true,
+          paused: false,
           lookTarget,
         })}
       </>
@@ -87,7 +145,8 @@ describe("live2dSkin", () => {
           modelId: "m1",
           lowPower: true,
           speaking: true,
-          paused: true,
+          held: true,
+          paused: false,
           lookTarget,
         })
       )
@@ -96,6 +155,7 @@ describe("live2dSkin", () => {
       "data-pet-held",
       "true"
     )
+    expect(screen.getByTestId("live2d-canvas").parentElement?.style.transform).toBe("")
   })
 
   it("degrades to the SVG fallback when the canvas throws", async () => {

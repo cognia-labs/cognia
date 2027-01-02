@@ -4,10 +4,14 @@ import { DEFAULT_PET_SETTINGS, type PetSettings } from "@cognia/plugin-contract/
 // Drive the live model list / usage from mutable module state.
 let modelList: Array<Record<string, unknown>> = []
 let usageValue = { models: 0, totalBytes: 0 }
+jest.mock("@/lib/pet/settings-sync", () => ({
+  removePetSkinAsset: (remove: () => Promise<void>) => remove(),
+}))
 jest.mock("dexie-react-hooks", () => ({
   // listPetModels / getPetModelStorageUsage are mocked to return sync values,
   // so the querier result is returned directly.
-  useLiveQuery: (fn: () => unknown, ..._rest: unknown[]) => fn(),
+  useLiveQuery: (fn: () => unknown, ..._rest: unknown[]) =>
+    String(fn).includes("listPetBindingsWithCharacters") ? { characters: [], bindings: [] } : fn(),
 }))
 
 const listPetModels = jest.fn(() => modelList)
@@ -151,8 +155,10 @@ describe("PetModelManager", () => {
     modelList = [model("m1", "Hiyori")]
     const { onPatch } = setup({ activeLive2dModelId: "m1" })
     fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    expect(deletePetModel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Delete files" }))
     await waitFor(() => expect(deletePetModel).toHaveBeenCalledWith("m1"))
-    expect(onPatch).toHaveBeenCalledWith({ activeLive2dModelId: undefined })
+    expect(onPatch).not.toHaveBeenCalled()
   })
 
   it("imports a model and auto-activates it when none is active", async () => {
@@ -270,7 +276,7 @@ describe("PetModelManager", () => {
     fireEvent.change(input, { target: { files: [new File(["x"], "A.model3.json")] } })
     await waitFor(() => expect(importDialogProps).toHaveBeenCalled())
     const props = importDialogProps.mock.calls.at(-1)![0] as { onImported: (id?: string) => void }
-    act(() => props.onImported("pm_first"))
+    await act(async () => props.onImported("pm_first"))
     expect(onPatch).toHaveBeenCalledWith({ activeLive2dModelId: "pm_first" })
   })
 

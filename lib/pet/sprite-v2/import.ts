@@ -1,5 +1,6 @@
 import { sha256Hex } from "@/lib/perf/digest"
-import nia from "@/public/pets/nia/pet.json"
+import catalog from "@/public/pets/catalog.json"
+import type { PetHitRegions } from "@/lib/pet/interaction/hit-zones"
 
 // Codex pet atlases are 8 columns of 192×208 cells. A v1 pet (OpenAI's
 // `hatch-pet` contract, whose `pet.json` omits `spriteVersionNumber`) has the
@@ -36,7 +37,7 @@ const SPRITESHEET_MIME_BY_PATH = {
 
 /** Distinct, user-actionable reasons an import can fail. */
 export type SpriteV2ImportErrorCode =
-  "bad-manifest" | "bad-format" | "too-large" | "already-installed" | "bad-dimensions"
+  "bad-manifest" | "bad-format" | "too-large" | "already-installed" | "bad-dimensions" | "storage"
 
 /**
  * Typed import failure carrying a stable `code`, so the import UI can surface a
@@ -46,9 +47,10 @@ export type SpriteV2ImportErrorCode =
 export class SpriteV2ImportError extends Error {
   constructor(
     readonly code: SpriteV2ImportErrorCode,
-    message: string
+    message: string,
+    options?: ErrorOptions
   ) {
-    super(message)
+    super(message, options)
     this.name = "SpriteV2ImportError"
   }
 }
@@ -69,16 +71,60 @@ export interface SpriteV2InstallPayload {
   spritesheet: Blob
 }
 
-/** An imported pack can use any valid slug. Only this artwork has Nia's
- * extra sleep frame and blink timings. Check once at load, never per frame. */
-export async function isNiaAtlas(
+export interface SpriteAnimation {
+  row: number
+  durations: readonly number[]
+  frames?: readonly number[]
+  fixedFrame?: number
+  stillFrame?: number
+}
+
+export interface SpriteProfile {
+  id: string
+  folder: string
+  displayName: string
+  description: string
+  spritesheetPath: string
+  spriteVersionNumber: number
+  sha256: string
+  hitZones: PetHitRegions
+  animations: Partial<Record<string, SpriteAnimation>>
+}
+
+export const BUILTIN_SPRITES: readonly SpriteProfile[] = catalog.sprites
+
+/** An arbitrary imported slug alone never opts into extra atlas cells. */
+export async function resolveSpriteProfile(
   pack: Pick<SpriteV2InstallPayload, "id" | "spriteVersionNumber" | "spritesheet"> | undefined
-): Promise<boolean> {
-  if (pack?.id !== nia.id || pack.spriteVersionNumber !== nia.spriteVersionNumber) return false
-  const bytes = new Uint8Array(await pack.spritesheet.arrayBuffer())
-  return (
-    (await sha256Hex(bytes)) === "a4438cd1c7c6efe3b2691549d6ed2b8b01eb3f5537427067191df1dfc4027fea"
+): Promise<SpriteProfile | undefined> {
+  if (!pack) return
+  const profile = BUILTIN_SPRITES.find(
+    (entry) => entry.id === pack.id && entry.spriteVersionNumber === pack.spriteVersionNumber
   )
+  if (!profile) return
+  const bytes = new Uint8Array(await pack.spritesheet.arrayBuffer())
+  if ((await sha256Hex(bytes)) === profile.sha256) return profile
+}
+
+/** A ZIP is just a transport for the same manifest/sheet pair the picker takes. */
+export async function spriteFilesFromZip(archive: Blob): Promise<File[]> {
+  const { extractMediaPackZip } = await import("@/lib/pet/media-packs/import")
+  const entries = await extractMediaPackZip(archive)
+  const manifests = entries.filter((e) => /(?:^|\/)pet\.json$/i.test(e.path))
+  if (manifests.length !== 1) throw new SpriteV2ImportError("bad-manifest", "Expected one pet.json")
+  const folder = manifests[0].path.slice(0, -"pet.json".length)
+  const sheets = entries.filter(
+    (e) =>
+      e.path.startsWith(folder) && /^spritesheet\.(png|webp)$/i.test(e.path.slice(folder.length))
+  )
+  if (sheets.length !== 1)
+    throw new SpriteV2ImportError("bad-manifest", "Expected one sheet next to pet.json")
+  const sheet = sheets[0]
+  const name = sheet.path.slice(folder.length)
+  return [
+    new File([manifests[0].blob], "pet.json", { type: "application/json" }),
+    new File([sheet.blob], name, { type: /\.webp$/i.test(name) ? "image/webp" : "image/png" }),
+  ]
 }
 
 export type ImageDimensionReader = (image: Blob) => Promise<{ width: number; height: number }>

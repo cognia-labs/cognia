@@ -4,6 +4,8 @@
 // runtimes with it, and this file keeps the order of what arrives meanwhile.
 
 import type {
+  LiveVoiceCallHandOver,
+  LiveVoiceCallHandOverDecision,
   LiveVoiceCallPlan,
   LiveVoiceCallReport,
   LiveVoiceCallSession,
@@ -23,6 +25,10 @@ export interface PetCardCalls {
   decideTool(callId: string, request: LiveVoiceCallToolRequest): Promise<{ approved: boolean }>
   runTool(callId: string, toolCallId: string): Promise<LiveVoiceCallToolResult>
   cancelTool(callId: string, toolCallId: string): Promise<void>
+  decideHandOver(
+    callId: string,
+    request: LiveVoiceCallHandOver
+  ): Promise<LiveVoiceCallHandOverDecision>
   save(callId: string, transcript: LiveVoiceCallTranscript): Promise<void>
   report(callId: string, report: LiveVoiceCallReport): Promise<void>
   end(callId: string, transcript: LiveVoiceCallTranscript): Promise<void>
@@ -49,6 +55,7 @@ export function createPetCardCalls(
     decideTool: async (callId, request) => (await ready()).decideTool(callId, request),
     runTool: async (callId, toolCallId) => (await ready()).runTool(callId, toolCallId),
     cancelTool: async (callId, toolCallId) => (await ready()).cancelTool(callId, toolCallId),
+    decideHandOver: async (callId, request) => (await ready()).decideHandOver(callId, request),
     save: async (callId, transcript) => (await ready()).save(callId, transcript),
     report: async (callId, report) => (await ready()).report(callId, report),
     end: async (callId, transcript) => (await ready()).end(callId, transcript),

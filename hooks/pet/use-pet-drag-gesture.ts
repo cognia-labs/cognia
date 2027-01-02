@@ -153,6 +153,7 @@ export function usePetDragGesture(args: UsePetDragGestureArgs): PetDragGestureHa
     const wasDrag = d.dragging
     const samples = d.samples
     dragRef.current = null
+    if (wasDrag) samples.push({ x: dx, y: dy, tMs: io.now() })
     const { vx, vy } = wasDrag ? releaseVelocityFromSamples(samples) : { vx: 0, vy: 0 }
     argsRef.current.onRelease({ wasDrag, dx, dy, vx, vy, event: e })
   }

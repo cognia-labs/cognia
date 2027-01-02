@@ -112,19 +112,29 @@ export async function createUrlResolver(
   // Only blob object URLs are revocable; data URLs are inert strings.
   const revocable: string[] = []
 
-  for (const entry of entries) {
-    const key = normalizePath(entry.path)
-    // First writer wins on duplicate normalized keys — keep the URL stable.
-    if (map.has(key)) continue
+  const revokeAll = () => {
+    for (const url of revocable) revoke(url)
+    map.clear()
+    revocable.length = 0
+  }
+  try {
+    for (const entry of entries) {
+      const key = normalizePath(entry.path)
+      // First writer wins on duplicate normalized keys — keep the URL stable.
+      if (map.has(key)) continue
 
-    const mime = IMAGE_MIME_BY_EXT[extname(key)]
-    if (mime) {
-      map.set(key, await toDataUrl(entry.blob, mime))
-    } else {
-      const url = create(entry.blob)
-      revocable.push(url)
-      map.set(key, url)
+      const mime = IMAGE_MIME_BY_EXT[extname(key)]
+      if (mime) {
+        map.set(key, await toDataUrl(entry.blob, mime))
+      } else {
+        const url = create(entry.blob)
+        revocable.push(url)
+        map.set(key, url)
+      }
     }
+  } catch (error) {
+    revokeAll()
+    throw error
   }
 
   return {
@@ -144,12 +154,6 @@ export async function createUrlResolver(
     entries(): ReadonlyMap<string, string> {
       return map
     },
-    revokeAll(): void {
-      for (const url of revocable) {
-        revoke(url)
-      }
-      map.clear()
-      revocable.length = 0
-    },
+    revokeAll,
   }
 }

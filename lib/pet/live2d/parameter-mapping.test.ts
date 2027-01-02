@@ -37,6 +37,17 @@ it("reads runtime parameter ids without depending on Cubism classes", () => {
   ).toEqual(["ParamAngleX", "Custom"])
 })
 
+it("unwraps Cubism Framework string handles", () => {
+  expect(
+    readLive2dParameterIds({
+      getParameterCount: () => 2,
+      getParameterId: (index) => ({
+        getString: () => ({ s: ["HeadAngle", "ParamAngleX"][index] }),
+      }),
+    })
+  ).toEqual(["HeadAngle", "ParamAngleX"])
+})
+
 it("allows per-model overrides and explicit disabling", () => {
   expect(
     resolveLive2dParameterMapping(["HeadHorizontal", "ParamEyeBallX"], {

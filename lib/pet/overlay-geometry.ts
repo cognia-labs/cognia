@@ -4,6 +4,11 @@
 // (which takes the headroom as `topInset`, so the figure itself, not the
 // window, is what reaches the screen edge).
 
+import {
+  DEFAULT_PET_DESKTOP_OVERLAY,
+  type PetDesktopOverlaySettings,
+} from "@cognia/plugin-contract/types/pet/index"
+
 /** Extra width around the figure's box: room for a fall's tilt and splay. */
 export const OVERLAY_CHROME_W = 96
 
@@ -11,8 +16,22 @@ export const OVERLAY_CHROME_W = 96
 export const OVERLAY_CHROME_H = 160
 
 /** Logical overlay window size for a given pet render-box size. */
-export function overlayWindowSize(petSize: number): { width: number; height: number } {
+export function overlayWindowSize(petSize = DEFAULT_PET_DESKTOP_OVERLAY.size): {
+  width: number
+  height: number
+} {
   return { width: petSize + OVERLAY_CHROME_W, height: petSize + OVERLAY_CHROME_H }
+}
+
+export function overlayWindowOptions(desktop: PetDesktopOverlaySettings) {
+  return {
+    ...overlayWindowSize(desktop.size),
+    x: desktop.position?.x,
+    y: desktop.position?.y,
+    positionSpace: desktop.position?.space,
+    clickThrough: desktop.clickThrough ?? DEFAULT_PET_DESKTOP_OVERLAY.clickThrough,
+    showOverFullscreen: Boolean(desktop.showOverFullscreen),
+  }
 }
 
 /**
@@ -73,6 +92,16 @@ export function onScreenBoundsX(
 ): { minX: number; maxX: number } {
   const minX = workArea.x
   return { minX, maxX: Math.max(minX, workArea.x + workArea.width - windowWidth) }
+}
+
+export function overlayWindowBounds(workArea: WorkAreaRect, petSize: number, scale: number) {
+  const size = overlayWindowSize(petSize)
+  const minY = workArea.y - OVERLAY_CHROME_H * scale
+  return {
+    ...onScreenBoundsX(workArea, size.width * scale),
+    minY,
+    maxY: Math.max(minY, resolveGroundTop(workArea, size.height * scale)),
+  }
 }
 
 /** One pointer-position sample captured while dragging (desktop units). */

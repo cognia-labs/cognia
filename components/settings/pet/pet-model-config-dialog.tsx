@@ -7,7 +7,15 @@
 
 "use client"
 
-import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+  useSyncExternalStore,
+} from "react"
 import { useTranslations } from "next-intl"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -49,6 +57,7 @@ import { STATE_KEYS, type MappingRow } from "@/lib/pet/live2d/state-keys"
 import { normalizeTransform } from "@/lib/pet/live2d/transform"
 import { getPetSkinRuntime, type PetRuntimeLease } from "@/lib/pet/skin-runtime"
 import { generateBones } from "@/lib/pet/bones/generate"
+import { usePetReducedMotion } from "@/hooks/pet/use-pet-reduced-motion"
 import { useCubismCoreAvailable } from "@/hooks/pet/use-active-live2d-model"
 import {
   DEFAULT_LIVE2D_TRANSFORM,
@@ -56,6 +65,7 @@ import {
   type Live2dParameterMapping,
   type Live2dParameterRole,
   type Live2dTransform,
+  type PetMotionPreference,
   type PetOneShot,
   type PetVisualState,
 } from "@cognia/plugin-contract/types/pet/index"
@@ -70,8 +80,6 @@ const PREVIEW_BONES = generateBones("pet-model-config-preview")
 
 const PREVIEW_SIZE = 220
 
-/** How long a tested one-shot stays active before clearing back to resting. */
-const TEST_SHOT_MS = 1500
 const PARAMETER_ROLES: Live2dParameterRole[] = [
   "headX",
   "headY",
@@ -90,11 +98,18 @@ export interface PetModelConfigDialogProps {
    * and unmounts it on close), which keeps the draft logic effect-free.
    */
   model: PetModelRow
+  motion?: PetMotionPreference
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
-export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConfigDialogProps) {
+export function PetModelConfigDialog({
+  model,
+  motion = "auto",
+  open,
+  onOpenChange,
+}: PetModelConfigDialogProps) {
+  const reducedMotion = usePetReducedMotion(motion)
   const t = useTranslations("settings.pet.live2d.config")
   const tStates = useTranslations("settings.pet.live2d.stateLabels")
   const tErr = useTranslations("settings.pet.live2d.errors")
@@ -111,14 +126,17 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
   )
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [previewState, setPreviewState] = useState<PetVisualState>("idle")
-  const [previewShot, setPreviewShot] = useState<PetOneShot | null>(null)
+  const [trial, setTrial] = useState<MappingRow | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const shotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const runtime = getPetSkinRuntime()
   const leaseOwner = useId()
   const [lease, setLease] = useState<PetRuntimeLease | null>(null)
-  useSyncExternalStore(runtime.subscribe, runtime.snapshotRevision, runtime.snapshotRevision)
+  const previewMode = useSyncExternalStore(
+    runtime.subscribe,
+    () => lease?.mode(),
+    () => undefined
+  )
   useEffect(() => {
     if (!open) return
     const next = runtime.acquireLease(leaseOwner, "configuration", `live2d:${model.id}`)
@@ -162,26 +180,13 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
     }
   }, [open, model.id, model.settingsPath])
 
-  useEffect(() => {
-    return () => {
-      if (shotTimerRef.current) clearTimeout(shotTimerRef.current)
-    }
-  }, [])
+  const finishPreview = useCallback(() => {
+    setTrial((current) => (current === trial ? null : current))
+  }, [trial])
 
-  // Play a row in the preview. One-shots are edge-triggered in the motion
-  // hook, so pulse null → shot → null; states simply switch the resting state.
   const handleTest = (row: MappingRow) => {
-    if (shotTimerRef.current) clearTimeout(shotTimerRef.current)
-    if (row.kind === "oneShot") {
-      setPreviewShot(null)
-      shotTimerRef.current = setTimeout(() => {
-        setPreviewShot(row.id as PetOneShot)
-        shotTimerRef.current = setTimeout(() => setPreviewShot(null), TEST_SHOT_MS)
-      }, 0)
-    } else {
-      setPreviewShot(null)
-      setPreviewState(row.id as PetVisualState)
-    }
+    if (row.kind === "state") setPreviewState(row.id as PetVisualState)
+    setTrial(row.kind === "oneShot" || reducedMotion ? { ...row } : null)
   }
 
   const handleSave = async () => {
@@ -218,28 +223,30 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] min-w-0 overflow-x-hidden overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="min-w-0 grid-rows-[auto_auto_minmax(10rem,1fr)_auto] gap-3 overflow-x-hidden p-4 sm:max-w-[min(64rem,calc(100%-2rem))] md:grid-cols-[16rem_minmax(0,1fr)] md:grid-rows-[auto_minmax(11rem,1fr)_auto]">
+        <DialogHeader className="min-w-0 pr-5 wrap-anywhere md:col-span-2">
           <DialogTitle>{t("title", { name: model.name })}</DialogTitle>
           <DialogDescription>{t("description")}</DialogDescription>
         </DialogHeader>
 
         {coreReady ? (
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex min-w-0 flex-col items-center gap-2 [&_canvas]:max-h-[30dvh] [&_canvas]:max-w-[30dvh] md:[&_canvas]:max-h-[38dvh] md:[&_canvas]:max-w-[38dvh]">
             {previewError ? (
               <Alert variant="destructive" className="max-w-sm">
                 <AlertDescription>{tErr(previewError)}</AlertDescription>
               </Alert>
-            ) : lease?.mode() === "live" ? (
+            ) : previewMode === "live" ? (
               <Suspense fallback={<div style={{ width: PREVIEW_SIZE, height: PREVIEW_SIZE }} />}>
                 <Live2dCanvas
                   modelId={model.id}
                   bones={PREVIEW_BONES}
                   state={previewState}
-                  oneShot={previewShot}
-                  reducedMotion={false}
+                  oneShot={trial?.kind === "oneShot" ? (trial.id as PetOneShot) : null}
+                  previewStateOnce={trial?.kind === "state"}
+                  onActionEnd={finishPreview}
+                  reducedMotion={reducedMotion && !trial}
                   size={PREVIEW_SIZE}
-                  transform={normalizeTransform(transform)}
+                  transform={transform}
                   motionOverrides={overrides}
                   parameterMappingOverrides={parameterMapping}
                   selection={{ skinId: "live2d", modelId: model.id }}
@@ -259,7 +266,7 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
               <Select
                 value={previewState}
                 onValueChange={(nextState) => {
-                  setPreviewShot(null)
+                  setTrial(null)
                   setPreviewState(nextState as PetVisualState)
                 }}
               >
@@ -267,7 +274,7 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
                   id="pet-preview-state"
                   size="sm"
                   aria-label={t("previewState")}
-                  className="w-40"
+                  className="w-32"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -289,16 +296,16 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
           </Empty>
         )}
 
-        <Tabs defaultValue="transform">
-          <TabsList>
+        <Tabs defaultValue="transform" className="min-h-0 min-w-0">
+          <TabsList className="max-w-full shrink-0 justify-start overflow-x-auto">
             <TabsTrigger value="transform">{t("tabTransform")}</TabsTrigger>
             <TabsTrigger value="motion">{t("tabMotion")}</TabsTrigger>
             <TabsTrigger value="parameters">{t("tabParameters")}</TabsTrigger>
           </TabsList>
-          <TabsContent value="transform">
+          <TabsContent value="transform" className="min-h-0 overflow-y-auto p-1">
             <PetModelTransformEditor value={transform} onChange={setTransform} />
           </TabsContent>
-          <TabsContent value="motion">
+          <TabsContent value="motion" className="min-h-0 overflow-y-auto p-1">
             <PetModelMotionEditor
               motionGroups={model.motionGroups}
               expressionIds={model.expressionIds}
@@ -308,7 +315,7 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
               onTest={handleTest}
             />
           </TabsContent>
-          <TabsContent value="parameters">
+          <TabsContent value="parameters" className="min-h-0 overflow-y-auto p-1">
             <FieldGroup>
               <FieldDescription>{t("parameters.description")}</FieldDescription>
               {PARAMETER_ROLES.map((role) => {
@@ -359,7 +366,7 @@ export function PetModelConfigDialog({ model, open, onOpenChange }: PetModelConf
           </TabsContent>
         </Tabs>
 
-        <DialogFooter className="gap-2">
+        <DialogFooter className="flex-row flex-wrap justify-end gap-2 md:col-span-2">
           <Button variant="outline" size="sm" onClick={handleResetAll}>
             {t("resetAll")}
           </Button>

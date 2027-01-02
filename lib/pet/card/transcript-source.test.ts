@@ -15,6 +15,11 @@ describe("createPetCardTranscriptSource", () => {
       conversationId: "c",
       request: { turnKey: "t", revision: 2, detailRevision: 1 },
     })
+    await source.locateMessage?.({ sessionId: "c", messageId: "m" })
+    expect(request).toHaveBeenLastCalledWith("locateMessage", {
+      conversationId: "c",
+      messageId: "m",
+    })
     await expect(source.capabilities()).resolves.toMatchObject({
       mediaVariants: ["thumbnail", "canonical"],
     })

@@ -1,5 +1,5 @@
 import type { PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
-import { resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
+import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
 import { SpriteAssetMirror, startMainSpriteAssets, type SpriteAssetChannel } from "./asset-bridge"
 
 function pairChannels(): [SpriteAssetChannel, SpriteAssetChannel] {
@@ -38,6 +38,42 @@ beforeEach(() => {
 })
 
 describe("sprite-v2 asset bridge (F28)", () => {
+  it("replaces same-id atlas bytes and rejects a reply from the previous generation", async () => {
+    const [main, wire] = pairChannels()
+    const before = makePack("cloud", "old")
+    let pack = before
+    let settle!: (pack: PetSpritePackRow) => void
+    const readPack = jest.fn(async () => pack)
+    const server = startMainSpriteAssets({
+      channel: main,
+      selectedPack: () => "cloud",
+      readPack,
+      watchRow: (_, next) => {
+        next(pack)
+        return () => {}
+      },
+    })
+    const mirror = new SpriteAssetMirror(wire)
+    const runtime = getPetSkinRuntime()
+    const key = "sprite-v2:cloud"
+    const read = () => runtime.loadAsset(key, () => mirror.request("cloud"))
+    expect((await read())?.spritesheet).toBe(before.spritesheet)
+    readPack.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settle = resolve
+        })
+    )
+    const stale = mirror.request("cloud")
+    pack = makePack("cloud", "new")
+    runtime.replaceAsset(key)
+    settle(before)
+    expect(await stale).toBeUndefined()
+    expect((await read())?.spritesheet).toBe(pack.spritesheet)
+    mirror.dispose()
+    server.dispose()
+  })
+
   it("projects selected sprite metadata and atlas bytes from main to secondary windows", async () => {
     const [mainWire, overlayWire] = pairChannels()
     const momo = makePack("momo", "atlas-bytes")
@@ -151,4 +187,27 @@ describe("sprite-v2 asset bridge (F28)", () => {
     mirror.dispose()
     host.dispose()
   })
+})
+
+it("projects the picked sheet as plain Blob bytes for WKWebView", async () => {
+  const [main, wire] = pairChannels()
+  const pack = makePack("cloud")
+  pack.spritesheet = new File([pack.spritesheet], "spritesheet.webp", { type: "image/webp" })
+  const server = startMainSpriteAssets({
+    channel: main,
+    selectedPack: () => "cloud",
+    readPack: async () => pack,
+    watchRow: (_, next) => {
+      next(pack)
+      return () => {}
+    },
+  })
+  const mirror = new SpriteAssetMirror(wire)
+  const result = await mirror.request("cloud")
+  mirror.dispose()
+  server.dispose()
+  expect(result?.spritesheet).toBeInstanceOf(Blob)
+  expect(result?.spritesheet).not.toBeInstanceOf(File)
+  expect(result?.spritesheet.type).toBe("image/webp")
+  expect(result?.spritesheet.size).toBe(pack.spritesheet.size)
 })

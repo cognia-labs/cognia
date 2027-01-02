@@ -33,6 +33,13 @@ beforeEach(() => {
   jest.mocked(isSpriteAssetMirror).mockReturnValue(false)
 })
 
+it("does not cache an empty model file list when a restore supplies the missing bytes", async () => {
+  jest.mocked(getPetModelEntries).mockResolvedValueOnce([])
+  await loadLive2dSkinAsset("m1")
+  expect((await loadLive2dSkinAsset("m1"))?.entries).toHaveLength(1)
+  expect(getPetModelEntries).toHaveBeenCalledTimes(2)
+})
+
 it("reads overlay assets from the account projection and reuses blobs with fresh metadata", async () => {
   jest.mocked(isLive2dAssetMirror).mockReturnValue(true)
   const row = { id: "m1", name: "Hiyori" } as Awaited<ReturnType<typeof getPetModel>>
@@ -96,6 +103,19 @@ it("does not let a superseded mirror request clear the replacement session cache
   expect(requestMirroredLive2dAsset).toHaveBeenCalledTimes(2)
 })
 
+it("releases a deleted sprite on unmount without immediately querying the deleted row", () => {
+  const runtime = getPetSkinRuntime()
+  const lease = runtime.acquireLease("visible", "configuration", "sprite-v2:momo")
+  const key = "sprite-v2:momo"
+  runtime.markAssetRendered(key)
+  try {
+    invalidatePetSkinAsset({ skinId: "sprite-v2", packId: "momo" })
+    expect(runtime.retryGeneration(key)).toBe(0)
+  } finally {
+    lease.release()
+  }
+  expect(runtime.hasRenderedAsset(key)).toBe(false)
+})
 it("loads each selected asset once per WebView until invalidated", async () => {
   await Promise.all([loadLive2dSkinAsset("m1"), loadLive2dSkinAsset("m1")])
   await Promise.all([loadSpriteSkinAsset("momo"), loadSpriteSkinAsset("momo")])

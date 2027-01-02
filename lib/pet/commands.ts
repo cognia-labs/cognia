@@ -20,19 +20,26 @@ import {
   getPetWorkArea,
   isPetWindowOpen,
   openPetWindow,
+  queryPetWindowOpen,
+  resetPetWindowPosition,
   setPetClickThrough,
   setPetWindowPosition,
 } from "@/lib/tauri/pet-window"
 import {
+  overlayWindowBounds,
+  overlayWindowOptions,
   overlayWindowSize,
   resolveCssToDesktopScale,
-  resolveGroundTop,
-  onScreenBoundsX,
 } from "@/lib/pet/overlay-geometry"
 import { isTauri } from "@/lib/platform/detect"
+import { getWindowRole } from "@/lib/platform/window-role"
 import { isMacOs } from "@/lib/platform/os"
 import { petSettingsView } from "@/lib/pet/settings"
-import { updateDesktopPetSettings, updatePetSettings } from "@/lib/pet/settings-sync"
+import {
+  savePetRestingPosition,
+  updateDesktopPetSettings,
+  updatePetSettings,
+} from "@/lib/pet/settings-sync"
 import { togglePetDnd } from "@/lib/pet/set-dnd"
 import {
   DEFAULT_PET_DESKTOP_OVERLAY,
@@ -145,13 +152,7 @@ export async function openDesktopPetWindow(): Promise<boolean> {
   }
 
   if (!alreadyOpen) {
-    const opened = await openPetWindow({
-      ...overlayWindowSize(desktop.size),
-      x: desktop.position?.x,
-      y: desktop.position?.y,
-      positionSpace: desktop.position?.space,
-      clickThrough: desktop.clickThrough,
-    })
+    const opened = await openPetWindow(overlayWindowOptions(desktop))
     // Persisting `desktopPet.enabled` for a window that never appeared would
     // have the cold-start reconcile retry it on every launch.
     if (!opened) return false
@@ -247,26 +248,16 @@ export async function toggleDesktopPetClickThrough(): Promise<boolean> {
  */
 export async function resetDesktopPetPosition(): Promise<boolean> {
   if (!isTauri()) return false
-  const desktop = petSettingsView.get()?.petSettings?.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
-  await updatePetSettings((latest) => ({
-    ...latest,
-    desktopPet: { ...(latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY), position: null },
-  }))
-  if (await isPetWindowOpen()) {
-    const workArea = await getPetWorkArea()
-    if (workArea) {
-      const scale = resolveCssToDesktopScale(
-        workArea.scaleFactor,
-        typeof window !== "undefined" ? window.devicePixelRatio : 1,
-        isMacOs()
-      )
-      const size = overlayWindowSize(desktop.size)
-      const x = onScreenBoundsX(workArea, size.width * scale).maxX
-      const y = resolveGroundTop(workArea, size.height * scale)
-      await setPetWindowPosition(x, y)
-    }
-  }
-  return true
+  let reset = false
+  await updatePetSettings(async (latest) => {
+    const desktop = latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+    const open = await queryPetWindowOpen()
+    if (open === null) return latest
+    if (open && !(await resetPetWindowPosition(overlayWindowSize(desktop.size)))) return latest
+    reset = true
+    return { ...latest, desktopPet: { ...desktop, position: null } }
+  })
+  return reset
 }
 
 /**
@@ -288,12 +279,17 @@ export const PET_KEYBOARD_MOVE_STEP_CSS = 32
  * figure intentionally refuses OS focus (ADR-0273), clamps inside the
  * current work area and persists the resting position.
  */
-export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<boolean> {
+export async function moveDesktopPetBy(
+  dxCss: number,
+  dyCss: number,
+  size = petSettingsView.get()?.petSettings?.desktopPet?.size ?? DEFAULT_PET_DESKTOP_OVERLAY.size
+): Promise<boolean> {
   if (!isTauri()) return false
-  if (!(await isPetWindowOpen())) return false
-  const desktop = petSettingsView.get()?.petSettings?.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
-  const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
+  if (getWindowRole() !== "overlay" && !(await isPetWindowOpen())) return false
+  // Reset can move the pet to a different monitor while the origin read is queued.
+  const pos = await getPetWindowPosition()
   if (!pos) return false
+  const workArea = await getPetWorkArea()
   const scale = resolveCssToDesktopScale(
     workArea?.scaleFactor,
     typeof window !== "undefined" ? window.devicePixelRatio : 1,
@@ -302,20 +298,14 @@ export async function moveDesktopPetBy(dxCss: number, dyCss: number): Promise<bo
   let nextX = Math.round(pos.x + dxCss * scale)
   let nextY = Math.round(pos.y + dyCss * scale)
   if (workArea) {
-    const size = overlayWindowSize(desktop.size)
-    const { minX, maxX } = onScreenBoundsX(workArea, size.width * scale)
-    const minY = workArea.y
-    const maxY = Math.max(minY, resolveGroundTop(workArea, size.height * scale))
+    const { minX, maxX, minY, maxY } = overlayWindowBounds(workArea, size, scale)
     nextX = Math.min(maxX, Math.max(minX, nextX))
     nextY = Math.min(maxY, Math.max(minY, nextY))
   }
-  const moved = await setPetWindowPosition(nextX, nextY)
+  if ((dxCss || dyCss) && nextX === pos.x && nextY === pos.y) return false
+  const moved = await setPetWindowPosition(nextX, nextY, pos.positionGeneration)
   if (!moved) return false
-  await updateDesktopPetSettings(
-    () => ({ position: { x: nextX, y: nextY, space: "desktop" } }),
-    DEFAULT_PET_DESKTOP_OVERLAY
-  )
-  return true
+  return savePetRestingPosition({ x: nextX, y: nextY, positionGeneration: pos.positionGeneration })
 }
 
 export interface RegisterPetWindowActionCommandsOptions {

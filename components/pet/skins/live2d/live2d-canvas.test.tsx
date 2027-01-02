@@ -30,12 +30,22 @@ const tickerRemove = jest.fn()
 const appDestroy = jest.fn()
 const appInit = jest.fn(() => Promise.resolve())
 const appRender = jest.fn()
+const readPixels = jest.fn()
 
 const tickerState: { maxFPS?: number } = {}
 jest.mock("pixi.js", () => ({
   Application: class {
     stage = { addChild }
-    renderer = { resize }
+    renderer = {
+      resize,
+      gl: {
+        drawingBufferWidth: 192,
+        drawingBufferHeight: 192,
+        RGBA: 6408,
+        UNSIGNED_BYTE: 5121,
+        readPixels,
+      },
+    }
     ticker = Object.assign(tickerState, {
       stop: tickerStop,
       start: tickerStart,
@@ -53,6 +63,11 @@ function runGuardedRender() {
   const cb = tickerAdd.mock.calls.at(-1)?.[0] as (() => void) | undefined
   cb?.()
 }
+
+const ensureCubismCore = jest.fn(async () => true)
+jest.mock("@/lib/pet/live2d/core-loader", () => ({
+  ensureCubismCore: () => ensureCubismCore(),
+}))
 
 const load = jest.fn()
 jest.mock("@/lib/pet/live2d/loader", () => ({
@@ -134,6 +149,414 @@ function renderCanvas(props: Partial<React.ComponentProps<typeof Live2dCanvas>> 
 }
 
 describe("Live2dCanvas", () => {
+  it("advertises exactly the gestures implemented by the loaded model and its draft", async () => {
+    load.mockResolvedValue({ ok: true, model: makeLoadedModel(), dispose: jest.fn() })
+    loadLive2dSkinAsset.mockResolvedValue({
+      row: { ...row, motionGroups: ["Idle", "TapHead"], expressionIds: [] },
+      entries: [],
+    })
+    const report = jest.fn()
+    const props = {
+      modelId: "m1",
+      bones,
+      state: "idle" as const,
+      oneShot: null,
+      reducedMotion: false,
+      size: 96,
+      onCapabilitiesChange: report,
+    }
+    const { rerender } = renderCanvas(props)
+    await waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith(
+        expect.objectContaining({ oneShots: true, actions: ["happy", "petted", "love"] })
+      )
+    )
+    rerender(
+      <Live2dCanvas
+        {...props}
+        motionOverrides={{ "shot:love": {}, "shot:wave": { motionGroup: "TapHead" } }}
+      />
+    )
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ actions: ["wave", "happy", "petted"] })
+    )
+  })
+
+  it("uses the same authored movement groups for playback and capabilities, and releases them on change", async () => {
+    const loaded = makeLoadedModel()
+    loaded.motion.mockResolvedValue(true)
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    loadLive2dSkinAsset.mockResolvedValue({
+      row: { ...row, motionGroups: ["Idle", "Tap", "Dragging", "Falling"] },
+      entries: [],
+    })
+    const props = {
+      modelId: "m1",
+      bones,
+      state: "thinking" as const,
+      oneShot: null,
+      reducedMotion: false,
+      size: 96,
+      onActionEnd: jest.fn(),
+      onPlaybackChange: jest.fn(),
+      onCapabilitiesChange: jest.fn(),
+    }
+    const { container, rerender } = renderCanvas({ ...props, held: true })
+    await waitFor(() =>
+      expect(props.onPlaybackChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ clip: "Dragging", substitute: false })
+      )
+    )
+    expect(props.onCapabilitiesChange).toHaveBeenCalledWith(
+      expect.objectContaining({ heldPose: true, locomotion: true, walking: false })
+    )
+    expect(loaded.motion).toHaveBeenLastCalledWith("Dragging", 0, 3, { loop: true })
+    expect(tickerStart).toHaveBeenCalled()
+    expect(container.querySelector("canvas")?.style.transform).toBe("")
+    rerender(<Live2dCanvas {...props} state="waiting" held />)
+    expect(loaded.motion).toHaveBeenCalledTimes(1)
+    rerender(<Live2dCanvas {...props} locomotion={{ mode: "falling", facing: "left" }} />)
+    expect(loaded.internalModel.motionManager.stopAllMotions).toHaveBeenCalledTimes(1)
+    expect(loaded.motion).toHaveBeenLastCalledWith("Falling", 0, 3, { loop: true })
+    await waitFor(() =>
+      expect(props.onPlaybackChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ clip: "Falling", substitute: false })
+      )
+    )
+    expect(props.onActionEnd).not.toHaveBeenCalled()
+    rerender(<Live2dCanvas {...props} />)
+    expect(loaded.internalModel.motionManager.stopAllMotions).toHaveBeenCalledTimes(2)
+    expect(loaded.motion).toHaveBeenLastCalledWith("Idle", 0, 2)
+    expect(tickerStop).not.toHaveBeenCalled()
+  })
+
+  it("pauses and identifies substitutes for unsupported poses but lets direct auditions play", async () => {
+    const loaded = makeLoadedModel()
+    loaded.motion.mockResolvedValue(true)
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    const props = {
+      modelId: "m1",
+      bones,
+      state: "waiting" as const,
+      oneShot: null,
+      reducedMotion: false,
+      size: 96,
+      onCapabilitiesChange: jest.fn(),
+      onPlaybackChange: jest.fn(),
+    }
+    const { container, rerender } = renderCanvas({ ...props, held: true })
+    await waitFor(() => expect(props.onCapabilitiesChange).toHaveBeenCalled())
+    expect(props.onCapabilitiesChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ heldPose: false, locomotion: false, walking: false })
+    )
+    expect(tickerStart).not.toHaveBeenCalled()
+    expect(tickerStop).toHaveBeenCalled()
+    expect(loaded.motion).not.toHaveBeenCalled()
+    expect(props.onPlaybackChange).toHaveBeenLastCalledWith({
+      clip: "waiting",
+      clipKind: "pose",
+      stillFrame: 0,
+      substitute: true,
+    })
+    expect(container.querySelector("canvas")?.style.transform).toContain("rotate")
+    rerender(<Live2dCanvas {...props} held previewClip="Tap" />)
+    expect(container.querySelector("canvas")?.style.transform).toBe("")
+    expect(loaded.motion).toHaveBeenLastCalledWith("Tap", 0, 3, { loop: false })
+    expect(tickerStart).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(props.onPlaybackChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ clip: "Tap", substitute: false })
+      )
+    )
+    const locomotion = { mode: "falling", facing: "left" } as const
+    rerender(<Live2dCanvas {...props} locomotion={locomotion} previewClip="Tap" />)
+    expect(loaded.motion).toHaveBeenCalledTimes(1)
+    rerender(<Live2dCanvas {...props} locomotion={locomotion} />)
+    expect(tickerStop).toHaveBeenCalledTimes(2)
+    expect(props.onPlaybackChange).toHaveBeenLastCalledWith({
+      clip: "waiting",
+      clipKind: "pose",
+      stillFrame: 0,
+      substitute: true,
+    })
+    expect(container.querySelector("canvas")?.style.transform).toBe("")
+    rerender(<Live2dCanvas {...props} />)
+    expect(tickerStart).toHaveBeenCalledTimes(2)
+    expect(loaded.motion).toHaveBeenLastCalledWith("Idle", 0, 2)
+  })
+
+  it("plays an authored walk once until Cubism signals completion", async () => {
+    const loaded = makeLoadedModel()
+    loaded.motion.mockResolvedValue(true)
+    const handlers = new Set<() => void>()
+    Object.assign(loaded.internalModel.motionManager, {
+      on: (_event: string, handle: () => void) => handlers.add(handle),
+      off: (_event: string, handle: () => void) => handlers.delete(handle),
+    })
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    loadLive2dSkinAsset.mockResolvedValue({
+      row: { ...row, motionGroups: ["Idle", "Walk"] },
+      entries: [],
+    })
+    const props = {
+      modelId: "m1",
+      bones,
+      state: "idle" as const,
+      oneShot: null,
+      reducedMotion: false,
+      size: 96,
+      locomotion: { mode: "walking", facing: "left" } as const,
+      onCapabilitiesChange: jest.fn(),
+      onActionEnd: jest.fn(),
+      onPlaybackChange: jest.fn(),
+    }
+    const { rerender } = renderCanvas(props)
+    await waitFor(() =>
+      expect(props.onPlaybackChange).toHaveBeenCalledWith(
+        expect.objectContaining({ clip: "Walk", substitute: false })
+      )
+    )
+    expect(props.onCapabilitiesChange).toHaveBeenCalledWith(
+      expect.objectContaining({ heldPose: false, walking: true, locomotion: true })
+    )
+    expect(loaded.motion).toHaveBeenCalledWith("Walk", 0, 3, { loop: false })
+    expect(props.onActionEnd).not.toHaveBeenCalled()
+    for (const finish of handlers) {
+      finish()
+      finish()
+    }
+    expect(props.onActionEnd).toHaveBeenCalledTimes(1)
+    const next = jest.fn()
+    rerender(<Live2dCanvas {...props} onActionEnd={next} />)
+    expect(loaded.motion).toHaveBeenCalledTimes(2)
+    rerender(<Live2dCanvas {...props} held onActionEnd={next} />)
+    for (const finish of handlers) finish()
+    expect(next).not.toHaveBeenCalled()
+  })
+
+  it("retires an unplayable authored group and stops the ticker for its substitute", async () => {
+    const loaded = makeLoadedModel()
+    loaded.motion.mockResolvedValue(false)
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    loadLive2dSkinAsset.mockResolvedValue({
+      row: { ...row, motionGroups: ["Idle", "Held", "Falling"] },
+      entries: [
+        {
+          path: row.settingsPath,
+          blob: new Blob(['{"FileReferences":{"Motions":{"Falling":[]}}}']),
+        },
+      ],
+    })
+    const onCapabilitiesChange = jest.fn(),
+      onPlaybackChange = jest.fn()
+    const { container } = renderCanvas({ held: true, onCapabilitiesChange, onPlaybackChange })
+    await waitFor(() =>
+      expect(onCapabilitiesChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ heldPose: false, locomotion: false })
+      )
+    )
+    expect(loaded.motion).toHaveBeenCalledTimes(1)
+    expect(loaded.motion).toHaveBeenCalledWith("Held", 0, 3, { loop: true })
+    expect(tickerStop).toHaveBeenCalled()
+    expect(container.querySelector("canvas")?.style.transform).toContain("rotate")
+    expect(onPlaybackChange).toHaveBeenLastCalledWith({
+      clip: "idle",
+      clipKind: "pose",
+      stillFrame: 0,
+      substitute: true,
+    })
+  })
+
+  it("commits a single still pose for paused and reduced states without changing the base rig", async () => {
+    const loaded = makeLoadedModel()
+    const ids = ["HeadPitch", "ParamEyeLOpen", "ParamEyeROpen"]
+    const values = [0, 1, 1]
+    const poses: number[][] = []
+    Object.assign(loaded.internalModel.coreModel, {
+      getParameterCount: () => ids.length,
+      getParameterId: (index: number) => ids[index],
+      getParameterValueByIndex: (index: number) => values[index],
+      setParameterValueByIndex: (index: number, value: number) => {
+        values[index] = value
+      },
+      update: () => poses.push([...values]),
+    })
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    const props = {
+      modelId: "m1",
+      bones,
+      oneShot: null,
+      size: 128,
+      parameterMappingOverrides: { headY: "HeadPitch" },
+    }
+    const { rerender } = renderCanvas({ ...props, state: "sleeping", reducedMotion: true })
+    await waitFor(() => expect(poses).toHaveLength(1))
+    expect(poses[0][0]).toBeLessThan(0)
+    expect(poses[0].slice(1)).toEqual([0, 0])
+    expect(values).toEqual([0, 1, 1])
+    rerender(<Live2dCanvas {...props} state="waiting" paused reducedMotion={false} />)
+    expect(poses[1][0]).toBeGreaterThan(0)
+    expect(poses[1].slice(1)).toEqual([1, 1])
+    rerender(<Live2dCanvas {...props} state="idle" paused reducedMotion={false} />)
+    expect(poses[2]).toEqual([0, 1, 1])
+    expect(appRender).toHaveBeenCalledTimes(3)
+    expect(loaded.motion).not.toHaveBeenCalled()
+    expect(tickerStart).not.toHaveBeenCalled()
+  })
+
+  it("auditions the chosen group in the loaded model and reports its completion", async () => {
+    const model = makeLoadedModel()
+    model.motion.mockResolvedValue(true)
+    const handlers = new Set<() => void>()
+    Object.assign(model.internalModel.motionManager, {
+      on: (event: string, handle: () => void) => {
+        if (event === "motionFinish") handlers.add(handle)
+      },
+      off: (_event: string, handle: () => void) => handlers.delete(handle),
+    })
+    load.mockResolvedValue({ ok: true, model, dispose: jest.fn() })
+    const onActionEnd = jest.fn()
+    renderCanvas({ previewClip: "Tap", onActionEnd })
+    await waitFor(() => expect(model.motion).toHaveBeenCalledWith("Tap", 0, 3, { loop: false }))
+    for (const finish of handlers) finish()
+    expect(onActionEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves the engine import untouched when the local Cubism Core fails", async () => {
+    const onError = jest.fn()
+    ensureCubismCore.mockResolvedValueOnce(false)
+    renderCanvas({ onError })
+    await waitFor(() => expect(onError).toHaveBeenCalledWith("coreMissing"))
+    expect(ensureLive2dPluginRegistered).not.toHaveBeenCalled()
+    expect(appInit).not.toHaveBeenCalled()
+  })
+
+  it("writes real Cubism indices and advertises only mapped parameters", async () => {
+    const loaded = makeLoadedModel()
+    const setParameterValueByIndex = jest.fn()
+    const onCapabilitiesChange = jest.fn()
+    Object.assign(loaded.internalModel.coreModel, {
+      getParameterCount: () => 2,
+      getParameterId: (index: number) => ({
+        getString: () => ({ s: ["ParamMouthOpenY", "ParamAngleX"][index] }),
+      }),
+      setParameterValueByIndex,
+    })
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    const { rerender } = renderCanvas({
+      onCapabilitiesChange,
+      lookTarget: { x: 0.5, y: 0, updatedAt: 1, source: "window" },
+    })
+    await waitFor(() =>
+      expect(onCapabilitiesChange).toHaveBeenCalledWith(
+        expect.objectContaining({ gaze: true, speaking: true, oneShots: true })
+      )
+    )
+    loaded.internalModel.on.mock.calls.find(([name]) => name === "beforeModelUpdate")![1]()
+    expect(setParameterValueByIndex).toHaveBeenCalledWith(1, 6)
+    expect(loaded.internalModel.coreModel.setParameterValueById).not.toHaveBeenCalled()
+    rerender(
+      <Live2dCanvas
+        modelId="m1"
+        bones={bones}
+        state="idle"
+        oneShot={null}
+        reducedMotion={false}
+        size={96}
+        parameterMappingOverrides={{ headX: null, mouthOpen: null }}
+        onCapabilitiesChange={onCapabilitiesChange}
+      />
+    )
+    await waitFor(() =>
+      expect(onCapabilitiesChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ gaze: false, speaking: false })
+      )
+    )
+    expect(appInit).toHaveBeenCalledTimes(1)
+  })
+
+  it("checks the actual render buffer before resolving normalized model hit areas", async () => {
+    const loaded = makeLoadedModel()
+    const onHitTestChange = jest.fn()
+    const hitTest = jest.fn().mockReturnValue(["Body", "Tap@Belly"])
+    Object.assign(loaded, { hitTest })
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    const { unmount } = renderCanvas({ onHitTestChange, reducedMotion: true })
+    await waitFor(() => expect(onHitTestChange).toHaveBeenCalledWith(expect.any(Function)))
+    const probe = onHitTestChange.mock.calls[0][0]
+    expect(probe(-0.1, 0)).toBeNull()
+    expect(readPixels).not.toHaveBeenCalled()
+    expect(probe(0.5, 0.25)).toBeNull()
+    expect(readPixels).toHaveBeenCalledWith(96, 143, 1, 1, 6408, 5121, expect.any(Uint8Array))
+    expect(hitTest).not.toHaveBeenCalled()
+    readPixels.mockImplementation((_x, _y, _w, _h, _format, _type, pixel) => {
+      pixel[3] = 255
+    })
+    expect(probe(0.5, 0.25)).toBe("belly")
+    expect(hitTest).toHaveBeenCalledWith(48, 24)
+    hitTest.mockReturnValue(["Head"])
+    expect(probe(0.5, 0.25)).toBe("head")
+    hitTest.mockReturnValue(["tail"])
+    expect(probe(0.5, 0.25)).toBe("tail")
+    hitTest.mockReturnValue([])
+    expect(probe(0.5, 0.25)).toBe("body")
+    expect(tickerStart).not.toHaveBeenCalled()
+    unmount()
+    expect(onHitTestChange).toHaveBeenLastCalledWith(null)
+  })
+
+  it.each(["reducedMotion", "paused"] as const)(
+    "draws a still frame on load and refit with %s",
+    async (pause) => {
+      const model = makeLoadedModel()
+      load.mockResolvedValue({ ok: true, model, dispose: jest.fn() })
+      const props = {
+        modelId: "m1",
+        bones,
+        state: "idle" as const,
+        oneShot: null,
+        reducedMotion: false,
+        size: 96,
+        [pause]: true,
+      }
+      const view = renderCanvas(props)
+      await waitFor(() => expect(addChild).toHaveBeenCalledWith(model))
+      expect(appInit).toHaveBeenCalledWith(expect.objectContaining({ autoStart: false }))
+      expect(appRender).toHaveBeenCalled()
+      expect(appRender.mock.invocationCallOrder[0]).toBeGreaterThan(
+        addChild.mock.invocationCallOrder[0]
+      )
+      appRender.mockClear()
+      view.rerender(<Live2dCanvas {...props} size={128} />)
+      expect(resize).toHaveBeenLastCalledWith(128, 128)
+      expect(appRender).toHaveBeenCalledTimes(1)
+      appRender.mockClear()
+      view.rerender(
+        <Live2dCanvas {...props} size={128} transform={{ scale: 1.25, offsetX: 0, offsetY: 0 }} />
+      )
+      expect(appRender).toHaveBeenCalledTimes(1)
+      expect(tickerStart).not.toHaveBeenCalled()
+    }
+  )
+
+  it("captures a snapshot in the same turn as a successful draw", async () => {
+    let pixels = false
+    appRender.mockImplementationOnce(() => {
+      pixels = true
+      queueMicrotask(() => {
+        pixels = false
+      })
+    })
+    const capture = jest.mocked(HTMLCanvasElement.prototype.toDataURL)
+    capture.mockImplementation(() => (pixels ? "opaque" : "transparent"))
+    load.mockResolvedValue({ ok: true, model: makeLoadedModel(), dispose: jest.fn() })
+    renderCanvas()
+    await waitFor(() => expect(capture).toHaveBeenCalled())
+    expect(capture).toHaveReturnedWith("opaque")
+    act(() => runGuardedRender())
+    expect(capture).toHaveBeenCalledTimes(1)
+  })
+
   it("mounts the model and adds it to the pixi stage on success", async () => {
     const loaded = makeLoadedModel()
     load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
@@ -143,6 +566,9 @@ describe("Live2dCanvas", () => {
     // The render pipe must be registered BEFORE the renderer is built, else the
     // engine lazily self-registers and warns every frame (the dev-server OOM).
     expect(ensureLive2dPluginRegistered).toHaveBeenCalled()
+    expect(ensureCubismCore.mock.invocationCallOrder[0]).toBeLessThan(
+      ensureLive2dPluginRegistered.mock.invocationCallOrder[0]
+    )
     expect(ensureLive2dPluginRegistered.mock.invocationCallOrder[0]).toBeLessThan(
       appInit.mock.invocationCallOrder[0]
     )
@@ -271,6 +697,21 @@ describe("Live2dCanvas", () => {
     load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
     renderCanvas({ locomotion: { mode: "falling", facing: "left" } })
     await waitFor(() => expect(loaded.scale.set).toHaveBeenCalledWith(-(96 / 400), 96 / 400))
+  })
+
+  it("aims at the screen cursor after a left-facing landing", async () => {
+    const loaded = makeLoadedModel()
+    load.mockResolvedValue({ ok: true, model: loaded, dispose: jest.fn() })
+    renderCanvas({
+      locomotion: { mode: "resting", facing: "left" },
+      lookTarget: { x: 0.5, y: -0.5, updatedAt: 1, source: "window" },
+    })
+    await waitFor(() => expect(loaded.scale.set).toHaveBeenCalledWith(-(96 / 400), 96 / 400))
+    loaded.internalModel.on.mock.calls.find(([name]) => name === "beforeModelUpdate")![1]()
+    const write = loaded.internalModel.coreModel.setParameterValueById
+    expect(write).toHaveBeenCalledWith("ParamAngleX", -6)
+    expect(write).toHaveBeenCalledWith("ParamEyeBallX", -0.5)
+    expect(write).toHaveBeenCalledWith("ParamEyeBallY", 0.5)
   })
 
   it("applies the per-model transform on top of the fit", async () => {
@@ -520,7 +961,7 @@ describe("Live2dCanvas", () => {
     const dispose = jest.fn(() => {
       throw new Error("dispose boom")
     })
-    appDestroy.mockImplementation(() => {
+    appDestroy.mockImplementationOnce(() => {
       throw new Error("destroy boom")
     })
     load.mockResolvedValue({ ok: true, model: makeLoadedModel(), dispose })
@@ -548,16 +989,18 @@ describe("Live2dCanvas", () => {
 
   it("bails out cleanly when unmounted while pixi is initializing", async () => {
     let resolveInit: () => void = () => {}
-    appInit.mockReturnValue(new Promise<void>((r) => (resolveInit = r)))
+    appInit.mockReturnValueOnce(new Promise<void>((r) => (resolveInit = r)))
     load.mockResolvedValue({ ok: true, model: makeLoadedModel(), dispose: jest.fn() })
     const view = renderCanvas()
     await waitFor(() => expect(appInit).toHaveBeenCalled())
     act(() => view.unmount())
+    expect(appDestroy).not.toHaveBeenCalled()
     await act(async () => {
       resolveInit()
       await Promise.resolve()
     })
     expect(addChild).not.toHaveBeenCalled()
+    expect(appDestroy).toHaveBeenCalledTimes(1)
   })
 
   it("disposes a model that finished loading after the component was cancelled", async () => {

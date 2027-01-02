@@ -29,8 +29,8 @@ async function choose(testId: string, option: string | RegExp) {
 describe("PetModelMotionEditor", () => {
   it("renders one responsive row per state and namespaced one-shot", () => {
     setup()
-    // Nine visual states and six one-shots; the nurture states are gone (ADR-0273 §3).
-    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(15)
+    expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(16)
+    expect(screen.getByTestId("pet-mapping-row-shot:tickle")).toBeInTheDocument()
     expect(screen.getByTestId("pet-mapping-row-sleeping")).toBeInTheDocument()
     expect(screen.getByTestId("pet-mapping-row-shot:love")).toBeInTheDocument()
     expect(screen.queryByTestId("pet-mapping-row-unwell")).toBeNull()
@@ -90,7 +90,7 @@ describe("PetModelMotionEditor", () => {
   it("tests a mapping and resets the override table", async () => {
     const { props } = setup({ value: { happy: { motionGroup: "Tap" } } })
     const user = userEvent.setup()
-    await user.click(screen.getByTestId("pet-mapping-test-shot:wave"))
+    await user.click(screen.getByRole("button", { name: /test: .*oneShotLabels.wave$/ }))
     expect(props.onTest).toHaveBeenCalledWith(
       expect.objectContaining({ key: "shot:wave", kind: "oneShot", id: "wave" })
     )

@@ -100,8 +100,7 @@ export async function setPetShowOverFullscreen(show: boolean): Promise<boolean> 
 export async function setPetClickThrough(ignore: boolean): Promise<boolean> {
   if (!isTauri()) return false
   try {
-    await invoke("pet_window_set_ignore_cursor_events", { ignore })
-    return true
+    return await invoke<boolean>("pet_window_set_ignore_cursor_events", { ignore })
   } catch (err) {
     tauriLog.warn("setPetClickThrough failed", { error: err })
     return false
@@ -109,10 +108,14 @@ export async function setPetClickThrough(ignore: boolean): Promise<boolean> {
 }
 
 /** Move the overlay window to a top-left in desktop units. */
-export async function setPetWindowPosition(x: number, y: number): Promise<boolean> {
+export async function setPetWindowPosition(
+  x: number,
+  y: number,
+  positionGeneration: number
+): Promise<boolean> {
   if (!isTauri()) return false
   try {
-    await invoke("pet_window_set_position", { x, y })
+    await invoke("pet_window_set_position", { x, y, positionGeneration })
     return true
   } catch (err) {
     tauriLog.warn("setPetWindowPosition failed", { error: err })
@@ -120,28 +123,56 @@ export async function setPetWindowPosition(x: number, y: number): Promise<boolea
   }
 }
 
-/**
- * Resize the open overlay window to a new LOGICAL size. Rust keeps the
- * window's bottom-center fixed (the pet's feet stay put), clamps it inside the
- * monitor's work area, and never reveals a hidden window. A no-op when the
- * window does not exist; the next open applies the size instead.
- */
-export async function setPetWindowSize(width: number, height: number): Promise<boolean> {
+export async function resetPetWindowPosition(size: {
+  width: number
+  height: number
+}): Promise<boolean> {
   if (!isTauri()) return false
   try {
-    await invoke("pet_window_set_size", { width, height, topInset: OVERLAY_CHROME_H })
+    await invoke("pet_window_set_position", { home: { ...size, topInset: OVERLAY_CHROME_H } })
     return true
   } catch (err) {
-    tauriLog.warn("setPetWindowSize failed", { error: err })
+    tauriLog.warn("resetPetWindowPosition failed", { error: err })
     return false
   }
 }
 
-/** Read the overlay window's current top-left in desktop units. */
-export async function getPetWindowPosition(): Promise<{ x: number; y: number } | null> {
+/**
+ * Resize the open overlay window to a new LOGICAL size. Rust keeps the
+ * window's bottom-center fixed (the pet's feet stay put), clamps it inside the
+ * monitor's work area, and never reveals a hidden window. A saved frame
+ * lets the same calculation run after the window has been destroyed.
+ */
+export async function setPetWindowSize(
+  width: number,
+  height: number,
+  previous?: { x: number; y: number; width: number; height: number }
+): Promise<{ x: number; y: number } | null> {
   if (!isTauri()) return null
   try {
-    return await invoke<{ x: number; y: number }>("pet_window_get_position")
+    return await invoke<{ x: number; y: number } | null>("pet_window_set_size", {
+      width,
+      height,
+      previous,
+      topInset: OVERLAY_CHROME_H,
+    })
+  } catch (err) {
+    tauriLog.warn("setPetWindowSize failed", { error: err })
+    return null
+  }
+}
+
+export interface PetPositionSample {
+  x: number
+  y: number
+  positionGeneration: number
+}
+
+/** Read the active overlay's desktop origin and generation. Closed windows return null. */
+export async function getPetWindowPosition(): Promise<PetPositionSample | null> {
+  if (!isTauri()) return null
+  try {
+    return await invoke<PetPositionSample | null>("pet_window_get_position")
   } catch (err) {
     tauriLog.warn("getPetWindowPosition failed", { error: err })
     return null
@@ -193,12 +224,17 @@ export async function getPetWorkArea(): Promise<PetWorkArea | null> {
  * an open. A freshly built window that has not painted yet already counts.
  */
 export async function isPetWindowOpen(): Promise<boolean> {
+  return (await queryPetWindowOpen()) === true
+}
+
+/** A failed probe cannot authorize a preference change for a closed window. */
+export async function queryPetWindowOpen(): Promise<boolean | null> {
   if (!isTauri()) return false
   try {
     return await invoke<boolean>("is_pet_window_open")
   } catch (err) {
     tauriLog.warn("isPetWindowOpen failed", { error: err })
-    return false
+    return null
   }
 }
 
@@ -211,7 +247,7 @@ export async function isPetWindowOpen(): Promise<boolean> {
 /** Payload of `pet://state-changed` (mirrors the Rust `PetStateChanged` DTO). */
 export interface PetNativeState {
   open: boolean
-  clickThrough: boolean
+  clickThrough: boolean | null
 }
 
 type Disposer = () => void
@@ -235,14 +271,39 @@ function subscribe(event: string, handler: (payload: unknown) => void): Disposer
   }
 }
 
-/** Native open/click-through changes (tray toggle, recovery, destroy). */
+/** Observed native state. Tray recovery reports its outcome separately. */
 export function onPetNativeStateChanged(handler: (state: PetNativeState) => void): Disposer {
   return subscribe("pet://state-changed", (payload) => {
     const p = payload as Partial<PetNativeState> | null
-    if (p && typeof p.open === "boolean" && typeof p.clickThrough === "boolean") {
+    if (
+      p &&
+      typeof p.open === "boolean" &&
+      (typeof p.clickThrough === "boolean" || p.clickThrough === null)
+    ) {
       handler({ open: p.open, clickThrough: p.clickThrough })
     }
   })
+}
+
+export type PetClickThroughRecovery = "applied" | "rejected" | "absent" | "unconfirmed"
+
+/** The tray requests a persistent opt-out even without a native window. */
+export function onPetClickThroughRecovery(
+  handler: (outcome: PetClickThroughRecovery) => void
+): Disposer {
+  return subscribe("pet://click-through-recovery", (payload) => {
+    if (
+      payload === "applied" ||
+      payload === "rejected" ||
+      payload === "absent" ||
+      payload === "unconfirmed"
+    )
+      handler(payload)
+  })
+}
+
+export function onPetPositionReset(handler: () => void): Disposer {
+  return subscribe("pet://position-reset", () => handler())
 }
 
 /** The sprite window was hidden — pause animation loops (ticker / rAF). */

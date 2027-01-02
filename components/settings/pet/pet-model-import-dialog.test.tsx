@@ -6,10 +6,12 @@ jest.mock("./pet-model-import", () => ({
   importModelFromEntries: (...a: unknown[]) => importModelFromEntries(...a),
 }))
 
+const toastError = jest.fn()
 const toastSuccess = jest.fn()
 const toastWarning = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
+    error: (...a: unknown[]) => toastError(...a),
     success: (...a: unknown[]) => toastSuccess(...a),
     warning: (...a: unknown[]) => toastWarning(...a),
   },
@@ -167,4 +169,56 @@ it("imports just the toggled model when not selecting all", async () => {
   expect(screen.getByText("1 selected")).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: /^Import \d/ }))
   await waitFor(() => expect(importModelFromEntries).toHaveBeenCalledTimes(1))
+})
+
+it("keeps every model and the activation callback in the initiating scope", async () => {
+  const user = userEvent.setup()
+  const onImported = jest.fn()
+  const onOpenChange = jest.fn()
+  const scope = {
+    databaseName: "A",
+    databaseEpoch: 1,
+    assertActive: jest.fn(),
+    isActive: () => true,
+  }
+  const saving = Promise.withResolvers<void>()
+  onImported.mockReturnValue(saving.promise)
+  render(
+    <PetModelImportDialog
+      open
+      models={[model({ key: "A" }), model({ key: "B" })]}
+      scope={scope}
+      onOpenChange={onOpenChange}
+      onImported={onImported}
+    />
+  )
+  await user.click(screen.getByRole("checkbox", { name: "Select all" }))
+  await user.click(screen.getByRole("button", { name: /^Import \d/ }))
+  await waitFor(() => expect(onImported).toHaveBeenCalledWith("pm_x"))
+  expect(importModelFromEntries.mock.calls.map((args) => args[2])).toEqual([scope, scope])
+  expect(scope.assertActive).toHaveBeenCalled()
+  expect(onOpenChange).not.toHaveBeenCalled()
+  saving.resolve()
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+})
+
+it("does not announce success or activate a model when storage refuses the bundle", async () => {
+  const user = userEvent.setup()
+  const onImported = jest.fn()
+  const onOpenChange = jest.fn()
+  importModelFromEntries.mockRejectedValueOnce(new Error("QuotaExceededError"))
+  render(
+    <PetModelImportDialog
+      open
+      models={[model({ key: "A" })]}
+      onImported={onImported}
+      onOpenChange={onOpenChange}
+    />
+  )
+  await user.click(screen.getByRole("checkbox", { name: "A" }))
+  await user.click(screen.getByRole("button", { name: /^Import \d/ }))
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/storage/i)))
+  expect(toastSuccess).not.toHaveBeenCalled()
+  expect(onImported).not.toHaveBeenCalled()
+  expect(onOpenChange).not.toHaveBeenCalled()
 })

@@ -107,3 +107,93 @@ describe("PetRenderer", () => {
     })
   })
 })
+
+it.each(["error", "waiting", "sleeping"] as const)(
+  "keeps the %s pose while the clock is stopped",
+  (state) => {
+    const { container, rerender } = render(
+      <PetRenderer bones={makeBones()} state={state} reducedMotion />
+    )
+    expect(container.querySelector("[data-pet-state]")).toHaveAttribute("data-pet-state", state)
+    rerender(<PetRenderer bones={makeBones()} state={state} paused />)
+    expect(container.querySelector("[data-pet-state]")).toHaveAttribute("data-pet-state", state)
+  }
+)
+it("keeps the direction of a landing when a figure comes to rest", () => {
+  const { container } = render(
+    <PetRenderer
+      bones={makeBones({ species: "cat" })}
+      state="idle"
+      locomotion={{ mode: "resting", facing: "left" }}
+    />
+  )
+  expect(container.querySelector("svg")).toHaveAttribute("data-pet-facing", "left")
+})
+
+it("retains a static semantic cue even when an asset can only show a substitute", async () => {
+  const { container, rerender } = render(
+    <PetRenderer state="waiting" activity="needs-you" bones={makeBones()} reducedMotion />
+  )
+  expect(container.querySelector("[data-pet-cue]")).toHaveAttribute("data-pet-cue", "needs-you")
+  rerender(<PetRenderer state="review" activity="listening" bones={makeBones()} />)
+  await waitFor(() =>
+    expect(container.querySelector("[data-pet-cue]")).toHaveAttribute("data-pet-cue", "listening")
+  )
+  rerender(<PetRenderer state="idle" activity="idle" bones={makeBones()} />)
+  expect(container.querySelector("[data-pet-cue]")).toBeNull()
+})
+
+it.each(["sprite-v2", "media"] as const)(
+  "keeps touch animations available on the SVG fallback after a %s failure",
+  async (skinId) => {
+    resetPetSkinRuntimeForTests()
+    const key = skinId + ":missing"
+    getPetSkinRuntime().recordAssetFailure(key, "modelMissing")
+    const end = jest.fn(),
+      playback = jest.fn()
+    const view = render(
+      <PetRenderer
+        bones={makeBones()}
+        state="idle"
+        selection={{ skinId, packId: "missing" }}
+        onPlaybackChange={playback}
+        onActionEnd={end}
+      />
+    )
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-pet-skin-root="svg"]')).toBeInTheDocument()
+    )
+    playback.mockClear()
+    view.rerender(
+      <PetRenderer
+        bones={makeBones()}
+        state="idle"
+        selection={{ skinId, packId: "missing" }}
+        oneShot="tickle"
+        onPlaybackChange={playback}
+        onActionEnd={end}
+      />
+    )
+    await waitFor(() =>
+      expect(playback).toHaveBeenCalledWith(
+        expect.objectContaining({ clip: "tickle", durationMs: 720 })
+      )
+    )
+    expect(end).not.toHaveBeenCalled()
+  }
+)
+it("releases manual playback when loading the selected asset fails", async () => {
+  resetPetSkinRuntimeForTests()
+  getPetSkinRuntime().recordAssetFailure("sprite-v2:missing", "modelMissing")
+  const onActionEnd = jest.fn()
+  render(
+    <PetRenderer
+      bones={makeBones()}
+      state="idle"
+      selection={{ skinId: "sprite-v2", packId: "missing" }}
+      previewClip="runLeft"
+      onActionEnd={onActionEnd}
+    />
+  )
+  await waitFor(() => expect(onActionEnd).toHaveBeenCalledTimes(1))
+})

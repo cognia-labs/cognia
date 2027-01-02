@@ -22,6 +22,7 @@ function fakeController() {
     subscribeInputLevel: () => () => {},
     getInputLevelSnapshot: () => 0.5,
     getToolRecords: () => [],
+    settleTurns: jest.fn(),
     setMuted: jest.fn(),
     beginPushToTalk: jest.fn(),
     endPushToTalk: jest.fn(),
@@ -160,6 +161,16 @@ it("offers a retry when the call could not be saved", async () => {
   expect(t.sent("callEnd")).toHaveLength(2)
   expect(t.sent("callEnd")[1]).toMatchObject({ transcript: { turns: [turn] } })
   expect(t.options.onUnsaved).toHaveBeenCalledTimes(1)
+})
+
+it("keeps what was only complete when the call ended", async () => {
+  const t = setup()
+  await act(async () => t.call().start())
+  t.controller.settleTurns.mockImplementation(() => t.set({ turns: [turn] }))
+  // A controller that has stopped holds nothing any more.
+  t.controller.stop.mockImplementation(async () => void t.set({ turns: [] }))
+  await act(async () => t.call().hangUp())
+  expect(t.sent("callEnd")[0]).toMatchObject({ transcript: { turns: [turn] } })
 })
 
 it("hangs up when the conversation leaves the card", async () => {

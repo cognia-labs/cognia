@@ -14,10 +14,40 @@ jest.mock("@/hooks/pet/use-pet-look", () => ({ usePetLook: () => lookResult }))
 
 let tray: PetActivity = NO_PET_ACTIVITY
 jest.mock("@/hooks/pet/use-pet-activity", () => ({ usePetActivity: () => tray }))
-let figureOnDesktop = true
+let figureOnDesktop: boolean | undefined = true
+let suspendFigure: () => void
+let resumeFigure: () => void
+let onCardVisibility: (open: boolean) => void
+let onNativeState: (state: { open: boolean }) => void
+const isPetCardOpen = jest.fn()
+jest.mock("@/lib/tauri/pet-card-window", () => ({
+  isPetCardOpen: () => isPetCardOpen(),
+  onPetCardVisibility: (listener: typeof onCardVisibility) => {
+    onCardVisibility = listener
+    return jest.fn()
+  },
+}))
+jest.mock("@/lib/tauri/pet-window", () => ({
+  onPetNativeStateChanged: (listener: typeof onNativeState) => {
+    onNativeState = listener
+    return jest.fn()
+  },
+  onPetSuspend: (listener: () => void) => {
+    suspendFigure = listener
+    return jest.fn()
+  },
+  onPetResume: (listener: () => void) => {
+    resumeFigure = listener
+    return jest.fn()
+  },
+}))
 jest.mock("@/lib/pet/settings", () => ({
   usePetSettingsView: (select: (settings: unknown) => unknown) =>
-    select({ petSettings: { desktopPet: { enabled: figureOnDesktop } } }),
+    select({
+      petSettings: {
+        desktopPet: figureOnDesktop === undefined ? undefined : { enabled: figureOnDesktop },
+      },
+    }),
 }))
 
 const publish = jest.fn()
@@ -25,7 +55,11 @@ const disposeBridge = jest.fn()
 let bridgeDeps: {
   current: () => unknown
   onDnd: (request: unknown) => void
-  onCard: (action: "open" | "toggle") => void
+  onVisibility: (hidden: boolean) => void
+  onCard: (
+    action: "open" | "toggle",
+    target?: { conversationId: string; messageId: string }
+  ) => void
   onOpenSettings: () => void
 } | null = null
 jest.mock("@/lib/pet/figure/bridge", () => ({
@@ -103,8 +137,10 @@ jest.mock("@/stores/chat/chat-store", () => {
 
 let topic: { conversationId: string | null } | undefined = undefined
 jest.mock("@/hooks/use-topic", () => ({ useTopic: () => topic }))
-const getSession = jest.fn()
-jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => getSession(id) }))
+const getLatestReplyPreview = jest.fn()
+jest.mock("@/lib/db/messages", () => ({
+  getLatestReplyPreview: (id: string) => getLatestReplyPreview(id),
+}))
 const getSessionState = jest.fn()
 jest.mock("@/lib/db/session-state", () => ({
   getSessionState: (id: string) => getSessionState(id),
@@ -165,7 +201,8 @@ beforeEach(() => {
   lookResult = { look: null, state: undefined }
   topic = undefined
   live.length = 0
-  getSession.mockResolvedValue(undefined)
+  getLatestReplyPreview.mockResolvedValue(undefined)
+  isPetCardOpen.mockResolvedValue(false)
   getSessionState.mockResolvedValue(undefined)
   ;(useChatStore as unknown as { setState: (state: unknown) => void }).setState({ sessions: {} })
 })
@@ -174,16 +211,18 @@ describe("PetMainRuntime", () => {
   it("publishes the look and do not disturb to the figure", () => {
     lookResult = {
       look: { bones, selection: { skinId: "svg" } },
-      state: { dndUntil: 42 },
+      state: { dndUntil: 42, characterId: "paw" },
     }
     render(<PetMainRuntime settings={settings} />)
     expect(publish).toHaveBeenLastCalledWith({
+      characterId: "paw",
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
       activity: "idle",
       unread: NOTHING_UNREAD,
     })
     expect(bridgeDeps?.current()).toEqual({
+      characterId: "paw",
       look: { bones, selection: { skinId: "svg" } },
       dndUntil: 42,
       activity: "idle",
@@ -233,16 +272,27 @@ describe("PetMainRuntime", () => {
   it("tells the figure what is unread in the pet conversation, and follows it", async () => {
     lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
     topic = { conversationId: "pet-chat" }
-    getSession.mockResolvedValue({ lastMessagePreview: "Your build finished.", lastMessageAt: 50 })
+    const target = { conversationId: "pet-chat", messageId: "m1" }
+    getLatestReplyPreview.mockResolvedValue({ id: "m1", text: "Your build finished.", at: 50 })
     getSessionState.mockResolvedValue({ unreadCount: 2 })
     render(<PetMainRuntime settings={settings} />)
     await act(async () => {})
-    expect(getSession).toHaveBeenCalledWith("pet-chat")
+    expect(getLatestReplyPreview).toHaveBeenCalledWith("pet-chat")
     expect(publish).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        unread: { count: 2, reply: { at: 50, text: "Your build finished." } },
+        unread: { count: 2, reply: { at: 50, text: "Your build finished." }, target },
       })
     )
+
+    getLatestReplyPreview.mockResolvedValue({ id: "m2", text: "Your build finished.", at: 50 })
+    await rerunLive()
+    expect(publish).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        unread: expect.objectContaining({ target: { ...target, messageId: "m2" } }),
+      })
+    )
+    bridgeDeps?.onCard("open", target)
+    expect(openPetCardWindow).toHaveBeenCalledWith({ focus: true, target })
 
     // Read in the main window: the badge and bubble go away.
     getSessionState.mockResolvedValue({ unreadCount: 0 })
@@ -250,18 +300,34 @@ describe("PetMainRuntime", () => {
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ unread: NOTHING_UNREAD }))
   })
 
-  it("shows the activity tray's highest state while the pet conversation rests", () => {
+  it("holds the preview back while a card that is already open can show the reply", async () => {
+    lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
+    topic = { conversationId: "c1" }
+    isPetCardOpen.mockResolvedValue(true)
+    getSessionState.mockResolvedValue({ unreadCount: 1 })
+    getLatestReplyPreview.mockResolvedValue({ id: "m1", at: 1, text: "hi" })
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    const target = { conversationId: "c1", messageId: "m1" }
+    expect(publish.mock.lastCall?.[0].unread).toEqual({ count: 1, target, reply: null })
+    act(() => onCardVisibility(false))
+    expect(publish.mock.lastCall?.[0].unread.reply).toEqual({ at: 1, text: "hi" })
+  })
+
+  it("shows the activity tray's highest state while the pet conversation rests", async () => {
     topic = { conversationId: "c1" }
     lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
     tray = { rows: [], counts: { "needs-you": 0, unread: 2, working: 1 } }
     render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "review" }))
   })
 
-  it("lets the figure listen and speak along with a voice call", () => {
+  it("lets the figure listen and speak along with a voice call", async () => {
     topic = { conversationId: "c1" }
     lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
     render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
     act(() => reportCall("listening"))
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "listening" }))
     act(() => reportCall("responding"))
@@ -273,7 +339,7 @@ describe("PetMainRuntime", () => {
   it("puts the unread dot on the tray icon only while no figure can show it", async () => {
     topic = { conversationId: "c1" }
     getSessionState.mockResolvedValue({ unreadCount: 1 })
-    getSession.mockResolvedValue({ id: "c1" })
+    getLatestReplyPreview.mockResolvedValue({ id: "m1", at: 1, text: "hi" })
     const first = render(<PetMainRuntime settings={settings} />)
     await act(async () => {})
     expect(trayStore.unreadDot).toBe(false)
@@ -286,12 +352,39 @@ describe("PetMainRuntime", () => {
     expect(trayStore.unreadDot).toBe(false)
   })
 
+  it("uses default-on visibility and follows temporary full-screen hides", async () => {
+    topic = { conversationId: "c1" }
+    figureOnDesktop = undefined
+    getSessionState.mockResolvedValue({ unreadCount: 1 })
+    getLatestReplyPreview.mockResolvedValue({ id: "m1", at: 1, text: "hi" })
+    render(<PetMainRuntime settings={settings} />)
+    await act(async () => {})
+    expect(trayStore.unreadDot).toBe(false)
+    act(() => suspendFigure())
+    expect(trayStore.unreadDot).toBe(true)
+    act(() => resumeFigure())
+    expect(trayStore.unreadDot).toBe(false)
+    act(() => suspendFigure())
+    act(() => onNativeState({ open: true }))
+    expect(trayStore.unreadDot).toBe(true)
+    act(() => resumeFigure())
+    expect(trayStore.unreadDot).toBe(false)
+    act(() => onNativeState({ open: false }))
+    expect(trayStore.unreadDot).toBe(true)
+    act(() => onNativeState({ open: true }))
+    expect(trayStore.unreadDot).toBe(false)
+    act(() => bridgeDeps?.onVisibility(true))
+    expect(trayStore.unreadDot).toBe(true)
+    act(() => bridgeDeps?.onVisibility(false))
+    expect(trayStore.unreadDot).toBe(false)
+  })
+
   it("shows nothing unread without a pet conversation", async () => {
     lookResult = { look: { bones, selection: { skinId: "svg" } }, state: { dndUntil: null } }
     topic = { conversationId: null }
     render(<PetMainRuntime settings={settings} />)
     await act(async () => {})
-    expect(getSession).not.toHaveBeenCalled()
+    expect(getLatestReplyPreview).not.toHaveBeenCalled()
     expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ unread: NOTHING_UNREAD }))
   })
 

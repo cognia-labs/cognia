@@ -24,6 +24,7 @@ import type {
   SessionTurnMessagesRequest,
 } from "@cognia/agent-config-types"
 import { createLogger } from "@cognia/logging"
+import type { SessionMessageLocation } from "@/lib/chat/transcript/source"
 
 import type { PetDeliverySource } from "@cognia/plugin-contract/types/pet/index"
 import type { PetTopicStanding } from "@/types/pet/push"
@@ -73,6 +74,8 @@ export interface PetCardServiceDeps<P = unknown> {
   conversationId(): string | null
   snapshot(): Promise<PetCardSnapshot>
   readTimeline(request: SessionTimelineRequest): Promise<SessionTimelinePage>
+  takeMessageTarget(conversationId: string): string | null
+  locateMessage(request: { sessionId: string; messageId: string }): Promise<SessionMessageLocation>
   readTurnMessages(request: SessionTurnMessagesRequest): Promise<SessionTurnMessagesPage>
   /** The media `hash` as the conversation references it, or null. */
   readMedia(
@@ -162,6 +165,7 @@ const MUTATING: ReadonlySet<PetCardRequest["kind"]> = new Set([
   "approve",
   "dismissApproval",
   "markRead",
+  "takeMessageTarget",
   "clear",
   "choosePet",
   "answerShortcutOffer",
@@ -277,6 +281,18 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
             ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),
             ...(request.limit !== undefined ? { limit: request.limit } : {}),
           })
+        )
+      }
+      case "takeMessageTarget": {
+        const refused = scope(request.conversationId)
+        if (refused) return refused
+        return ok({ messageId: deps.takeMessageTarget(request.conversationId) })
+      }
+      case "locateMessage": {
+        const refused = scope(request.conversationId)
+        if (refused) return refused
+        return transcriptRead(() =>
+          deps.locateMessage({ sessionId: request.conversationId, messageId: request.messageId })
         )
       }
       case "turnMessages": {
@@ -432,6 +448,8 @@ export function createPetCardService<P>(deps: PetCardServiceDeps<P>): PetCardSer
       case "callCancelTool":
         await deps.calls.cancelTool(request.callId, request.toolCallId)
         return ok({ cancelled: true })
+      case "callHandOver":
+        return called(() => deps.calls.decideHandOver(request.callId, request.request))
       case "callSave":
         return called(async () => {
           await deps.calls.save(request.callId, request.transcript)

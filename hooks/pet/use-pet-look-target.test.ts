@@ -7,6 +7,7 @@ jest.mock("@/lib/tauri/pet-window", () => ({
 
 import { act, renderHook } from "@testing-library/react"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
+import { quantizeSpriteLookDirection } from "@/lib/pet/skin-governance"
 import { usePetLookTarget } from "./use-pet-look-target"
 
 beforeEach(() => {
@@ -16,6 +17,61 @@ beforeEach(() => {
 })
 
 afterEach(() => jest.useRealTimers())
+
+const square = () => ({ left: 0, top: 0, width: 256, height: 256 })
+
+it("preserves the direction of distant targets when constraining displacement", () => {
+  const { result } = renderHook(() =>
+    usePetLookTarget({ enabled: true, native: false, getBounds: square })
+  )
+  function look(clientX: number, clientY: number) {
+    act(() => window.dispatchEvent(new MouseEvent("pointermove", { clientX, clientY })))
+    const target = result.current!
+    expect(Math.hypot(target.x, target.y)).toBeCloseTo(1)
+    return quantizeSpriteLookDirection(target)?.index
+  }
+  expect(look(1900, -170)).toBe(4)
+  expect(look(350, -1260)).toBe(0)
+})
+
+it("renews an unmoving cursor without re-rendering and expires a lost signal", async () => {
+  const renders = jest.fn()
+  getCursor.mockResolvedValue({ x: 192, y: 128 })
+  const { result } = renderHook(() => {
+    renders()
+    return usePetLookTarget({ enabled: true, native: true, getBounds: square })
+  })
+  await act(async () => {})
+  renders.mockClear()
+  for (let tick = 1; tick < 30; tick++) {
+    await act(() => jest.advanceTimersByTimeAsync(100))
+  }
+  expect(getCursor).toHaveBeenCalledTimes(30)
+  expect(renders).toHaveBeenCalledTimes(0)
+  expect(result.current).toMatchObject({ x: 0.5, y: 0 })
+  getCursor.mockResolvedValue({ x: 64, y: 128 })
+  await act(() => jest.advanceTimersByTimeAsync(100))
+  expect(result.current).toMatchObject({ x: -0.5, y: 0 })
+  getCursor.mockResolvedValue(null)
+  await act(() => jest.advanceTimersByTimeAsync(2001))
+  expect(result.current).toBeNull()
+})
+
+it("does not reuse the last sample when resuming with no cursor", async () => {
+  getCursor.mockResolvedValueOnce({ x: 192, y: 128 }).mockResolvedValue(null)
+  const { rerender, result } = renderHook(
+    (enabled) => usePetLookTarget({ enabled, native: true, getBounds: square }),
+    { initialProps: true }
+  )
+  await act(async () => {})
+  expect(result.current).toMatchObject({ x: 0.5 })
+  rerender(false)
+  await act(() => jest.advanceTimersByTimeAsync(4500))
+  expect(getCursor).toHaveBeenCalledTimes(1)
+  rerender(true)
+  await act(async () => {})
+  expect(result.current).toBeNull()
+})
 
 it("normalizes page-local pointer movement and returns to idle when stale", () => {
   const { result } = renderHook(() =>

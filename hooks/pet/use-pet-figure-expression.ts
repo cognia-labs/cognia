@@ -16,16 +16,26 @@ import { usePetStore } from "@/stores/pet/pet-store"
 
 export function usePetFigureExpression(
   figure: PetFigureSnapshot | null,
-  dndActive: boolean
+  dndActive: boolean,
+  canWave: boolean
 ): PetFigureExpression {
   const count = figure === null ? null : figure.unread.count
   // The unread count the figure last saw; null until a snapshot arrives.
-  const seenRef = useRef<number | null>(null)
+  const characterId = figure?.characterId
+  const seenRef = useRef<{ count: number | null; characterId?: string } | null>(null)
   useEffect(() => {
     const seen = seenRef.current
-    seenRef.current = count
-    if (seen === null || count === null || count <= seen || dndActive) return
-    usePetStore.getState().enqueueOneShot("wave")
-  }, [count, dndActive])
+    seenRef.current = { count, characterId }
+    if (
+      seen?.count == null ||
+      characterId !== seen.characterId ||
+      count === null ||
+      count <= seen.count ||
+      dndActive ||
+      !canWave
+    )
+      return
+    usePetStore.getState().enqueueOneShot("wave", "unread")
+  }, [count, characterId, dndActive, canWave])
   return petFigureExpressionOf({ activity: figure?.activity ?? "idle", dndActive })
 }

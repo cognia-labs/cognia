@@ -33,6 +33,13 @@ it("names the call in every request, and waits as long as a person may take", as
   expect(options.timeoutMs).toBeGreaterThan(10 * 60_000)
   await call.end({ turns: [], tools: [] })
   expect(request.mock.calls[2][0]).toBe("callEnd")
+  const handOver = { conversation: "User: hi", done: [] }
+  await call.decideHandOver(handOver)
+  expect(request.mock.calls[3]).toEqual([
+    "callHandOver",
+    { callId: "c1", request: handOver },
+    { timeoutMs: expect.any(Number) },
+  ])
 })
 
 it.each([

@@ -1,0 +1,256 @@
+{
+  "sprites": [
+    {
+      "folder": "nia",
+      "id": "cognia-nia",
+      "displayName": "Nia",
+      "description": "Cognia’s star navigator. She types, reads and naps with a little star.",
+      "spriteVersionNumber": 2,
+      "spritesheetPath": "spritesheet.webp",
+      "sha256": "a4438cd1c7c6efe3b2691549d6ed2b8b01eb3f5537427067191df1dfc4027fea",
+      "hitZones": {
+        "head": [0.16, 0.06, 0.84, 0.62],
+        "belly": [0.36, 0.68, 0.64, 0.84]
+      },
+      "animations": {
+        "idle": {
+          "row": 0,
+          "frames": [0, 1, 2, 3, 4, 5],
+          "durations": [2250, 65, 95, 65, 580, 580],
+          "stillFrame": 0
+        },
+        "sleeping": {
+          "row": 0,
+          "frames": [6],
+          "durations": [160],
+          "stillFrame": 6
+        },
+        "speaking": {
+          "row": 0,
+          "frames": [0, 7, 0, 7, 7],
+          "durations": [160, 110, 210, 130, 130],
+          "stillFrame": 7
+        },
+        "listening": {
+          "row": 6,
+          "frames": [3, 4, 5, 4],
+          "durations": [500, 650, 430, 520],
+          "stillFrame": 3
+        },
+        "thinking": {
+          "row": 7,
+          "frames": [1, 2, 1, 0, 3, 4, 5],
+          "durations": [460, 430, 450, 430, 410, 160, 410],
+          "stillFrame": 1
+        },
+        "searching": {
+          "row": 8,
+          "frames": [2, 3, 4, 5, 1],
+          "durations": [300, 400, 500, 310, 180],
+          "stillFrame": 2
+        },
+        "commanding": {
+          "row": 7,
+          "frames": [0, 2, 3, 5],
+          "durations": [180, 160, 140, 365],
+          "stillFrame": 0
+        },
+        "love": {
+          "row": 3,
+          "frames": [4, 5, 6, 5, 4],
+          "durations": [140, 160, 300, 170, 120],
+          "stillFrame": 4
+        },
+        "petted": {
+          "row": 5,
+          "frames": [6, 7, 6],
+          "durations": [200, 300, 250],
+          "stillFrame": 6
+        },
+        "tickle": {
+          "row": 4,
+          "frames": [0, 1, 2, 1, 2, 0],
+          "durations": [100, 135, 145, 130, 140, 150],
+          "stillFrame": 0
+        },
+        "surprised": {
+          "row": 0,
+          "frames": [0, 7, 7, 0],
+          "durations": [75, 190, 250, 160],
+          "stillFrame": 0
+        },
+        "land": {
+          "row": 4,
+          "frames": [4, 0, 5, 6, 7],
+          "durations": [140, 145, 115, 150, 180],
+          "stillFrame": 4
+        },
+        "held": {
+          "row": 4,
+          "frames": [5, 6, 5, 6],
+          "durations": [300, 300, 300, 300],
+          "stillFrame": 5
+        },
+        "falling": {
+          "row": 4,
+          "frames": [6, 7],
+          "durations": [145, 145],
+          "stillFrame": 6
+        },
+        "error": {
+          "row": 5,
+          "frames": [0, 1, 2, 3, 4, 5],
+          "durations": [180, 190, 170, 170, 160, 340],
+          "stillFrame": 2
+        }
+      }
+    },
+    {
+      "folder": "luma",
+      "id": "cognia-luma",
+      "displayName": "Luma",
+      "description": "A stargazing sea otter with a bright turquoise scarf.",
+      "spriteVersionNumber": 2,
+      "spritesheetPath": "spritesheet.webp",
+      "sha256": "c13c3b529623c4cdecffabd873835f27ae185ed9adc40f58c9dffc74cba55baa",
+      "hitZones": {
+        "head": [0.12, 0.09, 0.86, 0.57],
+        "belly": [0.3, 0.65, 0.7, 0.9],
+        "tail": [0.71, 0.65, 0.97, 0.92]
+      },
+      "animations": {
+        "idle": {
+          "row": 0,
+          "frames": [0, 1, 2, 1, 0, 3],
+          "durations": [2350, 70, 100, 85, 1650, 280],
+          "stillFrame": 0
+        },
+        "sleeping": {
+          "row": 0,
+          "frames": [6],
+          "durations": [160],
+          "stillFrame": 6
+        },
+        "speaking": {
+          "row": 0,
+          "frames": [0, 3, 0, 3, 3],
+          "durations": [150, 160, 200, 130, 150],
+          "stillFrame": 3
+        },
+        "listening": {
+          "row": 0,
+          "frames": [5, 5, 4, 5],
+          "durations": [600, 350, 280, 430],
+          "stillFrame": 5
+        },
+        "thinking": {
+          "row": 0,
+          "frames": [4, 4, 1, 4],
+          "durations": [850, 480, 125, 770],
+          "stillFrame": 4
+        },
+        "working": {
+          "row": 7,
+          "frames": [0, 1, 2, 3, 2],
+          "durations": [260, 115, 280, 390, 240],
+          "stillFrame": 0
+        },
+        "commanding": {
+          "row": 7,
+          "frames": [4, 5, 6, 5, 7],
+          "durations": [440, 230, 200, 280, 470],
+          "stillFrame": 4
+        },
+        "review": {
+          "row": 8,
+          "frames": [0, 1, 2, 3, 0],
+          "durations": [790, 650, 260, 820, 670],
+          "stillFrame": 0
+        },
+        "searching": {
+          "row": 8,
+          "frames": [4, 5, 6, 7, 6],
+          "durations": [390, 280, 420, 740, 230],
+          "stillFrame": 4
+        },
+        "waiting": {
+          "row": 6,
+          "frames": [0, 1, 0, 2],
+          "durations": [1150, 890, 1120, 690],
+          "stillFrame": 0
+        },
+        "error": {
+          "row": 5,
+          "frames": [0, 1, 0, 0],
+          "durations": [730, 510, 860, 1250],
+          "stillFrame": 0
+        },
+        "wave": {
+          "row": 3,
+          "frames": [0, 1, 2, 1, 2, 3, 0],
+          "durations": [160, 220, 240, 200, 230, 300, 220],
+          "stillFrame": 0
+        },
+        "love": {
+          "row": 3,
+          "frames": [4, 5, 6, 7, 5, 4],
+          "durations": [135, 190, 290, 220, 168, 190],
+          "stillFrame": 4
+        },
+        "petted": {
+          "row": 5,
+          "frames": [2, 3, 2],
+          "durations": [380, 440, 260],
+          "stillFrame": 2
+        },
+        "tickle": {
+          "row": 6,
+          "frames": [4, 5, 6, 5, 6, 7],
+          "durations": [290, 160, 190, 160, 160, 315],
+          "stillFrame": 4
+        },
+        "surprised": {
+          "row": 5,
+          "frames": [4, 5, 6, 7, 6, 5],
+          "durations": [255, 195, 215, 210, 200, 210],
+          "stillFrame": 4
+        },
+        "held": {
+          "row": 6,
+          "frames": [3],
+          "durations": [160],
+          "stillFrame": 3
+        },
+        "falling": {
+          "row": 4,
+          "frames": [5, 6],
+          "durations": [160, 160],
+          "stillFrame": 5
+        },
+        "land": {
+          "row": 4,
+          "frames": [4, 7],
+          "durations": [270, 510],
+          "stillFrame": 4
+        },
+        "happy": {
+          "row": 4,
+          "frames": [0, 1, 2, 3],
+          "durations": [160, 170, 270, 210],
+          "stillFrame": 0
+        }
+      }
+    }
+  ],
+  "media": [
+    {
+      "id": "mp_cognia_luma",
+      "displayName": "Luma",
+      "folder": "luma",
+      "archive": "luma.zip",
+      "archiveBytes": 3435894,
+      "cover": "cover.webp",
+      "sha256": "4312eccf0f241e1a390accdd1d1f17248f394813d399ad1f42eb41202ebe2274"
+    }
+  ]
+}

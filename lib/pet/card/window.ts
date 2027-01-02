@@ -21,6 +21,7 @@ import {
   type PetSettings,
 } from "@cognia/plugin-contract/types/pet/index"
 import { PET_CARD_COMMAND_ID } from "@/lib/pet/command-ids"
+import type { PetFigureMessageTarget } from "@/lib/pet/figure/bridge"
 import { isTauri } from "@/lib/platform/detect"
 import { petSettingsView } from "@/lib/pet/settings"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
@@ -106,6 +107,15 @@ export function petCardShortcutOfferPending(
 export interface OpenPetCardOptions {
   /** Make the card key so its composer takes typing at once. */
   focus?: boolean
+  target?: PetFigureMessageTarget
+}
+
+let pendingTarget: PetFigureMessageTarget | undefined
+
+export function takePetCardMessageTarget(conversationId: string): string | null {
+  const target = pendingTarget
+  pendingTarget = undefined
+  return target?.conversationId === conversationId ? target.messageId : null
 }
 
 /**
@@ -123,11 +133,19 @@ export async function openPetCardWindow(
     await deps.update((latest) => (latest.enabled ? latest : { ...latest, enabled: true }))
   }
   const card = petCardSettingsOf(deps.settings())
-  return deps.open({
-    pinned: card.pinned,
-    lastPosition: card.lastPosition ? { x: card.lastPosition.x, y: card.lastPosition.y } : null,
-    focus: Boolean(options.focus),
-  })
+  const target = options.target && { ...options.target }
+  pendingTarget = target
+  let opened = false
+  try {
+    opened = await deps.open({
+      pinned: card.pinned,
+      lastPosition: card.lastPosition ? { x: card.lastPosition.x, y: card.lastPosition.y } : null,
+      focus: Boolean(options.focus),
+    })
+    return opened
+  } finally {
+    if (!opened && pendingTarget === target) pendingTarget = undefined
+  }
 }
 
 /**
@@ -140,6 +158,7 @@ export async function togglePetCardWindow(
 ): Promise<boolean> {
   if (!isTauri()) return false
   if (await deps.isOpen()) {
+    pendingTarget = undefined
     await deps.hide()
     return false
   }
@@ -189,6 +208,7 @@ export function startPetCardWindowSync(deps: PetCardWindowSyncDeps = LIVE_SYNC_D
   })
 
   return () => {
+    pendingTarget = undefined
     stopMoved()
     stopPinned()
     if (timer !== null) {

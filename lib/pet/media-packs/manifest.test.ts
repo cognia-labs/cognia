@@ -42,3 +42,30 @@ it("requires an idle animation and known state references", () => {
       validateMediaAsset({ id: "mp_test", manifest, entries: [entry], totalBytes: 0, createdAt: 0 })
     ).toBe(false)
 })
+
+it("validates authored timing, bounds and optional hit regions at import", () => {
+  const clip = { kind: "frames", frames: ["one.webp", "two.webp"], frameMs: 200, loop: true }
+  const pack = {
+    version: 1,
+    source: "cognia",
+    displayName: "Otter",
+    width: 200,
+    height: 200,
+    clips: { rest: clip },
+    states: { idle: ["rest"] },
+  }
+  for (const extra of [
+    { stillFrame: 2 },
+    { frameDurationsMs: [30] },
+    { frameDurationsMs: [30, 0] },
+  ])
+    expect(
+      mediaManifestSchema.safeParse({ ...pack, clips: { rest: { ...clip, ...extra } } }).success
+    ).toBe(false)
+  for (const extra of [
+    { hitZones: { tail: [1, 0, 0, 1] } },
+    { ambientWeights: [1] },
+    { idleMicroIntervalsMs: { normal: [3000, 1000] } },
+  ])
+    expect(mediaManifestSchema.safeParse({ ...pack, ...extra }).success).toBe(false)
+})

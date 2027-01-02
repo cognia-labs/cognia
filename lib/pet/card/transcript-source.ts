@@ -40,6 +40,13 @@ export function createPetCardTranscriptSource(deps: PetCardTranscriptSourceDeps)
         return rethrow(error)
       }
     },
+    async locateMessage({ sessionId, messageId }) {
+      try {
+        return await deps.request("locateMessage", { conversationId: sessionId, messageId })
+      } catch (error) {
+        return rethrow(error)
+      }
+    },
     async turnMessages({ sessionId, ...request }) {
       try {
         return await deps.request("turnMessages", { conversationId: sessionId, request })

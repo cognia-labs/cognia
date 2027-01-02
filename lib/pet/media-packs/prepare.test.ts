@@ -1,3 +1,9 @@
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
 import { prepareMediaPackForDesktop, type MediaPrepareDeps } from "./prepare"
 import type { MediaPackAsset } from "./manifest"
 jest.mock("./manifest", () => ({ ...jest.requireActual("./manifest"), MAX_MEDIA_PACK_BYTES: 64 }))
@@ -8,13 +14,19 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
 jest.mock("@/lib/platform/detect", () => ({ isTauri: () => true }))
 jest.mock("@/lib/tauri/account-app-data", () => ({
   PET_MEDIA_STAGING_APP_DATA_DIR: "pet-media-staging",
-  activeDatabaseAppDataDir: (dir: string) => `${dir}/acct/database`,
+  activeDatabaseAppDataDir: (dir: string) => `${dir}/acct/${activeDatabaseName()}`,
 }))
+const stageFile = jest.fn(async (_path: string) => "/local/account/video.webm")
 const removeFile = jest.fn(async (_path: string) => {})
 jest.mock("@/lib/tauri/app-data-files", () => ({
-  writeBlobToAppData: async () => "/local/account/video.webm",
+  writeBlobToAppData: (path: string) => stageFile(path),
   removeAppDataFile: (path: string) => removeFile(path),
 }))
+beforeEach(() => {
+  stageFile.mockReset().mockResolvedValue("/local/account/video.webm")
+  removeFile.mockReset().mockResolvedValue(undefined)
+})
+afterEach(clearAccountDatabaseSelection)
 const pack: MediaPackAsset = {
   id: "mp_video",
   manifest: {
@@ -31,11 +43,12 @@ const pack: MediaPackAsset = {
   totalBytes: 5,
   createdAt: 0,
 }
-function sheet() {
+function sheet(frameCount = 24) {
   const bytes = new Uint8Array(32)
   const view = new DataView(bytes.buffer)
-  view.setUint32(0, 4096, true)
-  view.setUint32(4, 288, true)
+  const columns = Math.min(16, frameCount)
+  view.setUint32(0, 256 * columns, true)
+  view.setUint32(4, 144 * Math.ceil(frameCount / columns), true)
   bytes.set([82, 73, 70, 70], 8)
   bytes.set([87, 69, 66, 80], 16)
   return bytes
@@ -68,7 +81,7 @@ it("pins both decoding calls to local IPC regardless of execution routing", asyn
     ],
   ])
   expect(removeFile).toHaveBeenCalledWith(
-    expect.stringMatching(/^pet-media-staging\/acct\/database\/.+\.webm$/)
+    expect.stringMatching(/^pet-media-staging\/acct\/[^/]+\/.+\.webm$/)
   )
 })
 it("converts video to an alpha-preserving atlas once and removes staging files", async () => {
@@ -93,6 +106,79 @@ it("converts video to an alpha-preserving atlas once and removes staging files",
   expect(result.totalBytes).toBe(24)
   expect(io.remove).toHaveBeenCalledTimes(1)
 })
+
+it.each([
+  [10, 1],
+  [17, 1],
+  [520, 12],
+  [708, 17],
+  [709, 17],
+  [980, 24],
+  [1010, 24],
+  [15040, 360],
+])("fits the nearest frame count and timing for %i ms", async (durationMs, frameCount) => {
+  const io = deps()
+  io.probe.mockResolvedValue({ durationMs, sourceToken: "authorized" })
+  io.sheet.mockResolvedValue(sheet(frameCount))
+  const result = await prepareMediaPackForDesktop(pack, io)
+  expect(io.sheet).toHaveBeenCalledWith("authorized", expect.objectContaining({ frameCount }))
+  expect(result.manifest.clips.idle).toMatchObject({
+    frameCount,
+    frameMs: durationMs < 16 ? 16 : durationMs / frameCount,
+  })
+})
+
+it.each([
+  ["before", 0],
+  ["stage", 0],
+  ["probe", 1],
+  ["sheet", 2],
+  ["cleanup", 2],
+] as const)(
+  "stops on an account change (%s) and cleans up in the original account",
+  async (phase, nativeCalls) => {
+    const input = {
+      ...pack,
+      manifest: {
+        ...pack.manifest,
+        clips: {
+          ...pack.manifest.clips,
+          second: { kind: "video" as const, file: "other.webm", loop: false },
+        },
+      },
+      entries: [...pack.entries, { path: "other.webm", blob: new Blob(["video"]) }],
+      totalBytes: 10,
+    }
+    activateAccountDatabase("acct_alpha")
+    const scope = captureDatabaseScope()
+    const switchAt = (step: string) => {
+      if (phase === step) activateAccountDatabase("acct_beta")
+    }
+    switchAt("before")
+    stageFile.mockImplementation(async () => {
+      switchAt("stage")
+      return "/local/account/video.webm"
+    })
+    localCall.mockReset().mockImplementation(async (command) => {
+      if (command === "video_get_info") {
+        switchAt("probe")
+        return { durationMs: 1000, sourceToken: "authorized" }
+      }
+      switchAt("sheet")
+      return sheet()
+    })
+    removeFile.mockImplementation(async () => switchAt("cleanup"))
+    await expect(prepareMediaPackForDesktop(input, undefined, scope)).rejects.toMatchObject({
+      code: "database_scope_changed",
+      expectedDatabase: scope.databaseName,
+    })
+    expect(stageFile).toHaveBeenCalledTimes(phase === "before" ? 0 : 1)
+    expect(removeFile.mock.calls).toEqual(stageFile.mock.calls)
+    if (phase !== "before")
+      expect(stageFile.mock.calls[0][0]).toContain(`pet-media-staging/acct/${scope.databaseName}/`)
+    expect(localCall).toHaveBeenCalledTimes(nativeCalls)
+  }
+)
 
 it.each(["dimensions", "signature"])(
   "rejects an inconsistent compressed sheet %s",
@@ -119,7 +205,7 @@ it("keeps frame packs unchanged and avoids native decoding", async () => {
   expect(io.stage).not.toHaveBeenCalled()
 })
 
-it("converts shared source bytes once while retaining each clip's loop policy", async () => {
+it("converts shared source bytes once while retaining loop and mirroring per clip", async () => {
   const io = deps()
   const input = {
     ...pack,
@@ -127,14 +213,15 @@ it("converts shared source bytes once while retaining each clip's loop policy", 
       ...pack.manifest,
       clips: {
         ...pack.manifest.clips,
-        happy: { kind: "video" as const, file: "idle.webm", loop: false },
+        happy: { kind: "video" as const, file: "idle.webm", loop: false, noMirror: true },
       },
     },
   }
   const result = await prepareMediaPackForDesktop(input, io)
   expect(io.sheet).toHaveBeenCalledTimes(1)
   expect(result.entries).toHaveLength(1)
-  expect(result.manifest.clips.happy).toMatchObject({ kind: "atlas", loop: false })
+  expect(result.manifest.clips.happy).toMatchObject({ kind: "atlas", loop: false, noMirror: true })
+  expect(result.manifest.clips.idle.noMirror).toBeUndefined()
 })
 
 it("stops conversion as soon as retained outputs exceed the import budget", async () => {

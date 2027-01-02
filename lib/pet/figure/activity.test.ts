@@ -38,7 +38,7 @@ describe("petFigureActivityOf", () => {
     ).toBe("speaking")
   })
 
-  it("goes back to thinking once the text is done or a tool call follows it", () => {
+  it("distinguishes a finished text segment from the tool that follows it", () => {
     expect(
       petFigureActivityOf({
         status: "streaming",
@@ -61,7 +61,7 @@ describe("petFigureActivityOf", () => {
           ]),
         ],
       })
-    ).toBe("thinking")
+    ).toBe("using-tool")
   })
 
   it("reads an idle slice as idle even when its last text part never closed", () => {
@@ -138,6 +138,11 @@ describe("petFigureExpressionOf", () => {
       "needs-you": { state: "waiting", speaking: false },
       review: { state: "review", speaking: false },
       working: { state: "thinking", speaking: false },
+      searching: { state: "thinking", speaking: false },
+      commanding: { state: "thinking", speaking: false },
+      editing: { state: "thinking", speaking: false },
+      testing: { state: "thinking", speaking: false },
+      "using-tool": { state: "thinking", speaking: false },
     })
   })
 
@@ -158,4 +163,49 @@ describe("isPetFigureActivity", () => {
       expect(isPetFigureActivity(value)).toBe(false)
     }
   })
+})
+
+it.each([
+  ["WebSearch", "searching"],
+  ["Bash", "commanding"],
+  ["Edit", "editing"],
+  ["run_tests", "testing"],
+  ["arbitrary_custom_tool", "using-tool"],
+])("identifies an active %s tool without sending tool data", (name, activity) => {
+  const messages = [
+    assistant([
+      {
+        type: "dynamic-tool",
+        toolName: name,
+        toolCallId: "a",
+        state: "input-available",
+        input: {},
+      },
+    ]),
+  ]
+  expect(petFigureActivityOf({ status: "streaming", messages })).toBe(activity)
+  expect(petFigureActivityOf({ status: "awaiting_approval", messages })).toBe("waiting")
+})
+
+it("keeps the still executing tool when a parallel one has already finished", () => {
+  const open = {
+    type: "dynamic-tool" as const,
+    toolName: "WebSearch",
+    toolCallId: "s",
+    state: "input-available" as const,
+    input: {},
+  }
+  const done = {
+    ...open,
+    toolName: "Edit",
+    toolCallId: "e",
+    state: "output-available" as const,
+    output: {},
+  }
+  expect(petFigureActivityOf({ status: "streaming", messages: [assistant([open, done])] })).toBe(
+    "searching"
+  )
+  expect(petFigureActivityOf({ status: "streaming", messages: [assistant([done])] })).toBe(
+    "thinking"
+  )
 })

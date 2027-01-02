@@ -1,6 +1,6 @@
 import { MediaAssetClient, startMainMediaAssets, type MediaChannel } from "./asset-bridge"
 import { getPetSkinRuntime, resetPetSkinRuntimeForTests } from "@/lib/pet/skin-runtime"
-import type { PetMediaPackRow } from "@/lib/db/pet-media-packs"
+import type { PetMediaPackInfo, PetMediaPackRow } from "@/lib/db/pet-media-packs"
 class Wire implements MediaChannel {
   onmessage: MediaChannel["onmessage"] = null
   peer?: Wire
@@ -28,14 +28,21 @@ const asset: PetMediaPackRow = {
     source: "dsh-frames",
     width: 412,
     height: 344,
-    clips: { idle: { kind: "frames", frames: ["idle.webp"], frameMs: 42, loop: true } },
+    clips: {
+      idle: { kind: "frames", frames: ["idle.webp", "idle.webp"], frameMs: 42, loop: true },
+      pet: { kind: "video", file: "pet.webm", loop: false },
+    },
     states: { idle: ["idle"] },
     ambient: [],
   },
-  entries: [{ path: "idle.webp", blob: new Blob(["frame"]) }],
-  totalBytes: 5,
+  entries: [
+    { path: "idle.webp", blob: new Blob(["frame"]) },
+    { path: "pet.webm", blob: new Blob(["video"]) },
+  ],
+  totalBytes: 10,
   createdAt: 0,
 }
+const { entries, ...info } = asset
 const cleanups: Array<() => void> = []
 const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve()
@@ -44,16 +51,20 @@ beforeEach(resetPetSkinRuntimeForTests)
 afterEach(() => {
   for (const stop of cleanups.splice(0)) stop()
 })
-function setup(read = jest.fn(async () => asset)) {
+function setup(read = jest.fn(async () => info)) {
   const main = new Wire(),
     wire = new Wire()
   main.peer = wire
   wire.peer = main
   let selected: string | undefined = asset.id
+  const readEntries = jest.fn(async (_id: string, paths: readonly string[]) =>
+    entries.filter((entry) => paths.includes(entry.path))
+  )
   const server = startMainMediaAssets({
     channel: main,
     selectedPack: () => selected,
-    readPack: read,
+    readInfo: read,
+    readEntries,
   })
   const client = new MediaAssetClient(wire, 25)
   cleanups.push(() => {
@@ -66,6 +77,7 @@ function setup(read = jest.fn(async () => asset)) {
     client,
     server,
     read,
+    readEntries,
     select(id?: string) {
       selected = id
       server.sync()
@@ -73,12 +85,95 @@ function setup(read = jest.fn(async () => asset)) {
   }
 }
 it("serves only the selected account pack, once despite ready/request catch-up", async () => {
-  const { client, read } = setup()
-  expect(await client.request(asset.id)).toEqual(asset)
+  const { client, read, readEntries, main } = setup()
+  const pack = await client.request(asset.id)
+  expect(pack).toMatchObject(info)
+  expect(pack).not.toHaveProperty("entries")
+  expect(readEntries).not.toHaveBeenCalled()
+  expect(JSON.stringify(main.messages)).not.toContain('"entries"')
+  expect(await pack!.loadClip("idle")).toEqual([entries[0]])
+  expect(readEntries).toHaveBeenCalledWith(asset.id, ["idle.webp"])
+  expect(await pack!.loadClip("idle")).toEqual([entries[0]])
+  expect(readEntries).toHaveBeenCalledTimes(1)
+  expect(await pack!.loadClip("pet")).toEqual([entries[1]])
+  expect(readEntries).toHaveBeenLastCalledWith(asset.id, ["pet.webm"])
+  await expect(pack!.loadClip("unknown")).rejects.toThrow()
+  expect(readEntries).toHaveBeenCalledTimes(2)
   expect(read).toHaveBeenCalledTimes(1)
   expect(await client.request("mp_foreign")).toBeUndefined()
   expect(read).toHaveBeenCalledTimes(1)
 })
+
+it("cannot load previous account clips after a same-id restore or lock", async () => {
+  const { client, readEntries, select } = setup()
+  const old = await client.request(asset.id)
+  let finish!: (value: typeof entries) => void
+  readEntries.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  const stale = old!.loadClip("idle")
+  await flush()
+  getPetSkinRuntime().replaceAsset(`media:${asset.id}`)
+  await flush()
+  finish([entries[0]])
+  await expect(stale).rejects.toThrow()
+  await expect(old!.loadClip("pet")).rejects.toThrow()
+  const current = await client.request(asset.id)
+  expect(await current!.loadClip("idle")).toEqual([entries[0]])
+  select(undefined)
+  await flush()
+  await expect(current!.loadClip("idle")).rejects.toThrow()
+  expect(readEntries).toHaveBeenCalledTimes(2)
+})
+
+it("rejects missing, wrong and oversized files at the clip boundary", async () => {
+  const { client, readEntries } = setup()
+  const pack = await client.request(asset.id)
+  for (const files of [
+    [],
+    [entries[1]],
+    [{ path: "idle.webp", blob: new Blob(["over the limit"]) }],
+  ]) {
+    readEntries.mockResolvedValueOnce(files)
+    await expect(pack!.loadClip("idle")).rejects.toThrow()
+  }
+})
+
+it("sends only active failures to settings and clears them on a successful draw", async () => {
+  const { client, select } = setup()
+  const runtime = getPetSkinRuntime()
+  const key = `media:${asset.id}`
+  await client.request(asset.id)
+  runtime.recordAssetFailure(key, "modelMissing")
+  await flush()
+  expect(runtime.overlayDiagnostic(key)?.code).toBe("assetMissing")
+  runtime.retryAssetEverywhere(key)
+  await flush()
+  await client.request(asset.id)
+  runtime.markAssetRendered(key)
+  await flush()
+  expect(runtime.overlayDiagnostic(key)).toBeUndefined()
+  select(undefined)
+  runtime.recordAssetFailure(key, "renderFailed")
+  await flush()
+  expect(runtime.overlayDiagnostic(key)).toBeUndefined()
+})
+it("withdraws a successful result when the overlay releases its last media consumer", async () => {
+  const { client } = setup()
+  const key = `media:${asset.id}`
+  const runtime = getPetSkinRuntime()
+  await client.request(asset.id)
+  runtime.markAssetRendered(key)
+  await flush()
+  expect(runtime.hasOverlayRenderedAsset(key)).toBe(true)
+  client.dispose()
+  await flush()
+  expect(runtime.hasOverlayRenderedAsset(key)).toBe(false)
+})
+
 it("catches up a client that started before main", async () => {
   const wire = new Wire(),
     main = new Wire()
@@ -86,21 +181,21 @@ it("catches up a client that started before main", async () => {
   main.peer = wire
   const client = new MediaAssetClient(wire, 100),
     pending = client.request(asset.id)
-  const read = jest.fn(async () => asset)
+  const read = jest.fn(async () => info)
   const server = startMainMediaAssets({
     channel: main,
     selectedPack: () => asset.id,
-    readPack: read,
+    readInfo: read,
   })
   cleanups.push(() => {
     client.dispose()
     server.dispose()
   })
-  expect(await pending).toEqual(asset)
+  expect(await pending).toMatchObject(info)
   expect(read).toHaveBeenCalledTimes(1)
 })
 it("revokes a pending read on account lock and ignores its late completion", async () => {
-  let finish!: (value: PetMediaPackRow) => void
+  let finish!: (value: PetMediaPackInfo) => void
   const { client, select } = setup(
     jest.fn(
       () =>
@@ -113,7 +208,7 @@ it("revokes a pending read on account lock and ignores its late completion", asy
   await flush()
   select(undefined)
   expect(await pending).toBeUndefined()
-  finish(asset)
+  finish(info)
   await flush()
   expect(getPetSkinRuntime().assetDiagnostic(`media:${asset.id}`)).toBeUndefined()
 })
@@ -131,6 +226,17 @@ it("replaces an epoch even if old main's revoke was missed, fencing stale respon
   expect(loader).toHaveBeenCalledTimes(2)
   expect(getPetSkinRuntime().retryGeneration(`media:${asset.id}`)).toBe(1)
 })
+it("does not bind an old manifest to a new session between request and await", async () => {
+  const wire = new Wire()
+  const client = new MediaAssetClient(wire, 100)
+  cleanups.push(() => client.dispose())
+  const pending = client.request(asset.id)
+  const requestId = (wire.messages.at(-1) as { requestId: string }).requestId
+  wire.deliver({ v: 1, t: "asset", id: asset.id, session: "original", requestId, asset: info })
+  wire.deliver({ v: 1, t: "ready", id: asset.id, session: "replacement" })
+  expect(await pending).toBeUndefined()
+})
+
 it("rejects malformed payloads and settles outstanding requests on disposal", async () => {
   const wire = new Wire(),
     client = new MediaAssetClient(wire, 20)
@@ -161,8 +267,8 @@ it("does not rewind to a retired main when ready messages arrive late", async ()
   wire.deliver({ v: 1, t: "ready", session: "old" })
   const pending = client.request(asset.id)
   const requestId = (wire.messages.at(-1) as { requestId: string }).requestId
-  wire.deliver({ v: 1, t: "asset", session: "new", id: asset.id, requestId, asset })
-  expect(await pending).toEqual(asset)
+  wire.deliver({ v: 1, t: "asset", session: "new", id: asset.id, requestId, asset: info })
+  expect(await pending).toMatchObject(info)
 })
 
 it("immediately revokes cached bytes and pending requests without waiting for timeout", async () => {
@@ -195,4 +301,15 @@ it("retries a failed renderer when main starts after the request timed out", asy
   expect(getPetSkinRuntime().retryGeneration(`media:${asset.id}`)).toBe(0)
   wire.deliver({ v: 1, t: "ready", session: "new", id: asset.id })
   expect(getPetSkinRuntime().retryGeneration(`media:${asset.id}`)).toBe(1)
+})
+
+it("projects picked media files as plain Blob bytes", async () => {
+  const { client, readEntries } = setup()
+  readEntries.mockResolvedValueOnce([
+    { path: "idle.webp", blob: new File(["frame"], "idle.webp", { type: "image/webp" }) },
+  ])
+  const pack = await client.request(asset.id)
+  const [entry] = await pack!.loadClip("idle")
+  expect(entry.blob).not.toBeInstanceOf(File)
+  expect(entry.blob).toMatchObject({ type: "image/webp", size: 5 })
 })

@@ -3,13 +3,12 @@
 // work-area floor. Wandering and window climbing are gone; a gentle drag just
 // places the window where it is let go.
 //
-// Units: positions and velocities are desktop units (points on macOS, physical
-// pixels elsewhere), the unit `pet_window_set_position` consumes. The window's
-// size converts from CSS px by the work area's `scaleFactor`.
+// Integrate in CSS pixels. Only window positions cross the native boundary
+// in desktop units (points on macOS, physical pixels elsewhere).
 
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { PetLocomotion } from "@cognia/plugin-contract/types/pet/index"
 import { getPetWorkArea, setPetWindowPosition } from "@/lib/tauri/pet-window"
 import {
@@ -18,7 +17,7 @@ import {
   type BallisticParams,
   type BallisticState,
 } from "@/lib/pet/behavior/ballistics"
-import { onScreenBoundsX, overlayWindowSize, resolveGroundTop } from "@/lib/pet/overlay-geometry"
+import { overlayWindowBounds } from "@/lib/pet/overlay-geometry"
 
 /** Injectable side effects (defaults are the real implementations). */
 export interface PetLocomotionIo {
@@ -35,7 +34,7 @@ export interface UsePetLocomotionArgs {
   /** Pet render-box size (CSS px), which sizes the figure window. */
   petSize: number
   /** Called with the resting window position after a throw lands. */
-  onSettle?: (x: number, y: number) => void
+  onSettle?: (x: number, y: number, positionGeneration: number) => void
   /** Called once when a throw lands: the figure plays the landing squash. */
   onLand?: () => void
   io?: Partial<PetLocomotionIo>
@@ -43,8 +42,8 @@ export interface UsePetLocomotionArgs {
 
 export interface UsePetLocomotionResult {
   locomotion: PetLocomotion
-  /** Throw the window from `(x, y)` at `(vx, vy)` desktop units per second. */
-  beginThrow: (x: number, y: number, vx: number, vy: number) => void
+  /** Throw the window from `(x, y)` at `(vx, vy)` CSS px per second. */
+  beginThrow: (x: number, y: number, vx: number, vy: number, generation: number) => void
   /** Stop a throw in flight (a new drag grabbed the window). */
   cancelThrow: () => void
 }
@@ -62,7 +61,7 @@ export function usePetLocomotion(args: UsePetLocomotionArgs): UsePetLocomotionRe
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const io = useMemo<PetLocomotionIo>(() => ({ ...DEFAULT_IO, ...args.io }), [])
   const argsRef = useRef(args)
-  useEffect(() => {
+  useLayoutEffect(() => {
     argsRef.current = args
   })
 
@@ -75,77 +74,77 @@ export function usePetLocomotion(args: UsePetLocomotionArgs): UsePetLocomotionRe
   const flightRef = useRef(0)
   const rafRef = useRef<number | null>(null)
 
-  const stopFrames = () => {
+  const stopFrames = useCallback(() => {
     if (rafRef.current !== null) {
       io.caf(rafRef.current)
       rafRef.current = null
     }
-  }
+  }, [io])
 
-  useEffect(
-    () => () => {
-      flightRef.current += 1
-      stopFrames()
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
-  )
-
-  const cancelThrow = () => {
+  const cancelThrow = useCallback(() => {
     flightRef.current += 1
     stopFrames()
     setLocomotion((current) =>
       current.mode === "resting" ? current : { mode: "resting", facing: current.facing }
     )
-  }
+  }, [stopFrames])
 
-  const beginThrow = (x: number, y: number, vx: number, vy: number) => {
+  useLayoutEffect(() => cancelThrow, [args.enabled, args.petSize, cancelThrow])
+
+  const beginThrow = (x: number, y: number, vx: number, vy: number, generation: number) => {
     const flight = ++flightRef.current
     stopFrames()
     const facing = vx < 0 ? "left" : "right"
-    const settle = (rx: number, ry: number, landed: boolean) => {
+    const settle = async (rx: number, ry: number, landed: boolean) => {
+      const moved = await io.setPosition(rx, ry, generation)
+      if (flight !== flightRef.current) return
       setLocomotion({ mode: "resting", facing })
-      void io.setPosition(rx, ry)
-      argsRef.current.onSettle?.(rx, ry)
+      if (!moved) return
+      argsRef.current.onSettle?.(rx, ry, generation)
       if (landed) argsRef.current.onLand?.()
     }
     if (!argsRef.current.enabled) {
-      settle(Math.round(x), Math.round(y), false)
+      void settle(Math.round(x), Math.round(y), false)
       return
     }
     void io.getWorkArea().then((area) => {
       if (flight !== flightRef.current) return
       if (!area) {
-        settle(Math.round(x), Math.round(y), false)
+        void settle(Math.round(x), Math.round(y), false)
         return
       }
-      const scale = area.scaleFactor > 0 ? area.scaleFactor : 1
-      const size = overlayWindowSize(argsRef.current.petSize)
-      const { minX, maxX } = onScreenBoundsX(area, size.width * scale)
+      const scale = area.scaleFactor
+      const bounds = overlayWindowBounds(area, argsRef.current.petSize, scale)
       const params: BallisticParams = {
         ...BALLISTIC_DEFAULTS,
-        groundY: Math.max(area.y, resolveGroundTop(area, size.height * scale)),
-        minX,
-        maxX,
+        groundY: bounds.maxY / scale,
+        minY: bounds.minY / scale,
+        minX: bounds.minX / scale,
+        maxX: bounds.maxX / scale,
       }
-      let state: BallisticState = { x, y, vx, vy, settled: false }
+      let state: BallisticState = { x: x / scale, y: y / scale, vx, vy, settled: false }
       let last = io.now()
       let sent = { x: Math.round(x), y: Math.round(y) }
       setLocomotion({ mode: "falling", facing })
-      const frame = () => {
+      const frame = async () => {
         if (flight !== flightRef.current) return
+        rafRef.current = null
         const now = io.now()
         state = stepBallistic(state, now - last, params)
         last = now
-        const next = { x: Math.round(state.x), y: Math.round(state.y) }
+        const next = { x: Math.round(state.x * scale), y: Math.round(state.y * scale) }
         if (state.settled) {
-          rafRef.current = null
-          settle(next.x, next.y, true)
+          await settle(next.x, next.y, true)
           return
         }
         if (next.x !== sent.x || next.y !== sent.y) {
           sent = next
-          void io.setPosition(next.x, next.y)
+          const moved = await io.setPosition(next.x, next.y, generation)
+          if (flight !== flightRef.current) return
+          if (!moved) {
+            cancelThrow()
+            return
+          }
         }
         rafRef.current = io.raf(frame)
       }

@@ -73,6 +73,17 @@ const withDesktop = (desktopPet: PetSettings["desktopPet"]): PetSettings => {
 }
 
 describe("PetDesktopControls", () => {
+  it("shows the same default size as the native window for a legacy record", () => {
+    render(
+      <PetDesktopControls
+        pet={withDesktop({ enabled: true, clickThrough: false } as PetSettings["desktopPet"])}
+        patch={jest.fn()}
+      />
+    )
+    expect(screen.getAllByRole("slider")[0]).toHaveAttribute("aria-valuenow", "256")
+    expect(desktopWrites).toHaveLength(0)
+  })
+
   it("uses a larger default without replacing an existing saved size", () => {
     expect(DEFAULT_PET_DESKTOP_OVERLAY.size).toBe(256)
     render(
@@ -222,5 +233,13 @@ describe("PetDesktopControls", () => {
     fireEvent.click(screen.getByRole("button", { name: /reset position/i }))
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
     expect(screen.getByRole("button", { name: /reset position/i })).toBeEnabled()
+  })
+
+  it("reports a refused native reset instead of declaring success", async () => {
+    resetDesktopPetPosition.mockResolvedValueOnce(false)
+    render(<PetDesktopControls pet={DEFAULT_PET_SETTINGS} patch={jest.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: /reset position/i }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastSuccess).not.toHaveBeenCalled()
   })
 })

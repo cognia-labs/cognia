@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { liveQuery } from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
+import { DEFAULT_PET_DESKTOP_OVERLAY } from "@cognia/plugin-contract/types/pet/index"
 import { usePetLook } from "@/hooks/pet/use-pet-look"
 import { usePetActivity } from "@/hooks/pet/use-pet-activity"
 import { usePetPushes } from "@/hooks/pet/use-pet-pushes"
@@ -21,7 +22,7 @@ import { useTopic } from "@/hooks/use-topic"
 import { getPetModel } from "@/lib/db/pet-models"
 import { getPetSpritePack } from "@/lib/db/pet-sprite-packs"
 import { getSessionState } from "@/lib/db/session-state"
-import { getSession } from "@/lib/db/sessions"
+import { getLatestReplyPreview } from "@/lib/db/messages"
 import {
   NO_PET_FIGURE_UNREAD,
   petFigureUnreadOf,
@@ -49,6 +50,8 @@ import { loadLive2dSkinAsset } from "@/lib/pet/skin-assets"
 import { isTauri } from "@/lib/platform/detect"
 import { useTrayStore } from "@/lib/tray/store"
 import { showMainWindow } from "@/lib/tauri/overlay-windows"
+import { onPetNativeStateChanged, onPetResume, onPetSuspend } from "@/lib/tauri/pet-window"
+import { isPetCardOpen, onPetCardVisibility } from "@/lib/tauri/pet-card-window"
 import type { LiveVoiceCallPhase } from "@/lib/runtime/live-voice-call"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { PetCardHost } from "./pet-card-host"
@@ -69,23 +72,19 @@ function watchRow<T>(read: (id: string) => Promise<T | undefined>) {
   }
 }
 
-/**
- * What is unread in the pet conversation: its `sessionState` unread count and
- * the session row's last-message preview, followed live.
- */
 function usePetConversationUnread(conversationId: string | null): PetFigureUnread {
   const [watched, setWatched] = useState<{ id: string; unread: PetFigureUnread } | null>(null)
   useEffect(() => {
     if (conversationId === null) return
     const subscription = liveQuery(async () => {
-      const [session, pointer] = await Promise.all([
-        getSession(conversationId),
-        getSessionState(conversationId),
-      ])
+      const pointer = await getSessionState(conversationId)
+      if (!pointer?.unreadCount) return NO_PET_FIGURE_UNREAD
+      const reply = await getLatestReplyPreview(conversationId)
       return petFigureUnreadOf({
-        unreadCount: pointer?.unreadCount,
-        lastMessagePreview: session?.lastMessagePreview,
-        lastMessageAt: session?.lastMessageAt,
+        unreadCount: pointer.unreadCount,
+        target: reply && { conversationId, messageId: reply.id },
+        lastMessagePreview: reply?.text,
+        lastMessageAt: reply?.at,
       })
     }).subscribe({
       next: (unread) =>
@@ -105,6 +104,7 @@ function usePetConversationUnread(conversationId: string | null): PetFigureUnrea
 export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }) {
   const router = useRouter()
   const { look, state } = usePetLook(settings)
+  const characterId = state?.characterId ?? undefined
   const dndUntil = state?.dndUntil ?? null
   const conversationId = useTopic("pet.conversation")?.conversationId ?? null
   const unread = usePetConversationUnread(conversationId)
@@ -131,15 +131,59 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
     )
   )
   // With no figure on the desktop to carry the unread badge, the tray icon does.
-  const figureHidden = usePetSettingsView((s) => s?.petSettings?.desktopPet?.enabled !== true)
-  const unreadOnIcon = figureHidden && unread.count > 0
+  const figureEnabled = usePetSettingsView(
+    (s) => s?.petSettings?.desktopPet?.enabled ?? DEFAULT_PET_DESKTOP_OVERLAY.enabled
+  )
+  const [nativeFigure, setNativeFigure] = useState<"open" | "closed" | "suspended">("open")
+  const [figureHidden, setFigureHidden] = useState(false)
+  useEffect(() => {
+    if (!isTauri()) return
+    const offSuspend = onPetSuspend(() => setNativeFigure("suspended"))
+    const offResume = onPetResume(() => setNativeFigure("open"))
+    const offState = onPetNativeStateChanged(({ open }) => {
+      if (!open) setNativeFigure("closed")
+      else setNativeFigure((current) => (current === "closed" ? "open" : current))
+    })
+    return () => {
+      offSuspend()
+      offResume()
+      offState()
+    }
+  }, [])
+  const unreadOnIcon =
+    (!figureEnabled || nativeFigure !== "open" || figureHidden) && unread.count > 0
   useEffect(() => {
     useTrayStore.getState().setUnreadDot(unreadOnIcon)
     return () => useTrayStore.getState().setUnreadDot(false)
   }, [unreadOnIcon])
+  const [cardOpen, setCardOpen] = useState(false)
+  useEffect(() => {
+    if (!isTauri()) return
+    let pending = true
+    const off = onPetCardVisibility((open) => {
+      pending = false
+      setCardOpen(open)
+    })
+    void isPetCardOpen().then((open) => {
+      if (pending) setCardOpen(open)
+    })
+    return () => {
+      pending = false
+      off()
+    }
+  }, [])
   const snapshot = useMemo<PetFigureSnapshot | null>(
-    () => (look ? { look, dndUntil, activity, unread } : null),
-    [look, dndUntil, activity, unread]
+    () =>
+      look
+        ? {
+            characterId,
+            look,
+            dndUntil,
+            activity,
+            unread: cardOpen && unread.reply ? { ...unread, reply: null } : unread,
+          }
+        : null,
+    [characterId, look, dndUntil, activity, unread, cardOpen]
   )
   const snapshotRef = useRef(snapshot)
   const bridgeRef = useRef<MainFigureBridge | null>(null)
@@ -151,11 +195,12 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
     const bridge = startMainFigureBridge({
       current: () => snapshotRef.current,
       onDnd: runFigureDndRequest,
+      onVisibility: setFigureHidden,
       // A tap toggles the card; the bubble and the menu open it. The card
       // takes typing at once: the person reached for the pet to talk to it.
-      onCard: (action) => {
+      onCard: (action, target) => {
         const run = action === "toggle" ? togglePetCardWindow : openPetCardWindow
-        void run({ focus: true }).catch((error) =>
+        void run({ focus: true, target }).catch((error) =>
           console.warn("pet card could not be opened", error)
         )
       },

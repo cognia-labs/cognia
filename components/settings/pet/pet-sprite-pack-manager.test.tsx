@@ -9,7 +9,15 @@ const seedHatchChatMock = jest.fn()
 const rememberHatchSession = jest.fn()
 const push = jest.fn()
 
-jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => listPetSpritePacks() }))
+jest.mock("@/lib/pet/settings-sync", () => ({
+  removePetSkinAsset: (remove: () => Promise<void>) => remove(),
+}))
+jest.mock("dexie-react-hooks", () => ({
+  useLiveQuery: (query: () => unknown) =>
+    String(query).includes("listPetBindingsWithCharacters")
+      ? { characters: [], bindings: [] }
+      : listPetSpritePacks(),
+}))
 jest.mock("@/lib/db/pet-sprite-packs", () => ({
   listPetSpritePacks: () => listPetSpritePacks(),
   addPetSpritePack: (...args: unknown[]) => addPetSpritePack(...args),
@@ -201,7 +209,7 @@ describe("PetSpritePackManager", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("error.invalid")
   })
 
-  it("deletes the active pack and restores the built-in skin", async () => {
+  it("leaves the fallback decision to the confirmed deletion transaction", async () => {
     const patch = jest.fn()
     listPetSpritePacks.mockReturnValue([
       { id: "momo", displayName: "Momo", description: "Clay fox" },
@@ -212,8 +220,10 @@ describe("PetSpritePackManager", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    expect(deletePetSpritePack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }))
     await waitFor(() => expect(deletePetSpritePack).toHaveBeenCalledWith("momo"))
-    expect(patch).toHaveBeenCalledWith({ skinId: "svg", activeSpritePackId: undefined })
+    expect(patch).not.toHaveBeenCalled()
   })
 
   it("preserves an active media skin when deleting a remembered sprite pack (F31)", async () => {
@@ -232,8 +242,28 @@ describe("PetSpritePackManager", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    expect(deletePetSpritePack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }))
     await waitFor(() => expect(deletePetSpritePack).toHaveBeenCalledWith("momo"))
-    expect(patch).toHaveBeenCalledWith({ activeSpritePackId: undefined })
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it("keeps a later selection while an earlier atlas is still decoding", async () => {
+    const gate = Promise.withResolvers<{ id: string }>()
+    const patch = jest.fn()
+    listPetSpritePacks.mockReturnValue([{ id: "next", displayName: "Next", totalBytes: 3 }])
+    validateSpriteV2Import.mockReturnValue(gate.promise)
+    addPetSpritePack.mockResolvedValue({ id: "slow" })
+    render(<PetSpritePackManager settings={{} as never} onPatch={patch} />)
+    fireEvent.change(screen.getByLabelText("import"), {
+      target: { files: [new File(["sheet"], "slow.webp", { type: "image/webp" })] },
+    })
+    await waitFor(() => expect(validateSpriteV2Import).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole("button", { name: "activate" }))
+    gate.resolve({ id: "slow" })
+    await waitFor(() => expect(addPetSpritePack).toHaveBeenCalled())
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(patch).toHaveBeenCalledWith({ skinId: "sprite-v2", activeSpritePackId: "next" })
   })
 
   it("activates an installed inactive pack", async () => {
@@ -257,6 +287,8 @@ describe("PetSpritePackManager", () => {
       <PetSpritePackManager settings={{ activeSpritePackId: "other" } as never} onPatch={patch} />
     )
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    expect(deletePetSpritePack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }))
     await waitFor(() => expect(deletePetSpritePack).toHaveBeenCalledWith("momo"))
     expect(patch).not.toHaveBeenCalled()
   })

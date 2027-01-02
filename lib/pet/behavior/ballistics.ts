@@ -1,6 +1,6 @@
 // Pure ballistic stepper for the drag-throw physics: gravity fall with
 // diminishing ground bounces, wall bounces, and ground friction until the
-// window settles. All units are desktop units / seconds; the caller owns the
+// window settles. All units are CSS pixels / seconds; the caller owns the
 // clock and feeds frame deltas.
 
 /** Mutable physics snapshot (window top-left position + velocity). */
@@ -19,6 +19,7 @@ export interface BallisticParams {
   gravity: number
   /** Window-top Y of the resting ground line (see `resolveGroundTop`). */
   groundY: number
+  minY: number
   /** Bounce energy retention, 0..1. */
   restitution: number
   /** Ground horizontal-velocity decay rate, 1/s. */
@@ -65,6 +66,10 @@ export function stepBallistic(
   }
 
   let settled = false
+  if (y < params.minY) {
+    y = params.minY
+    vy = Math.abs(vy) * params.restitution
+  }
   if (y >= params.groundY) {
     y = params.groundY
     if (vy > SETTLE_SPEED / params.restitution) {

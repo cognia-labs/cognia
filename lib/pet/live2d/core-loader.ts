@@ -40,7 +40,10 @@ function defaultInjectScript(src: string): Promise<void> {
     script.src = src
     script.async = true
     script.onload = () => resolve()
-    script.onerror = () => reject(new Error("scriptError"))
+    script.onerror = () => {
+      script.remove()
+      reject(new Error("scriptError"))
+    }
     document.head.appendChild(script)
   })
 }
@@ -61,14 +64,17 @@ export function ensureCubismCore(deps: EnsureCoreDeps = {}): Promise<boolean> {
 
   if (inFlight) return inFlight
 
-  inFlight = (async () => {
+  const attempt = (async () => {
     try {
       await injectScript(CUBISM_CORE_PUBLIC_PATH)
     } catch {
       return false
     }
     return Boolean(getCore())
-  })()
+  })().finally(() => {
+    if (inFlight === attempt) inFlight = null
+  })
 
-  return inFlight
+  inFlight = attempt
+  return attempt
 }

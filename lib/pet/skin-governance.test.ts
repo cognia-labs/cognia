@@ -1,11 +1,27 @@
 import {
   PET_SKIN_CAPABILITIES,
   normalizePetSkinSelection,
+  petSkinAssetKey,
+  petOneShotsFor,
   quantizeSpriteLookDirection,
   resolvePetBehaviorLayer,
 } from "./skin-governance"
 
 describe("pet skin governance", () => {
+  it("uses the loaded action list for both previews and the interaction menu", () => {
+    const base = PET_SKIN_CAPABILITIES.live2d
+    expect(petOneShotsFor({ ...base, actions: ["love"] })).toEqual(["love"])
+    expect(petOneShotsFor({ ...base, oneShots: false })).toEqual([])
+    expect(petOneShotsFor(PET_SKIN_CAPABILITIES.svg)).toContain("tickle")
+  })
+
+  it("keeps different rendering assets apart across surfaces", () => {
+    expect(petSkinAssetKey({ skinId: "svg" })).toBe("svg")
+    expect(petSkinAssetKey({ skinId: "sprite-v2", packId: "a" })).toBe("sprite-v2:a")
+    expect(petSkinAssetKey({ skinId: "media", packId: "a" })).toBe("media:a")
+    expect(petSkinAssetKey({ skinId: "live2d", modelId: "a" })).toBe("live2d:a")
+  })
+
   it("normalizes unknown and incomplete selections to SVG with an actionable diagnostic", () => {
     expect(normalizePetSkinSelection("removed-skin", {})).toEqual({
       requestedSkinId: "removed-skin",

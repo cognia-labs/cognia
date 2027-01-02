@@ -1,7 +1,10 @@
+import JSZip from "jszip"
 import { readFileSync } from "node:fs"
 import nia from "@/public/pets/nia/pet.json"
 import {
-  isNiaAtlas,
+  resolveSpriteProfile,
+  spriteFilesFromZip,
+  BUILTIN_SPRITES,
   bareSpritesheetManifest,
   MAX_SPRITE_V2_ATLAS_BYTES,
   SPRITE_V1_ATLAS_HEIGHT,
@@ -33,10 +36,36 @@ it("recognizes the shipped artwork but not a lookalike id or a different atlas",
     spriteVersionNumber: 2 as const,
     spritesheet: new Blob([readFileSync("public/pets/nia/spritesheet.webp")]),
   }
-  await expect(isNiaAtlas(pack)).resolves.toBe(true)
-  await expect(isNiaAtlas({ ...pack, spritesheet: webp() })).resolves.toBe(false)
-  await expect(isNiaAtlas({ ...pack, id: "other" })).resolves.toBe(false)
-  await expect(isNiaAtlas(undefined)).resolves.toBe(false)
+  await expect(resolveSpriteProfile(pack)).resolves.toMatchObject({ id: "cognia-nia" })
+  await expect(resolveSpriteProfile({ ...pack, spritesheet: webp() })).resolves.toBeUndefined()
+  await expect(resolveSpriteProfile({ ...pack, id: "other" })).resolves.toBeUndefined()
+  await expect(resolveSpriteProfile(undefined)).resolves.toBeUndefined()
+})
+
+it("publishes only verified and complete atlas actions for each catalog entry", async () => {
+  expect(BUILTIN_SPRITES.map((sprite) => sprite.id)).toEqual(
+    expect.arrayContaining(["cognia-nia", "cognia-luma"])
+  )
+  for (const profile of BUILTIN_SPRITES) {
+    const spritesheet = new Blob([
+      readFileSync(`public/pets/${profile.folder}/${profile.spritesheetPath}`),
+    ])
+    expect(
+      await resolveSpriteProfile({ id: profile.id, spriteVersionNumber: 2, spritesheet })
+    ).toEqual(profile)
+    for (const authored of Object.values(profile.animations)) {
+      expect(authored).toBeDefined()
+      const animation = authored!
+      expect(animation.frames!.length).toBeGreaterThan(0)
+      expect(animation.frames).toHaveLength(animation.durations.length)
+      expect(animation.frames).toContain(animation.stillFrame)
+      expect(
+        animation.frames!.every((frame) => Number.isInteger(frame) && frame >= 0 && frame < 8)
+      ).toBe(true)
+      expect(animation.durations.every((ms) => ms >= 16)).toBe(true)
+      expect(animation.row).toBeLessThan(11)
+    }
+  }
 })
 
 describe("validateSpriteV2Import", () => {
@@ -340,4 +369,21 @@ describe("bareSpritesheetManifest", () => {
       })
     ).rejects.toMatchObject({ code: "bad-dimensions" })
   })
+})
+
+it("imports one zipped atlas and never pairs sheets with unrelated manifests", async () => {
+  const archive = new JSZip()
+  archive.file("luma/pet.json", readFileSync("public/pets/luma/pet.json"))
+  archive.file("other/spritesheet.webp", "wrong")
+  const blob = async () => new Blob([await archive.generateAsync({ type: "arraybuffer" })])
+  await expect(spriteFilesFromZip(await blob())).rejects.toMatchObject({ code: "bad-manifest" })
+  archive.file("luma/spritesheet.webp", readFileSync("public/pets/luma/spritesheet.webp"))
+  const [manifest, sheet] = await spriteFilesFromZip(await blob())
+  expect(JSON.parse(await manifest.text()).id).toBe("cognia-luma")
+  expect(sheet.type).toBe("image/webp")
+  expect(
+    await resolveSpriteProfile({ id: "cognia-luma", spriteVersionNumber: 2, spritesheet: sheet })
+  ).toMatchObject({ folder: "luma" })
+  archive.file("other/pet.json", "{}")
+  await expect(spriteFilesFromZip(await blob())).rejects.toMatchObject({ code: "bad-manifest" })
 })

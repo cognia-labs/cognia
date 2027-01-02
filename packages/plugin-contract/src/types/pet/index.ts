@@ -31,6 +31,10 @@ export type {
   PetAssetDiagnostic,
   PetAssetDiagnosticCode,
   PetSkinRenderProps,
+  PetFigureActivity,
+  PetHitTest,
+  PetHitZone,
+  PetPlaybackInfo,
   PetFacing,
   PetLocomotion,
 } from "./skin"

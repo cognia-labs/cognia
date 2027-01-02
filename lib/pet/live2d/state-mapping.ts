@@ -9,6 +9,7 @@
 import type {
   Live2dMotionOverride,
   Live2dMotionOverrides,
+  PetFigureActivity,
   PetOneShot,
   PetVisualState,
 } from "@cognia/plugin-contract/types/pet/index"
@@ -37,6 +38,14 @@ function firstMatch(candidates: string[], available: string[]): string | undefin
   return undefined
 }
 
+export function resolveLive2dFigureGroups(motionGroups: string[]) {
+  return {
+    held: firstMatch(["Held", "Dragging", "Hold", "Drag", "Dangle"], motionGroups),
+    falling: firstMatch(["Falling", "Fall"], motionGroups),
+    walking: firstMatch(["Walking", "Walk", "Running", "Run"], motionGroups),
+  }
+}
+
 interface Intent {
   /** Ordered candidate motion-group names. */
   groups: string[]
@@ -50,10 +59,10 @@ const STATE_INTENT: Record<PetVisualState, Intent> = {
   greeting: { groups: ["Tap", "TapBody", "Tap@Body", "Idle"] },
   happy: { groups: ["TapBody", "Tap@Body", "Tap", "Idle"], expressions: ["happy", "smile", "f01"] },
   error: { groups: ["Flick", "Flick@Body", "Shake", "Idle"], expressions: ["angry", "f02"] },
-  thinking: { groups: ["Idle"] },
-  waiting: { groups: ["Idle"] },
-  review: { groups: ["Idle"] },
-  sleeping: { groups: ["Idle"], expressions: ["sleepy", "blank"] },
+  thinking: { groups: ["Thinking", "Think", "Idle"] },
+  waiting: { groups: ["Waiting", "Wait", "Idle"] },
+  review: { groups: ["Review", "Reading", "Idle"] },
+  sleeping: { groups: ["Sleeping", "Sleep", "Idle"], expressions: ["sleepy", "blank"] },
   interacting: { groups: ["Tap", "TapBody", "Idle"] },
 }
 
@@ -62,6 +71,10 @@ const ONE_SHOT_INTENT: Record<PetOneShot, Intent> = {
   wave: { groups: ["Tap", "TapBody", "Greeting"] },
   happy: { groups: ["TapBody", "Tap@Body", "TapHead", "Tap"] },
   petted: { groups: ["TapBody", "Tap@Body", "TapHead", "Tap"] },
+  tickle: {
+    groups: ["TapBelly", "Tickle", "TapBody", "Tap"],
+    expressions: ["tickle", "smile", "happy", "f01"],
+  },
   surprised: { groups: ["Flick", "FlickUp", "Tap"], expressions: ["surprised", "f02"] },
   love: { groups: ["TapHead", "TapBody", "Tap"], expressions: ["love", "heart", "happy", "f01"] },
   // Impact squash after a throw/fall settles — flick-ish reaction reads best.
@@ -115,7 +128,8 @@ export function resolveLive2dPlan(
   oneShot: PetOneShot | null,
   caps: Live2dCapabilities,
   reducedMotion: boolean,
-  overrides?: Live2dMotionOverrides
+  overrides?: Live2dMotionOverrides,
+  activity?: PetFigureActivity
 ): MotionPlan {
   if (reducedMotion) {
     return { priority: "idle", parameterFallback: false }
@@ -134,7 +148,9 @@ export function resolveLive2dPlan(
   }
 
   const intent = oneShot ? ONE_SHOT_INTENT[oneShot] : STATE_INTENT[state]
-  const motionGroup = firstMatch(intent.groups, caps.motionGroups)
+  const groups =
+    !oneShot && activity && activity !== "idle" ? [activity, ...intent.groups] : intent.groups
+  const motionGroup = firstMatch(groups, caps.motionGroups)
   const expressionId = intent.expressions
     ? firstMatch(intent.expressions, caps.expressionIds)
     : undefined

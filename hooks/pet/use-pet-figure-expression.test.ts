@@ -14,14 +14,14 @@ function snapshot(unread: number, activity: PetFigureActivity = "idle"): PetFigu
   }
 }
 
-const queue = () => usePetStore.getState().oneShotQueue
+const queue = () => usePetStore.getState().oneShotQueue.map((request) => request.name)
 
 beforeEach(() => usePetStore.getState().reset())
 
 describe("usePetFigureExpression", () => {
   it("draws the conversation's activity", () => {
     const { result, rerender } = renderHook(
-      ({ figure, dnd }) => usePetFigureExpression(figure, dnd),
+      ({ figure, dnd }) => usePetFigureExpression(figure, dnd, true),
       { initialProps: { figure: snapshot(0, "thinking") as PetFigureSnapshot | null, dnd: false } }
     )
     expect(result.current).toEqual({ state: "thinking", speaking: false })
@@ -34,7 +34,7 @@ describe("usePetFigureExpression", () => {
   })
 
   it("waves when a new unread message arrives, not at the ones it connected to", () => {
-    const { rerender } = renderHook(({ figure }) => usePetFigureExpression(figure, false), {
+    const { rerender } = renderHook(({ figure }) => usePetFigureExpression(figure, false, true), {
       initialProps: { figure: snapshot(2) as PetFigureSnapshot | null },
     })
     expect(queue()).toEqual([])
@@ -45,11 +45,12 @@ describe("usePetFigureExpression", () => {
     rerender({ figure: snapshot(0) })
     expect(queue()).toEqual(["wave"])
     rerender({ figure: snapshot(1) })
-    expect(queue()).toEqual(["wave", "wave"])
+    expect(queue()).toEqual(["wave"])
+    expect(usePetStore.getState().oneShotQueue[0].source).toBe("unread")
   })
 
   it("compares against the first snapshot again after the figure loses its snapshot", () => {
-    const { rerender } = renderHook(({ figure }) => usePetFigureExpression(figure, false), {
+    const { rerender } = renderHook(({ figure }) => usePetFigureExpression(figure, false, true), {
       initialProps: { figure: snapshot(1) as PetFigureSnapshot | null },
     })
     rerender({ figure: null })
@@ -57,10 +58,25 @@ describe("usePetFigureExpression", () => {
     expect(queue()).toEqual([])
   })
 
+  it("advances the unread count while waving is unavailable without replaying it later", () => {
+    const { rerender } = renderHook(
+      ({ count, canWave }) => usePetFigureExpression(snapshot(count), false, canWave),
+      { initialProps: { count: 0, canWave: false } }
+    )
+    rerender({ count: 1, canWave: false })
+    rerender({ count: 1, canWave: true })
+    expect(queue()).toEqual([])
+    rerender({ count: 2, canWave: true })
+    expect(queue()).toEqual(["wave"])
+  })
+
   it("holds the wave back under do not disturb", () => {
-    const { rerender } = renderHook(({ figure, dnd }) => usePetFigureExpression(figure, dnd), {
-      initialProps: { figure: snapshot(0) as PetFigureSnapshot | null, dnd: true },
-    })
+    const { rerender } = renderHook(
+      ({ figure, dnd }) => usePetFigureExpression(figure, dnd, true),
+      {
+        initialProps: { figure: snapshot(0) as PetFigureSnapshot | null, dnd: true },
+      }
+    )
     rerender({ figure: snapshot(2), dnd: true })
     expect(queue()).toEqual([])
     // Ending do not disturb does not replay what arrived during it.

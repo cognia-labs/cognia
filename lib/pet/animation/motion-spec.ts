@@ -130,6 +130,20 @@ function oneShotSpec(shot: PetOneShot, base: PetMotionSpec): PetMotionSpec {
         durationSec: 0.9,
         loop: false,
       }
+    case "tickle":
+      return {
+        ...base,
+        eyes: "wink",
+        mouth: "grin",
+        body: {
+          scale: [1, 0.95, 1.04, 1],
+          y: [0, -2, 0, -2, 0],
+          x: [0, 2, -2, 2, -2, 0],
+          rotate: [0, -8, 7, -6, 5, 0],
+        },
+        durationSec: 0.72,
+        loop: false,
+      }
     case "petted":
       return {
         ...base,
@@ -196,6 +210,20 @@ export function resolveFallMotion(base: PetMotionSpec, reducedMotion: boolean): 
     body: { scale: [1], y: [0], x: [0], rotate: [-10, 10, -10] },
     durationSec: 0.25,
     loop: true,
+  }
+}
+
+export function resolveStepMotion(base: PetMotionSpec): PetMotionSpec {
+  return {
+    ...base,
+    body: {
+      scale: [1, 0.96, 1.02, 0.96, 1.02, 1],
+      x: [0, 1, 2, 1, 2, 0],
+      y: [0, 1, -3, 1, -3, 0],
+      rotate: [0, 5, -2, 5, -2, 0],
+    },
+    durationSec: 0.76,
+    loop: false,
   }
 }
 

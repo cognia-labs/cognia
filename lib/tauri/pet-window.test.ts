@@ -24,12 +24,16 @@ import {
   setPetClickThrough,
   setPetShowOverFullscreen,
   setPetWindowPosition,
+  resetPetWindowPosition,
   setPetWindowSize,
   getPetWindowPosition,
   getPetCursorPosition,
   getPetWorkArea,
   isPetWindowOpen,
+  queryPetWindowOpen,
+  onPetPositionReset,
   onPetNativeStateChanged,
+  onPetClickThroughRecovery,
   onPetSuspend,
   onPetResume,
   onPetWorkAreaChanged,
@@ -69,9 +73,14 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
   })
 
   it("setPetClickThrough passes the camelCased ignore flag", async () => {
-    mockInvoke.mockResolvedValue(undefined)
+    mockInvoke.mockResolvedValue(true)
     await expect(setPetClickThrough(true)).resolves.toBe(true)
     expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_ignore_cursor_events", { ignore: true })
+  })
+
+  it("does not treat an unconfirmed click-through request as applied", async () => {
+    mockInvoke.mockResolvedValue(false)
+    await expect(setPetClickThrough(false)).resolves.toBe(false)
   })
 
   it("setPetShowOverFullscreen passes the flag", async () => {
@@ -87,13 +96,27 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
 
   it("setPetWindowPosition passes x/y", async () => {
     mockInvoke.mockResolvedValue(undefined)
-    await expect(setPetWindowPosition(3, 4)).resolves.toBe(true)
-    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_position", { x: 3, y: 4 })
+    await expect(setPetWindowPosition(3, 4, 1)).resolves.toBe(true)
+    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_position", {
+      x: 3,
+      y: 4,
+      positionGeneration: 1,
+    })
   })
 
-  it("getPetWindowPosition returns the position object", async () => {
-    mockInvoke.mockResolvedValue({ x: 5, y: 6 })
-    await expect(getPetWindowPosition()).resolves.toEqual({ x: 5, y: 6 })
+  it("resets through native initial placement with the same logical headroom", async () => {
+    mockInvoke.mockResolvedValue(undefined)
+    await expect(resetPetWindowPosition({ width: 224, height: 288 })).resolves.toBe(true)
+    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_position", {
+      home: { width: 224, height: 288, topInset: 160 },
+    })
+    mockInvoke.mockRejectedValue(new Error("missing window"))
+    await expect(resetPetWindowPosition({ width: 224, height: 288 })).resolves.toBe(false)
+  })
+
+  it("returns coordinates and generation from the same native sample", async () => {
+    mockInvoke.mockResolvedValue({ x: 5, y: 6, positionGeneration: 2 })
+    await expect(getPetWindowPosition()).resolves.toEqual({ x: 5, y: 6, positionGeneration: 2 })
     expect(mockInvoke).toHaveBeenCalledWith("pet_window_get_position")
   })
 
@@ -121,9 +144,33 @@ describe("lib/tauri/pet-window — happy path command mapping", () => {
     expect(mockInvoke).toHaveBeenCalledWith("is_pet_window_open")
   })
 
+  it("keeps failed visibility probes distinct from a closed window", async () => {
+    mockInvoke.mockRejectedValueOnce(new Error("probe unavailable")).mockResolvedValueOnce(false)
+    await expect(queryPetWindowOpen()).resolves.toBeNull()
+    await expect(queryPetWindowOpen()).resolves.toBe(false)
+  })
+
+  it("forwards the prior saved geometry and the flight's native position generation", async () => {
+    const previous = { x: -800, y: 200, width: 224, height: 288 }
+    mockInvoke.mockResolvedValueOnce({ x: -864, y: 72 })
+    await expect(setPetWindowSize(352, 416, previous)).resolves.toEqual({ x: -864, y: 72 })
+    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_size", {
+      width: 352,
+      height: 416,
+      topInset: 160,
+      previous,
+    })
+    await setPetWindowPosition(10, 20, 7)
+    expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_position", {
+      x: 10,
+      y: 20,
+      positionGeneration: 7,
+    })
+  })
+
   it("setPetWindowSize passes the logical width/height", async () => {
-    mockInvoke.mockResolvedValue(undefined)
-    await expect(setPetWindowSize(224, 288)).resolves.toBe(true)
+    mockInvoke.mockResolvedValue({ x: 120, y: -90 })
+    await expect(setPetWindowSize(224, 288)).resolves.toEqual({ x: 120, y: -90 })
     expect(mockInvoke).toHaveBeenCalledWith("pet_window_set_size", {
       width: 224,
       height: 288,
@@ -143,8 +190,8 @@ describe("lib/tauri/pet-window — off Tauri", () => {
     await expect(destroyPetWindow()).resolves.toBe(false)
     await expect(setPetClickThrough(true)).resolves.toBe(false)
     await expect(setPetShowOverFullscreen(true)).resolves.toBe(false)
-    await expect(setPetWindowPosition(1, 1)).resolves.toBe(false)
-    await expect(setPetWindowSize(1, 1)).resolves.toBe(false)
+    await expect(setPetWindowPosition(1, 1, 1)).resolves.toBe(false)
+    await expect(setPetWindowSize(1, 1)).resolves.toBeNull()
     await expect(getPetWindowPosition()).resolves.toBeNull()
     await expect(getPetCursorPosition()).resolves.toBeNull()
     await expect(getPetWorkArea()).resolves.toBeNull()
@@ -160,6 +207,7 @@ describe("lib/tauri/pet-window — native event subscriptions", () => {
   it.each([
     ["onPetSuspend", onPetSuspend, "pet://suspend"],
     ["onPetResume", onPetResume, "pet://resume"],
+    ["onPetPositionReset", onPetPositionReset, "pet://position-reset"],
     ["onPetWorkAreaChanged", onPetWorkAreaChanged, "pet://work-area-changed"],
   ])("%s listens on %s and invokes the handler", async (_name, subscribeFn, event) => {
     mockListen.mockResolvedValue(jest.fn())
@@ -181,6 +229,20 @@ describe("lib/tauri/pet-window — native event subscriptions", () => {
     expect(mockListen).toHaveBeenCalledWith("pet://state-changed", expect.any(Function))
     mockListen.mock.calls[0][1]({ payload: { open: true, clickThrough: false } })
     expect(handler).toHaveBeenCalledWith({ open: true, clickThrough: false })
+    mockListen.mock.calls[0][1]({ payload: { open: true, clickThrough: null } })
+    expect(handler).toHaveBeenCalledWith({ open: true, clickThrough: null })
+  })
+
+  it("reports tray intent separately from applied, rejected, or absent native windows", async () => {
+    mockListen.mockResolvedValue(jest.fn())
+    const handler = jest.fn()
+    onPetClickThroughRecovery(handler)
+    await flush()
+    expect(mockListen).toHaveBeenCalledWith("pet://click-through-recovery", expect.any(Function))
+    for (const payload of ["applied", "rejected", "absent", "unconfirmed", "unknown", undefined]) {
+      mockListen.mock.calls[0][1]({ payload })
+    }
+    expect(handler.mock.calls).toEqual([["applied"], ["rejected"], ["absent"], ["unconfirmed"]])
   })
 
   it.each([
@@ -289,8 +351,8 @@ describe("lib/tauri/pet-window — command rejection is swallowed", () => {
     await expect(closePetWindow()).resolves.toBe(false)
     await expect(destroyPetWindow()).resolves.toBe(false)
     await expect(setPetClickThrough(true)).resolves.toBe(false)
-    await expect(setPetWindowPosition(1, 1)).resolves.toBe(false)
-    await expect(setPetWindowSize(1, 1)).resolves.toBe(false)
+    await expect(setPetWindowPosition(1, 1, 1)).resolves.toBe(false)
+    await expect(setPetWindowSize(1, 1)).resolves.toBeNull()
     await expect(getPetWindowPosition()).resolves.toBeNull()
     await expect(getPetWorkArea()).resolves.toBeNull()
     await expect(isPetWindowOpen()).resolves.toBe(false)

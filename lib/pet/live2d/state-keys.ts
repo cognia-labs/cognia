@@ -1,11 +1,6 @@
-// Ordered key lists for the motion-mapping editor — the single source the UI
-// and tests iterate so the 9 states + 6 one-shots can't drift apart from the
-// `PetVisualState` / `PetOneShot` unions (the type annotations make any
-// mismatch a compile error).
-
 import type { PetOneShot, PetVisualState } from "@cognia/plugin-contract/types/pet/index"
 
-export const STATE_KEYS: readonly PetVisualState[] = [
+export const STATE_KEYS = [
   "idle",
   "thinking",
   "waiting",
@@ -15,16 +10,17 @@ export const STATE_KEYS: readonly PetVisualState[] = [
   "sleeping",
   "greeting",
   "interacting",
-] as const
+] as const satisfies readonly PetVisualState[]
 
-export const ONE_SHOT_KEYS: readonly PetOneShot[] = [
+export const ONE_SHOT_KEYS = [
   "wave",
   "happy",
   "petted",
+  "tickle",
   "surprised",
   "love",
   "land",
-] as const
+] as const satisfies readonly PetOneShot[]
 
 // Compile-time exhaustiveness guards. The `readonly PetVisualState[]` annotation
 // accepts a SUBSET, so a union member could silently drop out and leave its

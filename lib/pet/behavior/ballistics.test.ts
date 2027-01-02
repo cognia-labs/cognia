@@ -8,6 +8,7 @@ import {
 
 const PARAMS: BallisticParams = {
   ...BALLISTIC_DEFAULTS,
+  minY: -160,
   groundY: 800,
   minX: 0,
   maxX: 1600,
@@ -27,6 +28,13 @@ function runToSettle(s: BallisticState, params = PARAMS, maxFrames = 4000): Ball
 }
 
 describe("stepBallistic", () => {
+  it("reflects upward throws at the top of the visible content", () => {
+    const next = stepBallistic(state({ y: -158, vy: -1600 }), 16, PARAMS)
+    expect(next.y).toBe(-160)
+    expect(next.vy).toBeGreaterThan(0)
+    expect(runToSettle(next).y).toBe(PARAMS.groundY)
+  })
+
   it("accelerates downward and falls monotonically before impact", () => {
     let s = state()
     const ys: number[] = []

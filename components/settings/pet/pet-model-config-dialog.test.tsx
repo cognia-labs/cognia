@@ -37,8 +37,24 @@ jest.mock("@/lib/db/pet-models", () => ({
 }))
 
 import type { PetModelRow } from "@/lib/db/pet-models"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { ALL_MAPPING_ROWS } from "@/lib/pet/live2d/state-keys"
 import { PetModelConfigDialog } from "./pet-model-config-dialog"
+import en from "@/i18n/messages/en/settings/pet.json"
+import zh from "@/i18n/messages/zh-CN/settings/pet.json"
+
+it.each([
+  "engineFailed",
+  "contextLost",
+  "modelMissing",
+  "modelFailed",
+  "coreMissing",
+  "renderFailed",
+])("provides both translations for preview error %s", (key) => {
+  for (const messages of [en, zh]) {
+    expect(messages.live2d.errors).toHaveProperty(key, expect.stringMatching(/\S/))
+  }
+})
 
 const MODEL: PetModelRow = {
   id: "m1",
@@ -87,6 +103,21 @@ describe("PetModelConfigDialog", () => {
         oneShot: null,
       })
     )
+  })
+
+  it("does not feed a rendered snapshot back into the same preview as a fresh transform", async () => {
+    await renderDialog()
+    const runtime = getPetSkinRuntime()
+    const draws = canvasProps.mock.calls.length
+    act(() => runtime.publishSnapshot("live2d:m1", "data:image/png;base64,frame"))
+    expect(canvasProps).toHaveBeenCalledTimes(draws)
+    let lease!: ReturnType<typeof runtime.acquireLease>
+    act(() => {
+      lease = runtime.acquireLease("other-editor", "configuration", "live2d:m2")
+    })
+    expect(screen.queryByTestId("preview-canvas")).toBeNull()
+    act(() => lease.release())
+    expect(screen.getByTestId("preview-canvas")).toBeInTheDocument()
   })
 
   it("shows a localized error instead of an empty preview when the model fails to load", async () => {
@@ -172,7 +203,7 @@ describe("PetModelConfigDialog", () => {
     expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ state: "sleeping" }))
   })
 
-  it("testing a one-shot row pulses the preview oneShot and clears it", async () => {
+  it("keeps a one-shot active through long clips and clears it on the current model finish", async () => {
     jest.useFakeTimers()
     try {
       const user = userEvent.setup({ advanceTimers: (ms) => jest.advanceTimersByTime(ms) })
@@ -181,16 +212,23 @@ describe("PetModelConfigDialog", () => {
       // Switch to the motion tab to reach the Test buttons (Radix tabs need
       // real pointer events — fireEvent.click does not activate them).
       await user.click(screen.getByRole("tab", { name: "tabMotion" }))
-      await user.click(screen.getByTestId("pet-mapping-test-shot:wave"))
-      // Pulse: null → shot on the next macrotask…
+      const testWave = screen.getByRole("button", { name: "test: wave" })
+      await user.click(testWave)
       await act(async () => {
         jest.advanceTimersByTime(1)
       })
       expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ oneShot: "wave" }))
-      // …then back to null after the test window.
+      const previousEnd = canvasProps.mock.calls.at(-1)![0].onActionEnd
       await act(async () => {
         jest.advanceTimersByTime(2000)
       })
+      expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ oneShot: "wave" }))
+      await user.click(testWave)
+      const currentEnd = canvasProps.mock.calls.at(-1)![0].onActionEnd
+      expect(currentEnd).not.toBe(previousEnd)
+      act(() => previousEnd())
+      expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ oneShot: "wave" }))
+      act(() => currentEnd())
       expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ oneShot: null }))
     } finally {
       jest.useRealTimers()
@@ -215,4 +253,24 @@ describe("PetModelConfigDialog", () => {
     // One row per visual state and one-shot.
     expect(screen.getAllByTestId(/pet-mapping-row-/)).toHaveLength(ALL_MAPPING_ROWS.length)
   })
+})
+
+it("applies the pet motion preference to the configuration preview", async () => {
+  const user = userEvent.setup()
+  render(<PetModelConfigDialog open model={MODEL} motion="reduced" onOpenChange={jest.fn()} />)
+  await screen.findByTestId("preview-canvas")
+  expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ reducedMotion: true }))
+  await user.click(screen.getByRole("tab", { name: "tabMotion" }))
+  await user.click(screen.getByRole("button", { name: "test: wave" }))
+  const wave = canvasProps.mock.calls.at(-1)![0]
+  expect(wave).toMatchObject({ reducedMotion: false, oneShot: "wave" })
+  await user.click(screen.getByTestId("pet-mapping-test-error"))
+  const pose = canvasProps.mock.calls.at(-1)![0]
+  expect(pose).toMatchObject({ reducedMotion: false, state: "error", previewStateOnce: true })
+  act(() => wave.onActionEnd())
+  expect(canvasProps).toHaveBeenLastCalledWith(expect.objectContaining({ reducedMotion: false }))
+  act(() => pose.onActionEnd())
+  expect(canvasProps).toHaveBeenLastCalledWith(
+    expect.objectContaining({ reducedMotion: true, state: "error" })
+  )
 })

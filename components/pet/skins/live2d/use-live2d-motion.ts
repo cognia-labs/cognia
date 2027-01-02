@@ -1,25 +1,26 @@
-// Drives a loaded Live2D model from the pet's semantic (state, oneShot) by
-// diffing against a ref each render and applying `resolveLive2dPlan`. Motions
-// fire through `model.motion(group, index, priority)` and expressions through
-// `model.expression(id)`. One-shots are edge-triggered (fire once on the
-// transition to a non-null shot). The numeric MotionPriority map is local —
-// the engine enum is never imported here so this hook stays bundle-light and
-// test-friendly (the engine import lives only inside the loader).
-
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useEffectEvent } from "react"
 import type {
   Live2dMotionOverrides,
+  PetLocomotion,
   PetOneShot,
+  PetPlaybackInfo,
+  PetSkinRenderProps,
   PetVisualState,
 } from "@cognia/plugin-contract/types/pet/index"
 import { resolveLive2dPlan } from "@/lib/pet/live2d/state-mapping"
+import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import type { Live2dCapabilities, MotionPlan } from "@/lib/pet/live2d/types"
 
 /** Structural slice of a loaded Live2D model the motion driver needs. */
 export interface Live2dModelLike {
-  motion(group: string, index?: number, priority?: number): unknown
+  motion(
+    group: string,
+    index?: number,
+    priority?: number,
+    options?: { loop: boolean }
+  ): Promise<boolean>
   expression(id?: number | string): unknown
   internalModel?: {
     motionManager?: {
@@ -29,6 +30,9 @@ export interface Live2dModelLike {
         reserveExpressionIndex?: number
         resetExpression?: () => void
       }
+      motionGroups?: Record<string, Array<{ getDuration?: () => number } | undefined>>
+      state?: { currentGroup?: string; reservedGroup?: string; reservedIdleGroup?: string }
+      destroyed?: boolean
       stopAllMotions?: () => void
       on?(event: string, handler: () => void): unknown
       off?(event: string, handler: () => void): unknown
@@ -44,6 +48,9 @@ const PRIORITY_VALUE: Record<MotionPlan["priority"], number> = {
   force: 3,
 }
 
+// Cubism expressions are persistent poses and have no motionFinish event.
+const EXPRESSION_HOLD_MS = 1000
+
 /**
  * Apply a resolved plan to the model. A plan with a group but no index means
  * "random each play" (the override editor's Random option) — the index is
@@ -53,11 +60,9 @@ function applyPlan(
   model: Live2dModelLike,
   plan: MotionPlan,
   caps: Live2dCapabilities,
-  random: () => number = Math.random
-): void {
-  if (plan.expressionId !== undefined) {
-    model.expression(plan.expressionId)
-  } else {
+  loop: boolean
+) {
+  if (plan.expressionId === undefined) {
     // Returning to an unconfigured/neutral plan must release the old expression.
     // The engine does not clear expressions for Idle-priority motions.
     const manager = model.internalModel?.motionManager?.expressionManager
@@ -75,9 +80,25 @@ function applyPlan(
     let index = plan.motionIndex
     if (index === undefined) {
       const count = caps.motionGroupCounts?.[plan.motionGroup] ?? 0
-      index = count > 1 ? Math.floor(random() * count) : 0
+      index = count > 1 ? Math.floor(Math.random() * count) : 0
     }
-    model.motion(plan.motionGroup, index, PRIORITY_VALUE[plan.priority])
+    const priority = PRIORITY_VALUE[plan.priority]
+    const manager = model.internalModel?.motionManager
+    const state = manager?.state
+    // Cubism rejects an already playing or reserved group even at FORCE priority.
+    if (
+      plan.priority === "force" &&
+      (state?.currentGroup === plan.motionGroup ||
+        state?.reservedGroup === plan.motionGroup ||
+        state?.reservedIdleGroup === plan.motionGroup)
+    ) {
+      manager?.stopAllMotions?.()
+    }
+    const started =
+      plan.priority === "force"
+        ? model.motion(plan.motionGroup, index, priority, { loop })
+        : model.motion(plan.motionGroup, index, priority)
+    return { group: plan.motionGroup, index, started }
   }
 }
 
@@ -86,96 +107,165 @@ function isIdleGroup(plan: MotionPlan): boolean {
   return (plan.motionGroup ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase() === "idle"
 }
 
-/**
- * Reactively map (state, oneShot) onto motions/expressions of a loaded model.
- *
- * - State changes apply a fresh plan (idle/normal priority).
- * - One-shots are edge-triggered: a plan fires only on the transition into a
- *   non-null shot (so a re-render with the same active shot doesn't replay it).
- * - Resting plans on a NON-Idle group re-fire when the motion finishes
- *   (`motionFinish`), so a persistent happy/greeting/interacting state keeps
- *   its Tap motion instead of degrading to Idle after one play.
- * - `reducedMotion` stops all motions once on entering reduced mode, then no
- *   further motions are applied while it stays on.
- */
+interface MotionOptions extends Pick<
+  PetSkinRenderProps,
+  "onActionEnd" | "onPlaybackChange" | "previewClip" | "activity"
+> {
+  previewStateOnce?: boolean
+  figureMode?: "held" | Exclude<PetLocomotion["mode"], "resting">
+  figureGroup?: string
+  onFigureGroupUnavailable?: (group: string) => void
+}
+
 export function useLive2dMotion(
   model: Live2dModelLike | null,
   state: PetVisualState,
   oneShot: PetOneShot | null,
   caps: Live2dCapabilities,
   reducedMotion: boolean,
-  overrides?: Live2dMotionOverrides
+  overrides?: Live2dMotionOverrides,
+  {
+    onActionEnd,
+    onPlaybackChange,
+    previewClip,
+    previewStateOnce = false,
+    activity,
+    figureMode,
+    figureGroup,
+    onFigureGroupUnavailable,
+  }: MotionOptions = {}
 ): void {
-  const prevState = useRef<PetVisualState | null>(null)
-  const prevOneShot = useRef<PetOneShot | null>(null)
-  const prevReduced = useRef<boolean | null>(null)
-  // The plan to replay when the current motion finishes (null = let the
-  // engine's own Idle loop take over). Held in a ref so the motionFinish
-  // subscription below never re-binds per plan.
-  const loopPlanRef = useRef<{ plan: MotionPlan; caps: Live2dCapabilities } | null>(null)
-
-  // Re-fire looping resting plans when their motion finishes.
-  useEffect(() => {
-    const manager = model?.internalModel?.motionManager
-    if (!model || !manager?.on || !manager.off) return
-    const handler = () => {
-      const entry = loopPlanRef.current
-      if (entry) applyPlan(model, entry.plan, entry.caps)
-    }
-    manager.on("motionFinish", handler)
-    return () => {
-      manager.off!("motionFinish", handler)
-    }
-  }, [model])
+  const report = useEffectEvent((playback: PetPlaybackInfo) => onPlaybackChange?.(playback))
+  const retireGroup = useEffectEvent((group: string) => onFigureGroupUnavailable?.(group))
+  const activeShot = previewClip || figureMode ? null : oneShot
+  const once = Boolean(activeShot || previewClip || previewStateOnce || figureMode === "walking")
+  const loop = figureMode === "held" || figureMode === "falling"
+  const activeState = (once || loop) && !reducedMotion && !previewStateOnce ? "idle" : state
+  const activeActivity = once || loop ? undefined : activity
+  const activeOverrides = previewClip || figureMode ? undefined : overrides
+  const actionEnd = once ? onActionEnd : undefined
 
   useEffect(() => {
-    if (!model) {
-      // No model yet — reset diff refs so the first real model gets a fresh plan.
-      prevState.current = null
-      prevOneShot.current = null
-      prevReduced.current = null
-      return
-    }
-
-    const enteringReduced = reducedMotion && prevReduced.current !== true
-    prevReduced.current = reducedMotion
-
+    if (!model) return
     if (reducedMotion) {
-      if (enteringReduced) {
-        model.internalModel?.motionManager?.stopAllMotions?.()
+      report({ clip: activeState, clipKind: "pose", stillFrame: 0, substitute: once || loop })
+      actionEnd?.()
+      return
+    }
+
+    const manager = model.internalModel?.motionManager
+    const group = previewClip ?? figureGroup
+    const plan: MotionPlan = group
+      ? caps.motionGroups.includes(group)
+        ? { motionGroup: group, motionIndex: 0, priority: "force", parameterFallback: false }
+        : { priority: "force", parameterFallback: true }
+      : resolveLive2dPlan(activeState, activeShot, caps, false, activeOverrides, activeActivity)
+    if (previewStateOnce) plan.priority = "force"
+    let active = true
+    let expressionTimer: ReturnType<typeof setTimeout> | undefined
+    let releaseTimer: (() => void) | undefined
+    let started = false
+    let completed = false
+    const complete = () => {
+      if (!active || completed) return
+      completed = true
+      actionEnd?.()
+    }
+    const play = () => {
+      const expression = plan.expressionId
+      const applied =
+        expression === undefined
+          ? undefined
+          : Promise.resolve(model.expression(expression)).catch(() => false)
+      const fallback = () => {
+        if (!active) return
+        if (figureGroup) {
+          retireGroup(figureGroup)
+          return
+        }
+        const idle = () => {
+          report({ clip: "idle", clipKind: "pose", substitute: true })
+          complete()
+        }
+        if (!applied || expression === undefined) return idle()
+        void applied.then((ok) => {
+          if (!active) return
+          if (ok === false) return idle()
+          report({
+            clip: expression,
+            clipKind: "asset",
+            durationMs: once ? EXPRESSION_HOLD_MS : undefined,
+            substitute: false,
+          })
+          if (!once) return
+          releaseTimer = getPetSkinRuntime().track("timers")
+          expressionTimer = setTimeout(() => {
+            releaseTimer?.()
+            complete()
+          }, EXPRESSION_HOLD_MS)
+        })
       }
-      // Hold the resting frame; refresh diff refs so leaving reduced re-applies.
-      loopPlanRef.current = null
-      prevState.current = state
-      prevOneShot.current = oneShot
-      return
+      const motion = applyPlan(model, plan, caps, loop)
+      if (!motion) {
+        fallback()
+        return
+      }
+      // The engine can finish an earlier motion while the requested file loads.
+      // Only consume a finish after startMotion has accepted this invocation.
+      void Promise.resolve(motion.started).then((ok) => {
+        if (!active) return
+        if (ok === false) {
+          fallback()
+          return
+        }
+        started = true
+        const duration = manager?.motionGroups?.[motion.group]?.[motion.index]?.getDuration?.()
+        report({
+          clip: motion.group,
+          substitute:
+            !once &&
+            (activeState !== "idle" || (activeActivity ?? "idle") !== "idle") &&
+            isIdleGroup(plan) &&
+            !plan.expressionId,
+          durationMs: duration && duration > 0 ? Math.round(duration * 1000) : undefined,
+        })
+        if (!manager?.on || !manager.off) complete()
+      }, fallback)
     }
-
-    // Edge-trigger one-shots: fire only when transitioning into a non-null shot.
-    const oneShotEntered = oneShot !== null && oneShot !== prevOneShot.current
-    const stateChanged = state !== prevState.current
-    const leftReduced = enteringReduced === false && prevReduced.current === false
-
-    prevState.current = state
-    prevOneShot.current = oneShot
-
-    if (oneShotEntered) {
-      // One-shots play once by definition — suspend any loop replay while the
-      // shot runs (the state-machine reverting to rest re-arms it below).
-      loopPlanRef.current = null
-      applyPlan(model, resolveLive2dPlan(state, oneShot, caps, false, overrides), caps)
-      return
+    const finish = () => {
+      if (!started) return
+      started = false
+      if (once) complete()
+      else if (!isIdleGroup(plan)) {
+        // The manager releases the finished group after emitting motionFinish.
+        queueMicrotask(() => {
+          if (active) play()
+        })
+      }
     }
-    // Only re-apply the resting plan when the state actually changed (or we just
-    // left reduced mode) — avoids replaying the same idle
-    // motion every render.
-    if (oneShot === null && (stateChanged || leftReduced)) {
-      const plan = resolveLive2dPlan(state, null, caps, false, overrides)
-      // Non-Idle resting plans (happy → Tap, greeting → Tap, …) replay on
-      // motionFinish so the state keeps its expression; Idle-group plans hand
-      // off to the engine's own idle loop.
-      loopPlanRef.current = !plan.parameterFallback && !isIdleGroup(plan) ? { plan, caps } : null
-      applyPlan(model, plan, caps)
+    if (!loop) manager?.on?.("motionFinish", finish)
+    play()
+    return () => {
+      active = false
+      clearTimeout(expressionTimer)
+      releaseTimer?.()
+      if (!loop) manager?.off?.("motionFinish", finish)
+      // A looping state otherwise blocks the next equal or lower priority plan.
+      if ((!once || !completed) && !manager?.destroyed) manager?.stopAllMotions?.()
     }
-  }, [model, state, oneShot, caps, reducedMotion, overrides])
+  }, [
+    model,
+    activeState,
+    activeActivity,
+    activeShot,
+    caps,
+    reducedMotion,
+    activeOverrides,
+    actionEnd,
+    once,
+    loop,
+    figureGroup,
+    previewClip,
+    previewStateOnce,
+  ])
 }

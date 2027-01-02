@@ -1,17 +1,8 @@
 // The one writer for `AppSettings.petSettings`, and the follower that keeps
 // every pet window's copy of it fresh.
 //
-// The desktop pet runs in two webviews (the main window and the `pet` figure
-// window). Each loads the settings store once at boot and never refreshes it,
-// and `saveSettings` merges at the TOP level, so a `{ petSettings }` patch
-// replaces the whole nested record. Every window therefore wrote back the copy
-// it booted with: the figure persisting a resting spot reverted whatever the
-// user had changed in Settings since the figure opened, and the main window
-// persisting a tray toggle threw away the figure's saved position. The figure,
-// in turn, never saw a size, gaze or click-through change made in the main
-// window.
-//
-// Two halves close that:
+// A settings patch replaces the whole nested pet record. Saving a resting
+// spot from an old copy could undo a newer tray toggle or size change.
 //
 //  - The main window re-reads the owning account's persisted record under a
 //    Web Lock and applies the updater, never a caller's snapshot. Secondary
@@ -20,7 +11,7 @@
 //  - The owner broadcasts an allowlisted presentation snapshot. Secondary
 //    followers replace only their pet presentation fields without opening the
 //    account database or receiving account keys or user text.
-//    Owner epochs and revisions reject stale replies and replay after hydration.
+//    Owner epochs and revisions reject stale replies.
 //
 // Writers elsewhere in the app (`saveSettings` callers that never touch
 // `petSettings`) are unaffected: a patch without the key never replaces it.
@@ -34,7 +25,8 @@ import {
 } from "@cognia/plugin-contract/types/pet/index"
 import { z } from "zod"
 import { getWindowRole } from "@/lib/platform/window-role"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { getPetWindowPosition, type PetPositionSample } from "@/lib/tauri/pet-window"
 
 // Secondary windows have no account cipher. Project the display preferences
 // only; everything else stays in the main window.
@@ -49,9 +41,9 @@ const presentationSchema = z.object({
   gazeFollowing: z.boolean().optional(),
   desktopPet: z
     .object({
-      enabled: z.boolean(),
-      clickThrough: z.boolean(),
-      size: z.number().min(64).max(512),
+      enabled: z.boolean().default(DEFAULT_PET_DESKTOP_OVERLAY.enabled),
+      clickThrough: z.boolean().default(DEFAULT_PET_DESKTOP_OVERLAY.clickThrough),
+      size: z.number().min(64).max(512).default(DEFAULT_PET_DESKTOP_OVERLAY.size),
       position: z
         .object({ x: z.number(), y: z.number(), space: z.literal("desktop").optional() })
         .nullable()
@@ -70,19 +62,27 @@ function scopeToken(scope: string) {
   return ownerScopeToken
 }
 let secondaryPresentation:
-  { settings: PetSettings; owner: string; scope: string; revision: number } | undefined
+  | {
+      settings: PetSettings
+      owner: string
+      scope: string
+      revision: number
+      applyLocal: (next: PetSettings) => void
+    }
+  | undefined
 const pendingDesktopRequests = new Set<() => void>()
-const desktopPatchSchema = z
-  .object({
-    position: z
-      .object({ x: z.number(), y: z.number(), space: z.literal("desktop").optional() })
-      .nullable()
-      .optional(),
-    enabled: z.boolean().optional(),
-    clickThrough: z.boolean().optional(),
-  })
+const preferencePatchSchema = z
+  .object({ enabled: z.boolean().optional(), clickThrough: z.boolean().optional() })
   .strict()
   .refine((value) => Object.keys(value).length > 0)
+const desktopPatchSchema = z.union([
+  preferencePatchSchema,
+  z
+    .object({
+      position: z.object({ x: z.int(), y: z.int(), positionGeneration: z.int().nonnegative() }),
+    })
+    .strict(),
+])
 function presentationMessage(
   settings: PetSettings,
   revision = ++presentationRevision,
@@ -116,12 +116,11 @@ export interface PetSettingsChangedMessage {
 }
 
 /** Produces the next record from the latest persisted one. */
-export type PetSettingsUpdater = (latest: PetSettings) => PetSettings
+export type PetSettingsUpdater = (latest: PetSettings) => PetSettings | Promise<PetSettings>
 
 /** Injectable side effects, for tests and for callers outside React. */
 export interface PetSettingsSyncDeps {
   accountScope(): string
-  watchLocalSettings(listener: () => void): () => void
   readPersisted: () => Promise<PetSettings>
   write: (next: PetSettings) => Promise<void>
   withLock: <T>(task: () => Promise<T>) => Promise<T>
@@ -165,7 +164,6 @@ function defaultOpenChannel(name: string): BroadcastChannel | null {
 
 const DEFAULT_DEPS: PetSettingsSyncDeps = {
   accountScope: () => getDb().name,
-  watchLocalSettings: (listener) => petSettingsView.subscribe(() => listener()),
   readPersisted: async () => (await getSettings()).petSettings ?? DEFAULT_PET_SETTINGS,
   write: async (next) => {
     await petSettingsView.update({ petSettings: next })
@@ -180,7 +178,9 @@ function resolveDeps(deps: Partial<PetSettingsSyncDeps> | undefined): PetSetting
 }
 
 function scopedOwnerDeps(d: PetSettingsSyncDeps, db = getDb()): PetSettingsSyncDeps {
+  const database = captureDatabaseScope()
   const assertActive = () => {
+    database.assertActive()
     if (getDb() !== db) throw new Error("Pet account changed")
   }
   const scope = { db, assertActive }
@@ -214,22 +214,46 @@ export async function updatePetSettings(
   if (!deps && role === "overlay")
     throw new Error("Pet preferences must be saved by the main window")
   const base = resolveDeps(deps)
-  const d = !deps && role === "main" ? scopedOwnerDeps(base) : base
-  const next = await d.withLock(async () => {
+  const d = !deps ? scopedOwnerDeps(base) : base
+  return d.withLock(async () => {
     const latest = await d.readPersisted()
-    const updated = updater(latest)
-    if (updated === latest) return null
-    await d.write(updated)
+    const updated = await updater(latest)
+    if (updated !== latest) {
+      await d.write(updated)
+      notifySettingsPeers(d)
+    }
     return updated
   })
-  if (next === null) return d.readPersisted()
+}
+
+/** The deletion transaction has already changed the settings and bindings together. */
+export async function removePetSkinAsset(
+  remove: () => Promise<void>,
+  scope: { assertActive(): void },
+  deps?: Partial<PetSettingsSyncDeps>
+): Promise<void> {
+  if (getWindowRole() === "overlay") throw new Error("Pet assets belong to the main window")
+  const d = deps ? resolveDeps(deps) : scopedOwnerDeps(DEFAULT_DEPS)
+  await d.withLock(async () => {
+    scope.assertActive()
+    await remove()
+    scope.assertActive()
+    const latest = await d.readPersisted()
+    scope.assertActive()
+    d.applyLocal(latest)
+    notifySettingsPeers(d)
+  })
+}
+
+function notifySettingsPeers(d: PetSettingsSyncDeps) {
+  // The desktop owner publishes from its committed settings view, including restores.
+  if (getWindowRole() === "main") return
   const channel = d.openChannel(PET_SETTINGS_CHANNEL)
   if (channel) {
     const message: PetSettingsChangedMessage = {
       v: 1,
       kind: "pet-settings-changed",
       from: REALM_ID,
-      ...(role === "main" ? presentationMessage(next, undefined, d.accountScope()) : {}),
     }
     try {
       channel.postMessage(message)
@@ -237,7 +261,6 @@ export async function updatePetSettings(
       channel.close()
     }
   }
-  return next
 }
 
 /**
@@ -258,11 +281,11 @@ export function updateDesktopPetSettings(
   if (!deps && role === "overlay") {
     const current = secondaryPresentation
     if (!current) return Promise.reject(new Error("Pet presentation is not ready"))
-    const parsed = desktopPatchSchema.safeParse(
+    const parsed = preferencePatchSchema.safeParse(
       patch(current.settings.desktopPet ?? defaults, current.settings)
     )
     if (!parsed.success) return Promise.reject(new Error("Unsupported desktop pet patch"))
-    return requestDesktopPatch(parsed.data, current)
+    return requestDesktopPatch(parsed.data, current).then(({ settings }) => settings)
   }
   return updatePetSettings((latest) => {
     const desktop = latest.desktopPet ?? defaults
@@ -270,21 +293,64 @@ export function updateDesktopPetSettings(
   }, deps)
 }
 
+/** Check the native resting point under the same lock as reset. A move can be
+ * superseded after native acknowledgement but before the owner gets its message. */
+export async function savePetRestingPosition(
+  position: PetPositionSample,
+  deps?: Partial<PetSettingsSyncDeps>
+): Promise<boolean> {
+  if (!deps && getWindowRole() === "overlay") {
+    const current = secondaryPresentation
+    if (!current) throw new Error("Pet presentation is not ready")
+    return (await requestDesktopPatch({ position }, current)).applied
+  }
+  return (await commitDesktopPatch({ position }, deps)).applied
+}
+
+async function commitDesktopPatch(
+  patch: z.infer<typeof desktopPatchSchema>,
+  deps?: Partial<PetSettingsSyncDeps>
+) {
+  let applied = false
+  const settings = await updatePetSettings(async (latest) => {
+    const desktop = latest.desktopPet ?? DEFAULT_PET_DESKTOP_OVERLAY
+    if ("position" in patch) {
+      const { x, y, positionGeneration } = patch.position
+      const current = await getPetWindowPosition()
+      if (
+        !current ||
+        current.x !== x ||
+        current.y !== y ||
+        current.positionGeneration !== positionGeneration
+      )
+        return latest
+      applied = true
+      return {
+        ...latest,
+        desktopPet: { ...desktop, position: { x, y, space: "desktop" as const } },
+      }
+    }
+    applied = true
+    return { ...latest, desktopPet: { ...desktop, ...patch } }
+  }, deps)
+  return { settings, applied }
+}
+
 function requestDesktopPatch(
   patch: z.infer<typeof desktopPatchSchema>,
   owner: NonNullable<typeof secondaryPresentation>
-): Promise<PetSettings> {
+): Promise<{ settings: PetSettings; applied: boolean }> {
   const channel = defaultOpenChannel(PET_SETTINGS_CHANNEL)
   if (!channel) return Promise.reject(new Error("Pet settings channel unavailable"))
   const requestId = crypto.randomUUID()
   return new Promise((resolve, reject) => {
-    const finish = (error?: Error, settings?: PetSettings) => {
+    const finish = (error?: Error, settings?: PetSettings, applied = false) => {
       clearTimeout(timer)
       channel.removeEventListener("message", receive)
       channel.close()
       pendingDesktopRequests.delete(cancel)
       if (error) reject(error)
-      else resolve(settings!)
+      else resolve({ settings: settings!, applied })
     }
     const receive = (event: MessageEvent) => {
       const value = event.data
@@ -309,13 +375,13 @@ function requestDesktopPatch(
           return
         }
         if (value.presentationRevision <= current.revision) {
-          finish(undefined, current.settings)
+          finish(undefined, current.settings, value.applied)
           return
         }
         const settings = { ...DEFAULT_PET_SETTINGS, ...parsed.data }
-        secondaryPresentation = { ...owner, settings, revision: value.presentationRevision }
-        DEFAULT_DEPS.applyLocal(settings)
-        finish(undefined, settings)
+        secondaryPresentation = { ...current, settings, revision: value.presentationRevision }
+        current.applyLocal(settings)
+        finish(undefined, settings, value.applied)
       }
     }
     const timer = setTimeout(() => finish(new Error("Main window did not save pet settings")), 5000)
@@ -335,8 +401,8 @@ function requestDesktopPatch(
 }
 
 /**
- * Follow pet-settings writes made in other windows: on each broadcast,
- * re-read the persisted record and replace this window's `petSettings` slice.
+ * Reload the owning window's settings on a change broadcast and publish
+ * the figure's presentation from the main desktop window.
  * Returns a disposer. A no-op where BroadcastChannel does not exist.
  */
 export function startPetSettingsFollower(deps?: Partial<PetSettingsSyncDeps>): () => void {
@@ -345,28 +411,29 @@ export function startPetSettingsFollower(deps?: Partial<PetSettingsSyncDeps>): (
   if (!channel) return () => {}
   let disposed = false
   const role = getWindowRole()
-  const secondary = role === "overlay"
-  let mainRealm: string | undefined,
-    latestRevision = 0
-  const retiredRealms = new Set<string>()
-  let latestPresentation: PetSettings | undefined
-  const unwatch = secondary
-    ? d.watchLocalSettings(() => {
-        const fresh = secondaryPresentation?.settings ?? latestPresentation
-        if (fresh && !disposed) d.applyLocal(fresh)
-      })
-    : () => {}
+  const project = (settings: PetSettings, revision: number, scope: string) =>
+    channel.postMessage({
+      v: 1,
+      kind: "pet-settings-changed",
+      from: REALM_ID,
+      ...presentationMessage(settings, revision, scope),
+    })
+  const stopWatching =
+    role === "main"
+      ? petSettingsView.subscribe((current, previous) => {
+          if (!current || current.petSettings === previous?.petSettings) return
+          project(
+            current.petSettings ?? DEFAULT_PET_SETTINGS,
+            ++presentationRevision,
+            d.accountScope()
+          )
+        })
+      : undefined
   const publish = async () => {
     const revision = ++presentationRevision
     const scope = d.accountScope()
     const settings = await d.readPersisted()
-    if (!disposed && d.accountScope() === scope)
-      channel.postMessage({
-        v: 1,
-        kind: "pet-settings-changed",
-        from: REALM_ID,
-        ...presentationMessage(settings, revision, scope),
-      })
+    if (!disposed && d.accountScope() === scope) project(settings, revision, scope)
   }
   // Coalesce a burst of writes (a slider drag) into one trailing read.
   let reading: Promise<void> | null = null
@@ -419,23 +486,16 @@ export function startPetSettingsFollower(deps?: Partial<PetSettingsSyncDeps>): (
         if (disposed || d.accountScope() !== scope) throw new Error("Pet account changed")
       }
       const ownerDeps = deps ? d : scopedOwnerDeps(d)
-      void updateDesktopPetSettings(
-        () => {
+      void commitDesktopPatch(parsed.data, {
+        ...ownerDeps,
+        write: async (next) => {
           current()
-          return parsed.data
+          await ownerDeps.write(next)
         },
-        DEFAULT_PET_DESKTOP_OVERLAY,
-        {
-          ...ownerDeps,
-          write: async (next) => {
-            current()
-            await ownerDeps.write(next)
-          },
-        }
-      )
-        .then((settings) => {
+      })
+        .then(({ settings, applied }) => {
           current()
-          reply(presentationMessage(settings, undefined, scope))
+          reply({ ...presentationMessage(settings, undefined, scope), applied })
         })
         .catch(() => reply({ error: true }))
       return
@@ -449,55 +509,61 @@ export function startPetSettingsFollower(deps?: Partial<PetSettingsSyncDeps>): (
       void publish().catch(() => {})
       return
     }
-    if (!isChangedMessage(event.data)) return
-    if (secondary) {
-      const message = event.data
-      const parsed = presentationSchema.safeParse(message.presentation)
-      if (
-        !parsed.success ||
-        !Number.isSafeInteger(message.presentationRevision) ||
-        message.presentationRevision! < 1 ||
-        retiredRealms.has(message.from)
-      )
-        return
-      if (mainRealm !== message.from) {
-        if (mainRealm) retiredRealms.add(mainRealm)
-        mainRealm = message.from
-        latestRevision = 0
-      }
-      if (message.presentationRevision! <= latestRevision) return
-      if (
-        secondaryPresentation?.owner === message.from &&
-        secondaryPresentation.scope === message.presentationScope &&
-        message.presentationRevision! <= secondaryPresentation.revision
-      )
-        return
-      latestRevision = message.presentationRevision!
-      latestPresentation = { ...DEFAULT_PET_SETTINGS, ...parsed.data }
-      if (typeof message.presentationScope === "string")
-        secondaryPresentation = {
-          settings: latestPresentation,
-          owner: message.from,
-          scope: message.presentationScope,
-          revision: message.presentationRevision!,
-        }
-      d.applyLocal(latestPresentation)
-      return
-    }
-    refresh()
+    if (isChangedMessage(event.data)) refresh()
   }
   channel.addEventListener("message", onMessage as EventListener)
   if (role === "main") void publish().catch(() => {})
-  if (secondary) channel.postMessage({ v: 1, kind: "pet-settings-request", from: REALM_ID })
   return () => {
     disposed = true
-    unwatch()
-    if (secondary) {
-      secondaryPresentation = undefined
-      for (const cancel of [...pendingDesktopRequests]) cancel()
-    }
+    stopWatching?.()
     channel.removeEventListener("message", onMessage as EventListener)
     channel.close()
+  }
+}
+
+/** The figure receives presentation data even when its route runs without a Tauri label. */
+export function followPetPresentation(
+  applyLocal: (next: PetSettings) => void,
+  openChannel: PetSettingsSyncDeps["openChannel"] = defaultOpenChannel
+): () => void {
+  const channel = openChannel(PET_SETTINGS_CHANNEL)
+  if (!channel) return () => {}
+  const retiredRealms = new Set<string>()
+  let mainRealm: string | undefined
+  let latestRevision = 0
+  const onMessage = ({ data }: MessageEvent) => {
+    if (!isChangedMessage(data) || data.from === REALM_ID || retiredRealms.has(data.from)) return
+    const { presentationRevision: revision, presentationScope: scope } = data
+    if (revision === undefined || !Number.isSafeInteger(revision) || revision < 1) return
+    const parsed = presentationSchema.safeParse(data.presentation)
+    if (!parsed.success) return
+    if (mainRealm !== data.from) {
+      if (mainRealm) retiredRealms.add(mainRealm)
+      mainRealm = data.from
+      latestRevision = 0
+    }
+    if (revision <= latestRevision) return
+    if (
+      secondaryPresentation?.owner === data.from &&
+      secondaryPresentation.scope === scope &&
+      revision <= secondaryPresentation.revision
+    )
+      return
+    latestRevision = revision
+    const settings = { ...DEFAULT_PET_SETTINGS, ...parsed.data }
+    secondaryPresentation =
+      typeof scope === "string"
+        ? { settings, owner: data.from, scope, revision, applyLocal }
+        : undefined
+    applyLocal(settings)
+  }
+  channel.addEventListener("message", onMessage as EventListener)
+  channel.postMessage({ v: 1, kind: "pet-settings-request", from: REALM_ID })
+  return () => {
+    channel.removeEventListener("message", onMessage as EventListener)
+    channel.close()
+    secondaryPresentation = undefined
+    for (const cancel of [...pendingDesktopRequests]) cancel()
   }
 }
 

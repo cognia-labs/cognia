@@ -27,26 +27,33 @@ import {
   ItemTitle,
 } from "@/components/ui/item"
 import { Textarea } from "@/components/ui/textarea"
-import {
-  deletePetSpritePack,
-  getPetSpritePackStorageUsage,
-  listPetSpritePacks,
-} from "@/lib/db/pet-sprite-packs"
+import { deletePetSpritePack, listPetSpritePacks } from "@/lib/db/pet-sprite-packs"
 import { listSkills } from "@/lib/db/skills"
-import { SpriteV2ImportError, type SpriteV2ImportErrorCode } from "@/lib/pet/sprite-v2/import"
+import {
+  spriteFilesFromZip,
+  SpriteV2ImportError,
+  type SpriteV2ImportErrorCode,
+} from "@/lib/pet/sprite-v2/import"
 import { installSpritePack } from "@/lib/pet/sprite-v2/install"
 import { seedHatchChat } from "@/lib/pet/hatch/seed-hatch-chat"
 import { rememberHatchSession } from "@/lib/pet/hatch/hatch-sessions"
 import { buildHatchPetPrompt } from "@/lib/pet/hatch-prompt"
 import { isTauri } from "@/lib/platform/detect"
+import {
+  usePetSkinIntent,
+  type PetAppearancePatch,
+  type PetInstallResult,
+} from "@/hooks/pet/use-pet-skin-intent"
+import { PetAssetDeleteDialog } from "./pet-asset-delete-dialog"
 import type { PetSettings } from "@cognia/plugin-contract/types/pet/index"
 
 export interface PetSpritePackManagerProps {
   settings: PetSettings
-  onPatch: (patch: Partial<PetSettings>) => void
+  onPatch: PetAppearancePatch
 }
 
-type SpriteImportStatus = "idle" | "installed" | "incomplete" | "invalid" | SpriteV2ImportErrorCode
+type SpriteImportStatus =
+  "idle" | PetInstallResult | "incomplete" | "invalid" | SpriteV2ImportErrorCode
 
 /** Terminal error status → its translated alert message key under `spriteV2`. */
 const IMPORT_ERROR_KEY: Partial<Record<SpriteImportStatus, string>> = {
@@ -57,19 +64,15 @@ const IMPORT_ERROR_KEY: Partial<Record<SpriteImportStatus, string>> = {
   "too-large": "error.tooLarge",
   "already-installed": "error.alreadyInstalled",
   "bad-dimensions": "error.badDimensions",
+  storage: "error.storage",
 }
 
 export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManagerProps) {
   const t = useTranslations("settings.pet.spriteV2")
   const router = useRouter()
   const packs = useLiveQuery(() => listPetSpritePacks(), [], [])
-  // An atlas runs to 25 MiB. The model manager has shown its own footprint
-  // since it shipped; this side had the accessor and no caller, so the larger
-  // half of a pet's disk usage was never on screen.
-  const usage = useLiveQuery(() => getPetSpritePackStorageUsage(), [packs], {
-    packs: 0,
-    totalBytes: 0,
-  })
+  const { beginImport, select } = usePetSkinIntent(settings, onPatch)
+  const totalBytes = packs.reduce((sum, pack) => sum + pack.totalBytes, 0)
   const [concept, setConcept] = useState("")
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<SpriteImportStatus>("idle")
@@ -101,50 +104,42 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
   }, [desktop])
 
   async function importFiles(files: FileList | File[]) {
-    const selected = Array.from(files)
-    const manifestFile = selected.find((file) => file.name.toLowerCase() === "pet.json")
-    const images = selected.filter((file) => /\.(?:png|webp)$/i.test(file.name))
-    // A package is pet.json plus its spritesheet; without pet.json, exactly one
-    // image is a bare sheet (how ChatGPT web takes and returns a pet).
-    const spritesheet = manifestFile
-      ? images.find((file) => /^spritesheet\.(?:png|webp)$/i.test(file.name))
-      : images.length === 1 && selected.length === 1
-        ? images[0]
-        : undefined
-    if (!spritesheet) {
-      setStatus("incomplete")
-      return
-    }
-    const sheetOnly = !manifestFile
-
+    const intent = beginImport()
     setBusy(true)
     setStatus("idle")
-    setImportedSheetOnly(sheetOnly)
     try {
-      const installed = await installSpritePack({
-        ...(manifestFile ? { manifestText: await manifestFile.text() } : {}),
-        spritesheet,
-        sheetLabels: { fallbackName: t("sheetFallbackName"), description: t("sheetDescription") },
-        existingIds: packs.map((pack) => pack.id),
-      })
-      onPatch({ skinId: "sprite-v2", activeSpritePackId: installed.id })
-      setStatus("installed")
+      const selected =
+        files.length === 1 && /\.zip$/i.test(files[0].name)
+          ? await spriteFilesFromZip(files[0])
+          : Array.from(files)
+      const manifestFile = selected.find((file) => file.name.toLowerCase() === "pet.json")
+      const images = selected.filter((file) => /\.(?:png|webp)$/i.test(file.name))
+      // A package is pet.json plus its spritesheet; without pet.json, exactly one
+      // image is a bare sheet (how ChatGPT web takes and returns a pet).
+      const spritesheet = manifestFile
+        ? images.find((file) => /^spritesheet\.(?:png|webp)$/i.test(file.name))
+        : images.length === 1 && selected.length === 1
+          ? images[0]
+          : undefined
+      if (!spritesheet) {
+        setStatus("incomplete")
+        return
+      }
+      setImportedSheetOnly(!manifestFile)
+      const installed = await installSpritePack(
+        {
+          ...(manifestFile ? { manifestText: await manifestFile.text() } : {}),
+          spritesheet,
+          sheetLabels: { fallbackName: t("sheetFallbackName"), description: t("sheetDescription") },
+          existingIds: packs.map((pack) => pack.id),
+        },
+        intent.scope
+      )
+      setStatus(await intent.apply({ skinId: "sprite-v2", activeSpritePackId: installed.id }))
     } catch (error) {
       setStatus(error instanceof SpriteV2ImportError ? error.code : "invalid")
     } finally {
       setBusy(false)
-    }
-  }
-
-  async function remove(id: string) {
-    await deletePetSpritePack(id)
-    if (settings.activeSpritePackId === id) {
-      onPatch({
-        ...(settings.skinId === undefined || settings.skinId === "sprite-v2"
-          ? { skinId: "svg" as const }
-          : {}),
-        activeSpritePackId: undefined,
-      })
     }
   }
 
@@ -216,16 +211,21 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
           id="pet-sprite-import"
           type="file"
           multiple
-          accept="application/json,image/png,image/webp,.json,.png,.webp"
+          accept="application/zip,application/json,image/png,image/webp,.zip,.json,.png,.webp"
           disabled={busy}
           onChange={(event) => {
-            if (event.currentTarget.files) void importFiles(event.currentTarget.files)
+            if (event.currentTarget.files?.length)
+              void importFiles(Array.from(event.currentTarget.files))
+            event.currentTarget.value = ""
           }}
         />
         <FieldDescription>{t("importHint")}</FieldDescription>
-        {status === "installed" ? (
-          <Alert>
-            <AlertDescription>{t("installed")}</AlertDescription>
+        {status === "installed" || status === "stored" || status === "applyFailed" ? (
+          <Alert
+            variant={status === "applyFailed" ? "destructive" : "default"}
+            role={status === "applyFailed" ? "alert" : "status"}
+          >
+            <AlertDescription>{t(status)}</AlertDescription>
           </Alert>
         ) : null}
         {errorMessageKey && (
@@ -239,7 +239,7 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
       <Field>
         {packs.length > 0 && (
           <FieldDescription className="text-right">
-            {t("storageUsage", { count: usage.packs, size: formatBytes(usage.totalBytes) })}
+            {t("storageUsage", { count: packs.length, size: formatBytes(totalBytes) })}
           </FieldDescription>
         )}
         {packs.length === 0 ? (
@@ -249,7 +249,8 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
         ) : (
           <ItemGroup>
             {packs.map((pack) => {
-              const active = settings.activeSpritePackId === pack.id
+              const active =
+                settings.skinId === "sprite-v2" && settings.activeSpritePackId === pack.id
               return (
                 <Item key={pack.id} className="min-w-0 px-0">
                   <ItemContent className="min-w-0">
@@ -263,19 +264,27 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
                       type="button"
                       size="sm"
                       variant={active ? "secondary" : "outline"}
-                      onClick={() => onPatch({ skinId: "sprite-v2", activeSpritePackId: pack.id })}
+                      onClick={() =>
+                        void select({ skinId: "sprite-v2", activeSpritePackId: pack.id })
+                      }
                     >
                       {active ? t("active") : t("activate")}
                     </Button>
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label={t("delete", { name: pack.displayName })}
-                      onClick={() => void remove(pack.id)}
+                    <PetAssetDeleteDialog
+                      name={pack.displayName}
+                      selection={{ skinId: "sprite-v2", packId: pack.id }}
+                      settings={settings}
+                      remove={() => deletePetSpritePack(pack.id)}
                     >
-                      <Trash2Icon className="size-4" aria-hidden />
-                    </Button>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={t("delete", { name: pack.displayName })}
+                      >
+                        <Trash2Icon className="size-4" aria-hidden />
+                      </Button>
+                    </PetAssetDeleteDialog>
                   </ItemActions>
                 </Item>
               )

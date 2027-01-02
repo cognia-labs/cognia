@@ -6,7 +6,7 @@
 //! child). The renderer drives it through the commands below, and so does the
 //! tray: its pet toggle runs the renderer's `pet.toggle-window` command, which
 //! knows the saved geometry and switches the pet on (ADR-0058 D9). The only
-//! native tray path into this module is `set_pet_click_through_inner`, the
+//! native tray path into this module is `recover_pet_click_through`, the
 //! recovery for a window stuck ignoring the cursor. The open/close helpers are
 //! private on purpose, so no Rust caller can grow a second opener that skips
 //! the renderer's saved size and position.
@@ -17,11 +17,11 @@
 //!
 //! Every coordinate crossing the IPC boundary — window position, work area,
 //! cursor, the saved spot — is in desktop units
-//! (`desktop_space`: points on macOS, physical pixels elsewhere), and windows
-//! are moved with the selection toolbar's `place_window`. tao's "physical"
-//! numbers are not one space on macOS (each display's points times its OWN
-//! scale, a window's frame times the window's current scale, the cursor times
-//! the primary display's scale), so a pet dragged, thrown or reopened across a
+//! (`desktop_space`: points on macOS, physical pixels elsewhere). `place_sprite`
+//! uses AppKit on macOS and the selection toolbar's `place_window` elsewhere.
+//! On macOS, tao scales displays individually, the window by its current
+//! display and the cursor by the primary display. Mixing these coordinate
+//! spaces meant that a pet dragged, thrown or reopened across a
 //! Retina laptop and a 1x external display jumped to the wrong spot or the
 //! wrong screen.
 //!
@@ -35,11 +35,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Runtime, Webview};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Webview};
 
 use crate::automation::platform::shared::desktop_space::{self, DesktopMonitor};
 use crate::automation::types::Rect as DesktopRect;
-use crate::selection_toolbar::{desktop_monitors, place_window};
+use crate::selection_toolbar::desktop_monitors;
+#[cfg(target_os = "macos")]
+use macos_panel::place_sprite;
 
 pub mod card;
 mod card_placement;
@@ -108,6 +110,22 @@ static SPRITE_FIRST_PAINT_DONE: AtomicBool = AtomicBool::new(false);
 /// it permanently hidden.
 static SPRITE_REVEAL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+// A gesture belongs to one placement. Reset, resize and reopen replace it.
+static POSITION_GENERATION: tokio::sync::Mutex<u32> = tokio::sync::Mutex::const_new(0);
+
+fn begin_position_change(
+    current: &mut u32,
+    expected: Option<u32>,
+    reset: bool,
+) -> Result<(), String> {
+    if reset {
+        *current = current.wrapping_add(1);
+    } else if expected != Some(*current) {
+        return Err("pet: position changed during the gesture".into());
+    }
+    Ok(())
+}
+
 fn sprite_can_reveal_on_reopen(first_paint_done: bool, reveal_requested: bool) -> bool {
     first_paint_done || reveal_requested
 }
@@ -155,30 +173,61 @@ fn rounded(point: (f64, f64)) -> (i32, i32) {
     (point.0.round() as i32, point.1.round() as i32)
 }
 
-/// Resize a non-resizable overlay to a logical size.
-///
-/// The sprite window is built `resizable(false)`, which on Windows and Linux
-/// pins min == max and clamps a programmatic resize; resizing is re-enabled
-/// across the write there (`lib/tauri/overlay-reveal.ts` does the same for its
-/// nudge). macOS honors `setContentSize` regardless, and toggling the style
-/// mask there would rewrite the non-activating NSPanel's mask, so it is
-/// skipped.
-fn set_fixed_logical_size<R: Runtime>(
+#[cfg(not(target_os = "macos"))]
+fn place_sprite<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
-    width: f64,
-    height: f64,
+    x: i32,
+    y: i32,
+    size: Option<(f64, f64)>,
 ) -> Result<(), String> {
-    let toggle = cfg!(not(target_os = "macos"));
-    if toggle {
+    if let Some((width, height)) = size {
+        // A fixed-size window pins min == max on Windows and Linux.
         window.set_resizable(true).map_err(|e| e.to_string())?;
+        let resized = window.set_size(tauri::LogicalSize::new(width, height));
+        window.set_resizable(false).map_err(|e| e.to_string())?;
+        resized.map_err(|e| e.to_string())?;
     }
-    let result = window
-        .set_size(LogicalSize::new(width, height))
-        .map_err(|e| e.to_string());
-    if toggle {
-        let _ = window.set_resizable(false);
+    crate::selection_toolbar::place_window(window, x, y)
+}
+
+// Tao refreshes the GTK frame cache on configure_event, after set_position
+// returns. Never persist the pre-move frame if the compositor declines a move.
+#[cfg(any(target_os = "linux", test))]
+async fn await_configured_frame(
+    mut read: impl FnMut() -> Result<DesktopRect, String>,
+    position: (i32, i32),
+    size: Option<(i32, i32)>,
+) -> Result<DesktopRect, String> {
+    for _ in 0..25 {
+        let frame = read()?;
+        if (frame.x, frame.y) == position
+            && size.is_none_or(|dimensions| dimensions == (frame.width, frame.height))
+        {
+            return Ok(frame);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
     }
-    result
+    Err("pet: the compositor did not confirm the window placement".into())
+}
+
+#[cfg(target_os = "linux")]
+async fn configured_sprite_frame<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    x: i32,
+    y: i32,
+    size: Option<(f64, f64)>,
+) -> Result<DesktopRect, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    // GTK coordinates are integer logical pixels. Match Tao's rounding.
+    let origin = tauri::PhysicalPosition::new(x, y)
+        .to_logical::<i32>(scale)
+        .to_physical::<i32>(scale);
+    await_configured_frame(
+        || window_frame(window),
+        (origin.x, origin.y),
+        size.map(|logical| rounded(desktop_overlay_size(logical, scale))),
+    )
+    .await
 }
 
 /// New top-left that keeps a window's bottom-center fixed across a resize, so
@@ -240,7 +289,7 @@ pub struct PetWindowOpts {
     #[serde(default)]
     pub position_space: Option<PetPositionSpace>,
     /// When true the window ignores cursor events (click-through mode).
-    #[serde(default = "default_click_through")]
+    #[serde(default)]
     pub click_through: bool,
     /// Stay on screen over full-screen apps (`desktopPet.showOverFullscreen`).
     /// Off by default: a full-screen app hides the figure (`fullscreen.rs`).
@@ -248,8 +297,30 @@ pub struct PetWindowOpts {
     pub show_over_fullscreen: bool,
 }
 
-fn default_click_through() -> bool {
-    true
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetWindowHome {
+    width: f64,
+    height: f64,
+    top_inset: f64,
+}
+
+impl PetWindowHome {
+    fn position(&self, monitors: &[DesktopMonitor]) -> Result<(i32, i32), String> {
+        if !(self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0)
+        {
+            return Err("pet: invalid home window size".into());
+        }
+        Ok(resolve_sprite_position(
+            None,
+            (self.width, self.height),
+            monitors,
+            self.top_inset,
+        ))
+    }
 }
 
 /// Resolve the initial top-left position of the overlay.
@@ -312,6 +383,21 @@ fn resolve_sprite_position(
     top_inset: f64,
 ) -> (i32, i32) {
     let inset = content_top_inset(top_inset, logical.1);
+    let (area, scale) = sprite_work_area(saved, logical, monitors, inset);
+    rounded(resolve_content_position(
+        saved,
+        area,
+        desktop_overlay_size(logical, scale),
+        inset * scale,
+    ))
+}
+
+fn sprite_work_area(
+    saved: Option<(f64, f64)>,
+    logical: (f64, f64),
+    monitors: &[DesktopMonitor],
+    inset: f64,
+) -> ((f64, f64, f64, f64), f64) {
     // Saved coordinates are desktop units; the content size/inset are logical.
     // Test each display using its own scale before choosing the content's host.
     let probe = |scale: f64| {
@@ -336,16 +422,10 @@ fn resolve_sprite_position(
         })
     });
     let fallback_scale = monitors.first().map_or(1.0, |m| m.content_scale);
-    let (area, scale) = match monitor {
+    match monitor {
         Some(monitor) => work_area_for(None, std::slice::from_ref(monitor)),
         None => work_area_for(probe(fallback_scale), monitors),
-    };
-    rounded(resolve_content_position(
-        saved,
-        area,
-        desktop_overlay_size(logical, scale),
-        inset * scale,
-    ))
+    }
 }
 
 fn content_top_inset(inset: f64, height: f64) -> f64 {
@@ -381,19 +461,17 @@ fn resolve_content_position(
     (x, y - inset)
 }
 
-/// Payload of the `pet://state-changed` event — lets the renderer's settings
-/// store track native window mutations it did not itself initiate (the tray's
-/// click-through recovery, blur-hide, an open or close started from another
-/// window), instead of silently desyncing.
+/// Observed native state for `pet://state-changed`. Tray recovery sends
+/// `pet://click-through-recovery` even when no window exists.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetStateChanged {
     pub open: bool,
-    pub click_through: bool,
+    pub click_through: Option<bool>,
 }
 
 /// Broadcast a native pet-window state change to every webview.
-fn emit_pet_state<R: Runtime>(app: &AppHandle<R>, open: bool, click_through: bool) {
+fn emit_pet_state<R: Runtime>(app: &AppHandle<R>, open: bool, click_through: Option<bool>) {
     let _ = app.emit(
         "pet://state-changed",
         PetStateChanged {
@@ -403,24 +481,67 @@ fn emit_pet_state<R: Runtime>(app: &AppHandle<R>, open: bool, click_through: boo
     );
 }
 
-/// Apply click-through, tolerating failure on Linux: Wayland has no
-/// cursor-passthrough API, and a failed toggle must degrade to a solid
-/// (interactive) overlay instead of aborting the whole open and stranding a
-/// hidden half-configured window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CursorEventConfirmation {
+    Confirmed,
+    Unconfirmed,
+}
+
 fn apply_click_through<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     ignore: bool,
-) -> Result<(), String> {
-    if let Err(e) = window.set_ignore_cursor_events(ignore) {
-        if cfg!(target_os = "linux") {
-            log::warn!(
-                "pet: set_ignore_cursor_events failed (compositor likely unsupported); continuing without click-through: {e}"
-            );
-        } else {
-            return Err(e.to_string());
-        }
+) -> Result<CursorEventConfirmation, String> {
+    #[cfg(target_os = "macos")]
+    let observed = Some(macos_panel::set_sprite_click_through(window, ignore)?);
+    #[cfg(not(target_os = "macos"))]
+    window
+        .set_ignore_cursor_events(ignore)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    let observed = {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+        };
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+        // SAFETY: this is a read of the extended style of our live tool window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        (style != 0).then_some(style as u32 & WS_EX_TRANSPARENT.0 != 0)
+    };
+    // GTK queues input-region changes and Tao exposes no applied-state getter.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let observed: Option<bool> = None;
+    match observed {
+        Some(value) if value == ignore => Ok(CursorEventConfirmation::Confirmed),
+        Some(_) => Err("pet: the window did not apply the requested mouse handling".into()),
+        None => Ok(CursorEventConfirmation::Unconfirmed),
     }
-    Ok(())
+}
+
+fn opening_click_through(
+    ignore: bool,
+    result: Result<CursorEventConfirmation, String>,
+    allow_solid_fallback: bool,
+) -> Result<Option<bool>, String> {
+    match result {
+        Ok(CursorEventConfirmation::Confirmed) => Ok(Some(ignore)),
+        Ok(CursorEventConfirmation::Unconfirmed) => Ok(None),
+        Err(error) if allow_solid_fallback => {
+            log::warn!("pet: continuing without click-through: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn configure_click_through<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    ignore: bool,
+) -> Result<Option<bool>, String> {
+    opening_click_through(
+        ignore,
+        apply_click_through(window, ignore),
+        cfg!(target_os = "linux"),
+    )
 }
 
 /// Core "open or re-show" logic behind the `open_pet_window` command (the tray
@@ -435,27 +556,20 @@ fn open_pet_window_claimed<R: Runtime>(
     // Read by the panel conversion below (macOS collection behavior) and by
     // the Windows full-screen watcher.
     macos_panel::set_sprite_over_fullscreen_state(opts.show_over_fullscreen);
+    let saved = opts
+        .x
+        .zip(opts.y)
+        .filter(|_| opts.position_space == Some(PetPositionSpace::Desktop));
+    let (x, y) = resolve_sprite_position(
+        saved,
+        (opts.width, opts.height),
+        &desktop_monitors(app),
+        opts.top_inset,
+    );
     if let Some(window) = app.get_webview_window("pet") {
-        set_fixed_logical_size(&window, opts.width, opts.height)?;
         macos_panel::reapply_panel_placement_policy(&window, macos_panel::PetPanelRole::Sprite)?;
-        // Re-validate the position before revealing: monitors may have been
-        // unplugged / rearranged / DPI-changed while the window sat hidden
-        // (the window-state plugin is denylisted for "pet", so nothing else
-        // ever rescues stale coordinates). Clamp against the work area of
-        // whichever monitor now contains the window's center.
-        if let Ok(frame) = window_frame(&window) {
-            let saved = (f64::from(frame.x), f64::from(frame.y));
-            let (x, y) = resolve_sprite_position(
-                Some(saved),
-                (opts.width, opts.height),
-                &desktop_monitors(app),
-                opts.top_inset,
-            );
-            if (x, y) != (frame.x, frame.y) {
-                let _ = place_window(&window, x, y);
-            }
-        }
-        apply_click_through(&window, opts.click_through)?;
+        place_sprite(&window, x, y, Some((opts.width, opts.height)))?;
+        let click_through = configure_click_through(&window, opts.click_through)?;
         let generation = macos_panel::begin_panel_open(macos_panel::PetPanelRole::Sprite);
         if !sprite_can_reveal_on_reopen(
             SPRITE_FIRST_PAINT_DONE.load(Ordering::SeqCst),
@@ -470,7 +584,7 @@ fn open_pet_window_claimed<R: Runtime>(
                 macos_panel::PetPanelRole::Sprite,
                 generation,
             ) {
-                emit_pet_state(app, true, opts.click_through);
+                emit_pet_state(app, true, click_through);
             }
             return Ok(());
         }
@@ -490,7 +604,7 @@ fn open_pet_window_claimed<R: Runtime>(
         SPRITE_FIRST_PAINT_DONE.store(true, Ordering::SeqCst);
         // The renderer paused its animation loops on `pet://suspend`; wake it.
         let _ = app.emit("pet://resume", serde_json::Value::Null);
-        emit_pet_state(app, true, opts.click_through);
+        emit_pet_state(app, true, click_through);
         return Ok(());
     }
 
@@ -499,20 +613,9 @@ fn open_pet_window_claimed<R: Runtime>(
     // The monitor work area and any persisted drag position are desktop
     // units, but `inner_size` (and `opts.width/height`) are LOGICAL. Resolve
     // placement entirely in desktop units — converting the logical overlay size
-    // by the display's scale — then apply it with `place_window`, never the
+    // by the display's scale — then apply it with `place_sprite`, never the
     // builder's `.position()` (logical everywhere, so on a Windows display at
     // 150% it would land at 1/1.5 of the target).
-    let saved = opts
-        .x
-        .zip(opts.y)
-        .filter(|_| opts.position_space == Some(PetPositionSpace::Desktop));
-    let (x, y) = resolve_sprite_position(
-        saved,
-        (opts.width, opts.height),
-        &desktop_monitors(app),
-        opts.top_inset,
-    );
-
     let window =
         tauri::WebviewWindowBuilder::new(app, "pet", tauri::WebviewUrl::App("pet-overlay".into()))
             .on_page_load(move |webview, payload| {
@@ -556,16 +659,13 @@ fn open_pet_window_claimed<R: Runtime>(
     // closes the window before propagating: a half-configured hidden window
     // must never survive, or the next `open` call blindly re-shows it with a
     // wrong position / click-through / panel state.
-    let configure = || -> Result<(), String> {
+    let configure = || -> Result<Option<bool>, String> {
         // The app-wide menu bar (`menu.rs` `app.set_menu`) attaches to every newly
         // created window on Windows/Linux — including this frameless transparent
         // overlay, where it painted a File/Edit menubar strip while the pet was
         // focused or dragged. Detach it from this window only, before the first
         // reveal. No-op on macOS (the menu there is app-global, never per-window).
         let _ = window.remove_menu();
-
-        // Apply click-through before the first paint (Linux-tolerant).
-        apply_click_through(&window, opts.click_through)?;
 
         // Windows: non-activating + tool window (no taskbar button, no
         // Alt-Tab entry). `skip_taskbar` alone only deletes the taskbar tab.
@@ -582,17 +682,17 @@ fn open_pet_window_claimed<R: Runtime>(
         // The helper waits for that AppKit task, so this open cannot report
         // success while the hidden window is still an ordinary NSWindow.
         macos_panel::configure_pet_panel(&window, macos_panel::PetPanelRole::Sprite)?;
+        let click_through = configure_click_through(&window, opts.click_through)?;
         // AppKit's original NSWindow would clamp a negative top before the
         // sprite's transparent-headroom override is installed.
-        place_window(&window, x, y)?;
-        Ok(())
+        place_sprite(&window, x, y, None)?;
+        Ok(click_through)
     };
-    if let Err(e) = configure() {
+    let click_through = configure().inspect_err(|_| {
         macos_panel::cancel_panel_reveal(macos_panel::PetPanelRole::Sprite);
         let _ = macos_panel::detach_pet_panel(&window);
         let _ = window.close();
-        return Err(e);
-    }
+    })?;
     if !macos_panel::panel_generation_is_current(macos_panel::PetPanelRole::Sprite, generation) {
         // A close/destroy landed while the hidden webview was being built.
         // Destroy owns the intent, but it may have observed no Tauri label yet;
@@ -679,7 +779,7 @@ fn open_pet_window_claimed<R: Runtime>(
         return Ok(());
     }
 
-    emit_pet_state(app, true, opts.click_through);
+    emit_pet_state(app, true, click_through);
     Ok(())
 }
 
@@ -747,7 +847,9 @@ async fn open_pet_window_inner<R: Runtime>(
         if let Some(_build_guard) =
             macos_panel::try_begin_panel_build(macos_panel::PetPanelRole::Sprite)
         {
+            let mut generation = POSITION_GENERATION.lock().await;
             open_pet_window_claimed(app, opts)?;
+            *generation = generation.wrapping_add(1);
             fullscreen::ensure_watcher(app);
             return Ok(());
         }
@@ -765,14 +867,17 @@ fn close_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
     macos_panel::cancel_panel_reveal(macos_panel::PetPanelRole::Sprite);
     // The person put the figure away: a full-screen hide no longer applies.
     fullscreen::reset();
-    if let Some(window) = app.get_webview_window("pet") {
-        apply_click_through(&window, false)?;
+    let click_through = if let Some(window) = app.get_webview_window("pet") {
+        let click_through = configure_click_through(&window, false)?;
         window.hide().map_err(|e| e.to_string())?;
-    }
+        click_through
+    } else {
+        None
+    };
     // A hidden webview keeps burning CPU on its animation timers (Live2D
     // ticker / rAF walk loop) — tell the renderer to pause them.
     let _ = app.emit("pet://suspend", serde_json::Value::Null);
-    emit_pet_state(app, false, false);
+    emit_pet_state(app, false, click_through);
     Ok(())
 }
 
@@ -799,6 +904,13 @@ fn pet_window_is_open(
     open_intent: bool,
 ) -> bool {
     (window_exists || in_flight_build) && !destroying && open_intent
+}
+
+fn active_sprite<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    let role = macos_panel::PetPanelRole::Sprite;
+    app.get_webview_window("pet").filter(|_| {
+        macos_panel::panel_open_intent_is_set(role) && !macos_panel::panel_is_destroying(role)
+    })
 }
 
 /// Open the desktop pet window, or order it in front if it already exists.
@@ -893,7 +1005,7 @@ async fn destroy_pet_window_inner<R: Runtime>(app: &AppHandle<R>) -> Result<(), 
     SPRITE_FIRST_PAINT_DONE.store(false, Ordering::SeqCst);
     SPRITE_REVEAL_REQUESTED.store(false, Ordering::SeqCst);
     fullscreen::reset();
-    emit_pet_state(app, false, false);
+    emit_pet_state(app, false, None);
     sprite_result
 }
 
@@ -904,20 +1016,12 @@ pub async fn destroy_pet_window(app: AppHandle) -> Result<(), String> {
     destroy_pet_window_inner(&app).await
 }
 
-/// Core click-through toggle shared by the command and the tray recovery
-/// action, so both paths broadcast the same `pet://state-changed` event.
-pub(crate) fn set_pet_click_through_inner<R: Runtime>(
+pub(crate) fn recover_pet_click_through<R: Runtime>(
     app: &AppHandle<R>,
-    ignore: bool,
-) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("pet") {
-        apply_click_through(&window, ignore)?;
-        // A newly created panel is intentionally hidden until first paint.
-        // Reporting it closed here cancels the open through settings sync.
-        let open = is_pet_window_open_inner(app);
-        emit_pet_state(app, open, ignore);
-    }
-    Ok(())
+) -> Result<Option<CursorEventConfirmation>, String> {
+    app.get_webview_window("pet")
+        .map(|window| apply_click_through(&window, false))
+        .transpose()
 }
 
 /// Toggle click-through (cursor event ignoring) on the pet window.
@@ -925,21 +1029,80 @@ pub(crate) fn set_pet_click_through_inner<R: Runtime>(
 pub async fn pet_window_set_ignore_cursor_events(
     app: AppHandle,
     ignore: bool,
-) -> Result<(), String> {
-    set_pet_click_through_inner(&app, ignore)
+) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("pet")
+        .ok_or("pet: window is unavailable")?;
+    let confirmed = apply_click_through(&window, ignore)? == CursorEventConfirmation::Confirmed;
+    emit_pet_state(
+        &app,
+        is_pet_window_open_inner(&app),
+        confirmed.then_some(ignore),
+    );
+    Ok(confirmed)
 }
 
-/// Move the pet window to a top-left in desktop units (drag, throw, wander).
+/// Move from a sampled placement, or start a new placement at home.
 #[tauri::command]
-pub async fn pet_window_set_position(app: AppHandle, x: f64, y: f64) -> Result<(), String> {
-    if !(x.is_finite() && y.is_finite()) {
-        return Err(format!("pet: invalid window position {x},{y}"));
+pub async fn pet_window_set_position(
+    app: AppHandle,
+    x: Option<f64>,
+    y: Option<f64>,
+    home: Option<PetWindowHome>,
+    position_generation: Option<u32>,
+) -> Result<(), String> {
+    let mut generation = POSITION_GENERATION.lock().await;
+    let window = active_sprite(&app).ok_or("pet: window is unavailable")?;
+    let reset = home.is_some();
+    let (x, y) = match (x, y, home) {
+        (Some(x), Some(y), None) if x.is_finite() && y.is_finite() => rounded((x, y)),
+        (None, None, Some(home)) => home.position(&desktop_monitors(&app))?,
+        _ => return Err("pet: expected a finite position or home geometry".into()),
+    };
+    begin_position_change(&mut generation, position_generation, reset)?;
+    if reset {
+        app.emit("pet://position-reset", *generation)
+            .map_err(|error| error.to_string())?;
     }
-    if let Some(window) = app.get_webview_window("pet") {
-        let (x, y) = rounded((x, y));
-        place_window(&window, x, y)?;
-    }
+    place_sprite(&window, x, y, None)?;
+    #[cfg(target_os = "linux")]
+    configured_sprite_frame(&window, x, y, None).await?;
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PetPreviousFrame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PetPreviousFrame {
+    fn resize(
+        &self,
+        logical: (f64, f64),
+        top_inset: f64,
+        monitors: &[DesktopMonitor],
+    ) -> Result<PetWindowPosition, String> {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return Err("pet: invalid saved window size".into());
+        }
+        let (area, scale) = sprite_work_area(
+            Some((self.x, self.y)),
+            (self.width, self.height),
+            monitors,
+            content_top_inset(top_inset, self.height),
+        );
+        let frame = DesktopRect {
+            x: self.x.round() as i32,
+            y: self.y.round() as i32,
+            width: (self.width * scale).round() as i32,
+            height: (self.height * scale).round() as i32,
+        };
+        let (x, y) = resize_position(frame, logical, area, scale, top_inset);
+        Ok(PetWindowPosition { x, y })
+    }
 }
 
 /// Resize the pet window to a new logical size, keeping its bottom-center
@@ -956,12 +1119,17 @@ pub async fn pet_window_set_size(
     width: f64,
     height: f64,
     top_inset: Option<f64>,
-) -> Result<(), String> {
+    previous: Option<PetPreviousFrame>,
+) -> Result<Option<PetWindowPosition>, String> {
     if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
         return Err(format!("pet: invalid window size {width}x{height}"));
     }
+    let top_inset = top_inset.unwrap_or(0.0);
+    let mut generation = POSITION_GENERATION.lock().await;
     let Some(window) = app.get_webview_window("pet") else {
-        return Ok(());
+        return previous
+            .map(|frame| frame.resize((width, height), top_inset, &desktop_monitors(&app)))
+            .transpose();
     };
     let frame = window_frame(&window)?;
     let content_scale = desktop_space::window_content_scale(
@@ -971,14 +1139,21 @@ pub async fn pet_window_set_size(
     let (x, y) = resolve_resize_position(
         frame,
         (width, height),
-        top_inset.unwrap_or(0.0),
+        top_inset,
         content_scale,
         &desktop_monitors(&app),
     );
-    set_fixed_logical_size(&window, width, height)?;
-    place_window(&window, x, y)?;
+    place_sprite(&window, x, y, Some((width, height)))?;
+    *generation = generation.wrapping_add(1);
+    #[cfg(target_os = "linux")]
+    let applied = configured_sprite_frame(&window, x, y, Some((width, height))).await?;
+    #[cfg(not(target_os = "linux"))]
+    let applied = window_frame(&window)?;
     card::follow_figure(&app);
-    Ok(())
+    Ok(Some(PetWindowPosition {
+        x: applied.x,
+        y: applied.y,
+    }))
 }
 
 /// Whether the figure stays over full-screen apps, applied live: macOS
@@ -1067,24 +1242,33 @@ pub async fn pet_window_get_cursor_position(app: AppHandle) -> Result<PetWindowP
     ))
 }
 
-/// Read the pet window's current top-left in desktop units. `None` when the
-/// window is absent (so the renderer can fall back to its persisted
-/// coordinates).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetPositionSample {
+    pub x: i32,
+    pub y: i32,
+    pub position_generation: u32,
+}
+
+/// A hidden window has no active gesture. Sample an open window's origin
+/// and generation together so a reset cannot renew an old drag.
 #[tauri::command]
-pub async fn pet_window_get_position(app: AppHandle) -> Result<Option<PetWindowPosition>, String> {
-    match app.get_webview_window("pet") {
+pub async fn pet_window_get_position(app: AppHandle) -> Result<Option<PetPositionSample>, String> {
+    let generation = POSITION_GENERATION.lock().await;
+    match active_sprite(&app) {
         Some(window) => {
             let frame = window_frame(&window)?;
-            Ok(Some(PetWindowPosition {
+            Ok(Some(PetPositionSample {
                 x: frame.x,
                 y: frame.y,
+                position_generation: *generation,
             }))
         }
         None => Ok(None),
     }
 }
 
-/// True when the pet window exists and is visible.
+/// Whether the current lifecycle intends the figure to be open.
 #[tauri::command]
 pub async fn is_pet_window_open(app: AppHandle) -> bool {
     is_pet_window_open_inner(&app)
@@ -1124,8 +1308,7 @@ fn work_area_dto(frame: Option<DesktopRect>, monitors: &[DesktopMonitor]) -> Opt
 }
 
 /// Work area of the monitor the pet window currently sits on (falls back to
-/// the primary monitor, then `None` when neither resolves — headless). The
-/// wander loop keeps the pet inside this rectangle.
+/// the primary monitor, then `None` when neither resolves — headless).
 #[tauri::command]
 pub async fn pet_window_get_work_area(
     app: AppHandle,
@@ -1309,6 +1492,73 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_invalidates_native_frames_from_a_throw_even_before_the_webview_hears_it() {
+        let mut generation = 7;
+        assert!(begin_position_change(&mut generation, None, false).is_err());
+        assert!(begin_position_change(&mut generation, Some(7), false).is_ok());
+        assert!(begin_position_change(&mut generation, None, true).is_ok());
+        assert_eq!(generation, 8);
+        assert!(begin_position_change(&mut generation, Some(7), false).is_err());
+        assert!(begin_position_change(&mut generation, Some(8), false).is_ok());
+    }
+
+    #[test]
+    fn placement_waits_for_the_configured_origin_and_size() {
+        tauri::async_runtime::block_on(async {
+            let mut reads = 0;
+            let frame = await_configured_frame(
+                || {
+                    reads += 1;
+                    Ok(match reads {
+                        1 => drect(500, 420, 224, 288),
+                        2 => drect(436, 292, 224, 288),
+                        _ => drect(436, 292, 352, 416),
+                    })
+                },
+                (436, 292),
+                Some((352, 416)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reads, 3);
+            assert_eq!(
+                (frame.x, frame.y, frame.width, frame.height),
+                (436, 292, 352, 416)
+            );
+            let refused =
+                await_configured_frame(|| Ok(drect(500, 420, 224, 288)), (800, 500), None).await;
+            assert!(refused.is_err());
+        });
+    }
+
+    #[test]
+    fn destroyed_overlay_keeps_the_saved_foot_anchor_at_the_original_display_scale() {
+        let previous = PetPreviousFrame {
+            x: 500.0,
+            y: 420.0,
+            width: 224.0,
+            height: 288.0,
+        };
+        let resized = previous.resize((352.0, 416.0), 160.0, &mac_pair()).unwrap();
+        assert_eq!((resized.x, resized.y), (436, 292));
+        let monitors = [
+            DesktopMonitor::from_tao(drect(0, 0, 1920, 1080), drect(0, 0, 1920, 1080), 1.0, false),
+            DesktopMonitor::from_tao(
+                drect(-3840, 0, 3840, 2160),
+                drect(-3840, 0, 3840, 2160),
+                2.0,
+                false,
+            ),
+        ];
+        let previous = PetPreviousFrame {
+            x: -1600.0,
+            ..previous
+        };
+        let resized = previous.resize((352.0, 416.0), 160.0, &monitors).unwrap();
+        assert_eq!((resized.x, resized.y), (-1728, 164));
+    }
+
+    #[test]
     fn resize_preserves_a_pet_parked_near_the_screen_top() {
         assert_eq!(
             resize_position(
@@ -1379,7 +1629,7 @@ mod tests {
         let configure = source.split("let configure = ||").nth(1).unwrap();
         assert!(
             configure.find("macos_panel::configure_pet_panel(").unwrap()
-                < configure.find("place_window(&window, x, y)").unwrap()
+                < configure.find("place_sprite(&window, x, y, None)").unwrap()
         );
     }
 
@@ -1579,6 +1829,25 @@ mod tests {
     }
 
     #[test]
+    fn position_sample_carries_the_reset_generation_with_the_origin() {
+        let sample = PetPositionSample {
+            x: 120,
+            y: -45,
+            position_generation: 7,
+        };
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            serde_json::json!({"x":120,"y":-45,"positionGeneration":7})
+        );
+        let mut generation = sample.position_generation;
+        begin_position_change(&mut generation, None, true).unwrap();
+        assert!(
+            begin_position_change(&mut generation, Some(sample.position_generation), false)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn cursor_position_rounds_native_coordinates_into_the_wire_dto() {
         let position = pet_cursor_position((120.6, -45.4), 1.0, false);
         assert_eq!(position.x, 121);
@@ -1640,6 +1909,7 @@ mod tests {
         assert_eq!(json["width"], 2560.0);
         assert_eq!(json["height"], 1400.0);
         assert_eq!(json["scaleFactor"], 1.25);
+        assert!(json.get("positionGeneration").is_none());
         assert!(json.get("scale_factor").is_none());
     }
 
@@ -1673,7 +1943,53 @@ mod tests {
         let opts: PetWindowOpts = serde_json::from_str(r#"{"width":280,"height":320}"#).unwrap();
         assert_eq!(opts.x, None);
         assert_eq!(opts.y, None);
-        assert!(opts.click_through);
+        assert!(!opts.click_through);
+    }
+
+    #[test]
+    fn reset_and_initial_placement_agree_across_desktop_scales() {
+        let home: PetWindowHome =
+            serde_json::from_str(r#"{"width":224,"height":288,"topInset":160}"#).unwrap();
+        for monitors in [mac_pair(), windows_pair()] {
+            let actual = home.position(&monitors).unwrap();
+            let initial = resolve_sprite_position(None, (224., 288.), &monitors, 160.);
+            assert_eq!(actual, initial);
+            let primary = &monitors[0];
+            let right = primary.work.x + primary.work.width;
+            assert_eq!(actual.0, right - (224. * primary.content_scale) as i32 - 24);
+        }
+    }
+
+    #[test]
+    fn rejected_click_through_never_reports_the_requested_passthrough() {
+        use CursorEventConfirmation::{Confirmed, Unconfirmed};
+        assert_eq!(
+            opening_click_through(true, Ok(Confirmed), true),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            opening_click_through(false, Ok(Confirmed), true),
+            Ok(Some(false))
+        );
+        for ignore in [true, false] {
+            assert_eq!(
+                opening_click_through(ignore, Ok(Unconfirmed), true),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            opening_click_through(true, Err("unsupported".into()), true),
+            Ok(None)
+        );
+        assert!(opening_click_through(true, Err("unsupported".into()), false).is_err());
+        let change = PetStateChanged {
+            open: true,
+            click_through: None,
+        };
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            serde_json::json!({"open": true, "clickThrough": null})
+        );
     }
 
     #[test]

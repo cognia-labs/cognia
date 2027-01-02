@@ -51,3 +51,45 @@ export function emotionParamsAt(state: PetVisualState, elapsedMs: number): Param
       return []
   }
 }
+
+export function stillEmotionParams(state: PetVisualState): ParamWrite[] {
+  switch (state) {
+    case "thinking":
+      return emotionParamsAt(state, 850)
+    case "waiting":
+      return emotionParamsAt(state, 280)
+    case "review":
+      return emotionParamsAt(state, 600)
+    case "sleeping":
+      return [
+        { id: "ParamAngleY", value: -14 },
+        { id: "ParamAngleZ", value: 7 },
+        { id: "ParamEyeLOpen", value: 0 },
+        { id: "ParamEyeROpen", value: 0 },
+      ]
+    case "happy":
+      return [
+        { id: "ParamAngleY", value: 5 },
+        { id: "ParamAngleZ", value: -5 },
+        { id: "ParamMouthForm", value: 0.8 },
+      ]
+    case "error":
+      return [
+        { id: "ParamAngleY", value: -8 },
+        { id: "ParamAngleX", value: -7 },
+        { id: "ParamMouthForm", value: -0.7 },
+      ]
+    case "greeting":
+      return [
+        { id: "ParamAngleZ", value: -10 },
+        { id: "ParamMouthForm", value: 0.7 },
+      ]
+    case "interacting":
+      return [
+        { id: "ParamAngleY", value: 8 },
+        { id: "ParamAngleZ", value: 5 },
+      ]
+    case "idle":
+      return []
+  }
+}

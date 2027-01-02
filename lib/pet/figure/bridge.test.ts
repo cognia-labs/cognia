@@ -35,10 +35,15 @@ function linkedChannels(): [
 }
 
 const snapshot: PetFigureSnapshot = {
+  characterId: "paw",
   look: { bones: generateBones("acct"), selection: { skinId: "svg" } },
   dndUntil: 99,
   activity: "speaking",
-  unread: { count: 2, reply: { at: 7, text: "Here is the summary you asked for." } },
+  unread: {
+    count: 2,
+    reply: { at: 7, text: "Here is the summary you asked for." },
+    target: { conversationId: "pet-chat", messageId: "message-1" },
+  },
 }
 
 describe("decodePetFigureMessage", () => {
@@ -50,6 +55,7 @@ describe("decodePetFigureMessage", () => {
     })
     expect(decodePetFigureMessage({ v: 1, t: "snapshot", snapshot: null })?.t).toBe("snapshot")
     expect(decodePetFigureMessage({ v: 1, t: "request-snapshot" })?.t).toBe("request-snapshot")
+    expect(decodePetFigureMessage({ v: 1, t: "visibility", hidden: "no" })).toBeNull()
     expect(decodePetFigureMessage({ v: 1, t: "open-settings" })?.t).toBe("open-settings")
     expect(decodePetFigureMessage({ v: 1, t: "card", action: "open" })).toEqual({
       v: 1,
@@ -102,6 +108,20 @@ describe("decodePetFigureMessage", () => {
     expect(withActivity(undefined)).toBeNull()
     expect(withActivity("hearing")).toBeNull()
     expect(withActivity(3)).toBeNull()
+  })
+
+  it("rejects invalid character ids, message targets and targets on a toggle", () => {
+    const packet = { v: 1, t: "snapshot" }
+    expect(
+      decodePetFigureMessage({ ...packet, snapshot: { ...snapshot, characterId: "" } })
+    ).toBeNull()
+    const target = { conversationId: "c", messageId: "" }
+    const unread = { ...snapshot.unread, target }
+    expect(decodePetFigureMessage({ ...packet, snapshot: { ...snapshot, unread } })).toBeNull()
+    expect(decodePetFigureMessage({ v: 1, t: "card", action: "open", target })).toBeNull()
+    expect(
+      decodePetFigureMessage({ v: 1, t: "card", action: "toggle", target: snapshot.unread.target })
+    ).toBeNull()
   })
 
   it("decodes the unread view and refuses a malformed one", () => {
@@ -158,6 +178,12 @@ describe("petFigureUnreadOf", () => {
     expect(samePetFigureUnread(a, { count: 2, reply: { at: 1, text: "a" } })).toBe(false)
     expect(samePetFigureUnread(a, { count: 1, reply: { at: 2, text: "a" } })).toBe(false)
     expect(samePetFigureUnread(a, { count: 1, reply: null })).toBe(false)
+    expect(
+      samePetFigureUnread(snapshot.unread, {
+        ...snapshot.unread,
+        target: { conversationId: "pet-chat", messageId: "message-2" },
+      })
+    ).toBe(false)
     expect(samePetFigureUnread(NO_PET_FIGURE_UNREAD, { count: 0, reply: null })).toBe(true)
   })
 })
@@ -167,6 +193,7 @@ describe("figure bridge", () => {
     const [mainChannel, figureChannel] = linkedChannels()
     const onDnd = jest.fn()
     const onCard = jest.fn()
+    const onVisibility = jest.fn()
     const onOpenSettings = jest.fn()
     let current: PetFigureSnapshot | null = snapshot
     const main = startMainFigureBridge({
@@ -174,6 +201,7 @@ describe("figure bridge", () => {
       current: () => current,
       onDnd,
       onCard,
+      onVisibility,
       onOpenSettings,
     })
     const received: Array<PetFigureSnapshot | null> = []
@@ -183,7 +211,7 @@ describe("figure bridge", () => {
     })
     expect(received).toEqual([snapshot])
 
-    current = { ...snapshot, dndUntil: null }
+    current = { ...snapshot, dndUntil: null, unread: NO_PET_FIGURE_UNREAD }
     main.publish(current)
     expect(received.at(-1)).toEqual(current)
 
@@ -191,13 +219,17 @@ describe("figure bridge", () => {
     figure.requestDnd({ action: "end" })
     figure.openSettings()
     figure.openCard()
+    figure.openCard(received[0]?.unread.target)
     figure.toggleCard()
+    figure.setHidden(true)
+    figure.setHidden(false)
+    expect(onVisibility.mock.calls).toEqual([[true], [false]])
     expect(onDnd.mock.calls).toEqual([
       [{ action: "start", durationMs: 1_800_000 }],
       [{ action: "end" }],
     ])
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
-    expect(onCard.mock.calls).toEqual([["open"], ["toggle"]])
+    expect(onCard.mock.calls).toEqual([["open"], ["open", snapshot.unread.target], ["toggle"]])
 
     main.dispose()
     expect(received.at(-1)).toBeNull()
@@ -214,12 +246,14 @@ describe("figure bridge", () => {
       const main = startMainFigureBridge({
         current: () => snapshot,
         onDnd: jest.fn(),
+        onVisibility: jest.fn(),
         onCard: jest.fn(),
         onOpenSettings: jest.fn(),
       })
       expect(() => main.publish(null)).not.toThrow()
       main.dispose()
       const figure = startFigureBridge({ onSnapshot: jest.fn() })
+      expect(() => figure.setHidden(true)).not.toThrow()
       expect(() => figure.requestDnd({ action: "end" })).not.toThrow()
       expect(() => figure.openCard()).not.toThrow()
       expect(() => figure.toggleCard()).not.toThrow()

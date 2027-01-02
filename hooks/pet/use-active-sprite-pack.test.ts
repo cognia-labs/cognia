@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react"
 
 const useLiveQuery = jest.fn()
-const getPetSpritePack = jest.fn()
+const getPetSpritePackInfo = jest.fn()
 const isSpriteAssetMirror = jest.fn(() => false)
 const getMirroredSpriteMeta = jest.fn()
 const subscribeSpriteMirror = jest.fn((..._args: unknown[]) => () => {})
@@ -10,7 +10,7 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (...args: unknown[]) => useLiveQuery(...args),
 }))
 jest.mock("@/lib/db/pet-sprite-packs", () => ({
-  getPetSpritePack: (...args: unknown[]) => getPetSpritePack(...args),
+  getPetSpritePackInfo: (...args: unknown[]) => getPetSpritePackInfo(...args),
 }))
 jest.mock("@/lib/pet/sprite-v2/asset-bridge", () => ({
   isSpriteAssetMirror: () => isSpriteAssetMirror(),
@@ -23,7 +23,7 @@ import { useActiveSpritePack } from "./use-active-sprite-pack"
 describe("useActiveSpritePack", () => {
   beforeEach(() => {
     useLiveQuery.mockReset()
-    getPetSpritePack.mockReset()
+    getPetSpritePackInfo.mockReset()
     isSpriteAssetMirror.mockReset().mockReturnValue(false)
     getMirroredSpriteMeta.mockReset()
     subscribeSpriteMirror.mockReset().mockReturnValue(() => {})
@@ -40,7 +40,7 @@ describe("useActiveSpritePack", () => {
       useActiveSpritePack({ activeSpritePackId: "momo" } as never)
     )
 
-    expect(getPetSpritePack).toHaveBeenCalledWith("momo")
+    expect(getPetSpritePackInfo).toHaveBeenCalledWith("momo")
     expect(result.current).toEqual({ packId: "momo", row })
   })
 
@@ -52,7 +52,7 @@ describe("useActiveSpritePack", () => {
     })
     const { result } = renderHook(() => useActiveSpritePack({} as never))
     await expect(resultPromise).resolves.toBeUndefined()
-    expect(getPetSpritePack).not.toHaveBeenCalled()
+    expect(getPetSpritePackInfo).not.toHaveBeenCalled()
     expect(result.current).toEqual({ packId: undefined, row: undefined })
   })
 
@@ -80,7 +80,7 @@ describe("useActiveSpritePack", () => {
       })
     )
     await expect(resultPromise).resolves.toBeUndefined()
-    expect(getPetSpritePack).not.toHaveBeenCalled()
+    expect(getPetSpritePackInfo).not.toHaveBeenCalled()
     expect(getMirroredSpriteMeta).toHaveBeenCalledWith("momo")
     expect(result.current).toEqual({ packId: "momo", row: mirroredMeta })
   })

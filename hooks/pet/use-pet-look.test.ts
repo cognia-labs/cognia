@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 jest.mock("./use-active-live2d-model", () => ({
@@ -78,4 +78,32 @@ describe("usePetLook", () => {
     await waitFor(() => expect(result.current.look).not.toBeNull())
     expect(result.current.look?.selection).toEqual({ skinId: "svg" })
   })
+})
+
+it("distinguishes a requested, missing media pack from the available character override", async () => {
+  const media = {
+    ...settings,
+    petSettings: {
+      skinId: "media",
+      activeMediaPackId: "mp_missing",
+      motion: "auto",
+      enabled: true,
+    },
+  } as AppSettings
+  const { result } = renderHook(() => usePetLook(media))
+  await waitFor(() =>
+    expect(result.current.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "assetMissing" })
+    )
+  )
+  expect(result.current.look?.selection).toEqual({ skinId: "svg" })
+  expect(result.current.preferred).toEqual({ skinId: "media", packId: "mp_missing" })
+  expect(result.current.overridden).toBe(false)
+  await act(async () => {
+    await upsertPetBinding({ characterId: "c", skin: { skinId: "svg" }, updatedAt: "now" })
+    await updatePetState((current) => ({ ...current, characterId: "c" }))
+  })
+  await waitFor(() => expect(result.current.overridden).toBe(true))
+  expect(result.current.diagnostics).toEqual([])
+  expect(result.current.requestedSkinId).toBe("svg")
 })

@@ -56,6 +56,21 @@ function setup(args: Omit<UsePetDragGestureArgs, "onDragMove" | "onRelease"> = {
 }
 
 describe("usePetDragGesture", () => {
+  it.each([0, 141, 200, 1500, 10000])("measures speed at release after a %d ms hold", (hold) => {
+    const { result, io, onRelease } = setup()
+    act(() => {
+      result.current.onPointerDown(pointerEvent())
+      result.current.onPointerMove(pointerEvent({ screenX: 10 }))
+      io.advance(80)
+      result.current.onPointerMove(pointerEvent({ screenX: 110 }))
+      io.advance(hold)
+      result.current.onPointerUp(pointerEvent({ screenX: 110 }))
+    })
+    expect(onRelease).toHaveBeenCalledWith(
+      expect.objectContaining({ wasDrag: true, dx: 110, vx: hold ? 0 : 1250, vy: 0 })
+    )
+  })
+
   it("a small movement below threshold is a tap: no drag start/move, release wasDrag=false", () => {
     const { result, onDragStart, onDragMove, onRelease } = setup()
     act(() => {

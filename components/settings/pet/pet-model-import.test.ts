@@ -158,3 +158,32 @@ describe("downloadSampleModel", () => {
     expect(global.fetch).toHaveBeenCalled()
   })
 })
+
+it("never persists a sample downloaded for the previous account", async () => {
+  const { activateAccountDatabase, clearAccountDatabaseSelection } = await import("@/lib/db/schema")
+  const gate = Promise.withResolvers<void>()
+  validateLive2dImport.mockResolvedValue({ ok: true, model: validModel })
+  const importing = downloadSampleModel(
+    {
+      id: "sky",
+      name: "Sky",
+      baseUrl: "/",
+      settingsFile: "sky.model3.json",
+      files: ["sky.model3.json"],
+    },
+    {
+      fetchImpl: async () => {
+        await gate.promise
+        return { ok: true, blob: async () => new Blob(["{}"]) } as Response
+      },
+    }
+  )
+  activateAccountDatabase("acct_pet_model_other")
+  try {
+    gate.resolve()
+    await expect(importing).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(addPetModel).not.toHaveBeenCalled()
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+})

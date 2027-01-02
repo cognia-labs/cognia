@@ -8,6 +8,8 @@ import type { PetAssetDiagnostic, PetSkinId } from "@cognia/plugin-contract/type
 export interface PetSkinStatusProps {
   requestedSkinId: string
   effectiveSkinId: PetSkinId
+  previewSkinId?: PetSkinId
+  overlaySkinId?: PetSkinId
   diagnostics: readonly PetAssetDiagnostic[]
   onRetry?: () => void
   onConfigure?: () => void
@@ -17,12 +19,17 @@ export interface PetSkinStatusProps {
 export function PetSkinStatus({
   requestedSkinId,
   effectiveSkinId,
+  previewSkinId,
+  overlaySkinId,
   diagnostics,
   onRetry,
   onConfigure,
 }: PetSkinStatusProps) {
   const t = useTranslations("settings.pet.skinStatus")
-  const isFallback = requestedSkinId !== effectiveSkinId
+  const isFallback =
+    requestedSkinId !== effectiveSkinId ||
+    (previewSkinId !== undefined && previewSkinId !== effectiveSkinId) ||
+    (overlaySkinId !== undefined && overlaySkinId !== effectiveSkinId)
   if (!isFallback && diagnostics.length === 0) return null
 
   const skinName = (id: string) =>
@@ -37,6 +44,8 @@ export function PetSkinStatus({
         <div className="grid gap-1 text-xs">
           <p>{t("requested", { skin: skinName(requestedSkinId) })}</p>
           <p>{t("effective", { skin: skinName(effectiveSkinId) })}</p>
+          {previewSkinId && <p>{t("preview", { skin: skinName(previewSkinId) })}</p>}
+          {overlaySkinId && <p>{t("overlay", { skin: skinName(overlaySkinId) })}</p>}
         </div>
 
         {diagnostics.length > 0 && (
@@ -44,7 +53,12 @@ export function PetSkinStatus({
             {diagnostics.map((diagnostic, index) => (
               <li key={`${diagnostic.code}:${diagnostic.path ?? ""}:${index}`}>
                 {t(`diagnostics.${diagnostic.code}`, {
-                  path: diagnostic.path ?? diagnostic.detail ?? t("unknownResource"),
+                  path:
+                    diagnostic.path ??
+                    (diagnostic.code === "assetMissing" || diagnostic.code === "unknownSkin"
+                      ? diagnostic.detail
+                      : undefined) ??
+                    t("unknownResource"),
                 })}
               </li>
             ))}

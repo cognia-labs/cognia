@@ -98,7 +98,9 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     runningRef.current = null
     running.stopListening()
     const live = running.controller
-    // Stopping first: a tool call that is cut off is recorded as cancelled.
+    live?.settleTurns()
+    const { turns } = transcriptOf(live)
+    // Stopping before the tools are read: one that is cut off is recorded as cancelled.
     void live?.stop()
     running.abort.abort(new DOMException("The call ended", "AbortError"))
     setActive(false)
@@ -107,7 +109,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     setTasks(null)
     setDesktop(null)
     if (!tellMain) return
-    const transcript = transcriptOf(live)
+    const transcript = { ...transcriptOf(live), turns }
     const save = () =>
       void running.link.end(transcript).catch(() => {
         if (transcript.turns.length > 0) optionsRef.current.onUnsaved(save)

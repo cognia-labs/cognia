@@ -8,7 +8,7 @@ jest.mock("@/lib/db/settings", () => ({
 }))
 jest.mock("@/lib/db/schema", () => {
   const db = { name: "test-owner" }
-  return { getDb: jest.fn(() => db) }
+  return { getDb: jest.fn(() => db), captureDatabaseScope: () => ({ assertActive: jest.fn() }) }
 })
 import { getDb } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
@@ -21,12 +21,17 @@ jest.mock("./settings", () => ({
 }))
 jest.mock("@/lib/platform/window-role", () => ({ getWindowRole: jest.fn(() => "web") }))
 import { getWindowRole } from "@/lib/platform/window-role"
+jest.mock("@/lib/tauri/pet-window", () => ({ getPetWindowPosition: jest.fn() }))
+import { getPetWindowPosition } from "@/lib/tauri/pet-window"
 beforeEach(() => jest.mocked(getWindowRole).mockReturnValue("web"))
 
 import {
   PET_SETTINGS_CHANNEL,
   petSettingsRealmIdForTest,
   startPetSettingsFollower,
+  followPetPresentation,
+  savePetRestingPosition,
+  removePetSkinAsset,
   updateDesktopPetSettings,
   updatePetSettings,
   type PetSettingsSyncDeps,
@@ -121,12 +126,65 @@ it("projects only presentation settings from main for a late secondary window", 
   stop()
 })
 
+it("republishes a restored preference while the figure remains open, without writing it back", async () => {
+  jest.mocked(getWindowRole).mockReturnValue("main")
+  const bus = createBus()
+  const view = jest.requireMock("./settings").petSettingsView
+  const unsubscribe = jest.fn()
+  const settings = { petSettings: { ...DEFAULT_PET_SETTINGS, motion: "full" } }
+  let changed!: (next: unknown, previous: unknown) => void
+  view.subscribe.mockImplementationOnce((listener: typeof changed) => {
+    changed = listener
+    return unsubscribe
+  })
+  const write = jest.fn()
+  const readPersisted = jest.fn(async () => settings.petSettings as PetSettings)
+  const stop = startPetSettingsFollower({ openChannel: bus.open, write, readPersisted })
+  await flush()
+  expect(bus.posted).toHaveLength(1)
+  const restored = { petSettings: { ...settings.petSettings, motion: "reduced" } }
+  changed(restored, settings)
+  changed({ ...restored, language: "en" }, restored)
+  await flush()
+  expect(bus.posted).toHaveLength(2)
+  expect(bus.posted[1]).toMatchObject({ presentation: { motion: "reduced" } })
+  expect(write).not.toHaveBeenCalled()
+  expect(readPersisted).toHaveBeenCalledTimes(1)
+  stop()
+  expect(unsubscribe).toHaveBeenCalledTimes(1)
+})
+
+it("publishes a legacy desktop record with the default size but rejects an explicit invalid size", async () => {
+  jest.mocked(getWindowRole).mockReturnValue("main")
+  const bus = createBus()
+  const store = makeStore({
+    ...DEFAULT_PET_SETTINGS,
+    desktopPet: { enabled: true, clickThrough: true } as typeof DEFAULT_PET_DESKTOP_OVERLAY,
+  })
+  const stop = startPetSettingsFollower({
+    readPersisted: store.readPersisted,
+    openChannel: bus.open,
+  })
+  const request = { v: 1, kind: "pet-settings-request", from: "late-overlay" }
+  await flush()
+  expect(bus.posted[0]).toMatchObject({
+    presentation: { desktopPet: { clickThrough: true, size: DEFAULT_PET_DESKTOP_OVERLAY.size } },
+  })
+  await store.write({ ...store.get(), desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: 0 } })
+  bus.deliver(PET_SETTINGS_CHANNEL, request)
+  await flush()
+  expect(
+    bus.posted.filter((message) => Object.hasOwn(message as object, "presentation"))
+  ).toHaveLength(1)
+  stop()
+})
+
 it("applies validated main presentation without reopening a secondary account database", async () => {
   jest.mocked(getWindowRole).mockReturnValue("overlay")
-  const bus = createBus(),
-    readPersisted = jest.fn(),
-    applyLocal = jest.fn()
-  const stop = startPetSettingsFollower({ readPersisted, applyLocal, openChannel: bus.open })
+  const bus = createBus()
+  const readPersisted = jest.mocked(getSettings).mockClear()
+  const applyLocal = jest.fn()
+  const stop = followPetPresentation(applyLocal, bus.open)
   expect(bus.posted).toContainEqual(expect.objectContaining({ kind: "pet-settings-request" }))
   const message = {
     v: 1,
@@ -215,7 +273,7 @@ describe("updatePetSettings", () => {
     expect(result).toBe(store.get())
   })
 
-  it("runs the whole read-modify-write inside the lock", async () => {
+  it("publishes the committed settings before a later writer can acquire the lock", async () => {
     const store = makeStore(DEFAULT_PET_SETTINGS)
     const order: string[] = []
     await updatePetSettings((latest) => ({ ...latest, activeLive2dModelId: "model-150" }), {
@@ -233,9 +291,12 @@ describe("updatePetSettings", () => {
         order.push("unlock")
         return out
       },
-      openChannel: () => null,
+      openChannel: () => {
+        order.push("publish")
+        return null
+      },
     })
-    expect(order).toEqual(["lock", "read", "write", "unlock"])
+    expect(order).toEqual(["lock", "read", "write", "publish", "unlock"])
   })
 
   it("serializes concurrent writers so neither loses the other's field", async () => {
@@ -487,6 +548,8 @@ it("saves only allowed desktop patches in the owning account and rejects stale s
       ...DEFAULT_PET_SETTINGS,
       desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: 256 },
     })
+  const position = { x: 100, y: 200, positionGeneration: 7 }
+  jest.mocked(getPetWindowPosition).mockResolvedValue(position)
   let account = "owner-db"
   const stop = startPetSettingsFollower({
     accountScope: () => account,
@@ -504,12 +567,13 @@ it("saves only allowed desktop patches in the owning account and rejects stale s
     owner: first.from,
     scope: first.presentationScope,
     requestId: "position",
-    patch: { position: { x: 100, y: 200, space: "desktop" } },
+    patch: { position },
   }
   bus.deliver(PET_SETTINGS_CHANNEL, request)
   await flush()
   await flush()
-  expect(store.get().desktopPet).toMatchObject({ size: 256, position: { x: 100, y: 200 } })
+  expect(store.get().desktopPet).toMatchObject({ size: 256 })
+  expect(store.get().desktopPet?.position).toEqual({ x: 100, y: 200, space: "desktop" })
   expect(bus.posted).toContainEqual(
     expect.objectContaining({
       kind: "pet-desktop-result",
@@ -517,6 +581,14 @@ it("saves only allowed desktop patches in the owning account and rejects stale s
       presentation: expect.objectContaining({ desktopPet: expect.objectContaining({ size: 256 }) }),
     })
   )
+  for (const sample of [null, { ...position, positionGeneration: 8 }, { ...position, x: 144 }]) {
+    jest.mocked(getPetWindowPosition).mockResolvedValue(sample)
+    bus.deliver(PET_SETTINGS_CHANNEL, { ...request, requestId: "superseded" })
+    await flush()
+    await flush()
+    expect(bus.posted.at(-1)).toMatchObject({ requestId: "superseded", applied: false })
+    expect(store.write).toHaveBeenCalledTimes(1)
+  }
   bus.deliver(PET_SETTINGS_CHANNEL, { ...request, requestId: "forbidden", patch: { size: 128 } })
   account = "another-account"
   bus.deliver(PET_SETTINGS_CHANNEL, {
@@ -530,21 +602,54 @@ it("saves only allowed desktop patches in the owning account and rejects stale s
   stop()
 })
 
-it("retains an early projection and reapplies it after local hydration", async () => {
+it("validates a queued landing inside the settings lock after a reset has finished", async () => {
+  jest.mocked(getWindowRole).mockReturnValue("main")
+  const position = { x: 100, y: 200, positionGeneration: 7 }
+  const store = makeStore({
+    ...DEFAULT_PET_SETTINGS,
+    desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, position: null },
+  })
+  jest.mocked(getPetWindowPosition).mockResolvedValue(position)
+  let release!: () => void
+  const lock = new Promise<void>((done) => {
+    release = done
+  })
+  const pending = savePetRestingPosition(position, {
+    ...store,
+    openChannel: () => null,
+    withLock: async (task) => {
+      await lock
+      return task()
+    },
+  })
+  await flush()
+  jest.mocked(getPetWindowPosition).mockResolvedValue({ ...position, positionGeneration: 8 })
+  release()
+  await expect(pending).resolves.toBe(false)
+  expect(store.write).not.toHaveBeenCalled()
+  expect(store.get().desktopPet?.position).toBeNull()
+})
+
+it("ignores a plain settings notification on the web figure route without opening a database", async () => {
+  jest.mocked(getWindowRole).mockReturnValue("web")
+  const readPersisted = jest.mocked(getSettings).mockClear()
+  const applyLocal = jest.fn()
+  const bus = createBus()
+  const stop = followPetPresentation(applyLocal, bus.open)
+  bus.deliver(PET_SETTINGS_CHANNEL, { v: 1, kind: "pet-settings-changed", from: "main" })
+  await flush()
+  expect(applyLocal).not.toHaveBeenCalled()
+  expect(readPersisted).not.toHaveBeenCalled()
+  stop()
+})
+
+it("applies the first and next projections without ever hydrating a settings store", () => {
   jest.mocked(getWindowRole).mockReturnValue("overlay")
   const bus = createBus(),
     applyLocal = jest.fn()
-  let hydrated!: () => void
-  const unwatch = jest.fn()
-  const stop = startPetSettingsFollower({
-    openChannel: bus.open,
-    applyLocal,
-    watchLocalSettings: (callback) => {
-      hydrated = callback
-      return unwatch
-    },
-  })
-  bus.deliver(PET_SETTINGS_CHANNEL, {
+  const readPersisted = jest.mocked(getSettings).mockClear()
+  const stop = followPetPresentation(applyLocal, bus.open)
+  const snapshot = {
     v: 1,
     kind: "pet-settings-changed",
     from: "main",
@@ -553,12 +658,60 @@ it("retains an early projection and reapplies it after local hydration", async (
       ...DEFAULT_PET_SETTINGS,
       desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: 256 },
     },
-  })
-  hydrated()
+  }
+  bus.deliver(PET_SETTINGS_CHANNEL, snapshot)
+  expect(applyLocal.mock.calls[0][0].desktopPet.size).toBe(256)
+  bus.deliver(PET_SETTINGS_CHANNEL, { ...snapshot, presentationRevision: 2 })
   expect(applyLocal).toHaveBeenCalledTimes(2)
   expect(applyLocal.mock.calls[1][0].desktopPet.size).toBe(256)
   stop()
-  expect(unwatch).toHaveBeenCalledTimes(1)
+  bus.deliver(PET_SETTINGS_CHANNEL, { ...snapshot, presentationRevision: 3 })
+  expect(applyLocal).toHaveBeenCalledTimes(2)
+  expect(readPersisted).not.toHaveBeenCalled()
+})
+
+it("applies an accepted window patch to the figure even before the change broadcast", async () => {
+  jest.mocked(getWindowRole).mockReturnValue("overlay")
+  const bus = createBus()
+  const original = globalThis.BroadcastChannel
+  globalThis.BroadcastChannel = jest.fn((name: string) =>
+    bus.open(name)
+  ) as unknown as typeof BroadcastChannel
+  const applyLocal = jest.fn()
+  const stop = followPetPresentation(applyLocal, bus.open)
+  const snapshot = {
+    v: 1,
+    kind: "pet-settings-changed",
+    from: "main",
+    presentationRevision: 1,
+    presentationScope: "active",
+    presentation: DEFAULT_PET_SETTINGS,
+  }
+  try {
+    bus.deliver(PET_SETTINGS_CHANNEL, snapshot)
+    const pending = updateDesktopPetSettings(
+      () => ({ clickThrough: true }),
+      DEFAULT_PET_DESKTOP_OVERLAY
+    )
+    const { requestId } = bus.posted.at(-1) as { requestId: string }
+    const changed = {
+      ...snapshot,
+      presentationRevision: 2,
+      presentation: {
+        ...DEFAULT_PET_SETTINGS,
+        desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, clickThrough: true },
+      },
+    }
+    bus.deliver(PET_SETTINGS_CHANNEL, { ...changed, kind: "pet-desktop-result", requestId })
+    await pending
+    expect(applyLocal).toHaveBeenCalledTimes(2)
+    expect(applyLocal.mock.calls[1][0].desktopPet.clickThrough).toBe(true)
+    bus.deliver(PET_SETTINGS_CHANNEL, changed)
+    expect(applyLocal).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    globalThis.BroadcastChannel = original
+  }
 })
 
 it("passes a captured database and active guard through the serialized settings queue", async () => {
@@ -591,7 +744,7 @@ it("rejects late RPC replies from a retired account and cancels pending writes o
   globalThis.BroadcastChannel = jest.fn((name: string) =>
     bus.open(name)
   ) as unknown as typeof BroadcastChannel
-  const stop = startPetSettingsFollower({ openChannel: bus.open, applyLocal: jest.fn() })
+  const stop = followPetPresentation(jest.fn(), bus.open)
   const presentation = {
     ...DEFAULT_PET_SETTINGS,
     desktopPet: { ...DEFAULT_PET_DESKTOP_OVERLAY, size: 256 },
@@ -635,4 +788,71 @@ it("rejects late RPC replies from a retired account and cancels pending writes o
     stop()
     globalThis.BroadcastChannel = original
   }
+})
+
+it("serializes the cascade and publishes its committed value without a second settings write", async () => {
+  const store = makeStore({ ...DEFAULT_PET_SETTINGS, skinId: "media", activeMediaPackId: "first" })
+  const applyLocal = jest.fn()
+  const bus = createBus()
+  const scope = { assertActive: jest.fn() }
+  const remove = jest.fn(async () => {
+    await store.write({ ...DEFAULT_PET_SETTINGS, skinId: "svg" })
+  })
+  await removePetSkinAsset(remove, scope, {
+    readPersisted: store.readPersisted,
+    write: store.write,
+    applyLocal,
+    openChannel: bus.open,
+  })
+  expect(remove).toHaveBeenCalledTimes(1)
+  expect(store.write).toHaveBeenCalledTimes(1)
+  expect(applyLocal).toHaveBeenCalledWith(store.get())
+  expect(bus.posted).toHaveLength(1)
+  scope.assertActive.mockImplementation(() => {
+    throw new Error("account changed")
+  })
+  await expect(
+    removePetSkinAsset(remove, scope, {
+      readPersisted: store.readPersisted,
+      write: store.write,
+      applyLocal,
+      openChannel: bus.open,
+    })
+  ).rejects.toThrow("account changed")
+  expect(remove).toHaveBeenCalledTimes(1)
+})
+
+it("preserves a newer selection when deletion was delayed in the shared writer", async () => {
+  const store = makeStore({ ...DEFAULT_PET_SETTINGS, skinId: "media", activeMediaPackId: "first" })
+  const applied = jest.fn()
+  const bus = createBus()
+  const deps = {
+    readPersisted: store.readPersisted,
+    write: store.write,
+    applyLocal: applied,
+    openChannel: bus.open,
+  }
+  const deleting = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const first = removePetSkinAsset(
+    async () => {
+      deleting.resolve()
+      await release.promise
+      await store.write({ ...DEFAULT_PET_SETTINGS, skinId: "svg" })
+    },
+    { assertActive: jest.fn() },
+    deps
+  )
+  await deleting.promise
+  const second = updatePetSettings(
+    (latest) => ({ ...latest, skinId: "media", activeMediaPackId: "second" }),
+    deps
+  )
+  expect(store.write).not.toHaveBeenCalled()
+  release.resolve()
+  await Promise.all([first, second])
+  expect(applied).toHaveBeenCalledWith(expect.objectContaining({ skinId: "svg" }))
+  expect(store.get()).toMatchObject({ skinId: "media", activeMediaPackId: "second" })
+  expect(store.write).toHaveBeenCalledTimes(2)
+  expect(bus.posted).toHaveLength(2)
 })

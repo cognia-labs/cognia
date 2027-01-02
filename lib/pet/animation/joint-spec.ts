@@ -120,6 +120,19 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         crest: turn(7, 12),
       }
     case "held":
+    case "walking":
+      return {
+        head: turn(3, -2, 4, -2),
+        armL: turn(24, -21, 24, -21),
+        armR: turn(-21, 24, -21, 24),
+        footL: [rest, frame(-17, 3, -3), frame(9, -2, 0), frame(-17, 3, -3), rest],
+        footR: [rest, frame(9, -2, 0), frame(-17, 3, -3), frame(9, -2, 0), rest],
+        tail: turn(-8, 12, -8, 12),
+        wingL: turn(-24, 8, -24, 8),
+        wingR: turn(24, -8, 24, -8),
+        fringe: turn(-9, 5, -9, 5),
+        trinket: turn(8, -5, 8, -5),
+      }
     case "falling": {
       const angle = pose === "falling" ? 44 : 15
       return {
@@ -141,6 +154,15 @@ export function jointTracks(species: PetSpecies, pose: PetPose): Tracks {
         armR: turn(23, 12, 22),
         trinket: turn(10, -9, 5),
         crest: turn(-14, 8, -6),
+      }
+    case "tickle":
+      return {
+        head: turn(-6, 7, -8, 5),
+        armL: turn(27, 7, 30, 16),
+        armR: turn(-27, -7, -30, -16),
+        footL: turn(-24, 4, -18),
+        footR: turn(24, -4, 18),
+        tail: turn(-12, 12, -9, 9),
       }
     case "petted":
     case "love":

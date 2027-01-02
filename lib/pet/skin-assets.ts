@@ -13,13 +13,16 @@ export interface Live2dSkinAsset {
   entries: Array<{ path: string; blob: Blob }>
 }
 
+function availableFiles(entries?: Live2dSkinAsset["entries"]) {
+  return entries?.length ? entries : undefined
+}
+
 export async function loadLive2dSkinAsset(modelId: string): Promise<Live2dSkinAsset | undefined> {
   if (isLive2dAssetMirror()) {
     const runtime = getPetSkinRuntime()
     const key = `live2d:${modelId}`
-    const entries = await runtime.loadAsset(
-      key,
-      async () => (await requestMirroredLive2dAsset(modelId))?.entries
+    const entries = await runtime.loadAsset(key, async () =>
+      availableFiles((await requestMirroredLive2dAsset(modelId))?.entries)
     )
     if (!entries) return undefined
     const row = getMirroredLive2dRow(modelId)
@@ -29,9 +32,11 @@ export async function loadLive2dSkinAsset(modelId: string): Promise<Live2dSkinAs
   // mutable. Cache only the expensive blobs so every load sees current metadata.
   const [row, entries] = await Promise.all([
     getPetModel(modelId),
-    getPetSkinRuntime().loadAsset(`live2d:${modelId}`, () => getPetModelEntries(modelId)),
+    getPetSkinRuntime().loadAsset(`live2d:${modelId}`, async () =>
+      availableFiles(await getPetModelEntries(modelId))
+    ),
   ])
-  return row ? { row, entries } : undefined
+  return row && entries ? { row, entries } : undefined
 }
 
 export function loadSpriteSkinAsset(packId: string): Promise<PetSpritePackRow | undefined> {
@@ -46,7 +51,7 @@ export function loadSpriteSkinAsset(packId: string): Promise<PetSpritePackRow | 
 export function invalidatePetSkinAsset(
   selection: { skinId: "live2d"; modelId: string } | { skinId: "sprite-v2"; packId: string }
 ): void {
-  getPetSkinRuntime().invalidateAsset(
+  getPetSkinRuntime().releaseUnusedAsset(
     selection.skinId === "live2d" ? `live2d:${selection.modelId}` : `sprite-v2:${selection.packId}`
   )
 }

@@ -37,3 +37,38 @@ describe("pet store", () => {
     expect(usePetStore.getState()).toMatchObject({ figure: null, oneShotQueue: [] })
   })
 })
+
+it("gives touches precedence, coalesces repeats and discards expired pending actions", () => {
+  const store = usePetStore.getState()
+  store.enqueueOneShot("wave", "unread")
+  store.enqueueOneShot("petted")
+  store.enqueueOneShot("petted")
+  store.enqueueOneShot("wave", "unread")
+  expect(usePetStore.getState().oneShotQueue.map((item) => item.name)).toEqual(["petted"])
+  jest.useFakeTimers()
+  try {
+    store.enqueueOneShot("happy")
+    jest.advanceTimersByTime(1200)
+    expect(store.dequeueOneShot()).toBe("petted")
+    expect(store.dequeueOneShot()).toBeUndefined()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("keeps touches on activity updates and drops them when the subject changes", () => {
+  const store = usePetStore.getState()
+  store.setFigure({ ...figure, characterId: "a" })
+  store.enqueueOneShot("love")
+  store.setFigure({ ...figure, characterId: "a", activity: "working" })
+  expect(usePetStore.getState().oneShotQueue).toHaveLength(1)
+  store.setFigure({ ...figure, characterId: "b" })
+  expect(usePetStore.getState().oneShotQueue).toEqual([])
+  store.enqueueOneShot("love")
+  store.setFigure({
+    ...figure,
+    characterId: "b",
+    look: { ...figure.look, selection: { skinId: "media", packId: "pack" } },
+  })
+  expect(usePetStore.getState().oneShotQueue).toEqual([])
+})

@@ -13,7 +13,7 @@ function isCubism2(path: string): boolean {
   return lower.endsWith(".model.json") && !lower.endsWith(".model3.json")
 }
 
-function canonicalEntryPath(path: string): string | null {
+export function canonicalLive2dEntryPath(path: string): string | null {
   const slash = path.replace(/\\/g, "/")
   if (slash.startsWith("/") || /^[a-z]:\//i.test(slash)) return null
   const output: string[] = []
@@ -22,7 +22,10 @@ function canonicalEntryPath(path: string): string | null {
     if (segment === "..") return null
     output.push(segment)
   }
-  return output.join("/") || null
+  const canonical = output.join("/")
+  return canonical.length > 0 && canonical.length <= 1024 && !canonical.includes("\0")
+    ? canonical
+    : null
 }
 
 function normalizeEntries(
@@ -34,7 +37,7 @@ function normalizeEntries(
   const insensitive = new Map<string, string>()
   const normalized: ModelFileEntry[] = []
   for (const entry of entries) {
-    const path = canonicalEntryPath(entry.path)
+    const path = canonicalLive2dEntryPath(entry.path)
     if (!path) return { ok: false, code: "pathTraversal", detail: entry.path }
     if (exact.has(path)) return { ok: false, code: "duplicatePath", detail: path }
     const lower = path.toLowerCase()

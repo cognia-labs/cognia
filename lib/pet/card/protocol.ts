@@ -35,6 +35,7 @@ import {
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
 import type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
+import type { SessionMessageLocation } from "@/lib/chat/transcript/source"
 import type { PetDeliverySource } from "@cognia/plugin-contract/types/pet/index"
 import {
   decodePetActivity,
@@ -48,6 +49,8 @@ import {
   type LiveVoiceCallAvailability,
 } from "@/lib/runtime/live-voice-call"
 import type {
+  LiveVoiceCallHandOver,
+  LiveVoiceCallHandOverDecision,
   LiveVoiceCallPlan,
   LiveVoiceCallReport,
   LiveVoiceCallSession,
@@ -256,6 +259,11 @@ export interface PetCardRequestMap {
     body: { conversationId: string; request: Omit<SessionTurnMessagesRequest, "sessionId"> }
     value: SessionTurnMessagesPage
   }
+  takeMessageTarget: { body: { conversationId: string }; value: { messageId: string | null } }
+  locateMessage: {
+    body: { conversationId: string; messageId: string }
+    value: SessionMessageLocation
+  }
   media: {
     body: { conversationId: string; hash: string; variant: "thumbnail" | "canonical" }
     value: PetCardMedia
@@ -353,6 +361,11 @@ export interface PetCardRequestMap {
     value: LiveVoiceCallToolResult
   }
   callCancelTool: { body: { callId: string; toolCallId: string }; value: { cancelled: true } }
+  /** Find out what the voice model handed over. It runs nothing. */
+  callHandOver: {
+    body: { callId: string; request: LiveVoiceCallHandOver }
+    value: LiveVoiceCallHandOverDecision
+  }
   /** The call's turns so far, for the conversation. */
   callSave: {
     body: { callId: string; transcript: LiveVoiceCallTranscript }
@@ -589,6 +602,21 @@ function decodeCallSession(value: unknown): LiveVoiceCallSessionRequest | null {
   }
 }
 
+function decodeHandOver(value: unknown): LiveVoiceCallHandOver | null {
+  if (!isRecord(value) || typeof value.conversation !== "string" || !Array.isArray(value.done)) {
+    return null
+  }
+  const done = value.done.every(
+    (step) =>
+      isRecord(step) &&
+      typeof step.output === "string" &&
+      isRecord(step.call) &&
+      isId(step.call.tool) &&
+      isRecord(step.call.arguments)
+  )
+  return done ? (value as unknown as LiveVoiceCallHandOver) : null
+}
+
 const TOOL_STATUSES: readonly unknown[] = ["completed", "rejected", "failed", "cancelled"]
 
 /** What was said: one malformed turn refuses the whole, so none is lost silently. */
@@ -768,6 +796,12 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
         ...(raw.cursor !== undefined ? { cursor: raw.cursor as string } : {}),
         ...(raw.limit !== undefined ? { limit: raw.limit as number } : {}),
       }
+    case "takeMessageTarget":
+      if (!isId(conversationId)) return null
+      return { ...base, kind: "takeMessageTarget", conversationId }
+    case "locateMessage":
+      if (!isId(conversationId) || !isId(raw.messageId)) return null
+      return { ...base, kind: "locateMessage", conversationId, messageId: raw.messageId }
     case "turnMessages": {
       const request = decodeTurnMessagesRequest(raw.request)
       if (!isId(conversationId) || !request) return null
@@ -896,6 +930,11 @@ export function decodePetCardRequest(raw: unknown): PetCardRequest | null {
     case "callCancelTool":
       if (!isId(raw.callId) || !isId(raw.toolCallId)) return null
       return { ...base, kind: raw.kind, callId: raw.callId, toolCallId: raw.toolCallId }
+    case "callHandOver": {
+      const request = decodeHandOver(raw.request)
+      if (!isId(raw.callId) || !request) return null
+      return { ...base, kind: "callHandOver", callId: raw.callId, request }
+    }
     case "callSave":
     case "callEnd": {
       const transcript = decodeCallTranscript(raw.transcript)
